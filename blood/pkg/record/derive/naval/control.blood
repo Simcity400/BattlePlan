@@ -51,6 +51,14 @@ pub fn NavalWorld.read(frame: record.derive.Frame, links: record.derive.Links) -
     }
     NavalWorld { links: links.clone(), factions: try factions_only(frame, links), subjects: try subjects_only(frame, links), owners, blockaders: try blockaders_by_slot(frame, links) }
 }
+/// Takes in the countries that have a row since the world was read, while everything else in the frame is the same.
+pub fn NavalWorld.add_owners(mut world: NavalWorld, frame: record.derive.Frame) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.weather.NavalSupremacyRow> = frame.complete()?
+    let missing = [row.country for row in rows if !world.owners.contains(row.country)]
+    if missing.is_empty() { return }
+    let all = record.derive.wars.Owners.read(frame)?
+    for country in missing { if !world.owners.contains(country) { world.owners.insert(country, try all.owner(frame, country)) } }
+}
 priv fn factions_only(frame: record.derive.Frame, links: record.derive.Links) -> record.derive.visibility.Families fails { record.Invalid } {
     let families = record.derive.visibility.Families.none()
     families.read_factions(frame, links)?

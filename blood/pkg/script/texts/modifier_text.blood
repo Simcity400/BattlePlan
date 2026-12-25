@@ -1,0 +1,68 @@
+/// The value of a modifier in the game's words, and the tree that says where a value comes from.
+namespace script.texts
+
+/// `+5%` in the colour that says whether it is good. `localise` gives the texts it needs; the second argument says whether the text has to
+/// be there.
+pub fn value_text(row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, plus: bool, invert: bool, localise: ([u8], bool) -> str fails E) -> str fails E {
+    let (number, tone): (str, game.values.modifiers.Tone) = match game.values.modifiers.shown(row.flags, row.precision, precision, value, plus, invert) {
+        .Number { text, tone } => (text, tone)
+        .YesNo { yes, tone } => (localise(if yes { "YES" } else { "NO" }, true)?, tone)
+    }
+    let colour = match tone { .Good => "G", .Bad => "R", .Neutral => "Y" }
+    let out = "\u{11}$colour$number\u{11}!"
+    if !row.postfix_key.is_empty() {
+        out.push(" ")
+        out.push(localise(row.postfix_key, false)?)
+    }
+    out
+}
+
+/// A node of the tree that is being told.
+@derive(Copy)
+priv struct Node { at: u64, depth: i32, told: u32, next: u64 }
+/// The tree as lines, `depth` levels of it or all with -1. What a single node says is asked of `leaf`; `prefix` and `suffix` stand around
+/// whatever is not empty below the root.
+pub fn breakdown(nodes: [game.values.modifier_breakdown.Node], depth: i32, prefix: str, suffix: str, leaf: (game.values.modifier_breakdown.Node) -> str fails E) -> str fails { record.Invalid, E } {
+    record.tables.base.check_tree(nodes)?
+    // Where what follows each node begins.
+    let ends: Vec<u64> = Vec.filled(nodes.len(), 0)
+    for back in 0..nodes.len() {
+        let at = nodes.len() - 1 - back
+        let end = at + 1
+        for _ in 0..nodes[at].children { end = ends[end] }
+        ends[at] = end
+    }
+    let open: Vec<Node> = [Node { at: 0, depth, told: 0, next: 1 }]
+    let said: Vec<str> = [""]
+    loop () {
+        let top = open.len() - 1
+        let own = open[top]
+        let node = nodes[own.at]
+        if own.told == 0 && (node.children == 0 || own.depth == 0) && node.value != 0 { said[top] = leaf(node)? }
+        if own.depth != 0 && own.told < node.children {
+            open[top].next = ends[own.next]
+            open[top].told = own.told + 1
+            open.push(Node { at: own.next, depth: own.depth.wrapping_sub(1), told: 0, next: own.next + 1 })
+            said.push("")
+            continue()
+        }
+        let _ = open.try_pop()
+        let text = said.try_pop() ?? ""
+        if open.is_empty() { return text }
+        let line = trimmed(text)
+        if !line.is_empty() {
+            if top == 1 { said[0].push(prefix) }
+            said[top - 1].push(line)
+            said[top - 1].push("\n")
+            if top == 1 { said[0].push(suffix) }
+        }
+        continue()
+    }
+}
+priv fn trimmed(text: str) -> str {
+    let bytes: [u8] = text
+    let (first, last): (u64, u64) = (0, bytes.len())
+    while first < last && bytes[first] is '\n' | '\t' | '\r' | ' ' { first += 1 }
+    while last > first && bytes[last - 1] is '\n' | '\t' | '\r' | ' ' { last -= 1 }
+    "${text[first..last]}"
+}

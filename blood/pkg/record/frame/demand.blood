@@ -1,0 +1,20 @@
+/// Fuel demands that were too long for their row, put together again.
+namespace record.frame
+
+/// The rows of `CountryFuel` with the parts that `FuelDemandParts` holds of them in the same hour. A demand whose parts are not there
+/// says why.
+pub fn with_demand_parts(rows: [record.tables.domains.economy.CountryFuelRow], parts: TableView) -> Vec<record.tables.domains.economy.CountryFuelRow> fails { record.Invalid } {
+    let whole = rows.to_vec()
+    let missing: Option<str> = match parts {
+        .Rows(.FuelDemandParts(held)) => {
+            record.tables.domains.economy.assemble_demand_parts(mut whole, held, .None)
+            return whole
+        }
+        .Rows(_) => fail record.Invalid { why: "fuel demand parts view holds another table's rows" }
+        .Truncated { .. } => .Some("fuel demand parts are truncated")
+        .Unavailable { .. } | .NotAsked => .Some("fuel demand parts are unavailable")
+        .NotRecorded => .Some("fuel demand parts are not recorded")
+    }
+    record.tables.domains.economy.assemble_demand_parts(mut whole, [], missing)
+    whole
+}

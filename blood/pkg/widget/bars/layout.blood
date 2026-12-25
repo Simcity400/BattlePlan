@@ -59,6 +59,19 @@ pub struct Layout {
     priv geos: Vec<HeldGeo>
     priv plot: (draw.marks.Rect, f32)
     priv opens: Vec<bool>
+    /// What else it was laid out by, and what it said of itself: for one that is the same.
+    priv foot: Option<widget.core.Foot>
+    priv around: widget.family.Around
+    priv history: Option<(str, str)>
+    priv said: widget.core.BodyLaid
+}
+/// Whether a layout of this is the last one again, line by line: nothing that it depends on has changed, and nothing was on its way
+/// from one place to another in it.
+priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
+    if last.body != room.rect || last.is_expanded != given.is_expanded || last.is_legend_open != given.is_legend_open || last.sort != given.sort || !last.list.is_drawn_as(room.list) || last.foot != room.foot { return false }
+    if last.around != given.around || last.history != given.history || last.spec != given.now.spec || !widget.family.are_same(last.rows, given.now.rows) { return false }
+    if given.next is .Some(next) { if last.next_spec is .Some(was) { if was != next.spec || !widget.family.are_same(last.next_rows, next.rows) { return false } } else { return false } } else if last.next_spec is .Some(_) { return false }
+    !last.visible.any({ p => p.is_moving })
 }
 priv fn feed_art(art: Option<value.Art>, mut d: draw.marks.Digest) { if art is .Some(own) { d.text(own.handle) } else { d.u8(0) } }
 priv fn feed_words(text: Option<value.Value<value.Text>>, mut d: draw.marks.Digest) { if text is .Some(own) { widget.family.feed_name(own, mut d) } else { d.u8(9) } }
@@ -158,7 +171,7 @@ priv fn caption_lines(spec: Spec, width: f32, cx: widget.core.Cx) -> CaptionLine
     CaptionLines { is_stacked: first is .Some(_) && second is .Some(_), left: first, right: second, is_cut }
 }
 priv fn width_of(line: Option<draw.text.Line>) -> f32 { if line is .Some(own) { own.width } else { 0.0 } }
-priv fn fit_or_clip(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if cx.fit_words(text, role, width) is .Some(line) { line } else { widget.family.clip_label(text, role, width, cx) } }
+priv fn fit_or_clip(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { cx.fit_or_clip(text, role, width) }
 
 /// The foot of the widget. `grown`: how many rows are drawn, where that is not what was asked for. `has_unit`: the axis says the
 /// unit already.
@@ -348,6 +361,12 @@ priv fn Layout.is_like(l: Layout, given: Given, room: widget.core.BodyGiven) -> 
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let held = held_layout(move earlier)
+    if held.len() > 0 { if is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {
+        l.stamp = given.stamp
+        let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), is_same: true, hour: .Some(given.now.hour), ..l.said.clone() }
+        return (laid, l)
+    } } }
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec
@@ -357,18 +376,17 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let was_short: Option<bool> = .None
     let is_like = false
     let old = Old {}
-    if earlier is .Some(last) {
-        before = before_of(last, given)
-        is_like = last.is_like(given, room)
-        if is_like { was_short = .Some(last.g.short) }
-        old.is_steady = last.is_expanded == given.is_expanded && is_drawn_alike(last.spec, spec)
-        old = seen_beside(old, last.rows, bars.rows)
-        if given.next is .Some(next) { if last.next_spec is .Some(was) {
+    if held.len() > 0 {
+        before = before_of(held[0], given)
+        is_like = held[0].is_like(given, room)
+        if is_like { was_short = .Some(held[0].g.short) }
+        old.is_steady = held[0].is_expanded == given.is_expanded && is_drawn_alike(held[0].spec, spec)
+        old = seen_beside(old, held[0].rows, bars.rows)
+        if given.next is .Some(next) { if held[0].next_spec is .Some(was) {
             old.is_next_steady = is_drawn_alike(was, next.spec)
-            old.next = widget.family.compared(last.next_rows, next.rows)
-        } } else { old.is_next_steady = last.next_spec is .None }
+            old.next = widget.family.compared(held[0].next_rows, next.rows)
+        } } else { old.is_next_steady = held[0].next_spec is .None }
     }
-    let held = held_layout(move earlier)
     let pad = st.pad_x + st.pad_x
     let h = body.height()
     let drawn = listed_rows(bars.rows, spec.top, spec.followed)
@@ -512,6 +530,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
         rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
         caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
         rows: [], next_rows: [], next_spec, later_deal, geos, plot, opens
+        foot: room.foot.clone(), around: given.around.clone(), history: given.history.clone(), said: widget.core.BodyLaid { natural: .None }
     }
     let is_kept = is_later_dealt && before.into is .None && before.out_of is .None && held[0].g == l.g && held[0].bar_h == bar_h && held[0].body == body && are_placed_alike(held[0].axes, l.axes)
     l.visible = place_visible(l, given, before, mut held, old, is_kept, cx)
@@ -527,6 +546,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
         natural: .Some(natural), list: .Some(settled), stops: [stop.1 for stop in layout_legend_stops(l, cx)], is_empty: l.visible.is_empty() && (spec.hidden.is_empty() || legend is .None)
         view: widget.core.DrawnView { shown: l.grown }, foot: if l.grown is .Some(_) || l.axis_unit is .Some(_) { .Some(bars.foot(l.grown, l.axis_unit is .Some(_))) } else { .None }
     }
+    l.said = laid.clone()
     (laid, l)
 }
 /// Whether these rows can be seen without scrolling, a little closer together if need be.

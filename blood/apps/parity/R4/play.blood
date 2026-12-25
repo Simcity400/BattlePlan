@@ -149,9 +149,9 @@ fn pack_small(path: str) needs { record.write.Writing } fails { record.write.Not
     let done = try {
         let _ = try std.sys.Fs.remove(small)
         let fd = std.sys.Fs.open(small, .ReadWriteCreate) catch { error => fail .File(error) }
-        record.write.tighten(container, move fd, { => true })?
+        record.write.tighten(container, move fd, record.write.Stop.new())?
         let made = record.file.Container.open(small, .Today) catch { why => fail .Held(why) }
-        let same = try record.write.holds_the_same(container, made, { => true })
+        let same = try record.write.holds_the_same(container, made, record.write.Stop.new())
         made.close()
         (move same)?
     }

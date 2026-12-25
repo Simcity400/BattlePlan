@@ -1,0 +1,463 @@
+/// The land of a view: the heights of the squares in sight on the card, and for each pass which squares it draws.
+namespace map.ground
+
+/// Bytes that the heights of a square take on the card.
+priv const SQUARE_BYTES: u64 = 16900
+/// As many squares as fit the first buffer for them.
+priv const FIRST_ROOM: u64 = 512
+priv const NOWHERE: u32 = 0xffff_ffff
+
+/// A square's own heights, by its number among all squares of the map.
+@derive(Copy)
+priv struct OwnHeights {
+    /// Where they stand on the card.
+    slot: u32 = NOWHERE
+    measured: Measured = Measured { capped: false, lowest: 0 }
+}
+
+/// The heights of a square whose rim follows what is drawn around it.
+priv struct Rim {
+    patch: u32
+    /// The steps around it, as `DrawnSteps.around` gives them.
+    around: Vec<u8>
+    /// None when its own heights fit there too.
+    slot: Option<u32>
+    used: u64
+    /// The next one of the same square.
+    next: u32
+}
+
+/// Whose heights stand in a place on the card.
+@derive(Copy)
+priv struct Slot {
+    patch: u32 = NOWHERE
+    /// The rim's number, or `NOWHERE` for the square's own heights.
+    rim: u32 = NOWHERE
+    used: u64 = 0
+}
+
+/// A square as it is drawn.
+@derive(Copy)
+priv struct Drawn {
+    square: Square
+    slot: u32
+    /// Whether its rim was changed. Such squares are drawn apart from the others, as in the game's own order here.
+    rimmed: bool
+    /// Whether it may be left out of the sea bed.
+    dry: bool
+    shape: u32
+}
+
+/// One draw: squares of the same outline on one copy of the map.
+@derive(Copy, Eq)
+struct LandDraw {
+    copy: u32
+    shape: u32
+    first: u32
+    count: u32
+}
+
+/// What a pass draws, and the rows that its squares read.
+struct Laid {
+    draws: Vec<LandDraw> = []
+    rows: map.base.Growing = map.base.Growing { label: "terrain rows", usage: wgpu.BufferUsage.STORAGE }
+    bases: map.base.Growing = map.base.Growing { label: "terrain bases", usage: wgpu.BufferUsage.STORAGE }
+    firsts: map.base.Growing = map.base.Growing { label: "terrain first rows", usage: wgpu.BufferUsage.UNIFORM }
+    /// The words of the rows as they stand on the card.
+    words: Vec<u32> = []
+    starts: Vec<u32> = []
+    blocks: Vec<u32> = []
+    /// The matrix in the rows of each copy.
+    matrices: Vec<[[f32; 4]; 4]> = []
+    /// Whether the rows stand twice, at two widths.
+    twice: bool = false
+}
+
+/// The land as one view sees it.
+struct Land {
+    map: [u32; 2]
+    cover: Cover = Cover {}
+    /// The camera and the picture's size for which `before` was found.
+    found_for: Vec<(map.base.Camera, [u32; 2])> = []
+    before: Vec<Square> = []
+    copies: Vec<f32> = []
+    drawn: Vec<Drawn> = []
+    steps: DrawnSteps = DrawnSteps {}
+    own: Vec<OwnHeights>
+    /// By square the first of its rims.
+    rims_of: Vec<u32>
+    rims: Vec<Rim> = []
+    slots: Vec<Slot> = []
+    heights: map.base.Growing = map.base.Growing { label: "terrain heights", usage: wgpu.BufferUsage.STORAGE }
+    room: Vec<u32>
+    around: Vec<u8> = []
+    tick: u64 = 0
+    /// Goes up when other squares or heights are drawn.
+    pub version: u64 = 0
+    /// Another shader file may set the water elsewhere; then the coast is worked out anew for this view.
+    coast: Vec<Coast> = []
+    /// Squares that lie wholly above this are not drawn into the sea bed.
+    dry_above: Option<f32> = .None
+}
+
+/// The squares of each step stand behind one another, those with a step of one first.
+fn patch_number(map: [u32; 2], origin: [u32; 2], power: u32) -> u32 {
+    let first: u32 = 0
+    for finer in 0u32..power { first += squares_across(map[0], finer) * squares_across(map[1], finer) }
+    first + (origin[1] / SIDE >> power) * squares_across(map[0], power) + (origin[0] / SIDE >> power)
+}
+
+priv fn squares_across(side: u32, power: u32) -> u32 { (side / SIDE + (1u32 << power) - 1) >> power }
+
+fn Land.new(map: [u32; 2], dry_above: Option<f32>) -> Land {
+    let count = patch_number(map, [0, 0], 5).to_u64()
+    Land { map, own: Vec.filled(count, OwnHeights {}), rims_of: Vec.filled(count, NOWHERE), room: Vec.filled(VERTICES, 0u32), dry_above }
+}
+
+fn Land.release(mut land: Land) needs { wgpu.Gpu } { land.heights.release() }
+
+/// What was prepared last never reached the card: all of it is made again.
+fn Land.lost(mut land: Land) {
+    land.found_for.clear()
+    land.before.clear()
+    land.copies.clear()
+    land.forget_places()
+}
+
+priv fn Land.forget_places(mut land: Land) {
+    for own in mut land.own { own.slot = NOWHERE }
+    for first in mut land.rims_of { first = NOWHERE }
+    land.rims.clear()
+    land.slots.clear()
+}
+
+/// Finds the squares that the camera sees and brings their heights to the card. When nothing about them changed this only compares.
+/// Whether the buffer of the heights is another one.
+fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let same_copies = same_floats(land.copies, seen.copies)
+    if same_copies && land.found_for.len() == 1 && land.found_for[0] == (seen.camera, seen.size) { return false }
+    land.found_for.clear()
+    land.found_for.push((seen.camera, seen.size))
+    land.cover.find(seen)
+    if same_copies && land.cover.squares == land.before { return false }
+    land.before.clear()
+    for square in land.cover.squares { land.before.push(square) }
+    land.copies.clear()
+    for offset in seen.copies { land.copies.push(offset) }
+    land.version += 1
+    land.tick += 1
+    land.steps.lay(land.before, land.copies, land.map)
+    land.trim_rims()
+    let replaced = false
+    // Every square may need heights of its own and others for its rim.
+    let most = land.before.len() * 2
+    if land.slots.len() < most || land.slots.is_empty() {
+        let room = map.base.grown(most, FIRST_ROOM)
+        replaced = land.heights.fit(card, room * SQUARE_BYTES, FIRST_ROOM * SQUARE_BYTES)?
+        land.forget_places()
+        for _ in 0..room { land.slots.push(Slot {}) }
+    }
+    land.drawn.clear()
+    let next_free: u64 = 0
+    for at in 0..land.before.len() {
+        let square = land.before[at]
+        let one = land.place(ground, bytes, square, mut next_free, mut writes)
+        land.drawn.push(one)
+    }
+    replaced
+}
+
+fn same_floats(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if a[at].to_bits() != b[at].to_bits() { return false } }
+    true
+}
+
+/// Rims are kept for squares that come back; when there are many, those that were not drawn last go.
+priv fn Land.trim_rims(mut land: Land) {
+    if land.rims.len() <= 1024 { return }
+    let kept: Vec<Rim> = []
+    let slots: Vec<Slot> = land.slots.clone()
+    for first in mut land.rims_of { first = NOWHERE }
+    for at in 0..land.slots.len() { if slots[at].rim != NOWHERE { land.slots[at] = Slot {} } }
+    for at in 0..land.rims.len() {
+        if land.rims[at].used + 1 < land.tick { continue }
+        let rim = land.rims[at].clone()
+        let number = kept.len().to_u32()
+        rim.next = land.rims_of[rim.patch.to_u64()]
+        land.rims_of[rim.patch.to_u64()] = number
+        if rim.slot is .Some(slot) { land.slots[slot.to_u64()] = Slot { patch: rim.patch, rim: number, used: rim.used } }
+        kept.push(rim)
+    }
+    land.rims = kept
+}
+
+/// A place on the card that no square of this picture uses: a free one, or that of the square not drawn for the longest time.
+priv fn Land.free_slot(mut land: Land, mut next_free: u64) -> u32 {
+    while next_free < land.slots.len() {
+        let at = next_free
+        next_free += 1
+        if land.slots[at].patch == NOWHERE { return at.to_u32() }
+    }
+    let oldest: u64 = 0
+    let found = false
+    for at in 0..land.slots.len() {
+        let used = land.slots[at].used
+        if used != land.tick && (!found || used < land.slots[oldest].used) {
+            oldest = at
+            found = true
+        }
+    }
+    assert found
+    let was = land.slots[oldest]
+    if was.rim == NOWHERE { land.own[was.patch.to_u64()].slot = NOWHERE } else {
+        // The rim keeps its answer; only its heights have to be written again.
+        land.rims[was.rim.to_u64()].slot = .Some(NOWHERE)
+    }
+    oldest.to_u32()
+}
+
+priv fn Land.place(mut land: Land, ground: Ground, bytes: [u8], square: Square, mut next_free: u64, mut writes: map.base.Writes) -> Drawn needs { wgpu.Gpu } {
+    let map = land.map
+    let power = power_of(square.step)
+    let patch = Patch { origin: square.origin, power }
+    let number = patch_number(map, square.origin, power)
+    let at = number.to_u64()
+    if land.own[at].slot == NOWHERE {
+        let slot = land.free_slot(mut next_free)
+        let room = std.mem.take(mut land.room)
+        let measured = measure(if power == 0 { .None } else { land.coast_of(ground) }, bytes, map, patch, mut room)
+        writes.put(land.heights.buffer(), slot.to_u64() * SQUARE_BYTES, room)
+        land.room = room
+        land.own[at] = OwnHeights { slot, measured }
+        land.slots[slot.to_u64()] = Slot { patch: number, used: land.tick }
+    }
+    let own = land.own[at]
+    land.slots[own.slot.to_u64()].used = land.tick
+    let dry = if land.dry_above is .Some(ceiling) { !own.measured.capped && own.measured.lowest.to_f32() * 0.01f32 > ceiling } else { false }
+    let out = Drawn { square, slot: own.slot, rimmed: false, dry, shape: ground.shape_of(patch.cells(map)) }
+    if power == 0 || land.coast_of(ground) is .None { return out }
+    let copy = copy_number(land.copies[square.copy.to_u64()], map)
+    if !land.steps.around(patch, copy, mut land.around) { return out }
+    if land.rim_slot(ground, bytes, patch, number, copy, mut next_free, mut writes) is .Some(slot) {
+        out.slot = slot
+        out.rimmed = true
+        out.dry = false
+    }
+    out
+}
+
+/// The coast that this view's shaders ask for.
+priv fn Land.coast_of(land: Land, ground: Ground) -> Option<view Coast> from { land, ground } {
+    if !land.coast.is_empty() { return .Some(land.coast[0]) }
+    if !ground.coast.is_empty() { return .Some(ground.coast[0]) }
+    .None
+}
+
+/// Where the heights of a square stand whose rim follows `land.around`, or none when its own do.
+priv fn Land.rim_slot(mut land: Land, ground: Ground, bytes: [u8], patch: Patch, number: u32, copy: i64, mut next_free: u64, mut writes: map.base.Writes) -> Option<u32> needs { wgpu.Gpu } {
+    let at = land.rims_of[number.to_u64()]
+    while at != NOWHERE && land.rims[at.to_u64()].around != land.around { at = land.rims[at.to_u64()].next }
+    if at != NOWHERE {
+        land.rims[at.to_u64()].used = land.tick
+        let known = land.rims[at.to_u64()].slot
+        let .Some(slot) = known else { return .None }
+        if slot != NOWHERE {
+            land.slots[slot.to_u64()].used = land.tick
+            return .Some(slot)
+        }
+    }
+    let changed = land.measure_rim(ground, bytes, patch, copy)
+    let slot: Option<u32> = .None
+    if changed { slot = .Some(land.free_slot(mut next_free)) }
+    if at == NOWHERE {
+        at = land.rims.len().to_u32()
+        land.rims.push(Rim { patch: number, around: land.around.clone(), slot, used: land.tick, next: land.rims_of[number.to_u64()] })
+        land.rims_of[number.to_u64()] = at
+    } else {
+        land.rims[at.to_u64()].slot = slot
+    }
+    if slot is .Some(place) {
+        land.slots[place.to_u64()] = Slot { patch: number, rim: at, used: land.tick }
+        writes.put(land.heights.buffer(), place.to_u64() * SQUARE_BYTES, land.room)
+    }
+    slot
+}
+
+/// Puts the heights with the changed rim into `land.room`.
+priv fn Land.measure_rim(mut land: Land, ground: Ground, bytes: [u8], patch: Patch, copy: i64) -> bool {
+    let room = std.mem.take(mut land.room)
+    let changed = false
+    if land.coast_of(ground) is .Some(coast) {
+        let _ = measure(.Some(coast), bytes, land.map, patch, mut room)
+        changed = coast.fit_rim(land.steps, bytes, land.map, patch, copy, mut room)
+    }
+    land.room = room
+    changed
+}
+
+/// How many words a square's constants take.
+priv const ROW_WORDS: u64 = 28
+
+/// Lays out what a pass draws: on each copy the squares in their order, those of the same buffer and outline together, whichever came
+/// first. `matrix` stands in every row, moved along with the copy. `stride` is what the shader takes from one row to the next, for its
+/// vertex and its pixel stage. Whether the draws or a buffer are others than before.
+fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: [[f32; 4]; 4], strides: [u32; 2], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let before = laid.draws.len()
+    let same = true
+    laid.words.clear()
+    laid.starts.clear()
+    laid.matrices.clear()
+    let count: u64 = 0
+    let row_words = (if strides[0] != 0 { strides[0] / 4 } else if strides[1] != 0 { strides[1] / 4 } else { ROW_WORDS.to_u32() }).to_u64()
+    for copy in 0..land.copies.len() {
+        let moved = moved_by(matrix, land.copies[copy])
+        laid.matrices.push(moved)
+        // Each kind once, in the order in which the squares bring them.
+        for first in 0..land.drawn.len() {
+            let kind = land.drawn[first]
+            if kind.square.copy.to_u64() != copy || wet_only && kind.dry || !leads(land.drawn, first, wet_only) { continue }
+            let draw = LandDraw { copy: copy.to_u32(), shape: kind.shape, first: laid.starts.len().to_u32(), count: 0 }
+            for at in first..land.drawn.len() {
+                let own = land.drawn[at]
+                if own.square.copy.to_u64() != copy || own.shape != kind.shape || own.rimmed != kind.rimmed || wet_only && own.dry { continue }
+                put_row(mut laid.words, own.square, moved, row_words)
+                laid.starts.push(own.slot * VERTICES.to_u32())
+                draw.count += 1
+            }
+            // Two kinds of the same outline behind one another are one draw: the triangles come in the same order.
+            if count > 0 && laid.draws[count - 1].copy == draw.copy && laid.draws[count - 1].shape == draw.shape && laid.draws[count - 1].first + laid.draws[count - 1].count == draw.first {
+                draw.first = laid.draws[count - 1].first
+                draw.count += laid.draws[count - 1].count
+                count -= 1
+            }
+            if count < laid.draws.len() {
+                if laid.draws[count] != draw {
+                    laid.draws[count] = draw
+                    same = false
+                }
+            } else {
+                laid.draws.push(draw)
+                same = false
+            }
+            count += 1
+        }
+    }
+    laid.draws.truncate(count)
+    if count != before { same = false }
+    let rows = laid.starts.len()
+    // The pixel stage may take its rows at another width: then they stand a second time behind the first.
+    let second: u64 = 0
+    laid.twice = strides[1] != strides[0] && strides[0] != 0 && strides[1] != 0
+    if laid.twice {
+        let wide = (strides[1] / 4).to_u64()
+        while laid.words.len() % wide != 0 { laid.words.push(0) }
+        second = laid.words.len() / wide
+        for at in 0..rows { copy_row(mut laid.words, at * row_words, row_words, wide) }
+    }
+    if rows == 0 {
+        laid.words.push(0)
+        laid.starts.push(0)
+    }
+    laid.blocks.clear()
+    for draw in laid.draws {
+        let base = laid.blocks.len()
+        for _ in 0..STEP_WORDS_OF_ROWS { laid.blocks.push(0) }
+        laid.blocks[base + map.base.vertex_slot(1).to_u64()] = draw.first
+        laid.blocks[base + map.base.pixel_slot(1).to_u64()] = second.to_u32() + draw.first
+        laid.blocks[base + shade.STREAM_ROW.to_u64()] = draw.first
+    }
+    if laid.rows.fit(card, laid.words.len() * 4, 32768)? { same = false }
+    if laid.bases.fit(card, laid.starts.len() * 4, 4096)? { same = false }
+    if laid.firsts.fit(card, std.num.max(laid.blocks.len() * 4, 256), 4096)? { same = false }
+    writes.put(laid.rows.buffer(), 0, laid.words)
+    writes.put(laid.bases.buffer(), 0, laid.starts)
+    writes.put(laid.firsts.buffer(), 0, laid.blocks)
+    !same
+}
+
+/// The words from one draw's block of first rows to the next.
+priv const STEP_WORDS_OF_ROWS: u64 = 64
+
+/// Whether no square before it on the same copy is of the same kind.
+priv fn leads(drawn: [Drawn], at: u64, wet_only: bool) -> bool {
+    let own = drawn[at]
+    let before = at
+    while before > 0 {
+        before -= 1
+        let other = drawn[before]
+        if other.square.copy != own.square.copy { return true }
+        if other.shape == own.shape && other.rimmed == own.rimmed && !(wet_only && other.dry) { return false }
+    }
+    true
+}
+
+fn moved_by(matrix: [[f32; 4]; 4], offset: f32) -> [[f32; 4]; 4] {
+    let out = matrix
+    for at in 0..4 { out[3][at] = matrix[3][at] + matrix[0][at] * offset }
+    out
+}
+
+/// A row as the game's block of a square: a matrix, where it lies, its step, which edges follow their neighbours, and the scale of heights.
+priv fn put_row(mut words: Vec<u32>, square: Square, matrix: [[f32; 4]; 4], width: u64) {
+    let step = square.step.to_f32().to_bits()
+    for at in 0..width {
+        let word = if at < 16 { matrix[at / 4][at % 4].to_bits() } else {
+            match at {
+                16 => square.origin[0].to_f32().to_bits()
+                17 => square.origin[1].to_f32().to_bits()
+                18 => step
+                20 | 21 | 22 | 23 => if square.snap >> (at - 20).to_u32() & 1 != 0 { 1.0f32.to_bits() } else { 0 }
+                25 => 0.1f32.to_bits()
+                26 => step
+                _ => 0
+            }
+        }
+        words.push(word)
+    }
+}
+
+/// Repeats a row at another width.
+priv fn copy_row(mut words: Vec<u32>, from_: u64, width: u64, wide: u64) {
+    for at in 0..wide {
+        let word: u32 = if at < width && at < ROW_WORDS { words[from_ + at] } else { 0 }
+        words.push(word)
+    }
+}
+
+/// Writes another matrix into the rows that stand there once, for shadows whose light moved while the camera did not.
+fn Laid.turn(mut laid: Laid, land: Land, matrix: [[f32; 4]; 4], stride: u32, mut writes: map.base.Writes) {
+    assert !laid.twice
+    let same = true
+    for copy in 0..land.copies.len() { if moved_by(matrix, land.copies[copy]) != laid.matrices[copy] { same = false } }
+    if same { return }
+    let width = (stride / 4).to_u64()
+    for draw in laid.draws {
+        let moved = moved_by(matrix, land.copies[draw.copy.to_u64()])
+        for row in draw.first.to_u64()..(draw.first + draw.count).to_u64() { for at in 0..std.num.min(width, 16) { laid.words[row * width + at] = moved[at / 4][at % 4].to_bits() } }
+    }
+    for copy in 0..land.copies.len() { laid.matrices[copy] = moved_by(matrix, land.copies[copy]) }
+    writes.put(laid.rows.buffer(), 0, laid.words)
+}
+
+fn Laid.by_rows(laid: Laid, land: Land) -> map.base.ByRows { map.base.ByRows { firsts: laid.firsts.buffer(), rows: laid.rows.buffer(), stream: land.heights.buffer(), bases: laid.bases.buffer() } }
+
+fn Laid.release(mut laid: Laid) needs { wgpu.Gpu } {
+    laid.rows.release()
+    laid.bases.release()
+    laid.firsts.release()
+    laid.draws.clear()
+}
+
+/// Where the heights of the squares of one copy stand, for the hatch over land without recorded weather: west and south end, step,
+/// snapped edges and the first vertex. The squares with changed rims come together, behind or before the others as the first of all does.
+fn Land.standing(land: Land, copy: u32, unknown: Coverage, mut out: Vec<u32>) {
+    let .Some(first) = std.slice.find_index(land.drawn, { own => own.square.copy == copy }) else { return }
+    let leading = land.drawn[first].rimmed
+    for rimmed in [leading, !leading] {
+        for own in land.drawn {
+            if own.square.copy != copy || own.rimmed != rimmed || !unknown.touches(own.square) { continue }
+            for word in [own.square.origin[0], own.square.origin[1], own.square.step, own.square.snap, own.slot * VERTICES.to_u32()] { out.push(word) }
+        }
+    }
+}

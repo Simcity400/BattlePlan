@@ -1,0 +1,182 @@
+/// Texts and lists that change a little at a time. A new version of a long list is held as its difference from an older one that
+/// is held whole, so that reading it copies two pieces of memory together and never more.
+namespace map.hour
+
+/// Values one behind the other, each whole or as a difference. A record begins with 0 and the value, or with one more than the
+/// number of the whole one it differs from, the length of the value, and then in turn: how many bytes to take over, how many of
+/// the old ones to pass, how many new ones follow, and those.
+struct Versions {
+    /// Where each record ends. It begins where the one before ends.
+    ends: Vec<u32>
+    heap: Vec<u8>
+}
+
+fn Versions.new() -> Versions { Versions { ends: [], heap: [] } }
+
+fn Versions.memory(versions: Versions) -> u64 { 4 * versions.ends.len() + versions.heap.len() }
+
+priv fn Versions.record(versions: Versions, at: u64) -> [u8] { versions.heap.view_of()[if at == 0 { 0 } else { versions.ends[at - 1].to_u64() }..versions.ends[at].to_u64()] }
+
+/// Whether the value lies here in one piece.
+fn Versions.is_whole(versions: Versions, at: u64) -> bool {
+    let record = versions.record(at)
+    record.is_empty() || record[0] == 0
+}
+
+/// The number of the whole value that this one differs from.
+fn Versions.base(versions: Versions, at: u64) -> u64 {
+    let place: u64 = 0
+    varint_at(versions.record(at), mut place).to_u64() - 1
+}
+
+/// A value that lies here in one piece.
+fn Versions.whole(versions: Versions, at: u64) -> [u8] {
+    let record = versions.record(at)
+    if record.is_empty() { record } else { record[1..record.len()] }
+}
+
+/// The value with this number, lent from here or put together in `room`.
+fn Versions.value(versions: Versions, at: u64, mut room: Vec<u8>) -> [u8] from { versions, room } {
+    if versions.is_whole(at) { return versions.whole(at) }
+    versions.put_together(at, mut room)
+    room.view_of()
+}
+
+fn Versions.put_together(versions: Versions, at: u64, mut out: Vec<u8>) {
+    let record = versions.record(at)
+    let place: u64 = 0
+    let base = versions.whole(varint_at(record, mut place).to_u64() - 1)
+    let length = varint_at(record, mut place).to_u64()
+    out.clear()
+    out.reserve(length)
+    let from: u64 = 0
+    while place < record.len() {
+        let kept = varint_at(record, mut place).to_u64()
+        let passed = varint_at(record, mut place).to_u64()
+        let added = varint_at(record, mut place).to_u64()
+        out.push_bytes(base[from..from + kept])
+        out.push_bytes(record[place..place + added])
+        from += kept + passed
+        place += added
+    }
+}
+
+fn Versions.push_whole(mut versions: Versions, value: [u8]) {
+    versions.heap.push(0)
+    versions.heap.push_bytes(value)
+    versions.ends.push(versions.heap.len().to_u32())
+}
+
+/// Adds a value as its difference from the whole one with the number `base`, or whole when that is no shorter. Returns the bytes that
+/// the difference took, or nothing when the value was added whole.
+fn Versions.push_after(mut versions: Versions, value: [u8], base: u64) -> Option<u64> {
+    let record: Vec<u8> = []
+    push_varint(mut record, base.to_u32() + 1)
+    push_varint(mut record, value.len().to_u32())
+    describe(versions.whole(base), value, mut record)
+    if record.len() >= value.len() {
+        versions.push_whole(value)
+        return .None
+    }
+    versions.heap.push_bytes(record)
+    versions.ends.push(versions.heap.len().to_u32())
+    .Some(record.len())
+}
+
+/// Copies the record of a value of other versions, whose base has the number `base` here.
+fn Versions.push_like(mut versions: Versions, others: Versions, at: u64, base: u64) {
+    let record = others.record(at)
+    let place: u64 = 0
+    let _old_base = varint_at(record, mut place)
+    push_varint(mut versions.heap, base.to_u32() + 1)
+    versions.heap.push_bytes(record[place..record.len()])
+    versions.ends.push(versions.heap.len().to_u32())
+}
+
+/// So many bytes must be alike again before a stretch counts as taken over.
+priv const ALIKE: u64 = 4
+/// How far behind a difference it is looked for where both go on alike. Not finding it costs memory, never a wrong value.
+priv const REACH: u64 = 24
+
+/// Writes how `value` comes out of `base`: what both have in turn, and between that what is passed and what is new.
+priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
+    let (from, at) = (0u64, 0u64)
+    loop {
+        let kept: u64 = 0
+        while from + kept < base.len() && at + kept < value.len() && base[from + kept] == value[at + kept] { kept += 1 }
+        from += kept
+        at += kept
+        if from == base.len() && at == value.len() {
+            if kept > 0 { push_piece(mut out, kept, 0, []) }
+            return
+        }
+        let (passed, added) = goes_on(base[from..base.len()], value[at..value.len()])
+        push_piece(mut out, kept, passed, value[at..at + added])
+        from += passed
+        at += added
+    }
+}
+
+/// How many bytes each of the two has before they go on alike, the least of both together. When that is not near, it is where the
+/// ends that they have in common begin.
+priv fn goes_on(base: [u8], value: [u8]) -> (u64, u64) {
+    for both in 1..=REACH {
+        for passed in 0..=both {
+            let added = both - passed
+            if passed + ALIKE > base.len() || added + ALIKE > value.len() { continue }
+            if base[passed] == value[added] && base[passed..passed + ALIKE] == value[added..added + ALIKE] { return (passed, added) }
+        }
+    }
+    let most = std.num.min(base.len(), value.len())
+    let back: u64 = 0
+    while back < most && base[base.len() - 1 - back] == value[value.len() - 1 - back] { back += 1 }
+    (base.len() - back, value.len() - back)
+}
+
+priv fn push_piece(mut out: Vec<u8>, kept: u64, passed: u64, added: [u8]) {
+    push_varint(mut out, kept.to_u32())
+    push_varint(mut out, passed.to_u32())
+    push_varint(mut out, added.len().to_u32())
+    out.push_bytes(added)
+}
+
+/// Whether the value with this number is `value`.
+fn Versions.is(versions: Versions, at: u64, value: [u8]) -> bool {
+    if versions.is_whole(at) { return versions.whole(at) == value }
+    let record = versions.record(at)
+    let place: u64 = 0
+    let base = versions.whole(varint_at(record, mut place).to_u64() - 1)
+    if varint_at(record, mut place).to_u64() != value.len() { return false }
+    let (from, met) = (0u64, 0u64)
+    while place < record.len() {
+        let kept = varint_at(record, mut place).to_u64()
+        let passed = varint_at(record, mut place).to_u64()
+        let added = varint_at(record, mut place).to_u64()
+        if base[from..from + kept] != value[met..met + kept] || record[place..place + added] != value[met + kept..met + kept + added] { return false }
+        from += kept + passed
+        met += kept + added
+        place += added
+    }
+    true
+}
+
+fn push_varint(mut out: Vec<u8>, number: u32) {
+    let left = number
+    while left >= 0x80 {
+        out.push((left & 0x7f | 0x80).to_u8())
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+@inline
+fn varint_at(bytes: [u8], mut at: u64) -> u32 {
+    let (number, shift): (u32, u32) = (0, 0)
+    loop {
+        let byte = bytes[at]
+        at += 1
+        number |= (byte & 0x7f).to_u32() << shift
+        if byte < 0x80 { return number }
+        shift += 7
+    }
+}

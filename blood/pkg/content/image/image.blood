@@ -11,12 +11,25 @@ pub struct Indexed { pub width: u32, pub height: u32, pub indices: Vec<u8>, pub 
 @derive(Copy, Eq)
 pub enum TextureFormat { Bc1, Bc2, Bc3, Bc7 { srgb: bool }, Rgba8, B5G6R5, B5G5R5A1 }
 
-@derive(Eq)
-pub struct MipLevel { pub width: u32, pub height: u32, pub data: Vec<u8> }
+/// One size of a texture. Its texels are the `bytes` bytes from `at` on in the texture's data.
+@derive(Copy, Eq)
+pub struct MipLevel { pub width: u32, pub height: u32, pub at: u64, pub bytes: u64 }
 
-/// `mips[face][level]`.
+/// `mips[face][level]`. Where the graphics card takes the texels as the file has them, `data` is the file itself and nothing is
+/// copied.
 @derive(Eq)
-pub struct Texture { pub format: TextureFormat, pub width: u32, pub height: u32, pub faces: u32, pub mips: Vec<Vec<MipLevel>> }
+pub struct Texture { pub format: TextureFormat, pub width: u32, pub height: u32, pub faces: u32, pub mips: Vec<Vec<MipLevel>>, pub data: Vec<u8> }
+
+pub fn Texture.texels(texture: Texture, level: MipLevel) -> [u8] from { texture } { texture.data[level.at..level.at + level.bytes] }
+
+/// The texels of the largest level, without a copy when they stand at the front.
+pub fn Texture.into_base(move texture: Texture) -> Vec<u8> {
+    let level = texture.mips[0][0]
+    if level.at != 0 { return texture.texels(level).to_vec() }
+    let Texture { data, .. } = move texture
+    data.truncate(level.bytes)
+    data
+}
 
 /// Why the game shows no picture for a file.
 @derive(Eq)
@@ -44,5 +57,5 @@ pub struct AnimatedCursor { pub frames: Vec<Cursor>, pub steps: Vec<(u32, u32)> 
 
 pub fn Texture.from_rgba(move image: Rgba) -> Texture {
     let Rgba { width, height, pixels } = move image
-    Texture { format: .Rgba8, width, height, faces: 1, mips: [[MipLevel { width, height, data: pixels }]] }
+    Texture { format: .Rgba8, width, height, faces: 1, mips: [[MipLevel { width, height, at: 0, bytes: pixels.len() }]], data: pixels }
 }

@@ -1,0 +1,402 @@
+/// A layout in words, the same as reference/dump.rs writes them.
+namespace parity_m11
+
+priv const DIGITS: str = "0123456789abcdef"
+
+struct Dump { bytes: Vec<u8>, paths: Map<map.gui.files.Spot, str> }
+priv fn put_number(mut out: Vec<u8>, value: i64) {
+    let text = "$value"
+    out.push_bytes(std.bytes.of_str(text))
+}
+fn put_word(mut out: Vec<u8>, bytes: [u8]) {
+    for byte in bytes {
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte is '_' | '.' | '/' | ':' | '-' | ',' | '(' | ')' { out.push(byte) } else if byte == ' ' { out.push('+') } else {
+            out.push('%')
+            out.push(DIGITS.byte((byte >> 4).to_u64()))
+            out.push(DIGITS.byte((byte & 15).to_u64()))
+        }
+    }
+    if bytes.is_empty() { out.push('%') }
+}
+fn word(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    put_word(mut out, bytes)
+    std.text.from_utf8_lossy(out)
+}
+@overflow(wrap)
+fn hash(bytes: [u8]) -> u64 {
+    let out: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { out = (out ^ byte.to_u64()) * 0x100_0000_01b3 }
+    out
+}
+fn hex16(value: u64) -> str {
+    let out: Vec<u8> = []
+    for at in 0u64..16 { out.push(DIGITS.byte(value >> (60 - at * 4).to_u32() & 15)) }
+    std.text.from_utf8_lossy(out)
+}
+
+fn Dump.raw(mut d: Dump, text: str) {
+    d.bytes.push_bytes(std.bytes.of_str(text))
+    d.bytes.push(' ')
+}
+fn Dump.n(mut d: Dump, value: u64) {
+    put_number(mut d.bytes, value.to_i64())
+    d.bytes.push(' ')
+}
+fn Dump.i(mut d: Dump, value: i32) {
+    put_number(mut d.bytes, value.to_i64())
+    d.bytes.push(' ')
+}
+fn Dump.is(mut d: Dump, values: [i32]) { for value in values { d.i(value) } }
+fn Dump.b(mut d: Dump, value: bool) {
+    d.bytes.push(if value { '1' } else { '0' })
+    d.bytes.push(' ')
+}
+fn Dump.f(mut d: Dump, value: f32) {
+    let bits = if value.is_nan() { 0x7fc0_0000u32 } else { value.to_bits() }
+    for at in 0u32..8 { d.bytes.push(DIGITS.byte((bits >> (28 - at * 4) & 15).to_u64())) }
+    d.bytes.push(' ')
+}
+fn Dump.fs(mut d: Dump, values: [f32]) { for value in values { d.f(value) } }
+fn Dump.name(mut d: Dump, bytes: [u8]) {
+    put_word(mut d.bytes, bytes)
+    d.bytes.push(' ')
+}
+fn Dump.t(mut d: Dump, text: str) { d.name(std.bytes.of_str(text)) }
+fn Dump.none(mut d: Dump) { d.raw("-") }
+fn Dump.end(mut d: Dump) {
+    if d.bytes.len() > 0 { d.bytes[d.bytes.len() - 1] = '\n' } else { d.bytes.push('\n') }
+}
+fn Dump.maybe(mut d: Dump, value: Option<u32>) { if value is .Some(own) { d.n(own.to_u64()) } else { d.none() } }
+fn Dump.maybe_is(mut d: Dump, value: Option<[i32; 2]>) { if value is .Some(own) { d.is(own) } else { d.none() } }
+fn Dump.clip(mut d: Dump, value: Option<[i32; 4]>) { if value is .Some(own) { d.is(own) } else { d.none() } }
+fn Dump.picture(mut d: Dump, own: map.gui.files.PictureId) { if own == map.gui.files.PictureId.NONE { d.raw("none") } else if own == map.gui.files.PictureId.WHITE { d.raw("white") } else { d.n(own.at.to_u64()) } }
+
+/// What the words are looked up in.
+@derive(Copy)
+struct Seen { interface: view map.gui.files.Interface, art: view Art, layout: view map.gui.files.Layout }
+fn Dump.spot(mut d: Dump, interface: map.gui.files.Interface, own: map.gui.files.Spot) {
+    if !d.paths.contains(own) { d.paths.insert(own, interface.path(own)) }
+    let text = d.paths.get_cloned(own) ?? ""
+    d.t(text)
+}
+priv fn Dump.sprite(mut d: Dump, seen: Seen, own: map.gui.files.SpriteId) { if own.at.to_u64() < seen.art.sprites.len() { d.name(seen.art.sprites[own.at.to_u64()].name) } else { d.raw("no_sprite") } }
+/// The name of the text box that is so many elements behind a window, or none for another element.
+priv fn box_name(root: content.gui.native.Element, at: u64) -> Vec<u8> {
+    let left = at
+    name_at(root, mut left) ?? []
+}
+priv fn name_at(own: content.gui.native.Element, mut left: u64) -> Option<Vec<u8>> {
+    if left == 0 { return .Some(if own.kind is .TextSprite { own.name_bytes().to_vec() } else { [] }) }
+    for nested in own.nested() {
+        left -= 1
+        if name_at(nested, mut left) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+priv fn Dump.geometry(mut d: Dump, own: map.gui.files.Geometry) needs { sys.maths.C } {
+    d.fs(own.rect)
+    d.f(own.rotation)
+    d.fs(own.pivot)
+    d.fs(own.local)
+    for corner in own.corners() { d.fs(corner) }
+}
+priv fn Dump.source(mut d: Dump, seen: Seen, own: map.gui.files.InlineSource) {
+    match own {
+        .Sprite(sprite) => {
+            d.raw("s")
+            d.sprite(seen, sprite)
+        }
+        .Picture(picture) => {
+            d.raw("p")
+            d.picture(picture)
+        }
+    }
+}
+priv fn Dump.letters(mut d: Dump, letters: [map.gui.files.Letter]) {
+    d.n(letters.len())
+    for own in letters {
+        d.n(own.letter.to_u64())
+        d.fs(own.at)
+        d.fs(own.color)
+        d.picture(own.picture)
+        d.is(own.size)
+        d.fs(own.uv)
+    }
+}
+priv fn Dump.tiles(mut d: Dump, tiles: [map.gui.files.Tile]) {
+    d.n(tiles.len())
+    for own in tiles {
+        d.fs(own.rect)
+        d.fs(own.uv)
+    }
+}
+priv fn Dump.shading(mut d: Dump, seen: Seen, own: map.gui.files.Shading) {
+    let settles: map.gui.files.Settles = .Previous
+    if own.effect is .Some(effect) {
+        d.n(effect.at.to_u64())
+        d.raw(own.technique.name())
+        settles = map.gui.files.Pictures.settles<Art>(seen.art, effect, own.technique)
+    } else { d.none() }
+    // What has settled looks the same at any later time, so our layout may be older there than the Rust app's. A part without a technique of its
+    // own is drawn with the one before it, which tells for both.
+    if own.clocked && !own.changing(seen.art) { d.raw("still") } else { d.fs([own.since, own.animation, own.time]) }
+    d.b(own.clocked)
+    match settles {
+        .Previous => d.raw("previous")
+        .Refused => d.raw("refused")
+        .Program(found) => {
+            d.raw("program")
+            if found is .Some(at) { d.fs([at.after, at.per_clock, at.limit]) } else { d.none() }
+        }
+    }
+    d.b(own.changing(seen.art))
+}
+fn Dump.part(mut d: Dump, seen: Seen, own: map.gui.files.Part) needs { sys.maths.C } {
+    let layout = seen.layout
+    d.raw("part")
+    d.spot(seen.interface, own.path)
+    d.maybe(own.child)
+    d.maybe(own.background)
+    let point: Option<[f32; 2]> = .None
+    match own.kind {
+        .Sprite { sprite, geometry, uv, offsets, masked } => {
+            d.raw("Sprite")
+            d.sprite(seen, sprite)
+            d.geometry(geometry)
+            d.fs(uv)
+            d.fs(offsets)
+            d.b(masked)
+        }
+        .Tiles { sprite, tiles, native_origin, cornered } => {
+            d.raw("Tiles")
+            d.sprite(seen, sprite)
+            d.tiles(layout.tiles_of(tiles))
+            d.fs(native_origin)
+            d.b(cornered)
+        }
+        .MaskedFlag { sprite, flag, flag_coords, rect, native_origin } => {
+            d.raw("MaskedFlag")
+            d.sprite(seen, sprite)
+            d.picture(flag)
+            d.fs(flag_coords)
+            d.fs(rect)
+            d.fs(native_origin)
+        }
+        .Cell { picture, masking, uv, geometry } => {
+            d.raw("Cell")
+            d.picture(picture)
+            if masking is .Some(sprite) { d.sprite(seen, sprite) } else { d.none() }
+            d.fs(uv)
+            d.geometry(geometry)
+        }
+        .Progress { sprite, geometry, uv, state, colors, textured } => {
+            d.raw("Progress")
+            d.sprite(seen, sprite)
+            d.geometry(geometry)
+            for corner in uv { d.fs(corner) }
+            d.f(state)
+            for color in colors { d.fs(color) }
+            d.b(textured)
+        }
+        .Inline { source, rect, uv, modulate, projection, font_viewport } => {
+            d.raw("Inline")
+            d.source(seen, source)
+            d.fs(rect)
+            d.fs(uv)
+            d.fs(modulate)
+            d.fs(projection)
+            d.maybe_is(font_viewport)
+            point = .Some(layout.point(own, [rect[0], rect[1]]))
+        }
+        .Fan { sprite, centre, radius, rotation, weights } => {
+            d.raw("Fan")
+            d.sprite(seen, sprite)
+            d.fs(centre)
+            d.fs(radius)
+            d.f(rotation)
+            d.is(weights)
+            point = .Some(layout.point(own, centre))
+        }
+        .Animated { sprite, geometry, uv, offsets, records, masked } => {
+            d.raw("Animated")
+            d.sprite(seen, sprite)
+            d.geometry(geometry)
+            d.fs(uv)
+            d.fs(offsets)
+            d.raw(own.shading.technique.name())
+            d.b(masked)
+            d.n(records.len())
+            for record in layout.animations_of(records) {
+                d.picture(record.mask)
+                d.picture(record.picture)
+                for constant in record.constants { d.fs(constant) }
+                d.b(record.typed)
+            }
+        }
+        .TextSprite { sprite, bake, geometry, uv, offsets } => {
+            d.raw("TextSprite")
+            // A text box without a sprite has its own name there in the Rust app, which nobody looks up.
+            if sprite.at.to_u64() < seen.art.sprites.len() { d.sprite(seen, sprite) } else { d.name(box_name(seen.interface.window(own.path.window), own.path.at.to_u64())) }
+            d.geometry(geometry)
+            d.fs(uv)
+            d.fs(offsets)
+            let made = layout.bakes[bake.to_u64()]
+            d.is(made.size)
+            if made.background is .Some(source) {
+                d.source(seen, source)
+                d.tiles(layout.tiles_of(made.tiles))
+            } else { d.none() }
+            d.letters(layout.letters_of(made.letters))
+            d.n(made.border_color.to_u64())
+            d.n(made.inlined.len())
+            for inlined in layout.inlined_of(made) {
+                d.source(seen, inlined.source)
+                d.fs(inlined.rect)
+                d.fs(inlined.uv)
+            }
+            d.n(made.ends.len())
+            for end in layout.ends_of(made) {
+                d.n(end[0].to_u64())
+                d.n(end[1].to_u64())
+            }
+            d.shading(seen, made.shading)
+        }
+        .Text { font, letters, modulate, border_color, projection, font_viewport } => {
+            d.raw("Text")
+            d.name(map.gui.files.Pictures.font<Art>(seen.art, font).name)
+            let all = layout.letters_of(letters)
+            d.letters(all)
+            d.f(1.0)
+            d.fs(modulate)
+            d.n(border_color.to_u64())
+            d.fs(projection)
+            d.maybe_is(font_viewport)
+            if all.len() > 0 { point = .Some(layout.point(own, all[all.len() - 1].at)) }
+        }
+    }
+    let (scale, offset) = layout.moved(own)
+    d.f(scale)
+    d.fs(offset)
+    if layout.rect(own) is .Some(rect) { d.fs(rect) } else { d.none() }
+    if point is .Some(at) { d.fs(at) } else { d.none() }
+    d.clip(own.clip)
+    d.fs(own.color)
+    d.shading(seen, own.shading)
+    d.end()
+}
+priv fn Dump.holder(mut d: Dump, seen: Seen, own: map.gui.files.Holder) {
+    d.raw("holder")
+    d.spot(seen.interface, own.path)
+    d.maybe(own.child)
+    d.is(own.content)
+    d.fs(own.origin)
+    d.f(own.scale)
+    d.is(own.logical)
+    d.clip(own.clip)
+    d.f(own.opacity)
+    d.n(own.before.to_u64())
+    d.maybe_is(own.position)
+    d.end()
+}
+fn Dump.region_of(mut d: Dump, seen: Seen, own: map.gui.files.Region) {
+    d.raw("region")
+    d.spot(seen.interface, own.path)
+    if own.owner is .Some(owner) { d.spot(seen.interface, owner) } else { d.none() }
+    d.maybe(own.background)
+    if own.scroll is .Some((up, way)) {
+        d.b(up)
+        d.i(way)
+    } else { d.none() }
+    if own.slide is .Some(slide) {
+        d.b(slide.vertical)
+        d.is([slide.travel, slide.thumb, slide.dragged(5, [-10, 90]), slide.dragged(-1000, [3, 8])])
+    } else { d.none() }
+    d.fs(own.rect)
+    d.clip(own.clip)
+    d.b(own.disabled)
+    if seen.layout.hit_area(own, [0, 0]) is .Some(area) {
+        d.raw(match area.form { .Frame => "Frame", .Through => "Through", .Alpha => "Alpha" })
+        for origin in [[0i32, 0i32], [13i32, -7i32]] {
+            let .Some(hit) = seen.layout.hit_area(own, origin) else { continue }
+            let at = own.rect
+            if hit.bounds() is .Some(bounds) {
+                d.fs(bounds)
+                at = bounds
+            } else { d.none() }
+            for share in [[0.0f32, 0.0f32], [0.5f32, 0.5f32], [0.13f32, 0.87f32], [0.99f32, 0.3f32], [1.0f32, 1.0f32], [-0.2f32, 0.5f32]] { d.b(hit.contains(seen.art, [at[0] + at[2] * share[0], at[1] + at[3] * share[1]])) }
+        }
+    } else { d.none() }
+    d.end()
+}
+fn Dump.notes(mut d: Dump, all: [map.gui.files.Diagnostic]) {
+    for own in all {
+        d.raw("note")
+        d.t(own.path)
+        d.raw(own.kind.name())
+        d.t(own.detail)
+        d.end()
+    }
+}
+fn Dump.layout(mut d: Dump, seen: Seen) needs { sys.maths.C } {
+    let own = seen.layout
+    d.raw("layout")
+    d.is(own.size)
+    d.b(own.read_flags)
+    if own.pointed is .Some(at) {
+        d.spot(seen.interface, at.path)
+        d.b(at.down)
+    } else { d.none() }
+    if own.hovered is .Some(at) { d.spot(seen.interface, at) } else { d.none() }
+    if own.target is .Some(at) {
+        d.spot(seen.interface, at.path)
+        d.b(at.check_box)
+        d.b(at.checked)
+    } else { d.none() }
+    d.n(own.boxes.len())
+    for at in own.boxes { d.spot(seen.interface, at) }
+    d.n(own.parts().len())
+    d.n(own.holders.len())
+    d.n(own.regions.len())
+    d.end()
+    for part in own.parts() { d.part(seen, part) }
+    for holder in own.holders { d.holder(seen, holder) }
+    for one in own.regions { d.region_of(seen, one) }
+    d.notes(own.diagnostics)
+}
+/// Every declared sprite with the picture it names and its frames, or why nothing is shown of it.
+fn Dump.sprites(mut d: Dump, registry: content.gui.native.resources.Registry) {
+    registry.names().for_each { name => d.declared(registry, name) }
+    d.end()
+}
+priv fn Dump.declared(mut d: Dump, registry: content.gui.native.resources.Registry, name: [u8]) {
+    d.name(name)
+    let .Some(facts) = registry.sprite(name) else {
+        d.none()
+        return
+    }
+    let own = try content.gui.native.sprites.usable(facts)
+    match own {
+        .Ok((_, texture, frames)) => {
+            if texture is .Some(path) { d.t(path) } else { d.none() }
+            d.n(frames.to_u64())
+        }
+        .Err(refused) => d.t(refused.why)
+    }
+}
+fn Dump.refusals(mut d: Dump, all: [map.gui.files.Refusal]) {
+    for own in all {
+        d.raw("refused")
+        d.t(own.path)
+        d.raw(own.kind.name())
+        d.t(own.detail)
+        d.end()
+    }
+}
+fn Dump.held(mut d: Dump, interface: map.gui.files.Interface, all: [map.gui.files.Held]) {
+    d.n(all.len())
+    for own in all {
+        d.spot(interface, own.path)
+        d.b(own.shown)
+    }
+}

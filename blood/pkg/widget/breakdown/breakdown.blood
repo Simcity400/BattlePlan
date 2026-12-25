@@ -1,0 +1,242 @@
+/// A whole and its parts: as a bar with a list below it, as a ring, or as a mosaic of tiles. A part can be opened and is then the
+/// whole. This file has what breakdowns are made of, when they are refused, and what somebody has opened in one.
+namespace widget.breakdown
+
+@derive(Copy, Eq)
+pub enum Form { Parts, Ring, Mosaic }
+/// Its name among the views of a widget.
+pub fn Form.name(form: Form) -> str { match form { .Parts => "parts", .Ring => "ring", .Mosaic => "mosaic" } }
+
+/// Something beside the whole that does not count as a part of it.
+@derive(Eq)
+pub struct Outside { pub name: str, pub figure: value.Value<value.number.Fixed>, pub unit: str }
+/// `Status`: a word with a tone. `Amount`: a figure in the format of the whole, drawn as a bar too. `Of`: one figure of another.
+/// `Efficiency`: a share, drawn as a bar.
+@derive(Eq)
+pub enum DetailCell { Words(value.Value<value.Text>), Status(value.Value<value.Text>, widget.core.Tone), Amount(value.Value<value.number.Fixed>), Figure(value.Value<value.number.Fixed>), Of(value.Value<value.number.Fixed>, value.Value<value.number.Fixed>), Efficiency(value.Value<value.number.Fixed>) }
+@derive(Eq)
+pub struct DetailColumn { pub head: str, pub unit: Option<str> = .None }
+@derive(Eq)
+pub struct DetailRow { pub key: value.RowKey, pub cells: Vec<DetailCell> }
+@derive(Eq)
+pub struct DetailTable { pub title: str, pub columns: Vec<DetailColumn>, pub rows: Vec<DetailRow> }
+/// What was lost beside what was dealt out.
+@derive(Eq)
+pub struct DetailPair { pub left: str, pub right: str, pub taken: value.Value<value.number.Fixed>, pub dealt: value.Value<value.number.Fixed> }
+/// What stands below the parts of something that is opened, or in their place.
+@derive(Eq)
+pub enum Detail { Table(DetailTable), Pair(DetailPair) }
+
+/// All that is said of a breakdown besides its parts.
+@derive(Eq)
+pub struct Spec {
+    pub form: Form
+    pub title: str = ""
+    /// What the figures are, how they are written, and in which unit.
+    pub label: str
+    pub format: value.format.Format = .Integer
+    pub unit: Option<str> = .None
+    pub whole: value.Value<value.number.Fixed>
+    /// Whether shares and names stand on the parts themselves, and whether a ring has a list beside it.
+    pub has_labels: bool = true
+    pub has_legend: bool = false
+    /// Two breakdowns with the same `hierarchy` have the same parts below each other, and with the same `basis` the same whole.
+    pub hierarchy: str = ""
+    pub basis: str = ""
+    /// What is counted in the parts, and what the share of one of those is called.
+    pub count_label: Option<str> = .None
+    pub per_unit: Option<str> = .None
+    pub empty: Option<value.body.Empty> = .None
+    pub outside: Vec<Outside> = []
+    /// Details with the key of the part they belong to; those of the whole have an empty key.
+    pub details: Vec<(str, Detail)> = []
+    /// Where the legend of a mosaic is, and which parts a legend hides.
+    pub placed: widget.core.LegendAt = .Top
+    pub hidden: Vec<str> = []
+    pub holds: Vec<widget.core.OptionHold> = []
+}
+/// A part, below the part `parent` or at the top. `is_rest`: it stands for what is left and comes last. `title`: what the widget
+/// is called once the part is opened. `qualifiers`: what to add to its name, one after the other, until it differs from others.
+@derive(Eq)
+pub struct Part {
+    pub key: value.RowKey
+    pub parent: Option<value.RowKey> = .None
+    pub name: value.Value<value.Text>
+    pub figure: value.Value<value.number.Fixed>
+    pub paint: Option<widget.core.Paint> = .None
+    pub art: Option<value.Art> = .None
+    pub count: Option<value.Value<value.number.Fixed>> = .None
+    pub is_country: bool = false
+    pub title: Option<str> = .None
+    pub is_rest: bool = false
+    pub qualifiers: Vec<str> = []
+}
+/// The breakdown of one hour. Each part stands somewhere behind its parent, before the next one that is not below that.
+@derive(Eq)
+pub struct Breakdown { pub hour: i32, pub spec: Spec, pub parts: Vec<Part> }
+
+/// Stands between the keys of a part and of what is below it.
+pub const PATH: str = "\u{1f}"
+pub const NO_NAME: str = "The recording holds no name for this part."
+pub fn child_key(parent: str, key: str) -> value.RowKey { value.RowKey.of("$parent$PATH$key") }
+
+/// Why parts cannot be a breakdown. `row` and `column` say where.
+@derive(Eq)
+pub struct Refused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
+pub fn Breakdown.check(own: Breakdown) fails { Refused } {
+    if widget.heat.is_blank(own.spec.label) { fail Refused { why: "the breakdown's label is blank" } }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..own.parts.len() {
+        if at.lookup(own.parts[i].key.text) is .Some(_) { fail Refused { why: "two breakdown rows share the key ${game.text.quoted(own.parts[i].key.text)}", row: .Some(own.parts[i].key.clone()) } }
+        at.insert(own.parts[i].key.text.clone(), i)
+    }
+    let path: Vec<str> = []
+    for i in 0..own.parts.len() {
+        let part = own.parts[i]
+        if part.parent is .Some(parent) {
+            let column: Option<str> = .Some("parent")
+            let .Some(above) = at.lookup(parent.text) else { fail Refused { why: "row ${game.text.quoted(part.key.text)} names the parent ${game.text.quoted(parent.text)}, which the breakdown does not hold", row: .Some(part.key.clone()), column } }
+            if above < i { while !path.is_empty() && path[path.len() - 1] != parent.text { let _ = path.try_pop() } }
+            if above >= i || path.is_empty() { fail Refused { why: "row ${game.text.quoted(part.key.text)} is not listed under its parent ${game.text.quoted(parent.text)}", row: .Some(part.key.clone()), column } }
+        } else { path = [] }
+        path.push(part.key.text.clone())
+    }
+}
+/// The numbers of the details of a part, or of the whole.
+priv fn details_at(own: Breakdown, key: str) -> Vec<u64> { [i for i in 0..own.spec.details.len() if own.spec.details[i].0 == key] }
+priv fn has_detail(own: Breakdown, key: str) -> bool { own.spec.details.any({ detail => detail.0 == key }) }
+/// The options that hold nothing at what is opened now.
+pub fn Breakdown.held_options(own: Breakdown, opened: Opened) -> Vec<widget.core.HeldOption> {
+    let level: Option<str> = .None
+    for step in opened.path { match step { .Part(key) => level = .Some(key.text.clone()), .Other { parent, .. } => if parent is .Some(key) { level = .Some(key.text.clone()) } } }
+    let out: Vec<widget.core.HeldOption> = []
+    for hold in own.spec.holds {
+        let held = hold.held({ open => if level is .Some(key) { is_within(open.text, key) || is_within(key, open.text) } else { true } })
+        if held is .Some(option) { out.push(option.clone()) }
+    }
+    out
+}
+priv fn is_within(key: str, above: str) -> bool { key == above || key.starts_with("$above$PATH") }
+
+/// A step into a part, or into those that had no room of their own: all from the one at place `from` on.
+@derive(Eq)
+pub enum Step { Part(value.RowKey), Other { parent: Option<value.RowKey>, from: u16 } }
+/// Something that can be pointed at. `Unaccounted`: what the parts leave of their whole. `Legend`: an entry of a legend.
+@derive(Eq)
+pub enum Piece { Part(value.RowKey), Other { parent: Option<value.RowKey>, from: u16 }, Unaccounted(Option<value.RowKey>), Whole, Legend(str) }
+priv fn key_text(key: Option<value.RowKey>) -> str { if key is .Some(own) { own.text.clone() } else { "" } }
+/// Its name among the keys of marks, and its id in a legend.
+pub fn Piece.id(piece: Piece) -> str {
+    match piece {
+        .Part(key) => key.text.clone()
+        .Other { parent, from } => "~other:${key_text(parent)}:$from"
+        .Unaccounted(parent) => "~rest:${key_text(parent)}"
+        .Whole => "~whole"
+        .Legend(id) => "~legend:$id"
+    }
+}
+priv fn feed_parent(parent: Option<value.RowKey>, mut d: draw.marks.Digest) { if parent is .Some(own) { d.u64(1); d.text(own.text) } else { d.u64(0) } }
+/// The key of its place in the body. `is_cell`: the breakdown is that of a cell of a matrix.
+pub fn Piece.place(piece: Piece, is_cell: bool) -> draw.marks.Key {
+    let case: u64 = match piece { .Part(_) => 0, .Other { .. } => 1, .Unaccounted(_) => 2, .Whole => 3, .Legend(_) => 4 }
+    let d = widget.family.place_digest(if is_cell { 4 } else { case })
+    if is_cell { d.u64(case) }
+    match piece {
+        .Part(key) => d.text(key.text)
+        .Other { parent, from } => { feed_parent(parent, mut d); d.u16(from) }
+        .Unaccounted(parent) => feed_parent(parent, mut d)
+        .Whole => {}
+        .Legend(id) => d.text(id)
+    }
+    widget.family.finish_place(d)
+}
+/// The key of one of its marks.
+priv fn piece_key(kind: str, piece: Piece) -> draw.marks.Key { draw.marks.Key.of(("breakdown", kind.clone(), piece.id())) }
+
+/// The level that was laid out last, to know whether the next one goes on from it.
+@derive(Eq)
+priv struct SeenLevel { hour: i32, basis: str, hierarchy: str, form: Form, path: Vec<Step> }
+/// What was worked out once and can be used again: what `Given.tell` has told, and shades for the look with this number. Nothing
+/// of it was chosen by anybody, so two are always the same.
+@derive(Default)
+priv struct Memo { told: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, look: u64 = 0, shades: Shades = Shades { held: [] } }
+impl Eq for Memo { fn eq(a: Memo, b: Memo) -> bool { true } }
+/// What somebody has opened, and what goes on from hour to hour. Whoever keeps the widget keeps this beside it.
+///
+/// `root`: how many steps of the path belong to the widget itself, so that nobody goes back from there, and `label` what they
+/// lead to. `held`: so many steps stay although their part is gone.
+@derive(Eq, Default)
+pub struct Opened {
+    pub path: Vec<Step> = []
+    pub root: u64 = 0
+    pub label: Option<str> = .None
+    pub held: u64 = 0
+    pub is_legend_open: bool = false
+    /// The colours that parts without one of their own have, and the parts that are split in place.
+    priv colours: Vec<(str, u8)> = []
+    priv split: Vec<str> = []
+    priv seen: Option<SeenLevel> = .None
+    priv memo: Memo = Memo {}
+}
+/// Nothing is opened yet.
+pub fn Opened.new() -> Opened { Opened {} }
+/// All of it that somebody chose, for the stamp of the body.
+pub fn Opened.feed(opened: Opened, mut d: draw.marks.Digest) {
+    d.u64(opened.path.len())
+    for step in opened.path { feed_step(step, mut d) }
+    draw.marks.Keyed.feed((opened.root, opened.label.clone(), opened.is_legend_open), mut d)
+}
+priv fn feed_step(step: Step, mut d: draw.marks.Digest) { match step { .Part(key) => { d.u64(0); d.text(key.text) }, .Other { parent, from } => { d.u64(1); feed_parent(parent, mut d); d.u16(from) } } }
+/// One step back, unless this is the widget's own subject. Answers whether there was one; the list of the widget begins anew.
+pub fn Opened.back(mut opened: Opened) -> bool {
+    if opened.path.len() <= opened.root { return false }
+    let _ = opened.path.try_pop()
+    true
+}
+
+// Steps as they are saved with a page: `r:` a part, `o:` others from a place on, `n:` a name.
+
+priv const PART_MARK: str = "r:"
+priv const OTHER_MARK: str = "o:"
+priv fn saved_step(step: Step) -> str { match step { .Part(key) => "$PART_MARK${key.text}", .Other { parent, from } => "$OTHER_MARK$from:${key_text(parent)}" } }
+priv fn read_step(saved: str) -> Option<Step> {
+    if saved.starts_with(PART_MARK) { return .Some(.Part(value.RowKey.of("${saved[PART_MARK.len()..]}"))) }
+    if !saved.starts_with(OTHER_MARK) { return .None }
+    let rest = "${saved[OTHER_MARK.len()..]}"
+    let .Some(cut) = (try rest.find(":")).ok() else { return .None }
+    let .Some(from) = (try std.num.parse_u16(rest[..cut])).ok() else { return .None }
+    let parent = "${rest[cut + 1..]}"
+    .Some(.Other { parent: if parent.is_empty() { .None } else { .Some(value.RowKey.of(parent)) }, from })
+}
+priv fn read_steps(saved: [str]) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for own in saved { if read_step(own) is .Some(step) { out.push(step.clone()) } }
+    out
+}
+priv fn begins_with(path: [Step], first: [Step]) -> bool { path.len() >= first.len() && path[..first.len()].to_vec() == first.to_vec() }
+/// Where it stands, as it is saved: the steps, then their names.
+pub fn Opened.saved(opened: Opened, own: Breakdown) -> Vec<str> needs { value.missing.Met } {
+    let out = [saved_step(step) for step in opened.path]
+    for crumb in crumbs(own, tree_of(own), opened.path) { out.push("${widget.core.NAME_MARK}${crumb.name}") }
+    out
+}
+/// Takes a saved place as the widget's own subject. What was opened below it stays, if it is below it.
+pub fn Opened.set_root(mut opened: Opened, saved: [str]) {
+    let steps = read_steps(saved)
+    let label: Option<str> = .None
+    for own in saved { if own.starts_with(widget.core.NAME_MARK) { label = .Some("${own[widget.core.NAME_MARK.len()..]}") } }
+    let is_below = begins_with(opened.path, steps)
+    if opened.root == steps.len() && is_below && opened.label == label { return }
+    opened.root = steps.len()
+    opened.label = label
+    if !is_below { opened.path = steps }
+}
+/// Opens a saved place and holds it, if it is below the widget's own subject. Answers whether it is.
+priv fn hold_steps(mut opened: Opened, saved: [str]) -> bool {
+    let steps = read_steps(saved)
+    let own = opened.path.view_of()[..std.num.min(opened.root, opened.path.len())].to_vec()
+    if !begins_with(steps, own) { return false }
+    opened.held = steps.len()
+    opened.path = steps
+    true
+}

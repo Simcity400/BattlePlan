@@ -34,8 +34,27 @@ priv enum Expect { Signature, SignatureEnd, Length, Type(u32), Crc, Sequence, Da
 @derive(Copy, Eq)
 enum Seen { Nothing, Begin(u32), End(u32), Other, Image, ImageFlushed }
 
+/// What becomes of the picture's data.
+trait Sink {
+    /// Uses as much of `data` as there is room for, and says how much that was.
+    fn take(mut sink: Self, data: [u8]) -> u64 fails { Fault }
+    /// The data has ended. False when more comes of it once there is room.
+    fn finish(mut sink: Self) -> bool fails { Fault }
+}
+
+/// Passes over it.
+@derive(Copy)
+struct Ignored {}
+
+impl Sink for Ignored {
+    fn take(mut sink: Ignored, data: [u8]) -> u64 fails { Fault } { data.len() }
+    fn finish(mut sink: Ignored) -> bool fails { Fault } { true }
+}
+
 /// The file as the crate's `StreamingDecoder` walks through it.
 struct Stream {
+    /// Whether everything happens in the crate's order. That matters only for which of a file's faults is named.
+    strict: bool
     at: u64
     buffered: bool
     ignore_texts: bool
@@ -52,8 +71,6 @@ struct Stream {
     raw_room: u64
     /// The chunk's data is kept; otherwise it is only passed over.
     kept: bool
-    unpack: codec.deflate.Unpack
-    unpacking: bool
     header: Option<Header>
     palette: Option<Vec<u8>>
     transparent: Option<Vec<u8>>
@@ -66,11 +83,11 @@ struct Stream {
     has_profile: bool
 }
 
-fn Stream.new(how: Reading) -> Stream {
+fn Stream.new(how: Reading, strict: bool) -> Stream {
     Stream {
         at: 0, buffered: how.buffered, ignore_texts: how.ignore_texts, limit: how.limit, expect: .Signature, word: 0, word_bytes: 0
         chunk: 0, crc: 0, remaining: 0, raw: std.bytes.Bytes.new(), raw_room: 128, kept: true
-        unpack: codec.deflate.Unpack.new(false), unpacking: false, header: .None, palette: .None, transparent: .None, sequence: .None
+        strict, header: .None, palette: .None, transparent: .None, sequence: .None
         animated: false, has_image: false, image_may_come: true, frame_may_come: false, has_cicp: false, has_profile: false
     }
 }
@@ -78,15 +95,15 @@ fn Stream.new(how: Reading) -> Stream {
 fn Stream.read_header(mut s: Stream, bytes: [u8]) -> Header fails { Fault } {
     loop {
         if s.header is .Some(header) { return header }
-        let rows = Rows.none()
-        let _ = s.step(bytes, mut rows, false)?
+        let ignored = Ignored {}
+        let _ = s.step(bytes, mut ignored)?
     }
 }
 
 fn Stream.read_until_image(mut s: Stream, bytes: [u8]) fails { Fault } {
-    let rows = Rows.none()
+    let ignored = Ignored {}
     loop {
-        match s.step(bytes, mut rows, false)? {
+        match s.step(bytes, mut ignored)? {
             .Begin(chunk) => if chunk == IDAT || chunk == FDAT { return }
             .End(chunk) => if chunk == IEND { fail .Format("IDAT or fdAT chunk is missing.") }
             _ => {}
@@ -94,23 +111,18 @@ fn Stream.read_until_image(mut s: Stream, bytes: [u8]) fails { Fault } {
     }
 }
 
-/// Goes on in the picture's data and puts what it unpacks into `rows`. True once the data has ended.
-fn Stream.fill_rows(mut s: Stream, bytes: [u8], mut rows: Rows) -> bool fails { Fault } { s.step(bytes, mut rows, true)? == .ImageFlushed }
-
-fn Rows.none() -> Rows { Rows { data: [], previous: .None, spare: [], start: 0, filled: 0, available: 0, remaining: 0, shift_from: 0, step: 1, ended: false } }
-
 /// Reads until there is something to tell. It sees the file as far as the reader's buffer goes.
-fn Stream.step(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -> Seen fails { Fault } {
+fn Stream.step<S: Sink>(mut s: Stream, bytes: [u8], mut sink: S) -> Seen fails { Fault } {
     if s.at == bytes.len() { fail .Io(END_OF_FILE) }
     let end = if s.buffered { std.num.min((s.at / 8192 + 1) * 8192, bytes.len()) } else { bytes.len() }
     while s.at < end {
-        let seen = s.advance(bytes[..end], mut rows, fill)?
+        let seen = s.advance(bytes[..end], mut sink)?
         if seen != .Nothing { return seen }
     }
     .Nothing
 }
 
-priv fn Stream.advance(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -> Seen fails { Fault } {
+priv fn Stream.advance<S: Sink>(mut s: Stream, bytes: [u8], mut sink: S) -> Seen fails { Fault } {
     match s.expect {
         .Data => {
             if s.remaining == 0 {
@@ -136,7 +148,7 @@ priv fn Stream.advance(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -
         }
         .Image => {
             let count = std.num.min(s.remaining, bytes.len() - s.at)
-            let taken = if fill { s.unpack_into(bytes[s.at..s.at + count], mut rows)? } else { count }
+            let taken = Sink.take(mut sink, bytes[s.at..s.at + count])?
             s.crc = std.hash.crc32_from(s.crc, bytes[s.at..s.at + taken])
             s.at += taken
             s.remaining -= taken
@@ -155,7 +167,7 @@ priv fn Stream.advance(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -
                 s.at -= count
                 s.word_bytes -= count
                 s.word = if count == 4 { 0 } else { s.word >> (count * 8).to_u32() }
-                if fill && !s.finish_unpacking(mut rows)? { return .Image }
+                if !Sink.finish(mut sink)? { return .Image }
                 s.chunk = next
                 s.image_may_come = false
                 s.frame_may_come = false
@@ -377,8 +389,6 @@ priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
     let expected: u32 = if s.sequence is .Some(last) { last.wrapping_add(1) } else { 0 }
     if present != expected { fail out_of_order(expected, present) }
     s.sequence = .Some(present)
-    s.unpack = codec.deflate.Unpack.new(false)
-    s.unpacking = false
     s.frame_may_come = s.has_image
     if raw[24] > 2 { fail .Format("Invalid dispose op ${raw[24]}.") }
     if raw[25] > 1 { fail .Format("Invalid blend op ${raw[25]}.") }
@@ -391,9 +401,10 @@ priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
     if !inside || (!s.has_image && (x != 0 || y != 0 || width != header.width || height != header.height)) { fail .Format("Sub frame is out-of-bounds.") }
 }
 
-/// A colour profile is only unpacked, because its size counts against the limit.
+/// Nobody looks at a colour profile, only its size counts against the limit. That is taken for the largest it can be; the crate's own steps,
+/// which follow when it was too much, unpack it.
 priv fn Stream.take_profile(mut s: Stream) {
-    let raw = s.raw.view_of().to_vec()
+    let raw = s.raw.view_of()
     let at: u64 = 0
     loop {
         if at == raw.len() { return }
@@ -403,45 +414,16 @@ priv fn Stream.take_profile(mut s: Stream) {
         if byte == 0 { break }
     }
     if at == raw.len() || raw[at] != 0 { return }
-    let profile = codec.deflate.unpack_all(raw[at + 1..], s.limit) catch { codec.deflate.Corrupt { .. } => return }
+    let packed = raw[at + 1..]
+    if !s.strict {
+        s.limit -= std.num.min(s.limit, packed.len() * MOST_PACKED)
+        return
+    }
+    let profile = codec.deflate.unpack_all(packed, s.limit) catch { codec.deflate.Corrupt { .. } => return }
     if profile is .Some(profile) { s.limit -= profile.len() }
 }
 
-/// Unpacks a piece of the picture's data and returns how much of it was used.
-priv fn Stream.unpack_into(mut s: Stream, data: [u8], mut rows: Rows) -> u64 fails { Fault } {
-    if s.unpack.is_done() { return data.len() }
-    let end = std.num.min(rows.filled + GROWTH, rows.data.len())
-    let (taken, made) = s.unpack.read(data, mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
-        codec.deflate.Corrupt { what } => fail corrupt(what)
-    }
-    s.unpacking = true
-    rows.filled += made
-    if s.unpack.is_done() {
-        rows.available = rows.filled
-    } else if rows.filled > LOOKBACK {
-        rows.available = std.num.max(rows.available, rows.filled - LOOKBACK)
-    }
-    taken
-}
-
-/// Unpacks what is left once the data has ended. False when `rows` needs more room first.
-priv fn Stream.finish_unpacking(mut s: Stream, mut rows: Rows) -> bool fails { Fault } {
-    if !s.unpacking || s.unpack.is_done() || rows.filled == rows.data.len() { return true }
-    let end = rows.data.len()
-    let (_, made) = s.unpack.read([], mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
-        codec.deflate.Corrupt { what } => fail corrupt(what)
-    }
-    rows.filled += made
-    if s.unpack.is_done() {
-        rows.available = rows.filled
-        return true
-    }
-    if rows.filled != rows.data.len() { fail corrupt("InsufficientInput") }
-    if rows.filled > LOOKBACK { rows.available = std.num.max(rows.available, rows.filled - LOOKBACK) }
-    false
-}
-
-priv fn corrupt(what: str) -> Fault { .Format("Corrupt deflate stream. $what") }
+fn corrupt(what: str) -> Fault { .Format("Corrupt deflate stream. $what") }
 
 /// Colour and depth of the result.
 fn Stream.output_of(s: Stream, header: Header, how: Reading) -> Header {
@@ -477,7 +459,13 @@ fn Stream.change_for(s: Stream, header: Header, how: Reading) -> Change fails { 
     }
     let transparent: Vec<u8> = if s.transparent is .Some(bytes) { bytes.clone() } else { [] }
     let palette: Vec<u8> = if kind == .Palette || kind == .PaletteAlpha { s.whole_palette(transparent)? } else { [] }
-    Change { how: kind, step: header.filter_step(), depth: header.depth.to_u32(), transparent: move transparent, palette: move palette }
+    let step = header.filter_step()
+    let clear = std.u64.MAX
+    if plain && transparent.len() == step {
+        clear = 0
+        for i in 0..step { clear |= transparent[i].to_u64() << (8 * i) }
+    }
+    Change { how: kind, step, depth: header.depth.to_u32(), clear, palette: move palette }
 }
 
 /// Red, green, blue and alpha of all 256 numbers. Those that the file leaves out are black.

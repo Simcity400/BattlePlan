@@ -1,0 +1,22 @@
+/// OpenGL settings.
+namespace bgpu_types
+
+@derive(Copy, Eq) pub struct GlBackendOptions {
+    pub gles_minor_version: Gles3MinorVersion = .Automatic
+    pub fence_behavior: GlFenceBehavior = .Normal
+    pub debug_fns: GlDebugFns = .Auto
+}
+
+pub fn GlBackendOptions.default() -> GlBackendOptions { GlBackendOptions {} }
+
+@derive(Copy, Eq, Show) pub enum GlDebugFns { Auto, ForceEnabled, Disabled }
+pub fn GlDebugFns.default() -> GlDebugFns { .Auto }
+
+@derive(Copy, Eq, Hash, Show) pub enum Gles3MinorVersion { Automatic, Version0, Version1, Version2 }
+pub fn Gles3MinorVersion.default() -> Gles3MinorVersion { .Automatic }
+
+@derive(Copy, Eq, Show) pub enum GlFenceBehavior { Normal, AutoFinish }
+pub fn GlFenceBehavior.default() -> GlFenceBehavior { .Normal }
+
+pub fn GlFenceBehavior.is_auto_finish(b: GlFenceBehavior) -> bool { b is .AutoFinish }
+pub fn GlFenceBehavior.is_normal(b: GlFenceBehavior) -> bool { b is .Normal }

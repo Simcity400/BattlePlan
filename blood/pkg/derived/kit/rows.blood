@@ -12,8 +12,13 @@ pub struct Rows {
     refused: Option<str>
     /// The cells of the row that is given, and the numbers of its texts. Every row uses the same room.
     cells: record.rows.Cells
+    stood: Vec<Stood>
     texts: Vec<u32>
 }
+
+/// How one of the writer's own tables stood before the hour.
+@derive(Copy)
+struct Stood { table: record.tables.Table, status: record.columnar.section.Status, sampled: Option<i32> }
 
 /// The rows that a writer adds to a log and takes from it.
 struct Appends {
@@ -67,8 +72,8 @@ fn Names.forget(mut names: Names) {
     names.fresh.clear()
 }
 
-fn Rows.new(move lent: Vec<record.columnar.store.Lent>, move logs: Vec<Appends>, move names: Names) -> Rows {
-    Rows { lent, logs, names, statuses: [], fault: .None, refused: .None, cells: record.rows.Cells.new(), texts: [] }
+fn Rows.new(move lent: Vec<record.columnar.store.Lent>, move logs: Vec<Appends>, move names: Names, move stood: Vec<Stood>) -> Rows {
+    Rows { lent, logs, names, statuses: [], fault: .None, refused: .None, cells: record.rows.Cells.new(), texts: [], stood }
 }
 
 priv fn Rows.has_failed(out: Rows) -> bool { out.fault.is_some() || out.refused.is_some() }
@@ -88,6 +93,9 @@ pub fn Rows.text(mut out: Rows, text: [u8]) -> record.columnar.table.Value from 
     .Text(id)
 }
 
+/// The number of a text, for a row that is made later. Nothing when the numbers have run out: then the recording ends.
+pub fn Rows.text_id(mut out: Rows, text: [u8]) -> Option<u32> { if out.text(text) is .Text(id) { .Some(id) } else { .None } }
+
 /// The rows of one of the writer's own tables: those of the hour before, and the new ones of this hour. A changed row
 /// stands there as it was before.
 pub fn Rows.table(out: Rows, table: record.tables.Table) -> view record.columnar.table.Table from { out } {
@@ -95,6 +103,18 @@ pub fn Rows.table(out: Rows, table: record.tables.Table) -> view record.columnar
     assert at.is_some()
     out.lent[at ?? 0].rows()
 }
+
+priv fn Rows.stood_at(out: Rows, table: record.tables.Table) -> u64 {
+    let at = out.stood.find_index({ one => one.table == table })
+    assert at.is_some()
+    at ?? 0
+}
+
+/// How much of one of the writer's own tables was known before the hour.
+pub fn Rows.status(out: Rows, table: record.tables.Table) -> record.columnar.section.Status { out.stood[out.stood_at(table)].status }
+
+/// When it was last worked out before the hour.
+pub fn Rows.sampled(out: Rows, table: record.tables.Table) -> Option<i32> { out.stood[out.stood_at(table)].sampled }
 
 /// Gives a row by its cells, one for each column. Every row can be given once an hour.
 pub fn Rows.set(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: [record.columnar.table.Value]) {
@@ -115,8 +135,12 @@ pub fn Rows.set(mut out: Rows, table: record.tables.Table, key: uint.U128, cells
 }
 
 /// The same for a row in the type of its table.
-pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
+pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) { out.put_lacking(table, row, 0) }
+
+/// The same for a row of which the columns of `lacking` are not known, though its type can't say so.
+pub fn Rows.put_lacking<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, lacking: u64) {
     let (cells, texts) = out.take_row(table, row)
+    if lacking != 0 { for column in 0..cells.len() { if lacking >> column & 1 == 1 { cells.states[column] = .Unrecorded } } }
     let values = values_of(cells, texts)
     out.set(table, record.rows.Row.key(row), values)
     out.cells = move cells
@@ -127,7 +151,7 @@ pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, r
 pub fn Rows.append<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
     let (cells, texts) = out.take_row(table, row)
     let values = values_of(cells, texts)
-    out.append_cells(table, record.rows.Row.key(row), values)
+    out.append_row(table, record.rows.Row.key(row), values)
     out.cells = move cells
     out.texts = move texts
 }
@@ -188,7 +212,8 @@ priv fn Rows.log_for(mut out: Rows, table: record.tables.Table, what: str) -> Op
     .None
 }
 
-priv fn Rows.append_cells(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: [record.columnar.table.Value]) {
+/// Appends a row to a log by its cells, one for each column.
+pub fn Rows.append_row(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: [record.columnar.table.Value]) {
     let .Some(at) = out.log_for(table, "appended to") else { return }
     if cells.len() != out.logs[at].rows.columns.len() {
         out.fault = .Some("A ${table.name()} row of ${cells.len()} cells")

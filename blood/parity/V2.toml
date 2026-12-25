@@ -1,0 +1,42 @@
+unit = "V2"
+folders = ["pkg/derived/world", "pkg/derived/land", "pkg/derived/equipment", "pkg/derived/air", "pkg/derived/naval"]
+places = "as in V1.toml: REFERENCE is a worktree of the Rust app at the commit of blood-reference with blood/parity/V1/reference laid into it as the crate parity-v1, RECORDING a recording of the reference inputs, STACK its folder of mods and settings, CASE and OUT files of one's own. The two sides are V1's: `--writers V2` chooses the forty writers of this unit, `--writers all` those of both"
+rust = ["parity-v1 both RECORDING RUN FIRST HOURS SEED CASE OUT --writers V2", "parity-v1 answer CASE OUT"]
+build = "python tools/blood.py build parity_v1.main -o BIN/v2.exe"
+blood = ["v2.exe answer CASE OUT"]
+compare = ["python blood/parity/V1/compare.py RUST OURS", "python blood/parity/V2/wrong.py judge LETTER RUST OURS"]
+inputs = "The Rust side reads the recorded hours of a recording, not the derived rows that it holds, and writes them as a case; `both` answers the case in the same go, with the definitions of the game that a case can't hand to Rust (areas, regions, what sub-units need, the weather). Tables that writers of other units make are worked out by the pinned Rust writers. Both sides feed their writers with the case."
+
+[[case]]
+kind = "rows"
+part = "plain"
+inputs = "seed 0: the hours as they were recorded, of whole runs of long8, loads8, fixture8 and the modded uk8"
+compares = "after every hour each table that the forty writers make, when anything of it changed: status with its reason, the age of its reading, how many rows came, went, changed and were named, and a digest of these rows with all their cells and texts; every 500 hours a digest of the whole table; every 100 hours the state that the writers save, byte for byte, and its size for each writer"
+
+[[case]]
+kind = "rows"
+part = "noise"
+inputs = "seeds from 1: the same hours, with tables that are missing, unavailable, read in part or not read for a while, rows written again with the same values, hours left out, new runs and loads in between, resumes, and definitions of the game that come or go in the middle of a run"
+compares = "as `plain`; after a load and a resume too"
+
+[[case]]
+kind = "rows"
+part = "wild"
+inputs = "seeds from 1000: besides, cells take the value of another row of their table, and rows go"
+compares = "as `plain`: what the writers make of tables that don't fit together, and with which words they stop. Also with `--writers NAME`, one writer alone"
+
+[[case]]
+kind = "rows"
+part = "extreme"
+inputs = "seeds from 2000: besides, 32-bit and 64-bit numbers become the smallest, the largest, half of these, -1 or 0"
+compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses"
+
+[[case]]
+kind = "refusals"
+inputs = "at every resume the saved state of all writers, 400 times with one byte changed"
+compares = "whether the writers take it, and else the words with which they refuse it"
+
+[[case]]
+kind = "scenes"
+inputs = "six scenes of hours made by hand in blood/pkg/derived/scenes, for rules that recorded hours seldom or never reach: army, naval, repairs_moved, truce, air_witnesses, naval_zero. The last shows the hour in which the country 0 first plays a part and the recorded wars of the others begin to count"
+compares = "as V1's scenes"

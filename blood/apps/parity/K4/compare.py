@@ -31,20 +31,15 @@ def touched(lines):
     return {line.split()[1]: line.split()[2:] for line in lines if line.startswith("touched ")}
 
 
-# Watches with one key: "it" and "all of it" are the same.
 ONE = {"Wars", "WorldTension", "LeaderIdeologies", "CountryNames", "IntelNetworks", "Weather", "TimedResources", "AirClears", "RoleCensus", "CharacterRoster", "Scientists", "OrganisationPolicies", "GameFog", "ProvinceNames", "RegionAccess"}
-# Ours looks a second time, after the game's function, whoever was named before it; today's app does so only when there were two or the name may change.
 AGAIN = {"CountryStability", "CountryStabilityLines", "CountryResearch", "CountryTechnologies", "CountryFocuses", "CountryProjects", "CountryAppearances", "CountryCounters", "CountryVisibility"}
 LOOKS_AGAIN = {"a29290", "a28770", "d8ea80", "d8e930", "f60170", "f5ffe0", "f5f820", "f60950", "f5ca80", "f60650", "dabf10"}
-# These compare what stood there before and after. When it couldn't be read before, ours names the country a second time after the function.
 LOOKS_AGAIN |= {"f615c0", "1175010", "1c7d5e0"}
 ENGAGEMENTS = {"147d030", "147f390", "16b4740", "11dcfb0", "c0e940", "c0c660"}
 
 
-# Where the app taps what a track gains in a day: it names the track (domain 3) and track 0 (domain 2).
 GAINS = {"104c825", "104c82c"}
 GAIN = "what a track gains, for the daily hook of its status to tell"
-# The part `.StatusFolders` of a status (`doctrines.part`).
 FOLDERS = 10 << 56
 
 
@@ -61,11 +56,9 @@ def covers(a, b):
 def allowed(name, a, b, one, calls, whose, folders):
     """The rule by which ours may differ, or None. No rule lets ours touch fewer rows than today's app does."""
     if name in ("PoliticsStructure", "Popularities") and a == ["0"] and b:
-        # The capital and the daily update touch nothing but politics, so the player says whose they are (`whose`).
         named = one.get("CountryStability", []) + whose
         if "every" in named or "-" in named:
             named = ["every"]
-        # More than one call, or a look before and after the function, may name more countries than touch this watch. Nobody may touch all while every call has its country.
         is_right = b == named or len(calls) + len(whose) > 1 and covers(b, named)
         return "by country, where the app has one mark for all" if is_right else None
     if name in ONE and {tuple(a), tuple(b)} == {("0",), ("every",)}:
@@ -150,7 +143,7 @@ def judge(theirs, ours, ahead):
     if two.get("Popularities") != ["every"] and not shares <= set(two.get("Popularities", [])):
         yield f"the daily update of politics doesn't tell that the shares of {' '.join(sorted(shares))} are new", "Popularities shares", "missing", None
     a, b = ([line for line in lines if not line.startswith("touched ")] for lines in (theirs, ours))
-    if ahead[0] is None:  # after a strike within a strike, whose numbers the app has counted but not told: from the next one on they go side by side again
+    if ahead[0] is None:
         firsts = [next((int(line.split()[1]) for line in lines if line.startswith("strike ") and line.split()[1].isdigit()), None) for lines in (a, b)]
         if None not in firsts:
             ahead[0] = firsts[0] - firsts[1]

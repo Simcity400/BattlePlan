@@ -1,6 +1,6 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png inflate picture jpeg wave ogg madeogg pixels encode memory
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png far profile even inflate picture jpeg wave ogg madeogg pixels encode memory
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
@@ -164,6 +164,83 @@ def png_cases(rng):
     for i in range(400):
         data = random_png(rng, extra=[(rng.choice([b"tEXt", b"iCCP", b"eXIf", b"zTXt"]), b"name\0\0" + zlib.compress(bytes(rng.randrange(3000))) + bytes(rng.randrange(700)))])
         yield "png", rng.choice(READINGS) + f",limit={rng.choice([0, 1, 60, 128, 200, 256, 300, 512, 1000, 1500, 5000, 100000])}", made(f"png/limit-{i}.png", data), "-"
+
+
+def far(rng):
+    """Larger pictures with two faults: a filter that isn't one, and after it a stream that breaks. How far apart they are decides which
+    one the crate names, because it unpacks eight KiB at a time and looks at a row once 32 KiB lie behind it."""
+    for i in range(600):
+        width, height = rng.randrange(20, 300), rng.randrange(60, 400)
+        size, total = 4 * width + 1, (4 * width + 1) * height
+        raw = bytearray(b"".join(bytes([rng.randrange(5)]) + rng.randbytes(20) * (width // 5) + bytes(width % 5 * 4) for _ in range(height)))
+        row = rng.randrange(height)
+        raw[row * size] = rng.randrange(5, 256)
+        ends = min(total, max(0, row * size + rng.choice([rng.randrange(-20_000, 100_000), rng.randrange(-9000, 9000), 32_768 + rng.randrange(-9000, 9000)])))
+        pack = zlib.compressobj(rng.choice([0, 1, 6, 9]), zlib.DEFLATED, 15)
+        body = pack.compress(bytes(raw[:ends])) + pack.flush(zlib.Z_FULL_FLUSH) + rng.choice([b"\x07", b"\x01\0\0\0\0", b"\x05" + bytes(40)])
+        piece = rng.choice([len(body), 100, 8192, 5000])
+        out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        for at in range(0, len(body), piece): out += chunk(b"IDAT", body[at:at + piece])
+        yield "png", rng.choice(["-", "expand,alpha", "check", "strip,buffered"]), made(f"far/{i}.png", out + chunk(b"IEND", b"")), "-"
+
+
+def profile(rng):
+    """Whole pictures behind a colour profile that doesn't unpack: the crate drops the profile and reads the picture."""
+    for i in range(300):
+        raw = b"".join(rng.choice([rng.randbytes(8), b"profile "]) for _ in range(rng.choice([1, 20, 300, 6000])))
+        body = bytearray(zlib.compress(raw, rng.choice([0, 1, 6, 9])))
+        how = rng.randrange(5)
+        if how == 0: del body[rng.randrange(1, len(body)):]
+        elif how == 1: body[-1] ^= 1
+        elif how == 2: body = body[:2] + rng.randbytes(rng.randrange(1, 60))
+        elif how == 3: body[0] = 0
+        elif how == 4:
+            for _ in range(3): body[rng.randrange(2, len(body))] ^= 1 << rng.randrange(8)
+        data = random_png(rng, extra=[(b"iCCP", b"name\0\0" + bytes(body))])
+        yield "png", rng.choice(READINGS), made(f"profile/{i}.png", data), "-"
+
+
+def even(rng):
+    """Pictures with much of one colour or of the same row, as frames, overlays and icons in empty room have it. Some have a whole colour
+    profile and about as much room as that needs, some break near their end."""
+    for i in range(1500):
+        color = rng.choice([0, 2, 3, 4, 6, 6, 6])
+        depth = rng.choice({0: [1, 2, 4, 8, 16], 2: [8, 8, 16], 3: [1, 2, 4, 8, 8], 4: [8, 16], 6: [8, 8, 8, 16]}[color])
+        width, height = rng.choice([(rng.randrange(1, 30), rng.randrange(1, 20)), (rng.randrange(1, 260), rng.randrange(1, 260)), (rng.randrange(200, 700), rng.randrange(100, 400))])
+        interlaced = rng.random() < 0.1
+        size = lambda w: (w * SAMPLES[color] * depth + 7) // 8
+        sizes = [size(width)] * height
+        if interlaced:
+            sizes = []
+            for dx, x, dy, y in PASSES:
+                w, h = (width - x + dx - 1) // dx if width > x else 0, (height - y + dy - 1) // dy if height > y else 0
+                if w: sizes += [size(w)] * h
+        step = max(1, SAMPLES[color] * depth // 8)
+        ground = rng.choice([bytes(step), b"\xff" * step, rng.randbytes(step), rng.randbytes(size(width))])
+        first, last = sorted(rng.randrange(len(sizes) + 1) for _ in range(2))
+        left, right = sorted(rng.randrange(size(width) + 1) for _ in range(2))
+        letters, filters = rng.choice([2, 20, 256]), rng.choice([[0], [2], [1], [4], [0, 2], [0, 1, 2, 3, 4]])
+        rows = []
+        for y, wide in enumerate(sizes):
+            row = bytearray((ground * (wide // len(ground) + 1))[:wide])
+            if first <= y < last: row[left:right] = bytes(rng.randrange(letters) for _ in row[left:right])
+            rows.append(bytes([rng.choice(filters)]) + row)
+        pack = zlib.compressobj(rng.choice([1, 6, 9, 9]), zlib.DEFLATED, rng.choice([9, 12, 15, 15]), rng.choice([1, 8, 9]), rng.choice([0, 0, 0, 3, 4]))
+        body = bytearray(pack.compress(b"".join(rows)) + pack.flush())
+        hurt, options = rng.random(), rng.choice(READINGS[:-1])
+        if hurt < 0.12: body[max(0, len(body) - 1 - rng.randrange(40))] ^= 1 << rng.randrange(8)
+        elif hurt < 0.18: del body[max(1, len(body) - rng.randrange(1, 40)):]
+        out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, interlaced))
+        if rng.random() < 0.3:
+            told = rng.randbytes(rng.choice([10, 300])) * rng.randrange(1, 60)
+            packed = b"name\0\0" + zlib.compress(told)
+            out += chunk(b"iCCP", packed)
+            if rng.random() < 0.6: options += f",limit={max(0, len(told) + size(width) * rng.choice([1, 1, 2, 4]) + max(0, len(packed) - 128) + rng.choice([rng.randrange(-3, 4), rng.randrange(-300, 300)]))}"
+        if color == 3: out += chunk(b"PLTE", rng.randbytes(3 << depth))
+        if rng.random() < 0.3: out += chunk(b"tRNS", (ground * 6)[:{0: rng.choice([2, 2, 3, 4]), 2: rng.choice([6, 6, 7])}.get(color, 1 << min(depth, 8))])
+        piece = rng.choice([len(body), len(body), 100, 8192, 31])
+        for at in range(0, len(body), piece): out += chunk(b"IDAT", bytes(body[at:at + piece]))
+        yield "png", options, made(f"even/{i}.png", out + chunk(b"IEND", b"")), "-"
 
 
 def inflate(rng):
@@ -519,7 +596,7 @@ def memory(rng):
         yield "lz4", "-", path, "-"
 
 
-CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "far": far, "profile": profile, "even": even, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:

@@ -43,7 +43,7 @@ pub fn Writer.settle(mut writer: Writer, floor: u64) -> bool needs { Writing } f
     let unpacker = record.file.Unpacker.open()
     let done = try writer.move_down(moving, mut unpacker)
     unpacker.close()
-    (move done)?
+    writer.or_shut(move done)?
 }
 
 priv fn Writer.move_down(mut writer: Writer, moving: Moving, mut unpacker: record.file.Unpacker) -> bool needs { Writing } fails { NotWritten } {
@@ -74,7 +74,7 @@ priv fn Writer.move_down(mut writer: Writer, moving: Moving, mut unpacker: recor
         if part == 0 { finals = plan.end - moving.from }
         if part == 1 { pieces = plan.end - moving.from }
     }
-    let settled = SettledTo { settled: moving.from + finals, pieces: moving.from + std.num.max(finals, pieces), hours, revision: writer.revision + 1, moving: .None }
+    let settled = SettledTo { settled: moving.from + finals, pieces: moving.from + std.num.max(finals, pieces), hours, revision: writer.newest.number + 1, moving: .None }
     writer.finish_move(plan, settled, moving.dead)?
 }
 
@@ -215,7 +215,7 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: Settled
         directories.push(directory)
     }
     let list: Option<record.file.Extent> = if finished.is_empty() { .None } else { .Some(writer.plan_write(encode_run_list(finished), ends, mut plan)?) }
-    let root = encode_root(record.file.Root { revision: writer.revision + 1, facts: facts.clone(), forms: writer.forms.clone(), finished: list, open: open.clone(), named: named.clone() })
+    let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: facts.clone(), forms: writer.forms.clone(), finished: list, open: open.clone(), named: named.clone() })
     let end = plan.end + root.len() + record.file.FOOTER_BYTES
     if end > dead { return false }
     writer.file.flush()?
@@ -240,7 +240,7 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: Settled
     writer.finished = finished
     writer.finished_list = list
     writer.is_list_old = false
-    writer.revision += 1
+    writer.newest = record.file.RevisionPlace { number: writer.newest.number + 1, length: end, digest: record.file.digest_of(root) }
     true
 }
 
@@ -257,7 +257,8 @@ priv fn Writer.copy_down(mut writer: Writer, copies: [Copying]) needs { Writing 
         let at: u64 = 0
         while at < copy.count {
             let count = std.num.min(copy.count - at, COPIED)
-            writer.file.write_at(copy.to + at, writer.file.read(copy.from + at, count)?)?
+            let bytes = writer.file.read(copy.from + at, count)?
+            writer.file.write_at(copy.to + at, bytes)?
             at += count
         }
     }

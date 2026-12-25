@@ -1,5 +1,3 @@
-/// What K4 puts on top of E11's made-up game: memory that is made up at the moment when somebody reads it first, a game's functions that change
-/// what was read, and the script that tells our side of it.
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
@@ -11,7 +9,6 @@ pub struct Play {
     pub text: String,
     rooms: Vec<u64>,
     asked: HashMap<usize, Vec<u64>>,
-    /// Whose opinion it is stands in the opinion of one country of another from the moment it is made. The fifteen functions that change one part of it are under way at these places.
     pub settled: Vec<u64>,
     pub now: usize,
     lines: Vec<(String, Vec<u64>)>,
@@ -19,7 +16,6 @@ pub struct Play {
     pub refuses: bool,
     pub asked_for: u64,
 }
-/// No callback of today's reads more often in one step.
 const MOST: u64 = 5_000_000;
 thread_local! { static PLAY: RefCell<Option<Play>> = const { RefCell::new(None) }; }
 pub fn with<R>(f: impl FnOnce(&mut Play) -> R) -> R { PLAY.with_borrow_mut(|play| f(play.as_mut().unwrap())) }
@@ -42,7 +38,6 @@ pub fn begin(base: usize, seed: u64) {
     PLAY.set(Some(play));
 }
 
-/// What a loss of aircraft and a battle need beside E11's game: what a country has lost over a region today, a wing whose kind is known, and combats with two sides.
 fn more(w: &mut World) {
     use engine_native::{cland_combat, cland_combatant, cnaval_combat, cnaval_combatant, cstrategic_air, cstrategic_region, csub_unit_definition};
     use engine_native_parts::{cair_wing_layout, cair_wing_pool, cland_border_war_combat, cland_border_war_combatant, cloop_history_layout as history_at, loop_history_record_fields as record_at, loop_history_window as window_at};
@@ -121,7 +116,6 @@ impl Play {
     fn make_up(&mut self, address: u64, len: usize) -> bool {
         let last = address + len as u64 - 1;
         if !self.is_blank(address) || !self.is_blank(last) {
-            // Something may be laid there later. For whoever has asked before, it stays out of reach.
             for word in address / 8..=last / 8 { self.gone.insert(word * 8); }
             return false
         }
@@ -179,7 +173,6 @@ impl Play {
             _ => self.w.number(),
         }
     }
-    /// Any object of the game.
     pub fn object(&mut self) -> u64 {
         let s = &self.w.s;
         let all = [&s.countries, &s.diplomacies, &s.politics, &s.provinces, &s.states, &s.buildings, &s.wings, &s.airs, &s.armies, &s.guns, &s.variants, &s.pools, &s.reserves, &s.technologies, &s.areas, &s.parties].map(Clone::clone);
@@ -189,7 +182,6 @@ impl Play {
     pub fn below(&mut self, end: u64) -> u64 { self.w.below(end) }
     pub fn one_in(&mut self, n: u64) -> bool { self.w.one_in(n) }
     pub fn site(&self, place: usize) -> u64 { self.w.site(place) }
-    /// A site that the callback has asked for: it may well be the class that it looks for.
     pub fn asks(&mut self, site: usize) {
         let known = self.asked.entry(self.now).or_default();
         if known.len() < 12 && !known.contains(&(site as u64)) { known.push(site as u64) }
@@ -211,7 +203,6 @@ impl Play {
         }.clone();
         self.w.pick(&from)
     }
-    /// The words of one of E11's calls that begins like this, without what it was looked for by.
     pub fn line(&mut self, name: &str, first: Option<u64>) -> Option<Vec<u64>> {
         let some: Vec<usize> = (0..self.lines.len()).filter(|&i| self.lines[i].0 == name && first.is_none_or(|first| self.lines[i].1.first() == Some(&first))).collect();
         if some.is_empty() { return None }
@@ -221,9 +212,7 @@ impl Play {
     }
     pub fn say(&mut self, line: String) { self.text += &line; self.text.push('\n') }
 
-    /// What was read since the game's function was called last.
     pub fn forget_reads(&mut self) { self.reads.clear() }
-    /// The game's function changes some of what was read.
     pub fn change(&mut self, by: Option<u64>) {
         let reads = std::mem::take(&mut self.reads);
         if reads.is_empty() || !self.is_changing && by.is_none() { return }

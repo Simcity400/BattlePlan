@@ -1,8 +1,3 @@
-//! The Rust side of unit K4: today's own callbacks, played with made-up games. `scene.rs` makes the games and `reference.py` lays the doors.
-//!
-//! changes made GAME FIRST COUNT STEPS INPUT OUT | changes day GAME TRACE INPUT OUT MARKS WALKS
-//!
-//! INPUT is for our side (`main.blood` says what stands in it), OUT what was touched and told after each step.
 #![allow(warnings)]
 mod cost;
 mod day;
@@ -16,10 +11,8 @@ use engine_events::event_feed_sites::provenance;
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet, HashMap}, error::Error, io::Write as _};
 use world::with;
 
-/// What the hooks of other units say to these observers, in the words of today's app: their functions are called here as those hooks call them. The number of the line, from 1, stands for the site.
 const OTHERS: [&str; 17] = ["country_reset", "focus", "daily_politics", "diplomacy", "civil_war", "decision", "targeted_decision", "decision_timeout", "scripted_diplomacy", "on_action", "holder", "group_deleted", "history", "base_deleted",
     "land_destruction", "wing_destruction", "army_loss"];
-/// Collector-politics (`entry_body`, `entry_forward`), collector-division-templates, collector-ship-models and collector-equipment-destruction.
 unsafe fn other(index: usize, args: [usize; 8], caller: usize) -> usize {
     use observers::{country_input_changes::{Forward, forwarded}, nuclear_strikes, war_provenance::PoliticsScope};
     let a = args[0];
@@ -73,7 +66,6 @@ unsafe fn other(index: usize, args: [usize; 8], caller: usize) -> usize {
 const SET_STATE_OWNER: usize = 0xa2_9290;
 type Function = unsafe extern "system-unwind" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize;
 
-/// A callback of a hook: where it stands in the reference build, and what is known of it.
 struct Hook { module: &'static str, index: usize, site: usize, callback: usize, receiver: String }
 
 macro_rules! modules {
@@ -97,7 +89,6 @@ fn hooks() -> (Vec<Hook>, HashMap<usize, &'static str>) {
         "territory" observers::territory_changes, "bases" observers::air_base_carry_changes, "wings" observers::wing_changes, "preferences" observers::wing_preferences, "world" observers::world_input_changes, "doctrines" observers::doctrine_changes,
         "opinions" observers::opinion_changes, "fleets" observers::fleet_region_changes, "relations" collector_air_relations::relation_changes, "parties" collector_governance::party_leader_changes,
         "buildings" collector_construction::building_changes, "roles" collector_characters::advisor_changes);
-    // `DeployWing` marks nothing: it only keeps readers away while it runs, which the gate does for us.
     hooks.retain(|hook| hook.module != "preferences" || hook.index != 0);
     for (module, callbacks) in [("strikes", observers::nuclear_strikes::parity::callbacks()), ("engagements", observers::combat_engagement_refreshes::parity::callbacks())] {
         hooks.extend(callbacks.into_iter().enumerate().map(|(index, (site, callback))| Hook { module, index, site, callback, receiver: String::new() }));
@@ -133,7 +124,6 @@ fn playing() -> &'static Playing { unsafe { &*(*PLAYING.get().unwrap() as *const
 
 static IS_COST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static IS_DAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The game's function: it changes some of what the hook has looked at, calls others that are hooked, and gives something back.
 unsafe extern "system-unwind" fn original() -> usize {
     if IS_COST.load(std::sync::atomic::Ordering::Relaxed) { return 0 }
     if IS_DAY.load(std::sync::atomic::Ordering::Relaxed) { return day::original() }
@@ -157,7 +147,6 @@ unsafe extern "system-unwind" fn original() -> usize {
         result as usize
     })
 }
-/// The keys of `WingPlaces` that today's callbacks have used, and ours for the same.
 static PLACES: std::sync::Mutex<BTreeMap<u64, u64>> = std::sync::Mutex::new(BTreeMap::new());
 fn places() -> HashMap<u64, u64> { PLACES.lock().unwrap().clone().into_iter().collect() }
 thread_local! {
@@ -165,7 +154,6 @@ thread_local! {
     static RESULT: Cell<u64> = const { Cell::new(0) };
     static HIT: Cell<u64> = const { Cell::new(0) };
 }
-/// A building that was hit: levels and what a level has left.
 fn damage(play: &mut world::Play, hook: &Hook) {
     if (hook.module != "bombing" && hook.site != 0x116_3a90) || play.one_in(5) { return }
     let building = HIT.get();
@@ -173,7 +161,6 @@ fn damage(play: &mut world::Play, hook: &Hook) {
     play.put(building + 0x42, &healthy.to_le_bytes());
     play.put(building + 0x48, &partial.to_le_bytes());
 }
-/// Which hooked function this one calls.
 fn inside(play: &mut world::Play, hooks: &[Hook], outer: Option<usize>) -> Option<usize> {
     let all = |play: &mut world::Play, module: &str, some: &[usize]| { let of: Vec<usize> = (0..hooks.len()).filter(|&i| hooks[i].module == module && (some.is_empty() || some.contains(&hooks[i].index))).collect(); Some(of[play.below(of.len() as u64) as usize]) };
     let site = outer.map_or(0, |which| hooks[which].site);
@@ -212,7 +199,6 @@ impl Playing {
         });
         result
     }
-    /// The same with a callback that does nothing, for the cost of the way to it.
     fn run_nothing(&self, which: usize, args: [u64; 8], caller: u64, tags: [u64; 2]) -> usize {
         let hook = &self.hooks[which];
         self.note_places(hook, args);
@@ -229,7 +215,6 @@ impl Playing {
             }
         }
     }
-    /// The callback alone.
     fn run(&self, which: usize, args: [u64; 8], caller: u64, tags: [u64; 2]) -> usize {
         let hook = &self.hooks[which];
         self.note_places(hook, args);
@@ -246,7 +231,6 @@ impl Playing {
             }
         }
     }
-    /// Today's keys for where a wing is are addresses of fields, ours are the object's address and a small number.
     fn note_places(&self, hook: &Hook, args: [u64; 8]) {
         use engine_mutations::air_wing_equipment_mutations as wings;
         if hook.module != "wings" || hook.index < 6 { return }
@@ -266,7 +250,6 @@ impl Playing {
     }
 }
 
-/// What the function is called with: something that fits where it is known what does, or else anything.
 fn arguments(play: &mut world::Play, hook: &Hook, base: usize) -> ([u64; 8], u64, [u64; 2]) {
     let mut args = [0; 8];
     for arg in &mut args {
@@ -358,7 +341,6 @@ fn put_game(to: &mut impl std::io::Write, pages: &pages::Pages, list: &str) -> s
     to.write_all(list.as_bytes())
 }
 
-/// What the step has touched, by the names and keys of our watches.
 struct Answers { watches: HashMap<usize, &'static str>, unknown: BTreeMap<usize, u64>, counts: [u64; 4], hour: BTreeMap<String, Option<BTreeSet<u64>>> }
 fn counts() -> [u64; 4] {
     let ([intelligence, weather], [timed, clears]) = (observers::country_input_changes::parity::counts(), observers::raid_changes::parity::counts());
@@ -416,7 +398,6 @@ impl Answers {
         self.go_on(hour);
         (count, is_every)
     }
-    /// The next hour begins, for the books of events. An hour that was refused makes today's collector give up the next one as well, so it goes on three times.
     fn go_on(&self, hour: i32) {
         for hour in hour * 3..hour * 3 + 3 {
             observers::air_losses::parity::hour(hour);
@@ -432,7 +413,6 @@ unsafe extern "system" {
     fn AddVectoredExceptionHandler(first: u32, handler: unsafe extern "system" fn(*const [*const u64; 2]) -> i32) -> usize;
     fn GetModuleHandleW(name: *const u16) -> usize;
 }
-/// Says where a callback has read memory that isn't the game's.
 unsafe extern "system" fn crashed(about: *const [*const u64; 2]) -> i32 {
     let record = unsafe { (*about)[0] };
     let (code, at, from, to) = unsafe { (*record as u32, *record.add(2), *record.add(4), *record.add(5)) };

@@ -1,0 +1,44 @@
+/// Direct3D 12 and Vulkan settings.
+namespace bgpu_types
+
+/// Forces a shader model, which the caller promises the adapter supports.
+@derive(Copy, Eq) pub struct ForceShaderModelToken { priv inner: Option<DxcShaderModel> = .None }
+
+pub fn ForceShaderModelToken.default() -> ForceShaderModelToken { ForceShaderModelToken {} }
+pub fn ForceShaderModelToken.with_shader_model(sm: DxcShaderModel) -> ForceShaderModelToken { ForceShaderModelToken { inner: .Some(sm) } }
+pub fn ForceShaderModelToken.get(t: ForceShaderModelToken) -> Option<DxcShaderModel> { t.inner }
+
+@derive(Copy, Eq, Show) pub enum Dx12AgilitySDKLoadFailure { Fallback, Error }
+pub fn Dx12AgilitySDKLoadFailure.default() -> Dx12AgilitySDKLoadFailure { .Fallback }
+
+@derive(Eq) pub struct Dx12AgilitySDK {
+    pub sdk_version: u32
+    pub sdk_path: str
+    pub on_load_failure: Dx12AgilitySDKLoadFailure
+}
+
+@derive(Eq) pub struct Dx12BackendOptions {
+    pub shader_compiler: Dx12Compiler = .Auto
+    pub presentation_system: Dx12SwapchainKind = .DxgiFromHwnd
+    pub latency_waitable_object: Dx12UseFrameLatencyWaitableObject = .Wait
+    pub force_shader_model: ForceShaderModelToken = ForceShaderModelToken {}
+    pub agility_sdk: Option<Dx12AgilitySDK> = .None
+}
+
+pub fn Dx12BackendOptions.default() -> Dx12BackendOptions { Dx12BackendOptions {} }
+
+@derive(Copy, Eq, Show) pub enum Dx12SwapchainKind { DxgiFromHwnd, DxgiFromVisual }
+pub fn Dx12SwapchainKind.default() -> Dx12SwapchainKind { .DxgiFromHwnd }
+
+@derive(Eq) pub struct VulkanBackendOptions {
+    pub swapchain_kind: VulkanSwapchainKind = .Native
+    pub agility_sdk: Option<Dx12AgilitySDK> = .None
+}
+
+pub fn VulkanBackendOptions.default() -> VulkanBackendOptions { VulkanBackendOptions {} }
+
+@derive(Copy, Eq, Show) pub enum VulkanSwapchainKind { Native, DxgiFromHwnd, DxgiFromVisual }
+pub fn VulkanSwapchainKind.default() -> VulkanSwapchainKind { .Native }
+
+@derive(Copy, Eq, Show) pub enum Dx12UseFrameLatencyWaitableObject { None, Wait, DontWait }
+pub fn Dx12UseFrameLatencyWaitableObject.default() -> Dx12UseFrameLatencyWaitableObject { .Wait }

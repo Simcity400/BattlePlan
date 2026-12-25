@@ -1,0 +1,108 @@
+/// Reads what a spool holds, up to where it was cut off or damaged.
+namespace record.spool
+
+/// A frame that was read, without its tables.
+@derive(Copy, Eq)
+pub struct FrameFound {
+    pub head: record.frame.FrameHead
+    pub place: RecordPlace
+    /// The game's mark of the load that the hour follows, if its clock tells it.
+    pub load_signal: Option<i64>
+}
+
+@derive(Eq)
+pub enum Found { Frame(FrameFound), Record(SpoolRecord) }
+
+pub struct Recovery {
+    pub found: Vec<Found>
+    /// How much of the segment is good.
+    pub valid_bytes: u64
+    /// What is wrong behind that, or why the segment may not end there.
+    pub damage: Option<str>
+}
+
+/// The records of a segment that are whole and in order.
+pub fn recover(bytes: [u8]) -> Recovery {
+    let recovery = Recovery { found: [], valid_bytes: 0, damage: .None }
+    let state = SegmentState.new()
+    let decoder = record.frame.FrameDecoder.new(.Some([record.tables.Table.Clock]))
+    if (try recover_all(bytes, mut recovery, mut state, mut decoder)) is .Err(record.Invalid { why }) {
+        let ends_early = recovery.valid_bytes == bytes.len() && state.needs_keyframe && !state.partial
+        recovery.damage = .Some(if ends_early { "segment ended before initial keyframe" } else { "segment byte ${recovery.valid_bytes}: $why" })
+    }
+    recovery
+}
+
+priv fn recover_all(bytes: [u8], mut recovery: Recovery, mut state: SegmentState, mut decoder: record.frame.FrameDecoder) fails { record.Invalid } {
+    loop {
+        let .Some(place) = next_place(bytes, recovery.valid_bytes)? else { return state.check_end()? }
+        let from = place.offset + HEADER_BYTES
+        let body = bytes[from..from + place.length]
+        if std.hash.crc32(body) != place.sum { fail invalid("record CRC mismatch") }
+        if body[0] == FRAME {
+            decoder.take(body[1..])?
+            let .Some(head) = decoder.head else { fail invalid("recovered spool frame is missing") }
+            state.accept_frame(head)?
+            recovery.found.push(.Frame(FrameFound { head, place, load_signal: decoder.load_signal() }))
+        } else {
+            let read = read_body(body)?
+            // A refused record leaves the state as it was: nothing is read behind it.
+            state.accept(read)?
+            if read is .SessionStart(_) | .BranchStart(_) { decoder.clear() }
+            recovery.found.push(.Record(read))
+        }
+        recovery.valid_bytes = from + place.length
+    }
+}
+
+/// Why a folder's spool is not read.
+pub enum NotRead {
+    /// A file there is named like a segment and is none. What it holds would be lost without a word.
+    Named { why: str }
+    File(std.sys.IoError)
+}
+
+pub fn NotRead.text(refused: NotRead) -> str {
+    match refused {
+        .Named { why } => why.clone()
+        .File(error) => std.text.show(error)
+    }
+}
+
+@derive(Eq)
+pub struct SegmentFile { pub number: u32, pub path: str }
+
+/// The segments of a session's folder in their order. A folder that isn't there is a failure and not an empty spool.
+pub fn segment_files(folder: str) -> Vec<SegmentFile> needs { std.sys.Fs } fails { NotRead } {
+    let entries = std.sys.Fs.list(folder) catch { error => fail .File(error) }
+    let files: Vec<SegmentFile> = []
+    for entry in entries {
+        if entry.kind != .File { continue }
+        if segment_number(entry.name)? is .Some(number) { files.push(SegmentFile { number, path: std.path.join(folder, entry.name) }) }
+    }
+    files.sort_by_key({ file => file.number })
+    for i in 1..std.num.max(files.len(), 1) { if files[i - 1].number == files[i].number { fail .Named { why: "$folder: duplicate spool segment number" } } }
+    files
+}
+
+/// Reads them all, each up to where it is good.
+pub fn recover_folder(folder: str) -> Vec<(u32, Recovery)> needs { std.sys.Fs } fails { NotRead } {
+    let segments: Vec<(u32, Recovery)> = []
+    for file in segment_files(folder)? {
+        let bytes = std.sys.Fs.read(file.path) catch { error => fail .File(error) }
+        segments.push((file.number, recover(bytes)))
+    }
+    segments
+}
+
+/// The number that a segment's name holds, or none for a file that is no segment.
+pub fn segment_number(name: str) -> Option<u32> fails { NotRead } {
+    if !name.starts_with("spool.") || !name.ends_with(".h4s") { return .None }
+    let digits: str = if name.len() < 10 { "" } else { name[6..name.len() - 4] }
+    let is_number = digits.len() >= 4
+    for digit in std.bytes.of_str(digits) { if digit < 48 || digit > 57 { is_number = false } }
+    if !is_number { fail .Named { why: "invalid spool segment name: $name" } }
+    let number = (try std.num.parse_u32(digits)).ok()
+    if number.is_none() { fail .Named { why: "spool segment number exceeds u32: $name" } }
+    number
+}

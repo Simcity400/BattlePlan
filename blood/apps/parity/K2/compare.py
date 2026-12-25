@@ -57,7 +57,6 @@ def level(left, right, stricter):
     return both
 
 
-# Two families of which ours loses something else, because K6 and K14 cut them otherwise (K2.toml, allowed).
 SETTLED = {"family portrait_changes ": "family portrait_changes CharacterPortraits", "family map_events MapEvents": "family map_events "}
 
 

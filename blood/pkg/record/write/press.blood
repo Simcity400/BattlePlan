@@ -14,6 +14,8 @@ pub enum Press {
     Tight
     /// The same for a section that another one stands in front of.
     TightOnBase
+    /// The same when one of the two is long. The library takes the one in front in one go, in which nobody can stop it.
+    LongOnBase
 }
 
 /// A section that is ready to be stored. Its extent has no place yet.
@@ -30,6 +32,7 @@ const SETTLED_LONG: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_lo
 const FINAL: codec.zstd.Effort = codec.zstd.Effort { level: 17, window_log: 20, long_distance: false }
 const TIGHT: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 18, long_distance: false }
 const TIGHT_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 23, long_distance: false }
+const LONG_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 9, window_log: 23, long_distance: false }
 
 const SETTLED_LONG_BYTES: u64 = 8_388_608
 /// Shorter sections stay as they are.
@@ -77,6 +80,7 @@ priv fn effort_of(press: Press, bytes: u64) -> codec.zstd.Effort {
         .Final => FINAL
         .Tight => TIGHT
         .TightOnBase => TIGHT_ON_BASE
+        .LongOnBase => LONG_ON_BASE
     }
 }
 
@@ -86,6 +90,20 @@ fn Presses.press_on(mut presses: Presses, press: Press, whole: [u8], raw: [u8], 
     let ended = presses.held[at].pack_on(whole, raw, mut out, go_on) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
     if !ended { fail .Stopped }
     out
+}
+
+/// Packs a section that is finished as small as it gets, or leaves it as it is when that is no longer. Looks after every step
+/// whether to stop.
+fn Presses.press_tight(mut presses: Presses, move raw: Vec<u8>, stop: Stop) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    // A short section that LZ4 makes shorter stays with that, which opens faster.
+    let quick: Option<Pressed> = if raw.len() <= QUICK_BYTES { .Some(presses.press(.Settled, raw.clone())?) } else { .None }
+    if quick is .Some(held) && held.codec != .Zstd { return held.clone() }
+    let length = section_length(raw.len())?
+    // A long one repeats over a long way.
+    let press: Press = if raw.len() >= SETTLED_LONG_BYTES { .TightOnBase } else { .Tight }
+    let out = presses.press_on(press, [], raw, [], { => !stop.is_asked() })?
+    if quick is .Some(held) && held.bytes.len() <= out.len() { return held.clone() }
+    if out.len() < raw.len() { Pressed { bytes: exactly(out), raw: length, codec: .Zstd } } else { Pressed { bytes: move raw, raw: length, codec: .Packed } }
 }
 
 /// Packs in zstd, or leaves the section as it is when that is no longer.

@@ -61,9 +61,43 @@ rust = ["battleplan-cli", "recording", "branches", "{recording:joined7}"]
 blood = ["recording", "branches", "{recording:joined7}"]
 
 [[case]]
+name = "reply-with-the-games-version"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "info", "{recording:fixture8}"]
+blood = ["recording", "info", "{recording:fixture8}"]
+
+[[case]]
+name = "reply-with-the-apps-build"
+kind = "replies"
+rust = ["battleplan-cli", "schema", "recording", "info", "--pretty"]
+blood = ["schema", "recording", "info", "--pretty"]
+
+[[case]]
+name = "reply-with-rows"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000"]
+blood = ["data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000"]
+
+[[case]]
+name = "reply-as-a-table"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000", "--format", "csv"]
+blood = ["data", "read", "{recording:fixture8}", "politics.feed", "--from", "60759371", "--to", "60760000", "--format", "csv"]
+
+[[case]]
+name = "reply-with-progress"
+kind = "replies"
+stack = "vanilla"
+rust = ["battleplan-cli", "data", "read", "{recording:fixture8}", "land.army", "--from", "60759371", "--to", "60759375", "--limit", "0", "--progress"]
+blood = ["data", "read", "{recording:fixture8}", "land.army", "--from", "60759371", "--to", "60759375", "--limit", "0", "--progress"]
+
+[[case]]
 name = "pictures-of-two-widgets"
 kind = "pictures"
 runs = 4
+chance = { why = "the edges of small pictures and the ground behind glass round one way or the other, and a flag is read from another place of a shared texture, which shows at its edges", "economy-01-factories/expanded-dark.png" = [[1684, 975, 1694, 991]] }
 rust = ["battleplan-cli", "dev", "widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
 blood = ["widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
 files = ["*/compact-*.png", "*/default-*.png", "*/expanded-*.png", "*/hover-*.png"]

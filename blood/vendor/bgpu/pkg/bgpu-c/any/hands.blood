@@ -1,0 +1,229 @@
+/// What handles stand for between two calls. Instances, cards, devices, windows and encoders lie in boxes of the runtime, which
+/// refuse a handle that is no longer good. The card's objects have places of their own (native/library.c), because there are only
+/// 65,536 boxes.
+namespace bgpu_c.any
+
+/// `WGPUStringView`. Without an address it says nothing.
+@repr(C) @derive(Copy) pub struct CText { at: u64, length: u64 }
+
+/// native/library.c, which says what each does.
+pub shareable extern service Native {
+    priv fn pause(tries: u32) = "bgpu_c_pause"
+    priv fn place(kind: u32, device: u64, index: u32, epoch: u32, tag: u32) -> u64 = "bgpu_c_place"
+    priv fn look(handle: u64, kind: u32, @ptr mut out: [u64]) -> i32 = "bgpu_c_look"
+    priv fn device_of(handle: u64) -> u64 = "bgpu_c_device_of"
+    priv fn keep(handle: u64, kind: u32) = "bgpu_c_keep"
+    priv fn release(handle: u64, kind: u32, @ptr mut out: [u64]) -> i32 = "bgpu_c_release"
+    priv fn held(kind: u32) -> u32 = "bgpu_c_held"
+    priv fn pass(encoder: u64) -> u64 = "bgpu_c_pass"
+    priv fn encoder_of(pass: u64) -> u64 = "bgpu_c_encoder_of"
+    priv fn noted(pass: u64, @ptr mut out: [u64]) = "bgpu_c_noted"
+    priv fn unneeded(pass: u64, @ptr mut out: [u64]) -> i32 = "bgpu_c_unneeded"
+    priv fn pass_ends(pass: u64) = "bgpu_c_pass_ends"
+    priv fn text(from: [u8], mut out: CText) = "bgpu_c_text"
+    priv fn longs(from: [u64]) -> u64 = "bgpu_c_longs"
+    priv fn words(from: [u32]) -> u64 = "bgpu_c_words"
+    priv fn fetch(@ptr mut to: [u8], from: u64, size: std.ffi.CSize) = "bgpu_c_copy"
+    priv fn copy(to: u64, @ptr from: [u8], size: std.ffi.CSize) = "bgpu_c_copy"
+    priv fn free(at: u64) = "free"
+    priv fn answer(callback: u64, status: u32, device: u64, why: [u8], first: u64, second: u64) = "bgpu_c_answer"
+    priv fn say(error: [u8]) = "bgpu_c_say"
+    priv fn said(mut out: CText) = "bgpu_c_said"
+    priv fn begins(call: std.ffi.CStr) = "bgpu_c_begins"
+    priv fn is_through() = "bgpu_c_is_through"
+    priv fn broken() -> u32 = "bgpu_c_broken"
+    priv fn broken_in(mut out: CText) = "bgpu_c_broken_in"
+}
+
+/// Keeps the errors that bgpu's layers log.
+pub layer Kept: std.Log needs { Native } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level == .Error }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { say(msg) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+priv fn say(error: str) needs { Native } {
+    let bytes: [u8] = error
+    Native.say(bytes)
+}
+
+/// What an export provides, inside `Native` and `std.Unsafe`.
+pub bundle Driver = { bgpu_hal.Gpu, Kept }
+/// What the functions behind the exports need.
+pub bundle Library = { bgpu_hal.Gpu, std.Log, Native, std.Unsafe }
+
+/// Runs the body of an export. A mistake in it leaves the note behind, and the next call finds that.
+fn during<R: ?Discard>(call: std.ffi.CStr, body: || -> R from { body }) -> R needs { Native } {
+    Native.begins(call)
+    defer Native.is_through()
+    body()
+}
+
+/// A value and how many hold its handle.
+linear struct Hand<T> { value: T, users: u32 = 1 }
+
+/// The handle of `value`, or 0 where no box is left: then `close` gets it back.
+fn boxed<T: std.Portable + std.Storable + ?Discard>(key: std.hot.BoxKey<Hand<T>>, move value: T, close: |move T| -> () from { close }) -> u64 {
+    match move std.hot.try_box_new_shared_with_key<Hand<T>>(move Hand { value: move value, users: 1 }, key) {
+        .Ok(handle) => handle
+        .Err(back) => {
+            let Hand { value: refused, .. } = move back
+            close(move refused)
+            0
+        }
+    }
+}
+
+/// The value is out of its box only for the few steps that somebody else does with it, so others wait. Where one never comes back
+/// the library has failed inside.
+priv fn claimed<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxKey<Hand<T>>) -> Option<(std.hot.BoxLease<Hand<T>>, Hand<T>)> needs { Native } {
+    loop (tries: u32 = 0) {
+        match move std.hot.try_box_lease<Hand<T>>(raw, key) {
+            .Claimed(pair) => return .Some(move pair)
+            .Busy => if Native.broken() != 0 { return .None }
+            .Invalid => return .None
+        }
+        Native.pause(tries)
+        continue(tries.wrapping_add(1))
+    }
+}
+
+/// Runs `use` on what the handle names, one thread at a time.
+fn with<T: std.Portable + std.Storable + ?Discard, R: ?Discard>(raw: u64, key: std.hot.BoxKey<Hand<T>>, use: |mut T| -> R from { use }) -> Option<R> needs { Native } {
+    let .Some(pair) = claimed<T>(raw, key) else { return .None }
+    let (lease, hand) = move pair
+    defer std.hot.box_restore<Hand<T>>(move lease, move hand)
+    .Some(use(mut hand.value))
+}
+
+fn keep<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxKey<Hand<T>>) needs { Native } {
+    let .Some(pair) = claimed<T>(raw, key) else { return }
+    let (lease, hand) = move pair
+    hand.users += 1
+    std.hot.box_restore<Hand<T>>(move lease, move hand)
+}
+
+/// One less holds the handle. Gives the value itself with the last.
+fn let_go<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxKey<Hand<T>>) -> Option<T> needs { Native } {
+    let .Some(pair) = claimed<T>(raw, key) else { return .None }
+    let (lease, hand) = move pair
+    hand.users -= 1
+    if hand.users > 0 {
+        std.hot.box_restore<Hand<T>>(move lease, move hand)
+        return .None
+    }
+    std.hot.box_retire<Hand<T>>(move lease)
+    let Hand { value, .. } = move hand
+    .Some(move value)
+}
+
+/// The card's objects, in the order in which `wgpuGetHeldObjects` names them, and with the numbers of native/library.c.
+@derive(Copy, Eq)
+enum Kind { Buffer, Texture, View, Sampler, Shader, GroupLayout, Layout, Group, RenderPipeline, ComputePipeline, Queries, Cache, Commands }
+
+const KINDS: [(Kind, str); 12] = [
+    (.Buffer, "buffer"), (.Texture, "texture"), (.View, "texture view"), (.Sampler, "sampler"), (.Shader, "shader module"), (.GroupLayout, "bind group layout")
+    (.Layout, "pipeline layout"), (.Group, "bind group"), (.RenderPipeline, "render pipeline"), (.ComputePipeline, "compute pipeline"), (.Queries, "query set")
+    (.Cache, "pipeline cache")
+]
+
+fn Kind.number(kind: Kind) -> u32 {
+    match kind {
+        .Buffer => 1
+        .Texture => 2
+        .View => 3
+        .Sampler => 4
+        .Shader => 5
+        .GroupLayout => 6
+        .Layout => 7
+        .Group => 8
+        .RenderPipeline => 9
+        .ComputePipeline => 10
+        .Queries => 11
+        .Cache => 12
+        .Commands => 13
+    }
+}
+
+/// The handle of something that `device`, a handle itself, has made.
+fn placed(kind: Kind, device: u64, id: bgpu_core.RawId) -> u64 needs { Native } { Native.place(kind.number(), device, id.index, id.epoch, id.device) }
+
+/// What a handle names in bgpu. One that was released, or 0, names nothing, which bgpu refuses and says of what kind it was.
+fn named(handle: u64, kind: Kind) -> bgpu_core.RawId needs { Native } {
+    let found: [u64; 5] = [0; 5]
+    if Native.look(handle, kind.number(), mut found) == 0 { return bgpu_core.RawId {} }
+    raw_of(found)
+}
+priv fn raw_of(found: [u64; 5]) -> bgpu_core.RawId { bgpu_core.RawId { index: found[2].to_u32(), epoch: found[3].to_u32(), device: found[4].to_u32() } }
+
+/// Gives back to its card what nobody needs any more. Does nothing once the card is closed.
+fn give_back(found: [u64; 5]) needs { Library } {
+    let id = raw_of(found)
+    if id.epoch == 0 { return }
+    let .Some(device) = device_at(found[1]) else { return }
+    defer bgpu_core.Device.close(move device)
+    match found[0] {
+        1 => device.drop_buffer(bgpu_core.BufferId.from_raw(id))
+        2 => device.drop_texture(bgpu_core.TextureId.from_raw(id))
+        3 => device.drop_view(bgpu_core.TextureViewId.from_raw(id))
+        4 => device.drop_sampler(bgpu_core.SamplerId.from_raw(id))
+        5 => device.drop_shader_module(bgpu_core.ShaderModuleId.from_raw(id))
+        6 => device.drop_bind_group_layout(bgpu_core.BindGroupLayoutId.from_raw(id))
+        7 => device.drop_pipeline_layout(bgpu_core.PipelineLayoutId.from_raw(id))
+        8 => device.drop_bind_group(bgpu_core.BindGroupId.from_raw(id))
+        9 => device.drop_render_pipeline(bgpu_core.RenderPipelineId.from_raw(id))
+        10 => device.drop_compute_pipeline(bgpu_core.ComputePipelineId.from_raw(id))
+        11 => device.drop_query_set(bgpu_core.QuerySetId.from_raw(id))
+        12 => device.drop_pipeline_cache(bgpu_core.PipelineCacheId.from_raw(id))
+        13 => device.drop_command_buffer(bgpu_core.CommandBufferId.from_raw(id))
+        _ => ()
+    }
+}
+
+fn release(handle: u64, kind: Kind) needs { Library } {
+    let found: [u64; 5] = [0; 5]
+    if Native.release(handle, kind.number(), mut found) != 0 { give_back(found) }
+}
+
+/// The records and lists that C's pointers lead to. An address of 0 leads to nothing.
+fn list_at<T: std.Copy>(at: u64, count: u64) -> Vec<T> needs { std.Unsafe } {
+    let out: Vec<T> = Vec.with_capacity(if at == 0 { 0 } else { count })
+    if at == 0 { return out }
+    let from_ = std.ffi.Ptr.from_raw<T>(at)
+    for i in 0..count { out.push(from_.read_at(i)) }
+    out
+}
+
+fn bytes_at(at: u64, count: u64) -> Vec<u8> needs { Native } {
+    if at == 0 || count == 0 { return [] }
+    let out = Vec.filled(count, 0u8)
+    Native.fetch(mut out, at, std.ffi.CSize.from_u64(count))
+    out
+}
+
+fn CText.read(text: CText) -> str needs { Native } {
+    let bytes = bytes_at(text.at, text.length)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// `WGPUChainedStruct`.
+@repr(C) @derive(Copy) pub struct CChain { next: u64, kind: u32 }
+
+/// The record of this kind that is linked to a descriptor.
+fn linked<T: std.Copy>(first: u64, kind: u32) -> Option<T> needs { std.Unsafe } {
+    let at = first
+    while at != 0 {
+        let link = std.ffi.Ptr.from_raw<CChain>(at).read()
+        if link.kind == kind { return .Some(std.ffi.Ptr.from_raw<T>(at).read()) }
+        at = link.next
+    }
+    .None
+}
+
+/// A copy of `text` for C, which gives it back.
+fn told(text: str) -> CText needs { Native } {
+    let bytes: [u8] = text
+    let out = CText { at: 0, length: 0 }
+    Native.text(bytes, mut out)
+    out
+}

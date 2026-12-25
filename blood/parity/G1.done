@@ -1,0 +1,93 @@
+Unit G1, round state-later: what the state follows of pull requests #2113, #2138 and #2141, and what NS3, NS9, A1, A5 and A7 asked of it.
+Below it stands the record of G1 itself (719ba0ef0f), which still holds for all that this round did not touch
+commit     1d094f0535 on blood/G1-later, with t3/rewrite-repo-in-blood-1 at 790ddc7ccb merged last. After it: this file, G1.toml, and in App.light
+           one `.clone()` less, of a value that copies itself
+reference  crates/ of 236b92d96d with blood/parity/G1/reference as crates/parity-g1. Nothing else in it was changed. The first record had the
+           older pin; the four files of app-state that differ between them are app.rs, details.rs, library.rs and snapshot.rs
+compiler   PATCHED=1; the judged program with FRESH=1 and --final
+
+COMPARED   1,024,490 answers on seven new seeds, 0 differ: documents 12,487, listed 222,360, events 67,231, app 162,412 (40,603 steps of 280
+           scripts), pure 560,000
+FOUND ON THE WAY, repaired
+    leaving a campaign where it was left before tried a failed write of the notes again (the scripts; Rust doesn't, now a unit test too)
+    NS9's change_with, written for an older Persisted, would have taken a change for written that came while another write was on its way, and
+    lost it (by reading; the wrong value `lost-write` is the same mistake, and the comparison finds it)
+    the way from a folder down to a file behind a bare `\\?\C:` (one of 8,000 made-up paths; no folder of a user looks so)
+WRONG VALUES  fifteen in one program (g1-work/switches3.py). Found by the comparison: a waiting window that takes the keyboard (with the scripts of
+    e56077b656, not with those of 1d094f0535), one that isn't found at another hour, two looks at once, a late file over what was named since,
+    names that three share, pins of another campaign, the notice about another folder, a failed write tried again, a renamed file not looked
+    at, a lost write, a failed folder not read again, a way down from any folder, paths equal whose parts have another rank. Found by the unit
+    tests alone: a waiting window that keeps the clock, a late file waited for twice, `usize` in a refusal
+TESTS      python tools/blood.py test pkg/settings pkg/game/json: 124 passed; the same with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic
+           check of the whole tree: ok
+NOT COMPARED
+    App.light and Persisted.change_with by themselves (unit tests; every note of the scripts goes through the second)
+    `leave_out_at`, arrays of 4 and 6 and `usize`: unit tests with serde's words worked out from its source, until NS3's comparison
+    `disk` and `--tables` were not run again: neither pkg/settings/files nor the old pages were touched
+
+Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood; read.blood was changed as well
+commit     719ba0ef0f on blood/G1, with t3/rewrite-repo-in-blood-1 at b0f72f2d42 merged last. After it: this file and G1.toml only
+reference  crates/ of this branch, asked by blood/parity/G1/reference, a crate of its own (G1.toml says how). Nothing in crates/ was changed
+compiler   the pin of blood/toolchain/pin.toml. The judged program and those with wrong values were built with FRESH=1 and --lto thin
+           (tools/blood.py of this branch doesn't know --final yet)
+readers    a full review (four findings), then a second reader (one finding that had to be repaired, two small ones). All are repaired
+
+COST       G1.toml has the table: 26 rows at three sizes
+    the list of recordings with 10, 100 and 1,000 of them: 0.2, 4.4 and 23 us (Rust 1.0, 17 and 152); while a word is searched 0.5, 6.0 and
+    39 us (Rust 3.0, 49 and 360); the next frame, when nothing has changed, 0.01 us and no memory (Rust searches anew, 3 to 345 us)
+    a drag step with all questions of a frame: 0.7, 1.6 and 4.9 us (Rust 29, 146 and 441)
+    starting the app takes 0.34, 0.32 and 0.44 of Rust's time, reading pages 0.51, 0.40 and 0.51, all by the least of five rounds
+    not faster than Rust: pinning one of 1,000 recordings, 121 us against 119 (with 10 it is 1.6 against 20, with 100 it is 9 against 30)
+    single rounds went the other way in five more rows, at most 4.4 times for a first start; other work ran on the machine
+
+COMPARED with the program of the commit above, on seven seeds that no earlier program had seen (G1.toml says what each asks)
+    documents   12,242 answers, 0 differ   4,256 settings files, 384 of notes, 3,801 of pages (read and opened), whole, damaged and older
+    listed     203,176 answers, 0 differ
+    events      68,400 answers, 0 differ
+    app        159,376 answers, 0 differ   39,844 steps of 280 scripts
+    pure       560,000 answers, 0 differ   40,000 seeds of fourteen topics
+together     1,003,194 answers, 0 differ
+The first reviewer's odd inputs with new seeds: 212,828 answers, 0 differ (120,000 events, 61,528 of scripts with anchors, 16,520 settings,
+8,520 notes, 6,260 of pages: every fourth of 12,520 documents). `disk`: 266 answers, 0 differ. All of it ran on Boat under Wine 9.
+`compare.py --tables`: 54 of 54 hashes of old pages, 20 of 20 and 12 of 12 rows, 0 differ. Nothing here reads the game's content.
+
+THE SECOND READER'S FINDINGS
+1 the list of recordings was 1.8 to 4.5 times slower than Rust's. Paths are compared where they stand in the text, names are lent, and a
+  search is kept from frame to frame
+2 five wrong values that nothing found: each has a unit test, and the order of Compare.roles is compared too
+3 ResetOverrides and Save are at 0.17 to 0.36 of Rust's time now (rows "a widget's own choice" and "edit a page"), campaign notes at 0.55 to 0.77
+
+FOUND ON THE WAY, repaired
+    the comparison knew 14 paths. It makes them up now, and that showed two mistakes in the first form of this repair: `\\?\C:/x` was taken
+    for a drive, and another ending was put in another place than Rust puts it when a slash stands behind the name. Whether the code before
+    the repair was right about such paths was never compared
+    with the pins kept, pinning one of 1,000 recordings took 372 us at first (Rust 204): it asked for all of them again
+    the wrong value `late-pins` was NOT found at first: the scripts pinned ids that didn't stand in the list. They pin what is listed now
+
+RUNS THAT DIDN'T COUNT
+    the odd pages of seed 990003 were not compared in the first run: gen.py stopped at a damaged page. Repaired in g1-work/odd and run again
+    a Rust build and the first try of ten wrong values (program names that boat-run.py couldn't see) were started twice
+
+WRONG VALUES
+Found on the commit above, each in a program of its own: machine, late-search, late-pins (by the comparison), other-folder (by the unit tests)
+Found on 19de0a2eb2 or 99d54d68ab, whose lines there are the same: path-ends, path-dot, list-letters, list-open, campaigns-in-order, library, paths,
+    and three that only g1-work/switches.py holds (the root behind `\\.\`, the old ending that is cut off, a control letter in a text), known-place;
+    by the unit tests own-choices, pending-framing, worn-preset, other-aircraft, put-in-order, files-guard
+Not tried since the first review's repairs: the others of wrong.py, eleven of which were found on e3e1c28aa7
+
+TESTS
+python tools/blood.py test pkg/settings pkg/game
+    ok listed=0 picked=140 executed=54 passed=140 failed=0 skipped=0 refused=0 cached=86
+140 passed with the patched compiler; 107 each (pkg/settings and pkg/game/json) with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic.
+pkg/settings/paths and pkg/settings/files on Windows itself: 5 and 5 passed on 19de0a2eb2, neither folder has changed since.
+check of the whole tree: ok, check of the unit with the patched compiler: ok. lint: advices only.
+
+NOT COMPARED
+    20 of the 54 hashes of old pages by a document of their own (versions 2 and 3 but for the overview); `--tables` holds them
+    `disk` on Windows itself was not repeated after this repair; before it 253 answers, 0 differ
+    details.Reads (the cache of what windows read), Persisted.failures and is_retrying, shared_folders, game_chords, MapLevels.from_define,
+    fallback, page_icon, Job.frame, GalleryColumns.count, rename_key, PathSyntax.here, and nine getters of App: unit tests alone
+    the words of the system when a write fails (std tells only the kind of a failure): which document wasn't saved is compared, not why
+    changing one setting by its name (`app settings --set`): that is the agent's side, only the list is here
+    events that end the Rust app (the [[allowed]] entry of G1.toml): the scripts leave them out, one in this run
+    memory in use, only allocations

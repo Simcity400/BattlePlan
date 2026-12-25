@@ -1,6 +1,3 @@
-//! What the callbacks cost in an hour of the recorded day: its calls once more, over real memory that holds what they have read, with a game's function that does nothing.
-//!
-//! The registries stand switched off here, so today's app costs more than this in the game.
 use crate::playing;
 use std::{collections::BTreeMap, error::Error, hint::black_box, time::Instant};
 
@@ -10,7 +7,6 @@ pub unsafe extern "system-unwind" fn nothing() -> usize { 0 }
 
 struct Given { which: usize, args: [u64; 8], caller: u64, tags: [u64; 2] }
 
-/// 128 MB, more than any cache holds: whoever has gone over it finds nothing of ours near any more, as after the game's own work of an hour.
 fn go_far(far: &mut [u64]) { for i in 0..far.len() / 8 { far[i * 8] = black_box(far[i * 8]).wrapping_add(i as u64) } }
 
 pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<dyn Error>> {
@@ -20,7 +16,6 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
     let hooks: BTreeMap<usize, usize> = playing().hooks.iter().enumerate().map(|(i, hook)| (hook.site, i)).collect();
     let hex = |word: &str| u64::from_str_radix(word, 16).unwrap();
     let (mut calls, mut blocks) = (Vec::new(), std::collections::BTreeSet::new());
-    // What was read in the hours before is still there.
     for _ in 0..=hour {
         let text = std::str::from_utf8(&bytes[at + 16..at + 16 + word(at + 8)])?;
         at += 16 + text.len();
@@ -65,7 +60,6 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
     let far: &mut [u64] = if is_cold { &mut far } else { &mut [] };
     let (middle, first) = took(&whole, far);
     text += &format!("{name} {} {middle} {first}\n", calls.len());
-    // What of that is the test's own: it asks for each call whose callback it is.
     let mut all: Vec<u64> = (0..rounds).map(|_| {
         go_far(far);
         let begun = Instant::now();
