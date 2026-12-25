@@ -5,50 +5,203 @@
 /// answers back:
 ///
 /// ```blood
-/// let camera = camera_at(basis, place, job.framed.projection_scale)
+/// let camera = camera_at(basis, place, film_projection(job.framed.projection_scale))
 /// let law = map.view.steering.CameraLaw.of(basis)?
 /// let next = place_of(map.view.reframed(camera, size, .Some((from, to)), 0, at, law, basis.picked_land()))
 /// ```
 namespace map.input
 
-/// The camera of a saved place, straight above it as the game has it. `projection_scale`: that of a preview that a film was framed in, or none for the game's own (`settings.map.Kept`).
-/// 20 ns.
-pub fn camera_at(basis: map.world.Basis, place: settings.map.Place, projection_scale: Option<f32>) -> map.base.Camera { sys.missing() }
+/// How large things look in a window whose points have so many pixels: as if every picture were 1080 points high, so that a small window shows less of the map and not everything smaller. Nothing.
+pub fn window_projection(scale: f32) -> map.base.Projection { .ReferenceHeight(1080.0f32 * scale) }
+/// The same in a film: that of the preview it was framed in (`settings.map.Kept`), or the game's own. Nothing.
+pub fn film_projection(projection_scale: Option<f32>) -> map.base.Projection { if projection_scale is .Some(own) { .FixedScale(own) } else { .FitHeight } }
+
+/// The camera of a saved place, straight above it as the game has it. 20 ns.
+pub fn camera_at(basis: map.world.Basis, place: settings.map.Place, projection: map.base.Projection) -> map.base.Camera { placed_at(basis, map.base.Placement.over([place.x, place.z], place.height), projection) }
+fn placed_at(basis: map.world.Basis, placement: map.base.Placement, projection: map.base.Projection) -> map.base.Camera { placement.on(basis.size(), map.base.MapDefines { projection, ..basis.camera }) }
 /// None for a camera that walks or flies: that is no place to come back to. Nothing.
-pub fn place_of(placement: map.base.Placement) -> Option<settings.map.Place> { sys.missing() }
+pub fn place_of(placement: map.base.Placement) -> Option<settings.map.Place> { if placement.pose is .Map { .Some(settings.map.Place { x: placement.center[0], z: placement.center[1], height: placement.height }) } else { .None } }
 
+/// What `opening_place` looks at in the first hour, the columns of M21's `viewing_capital` with those that say who looks.
+pub const OPENING_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .LocalPlayer, columns: "country observer_country" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .Politics, columns: "capital" }
+]
 /// Where the map opens when nobody has moved its camera yet: the whole height of the world, with the capital of the country that looks in the middle (Rust: app/opening.rs). `frame` needs
-/// `map.windows.controls.CAPITAL_READS` (M21) of the first hour; without it, or for a country without a capital, the game's own place. With the first hour, beside the pictures: some 20 us.
-pub fn opening_place(basis: map.world.Basis, frame: Option<view record.derive.Frame>, options: settings.map.ViewerOptions, size: [u32; 2]) -> settings.map.Place needs { sys.maths.C } { sys.missing() }
-
-/// The layers' options out of what the app wants, as a `LiveMap` takes them: for `map.world.Opening`, `map.view.Held.at_first` and `Held.ask`, which come before there is one. `is_noted` and
-/// `is_muted` as in `MapWants`. A mode that this campaign's files don't know is the plain map. A copy of some 60 numbers and two texts.
+/// `OPENING_READS` of the first hour; without it, or for a country without a capital, the game's own place. With the first hour, beside the pictures: some 20 us.
 ///
 /// ```blood
-/// let ask = map.world.Opening { options: options_of(options, settings, modes, true, false), placement, viewport, interface: true }
+/// let (frame, _) = record.derive.read_frame(on, kept, OPENING_READS, moment.at)
+/// let place = opening_place(basis, .Some(frame), options, size, window_projection(1.5f32))
 /// ```
-pub fn options_of(options: settings.map.ViewerOptions, settings: content.settings.map_display.ResolvedMapSettings, modes: Option<view map.modes.Modes>, is_muted: bool, is_noted: bool) -> map.layers.run.MapOptions { sys.missing() }
+pub fn opening_place(basis: map.world.Basis, frame: Option<view record.derive.Frame>, options: settings.map.ViewerOptions, size: [u32; 2], projection: map.base.Projection) -> settings.map.Place needs { sys.maths.C } {
+    let east: Option<f32> = if frame is .Some(own) { capital_east(basis, own, country_of(options)) } else { .None }
+    let camera = map.base.Camera.opening(basis.size(), map.base.MapDefines { projection, ..basis.camera }, size, east)
+    settings.map.Place { x: camera.center[0], z: camera.center[1], height: camera.height }
+}
+/// How far to the east the capital of the country that looks lies. None: nobody knows, or it has none.
+priv fn capital_east(basis: map.world.Basis, frame: record.derive.Frame, country: map.layers.run.Country) -> Option<f32> {
+    let viewer = (try looker_in(frame, country)).ok()?
+    let capital = (try map.windows.controls.viewing_capital(frame, viewer?)).ok()?
+    let center = (try basis.centers.get(capital?)).ok()?
+    .Some(center[0].to_f32())
+}
+/// The slot of the country that looks at an hour, out of its rows (Rust: `perspective::viewer`). None: the hour knows no country.
+fn looker_in(frame: record.derive.Frame, country: map.layers.run.Country) -> Option<u32> fails { record.Invalid } {
+    let links = record.derive.Links.read(frame)?
+    let tags: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for own in frame.complete<record.tables.domains.world.CountryRow>()? { let _ = tags.insert(own.canonical_slot, std.text.from_utf8_lossy(own.tag)) }
+    if map.base.sight.resolve(recorded_in(frame, links)?, tags, country) is .Some((slot, _)) { .Some(slot) } else { .None }
+}
+/// That of the recording's own player: the one he plays, else the one he watches.
+priv fn recorded_in(frame: record.derive.Frame, links: record.derive.Links) -> Option<u32> fails { record.Invalid } {
+    if !frame.is_complete(.LocalPlayer) { return .None }
+    let (played, watched) = (frame.numbers(.LocalPlayer, "country")?, frame.numbers(.LocalPlayer, "observer_country")?)
+    if played.len() != 1 || watched.len() != 1 { return .None }
+    let number = if played[0].to_i32() > 0 { played[0] } else { watched[0] }
+    if number.to_i32() > 0 { links.slot(number.to_u32()) } else { .None }
+}
+
+/// Whose view of the war somebody has chosen (Rust: `host_country`).
+fn country_of(options: settings.map.ViewerOptions) -> map.layers.run.Country {
+    let tag: view Option<str> = options.country
+    if options.country_slot is .Some(slot) { return .Slot { slot, tag: tag.clone() ?? "" } }
+    if tag is .Some(own) { .Tag(own.to_owned()) } else { .Recorded }
+}
+/// The mode that somebody has chosen, or the plain map where there is none or this recording lacks what it shows (Rust: `host_choice`).
+fn mode_of(token: Option<str>, capture: record.file.CaptureMode) -> map.modes.MapMode {
+    let own: view Option<str> = token
+    if own is .Some(name) && map.modes.MapMode.parse(name) is .Some(mode) && mode.unavailable_in(capture) is .None { return mode }
+    .Stock(.Default)
+}
+/// The layers' options out of what the app wants, as a `LiveMap` takes them: for `map.world.Opening`, `map.view.Held.at_first` and `Held.ask`, which come before there is one. `is_noted` and
+/// `is_muted` as in `MapWants`. A mode that this recording can't show is the plain map; one that no mod declares says so on the map, as in the Rust app. A copy of some 60 numbers and two texts.
+///
+/// ```blood
+/// let ask = map.world.Opening { options: options_of(options, settings, capture, true, false), placement, viewport, interface: true }
+/// ```
+pub fn options_of(options: settings.map.ViewerOptions, settings: content.settings.map_display.ResolvedMapSettings, capture: record.file.CaptureMode, is_muted: bool, is_noted: bool) -> map.layers.run.MapOptions {
+    map.layers.run.MapOptions {
+        mode: mode_of(options.map_mode, capture), country: country_of(options), fog: options.fog, graphics: settings.graphics, sound: !is_muted, audio: settings.audio, overlay: map.layers.run.Overlay.shown(settings.graphics, .None)
+        player_counters: content.settings.map_display.option_defaults.PLAYER_COUNTERS, selected: .None, report: is_noted
+    }
+}
 
 /// How many pixels the game gives one of its interface on these screens, and why 1 is taken where that can't be told (Rust: `game_map_scale`, ui_scale.rs). `display`: of
 /// `content.settings.read_display`; `screens`: as Windows lists them, the main one first. For `MapWants.interface_scale` while the user has chosen none, and for the settings page. Once for each change of
 /// either: some sums, and a text when it can't.
-pub fn game_scale(display: Result<view content.settings.Display, view str>, screens: Result<[Result<content.settings.Desktop, str>], view str>) -> (f32, Option<str>) { sys.missing() }
+pub fn game_scale(display: Result<view content.settings.Display, view str>, screens: Result<[Result<content.settings.Desktop, str>], view str>) -> (f32, Option<str>) {
+    match (try scale_on(display, screens)) {
+        .Ok(scale) => (scale, .None)
+        .Err(refused) => (1.0f32, .Some("Map UI scale: ${refused.why}; drawing the map interface at 1.0."))
+    }
+}
+priv fn scale_on(display: Result<view content.settings.Display, view str>, screens: Result<[Result<content.settings.Desktop, str>], view str>) -> f32 fails { content.Refused } {
+    let scale = match display {
+        .Ok(own) => match screens {
+            .Ok(all) => own.screen_scale_result(all)?
+            .Err(why) => fail content.Refused { why: "the monitors are unavailable ($why)" }
+        }
+        .Err(why) => fail content.Refused { why: "the game's display settings are unavailable ($why)" }
+    }
+    if map.view.is_ui_scale(scale) { return scale }
+    let told = ""
+    game.text.push_display_f32(mut told, scale)
+    let (least, most) = content.settings.protocol.MAP_UI_SCALE
+    fail content.Refused { why: "the game's scale works out to $told, outside the viewer's ${game.text.fixed_f32(least, 1)}-${game.text.fixed_f32(most, 1)}" }
+}
 
-/// The keys that the interface files of this campaign give the map's buttons, as those files write them, and the map modes in the slots of the bar, for `settings.keys.GameKeys`
-/// (`settings.keys.from_game` reads them; Rust: `game_buttons`). Fails when they name none. `features`: which additions to the game the campaign has, if known. Never in a frame: when the
-/// still map or `features` are others, 0.1 ms.
+/// The keys that the interface files of this campaign give the map's buttons, as those files write them, and what the map modes in the slots of the bar are called, for `settings.keys.GameKeys`
+/// (`settings.keys.from_game` reads them; Rust: `authored_buttons`). Slots count from 1, as `settings.keys.Action` does.
 pub struct GameButtons { pub keys: Vec<(settings.keys.Action, str)>, pub modes: Vec<(u8, str)> }
-pub fn game_buttons(world: map.world.World, features: Option<u32>) -> GameButtons fails { content.Refused } { sys.missing() }
+/// `features`: which additions to the game the campaign has, if known. `slots`: `ViewerOptions.map_mode_slots`. Fails when the files name no key, and while the part of colours is not there. Never in a
+/// frame: when the still map, `features` or `slots` are others, 0.1 ms.
+pub fn game_buttons(world: map.world.World, features: Option<u32>, slots: [str]) -> GameButtons fails { content.Refused } {
+    let basis = world.basis()
+    let out = GameButtons { keys: [], modes: [] }
+    for own in map.windows.controls.shortcuts(basis.interface, features) { if action_of(own.control) is .Some(action) { out.keys.push((action, own.keys)) } }
+    if out.keys.is_empty() { fail content.Refused { why: "${map.windows.controls.BAR_WINDOW} names no button shortcuts" } }
+    let fills = world.fills() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let number: u8 = 0
+    for mode in map.windows.controls.slot_modes(fills.modes, slots) {
+        number += 1
+        out.modes.push((number, map.windows.controls.ModeButton.of(basis.texts, mode, .Full).name))
+    }
+    out
+}
+/// What a key has to do to press a control of the map. None: no key of the settings does it.
+fn action_of(control: map.windows.controls.Control) -> Option<settings.keys.Action> {
+    match control {
+        .Slot(slot) => if slot < settings.keys.MAP_SLOTS.to_u64() { .Some(.Slot(slot.to_u8() + 1)) } else { .None }
+        .All => .Some(.AllModes)
+        .FindView => .Some(.Find)
+        .Minimap(own) => if own == .Handle { .Some(.Minimap) } else { .None }
+        .Toggle(own) => match own {
+            .DayNight => .Some(.DayNight)
+            .PlayerCounters => .Some(.PlayerCounters)
+            .CounterColors => .Some(.CounterColours)
+            .AlliedPlans => .Some(.AlliedPlans)
+            .Fog => .Some(.Fog)
+            .Radar => .Some(.Radar)
+        }
+        .Entry(_) | .SlotEntry(_) | .Default | .Find(_) | .Window => .None
+    }
+}
 
 /// The land provinces as a camera that follows a country or its front needs them (Rust: `follow_provinces`, for video-export's follow.rs): by number, rising, each with the box of its ground
 /// (west, south, east, north) and the land provinces that it touches, `is_strait` where only a strait joins them. Ways that nobody can pass are left out.
+@derive(Copy, Eq)
 pub struct LandLink { pub to: u32, pub is_strait: bool }
 pub struct LandProvince { pub id: u32, pub box: [f32; 4], pub links: Vec<LandLink> }
 /// Once for a film or an `app map --frame`, never in a frame: 5 ms and 1 MB.
-pub fn land_provinces(world: map.world.World) -> Vec<LandProvince> fails { content.Refused } { sys.missing() }
+pub fn land_provinces(world: map.world.World) -> Vec<LandProvince> fails { content.Refused } {
+    let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail content.Refused { why: "The map's province links are unavailable: $why" } }
+    let ways = rules.moves() catch { map.hour.Withheld { why } => fail content.Refused { why: "The map's province links are unavailable: $why" } }
+    let .Some(is_turned) = counts_from_north(ways.geometry, world.basis().geometry) else { fail content.Refused { why: "The map's province positions are unavailable" } }
+    let rows = ways.geometry.height.to_f32()
+    let out: Vec<LandProvince> = []
+    for id in ways.geometry.bounds.keys_cloned() {
+        if !ways.geometry.land.contains(id) || ways.geometry.bounds.get_cloned(id) is .None { continue }
+        let place = ways.geometry.bounds.get_cloned(id) ?? [0, 0, 0, 0]
+        out.push(LandProvince { id, box: box_from(place, rows, is_turned), links: links_of(ways.provinces, ways.geometry, id) })
+    }
+    out
+}
+/// Whether the files' geometry counts its rows from the other end than the map does, by the first province that both know.
+priv fn counts_from_north(files: content.map.province_geometry.ProvinceGeometry, shown: map.base.ProvinceGeometry) -> Option<bool> {
+    for id in files.centroids.keys_cloned() {
+        if shown.centroid(id) is .Some(there) && files.centroids.get_cloned(id) is .Some(own) { return .Some((there[1] - own[1].to_f32()).abs() > (there[1] - (files.height.to_f32() - own[1].to_f32())).abs()) }
+    }
+    .None
+}
+/// West, south, east and north of a box that is told by its corner and its size.
+fn box_from(place: [i32; 4], rows: f32, is_turned: bool) -> [f32; 4] {
+    let (one, other) = (place[1].to_f32(), place[1].wrapping_add(place[3]).to_f32())
+    if is_turned {
+        one = rows - one
+        other = rows - other
+    }
+    [place[0].to_f32(), one.min(other), place[0].wrapping_add(place[2]).to_f32(), one.max(other)]
+}
+priv fn links_of(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, id: u32) -> Vec<LandLink> {
+    let out: Vec<LandLink> = []
+    let .Some(edges) = graph.edges.get_view(id) else { return out }
+    for edge in edges {
+        if !geometry.land.contains(edge.0) { continue }
+        let kind: Option<u8> = if graph.crossing(id, edge.0) is .Some(own) { .Some(own.kind) } else { .None }
+        if kind == .Some(content.map.adjacencies.IMPASSABLE) { continue }
+        out.push(LandLink { to: edge.0, is_strait: kind == .Some(content.map.adjacencies.SEA_CROSSING) })
+    }
+    out
+}
 
 /// Which files of the chosen visual mods are not shown and why, for the settings page (`app.pages.Given.mod_notes`) and behind a film. Texts: when the still map is another one.
-pub fn mod_notes(basis: map.world.Basis) -> Vec<str> { sys.missing() }
+pub fn mod_notes(basis: map.world.Basis) -> Vec<str> {
+    let notes = basis.layers().notes.so_far()
+    if content.layers.overlay_refusal_line(notes.fallbacks) is .Some(line) { [line] } else { [] }
+}
 
 /// Straight above the place where units stand in a province of the sea, for the still below a battle's window (`app.details.SeaAsk`). None: there is no such province. A look.
-pub fn sea_place(basis: map.world.Basis, province: u32, height: f32) -> Option<settings.map.Place> { sys.missing() }
+pub fn sea_place(basis: map.world.Basis, province: u32, height: f32) -> Option<settings.map.Place> { if basis.stacks.at(province, map.base.STANDSTILL) is .Some(at) { .Some(settings.map.Place { x: at[0], z: at[2], height }) } else { .None } }
