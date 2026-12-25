@@ -44,7 +44,6 @@ CARRIED = [
 
 def main(root):
     places = [*((file, old, new) for _, file, old, new in SLIPS.values()), *CARRIED]
-    # The tally is made in one place, as a literal.
     tally = root / FIGHTS / "tally.blood"
     texts, bad = {}, []
     for file, old, new in places:

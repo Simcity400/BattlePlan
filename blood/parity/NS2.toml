@@ -1,4 +1,3 @@
-# What the naval simulator asks of finished readers. The cases are still to be written; notes/units/NS2.md says what they have to hold.
 folders = [
     "pkg/content/names/equipment_selection.blood", "pkg/content/names/equipment_load.blood", "pkg/content/names/validity.blood", "pkg/content/names/unit_leader.blood", "pkg/content/names/skills.blood",
     "pkg/content/military/names.blood", "pkg/content/military/sources.blood", "pkg/content/politics/dynamic_modifiers.blood", "pkg/content/gui/windows.blood", "pkg/content/map", "pkg/record/tables/base/day_night",

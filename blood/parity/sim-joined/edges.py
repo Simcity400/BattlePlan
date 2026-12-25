@@ -38,8 +38,6 @@ def plain():
     return {
         "just-whole-enough": battle(side("ZZA", force([(PICKET, 2)], mission="Patrol", risk="Medium"), worn, force([(ANVIL, 3)], arrives=5)), side("ZZB", force([(ANVIL, 2)], mission="Patrol")),
                                     "Hunting", search_days=30),
-        # Guns that do no harm keep the battle going until planes have struck often.
-        # Convoys that don't get away and that planes like best.
         "two-equal-carriers": harmless(battle(raiders, guarded), BASE_ESCAPE_SPEED=[0], SPEED_TO_ESCAPE_SPEED=[0], ESCAPE_SPEED_PER_COMBAT_DAY=[0],
                                        NAVAL_COMBAT_AIR_CONVOY_TARGET_BASE=[100 * SCALE], NAVAL_COMBAT_AIR_CONVOY_TARGET_SCALE=[100 * SCALE]),
         "fighters-far-faster": harmless(battle(raiders, fast)),
