@@ -16,7 +16,7 @@ pub struct Config {
     idle_event: str
     cancel_file: str
     alloc_fault: Option<Fault> = .None
-    pub scripted_maps: Option<std.json.Value> = .None
+    pub scripted_maps: Option<ScriptedMaps> = .None
     /// Campaigns whose earlier recording is not read.
     pub without_history: Vec<str> = []
     pub operation_outcomes: bool = true
@@ -29,6 +29,20 @@ pub struct Config {
     pub game_score: bool = true
     pub map_events: Option<Vec<str>> = .None
 }
+
+/// What the mods' own map modes ask for: `scripted_maps` of `collector.json`, as the recorder writes it. Each costs reads for every state, so it is only read when a mode shows it.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ScriptedMaps {
+    /// `best_vp_index` of the table `States`.
+    pub victory_point: bool
+    /// For the research (K9), not for the states.
+    pub sharing_roster: bool
+    /// `single_controller` of the same table, of all states or of those that `controller_states` lists.
+    pub all_controllers: bool
+    pub controller_states: Vec<u32>
+}
+pub fn ScriptedMaps.none() -> ScriptedMaps { ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] } }
 
 /// A failure asked for by a test: the `ordinal`th time the phase is reached.
 @derive(std.Json)

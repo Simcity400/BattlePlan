@@ -1,0 +1,149 @@
+/// The events of `callbacks.blood`, taken apart.
+namespace collector.designs.losses
+
+/// Why something goes, and what becomes of it.
+@derive(Copy, Eq)
+struct Reason { cause: game.values.equipment_destruction.Cause = .Unknown, disposition: engine.events.EquipmentDestructionDisposition = .Loss }
+/// A stockpile, its country, and all that it holds. The rows have no handles.
+struct Stock { pool: u64, owner: u32, rows: Vec<engine.equipment.EquipmentEntryRow> }
+struct Merged { army: u64, division: u64, owner: u32, rows: Vec<engine.equipment.EquipmentEntryRow> }
+/// A delivery that will never arrive. What it holds goes into the stockpile `stock`.
+struct Delivery { stock: u64, pool: u64, rows: Vec<engine.equipment.EquipmentEntryRow> }
+
+/// What a hook has seen. `army` is always an address and `division` a handle, 0 when it isn't known.
+enum Item {
+    Refused { site: engine.events.SiteId, why: str, army: u64, division: u64 }
+    /// A pool before and after. `army` is 0 for one that isn't a division's.
+    Pool { site: engine.events.SiteId, cause: game.values.equipment_destruction.Cause, army: u64, division: u64, owner: u32, before: Vec<engine.equipment.EquipmentEntryRow>, after: Vec<engine.equipment.EquipmentEntryRow> }
+    /// One design of a division's pool.
+    Variant { army: u64, division: u64, owner: u32, design: u64, lost: i64 }
+    Nested { site: engine.events.SiteId, army: u64, division: u64 }
+    Begins(engine.events.SiteId)
+    ReturnBasis { site: engine.events.SiteId, army: u64, division: u64, owner: u32, rows: Vec<engine.equipment.EquipmentEntryRow>, reserves: Stock }
+    ReturnEnds { site: engine.events.SiteId, division: u64, rows: Vec<engine.equipment.EquipmentEntryRow> }
+    MergeBasis { survivor: u64, division: u64, owner: u32, armies: Vec<Merged>, deliveries: Vec<Delivery>, main: u64, stocks: Vec<Stock> }
+    MergeEnds { division: u64, rows: Vec<engine.equipment.EquipmentEntryRow>, stocks: Vec<Stock> }
+    /// It is over, but what came out of it couldn't be read.
+    Unread(engine.events.SiteId)
+    Delete { army: u64, division: u64, owner: u32, lender: u32, reason: Option<Reason> }
+    /// `has_scope`: its `Delete` was told.
+    ScopeEnds { army: u64, has_scope: bool }
+    /// `direct`: the country and the lender of a division that goes without a deletion around it. `is_first`: of its deletion, for more than one destructor can come. `rows` are missing when nobody wants them.
+    Discard { army: u64, division: u64, direct: Option<(u32, u32)>, is_first: bool, rows: Option<Result<Vec<engine.equipment.EquipmentEntryRow>, str>>, in_merge: bool, while_looking: bool }
+    Discarded(u64)
+    Queue { army: u64, division: u64, reason: Reason }
+    Transfer { site: engine.events.SiteId, division: u64, owner: u32, lender: u32, disposition: engine.events.EquipmentDestructionDisposition }
+}
+
+fn take_rows(mut written: collector.observe.events.notes.Written) -> Vec<engine.equipment.EquipmentEntryRow> {
+    let count = written.word()
+    let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+    for ordinal in 0..count {
+        let variant_pointer = written.long()
+        let variant_handle = written.long()
+        rows.push(engine.equipment.EquipmentEntryRow { source_ordinal: ordinal, variant_handle, amount_raw: written.long().to_i64(), variant_pointer })
+    }
+    rows
+}
+priv fn take_stock(mut written: collector.observe.events.notes.Written) -> Vec<engine.equipment.EquipmentEntryRow> {
+    let count = written.word()
+    let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+    for ordinal in 0..count {
+        let variant_pointer = written.long()
+        rows.push(engine.equipment.EquipmentEntryRow { source_ordinal: ordinal, variant_handle: 0, amount_raw: written.long().to_i64(), variant_pointer })
+    }
+    rows
+}
+priv fn take_stocks(mut written: collector.observe.events.notes.Written) -> Vec<Stock> {
+    let stocks: Vec<Stock> = []
+    while written.flag() {
+        let pool = written.long()
+        let owner = written.word()
+        stocks.push(Stock { pool, owner, rows: take_stock(mut written) })
+    }
+    stocks
+}
+
+priv fn low(word: u64) -> u32 { word.to_u32() }
+priv fn high(word: u64) -> u32 { (word >> 32).to_u32() }
+priv fn reason_in(word: u64) -> Reason { Reason { cause: std.arena.Ordinal.of(word >> 24 & 0xff), disposition: std.arena.Ordinal.of(word >> 32 & 0xff) } }
+
+/// Takes an event apart. `texts` gets the pages that it was written in, which nobody needs any more then.
+fn item_of(fields: [u64; 6], mut texts: Vec<u64>) -> Item needs { collector.memory.Keeping } {
+    let site: engine.events.SiteId = std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+    match fields[0] & 0xff {
+        1 => {
+            let before = collector.observe.events.notes.Written.open(fields[1], mut texts)
+            let division = before.long()
+            let owner = before.word()
+            let after = collector.observe.events.notes.Written.open(fields[2], mut texts)
+            .Pool { site, cause: std.arena.Ordinal.of(fields[0] >> 16 & 0xff), army: fields[3], division, owner, before: take_rows(mut before), after: take_rows(mut after) }
+        }
+        2 => .Variant { army: fields[1], division: fields[2], owner: high(fields[0]), design: fields[3], lost: fields[4].to_i64() }
+        3 => .Nested { site, army: fields[1], division: fields[2] }
+        4 => .Begins(site)
+        5 => {
+            let written = collector.observe.events.notes.Written.open(fields[1], mut texts)
+            if site == .Merge { return merge_basis(mut written) }
+            let rows = take_rows(mut written)
+            let owner = high(fields[0])
+            .ReturnBasis { site, army: fields[2], division: fields[3], owner, rows: move rows, reserves: Stock { pool: fields[4], owner, rows: take_stock(mut written) } }
+        }
+        6 => {
+            if fields[1] == 0 { return .Unread(site) }
+            let written = collector.observe.events.notes.Written.open(fields[1], mut texts)
+            if site != .Merge { return .ReturnEnds { site, division: fields[2], rows: take_stock(mut written) } }
+            let division = written.long()
+            let rows = take_rows(mut written)
+            .MergeEnds { division, rows: move rows, stocks: take_stocks(mut written) }
+        }
+        7 => .Delete { army: fields[1], division: fields[2], owner: low(fields[3]), lender: high(fields[3]), reason: if fields[0] >> 16 & 0xff != 0 { .Some(reason_in(fields[0])) } else { .None } }
+        8 => .ScopeEnds { army: fields[1], has_scope: fields[0] >> 16 & 0xff != 0 }
+        9 => discard_in(fields, mut texts)
+        10 => .Discarded(fields[1])
+        11 => .Queue { army: fields[1], division: fields[2], reason: reason_in(fields[0]) }
+        12 => .Transfer { site, division: fields[2], owner: low(fields[3]), lender: high(fields[3]), disposition: std.arena.Ordinal.of(fields[0] >> 32 & 0xff) }
+        _ => {
+            let reason = collector.observe.events.notes.Written.open(fields[1], mut texts)
+            // What was begun and leads nowhere is only let go of.
+            for note in fields[4..6] { let _ = collector.observe.events.notes.Written.open(note, mut texts) }
+            .Refused { site, why: reason.words(), army: fields[2], division: fields[3] }
+        }
+    }
+}
+priv fn merge_basis(mut written: collector.observe.events.notes.Written) -> Item {
+    let survivor = written.long()
+    let division = written.long()
+    let owner = written.word()
+    let armies: Vec<Merged> = []
+    while written.flag() {
+        let army = written.long()
+        let one = Merged { army, division: written.long(), owner: written.word(), rows: take_rows(mut written) }
+        // A division that the command names twice is one.
+        if !armies.any({ known => known.army == army }) { armies.push(move one) }
+    }
+    let deliveries: Vec<Delivery> = []
+    while written.flag() {
+        let stock = written.long()
+        let pool = written.long()
+        let one = Delivery { stock, pool, rows: take_rows(mut written) }
+        if !deliveries.any({ known => known.pool == pool }) { deliveries.push(move one) }
+    }
+    let main = written.long()
+    .MergeBasis { survivor, division, owner, armies: move armies, deliveries: move deliveries, main, stocks: take_stocks(mut written) }
+}
+priv fn discard_in(fields: [u64; 6], mut texts: Vec<u64>) -> Item needs { collector.memory.Keeping } {
+    let flags = fields[0] >> 16 & 0xff
+    let rows: Option<Result<Vec<engine.equipment.EquipmentEntryRow>, str>> = .None
+    if flags & HAS_ROWS != 0 {
+        let written = collector.observe.events.notes.Written.open(fields[4], mut texts)
+        if flags & UNREAD != 0 {
+            let reason = collector.observe.events.notes.Written.open(fields[5], mut texts)
+            rows = .Some(.Err(reason.words()))
+        } else { rows = .Some(.Ok(take_rows(mut written))) }
+    }
+    .Discard {
+        army: fields[1], division: fields[2], direct: if flags & DIRECT != 0 { .Some((low(fields[3]), high(fields[3]))) } else { .None }
+        is_first: flags & IS_FIRST != 0, rows: move rows, in_merge: flags & IN_MERGE != 0, while_looking: flags & WHILE_LOOKING != 0
+    }
+}

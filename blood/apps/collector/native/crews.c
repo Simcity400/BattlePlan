@@ -31,6 +31,10 @@ void core_readers_beside(u32 processor) {
     atomic_store(&away_from, processor);
     crew_width(CREW_READERS, beside_width);
 }
+void core_readers_rest(void) {
+    crew_hurry(CREW_READERS, 0);
+    crew_width(CREW_READERS, 0);
+}
 void core_readers_hurry(void) {
     if (!core_cores_cover(atomic_load(&away_from), readers + 1)) atomic_store(&away_from, CORE_NOBODY);
     crew_width(CREW_READERS, readers);

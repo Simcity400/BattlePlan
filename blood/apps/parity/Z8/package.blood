@@ -1,0 +1,12 @@
+/// The Blood side of the proof of the timing harness: operations that both languages have today.
+Package {
+    name: "z8"
+    entry: "z8.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "pace", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+    ]
+}

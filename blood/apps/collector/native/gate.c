@@ -4,12 +4,12 @@
 _Atomic(u32) core_gate, core_fences = 1;
 static _Atomic(u32) closings, for_a_stop, waiting, admitted, batches_seen;
 
-enum { ASLEEP, STOP, READ_HELD, READ_BESIDE };
-static _Atomic(u32) work, game_runs_on;
+enum { ASLEEP, STOP, LOOK };
+static _Atomic(u32) work, game_runs_on, asked_for, placed;
 static HANDLE reader;
 static __declspec(thread) int is_reader;
 static _Atomic(u64) reads[2], refused, longest_wait, waited_for;
-static _Atomic(u32) telling, kept_waiting, raised_now;
+static _Atomic(u32) telling, kept_waiting;
 static const Thread *stands_still;
 static _Atomic(u32) reads_behind;
 
@@ -18,9 +18,15 @@ static u64 now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64
 u32 core_waiting(void) { return atomic_load(&waiting); }
 HANDLE core_reader(void) { return reader; }
 
+static void raise_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL); }
 static void hurry_reader(void) {
-    SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
+    raise_reader();
     core_readers_hurry();
+}
+static void wake_reader(void) {
+    u32 asleep = ASLEEP;
+    atomic_compare_exchange_strong(&work, &asleep, LOOK);
+    WakeByAddressSingle(&work);
 }
 static u64 begin_to_wait(void) {
     u64 since = now();
@@ -35,10 +41,17 @@ static void has_waited(u64 since) {
     atomic_fetch_add(&waited_for, waited);
     while (waited > longest && !atomic_compare_exchange_weak(&longest_wait, &longest, waited)) {}
 }
+static HANDLE opens(u32 closing) { return (HANDLE)core_held(closing & 2 ? OPENS_NEXT : OPENS); }
+u32 core_gate_begins(void) {
+    for (u32 which = OPENS; which <= OPENS_NEXT; which++) core_hold(which, (u64)CreateEventW(NULL, TRUE, TRUE, NULL));
+    return core_held(OPENS) && core_held(OPENS_NEXT);
+}
 static void wait_once(u32 closing) {
     if (!closing) return;
-    if (reader && !atomic_load(&for_a_stop)) hurry_reader();
-    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);
+    if (reader && !atomic_load(&for_a_stop)) core_readers_hurry();
+    if (atomic_load(&asked_for) == closing) wake_reader();
+    WaitForSingleObject(opens(closing), INFINITE);
+    if (atomic_load(&core_gate) == closing) Sleep(1);
 }
 void core_wait_at_gate(void) {
     u64 since = begin_to_wait();
@@ -99,11 +112,16 @@ static int flush_is_felt(void) {
 }
 
 static u32 close_gate(void) {
+    if (atomic_load(&core_gate)) return 0;
     u32 open = 0, closing = atomic_fetch_add(&closings, 2) | 1;
-    return atomic_compare_exchange_strong(&core_gate, &open, closing) ? closing : 0;
+    ResetEvent(opens(closing));
+    if (atomic_compare_exchange_strong(&core_gate, &open, closing)) return closing;
+    SetEvent(opens(closing));
+    return 0;
 }
 static void open_gate(u32 closing) {
-    if (closing && atomic_compare_exchange_strong(&core_gate, &closing, 0)) WakeByAddressAll(&core_gate);
+    u32 number = closing;
+    if (closing && atomic_compare_exchange_strong(&core_gate, &closing, 0)) SetEvent(opens(number));
 }
 
 static int others_inside(const Thread *held) {
@@ -130,24 +148,10 @@ static int writers_are_out(u32 placement) {
     return 1;
 }
 
-static int raise_own(void) {
-    int priority = GetThreadPriority(GetCurrentThread());
-    int raised = priority != THREAD_PRIORITY_ERROR_RETURN && priority < THREAD_PRIORITY_HIGHEST && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    return raised ? priority : THREAD_PRIORITY_ERROR_RETURN;
-}
-static void lower_own(int priority) { if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority); }
-static __declspec(thread) int is_counted, own_priority;
-static void calm_down(void) {
-    if (!is_counted) return;
-    is_counted = 0;
-    lower_own(own_priority);
-    atomic_fetch_sub(&raised_now, 1);
-    WakeByAddressAll(&raised_now);
-}
 static void slow_down(void) {
-    core_readers_beside(atomic_load(&game_runs_on));
+    core_readers_rest();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    if ((atomic_load(&core_gate) || atomic_load(&kept_waiting)) && core_waiting()) hurry_reader();
+    if (atomic_load(&kept_waiting)) hurry_reader();
     core_reach(AT_LOWERED);
 }
 
@@ -157,7 +161,7 @@ void core_reading_is_over(void) {
     core_world_is_read();
     atomic_store(&telling, 1);
     open_gate(closing);
-    if (is_reader) slow_down(); else calm_down();
+    if (is_reader) slow_down();
 }
 static void has_told(void) { if (atomic_exchange(&telling, 0)) WakeByAddressAll(&telling); }
 
@@ -196,40 +200,32 @@ void core_gate_take(void) {
         atomic_fetch_sub(&waiting, 1);
     }
     atomic_store(&for_a_stop, closing);
-    for (u32 some; (some = atomic_load(&raised_now));) WaitOnAddress(&raised_now, &some, sizeof some, INFINITE);
 }
 void core_gate_give(void) { open_gate(atomic_exchange(&for_a_stop, 0)); }
 
 static u32 hour_waits(void) { return atomic_load(&core_hour_waits); }
 static u32 world_waits(void) { return atomic_load(&core_world_waits); }
-static void ask_reader(u32 how) {
+static void ask_reader(u32 placement) {
     atomic_store(&game_runs_on, core_processor());
-    atomic_store(&work, how);
-    WakeByAddressSingle(&work);
+    atomic_store(&placed, placement);
+    atomic_store(&asked_for, atomic_load(&core_gate));
+    wake_reader();
 }
-static void read_beside(void) { ask_reader(READ_BESIDE); }
+static void read_beside(void) { ask_reader(BESIDE); }
 static void read_held(void) {
     u32 closing = atomic_load(&core_gate);
     stands_still = core_own;
     if (!reader) { read_hour(HELD); has_told(); return; }
     u64 since = begin_to_wait();
-    ask_reader(READ_HELD);
+    ask_reader(HELD);
     while (atomic_load(&core_gate) == closing) wait_once(closing);
     has_waited(since);
 }
 static int close_and(void (*reads)(void), u32 (*waits)(void)) {
-    if (!waits() || !may_read()) return 0;
-    int wanted = 0;
-    atomic_fetch_add(&raised_now, 1);
-    is_counted = 1;
-    own_priority = THREAD_PRIORITY_ERROR_RETURN;
-    if (!atomic_load(&core_gate) && !atomic_load(&telling)) {
-        own_priority = raise_own();
-        u32 closing = close_gate();
-        wanted = closing && may_read() && waits() && !atomic_load(&telling);
-        if (wanted) reads(); else open_gate(closing);
-    }
-    calm_down();
+    if (!waits() || !may_read() || atomic_load(&telling)) return 0;
+    u32 closing = close_gate();
+    int wanted = closing && may_read() && waits() && !atomic_load(&telling);
+    if (wanted) reads(); else open_gate(closing);
     return wanted;
 }
 void core_batch_left(void) {
@@ -259,26 +255,26 @@ void core_read_before_update(void) {
 
 static int goes_on(void) {
     if (!atomic_load(&batches_seen) || atomic_load(&kept_waiting) || !may_read() || !(hour_waits() || world_waits())) return 0;
-    hurry_reader();
+    raise_reader();
     u32 closing = close_gate();
     int wanted = closing && may_read() && (hour_waits() || world_waits());
     int taken = wanted && read_hour(BESIDE);
     if (!wanted) open_gate(closing);
-    slow_down();
     return taken;
 }
 static DWORD WINAPI run_reader(void *unused) {
     (void)unused;
     is_reader = 1;
     for (;;) {
-        u32 idle = ASLEEP, asked = atomic_load(&work);
-        if (asked == STOP) return 0;
-        if (asked == ASLEEP) { WaitOnAddress(&work, &idle, sizeof idle, INFINITE); continue; }
-        atomic_store(&work, ASLEEP);
+        u32 idle = ASLEEP, look = LOOK;
+        if (atomic_load(&work) == STOP) return 0;
+        if (!atomic_compare_exchange_strong(&work, &look, ASLEEP)) { WaitOnAddress(&work, &idle, sizeof idle, INFINITE); continue; }
+        u32 closing = atomic_load(&core_gate);
+        if (!closing || closing != atomic_load(&asked_for)) continue;
         core_keep_away(atomic_load(&game_runs_on));
-        int taken = read_hour(asked == READ_HELD ? HELD : BESIDE);
-        slow_down();
+        int taken = read_hour(atomic_load(&placed));
         while (taken) taken = goes_on();
+        raise_reader();
         has_told();
     }
 }
@@ -289,10 +285,8 @@ static void end_reader(DWORD patience) {
     WaitForSingleObject(reader, patience);
 }
 static int can_be_raised(void) {
-    SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
-    int can = GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;
-    SetThreadPriority(reader, THREAD_PRIORITY_NORMAL);
-    return can;
+    raise_reader();
+    return GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;
 }
 u32 core_reader_start(void) {
     if (flush_is_felt()) atomic_store(&core_fences, 0);

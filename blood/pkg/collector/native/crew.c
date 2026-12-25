@@ -20,7 +20,7 @@ typedef struct Crew {
     Round *open;
     uint64_t *threads;
     uint32_t started, width, stopping, hurried;
-    uint64_t rounds, jobs, helped;
+    uint64_t rounds, jobs, helped, called;
 } Crew;
 static Crew crews[CREWS] = {
     {.lock = LOCK_INIT, .work = SIGNAL_INIT, .over = SIGNAL_INIT},
@@ -76,7 +76,7 @@ uint32_t crew_start(uint32_t which, uint32_t threads) {
     int is_free = !crew->threads;
     if (is_free && threads) crew->threads = calloc(threads, sizeof *crew->threads);
     crew->started = crew->stopping = crew->hurried = 0;
-    crew->rounds = crew->jobs = crew->helped = 0;
+    crew->rounds = crew->jobs = crew->helped = crew->called = 0;
     uint32_t wanted = is_free && crew->threads ? threads : 0;
     crew->width = wanted;
     lock_give(&crew->lock);
@@ -99,7 +99,10 @@ uint32_t crew_run(uint32_t which, CrewDoor door, const uint64_t *jobs, size_t co
     crew->open = &round;
     crew->rounds++;
     crew->jobs += count;
-    if (count > 1 && crew->started) signal_all(&crew->work);
+    if (count > 1 && crew->width) {
+        crew->called++;
+        signal_all(&crew->work);
+    }
     while (round.taken < round.count) do_next(crew, &round, 0);
     while (round.unfinished) signal_wait(&crew->over, &crew->lock);
     Round **at = &crew->open;
@@ -163,11 +166,11 @@ uint64_t crew_member(uint32_t which, uint32_t index) {
     return thread;
 }
 
-typedef struct CrewReport { uint64_t threads, width, rounds, jobs, helped; } CrewReport;
+typedef struct CrewReport { uint64_t threads, width, rounds, jobs, helped, called; } CrewReport;
 void crew_report(uint32_t which, CrewReport *out) {
     Crew *crew = &crews[which];
     lock_take(&crew->lock);
-    *out = (CrewReport){crew->started, crew->width < crew->started ? crew->width : crew->started, crew->rounds, crew->jobs, crew->helped};
+    *out = (CrewReport){crew->started, crew->width < crew->started ? crew->width : crew->started, crew->rounds, crew->jobs, crew->helped, crew->called};
     lock_give(&crew->lock);
 }
 

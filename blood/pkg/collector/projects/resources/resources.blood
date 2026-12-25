@@ -1,0 +1,227 @@
+/// What states give and who gets it: the resources, recruits and claims of the states, and the convoys that carry goods, with their routes.
+///
+/// Each value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.resources
+
+pub struct StateTables {
+    pub inputs: collector.projection.Told<record.tables.domains.economy.StateResourceInputRow>
+    pub resources: collector.projection.Told<record.tables.domains.economy.StateResourceRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.politics.StateDynamicModifierRow>
+    pub buildings: collector.projection.Told<record.tables.domains.economy.CountryBuildingResourceRow>
+    pub cores: collector.projection.Told<record.tables.domains.politics.StateCoreRow>
+}
+/// What the resources and recruits of each state are worked out from, who has cores and claims there, and what the buildings of a country give instead of the usual.
+///
+/// **What vouches.** For a state `collector.observe.changes.raids.RAID_STATES`, for a country's buildings `RESOURCE_COUNTRIES`. A state that sends its resources somewhere is read every hour for its row of `inputs`, because its supply and its infrastructure
+/// go up and down by themselves. When nobody vouches everything is read.
+///
+/// **What it costs an hour.** The list of the states and that of the countries, the states that send resources, and everything of those that were touched.
+pub struct States {
+    priv inputs: collector.sorties.Part
+    priv resources: collector.sorties.Part
+    priv modifiers: collector.sorties.Part
+    priv buildings: collector.sorties.Part
+    priv cores: collector.sorties.Part
+    /// The states of which everything is read, those of which the row of `inputs` is, and the countries.
+    priv scheduled: collector.workers.owners.Selection
+    priv origins: collector.workers.owners.Selection
+    priv countries: collector.workers.owners.Selection
+    /// The print of a state is 1 when it sends its resources somewhere.
+    priv prints: collector.workers.owners.Prints
+    priv country_prints: collector.workers.owners.Prints
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: Found
+    pub withheld: collector.memory.Withheld
+}
+/// What an hour has read. `failure` is for all tables but the cores, and `is_read` is false when it wasn't their hour.
+priv struct Found { is_read: bool, buffers: engine.raids.RaidStateInputsBuffers, failure: Option<str>, cores: Vec<engine.raids.CoreRow>, links: Vec<u32>, core_failure: Option<str> }
+priv fn Found.nothing() -> Found { Found { is_read: false, buffers: engine.raids.RaidStateInputsBuffers.new(), failure: .None, cores: [], links: [], core_failure: .None } }
+priv const NO_STATES: str = "state census unreadable or invalid"
+
+pub fn States.new() -> States {
+    States {
+        inputs: collector.sorties.Part.new(), resources: collector.sorties.Part.new(), modifiers: collector.sorties.Part.new(), buildings: collector.sorties.Part.new(), cores: collector.sorties.Part.new()
+        scheduled: collector.workers.owners.Selection.hooked(0, false), origins: collector.workers.owners.Selection.hooked(0, false), countries: collector.workers.owners.Selection.hooked(0, false)
+        prints: collector.workers.owners.Prints.new(), country_prints: collector.workers.owners.Prints.new(), stands: .None, told: .None, found: Found.nothing(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+pub fn States.read(mut states: States, at: collector.projection.At) needs { collector.core.Reading } {
+    let table: record.tables.Table = .StateResourceInputs
+    let wants_states = at.is_forced || states.inputs.wants_all() || states.resources.wants_all() || states.modifiers.wants_all() || states.cores.wants_all()
+    states.scheduled = collector.workers.owners.Selection.hooked(at.hour, wants_states)
+    states.origins = collector.workers.owners.Selection.hooked(at.hour, wants_states)
+    states.countries = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || states.buildings.wants_all())
+    states.found = Found.nothing()
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    let census: Vec<u32> = []
+    let is_complete = (try engine.raids.RaidStateInputsCensus.state_census(at.game, mut census)).is_ok()
+    states.choose_states(census, is_complete)
+    states.choose_countries(at.game)
+
+    let found = Found.nothing()
+    found.is_read = true
+    let withheld = std.mem.replace(mut states.withheld, collector.memory.Withheld.nothing())
+    let has_states = states.scheduled.reads_any()
+    let has_countries = states.countries.reads_any()
+    if has_states || has_countries || states.origins.reads_any() {
+        let scope = engine.raids.RaidStateInputsScope { everything: has_states, countries: has_countries }
+        let read = try withheld.reading(table) { => engine.raids.RaidStateInputs.walk(at.game, scope, mut found.buffers, { state => states.wish(state) }, { country => states.countries.contains(country) })? }
+        if read is .Err(refused) { found.failure = .Some(refused.why.clone()) }
+    }
+    if !is_complete { found.core_failure = .Some(NO_STATES) }
+    if is_complete && has_states {
+        let read = try withheld.reading(.StateCores) { => engine.raids.RaidStateInputsCensus.state_cores(at.game, census, { state => states.scheduled.contains(state) }, mut found.cores, mut found.links)? }
+        if read is .Err(refused) { found.core_failure = .Some(refused.why.clone()) }
+    }
+    states.withheld = move withheld
+    for row in found.buffers.inputs { states.prints.set(row.state, row.origin.to_u64()) }
+    // A country without buildings of its own kind has no row, and counts as read all the same.
+    states.countries.count_reads()
+    for country in found.buffers.read_countries {
+        states.countries.select(country)
+        states.countries.note_read(country)
+    }
+    states.found = move found
+    states.told = .Some(at.look)
+}
+priv fn States.wish(states: States, state: u32) -> engine.raids.StateWish { if states.scheduled.contains(state) { .Everything } else if states.origins.contains(state) { .Inputs } else { .Nothing } }
+priv fn States.choose_states(mut states: States, census: [u32], is_complete: bool) needs { collector.timing.Marking } {
+    for state in census {
+        let print = states.prints.print(state) ?? 0
+        states.scheduled.scan(mut states.prints, state, .Some(print))
+    }
+    states.scheduled.finish(mut states.prints, is_complete)
+    let touched: Vec<u64> = []
+    let is_vouched = if states.stands is .Some(look) { collector.observe.changes.raids.RAID_STATES.touched(look, mut touched) } else { false }
+    states.scheduled.mark_changed(collector.workers.owners.Changed.of(touched, is_vouched))
+    states.origins = collector.workers.owners.Selection.extended(states.scheduled) { state => states.prints.print(state) == .Some(1) }
+}
+priv fn States.choose_countries(mut states: States, game: u64) needs { engine.memory.Game, collector.timing.Marking } {
+    let touched: Vec<u64> = []
+    let is_vouched = if states.stands is .Some(look) { collector.observe.changes.raids.RESOURCE_COUNTRIES.touched(look, mut touched) } else { false }
+    scan_countries(game, mut states.countries, mut states.country_prints, touched, is_vouched)
+}
+/// Looks through the countries, by their numbers. Those that are new are read, and those that the hooks have told of; everybody, when nobody vouches or one of those can't be found.
+fn scan_countries(game: u64, mut selection: collector.workers.owners.Selection, mut prints: collector.workers.owners.Prints, touched: [u64], is_vouched: bool) needs { engine.memory.Game } {
+    let is_complete = false
+    let owners: Vec<u64> = []
+    let is_resolved = is_vouched
+    if (try engine.country.CountryReader.new(game)) is .Ok(countries) {
+        is_complete = true
+        for slot in 1..countries.count() {
+            let found = try countries.at(slot)
+            if found is .Err(_) { is_complete = false }
+            if found is .Ok(.Some(country)) { selection.scan(mut prints, country.id, .Some(0)) }
+        }
+        is_resolved = resolve(countries, touched, mut owners) && is_resolved
+    }
+    selection.finish(mut prints, is_complete)
+    selection.mark_changed(collector.workers.owners.Changed.of(owners, is_resolved))
+}
+/// The numbers of the countries that the hooks have told of, which may be another country's old ones. False when one of them can't be found.
+fn resolve(countries: engine.country.CountryReader, touched: [u64], mut owners: Vec<u64>) -> bool needs { engine.memory.Game } {
+    let is_resolved = true
+    for number in touched {
+        let found: Option<engine.memory.Country> = if number > std.u32.MAX.to_u64() { .None } else { (try countries.resolve(number.to_u32())).ok() }
+        if found is .Some(country) { owners.push(country.id.to_u64()) } else { is_resolved = false }
+    }
+    is_resolved
+}
+
+pub fn States.tell(mut states: States, at: collector.projection.At, stretch: collector.projection.Stretch) -> StateTables {
+    let found = std.mem.replace(mut states.found, Found.nothing())
+    if !found.is_read { return StateTables { inputs: .NotRead, resources: .NotRead, modifiers: .NotRead, buildings: .NotRead, cores: .NotRead } }
+    let cores = states.tell_cores(at, stretch, found)
+    if found.failure is .Some(why) {
+        return StateTables {
+            inputs: states.inputs.missed(.StateResourceInputs, at, stretch, why)
+            resources: states.resources.missed(.StateResources, at, stretch, why)
+            modifiers: states.modifiers.missed(.StateDynamicModifiers, at, stretch, why)
+            buildings: states.buildings.missed(.CountryBuildingResources, at, stretch, why)
+            cores: move cores
+        }
+    }
+    let inputs: Vec<record.tables.domains.economy.StateResourceInputRow> = Vec.with_capacity(found.buffers.inputs.len())
+    for one in found.buffers.inputs { inputs.push(input_row(one)) }
+    let resources: Vec<record.tables.domains.economy.StateResourceRow> = Vec.with_capacity(found.buffers.resources.len())
+    for one in found.buffers.resources { resources.push(record.tables.domains.economy.StateResourceRow { state: one.state, resource: one.resource, pool: one.pool, additive: one.additive, factor: one.factor, cost: one.cost }) }
+    let modifiers: Vec<record.tables.domains.politics.StateDynamicModifierRow> = Vec.with_capacity(found.buffers.modifiers.len())
+    for one in found.buffers.modifiers {
+        modifiers.push(record.tables.domains.politics.StateDynamicModifierRow { state: one.state, ordinal: one.ordinal, token: found.buffers.tokens[one.token_start..one.token_start + one.token_len].to_vec(), scope_country: one.scope_country, scope_state: one.scope_state })
+    }
+    let buildings: Vec<record.tables.domains.economy.CountryBuildingResourceRow> = Vec.with_capacity(found.buffers.overrides.len())
+    for one in found.buffers.overrides {
+        buildings.push(record.tables.domains.economy.CountryBuildingResourceRow { country: one.country, ordinal: one.ordinal, entry: one.entry, building: one.building, count: one.count, resource: one.resource, amount: one.amount })
+    }
+    let input_covers = states.inputs.covers<record.tables.domains.economy.StateResourceInputRow>(states.origins)
+    let resource_covers = states.resources.covers<record.tables.domains.economy.StateResourceRow>(states.scheduled)
+    let modifier_covers = states.modifiers.covers<record.tables.domains.politics.StateDynamicModifierRow>(states.scheduled)
+    let building_covers = states.buildings.covers<record.tables.domains.economy.CountryBuildingResourceRow>(states.countries)
+    StateTables {
+        inputs: states.inputs.tell(.StateResourceInputs, at, stretch, input_covers, move inputs)
+        resources: states.resources.tell(.StateResources, at, stretch, resource_covers, move resources)
+        modifiers: states.modifiers.tell(.StateDynamicModifiers, at, stretch, modifier_covers, move modifiers)
+        buildings: states.buildings.tell(.CountryBuildingResources, at, stretch, building_covers, move buildings)
+        cores: move cores
+    }
+}
+priv fn States.tell_cores(mut states: States, at: collector.projection.At, stretch: collector.projection.Stretch, found: Found) -> collector.projection.Told<record.tables.domains.politics.StateCoreRow> {
+    if found.core_failure is .Some(why) { return states.cores.missed(.StateCores, at, stretch, why) }
+    let rows: Vec<record.tables.domains.politics.StateCoreRow> = Vec.with_capacity(found.cores.len())
+    for one in found.cores { rows.push(core_row(one, found.links)) }
+    let covers = states.cores.covers<record.tables.domains.politics.StateCoreRow>(states.scheduled)
+    states.cores.tell(.StateCores, at, stretch, covers, move rows)
+}
+pub fn States.settled(mut states: States) { states.stands = states.told }
+pub fn States.forget(mut states: States) {
+    states.inputs.forget()
+    states.resources.forget()
+    states.modifiers.forget()
+    states.buildings.forget()
+    states.cores.forget()
+    states.prints.forget()
+    states.country_prints.forget()
+    states.stands = .None
+    states.told = .None
+}
+/// Whose rows of one of the five tables the last hour told, for `SliceReads`: `StateResourceInputs` has more states than the other three, and `CountryBuildingResources` has countries. It is right between `tell` and the next `read`.
+///
+///     states.selection(.StateCores).read_owners()
+pub fn States.selection(states: States, table: record.tables.Table) -> view collector.workers.owners.Selection from { states } {
+    match table {
+        .StateResourceInputs => states.origins
+        .CountryBuildingResources => states.countries
+        _ => states.scheduled
+    }
+}
+
+priv fn input_row(one: engine.raids.InputRow) -> record.tables.domains.economy.StateResourceInputRow {
+    let recruits: [Option<i64>; 4] = [.None, .None, .None, .None]
+    if one.recruitment is .Some(numbers) { for i in 0u64..4 { recruits[i] = .Some(numbers[i]) } }
+    record.tables.domains.economy.StateResourceInputRow {
+        state: one.state
+        gate: one.gate
+        global_factor: one.global_factor
+        origin: one.origin
+        infrastructure_level: one.infrastructure_level
+        infrastructure_modifier: one.infrastructure_modifier
+        supply_route: one.supply_route
+        local_manpower: .Value(recruits[0])
+        local_noncore_manpower: .Value(recruits[1])
+        recruitment_add: .Value(recruits[2])
+        recruitment_factor: .Value(recruits[3])
+    }
+}
+priv fn core_row(one: engine.raids.CoreRow, links: [u32]) -> record.tables.domains.politics.StateCoreRow {
+    record.tables.domains.politics.StateCoreRow {
+        state: one.state
+        cores: links[one.start..one.start + one.len].to_vec()
+        claims: .Value(links[one.claims_start..one.claims_start + one.claims_len].to_vec())
+        strategic_locations: .Value(pairs(links[one.locations_start..one.locations_start + 2 * one.locations_len]))
+        province_strategic_locations: .Value(pairs(links[one.province_locations_start..one.province_locations_start + 2 * one.province_locations_len]))
+    }
+}
+/// Two numbers as one, the first in the high half.
+priv fn pairs(numbers: [u32]) -> Vec<u64> { [numbers[i * 2].to_u64() << 32 | numbers[i * 2 + 1].to_u64() for i in 0..numbers.len() / 2] }

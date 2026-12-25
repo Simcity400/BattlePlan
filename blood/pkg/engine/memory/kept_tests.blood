@@ -1,18 +1,5 @@
 namespace engine.memory
 
-test "a small memory forgets the oldest answer first and starts anew when cleared" {
-    let recent: Recent<u32, u8> = Recent.new(3)
-    for count in [2u32, 3, 5] {
-        for key in 0..count {
-            recent.insert(key, key.to_u8())
-            assert recent.get(key) == .Some(key.to_u8())
-        }
-        for key in 0..count { assert recent.get(key).is_some() == (key + 3 >= count) }
-        recent.clear()
-        assert recent.get(count - 1).is_none()
-    }
-}
-
 test "repeats are seen among many slots, and nothing is left when the set is cleared" {
     let set = SlotSet.new()
     for slot in 1u32..=20_000 { assert !set.insert(20_001 - slot) { => fail_test() } }

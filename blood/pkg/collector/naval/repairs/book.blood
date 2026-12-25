@@ -1,0 +1,68 @@
+namespace collector.naval.repairs
+
+/// The rows of a table whose objects the hooks vouch for, and which of them were written or taken out since it was told last. All are kept, for an hour that can't be told as a change of the last one needs them all, and nobody would
+/// read many thousand settings again for that.
+struct Book<R> { rows: Map<uint.U128, R>, changed: Vec<uint.U128>, keys: collector.projection.Keys }
+fn Book.new<R>() -> Book<R> { Book { rows: Map.new(), changed: [], keys: collector.projection.Keys.new() } }
+/// Nothing stands any more, and the next hour is told whole.
+fn Book.forget<R>(mut book: Book<R>) {
+    book.rows.clear()
+    book.changed.clear()
+    book.keys.forget()
+}
+
+fn Book.put<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut book: Book<R>, row: R) {
+    let key = record.rows.Row.key(row)
+    if book.rows.lookup(key) is .Some(known) && known == row { return }
+    book.rows.insert(key, row.clone())
+    book.changed.push(key)
+}
+fn Book.take_out<R>(mut book: Book<R>, key: uint.U128) {
+    if !book.rows.contains(key) { return }
+    let _ = book.rows.remove(key)
+    book.changed.push(key)
+}
+/// These are all rows there are now, each key once. Nobody has named what changed, so each is compared.
+fn Book.put_all<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut book: Book<R>, rows: [R]) {
+    let now: Set<uint.U128> = Set.new()
+    for row in rows {
+        let _ = now.insert(record.rows.Row.key(row))
+        book.put(row)
+    }
+    if book.rows.len() == now.len() { return }
+    let all = book.rows.keys()
+    for key in all { if !now.contains(key) { book.take_out(key) } }
+}
+fn Book.row<R: std.Clone>(book: Book<R>, key: uint.U128) -> Option<R> { book.rows.lookup(key) }
+
+/// What the hour changed, or why there is no table in it.
+fn Book.tell<R: record.rows.Row + std.Clone + std.Storable>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if why is .Some(words) { return book.keys.missed(table, moment, at.is_forced, words) }
+    let changed = std.mem.take(mut book.changed)
+    if !book.keys.stands(moment) { return book.keys.tell_whole(moment, .Rows(book.rows.len()), book.rows.values()) }
+    changed.sort_by { a, b => a.cmp(b) }
+    changed.dedup()
+    let rows: Vec<R> = []
+    for key in changed { if book.rows.lookup(key) is .Some(row) { rows.push(row.clone()) } }
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(key) for key in changed]
+    book.keys.tell(moment, covers, move rows)
+}
+fn Book.missed<R>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<R> { book.keys.missed(table, stretch.at(table, at.hour), at.is_forced, why) }
+
+/// Pushes those that aren't there yet.
+fn push_new(more: [u64], mut all: Vec<u64>) { for one in more { if !all.contains(one) { all.push(one) } } }
+
+/// Whether the walk came across the same things in the same order as an hour ago, so that nobody has to be looked up. `next` is the one that most likely comes now.
+fn is_expected<T: std.Eq>(before: [T], mut next: u64, now: T) -> bool {
+    if next < before.len() && before[next] == now {
+        next += 1
+        return true
+    }
+    // One is gone.
+    if next + 1 < before.len() && before[next + 1] == now {
+        next += 2
+        return true
+    }
+    false
+}

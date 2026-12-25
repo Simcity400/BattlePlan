@@ -64,6 +64,15 @@ pub fn kind_of(code: u32) -> Kind fails { Refused } {
     }
 }
 
+/// The kind of hook that fits a place. A function can be too short to be known by its code in another build; if a single call leads to it, the site table names
+/// that call in place of the function's beginning (`add_hq_manpower` on 1.20.1 and 1.20.2). The hook goes over the call then, and its callback finds the same
+/// arguments and the same result. `.None`: the place is neither, so nothing may be changed there.
+pub fn Kind.at(kind: Kind, is_beginning: bool, code: [u8; 16]) -> Option<Kind> {
+    if is_beginning || (kind != .Inline && kind != .CountedInline && kind != .PushFrame) { return .Some(kind) }
+    if code[0] != 0xe8 || kind == .PushFrame { return .None }
+    .Some(if kind == .Inline { .Call } else { .CountedCall })
+}
+
 priv fn is_counted(kind: Kind) -> bool { kind == .CountedInline || kind == .CountedCall || kind == .IndirectCall || kind == .Tap }
 
 /// `push rbx; push r15; sub rsp, n; mov rax, [rdx]`, the one prologue that needs unwind data.

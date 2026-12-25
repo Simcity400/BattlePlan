@@ -171,7 +171,7 @@ static void finish(HMODULE module) {
     let_go(OUTPUT); let_go(WITNESS); let_go(DETAIL); let_go(PROGRESS);
     if (held[DONE]) SetEvent(held[DONE]);
     let_go(READY); let_go(DETACH); let_go(DONE);
-    if (!*stays) { let_go(NAME); let_go(IDLE); }
+    if (!*stays) { let_go(NAME); let_go(IDLE); let_go(OPENS); let_go(OPENS_NEXT); }
 }
 
 static DWORD WINAPI run(void *module) {

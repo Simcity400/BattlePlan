@@ -1,0 +1,139 @@
+namespace collector.naval.changes
+
+priv const COUNTRY: u64 = 0x40000
+priv const AREA: u64 = 0x50000
+priv const OBJECT: u64 = 0x60000
+priv const NAVY: u64 = 0x70000
+
+/// A country with one region in its map, and whether its ground crews are at work there.
+priv fn with_crews(flag: u8) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    let (sentinel, buckets, node) = (0x41000u64, 0x42000u64, 0x43000u64)
+    for (at, word) in [(0u64, 0u64), (0x08, sentinel), (0x10, 1), (0x18, buckets), (0x20, 0), (0x28, 0), (0x30, 0), (0x38, 1)] { made.put_64(COUNTRY + 0x4d8 + at, word) }
+    for i in 0u64..2 {
+        made.put_64(sentinel + i * 8, node)
+        made.put_64(buckets + i * 8, node)
+        made.put_64(node + i * 8, sentinel)
+    }
+    made.put_64(node + 0x10, AREA)
+    made.put_64(node + 0x18, OBJECT)
+    made.put_64(AREA, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_64(AREA + engine.world.StrategicRegion.SECONDARY.offset, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.put_64(OBJECT, 0x28644f0)
+    made.put_8(OBJECT + 0x38, flag)
+    made.image()
+}
+priv fn capture(world: u64, look: u32) -> collector.projection.At { collector.projection.At { game: 0x10000, world, hour: 5, look, is_forced: false } }
+
+/// One hour: what is told, and how many were read.
+priv fn asked(mut crews: GroundCrews, move image: engine.memory.Image, world: u64, look: u32) -> (Option<u8>, u64) needs { collector.timing.Marking } {
+    crews.renew(capture(world, look), true)
+    let flag = provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { crews.at_work(COUNTRY, AREA) }
+    (flag, crews.reuse().1)
+}
+
+test "ground crews are read when they are new or were touched, and never else" {
+    provide { collector.timing.Marking } {
+        let crews = GroundCrews.new()
+        let look = collector.observe.changes.begin([GROUND_CREWS])
+        assert asked(mut crews, with_crews(1), 3, look) == (.Some(1), 1)
+        // Nobody was touched, so nobody looks: a game that can't be read isn't noticed.
+        look = collector.timing.Marking.look()
+        assert asked(mut crews, engine.memory.Image.new([]), 3, look) == (.Some(1), 0)
+        // Somebody else was.
+        GROUND_CREWS.touch_also(pair_key(COUNTRY, AREA + 0x100))
+        look = collector.timing.Marking.look()
+        assert asked(mut crews, engine.memory.Image.new([]), 3, look) == (.Some(1), 0)
+        for key in [pair_key(COUNTRY, AREA), OBJECT] {
+            for flag in [0u8, 1] {
+                GROUND_CREWS.touch_also(key)
+                look = collector.timing.Marking.look()
+                assert asked(mut crews, with_crews(flag), 3, look) == (.Some(flag), 1)
+            }
+        }
+        // What couldn't be read is read again.
+        GROUND_CREWS.touch_also(OBJECT)
+        look = collector.timing.Marking.look()
+        assert asked(mut crews, engine.memory.Image.new([]), 3, look) == (.None, 1)
+        look = collector.timing.Marking.look()
+        assert asked(mut crews, with_crews(1), 3, look) == (.Some(1), 1)
+        // Another world.
+        look = collector.timing.Marking.look()
+        assert asked(mut crews, with_crews(0), 4, look) == (.Some(0), 1)
+        // The maps were thrown away.
+        look = collector.timing.Marking.look()
+        crews.renew(capture(4, look), false)
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            assert crews.at_work(COUNTRY, AREA) is .None
+            // What somebody else has just found needs no search.
+            crews.keep(COUNTRY, AREA, .None)
+            assert crews.at_work(COUNTRY, AREA) == .Some(0)
+        }
+        collector.observe.changes.end([GROUND_CREWS])
+    }
+}
+
+test "the hooks of the air name the country's war or the pair" {
+    provide { collector.timing.Marking } {
+        let look = collector.observe.changes.begin([AIR_MISSIONS])
+        for hook in [collector.timing.Hook.RegisterAirMission, .UnregisterAirMission] {
+            let call = collector.observe.changes.call_of(hook, [0x1000, 0x2000, 0x3000])
+            assert if hook is .RegisterAirMission { register_air_mission_before(mut call) } else { unregister_air_mission_before(mut call) }
+            assert call.row == 0 && collector.observe.changes.taken(AIR_MISSIONS, mut look) == [0x1000]
+        }
+        collector.observe.changes.end([AIR_MISSIONS])
+        assert pair_key(COUNTRY, AREA) != pair_key(AREA, COUNTRY) && pair_key(COUNTRY, AREA) & 1 == 1
+    }
+}
+
+test "a navy's mines, accidents and register are touched each for itself" {
+    provide { collector.timing.Marking } {
+        let look = collector.observe.changes.begin([MINES, ACCIDENTS, LEDGERS])
+        let call = collector.observe.changes.call_of(.ReportAccident, [NAVY])
+        assert report_accident_before(mut call) && clear_accidents_before(mut call) && expire_accidents_before(mut call) && report_mine_hit_before(mut call)
+        let since = look
+        assert collector.observe.changes.taken(ACCIDENTS, mut since) == [NAVY]
+        since = look
+        assert collector.observe.changes.taken(MINES, mut since) == []
+        look = since
+        call = collector.observe.changes.call_of(.RegisterNavalMission, [NAVY])
+        assert register_naval_mission_before(mut call) && unregister_naval_mission_before(mut call)
+        assert collector.observe.changes.taken(LEDGERS, mut look) == [NAVY]
+        // The game sets a navy up, makes room in it, loads it or empties it: all three.
+        for step in 0u32..4 {
+            call = collector.observe.changes.call_of(.ConstructNavy, [if step == 2 { NAVY + 8 } else { NAVY }])
+            if step == 0 { assert construct_navy_before(mut call) }
+            if step == 1 { assert grow_navy_before(mut call) }
+            if step == 2 { assert load_navy_before(mut call) }
+            if step == 3 { navy_reset(NAVY) }
+            for watch in [MINES, ACCIDENTS, LEDGERS] {
+                since = look
+                assert collector.observe.changes.taken(watch, mut since) == [NAVY]
+            }
+            look = since
+        }
+        collector.observe.changes.end([MINES, ACCIDENTS, LEDGERS])
+        // One after the other, for a watch is there only once and tests run side by side.
+        collector.naval.missions.play_navies()
+    }
+}
+
+test "mines change in the slice of their region or of the hour" {
+    let made = collector.observe.changes.Made.new()
+    // 50 regions make 24 slices of 3 and fewer.
+    made.put_32(NAVY + 0xc8 + 12, 50)
+    made.put_32(AREA + engine.world.StrategicRegion.ID.offset, 7)
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, 0x10000)
+    made.put_32(0x10000 + engine.world.GameState.CURRENT_HOUR.offset, 43_800_029)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert slice_of(NAVY, .Over(AREA)) == .Some(2)
+        assert slice_of(NAVY, .At(49)) == .Some(16)
+        assert slice_of(NAVY, .At(50)) == .None
+        assert slice_of(NAVY, .At(1u64 << 40)) == .None
+        assert slice_of(NAVY, .InTurn) == .Some(5)
+        assert slice_of(0, .InTurn) == .None
+        assert slice_of(NAVY + 0x1000, .At(1)) == .None
+    }
+    assert mines_key(NAVY, 0) != NAVY && mines_key(NAVY, 23) == NAVY + 24
+}

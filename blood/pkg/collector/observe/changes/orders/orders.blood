@@ -1,0 +1,49 @@
+/// Armies and army groups, and which divisions carry out which order (Rust: `orders_group_changes.rs`, `order_membership_changes.rs`). A group is known by its address.
+namespace collector.observe.changes.orders
+
+/// The commander, the training and the army group of a group.
+pub const ORDER_GROUPS: collector.timing.Watch = collector.timing.Watch.of(.OrderGroups)
+/// Its orders and who carries them out.
+pub const ORDER_MEMBERS: collector.timing.Watch = collector.timing.Watch.of(.OrderMembers)
+
+/// A group is deleted (templates, K10).
+pub fn group_destroyed(group: u64) needs { collector.timing.Marking } {
+    ORDER_GROUPS.touch_also(group)
+    ORDER_MEMBERS.touch_also(group)
+}
+
+/// The daily update of a group changes only one that trains until it is trained: then it may stop.
+priv fn trains_to_maximum(group: u64) -> bool needs { engine.memory.Memory } {
+    let orders: engine.memory.Object<engine.army.OrdersGroup> = engine.memory.Object { address: group }
+    orders.read(engine.army.OrdersGroup.TRAINING) != .Some(0) && orders.read(engine.army.OrdersGroup.STOP_AT_MAXIMUM) != .Some(0)
+}
+priv fn members_change(order: u64) needs { collector.observe.changes.Touching } {
+    let group = engine.memory.read<u64>(order.wrapping_add(engine.equipment.OrderInstance.OWNER.offset)) ?? 0
+    if group != 0 { ORDER_MEMBERS.touch_also(group) } else { ORDER_MEMBERS.touch_every() }
+}
+
+pub fn group_set_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_GROUPS.touch_also(call.arguments[0]); true }
+pub fn group_set_training_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_GROUPS.touch_also(call.arguments[0]); true }
+pub fn group_assign_to_army_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_GROUPS.touch_also(call.arguments[1]); ORDER_MEMBERS.touch_also(call.arguments[1]); true }
+pub fn group_daily_update_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if trains_to_maximum(call.arguments[0]) { ORDER_GROUPS.touch_also(call.arguments[0]) }; true }
+pub fn group_set_deployed_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_GROUPS.touch_also(call.arguments[0]); true }
+pub fn group_clear_hq_provider_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_GROUPS.touch_also(call.arguments[0]); true }
+pub fn invalidate_member_orders_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn add_primary_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn remove_primary_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn remove_fallback_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn create_fallback_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn repair_order_roots_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn set_parent_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn dissolve_army_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn delete_order_connections_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }
+pub fn add_assigned_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn remove_assigned_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn remove_member_keep_branch_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn remove_member_subtree_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn append_assigned_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0].wrapping_sub(engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset)); true }
+pub fn clear_assigned_members_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn destroy_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { members_change(call.arguments[0]); true }
+pub fn load_order_members_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_every(); true }
+pub fn load_group_orders_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_every(); true }
+pub fn remove_deleted_group_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORDER_MEMBERS.touch_also(call.arguments[0]); true }

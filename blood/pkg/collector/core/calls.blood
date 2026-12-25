@@ -36,7 +36,7 @@ pub struct Call {
     /// As their bits, whatever their type is.
     pub arguments: [u64; 8]
     pub result: u64
-    /// What `before` leaves for `after`.
+    /// What `before` leaves for `after`. C hands the call over with both words cleared, so what `before` leaves alone is 0 there.
     pub kept: [u64; 2]
     /// The row that changes, for a hook with marks. Named before the call if it can be told, or else after it.
     pub row: i64
@@ -52,15 +52,38 @@ pub struct Call {
     priv original: u64
 }
 
+/// A call as a test or a comparison hands it to a callback. In the game the C shell makes it.
+pub fn Call.made(hook: collector.timing.Hook, caller: u64, arguments: [u64; 8]) -> Call {
+    let number = std.arena.Ordinal.index(hook).to_u32()
+    let event = Event { number: 0, hook: number, thread: 0, fields: [0; 6], world: 0 }
+    Call { caller, stack: 0, arguments, result: 0, kept: [0; 2], row: EVERY_ROW, has_event: 0, hook: number, event, thread: 0, depth: 0, watched: 0, counted: 0, timed: 0, begun: 0, original: 0 }
+}
+/// What the callback has answered with `report`, for the same two.
+pub fn Call.reported(call: Call) -> Option<[u64; 6]> { if call.has_event != 0 { .Some(call.event.fields) } else { .None } }
+
 /// Answers with an event. C gives it its number and thread, unless the callback traps.
 pub fn Call.report(mut call: Call, fields: [u64; 6]) {
     call.event = Event { number: 0, hook: call.hook, thread: 0, fields, world: 0 }
     call.has_event = 1
 }
 
+/// Tells an event at once, for a callback that has several, or whose event belongs before those of the calls inside the game's function:
+/// what `report` answers is told once that function is over. The hook is `call.hook`. If the callback traps later on, the event stands
+/// and the recording ends.
+pub fn tell_event(hook: u32, fields: [u64; 6]) needs { Words } {
+    let event = Event { number: 0, hook, thread: 0, fields, world: 0 }
+    Words.event(mut event)
+}
+
 /// A register of the game at the place of a hook, in the order the bridge of a tap stores them.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Register { R15, R14, R13, R12, R11, R10, R9, R8, Rdi, Rsi, Rbp, Rbx, Rdx, Rcx, Rax, Flags }
+
+/// What the game had in a register when it came to a hook of the kind CALL_SEEN, whose arguments don't say all. Only in `before`, and only
+/// one of those that a function gives back as they were: R15 to R12, RDI, RSI, RBP and RBX.
+pub fn seen_register(register: Register) -> u64 needs { Words } { Words.passed(std.arena.Ordinal.index(register).to_u32()) }
+/// The stack pointer there: at the way back of the call.
+pub fn seen_stack() -> u64 needs { Words } { Words.passed(16) }
 
 /// What a TAP, a COUNTED or a PUSH_FRAME line sees: a place the game passes, with all its registers. Nobody tells us when
 /// the function is over. `call.arguments` are RCX, RDX, R8 and R9.
@@ -71,6 +94,8 @@ pub struct Notice {
     /// Where RSP points: at the way back of the function, or, in a tap, at that of the bridge.
     pub stack: u64
 }
+/// For a test or a comparison, like `Call.made`.
+pub fn Notice.made(move call: Call, registers: [u64; 16], stack: u64) -> Notice { Notice { call: move call, registers, stack } }
 pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.registers[std.arena.Ordinal.index(register)] }
 
 /// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no
@@ -93,11 +118,23 @@ pub bundle Capturing = { Reading, collector.workers.Crews, collector.workers.Obs
 /// What there is before anybody has looked where the game's parts lie.
 bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock, Core, Words, Rehearsal }
 
+/// Whether somebody plays the events of a family. Not when its hooks are out, and not in a recording that keeps none of the tables that they are for, though its hooks may stand there for the sake of a watch, or hooks of other families
+/// call its functions. Whoever tells such an event asks this first: nobody would ever let go of the texts that he keeps for it.
+pub fn is_played(family: collector.timing.Family) -> bool needs { collector.slots.Native } {
+    let number = std.arena.Ordinal.index(family)
+    word_of(number).load() >> (number & 63) & 1 == 0
+}
+priv fn word_of(number: u64) -> collector.slots.Slot { if number < 64 { .FamiliesUnheard } else { .FamiliesUnheardBehind } }
+/// From now on nobody plays its events. Only before the hooks stand, on the thread that places them.
+priv fn leave_unheard(number: u64) needs { collector.slots.Native } { word_of(number).store(word_of(number).load() | 1u64 << (number & 63)) }
+
 /// What a callback may say to C, and ask of it.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"
     /// The number of the world that the game has now, or 0 while no recording runs.
     fn world() -> u64 = "core_world_now"
+    priv fn event(mut event: Event) = "core_event"
+    priv fn passed(register: u32) -> u64 = "core_passed"
     priv fn now_read() -> u32 = "core_reading_now"
     priv fn until_read(closing: u32) = "core_wait_until_read"
 }
@@ -113,5 +150,5 @@ pub fn refuse(why: str) -> bool needs { Words } {
 /// notes in a slot that he is at work before he asks, and the capture that shuts the gate before it looks into that slot, can't both miss
 /// each other.
 pub fn reading_now() -> u32 needs { Words } { Words.now_read() }
-/// Waits until that closing is over, and raises the reader like everybody who waits. Comes back at once for 0.
+/// Waits until that closing is over. Comes back at once for 0.
 pub fn wait_until_read(closing: u32) needs { Words } { Words.until_read(closing) }

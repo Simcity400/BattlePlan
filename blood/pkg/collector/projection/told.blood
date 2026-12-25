@@ -29,23 +29,26 @@ pub struct Stretch { priv branch: u64, priv since: i32, priv tables: Vec<i32> }
 /// Begins with this hour. So does everything that was told before, which counts no more: after an hour that was lost, a world that was loaded
 /// and with a new branch.
 pub fn Stretch.from_hour(branch: u64, hour: i32) -> Stretch { Stretch { branch, since: hour, tables: Vec.filled(record.tables.TABLE_COUNT, std.i32.MIN) } }
-/// The recording's writer has refused what this hour told of the table, for a row that breaks its rule or an hour that doesn't stand on the last one
-/// it has. That costs this table this hour: whoever told it finds that nothing stands, and tells it whole the next time.
-pub fn Stretch.refuse(mut stretch: Stretch, table: record.tables.Table, hour: i32) {
+/// The recording's writer has refused an hour of the table, for a row that breaks its rule or an hour that doesn't stand on the last one it has.
+/// `told_last` is the hour that was told last by now, and not the refused one if the writer is behind: whatever was told in between stands on what was
+/// refused. Whoever told it finds that nothing stands, and tells it whole the next time. So it costs the table one hour, and as many more as the writer
+/// is behind; each of those is refused in turn and says so here again, which costs one more hour told whole and nothing else.
+pub fn Stretch.refuse(mut stretch: Stretch, table: record.tables.Table, told_last: i32) {
     let at = std.arena.Ordinal.index(table)
-    stretch.tables[at] = std.num.max(stretch.tables[at], hour.saturating_add(1))
+    stretch.tables[at] = std.num.max(stretch.tables[at], told_last.saturating_add(1))
 }
 pub fn Stretch.at(stretch: Stretch, table: record.tables.Table, hour: i32) -> Moment {
     Moment { branch: stretch.branch, hour, unbroken_since: std.num.max(stretch.since, stretch.tables[std.arena.Ordinal.index(table)]) }
 }
 
-/// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them. `on` is the hour in which the table was
-/// told before this one: `Same` and `Changed` mean something only for a recording that has just that hour last of it.
+/// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them. `on` is the hour in which the unit told
+/// the table before this one, as `Same`, `Changed` or `Whole`: `Same` and `Changed` mean something only for a recording that has just that hour last of it.
 @derive(Eq)
 pub enum Told<R> {
     /// Nothing differs from the last time. It was read this hour, or the hooks vouch for it.
     Same { on: i32 }
-    /// Nobody looked this hour, so it stands as it was told last. A recording keeps apart when a table was looked at.
+    /// Nobody looked this hour, so it stands as it was told last, and in the hour in which that was: this moves `on` for nobody, neither here
+    /// nor in the recording's writer. A recording keeps apart when a table was looked at.
     NotRead
     /// Rows that are new or changed, and the keys of those that are gone. `kept` is empty, or has for each row a bit for each column
     /// that is known to be as it was; what the row says there means nothing.

@@ -1,28 +1,6 @@
 /// Small memories of what was read.
 namespace engine.memory
 
-/// The last few answers of a question that is asked again soon.
-pub struct Recent<K, V> { priv entries: Vec<(K, V)>, priv next: u64, priv limit: u64 }
-
-pub fn Recent.new<K, V>(limit: u64) -> Recent<K, V> {
-    assert limit > 0
-    Recent { entries: [], next: 0, limit }
-}
-pub fn Recent.get<K: std.Eq, V: std.Copy>(recent: Recent<K, V>, key: K) -> Option<V> {
-    for entry in recent.entries { if entry.0 == key { return .Some(entry.1) } }
-    .None
-}
-pub fn Recent.clear<K, V>(mut recent: Recent<K, V>) {
-    recent.entries.clear()
-    recent.next = 0
-}
-/// Keeps an answer in the place of the oldest one.
-pub fn Recent.insert<K, V>(mut recent: Recent<K, V>, move key: K, move value: V) {
-    if recent.entries.len() < recent.limit { recent.entries.push((move key, move value)) }
-    else { recent.entries[recent.next] = (move key, move value) }
-    recent.next = (recent.next + 1) % recent.limit
-}
-
 /// Which slots of a table a walk has met. Slots from `DIRECT` on are left to the caller's own way of looking.
 pub struct SlotSet { priv words: Vec<u64>, priv marked: Vec<u32> }
 pub const SlotSet.DIRECT: u32 = 0x1_0000

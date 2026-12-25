@@ -111,6 +111,7 @@ priv fn prepare(module: u64) -> Session needs { Win, Inside, std.sys.Fs, std.Uns
     step("history_loaded", .None)
     if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
     Core.times_start()
+    if Core.gate_begins() == 0 { fail windows_failure("the events of the gate can't be made") }
     Core.number_from(opened.first_event, opened.first_world)
     session
 }

@@ -159,13 +159,12 @@ priv fn is_whole_unit(pointer: u64, is_division: bool) -> bool needs { engine.me
     let unit = object<engine.army.Unit>(pointer)
     let head: [u8; 32] = [0; 32]
     if pointer == 0 || !engine.memory.read_bytes(pointer, mut head) || unit.read(engine.army.Unit.ROSTER_OWNER).is_none() { return false }
-    if is_division { object<engine.army.Army>(pointer).read(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER).is_some() } else { engine.memory.read_bytes(pointer.wrapping_add(TASK_FORCE_NAME), mut head) }
+    if is_division { object<engine.army.Army>(pointer).read(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER).is_some() } else { engine.memory.read_bytes(pointer.wrapping_add(engine.ship.TaskForce.CACHED_NAME.offset), mut head) }
 }
-priv const TASK_FORCE_NAME: u64 = 0x258
 priv fn award_name(unit: u64, is_division: bool) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (holder, offset) = if is_division {
         (object<engine.army.Army>(unit).expect(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER, NO_AWARD)?, engine.army.NameGroupMember.CACHED_NAME.offset)
-    } else { (unit, TASK_FORCE_NAME) }
+    } else { (unit, engine.ship.TaskForce.CACHED_NAME.offset) }
     if offset > std.u64.MAX - holder { return refused("fuel recipient name address overflow")? }
     engine.memory.TextAt.read(holder + offset)?
 }

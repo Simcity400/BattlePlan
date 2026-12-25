@@ -16,9 +16,15 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
             blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
             The kinds, and what a line says (apps/collector/native/shells.c makes the C frames from them):
                 FAMILY(name, "its name in the status", OPTIONAL or "why nothing works without it", USES(other), ..)
-                MARKS(name, family)                              a table whose rows its hooks mark
-                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
+                MARKS(name, family, USES(other), ..)             a table whose rows its hooks mark, and those of the others. Nobody
+                                                                 vouches for it when one of them isn't there. A family that nobody has
+                                                                 written yet gets a FAMILY line without hooks, and counts as not there
+                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry. In a
+                                                                 build where the site table names the one call of it instead, the
+                                                                 hook goes over that call (`collector.hook.Kind.at`)
                 CALL(..the same..)                               one five-byte call of a function
+                CALL_SEEN(..the same..)                          the same, and `before` may ask for the registers that a function gives
+                                                                 back as they were (`collector.core.seen_register`)
                 INDIRECT(.., site, slot, result, count, (types)) a call through the table in RAX, `call [rax+slot]`
                 COUNTED(name, family, marks, duty, asks, site)   a function's entry; its end is never seen
                 COUNTED_CALL(..the same..), PUSH_FRAME(..the same..)    the same over a call, and for the one prologue that
@@ -37,6 +43,9 @@ reach.txt   how an agent reaches what a person can press or set. A block begins 
                 command NAME | ARGUMENT     setting NAME     in TYPE     click WHY     inside WHY
             They become blood/pkg/app/reach/tables.blood, which does not compile when a case or a field has no line.
 
+linux.def   beside a hooks.def: where its hooks go in in the native Linux game. blood/pkg/exe/linux/entries.blood explains
+            its lines, and linux.blood there those of the one sites.tsv. Both become blood/pkg/exe/linux/places.blood.
+
 shows.py    in blood/apps/parity/C4, makes shows.blood beside it from the types of blood/pkg/content, so that the
             comparison prints every field a type has at the moment.
 
@@ -54,10 +63,16 @@ from tickets import Refused
 ROOT = Path(__file__).resolve().parents[2]
 BY = "Written by tools/blood/join.py"
 MADE = BY + " from every {} below blood/pkg. Change those."
-SLOTS, THREAD_SLOTS = 2048, 64
+SLOTS, THREAD_SLOTS = 2048, 128
 NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
+PLACE = re.compile(r"0x[0-9a-f]{1,8}")
+SITE_HEAD = "KEY\tKIND\tNATIVE\tFROM"
+SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data", "layout": "Layout"}
+NATIVE_CLASS = re.compile(r"(\w+)(?:\+(\d+))?")
+NATIVE_LINE = re.compile(r"(AT|END|JUMP)\((\w+)\s*,\s*(0x[0-9a-f]{1,8})\s*,\s*(.+)\)")
+NATIVE_JUMP = re.compile(r"(AFTER|PADDING)\s*,\s*(0x[0-9a-f]{1,8})")
 
 
 def pieces(packages, name, out):
@@ -160,6 +175,105 @@ def callbacks(packages, out):
     return f"/// {MADE.format('hooks.def')}\nnamespace collector_dll\n{''.join(doors)}" if doors else None
 
 
+def native_sites(packages, path):
+    """The lines of sites.tsv as (sites, classes). A line without a key is only listed."""
+    sites, classes, before = [], [], None
+    for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        place, cells = f"{path.relative_to(packages).as_posix()}:{at}", line.split("\t")
+        if at == 1:
+            if line != SITE_HEAD:
+                raise Refused(f"{place}: the first line is KEY, KIND, NATIVE and FROM with tabs between them")
+            continue
+        if len(cells) != 4 or not all(cells):
+            raise Refused(f"{place}: a line is KEY, KIND, NATIVE and FROM with tabs between them")
+        key, kind, native, _ = cells
+        if key != "-" and not PLACE.fullmatch(key) or kind != "class" and (kind not in SITE_KINDS or not PLACE.fullmatch(native)):
+            raise Refused(f"{place}: KEY and NATIVE are places like 0x1accbb0, KIND is one of {', '.join([*SITE_KINDS, 'class'])}")
+        number = -1 if key == "-" else int(key, 16)
+        own = (number, native if kind == "class" else "", 0 if kind == "class" else int(native, 16))
+        if before is not None:
+            if own <= before[0]:
+                raise Refused(f"{place}: lines stand in the order of KEY and then NATIVE, each once, a class behind its places")
+            if number >= 0 and number == before[0][0] and {kind, before[1]} not in ({"return"}, {"layout"}, {"class", "layout"}):
+                raise Refused(f"{place}: only the way back of a call may have several places")
+        before = own, kind
+        if number < 0:
+            continue
+        if kind != "class":
+            sites.append((key, SITE_KINDS[kind], native))
+        elif name := NATIVE_CLASS.fullmatch(native):
+            classes.append((key, name[1], int(name[2] or 0)))
+        else:
+            raise Refused(f"{place}: a class is written as 5CUnit, or 5CUnit+2 for its third table")
+    callers = {}
+    for key, kind, native in sites:
+        if kind == "Return" and callers.setdefault(int(native, 16), key) != key:
+            raise Refused(f"{path.relative_to(packages).as_posix()}: {native} can't be the way back to {callers[int(native, 16)]} and to {key}")
+    return sites, classes
+
+
+def native_lines(packages, path):
+    """The places of a linux.def as [hook's site, place, way, jump, whether it is an end], in the order of the lines."""
+    beside, hooks = path.with_name("hooks.def"), {}
+    for line in beside.read_text(encoding="utf-8").splitlines() if beside.is_file() else ():
+        if (hook := HOOK.match(line)) and (site := PLACE.search(line)):
+            hooks[hook[1]] = site[0]
+    rows, entered = [], {}
+    for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        place, found = f"{path.relative_to(packages).as_posix()}:{at}", NATIVE_LINE.fullmatch(line.strip())
+        if not found:
+            raise Refused(f"{place}: a line is AT(NAME, 0x.., ..), END(NAME, 0x.., ..) or JUMP(NAME, 0x.., ..)")
+        kind, name, where, rest = found.groups()
+        if name not in hooks:
+            raise Refused(f"{place}: hooks.def beside it has no hook {name} with a site")
+        own = name, int(where, 16)
+        if kind == "JUMP":
+            jump = NATIVE_JUMP.fullmatch(rest.strip())
+            if not jump or own not in entered:
+                raise Refused(f"{place}: a JUMP names the place of an AT or END before it, and then AFTER or PADDING and a number")
+            row, by = entered[own], int(jump[2], 16)
+            if row[2] != "Here" or jump[1] == "AFTER" and not 0 < by <= own[1]:
+                raise Refused(f"{place}: this place has a JUMP already, or it would lie in front of the program")
+            row[2:4] = ("After", own[1] - by) if jump[1] == "AFTER" else ("Padding", by)
+            continue
+        if own in entered or kind == "END" and not any(hook == name for hook, _ in entered):
+            raise Refused(f"{place}: a place stands once, and an END behind the AT it belongs to")
+        if any(hook != name and hooks[hook] == hooks[name] for hook, _ in entered):
+            raise Refused(f"{place}: another hook has the same site in hooks.def, so nobody could tell their lines apart")
+        entered[own] = [hooks[name], own[1], "Here", own[1], kind == "END"]
+        rows.append(entered[own])
+    return rows
+
+
+def native_places(packages, out):
+    """Where the sites and the hooks of the native Linux game lie, as tables for blood/pkg/exe/linux."""
+    listed = out.with_name("sites.tsv")
+    if not listed.is_file():
+        return None
+    sites, classes = native_sites(packages, listed)
+    lines, seen = [], {}
+    for path in sorted(packages.rglob("linux.def"), key=lambda path: path.parent.relative_to(packages).as_posix()):
+        rows = native_lines(packages, path)
+        for site in {row[0] for row in rows}:
+            once(seen, site, path.relative_to(packages).as_posix())
+        lines += rows
+    lines.sort(key=lambda row: int(row[0], 16))
+
+    def table(name, row, rows):
+        return f"priv const {name}: [{row}; {len(rows)}] = [" + ("\n" + "".join(f"    {row}\n" for row in rows) if rows else "") + "]\n"
+
+    return (f"/// {BY} from sites.tsv and every linux.def below blood/pkg. Change those.\nnamespace exe.linux\n"
+            "\n/// (key, what lies there, place in 1.20.2.0), by key and place.\n"
+            + table("SITES", "(u32, Kind, u32)", [f"({key}, .{kind}, {native})" for key, kind, native in sites])
+            + "\n/// (key of a method table, name of its class in the file, which of its tables), by key.\n"
+            + table("CLASSES", "(u32, str, u64)", [f"({key}, {text(name)}, {number})" for key, name, number in classes])
+            + "\n/// By site, and for each in the order of linux.def.\n"
+            + table("LINES", "Line", [f"Line {{ site: {site}, place: {place:#x}, way: .{way}, jump: {jump:#x}, is_end: {str(end).lower()} }}"
+                                      for site, place, way, jump, end in lines]))
+
+
 def text(words):
     return '"' + words.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$") + '"'
 
@@ -225,7 +339,7 @@ def shows(packages, out):
 
 
 JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "collector/timing/names.blood": names, "../apps/collector/callbacks.blood": callbacks,
-          "app/reach/tables.blood": reach, "../apps/parity/C4/shows.blood": shows}
+          "app/reach/tables.blood": reach, "exe/linux/places.blood": native_places, "../apps/parity/C4/shows.blood": shows}
 
 
 def join(packages):

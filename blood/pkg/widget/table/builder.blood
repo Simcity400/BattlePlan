@@ -1,0 +1,332 @@
+/// How a view makes its table:
+///
+///     let table = widget.table.Builder.new(hour)
+///     let name = table.names("name", "Country")
+///     table.pin(name)
+///     let losses = table.figures("losses", "Losses", .Integer)
+///     table.columns[losses.at].has_bars = true
+///     table.sort(losses, .Descending)
+///     let line = widget.table.Line.new("GER")
+///     line.put(name, widget.table.Who.named("Germany"))
+///     line.amount(losses, killed)
+///     table.push(move line)
+///     table.build()?
+///
+/// A row that says nothing about a column is refused, unless the column says what stands there then.
+namespace widget.table
+
+/// A column of this table. `T` is what its cells hold.
+@derive(Copy, Eq)
+pub struct Col<T> { pub at: u64 }
+/// What the cells of a column with dates and of one with buttons are named by.
+pub struct Moment { pub hour: value.Value<value.number.Fixed> }
+pub struct Button { pub label: value.Text }
+pub struct Words { pub text: value.Value<value.Text>, pub note: Option<value.Text> = .None }
+pub trait Holds { fn cell(move own: Self) -> Cell }
+impl Holds for Figure { fn cell(move own: Figure) -> Cell { figure_cell(own) } }
+impl Holds for Words { fn cell(move own: Words) -> Cell { .Text { text: own.text, note: own.note } } }
+impl Holds for Who { fn cell(move own: Who) -> Cell { .Who(Box.new(own)) } }
+impl Holds for Listed<Who> { fn cell(move own: Listed<Who>) -> Cell { .Flags(own) } }
+impl Holds for Listed<Icon> { fn cell(move own: Listed<Icon>) -> Cell { .Icons(own) } }
+impl Holds for Moment { fn cell(move own: Moment) -> Cell { .Hour(own.hour) } }
+impl Holds for WinRate { fn cell(move own: WinRate) -> Cell { .WinRate(Box.new(own)) } }
+impl Holds for Status { fn cell(move own: Status) -> Cell { .Status(Box.new(own)) } }
+impl Holds for Button { fn cell(move own: Button) -> Cell { .Action(own.label) } }
+impl Holds for Pair { fn cell(move own: Pair) -> Cell { .Pair(Box.new(own)) } }
+impl Holds for Mark { fn cell(move own: Mark) -> Cell { .Mark(own) } }
+/// A figure that stands alone needs no more than its amount.
+priv fn figure_cell(move own: Figure) -> Cell { if own == (Figure { amount: own.amount.clone() }) { .Amount(own.amount) } else { .Figure(Box.new(own)) } }
+
+/// Why a table cannot be built: the view is wrong, not the recording.
+@derive(Eq)
+pub enum Invalid {
+    DuplicateKey(str), DuplicateColumn(str), TooManyColumns, ZeroTail, Sort, SharedGap(i32), Cycle(str), TotalInTree(str), NotABranch(str)
+    Foreign { row: str, column: u64 }
+    Missing { row: str, column: str }
+    Blank { row: str, column: str }
+    NegativeCount { row: str, column: str }
+    Date { row: str, column: str }
+    UnknownParent { row: str, parent: str }
+}
+impl std.Show for Invalid {
+    fn show(why: Invalid, mut out: str) {
+        out.push(match why {
+            .DuplicateKey(row) => "two table rows share the key ${game.text.quoted(row)}"
+            .DuplicateColumn(column) => "two table columns share the key ${game.text.quoted(column)}"
+            .Missing { row, column } => "row ${game.text.quoted(row)} has no cell for column ${game.text.quoted(column)}; give it a value or declare the column's absent reason"
+            .Foreign { row, column } => "row ${game.text.quoted(row)} was given a column handle $column that this table did not make, or of another kind"
+            .Blank { row, column } => "row ${game.text.quoted(row)} leaves the reading in column ${game.text.quoted(column)} blank; give it a value or say why it is missing"
+            .ZeroTail => "a log tail must hold at least one row"
+            .TooManyColumns => "a table holds at most 65,535 columns"
+            .Sort => "the table sorts by a column it does not have"
+            .SharedGap(hour) => "two recording gaps start at hour $hour"
+            .NegativeCount { row, column } => "row ${game.text.quoted(row)} counts fewer than no battles in column ${game.text.quoted(column)}"
+            .Date { row, column } => "row ${game.text.quoted(row)} holds a date in column ${game.text.quoted(column)} that is not a whole, representable hour"
+            .UnknownParent { row, parent } => "row ${game.text.quoted(row)} names parent ${game.text.quoted(parent)}, which is not in the table"
+            .Cycle(row) => "row ${game.text.quoted(row)} is its own ancestor"
+            .TotalInTree(row) => "total row ${game.text.quoted(row)} takes part in a tree"
+            .NotABranch(row) => "row ${game.text.quoted(row)} has children but is not a branch"
+        })
+    }
+}
+
+/// A row on its way into the table. What is said of the row itself goes into `info`.
+pub struct Line { pub key: str, pub info: RowInfo, priv cells: Vec<(u64, Cell)>, priv is_named: bool }
+pub fn Line.new(key: str) -> Line { Line { key: key.clone(), info: RowInfo { name: value.not_applicable(value.Reason.of(NO_NAME)) }, cells: [], is_named: false } }
+/// The name by which the row is found; without it that of its first cell with a name.
+pub fn Line.name(mut line: Line, name: value.Value<value.Text>) {
+    line.info.name = name.clone()
+    line.is_named = true
+}
+pub fn Line.put<T: Holds>(mut line: Line, column: Col<T>, move own: T) { line.cells.push((column.at, Holds.cell(own))) }
+pub fn Line.amount(mut line: Line, column: Col<Figure>, amount: value.Value<value.number.Fixed>) { line.cells.push((column.at, .Amount(amount.clone()))) }
+/// Words in a column with a subject, below its figures.
+pub fn Line.subject_words(mut line: Line, column: Col<Figure>, text: value.Value<value.Text>) { line.cells.push((column.at, .Text { text: text.clone(), note: .None })) }
+/// The list of this row is missing.
+pub fn Line.no_list<T: Holds>(mut line: Line, column: Col<T>, reason: value.Reason) { line.cells.push((column.at, .NoList(value.not_recorded(reason)))) }
+pub fn Line.blank<T: Holds>(mut line: Line, column: Col<T>) { line.cells.push((column.at, .Blank)) }
+/// The hour of the row, also as its date.
+pub fn Line.at_hour(mut line: Line, column: Col<Moment>, hour: i32) {
+    line.info.hour = .Some(hour)
+    line.cells.push((column.at, .Hour(.Known(value.number.Fixed.integer(hour.to_i64())))))
+}
+
+/// `columns` and `spec` are there to be written to.
+pub struct Builder { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, priv absent: Vec<Option<value.Value<value.number.Fixed>>>, priv rows: Vec<Row>, priv held: Vec<Vec<Option<Cell>>>, priv named: Vec<bool>, priv keys: Set<str>, priv tail: Option<u32>, priv fault: Option<Invalid> }
+pub fn Builder.new(hour: i32) -> Builder { Builder { hour, spec: Spec {}, columns: [], absent: [], rows: [], held: [], named: [], keys: Set.new(), tail: .None, fault: .None } }
+/// A table of events, the newest first. `tail`: only the last so many are kept.
+pub fn Builder.log(hour: i32, tail: Option<u32>) -> Builder {
+    let table = Builder.new(hour)
+    table.tail = tail
+    table.spec.order = .Product
+    table.spec.log = .Some(LogLook { by_date: true, feed: .None })
+    table.spec.bars = .Off
+    table
+}
+priv fn refuse(mut table: Builder, why: Invalid) { if table.fault is .None { table.fault = .Some(why.clone()) } }
+
+pub fn Builder.add<T: Holds>(mut table: Builder, move column: Column) -> Col<T> {
+    if table.columns.find_index({ held => held.key == column.key }) is .Some(_) { refuse(mut table, .DuplicateColumn(column.key.clone())) }
+    let at = table.columns.len()
+    if at >= 65535 {
+        refuse(mut table, .TooManyColumns)
+        return Col { at: 0 }
+    }
+    column.priority = (at + 1).to_u16()
+    table.absent.push(.None)
+    table.columns.push(column)
+    for cells in mut table.held { cells.push(.None) }
+    Col { at }
+}
+pub fn Builder.figures(mut table: Builder, key: str, label: str, format: value.format.Format) -> Col<Figure> { table.add(Column.of(key, label, format, .Figure)) }
+/// Figures drawn in a way of their own, such as with a track.
+pub fn Builder.figures_as(mut table: Builder, key: str, label: str, format: value.format.Format, kind: Kind) -> Col<Figure> requires kind.holds_figures() { table.add(Column.of(key, label, format, kind)) }
+pub fn Builder.words(mut table: Builder, key: str, label: str) -> Col<Words> { table.add(Column.of(key, label, .Integer, .Text)) }
+pub fn Builder.names(mut table: Builder, key: str, label: str) -> Col<Who> { table.add(Column.of(key, label, .Integer, .Who)) }
+pub fn Builder.flags(mut table: Builder, key: str, label: str) -> Col<Listed<Who>> { table.add(Column.of(key, label, .Integer, .Flags)) }
+pub fn Builder.icons(mut table: Builder, key: str, label: str) -> Col<Listed<Icon>> { table.add(Column.of(key, label, .Integer, .Icons)) }
+pub fn Builder.dates(mut table: Builder, key: str, label: str) -> Col<Moment> { table.add(Column.of(key, label, .Integer, .Date)) }
+pub fn Builder.win_rates(mut table: Builder, key: str, label: str) -> Col<WinRate> { table.add(Column.of(key, label, .Integer, .WinRate)) }
+pub fn Builder.statuses(mut table: Builder, key: str, label: str) -> Col<Status> { table.add(Column.of(key, label, .Integer, .Status)) }
+pub fn Builder.buttons(mut table: Builder, key: str, label: str) -> Col<Button> { table.add(Column.of(key, label, .Integer, .Action)) }
+pub fn Builder.pairs(mut table: Builder, key: str, label: str, format: value.format.Format, left: str, right: str) -> Col<Pair> { table.add(Column { head: .Some(.Pair { left: left.clone(), right: right.clone() }), ..Column.of(key, label, format, .Pair) }) }
+pub fn Builder.marks(mut table: Builder, key: str, label: str) -> Col<Mark> { table.add(Column.of(key, label, .Integer, .Mark)) }
+
+/// Stays at the left edge and is never left out.
+pub fn Builder.pin<T: Holds>(mut table: Builder, column: Col<T>) {
+    table.columns[column.at].is_pinned = true
+    table.columns[column.at].can_hide = false
+}
+/// The recording has nothing for this column, whatever its rows say.
+pub fn Builder.withhold<T: Holds>(mut table: Builder, column: Col<T>, reason: value.Reason) {
+    table.columns[column.at].missing = .Some(reason.clone())
+    table.fill(column, value.not_recorded(reason))
+}
+/// What stands in the rows that say nothing about this column: a reason, or 0.
+pub fn Builder.fill<T: Holds>(mut table: Builder, column: Col<T>, own: value.Value<value.number.Fixed>) { table.absent[column.at] = .Some(own.clone()) }
+pub fn Builder.sort<T: Holds>(mut table: Builder, column: Col<T>, direction: value.Direction) {
+    table.spec.sort = .Some((column.at, direction))
+    table.spec.order = .Sorted
+}
+/// The order is an option of the widget; only columns with a choice can be clicked to sort. `sorted`: which one is chosen.
+pub fn Builder.order_by(mut table: Builder, stored: Stored, sorted: Option<(str, value.Direction)>) {
+    for column in mut table.columns { column.can_sort = stored.choice(column.key) is .Some(_) }
+    table.spec.sort = .None
+    if sorted is .Some(own) { if table.columns.find_index({ column => column.key == own.0 }) is .Some(at) { table.spec.sort = .Some((at, own.1)) } }
+    table.spec.order = .Stored
+    table.spec.stored = .Some(stored.clone())
+}
+/// The number of the group with this key, which is added when it is new.
+pub fn Builder.group(mut table: Builder, move group: Group) -> u64 {
+    if table.spec.groups.find_index({ held => held.key == group.key }) is .Some(at) { return at }
+    table.spec.groups.push(group)
+    table.spec.groups.len() - 1
+}
+pub fn Builder.pane(mut table: Builder, move pane: Pane) -> u64 {
+    table.spec.panes.push(pane)
+    table.spec.panes.len() - 1
+}
+/// Hours without a recording, as a row of their own. The markers of other kinds are added to `spec.gaps` by hand.
+pub fn Builder.gap(mut table: Builder, move gap: Gap) { if !gap.kind.is_marker() { table.spec.gaps.push(gap) } }
+/// The table is a page of a list with so many more rows.
+pub fn Builder.paged(mut table: Builder, newer: u64, older: u64) { table.spec.paged = Paged.of(newer, older) }
+pub fn Builder.warn(mut table: Builder, warning: str) { if !table.spec.warnings.contains(warning) { table.spec.warnings.push(warning.clone()) } }
+
+pub fn Builder.push(mut table: Builder, move line: Line) {
+    if !table.keys.insert(line.key.clone()) { refuse(mut table, .DuplicateKey(line.key.clone())); return }
+    let cells: Vec<Option<Cell>> = Vec.filled(table.columns.len(), .None)
+    for own in move line.cells {
+        let (at, cell) = own
+        if at >= table.columns.len() { refuse(mut table, .Foreign { row: line.key.clone(), column: at + 1 }); continue }
+        if !cell.matches(table.columns[at]) { refuse(mut table, .Foreign { row: line.key.clone(), column: at + 1 }); continue }
+        if cell is .Blank && !table.columns[at].kind.is_decorative() { refuse(mut table, .Blank { row: line.key.clone(), column: table.columns[at].key.clone() }); continue }
+        if cell is .Who(who) { if who.view().sub is .Some(_) && table.spec.media is .None { table.spec.media = .Some(.Standard) } }
+        cells[at] = .Some(cell)
+    }
+    table.held.push(cells)
+    table.named.push(line.is_named)
+    table.rows.push(Row { key: line.key, info: line.info, cells: [] })
+}
+
+pub fn Builder.build(move table: Builder) -> Model fails { Invalid } {
+    if table.fault is .Some(why) { fail why.clone() }
+    let branches: Set<str> = Set.new()
+    for row in table.rows { if row.info.parent is .Some(parent) { let _ = branches.insert(parent.clone()) } }
+    let rows: Vec<Row> = Vec.with_capacity(table.rows.len())
+    let at: u64 = 0
+    for row in move table.rows {
+        if branches.contains(row.key) { row.info.is_branch = true }
+        let cells = std.mem.replace(mut table.held[at], [])
+        row.cells = filled(row.key, cells, table.columns, table.absent)?
+        if !table.named[at] { if first_name(row.cells) is .Some(name) { row.info.name = name } }
+        rows.push(row)
+        at += 1
+    }
+    if table.tail is .Some(most) {
+        if most == 0 { fail Invalid.ZeroTail }
+        rows.drop_front(rows.len().saturating_sub(most.to_u64()))
+    }
+    let model = Model.of(table.hour, table.spec, table.columns, rows)
+    check_columns(model)?
+    for row in model.rows { check_row(model.columns, row)? }
+    check_tree(model)?
+    model
+}
+priv fn filled(row: str, move given: Vec<Option<Cell>>, columns: [Column], absent: [Option<value.Value<value.number.Fixed>>]) -> Vec<Cell> fails { Invalid } {
+    let out: Vec<Cell> = Vec.with_capacity(columns.len())
+    let at: u64 = 0
+    for own in move given {
+        let column = columns[at]
+        let cell: Cell = .Blank
+        if own is .Some(said) { cell = said.clone() } else if absent[at] is .Some(standing) { cell = absent_cell(column.kind, standing) } else if !column.kind.is_decorative() { fail Invalid.Missing { row: row.clone(), column: column.key.clone() } }
+        out.push(declared(column, cell))
+        at += 1
+    }
+    out
+}
+priv fn first_name(cells: [Cell]) -> Option<value.Value<value.Text>> {
+    for cell in cells {
+        if cell is .Who(who) { return .Some(who.view().name.clone()) }
+        if cell is .Text { text, .. } { return .Some(text.clone()) }
+    }
+    .None
+}
+/// The cell as its column says it can be known: not at all, or in part.
+priv fn declared(column: Column, move cell: Cell) -> Cell {
+    if column.missing is .Some(reason) { return absent_cell(column.kind, value.not_recorded(reason)) }
+    let .Some(reason) = column.partial else { return cell }
+    match cell {
+        .Amount(amount) => .Amount(in_part(amount, reason))
+        .Figure(own) => {
+            let figure = own.get()
+            figure.amount = in_part(own.view().amount, reason)
+            if own.view().of is .Some(of) { figure.of = .Some(in_part(of, reason)) }
+            .Figure(Box.new(figure))
+        }
+        .WinRate(rate) => .WinRate(Box.new(WinRate.of(in_part(rate.view().won, reason), in_part(rate.view().lost, reason))))
+        .Pair(pair) => .Pair(Box.new(Pair { a: in_part(pair.view().a, reason), b: in_part(pair.view().b, reason), split: pair.view().split.clone() }))
+        .Hour(hour) => .Hour(in_part(hour, reason))
+        .Text { text, note } => .Text { text: in_part(text, reason), note: note.clone() }
+        .Who(who) => .Who(Box.new(Who { name: in_part(who.view().name, reason), ..who.get() }))
+        .Status(status) => .Status(Box.new(Status { word: in_part(status.view().word, reason), ..status.get() }))
+        .Flags(list) => .Flags(Listed { items: list.items.clone(), partial: .Some(if list.partial is .Some(why) { why.clone() } else { reason.clone() }) })
+        .Icons(list) => .Icons(Listed { items: list.items.clone(), partial: .Some(if list.partial is .Some(why) { why.clone() } else { reason.clone() }) })
+        _ => cell.clone()
+    }
+}
+priv fn in_part<T: std.Clone>(own: value.Value<T>, reason: value.Reason) -> value.Value<T> { if own is .Known(x) { .Part { value: x.clone(), reason: reason.clone(), bound: .Partial } } else { own.clone() } }
+priv fn absent_cell(kind: Kind, own: value.Value<value.number.Fixed>) -> Cell {
+    match kind {
+        .Text => .Text { text: absent_words(own), note: .None }
+        .Who => .Who(Box.new(Who { name: absent_words(own) }))
+        .Flags | .Icons => .NoList(own.clone())
+        .Date => .Hour(own.clone())
+        .WinRate => .WinRate(Box.new(WinRate.of(own, own)))
+        .Status => .Status(Box.new(Status { word: absent_words(own), mark: .Dot, tone: .Muted }))
+        .Pair => .Pair(Box.new(Pair { a: own.clone(), b: own.clone() }))
+        .Action | .Mark => .Blank
+        _ => .Amount(own.clone())
+    }
+}
+priv fn absent_words(own: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    match own {
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+        .Part { reason, .. } => value.not_recorded(reason)
+        .Known(_) => value.not_recorded(value.Reason.of(NO_NAME))
+    }
+}
+
+priv fn check_columns(model: Model) fails { Invalid } {
+    let columns = model.columns
+    if model.spec.sort is .Some(sort) { if sort.0 >= columns.len() { fail Invalid.Sort } }
+    for at in 0..columns.len() {
+        if columns[at].sort_by is .Some(by) { if by == at || by >= columns.len() || columns[by].sort_by is .Some(_) || !columns[by].kind.can_sort() { fail Invalid.Sort } }
+    }
+    let firsts = [gap.first for gap in model.spec.gaps]
+    firsts.sort()
+    for i in 1..firsts.len() { if firsts[i] == firsts[i - 1] { fail Invalid.SharedGap(firsts[i]) } }
+}
+priv fn check_row(columns: [Column], row: Row) fails { Invalid } {
+    for at in 0..columns.len() {
+        let cell = row.cells[at]
+        if cell is .WinRate(rate) { if rate.view().won.is_below_zero() || rate.view().lost.is_below_zero() { fail Invalid.NegativeCount { row: row.key.clone(), column: columns[at].key.clone() } } }
+        if cell is .Hour(hour) { if !is_whole_hour(hour) { fail Invalid.Date { row: row.key.clone(), column: columns[at].key.clone() } } }
+    }
+}
+priv fn is_whole_hour(own: value.Value<value.number.Fixed>) -> bool {
+    let .Some(x) = own.figure() else { return true }
+    if hour_in(own) is .Some(hour) { x == value.number.Fixed.integer(hour.to_i64()) } else { false }
+}
+/// The hour that a figure stands for.
+priv fn hour_in(own: value.Value<value.number.Fixed>) -> Option<i32> {
+    let .Some(x) = own.figure() else { return .None }
+    let .Ok(whole) = try x.trunc().to_i64() else { return .None }
+    game.number.fit_i32(whole)
+}
+priv fn check_tree(model: Model) fails { Invalid } {
+    let rows = model.rows
+    let above: Vec<Option<u64>> = Vec.filled(rows.len(), .None)
+    for i in 0..rows.len() {
+        let .Some(parent) = rows[i].info.parent else { continue }
+        let .Some(at) = model.places.lookup(parent) else { fail Invalid.UnknownParent { row: rows[i].key.clone(), parent: parent.clone() } }
+        if at == i { fail Invalid.Cycle(rows[i].key.clone()) }
+        if rows[i].info.is_total || rows[at].info.is_total { fail Invalid.TotalInTree(rows[if rows[i].info.is_total { i } else { at }].key.clone()) }
+        if !rows[at].info.is_branch { fail Invalid.NotABranch(rows[at].key.clone()) }
+        above[i] = .Some(at)
+    }
+    // 0: not met yet, 1: on the way, 2: leads to the top.
+    let met: Vec<u8> = Vec.filled(rows.len(), 0u8)
+    let path: Vec<u64> = []
+    for start in 0..rows.len() {
+        path.clear()
+        let at: Option<u64> = .Some(start)
+        while at is .Some(i) {
+            if met[i] == 1 { fail Invalid.Cycle(rows[i].key.clone()) }
+            if met[i] == 2 { break }
+            met[i] = 1
+            path.push(i)
+            at = above[i]
+        }
+        for i in path { met[i] = 2 }
+    }
+}

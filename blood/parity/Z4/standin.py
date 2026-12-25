@@ -74,6 +74,7 @@ class Played:
     """One run of game.py, and what it said."""
 
     script = HERE / "game.py"
+    patience = 3600
 
     def __init__(self, work, profiles, steps, *more, fault="", at=None, do=None, measures=False):
         out = work / "out"
@@ -83,7 +84,7 @@ class Played:
                    "--profiles", str(profiles), "--steps", steps, "--patience", "1", *more]
         if measures:
             command = [sys.executable, str(HERE / "pace.py"), *command[2:9], "--profiles", str(profiles), *more]
-        self.saw_lock, seen, self.lines, end = machine.game_lock() is not None, 0, [], time.monotonic() + 900
+        self.saw_lock, seen, self.lines, end = machine.game_lock() is not None, 0, [], time.monotonic() + self.patience
         standin, self.by_people = roles.Standin(), 0
         with open(work / "said.txt", "wb") as said:
             process = subprocess.Popen(command, stdout=said, stderr=subprocess.STDOUT, env=env)
@@ -100,6 +101,7 @@ class Played:
         finally:
             if process.poll() is None:
                 process.kill()
+                print(f"NOTE the script was ended by us after {self.patience} s", flush=True)
         self.code, self.ended = process.wait(), time.monotonic()
         self.read(out, before)
         self.text = "\n".join(self.lines)
@@ -222,7 +224,7 @@ def measured(work, profiles):
     run = Played(work, profiles, "", "--arms", ",".join(arms), "--rounds", "3", "--hours", "24", "--uneven", "99", "--arrivals", "1", measures=True)
     lines = pace.read(run.out / "pace.jsonl") if (run.out / "pace.jsonl").is_file() else []
     yield "three rounds are measured with each arm in turn, and a recorder comes while the game runs", run.code == 0 and "Played to the end" in run.lines[-1] and [sum(one["arm"] == arm for one in lines) for arm in arms] == [3] * 4 and sum(" comes while the game runs: " in line for line in run.lines) == 3, run
-    yield "every stretch has its whole day, from one midnight to the next, and says how long an hour took", all(one["hours"] >= 24 and one["first"] % 24 == 0 and 5 < one["hour"] < 60 for one in lines), run
+    yield "every stretch has its whole day, from one midnight to the next, and says how long an hour took", all(len(one["lengths"]) in ((24,) if one["month"] is None else (22, 23)) and abs(one["hours"] - 24) <= 3 and one["first"] % 24 == 0 and 5 < one["hour"] < 60 for one in lines), run
     fresh = Played(work, profiles, "", "--arms", "none,again", "--rounds", "1", "--hours", "24", "--uneven", "99", "--arrivals", "0", "--fresh", measures=True)
     lines = pace.read(fresh.out / "pace.jsonl") if (fresh.out / "pace.jsonl").is_file() else []
     yield "with a game of its own each stretch has the same hours", fresh.code == 0 and fresh.text.count("PASS the save is loaded and paused") == 2 and len({one["first"] // 240 for one in lines}) == 1 and len(lines) == 2, fresh

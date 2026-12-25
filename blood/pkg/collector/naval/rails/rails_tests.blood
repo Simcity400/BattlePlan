@@ -1,0 +1,123 @@
+namespace collector.naval.rails
+
+priv const GAME: u64 = 0x10000
+priv const MANAGER: u64 = 0x30000
+priv const SLOTS: u64 = 0x40000
+priv fn province(id: u32) -> u64 { 0x100000 + id.to_u64() * 0x1000 }
+priv fn definition(id: u32) -> u64 { 0x200000 + id.to_u64() * 0x1000 }
+priv fn info(id: u32) -> u64 { 0x300000 + id.to_u64() * 0x1000 }
+
+/// Where the game keeps its railways: `count` provinces with that of nobody. These wait.
+priv fn put_tables(mut made: collector.naval.MadeGame, railways: [u32], count: u32, waiting: [u32]) {
+    made.put_64(GAME + engine.world.GameState.RAIL_MANAGER.offset, MANAGER)
+    made.list(GAME + engine.world.GameState.PROVINCES.offset, 0x20000, count)
+    made.put_64(MANAGER, 0x29ef450)
+    made.list(MANAGER + 8, SLOTS, count)
+    made.list(MANAGER + 0x20, 0x50000, waiting.len().to_u32())
+    for i in 0..waiting.len() { made.put_32(0x50000 + i * 4, waiting[i]) }
+    for id in 0..count {
+        made.put_64(0x20000 + id.to_u64() * 8, if id == 0 { 0 } else { province(id) })
+        made.put_64(SLOTS + id.to_u64() * 8, if railways.any({ one => one == id }) { info(id) } else { 0 })
+    }
+}
+/// A province with these railways, each a neighbour and a level, and nothing built.
+priv fn put_province(mut made: collector.naval.MadeGame, id: u32, railways: [(u32, i32)], cooldown: i32) {
+    made.put_64(province(id), engine.world.Province.VTABLE_RVA.at)
+    made.put_32(province(id) + engine.world.Province.ID.offset, id)
+    made.put_64(province(id) + engine.world.Province.DEFINITION.offset, definition(id))
+    made.put_32(definition(id) + engine.world.ProvinceDefinition.ID.offset, id)
+    made.put_32(definition(id) + engine.world.ProvinceDefinition.NEIGHBOUR_COUNT.offset, railways.len().to_u32())
+    let at = info(id)
+    made.put_64(at, 0x29ef400)
+    made.put_64(at + 0x08, definition(id))
+    made.put_64(at + 0x10, province(id) + engine.world.Province.BUILDING_STATUS.offset)
+    made.put_64(at + 0x18, 0)
+    made.list(at + 0x20, at + 0x100, railways.len().to_u32())
+    made.list(at + 0x38, at + 0x200, railways.len().to_u32())
+    made.put_32(at + 0x68, cooldown.to_u32())
+    for i in 0..railways.len() {
+        made.put_32(at + 0x100 + i * 4, railways[i].1.to_u32())
+        made.put_32(at + 0x200 + i * 8, railways[i].0)
+        made.put_32(at + 0x204 + i * 8, railways[i].1.to_u32())
+    }
+}
+priv fn play(mut rails: Rails, made: collector.naval.MadeGame, number: i32, look: u32) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.naval.made_hour(number, look)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        rails.read(at, mut times)
+        rails.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+    }
+}
+priv fn edge(start: u32, to: u32, level: i32) -> record.tables.domains.land.RailEdgeRow { record.tables.domains.land.RailEdgeRow { r#from: start, to, level } }
+
+test "railways are read where somebody touched them, or where the game contradicts the hooks" {
+    let railways = collector.observe.changes.railways.RAILWAYS
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let look = collector.observe.changes.begin([railways])
+        let made = collector.naval.MadeGame.new()
+        put_tables(mut made, [1, 2], 4, [])
+        put_province(mut made, 1, [(2, 5)], 0)
+        put_province(mut made, 2, [(1, 5)], 0)
+        put_province(mut made, 3, [], 0)
+        let rails = Rails.new(.Full)
+        let told = play(mut rails, made, 1, look)
+        assert told.edges == .Whole([edge(1, 2, 5), edge(2, 1, 5)])
+        assert told.cooldowns is .Whole(rows) && rows.len() == 2 && rows[0].selection_hour == .Value(.Some(1)) && rows[0].building == .Value(.Some(game.values.railways.RailwayBuildingState { building: .None }))
+        assert told.cooldowns is .Whole(rows) && rows[1].selection is .Value(.Some(shown)) && shown.levels == .Some([5]) && shown.pair_count == .Some(1) && shown.building_level == .Some(.None)
+        // A quiet hour looks at the tables and at no province: there are none here.
+        let bare = collector.naval.MadeGame.new()
+        put_tables(mut bare, [1, 2], 4, [])
+        look = collector.timing.Marking.look()
+        told = play(mut rails, bare, 2, look)
+        assert told.edges == .Same { on: 1 }
+        assert told.cooldowns is .Changed { rows, kept, .. } && rows.len() == 2 && rows[1].selection_hour == .Value(.Some(2)) && kept == [ALL_BUT_HOUR, ALL_BUT_HOUR]
+        // One is built on. Its neighbour's head is as it was, so it is taken over.
+        put_province(mut made, 1, [(2, 6)], 0)
+        railways.touch_also(1)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 3, look)
+        assert told.edges == .Changed { on: 2, rows: [edge(1, 2, 6)], gone: [], kept: [] }
+        assert told.cooldowns is .Changed { rows, kept, .. } && rows.len() == 2 && kept == [0, ALL_BUT_HOUR] && rows[0].selection is .Value(.Some(shown)) && shown.levels == .Some([6])
+        // The second changes too and no hook says so: that is noticed as soon as somebody looks at the batch.
+        put_province(mut made, 2, [(1, 7), (3, 1)], 0)
+        railways.touch_also(1)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 4, look)
+        assert told.edges == .Changed { on: 3, rows: [edge(2, 1, 7), edge(2, 3, 1)], gone: [], kept: [] }
+        // The second waits now. The hook of the list is missing, so all is read, and nothing is missed.
+        put_tables(mut made, [1, 2], 4, [2])
+        put_province(mut made, 2, [(1, 7), (3, 1)], 48)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 5, look)
+        assert told.edges == .Same { on: 4 } && told.cooldowns is .Changed { rows, .. } && rows[1].cooldown_ticks == 48 && rows[1].building == .Value(.None)
+        // The time runs down for all that wait.
+        put_province(mut made, 2, [(1, 7), (3, 1)], 47)
+        railways.touch_also(collector.observe.changes.railways.COUNTDOWN)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 6, look)
+        assert told.cooldowns is .Changed { rows, .. } && rows[1].cooldown_ticks == 47
+        // Its railways are gone.
+        put_tables(mut made, [1], 4, [])
+        railways.touch_also(2)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 7, look)
+        assert told.edges is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2
+        assert told.cooldowns is .Changed { rows, gone, .. } && rows.len() == 1 && gone == [uint.U128.from_u64(2)]
+        // Without the game there are no tables, and then all is told whole.
+        look = collector.timing.Marking.look()
+        told = play(mut rails, collector.naval.MadeGame.new(), 8, look)
+        assert told.edges is .Unavailable(_) && told.cooldowns is .Unavailable(_)
+        look = collector.timing.Marking.look()
+        told = play(mut rails, made, 9, look)
+        assert told.edges == .Whole([edge(1, 2, 6)]) && told.cooldowns is .Whole(rows) && rows.len() == 1
+        collector.observe.changes.end([railways])
+    }
+}
+
+test "a province that waits now and wasn't touched is noticed" {
+    assert is_explained([], [], []) && is_explained([3, 3, 9], [3, 3, 9], [])
+    assert !is_explained([3], [3, 9], []) && is_explained([3], [3, 9], [9])
+    assert !is_explained([3, 3], [3], [9]) && is_explained([3, 3], [3], [2, 3])
+    assert is_explained([4], [], [4]) && !is_explained([4], [], [5])
+}

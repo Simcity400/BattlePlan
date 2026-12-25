@@ -1,74 +1,85 @@
-commit     11535e6662 on blood/K1, with blood/Z4 7f8afb0e57 and the joined branch 76cef83e39 merged in. After the whole comparison came what the K units asked for (At, stamps,
-           masks for touched rows, times of helping threads): rows, touches and spreads were compared again on this state, and the test game was played again
+commit     4d470d3d0b on blood/K1, with blood/Z4 93b61cea8d and the joined branch 9d58701ecc merged in
 reference  blood/K1-reference: blood/Z6-recorder at 92e1b11778 with the example `rows` of trace-replay, laid in by blood/apps/parity/K1/reference.py, built on Boat
 compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1 and --lto=thin. The patched compiler (PATCHED=1) checks the tree and passes the tests
-reader     one independent review of b3722dad01, 25 December: five findings that had to be mended, three smaller ones. All are repaired; nobody has read the repair yet
+reader     two independent reviews: five and four findings, all right, all repaired. Nobody has read the second repair yet
+
+WHAT THE SECOND REVIEW FOUND, and what finds it now
+  1 A short read or a read that failed halfway let wrong bytes count as found. A word was stored with eight bytes whatever its width, and the mark of what a failed read had gone over was set
+    back by the next write. A read writes its own bytes now and not one more, and that mark only rises. Found by the walk with short reads (25 and 5 places) and by two unit tests, one of them
+    400 random walks of 20 hours beside a log that has no hour before
+  2 K1 and R6 meant different hours by "told since". Settled by the lead: `.NotRead` moves nothing on either side, and R6 has the word since c44fd0480b. No comparison could see it, for none of the 17
+    tables was one that is read once a day; five such tables are in now. On the branch blood/K1-R6 every compared hour goes through R6's own RunWriter as well: "32640 hours
+    of 34 tables, 3489 of them without a look at the table. Places that differ: 0", and the writer refused none and held after each the hour and the rows it must.
+    With R6's old way put back it differs in all 7 cases of a daily table
+  3 A table that the writer refused stayed lost for as long as the writer was behind. `Stretch.refuse` takes the hour that was told last. A unit test plays 200 hours with a writer 0, 1 and 3 hours behind:
+    1, 2 and 4 hours are lost
+  4 The example unit stayed unavailable after one failed read until a hook touched something. Its look counts only once the table could be told. The test has two torn hours and no touch. The K units
+    that keep a look were read for it (K5, K6, K12): each reads again by a way of its own
 
 COMPARED WITH RUST'S CODE, both programs on Boat (Wine 9), python3 compare.py RUST OURS OUT ..
-  the whole comparison, once
-    --rows ROWS --seeds 200 --hours 80        432000 hours of 27 tables. Places that differ: 0
+  the whole comparison, once, on the commit above
+    --rows ROWS --first 0, 50, 100, 150 --seeds 50 --hours 80
+                                              544000 hours of 34 tables, 59530 of them without a look at the table. Places that differ: 0
     --game hoi4.exe --trace day.trace --captures 25 --damaged 60 --rate 5000
-                                              32883 lines of raw reads. Places that differ: 0
+                                              44033 lines of raw reads. Places that differ: 0
+    the same with --rate 300                  27688 lines of raw reads. Places that differ: 0
     --looks 300 --seeds 200                   60000 looks. Looks that differ: 0
     --spreads 400                             400 lines of spreads. Places that differ: 0
     --words hoi4.exe                          105 lines of fixed keywords. Places that differ: 0
-  on the commit above
-    --rows FEW --seeds 60 --hours 80          129600 hours of 27 tables. Places that differ: 0
-    --looks 300 --seeds 200                   60000 looks. Looks that differ: 0
-    --spreads 100                             100 lines of spreads. Places that differ: 0
-Rows: new since the review are rows whose note can't be told, tables whose reader could not begin (Rust's failed_capture), tables that the writer refused, that each `Same` and
-  `Changed` stands on the hour in which the recording has the table whole, and parts of a table that leave out the columns that are as they were. ROWS are 17 tables as R1's Rust
-  program wrote them from real recordings. In about a third of the hours of 11 of the 27 the two tell it in other words, and the recording holds the same after each: where a row
-  comes or goes, Rust tells some tables whole and ours tells that row.
-Raw reads: our readers get the game's sites and fixed keywords from collector.core.LOCATED, as in the DLL.
+  The machine killed the parts with --rate 300 and --words for lack of memory at first; they were run again alone, with the same programs
+Rows: 22 tables as R1's Rust program wrote them from real recordings, in 34 cases. In the hours without a look the recording holds the table as it was told last, also when that was in part. In about a third
+  of the hours of some tables the two tell it in other words, and the recording holds the same after each: where a row comes or goes, Rust tells some tables whole and ours tells that row.
+Raw reads: each recorded hour is walked twice, the second time over the path of the first; about every second small object is another one each time, one read has another length each time, and one in
+  between always fails. Our readers get the game's sites and fixed keywords from collector.core.LOCATED, as in the DLL. Where our log answers a stretch that goes beyond a read, because a longer read
+  holds it, the bytes must be the game's; Rust answers nothing there.
 Looks: of 160000 lists of touches 80136 name just those that were touched, 39605 nobody vouches for because everything was touched or the watch was not open yet, 259 came after
   more touches than there was room for. The rest reach back before the first look. Rust vouched for 37580 lists, and ours for each of these. Values: 5721023 both carried; 5571326 both
   touched and read; 348863 Rust read again though nothing touched it, Blood carried; 9709 Rust carried, Blood read again because nobody vouched any more; 340 neither carried. No stamp
   that stayed the same stood for a value that was touched.
 
-THE COST, python3 compare.py RUST OURS OUT --rounds 7, both in turn on one Boat machine; the middle of 41 turns each, the ratio ours : Rust with its smallest and largest round
-  a touch, 1,000 / 20,000 / 200,000 objects          0.34 [0.28, 0.61]   0.59 [0.34, 0.87]   0.41 [0.35, 0.53]     no allocation
-  a touch by eight threads at once                   0.33 [0.18, 0.47]
-  the list after 10,000 touches, the same            0.48 [0.39, 0.61]   0.46 [0.23, 0.62]   0.58 [0.43, 0.75]     1 allocation
-  is it the same, the same                           0.48 [0.42, 0.53]   0.56 [0.33, 0.67]   0.55 [0.51, 1.41]     no allocation
-  a look at 100 watches                              0.18 [0.12, 0.19]
-  keep 40 bytes in a hook / read and let go          0.93 [0.66, 1.05]   0.39 [0.22, 0.44]                         none / 1
-  15,000 plain rows: whole, unchanged, 150 changed, all changed          0.34, 0.61, 0.55, 0.26                    13 to 26 allocations
-  1,000 plain rows: whole, unchanged, 10 changed     0.03, 0.08, 0.07                                              9 to 12 allocations
-  10,000 noted rows: unchanged, 100 changed, all changed                 0.46, 0.54, 0.51                          0, 12, 26 allocations
-  10 / 1,000 keys of 15,000                          0.02 / 0.69                                                   1 allocation
-  a walk over 500 / 5,000 / 50,000 objects           0.97 [0.81, 1.31]   0.33 [0.23, 0.62]   0.38 [0.32, 0.77]     no allocation
-  reading them out of the copy                       0.52, 0.50, 0.54                                              no allocation
-Again with 5 rounds on the commit above: the same picture, but for the walk over 500 objects at 1.06 [0.94, 1.75], 10.7 microseconds beside 10.4. That one is at Rust's level: in both nothing
-is left but the guarded copy of 1,500 places and one comparison for each. Its other sizes take a third to nine tenths of Rust's time.
-Rust's figure for plain rows and keys has its encoder in it, which keeps and compares the rows that ours keeps in the unit; without it Rust takes 0.6 to 1.8 times as long as ours for
-plain rows, and for keys only hands them on. Nothing is ten times faster: these are single passes over memory in both. In absolute time a touch is 5 to 70 ns, the largest table
-0.03 to 0.12 ms an hour, and the walk over 500 objects 0.01 to 0.02 ms.
-At the first review the list, plain rows, keys and the walk were slower than Rust (up to 16, 10, 5 and 1.7 times).
+THE COST, python3 compare.py RUST OURS OUT --rounds 3, both in turn on one Boat machine; the middle of 41 turns each, the ratio ours : Rust with its smallest and largest round
+  a touch, 20,000 / 200,000 objects / 20,000 rows     0.58 [0.55, 0.68]   0.50 [0.35, 0.54]   0.60 [0.59, 0.72]       no allocation
+  a touch by eight threads at once                     0.67 [0.54, 0.70]
+  the list after 10,000 touches, 20,000 / 200,000 objects                 0.47 [0.44, 0.49]   0.27 [0.25, 0.34]       1 allocation
+  THE LIST OF ROWS, 300 / 10,000 touches of 20,000     1.97 [1.75, 1.97]   1.65 [1.60, 1.97]   SLOWER than Rust        6.7 and 21.9 microseconds beside 3.6 and 13.1
+  is it the same, 1,000 / 20,000 / 200,000 objects     0.50 [0.47, 0.61]   0.73 [0.38, 0.79]   0.77 [0.38, 1.15]       no allocation
+  a look at 100 watches                                0.14 [0.14, 0.20]
+  keep 40 bytes in a hook / read and let go            0.80 [0.70, 0.91]   0.43 [0.40, 0.44]                           none / 1
+  15,000 plain rows: whole, unchanged, 150 changed, all changed            0.41, 0.51, 0.49, 0.27                      13 to 26 allocations
+  1,000 plain rows: whole, unchanged, 10 changed       0.05, 0.08, 0.08                                                9 to 12 allocations
+  10,000 noted rows: unchanged, 100 changed, all changed                   0.49, 0.58, 0.25                            0, 12, 26 allocations
+  10 / 1,000 keys of 15,000                            0.03 / 0.77                                                     1 allocation
+  a walk over 500 / 5,000 / 50,000 objects             0.73 [0.68, 0.80]   0.10 [0.06, 0.66]   0.38 [0.21, 0.56]       no allocation
+  reading them out of the copy                         0.47, 0.42, 0.40                                                no allocation
+Three rounds, on a full machine: with seven the time was over. Two runs before, on the code without the last commit, the walk over 500 objects took 1.04 and 1.14 of Rust's time (pieces of 24 bytes went through
+a call) and the list of 10,000 rows 2.10 and 2.02 (the counting pass).
+THE RECORD OF 09:30 WAS WRONG about the list of rows ("about half"): there Rust's own figure was 27 to 72 microseconds on a full machine, and it is 12 to 13. Rust has a bit for each row number; ours is a table by hash, because
+no number of the game takes memory here. In absolute time it is 3 microseconds more for each busy table of rows in an hour. notes/later/K1.md says how it would go; the lead decides whether it blocks.
+Rust's figure for plain rows and keys has its encoder in it, which keeps and compares the rows that ours keeps in the unit. Nothing is ten times faster: these are single passes over memory in both.
 
-PLAYED IN Z4'S TEST GAME, on this computer, DLLs built on Boat
-  with this unit's reader, on the commit above         86 scenarios: 1157 PASS, 0 FAIL. A touch from a hook that doesn't wait at the gate stops this build by the hook's name
-  with Z4's own reader, before the K units' wishes     86 scenarios: 1156 PASS, 1 FAIL: `crowded`, "8 times ready, with batches proven, done and gone"
-  `crowded` 8 times each: Z4's own DLL without this unit fails 2 times, this tree with Z4's reader 2 times, this unit's reader once; no recorded value is wrong. It is on Z4's list.
-  `ending` failed once in an earlier play of this unit's reader (callbacks at the end of a thread) and passed 10 times after that, 5 with either DLL
-  9 controls of blood/parity/K1/run.py, each of which makes its scenario fail: touches forgotten, touched too early, everybody trusted, values remembered that were never staged, texts
+PLAYED IN Z4'S TEST GAME, on this computer (its hooks need Windows), the DLL built on Boat
+  with this unit's reader on Z4's newest core          95 scenarios: 1328 PASS, 0 FAIL. Nine of them are new: tables told with the gate open
+  9 controls of blood/parity/K1/run.py, played again on that core before the last commit (the counting pass), each make their scenario fail: touches forgotten, touched too early, everybody trusted, values remembered that were never staged, texts
     over each other, the wait counted as ours, the game's work counted as ours, only the first call timed, a touch from a hook that only looks on
-  NOT PLAYED again after the changes to the reader's bundle and the sites: Z4's still-*, hooks.py, its 115 controls (each still finds its place), the variants of the scenarios, the
-  stand-in for the game's script. The test game has a places.blood of its own, so the DLL that ships has not run with the new one: LOCATED is held by a test with eight
-  threads and by the walk above, in a Windows program
+  `crowded` and `ending`, which failed now and then, pass. Z4 found the cause of the first in its own look for calls under way (93b61cea8d); it was never this unit's code
+  NOT PLAYED: Z4's still-*, hooks.py, the variants, its 115 controls and the stand-in for the game's script, which are Z4's round. The test game has a places.blood of its own, so the DLL that ships has not
+  run with the real one: LOCATED is held by a test with eight threads and by the walk above, in a Windows program
 
 WRONG VALUES, each in a program of its own
-  found by the comparison (30): touches forgotten, ignored in the coming look, lost when room is made, thrown out without a word, without room and not said, vouched for too late or by the
-    list alone, groups and traces of touches not kept, old names listed; a wrong rank of a percentile; keywords unknown; gone rows not told (two), changed texts and changed rows not seen, a
-    row whose note can't be told taken for unchanged (two; they need 60 seeds of 80 hours); an hour without its reader, new keys and joined ranges lost; something carried over a gap, on the
-    wrong hour, a first hour refused, a torn count believed, a refused table carried on; the rest of an array, the places of an added log, the path of the last hour, an index that lacks lines
-  found by unit tests only: rounding of plain rows, bytes that a failed read has gone over (the first form of that test didn't: both reads left the same bytes)
-  not judged on this state: see notes/later/K1.md
+  judged today, on the walk with short reads, before their lengths changed as well: a word stored with eight bytes (25 places), the mark of a failed read that sinks (5) or follows the next read (5); on the denser
+    walk their time was over on a full machine. On the tables before the daily ones came: a refused table carried on (27 cases of 27). Keywords unknown (105 lines of 105)
+  judged on the comparison as it is now: a row that couldn't be read not noted (94), a read found at another place of the log (75), bytes beyond a read given out (the walk stops),
+    a kept column named that wasn't (20 cases), a key given twice not seen, by notes (49) and by rows (38), an hour without its reader, by notes (11) and by rows (11), something carried over a gap (every case)
+  on the branch blood/K1-R6: R6's writer moving its hour on when nobody read (7 cases of 7)
+  found by it at the first record and not judged again (27; since then the counting pass of a watch and the way a log writes a word have changed): touches forgotten, ignored in the coming look, lost when room is made, thrown out without a word, without room and not said, vouched for too late or
+    by the list alone, groups and traces of touches not kept, old names listed; a wrong rank of a percentile; gone rows not told (two), changed texts and changed rows not seen, a row whose note can't be told
+    taken for unchanged (two; they need 60 seeds of 80 hours); an hour without its reader, new keys and joined ranges lost; something told on the wrong hour, a first hour refused, a torn count
+    believed; the rest of an array, the places of an added log, the path of the last hour, an index that lacks lines
+  `log-faults`, `log-ahead` and `kept-holds` were NOT found by the comparison as it stood until noon; it has denser damage, changing lengths and reads beyond an end for them now
+  found by unit tests only: rounding of plain rows
 
-tests: 94 of 94 in pkg/collector and pkg/engine/memory on Boat: plain, PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check is clean, with PATCHED=1 too; lint has only
-  advice in these folders.
-E1's comparison without what was deleted (Plan, Memory.Counted, Memory.Ahead, Certified), 11,000 rounds: 99553 lines, 0 differ; 84 reasons for a refusal, 2 cannot come up, 0 never did;
-  3083 fields, 0 wrong. One case adds two torn lengths beyond 64 bits; there Rust refuses the buffer that the comparison lays out for it and ours the bytes, which cases.blood says.
+tests: 100 of 100 in pkg/collector and pkg/engine/memory on Boat: plain, PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check is clean, with PATCHED=1 too; lint has only advice in these folders.
+E1's comparison without what was deleted (Plan, Memory.Counted, Memory.Ahead, Certified), 11,000 rounds, before this repair, which touches nothing of it but two lengths of the guarded copy: 99553 lines, 0 differ.
 torn counts: 1 test asks for 4 GB by a length that isn't there; the log takes less than 2 MB. A number of the game takes no memory in a watch, tested up to 1 << 40.
 catch_unwind: none in the ten Rust crates.
 not compared with Rust: hook_timing of the status, whose numbers are estimates of a clock (the scenario `times` holds them against what the game did).

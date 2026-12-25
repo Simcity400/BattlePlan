@@ -6,9 +6,9 @@
 #include <tlhelp32.h>
 
 std::wstring dll, folder;
-extern "C" uint8_t game_drill[], game_repair[], game_build[], game_full_house[], game_full_house_odd[], game_passage[], game_survey[], game_world_reset[];
+extern "C" uint8_t game_drill[], game_widen[], game_repair[], game_build[], game_full_house[], game_full_house_odd[], game_passage[], game_survey[], game_world_reset[];
 static const void *const places[HOOKS] = {(void *)game_set_stock, (void *)game_grant, (void *)game_levy, (void *)game_tribute, (void *)game_rename, (void *)game_strike, (void *)game_forecast,
-    game_drill, game_repair, game_build, (void *)game_raze, game_full_house, game_full_house_odd, game_passage, game_survey,
+    game_drill, game_repair, game_build, (void *)game_raze, game_widen, game_full_house, game_full_house_odd, game_passage, game_survey,
     game_world_reset, (void *)game_world_delete, (void *)game_world_load, (void *)game_batch, (void *)game_hourly};
 Code::Code() { for (uint32_t i = 0; i < HOOKS; i++) memcpy(bytes[i], places[i], 16); }
 bool Code::same(uint32_t i) const { return !memcmp(bytes[i], places[i], 16); }
@@ -70,7 +70,7 @@ static void held() {
         check(r.attach(lies), "ready without a reader thread");
         player.play(200);
         r.rehearse(AT_READ, WAIT, 1);
-        check(wait_until([&] { return r.reached(AT_READ) != 0; }) && player.priority() == THREAD_PRIORITY_HIGHEST, "while a capture holds the game, its thread runs first");
+        check(wait_until([&] { return r.reached(AT_READ) != 0; }) && player.priority() == THREAD_PRIORITY_NORMAL, "while a capture holds the game, its thread keeps its own priority");
         r.rehearse(AT_READ, NOTHING, 0);
         player.play(50);
         check(r.leave(), "called off, done and gone");
@@ -312,7 +312,7 @@ static void parked() {
     std::atomic<bool> through_gate{false};
     std::thread waiter([&] { set_stock(3, 1, 0); through_gate = true; });
     check(wait_until([&] { return r.look().waiting == 2; }) && !through_gate, "the game's thread and another one wait at the gate");
-    check(r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "because they wait, the reader goes before them");
+    check(r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "the reader goes before them");
     SuspendThread(waiter.native_handle());
     SetEvent(r.detach);
     Sleep(50);
@@ -583,9 +583,9 @@ static void crowded() {
         });
         left &= r.reads();
         Sleep(20 + (DWORD)(random() % 100));
-        bool gone = r.leave(), proven = has(r.status(), "\"batch_publication\":\"proven\"");
-        if (!left || !gone || !proven) printf("INFO round %d: so far ready and gone %d, gone %d, proven %d; %s\n", round, left, gone, proven, r.status().substr(0, 600).c_str());
-        left &= gone && proven;
+        bool over = r.leave(), proven = has(r.status(), "\"batch_publication\":\"proven\"");
+        if (!ready || !over || !proven) printf("INFO round %d: ready %d, over %d, proven %d: %s\n%s\n%s\n", round, ready, over, proven, r.file(L"bin\\collector.error.txt").c_str(), r.file(L"progress").c_str(), r.status().substr(0, 3000).c_str());
+        left &= ready && over && proven;
         stop = true;
         for (auto &t : batchers) t.join();
         crowd.end();
@@ -710,6 +710,8 @@ static void slow_writer() {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 5; i++) play_hour();
     r.settle();
+    r.settle_status();
+    r.settle_status();
     for (bool somebody_comes : {false, true}) {
         std::atomic<bool> go{false}, there{false}, through{false};
         std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
@@ -830,6 +832,7 @@ static void ending() {
         Look after = r.look();
         registered &= after.callbacks_asked == 2;
         ran &= after.callbacks_run - before.callbacks_run == 2 * early;
+        if (after.callbacks_asked != 2 || after.callbacks_run - before.callbacks_run != 2 * early) printf("INFO cycle %d: asked for %llu, %llu ran before and %llu after\n", cycle, after.callbacks_asked, before.callbacks_run, after.callbacks_run);
         go = true;
         gone &= r.leave();
         for (int t = early; t < early + late; t++) all[t].join();
@@ -945,6 +948,8 @@ static void unreadable() {
             game_batch(&restore);
         }
     };
+    r.settle();
+    set_stock(7, 1, 0);
     play_blind(3);
     r.settle();
     r.settle_status();

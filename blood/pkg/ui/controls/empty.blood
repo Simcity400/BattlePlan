@@ -1,0 +1,69 @@
+namespace ui.controls
+
+/// A page on which there is nothing yet: a sign, what is missing, and what can be done.
+pub struct Empty { pub icon: draw.icons.Icon, pub title: str, pub hint: Option<str> = .None, pub first: Option<Button> = .None, pub second: Option<Button> = .None }
+pub fn first_key(key: draw.marks.Key) -> draw.marks.Key { key.child("first") }
+pub fn second_key(key: draw.marks.Key) -> draw.marks.Key { key.child("second") }
+
+priv fn centred_words(mut s: Sketch, middle: f32, y: f32, laid: Said, ink: draw.shapes.Ink) -> f32 {
+    s.label(to_32nd(middle - laid.width * 0.5), y, laid, ink)
+    y + laid.height
+}
+/// In the middle of its room. `come`: how far it has come in, from 0 to 1.
+pub fn Empty.draw(empty: Empty, mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, room: draw.marks.Rect, come: f32, key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = look.c
+    let space = look.tokens.space
+    let title = look.lay(mut letters, empty.title, c.empty_title_font, look.ink(c.overlay_ink), room.width())
+    let hint: Option<Said> = if empty.hint is .Some(words) { .Some(look.lay(mut letters, words, .Body, look.ink(c.quiet_ink), room.width())) } else { .None }
+    let high = draw.controls.button_size(c, .Regular, .Regular).height
+    let (wide_first, wide_second) = (width_wanted(empty.first, look, mut letters), width_wanted(empty.second, look, mut letters))
+    let both = wide_first + space.get(.Lg) + wide_second
+    let is_row = empty.first is .Some(_) && empty.second is .Some(_) && both <= room.width()
+    let height = c.empty_icon_tile_size + space.get(.Xl) + title.height
+    if hint is .Some(laid) { height += space.get(.Md) + laid.height }
+    if empty.first is .Some(_) { height += space.get(.Xxl) + high }
+    if empty.second is .Some(_) && !is_row { height += space.get(.Lg) + high }
+    let around = std.mem.replace(mut s.fade, s.fade * come)
+    let middle = room.centre().x
+    let y = to_32nd(room.y0 + draw.marks.midpoint((room.height() - height).max(0.0), 0.0) + c.empty_rise_offset * (1.0 - come))
+    let tile = draw.marks.Rect.from_size(middle - c.empty_icon_tile_size * 0.5, y, c.empty_icon_tile_size, c.empty_icon_tile_size)
+    s.box(tile, look.corners(c.overlay_radius), look.ink(c.row_selected_band))
+    icon(mut s, look, square(tile.centre(), c.empty_icon_size), empty.icon, look.ink(c.shell_tint_ink))
+    y = centred_words(mut s, middle, tile.y1 + space.get(.Xl), title, look.ink(.TextPrimary))
+    if hint is .Some(laid) { y = centred_words(mut s, middle, y + space.get(.Md), laid, look.ink(.TextPrimary)) }
+    if empty.first is .Some(button) {
+        y += space.get(.Xxl)
+        let rect = put_button(mut s, look, mut letters, to_32nd(middle - (if is_row { both } else { wide_first }) * 0.5), y, button, first_key(key), router, mut places)
+        if is_row && empty.second is .Some(other) { let _ = put_button(mut s, look, mut letters, rect.x1 + space.get(.Lg), y, other, second_key(key), router, mut places) }
+        y += high
+    }
+    if empty.second is .Some(button) && !is_row { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide_second * 0.5), y + space.get(.Lg), button, second_key(key), router, mut places) }
+    s.fade = around
+}
+priv fn width_wanted(button: Option<Button>, look: Look, mut letters: draw.shapes.Letters) -> f32 needs { glyph.shape.HarfBuzz } { if button is .Some(own) { own.extent(look, mut letters).0 } else { 0.0 } }
+
+/// The same on a plate of its own, for the first thing somebody sees. Answers how high the plate is.
+pub fn Empty.draw_plate(empty: Empty, mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, room: draw.marks.Rect, come: f32, key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) -> f32 needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = look.c
+    let material = look.tokens.material(.Panel)
+    let width = (room.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width)
+    let (pad_x, pad_y) = (c.modal_pad_x.round(), c.modal_pad_y.round())
+    let inner = (width - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size)
+    let edge = material.edge_width
+    let title = look.say(mut letters, draw.shapes.Text { align: .Middle, ..draw.shapes.Text.plain(empty.title, look.style(c.empty_title_font, look.ink(c.overlay_ink)), inner) })
+    let height = edge + pad_y + c.empty_icon_tile_size + c.settings_row_pad_y + title.height + pad_y + edge
+    if empty.first is .Some(_) { height += c.settings_row_pad_x + draw.controls.button_size(c, .Regular, .Regular).height }
+    let around = std.mem.replace(mut s.fade, s.fade * come)
+    let top = to_32nd(room.y0 + draw.marks.midpoint((room.height() - height).max(0.0), 0.0).max(c.empty_page_pad_y) + c.empty_rise_offset * (1.0 - come))
+    let rect = draw.marks.Rect.from_size(room.x0 + draw.marks.midpoint((room.width() - width).max(0.0), 0.0), top, inner + pad_x + pad_x + edge + edge, height)
+    plate(mut s, look, rect, material)
+    let middle = rect.centre().x
+    let tile = draw.marks.Rect.from_size(middle - c.empty_icon_tile_size * 0.5, top + edge + pad_y, c.empty_icon_tile_size, c.empty_icon_tile_size)
+    s.outline(tile, look.corners(c.control_radius), look.ink(c.button_hover_band), look.edge(c.divider_line))
+    icon(mut s, look, square(tile.centre(), c.empty_icon_size), empty.icon, look.ink(c.quiet_ink))
+    let y = middle_words(mut s, look, mut letters, middle, tile.y1 + c.settings_row_pad_y, inner, empty.title, c.empty_title_font, look.ink(c.overlay_ink)).y1
+    let wide = width_wanted(empty.first, look, mut letters)
+    if empty.first is .Some(button) { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide * 0.5), y + c.settings_row_pad_x, button, first_key(key), router, mut places) }
+    s.fade = around
+    height
+}

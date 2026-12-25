@@ -93,7 +93,7 @@ void Recorder::prepare(Lies lies) {
     std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(session) + ",\"replay_dir\":" + quoted(replay) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
         + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(bin + L"\\collector.cancel")
         + ",\"content_order_notes\":[],\"expected_mounts\":[\"game\"],\"mount_layers\":[null,{\"name\":\"a mod\"}],\"mod_descriptors\":[\"mod/a.mod\"],\"game_score\":true,\"operation_outcomes\":true,\"politics_capture\":false,"
-          "\"scripted_maps\":{\"victory_point\":false,\"controller_states\":[1,2]},\"without_history\":[],\"alloc_fault\":" + fault + (lies.sampler ? ",\"worker_sampler\":\"x\"}" : "}");
+          "\"scripted_maps\":{\"victory_point\":" + (lies.points ? "true" : "false") + ",\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[1,2]},\"without_history\":[],\"alloc_fault\":" + fault + (lies.sampler ? ",\"worker_sampler\":\"x\"}" : "}");
     write_file(bin + L"\\collector.json", json.data(), json.size());
     if (lies.cancel) write_file(bin + L"\\collector.cancel", "", 0);
 }
