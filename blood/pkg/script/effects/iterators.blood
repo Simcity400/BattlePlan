@@ -209,12 +209,12 @@ priv fn Telling.faction_members(telling: Telling, mut w: Work, allied: bool, sco
     }
     found
 }
+priv fn subjects_of(row: record.tables.domains.presentation.CountryAppearanceRow) -> view Vec<i32> from { row } fails { content.Refused } { row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) } }
 priv fn Telling.subjects(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
     let caller = current_country(scopes)?
     let row = telling.texts.given.world.appearance(mut w.e.notes, caller) catch { why => fail told(why) }
-    let subjects = row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
     let found: Vec<script.triggers.Scope> = []
-    for raw in subjects.view_of() {
+    for raw in subjects_of(row)?.view_of() {
         if raw <= 0 { continue }
         let slot = telling.iterated_slot(mut w, raw.to_u32())?
         if telling.exists(mut w, slot)? && slot != caller { found.push(.Country(slot)) }

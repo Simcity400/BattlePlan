@@ -80,6 +80,8 @@ struct Scene {
     /// How far any of its planes comes from the middle, and how high above it.
     reach: f32
     top: f32
+    /// How long the longest of the directions is in which planes come in and leave: the size of the scene. Ways bend as much further.
+    tail: f32
 }
 
 /// What the settings give a scene that lacks a joint, and planes near the ground.
@@ -145,7 +147,7 @@ priv fn read_scene(layers: content.layers.Layers, models: map.world.Models, enti
     let node = match move read { .Ok(own) => own, .Err(failure) => fail refused("its mesh file ${definition.file} does not read: ${failure.why}") }
     let played = try movement_of(layers, animation.file)
     let own = match move played { .Ok(own) => own, .Err(failure) => fail refused("its animation file ${animation.file} does not read: ${failure.why}") }
-    let scene = Scene { key: scene_key(kind, outcome), tracks: [], fps: own.fps * state.speed, duration: 0.0f32, speed: state.speed, events: [event.clone() for event in state.events], reach: 0.0f32, top: 0.0f32 }
+    let scene = Scene { key: scene_key(kind, outcome), tracks: [], fps: own.fps * state.speed, duration: 0.0f32, speed: state.speed, events: [event.clone() for event in state.events], reach: 0.0f32, top: 0.0f32, tail: 0.0f32 }
     scene.put_tracks(node, own, entity, kind, outcome, rules, mut logged)?
     scene
 }
@@ -167,12 +169,17 @@ priv fn rig_of(layers: content.layers.Layers, descriptors: content.map.mesh.desc
     }
 }
 
+/// More than an hour of a movement in which nothing moves.
+priv const MOST_BARE_SAMPLES: u32 = 131_072
 /// Samples the way of every plane.
 priv fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: content.map.mesh.animation.Animation, entity: str, kind: u8, outcome: u8, rules: SceneRules, mut logged: Vec<str>) fails { content.Failure } {
     let seats = seats_of(kind)
     let bindings: Vec<Option<map.models.Binding>> = [node.lookup(seat.1, .Naval) for seat in seats]
     let root = map.models.transform_of(map.models.scaling(node.entity_scale))
-    let tracks: Vec<Vec<content.map.mesh.Transform>> = [Vec<content.map.mesh.Transform>.with_capacity(movement.samples.to_u64()) for _ in seats]
+    // The reader holds the number of samples against the numbers that are there. A movement without any may say what it likes.
+    if movement.samples > MOST_BARE_SAMPLES && movement.translations.is_empty() && movement.rotations.is_empty() && movement.scales.is_empty() { fail refused("it says that it has ${movement.samples} animation samples and holds none") }
+    let tracks: Vec<Vec<content.map.mesh.Transform>> = []
+    for _ in seats { tracks.push(Vec.with_capacity(movement.samples.to_u64())) }
     let joints: Vec<[[f32; 4]; 4]> = []
     for frame in 0u32..movement.samples {
         put_joints(node, movement, frame, mut joints)?
@@ -181,7 +188,7 @@ priv fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: cont
                 tracks[at].push(root)
                 continue
             }
-            let local = node.place(binding, .Some(joints)) catch { content.Refused { why } => fail refused("its attachment tracks fail: $why") }
+            let local = node.place(binding, .Some(joints.view_of())) catch { content.Refused { why } => fail refused("its attachment tracks fail: $why") }
             tracks[at].push(map.models.transform_of(map.models.multiply(map.models.scaling(node.entity_scale), local)))
         }
     }
@@ -209,6 +216,7 @@ priv fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: cont
             scene.reach = scene.reach.max((pose.translation[0] * pose.translation[0] + pose.translation[2] * pose.translation[2]).sqrt())
             scene.top = scene.top.max(pose.translation[1])
         }
+        scene.tail = scene.tail.max(long(tracks[at][0].basis[2])).max(long(tracks[at][tracks[at].len() - 1].basis[2]))
         scene.tracks.push(SceneTrack { side, poses: tracks[at].clone(), own, among, lands: lands(kind, outcome, side), is_rocket, unbound: if bindings[at] is .None { .Some(alone) } else { .None } })
     }
     scene.duration = (movement.samples - 1).to_f32() / scene.fps

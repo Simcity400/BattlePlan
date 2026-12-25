@@ -96,8 +96,17 @@ test "a way leads from the base to the scene, over the ground, and behind the pl
     // It ends in the direction in which the scene begins.
     assert way.at(1.0).basis[2][0] < -0.5f32
     let sortie = a_sortie(.None)
-    let bounds = reach_of(sortie, 0.0, 0.0, 0.0, rules.ways)
+    let bounds = reach_of(sortie, 0.0, 0.0, 1.0, 0.0, rules.ways)
     for point in way.points { assert point[0] >= bounds[0] && point[2] >= bounds[1] && point[0] <= bounds[2] && point[2] <= bounds[3] }
+    // In a scene of four times the size ways bend four times as far.
+    let large = Way.lay(start, end, [0.0, 0.0, 4.0], true, flat(room), rules.ways)
+    let around_it = reach_of(sortie, 0.0, 0.0, 4.0, 0.0, rules.ways)
+    let is_beyond = false
+    for point in large.points {
+        assert point[0] >= around_it[0] && point[2] >= around_it[1] && point[0] <= around_it[2] && point[2] <= around_it[3]
+        if point[2].abs() > 10.0f32 { is_beyond = true }
+    }
+    assert is_beyond
     assert rules.ways.takeoff_scale(0.0) == 0.1f32 && rules.ways.takeoff_scale(0.125) == 0.5f32 && rules.ways.takeoff_scale(0.5) == 1.0f32
     assert rules.ways.landing_scale(0.5) == 1.0f32 && rules.ways.landing_scale(1.0) == 0.1f32
 }
@@ -112,7 +121,7 @@ test "a missile that hits the ground begins its next round there and then, and i
     let (rules, stock, crowd) = (some_rules(), map.units.Stock.new(), map.models.Crowd {})
     let scene = Scene {
         key: "missile_1_bombing", tracks: [SceneTrack { side: 0, poses: [at_height(10.0), at_height(10.0), at_height(-15.0)], own: 0, among: 1, lands: false, is_rocket: true, unbound: .None }]
-        fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 10.0
+        fps: 1.0, duration: 2.0, speed: 1.0, events: [], reach: 0.0, top: 10.0, tail: 1.0
     }
     let sortie = a_sortie(.Some(map.models.Impact { id: 0, province: 9, effect: .MissileExplosion, position: [0.0, 0.0, 0.0], bounds: [0.0, 0.0, 0.0, 0.0] }))
     // Four seconds there, two of the scene, four that nobody flies home.
@@ -137,6 +146,45 @@ test "a plane is drawn a little behind where it should be" {
     let eased = Eased.at(0, at_height(0.0)).follow(at_height(10.0), 1.0, 0.5, 0.5)
     assert eased.position == [0.0, 5.0, 0.0] && eased.heading == [0.0, 0.0, 1.0]
     assert eased.follow(at_height(10.0), 100.0, 0.5, 0.5).position == [0.0, 10.0, 0.0]
+}
+
+test "behind a jump a plane that waits on the ground forgets where it was, and one that explodes is played until that is over" {
+    let room: Vec<u8> = Vec.filled(16, 0u8)
+    let (rules, stock) = (some_rules(), map.units.Stock.new())
+    let scene = Scene {
+        key: "fighter_1_patrol", tracks: [SceneTrack { side: 0, poses: [at_height(10.0), at_height(10.0)], own: 0, among: 1, lands: true, is_rocket: false, unbound: .None }]
+        fps: 1.0, duration: 1.0, speed: 1.0, events: [], reach: 0.0, top: 10.0, tail: 1.0
+    }
+    let laid = LaidScene { turned: Turned { sine: 0.0, cosine: 1.0 }, group_travel: 4.0, total: 9.0, planes: [Plane { track: 0, model: 0, wing: 77, out: Way {}, home: Way {}, travel: 2.0, delay: 2.0, explodes: true, requests: [], eased: .Some(Eased.at(0, at_height(50.0))) }] }
+    let seeds: [u32; 6] = [5, 0, 0, 0, 0, 0]
+    let given = FlyGiven { rules, stock, heights: flat(room), contact: .None, time: 0.5, frames: .None }
+    let out = PictureRoom {}
+    laid.put(Round {}, a_sortie(.None), seeds, scene, given, 1.0, .Some(1.0), true, mut out)
+    assert laid.planes[0].eased.is_some() && out.placed.is_empty()
+    laid.put(Round {}, a_sortie(.None), seeds, scene, given, 1.0, .None, true, mut out)
+    assert laid.planes[0].eased is .None && out.placed.is_empty() && !laid.is_burning()
+    laid.planes[0].fallen = .Exploding { pose: at_height(9.0), entry: 1.0, is_over: false }
+    assert laid.is_burning()
+    laid.planes[0].fallen = .Exploding { pose: at_height(9.0), entry: 1.0, is_over: true }
+    assert !laid.is_burning()
+}
+
+test "missiles come down where the hour they are of says, whatever hour is asked with" {
+    provide { sys.maths.C } {
+        let (shown, stock) = (FlightsShown.new(), map.units.Stock.new())
+        let place = map.models.Impact { id: 0, province: 9, effect: .MissileExplosion, position: [1.0, 2.0, 3.0], bounds: [0.0, 0.0, 4.0, 4.0] }
+        let launch = Launch { entity: map.units.EntityId { at: 0 }, wing: 77, position: [0.0, 0.0, 0.0], leaves_after: 1.0, seed: 7, targets: .Some(map.units.Span { first: 0, count: 1 }) }
+        shown.take(Flights { launches: [launch], targets: [.Some(place)] }, stock, false)
+        // Its model stands here already: it plays for a second and leaves every four.
+        shown.launches[0].model = .Some(0)
+        shown.launches[0].length = 1.0
+        shown.launches[0].period = 4.0
+        let out: Vec<map.models.Impact> = []
+        shown.explosions(Flights {}, stock, 1.5, mut out)
+        assert out.is_empty() && shown.next_impact(Flights {}, 1.5, { _ => true }) == 0.5f32
+        shown.explosions(Flights {}, stock, 2.5, mut out)
+        assert out.len() == 1 && out[0].province == 9 && out[0].position == [1.0f32, 2.0f32, 3.0f32]
+    }
 }
 
 test "what a plane is asked for stays in order when it explodes" {

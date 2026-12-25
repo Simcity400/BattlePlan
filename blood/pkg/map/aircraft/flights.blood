@@ -303,7 +303,9 @@ priv fn FlightRooms.read_sorties(mut rooms: FlightRooms, hour: map.hour.Hour, mu
         frame.put(record.derive.Held.without(.AirMissionInputs, .Complete))
         rooms.sorties_since = since
     }
-    frame.hour = hour.hour() ?? 0
+    // Only refusals name the hour. Whoever asks for it with `Hour.hour` says that his result is another one in every hour, and then all flights
+    // would be worked out anew although nothing changed.
+    if hour.unnoted() is .Some(now) { frame.hour = now.hour }
 }
 
 /// The place of a base among those of the hour. None for one that nothing points at.
@@ -326,9 +328,15 @@ priv fn FlightRooms.start(mut rooms: FlightRooms, given: FlightGiven, fleet: Fle
     let made: Result<[f32; 3], str> = if own.state is .Some(state) {
         match move (try given.aircraft.site(state, own.kind)) { .Ok(site) => .Ok(site), .Err(refused) => .Err(refused.why.clone()) }
     } else { fleet.start_of(own, given.world.basis(), place, mut rooms.carrier)? }
+    // The height of a site comes out of a file as it stands there, and a way has points for its whole length: one that leads to the stars would
+    // take all memory.
+    let is_near = if made is .Ok(spot) { spot[1].abs() < HIGHEST_BASE } else { true }
+    if !is_near { made = .Err("its base stands at a height that no map has") }
     rooms.starts[at] = .Some(made.clone())
     made
 }
+/// The ground of a map ends at 25.
+priv const HIGHEST_BASE: f32 = 10000.0f32
 /// The province in which a base lies. `lacking` is said of a base on land whose province nobody recorded.
 priv fn FlightRooms.province_of(rooms: FlightRooms, fleet: FleetTables, base: u32, lacking: str) -> Result<u32, str> fails { map.hour.Withheld } {
     let own = rooms.bases[base.to_u64()]
@@ -554,7 +562,7 @@ priv fn FlightRooms.find_model(mut rooms: FlightRooms, models: Modelling, mut ch
     let .Some(figures) = models.given.figures else { return .Withheld(rooms.why(models.lacking)) }
     if models.tables.is_empty() { return .Withheld(rooms.why(models.lacking)) }
     match choices.plane(models.tables[0], figures, variant, owner, holds) {
-        .Err(reason) => .Withheld(rooms.why(choices.reason(reason)))
+        .Err(reason) => .Withheld(rooms.why(choices.reason(reason).to_owned()))
         .Ok(.None) => .Missing(variant)
         .Ok(.Some(entity)) => if figures.source(entity) is .Unreadable(why) { .Refused(entity, rooms.why(why)) } else { .Shown(entity) }
     }
@@ -568,7 +576,7 @@ priv fn Flights.actor(mut flights: Flights, models: Modelling, mut rooms: Flight
         .Missing(variant) => flights.told.push("wing $wing unresolved aircraft equipment variant $variant")
         .Withheld(why) => flights.told.push("wing $wing equipment type: ${rooms.whys[why.to_u64()]}")
         .Refused(entity, why) => if models.given.figures is .Some(figures) {
-            let own = (figures.name(entity).clone(), rooms.whys[why.to_u64()].clone())
+            let own = (figures.name(entity).to_owned(), rooms.whys[why.to_u64()].clone())
             let before = rooms.refusals.get_cloned(own) ?? 0
             rooms.refusals.insert(own, before + 1)
         }
@@ -612,7 +620,11 @@ priv fn Flights.draw_areas(mut flights: Flights, given: FlightGiven, models: Mod
         let asked = SceneGiven { wings: rooms.wings, rules, has_patrols: combats.is_some() && past.missing.is_empty() }
         plan.generate(asked, mut groups, if asks_past { past.losses(area) } else { .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }, mut random, mut flights.told, { at =>
             let own = rooms.wings[at.to_u64()]
-            match move (try sorties.count(wings.row(own.row), inputs.row(own.input), rooms.bases[own.base.to_u64()].row(), own.mission_slot, own.owner, own.country, defines)) { .Ok(planes) => .Ok(planes), .Err(refused) => .Err(refused.why.clone()) }
+            match move (try sorties.count(wings.row(own.row), inputs.row(own.input), rooms.bases[own.base.to_u64()].row(), own.mission_slot, own.owner, own.country, defines)) {
+                // How many scenes there are follows from it, and what a recording says of a base's efficiency has no bound of its own.
+                .Ok(planes) => if planes > MOST_PLANES || planes < -MOST_PLANES { .Err("$planes planes are more than a wing can send") } else { .Ok(planes) }
+                .Err(refused) => .Err(refused.why.clone())
+            }
         }, { at, word =>
             let own = rooms.wings[at.to_u64()]
             let (from_, to) = own.reached.range()
@@ -861,7 +873,7 @@ priv fn Flights.start_launch(mut flights: Flights, given: FlightGiven, fleet: Fl
 priv fn Flights.targets_in(mut flights: Flights, aircraft: Aircraft, area: u32, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut missiles: MissileTally) -> map.units.Span {
     if missiles.areas.get_cloned(area) is .Some(known) { return known.0 }
     let (first, lacking): (u64, u64) = (flights.targets.len(), 0)
-    if aircraft.areas.provinces.get_view(area) is .Some(list) { for province in list {
+    if aircraft.areas.provinces.get_view(area) is .Some(list) { for province in list.view_of() {
         if impact_place(province) is .Some((position, bounds)) { flights.targets.push(.Some(map.models.Impact { id: 0, province, effect: .MissileExplosion, position, bounds })) } else {
             flights.targets.push(.None)
             lacking += 1
