@@ -108,3 +108,30 @@ test "few changes far apart are sorted as well" {
     let sorted = by_hour([change(2_000_000_000, 0, 1), change(-2_000_000_000, 0, 2), change(5, 0, 3)])
     assert [held.number for held in sorted] == [2i64, 3, 1]
 }
+
+/// Follows the production lines, and looks at who holds the tags in the first hour alone.
+priv struct Early { hour: i32 }
+impl Sweep for Early {
+    fn reads(sweep: Early) -> Vec<facts.kit.Field> { let _ = sweep.hour; [NUMBER] }
+    fn reads_first(sweep: Early) -> Vec<facts.kit.Field> { let _ = sweep.hour; [TEXT] }
+    fn hour(mut sweep: Early, mut past: Past) { sweep.hour = past.hour }
+    fn wake(sweep: Early) -> i32 { let _ = sweep.hour; std.i32.MAX }
+    fn remembers(sweep: Early) -> i32 { let _ = sweep.hour; std.i32.MAX }
+    fn end(mut sweep: Early, through: i32) { sweep.hour = through }
+}
+
+test "what is looked at in the first hour alone is let go of after it, unless another sweep goes on looking" {
+    let tables = two_tables().tables.held.clone()
+    assert over_after_first([NUMBER], [TEXT], tables) == [(1u64, 0u32), (1, ALIVE)]
+    assert over_after_first([NUMBER, TEXT], [TEXT], tables).is_empty() && over_after_first([NUMBER, facts.kit.TAG_HOLDERS.rows()], [TEXT], tables) == [(1u64, 0u32)]
+    let past = Past.starting_for(Early { hour: 0 }, tables)
+    past.becomes(100, 100, tables)
+    assert (past.at(facts.kit.TAG_HOLDERS).bytes(TEXT, 0) ?? []).eq("GER") && !past.is_closed(1, 0) && !past.is_closed(1, ALIVE)
+    past.forget(100)
+    past.becomes(101, 100, [facts.kit.made_table([NUMBER], .Complete, [(facts.kit.key(0, 5), [.Number(4)]), (facts.kit.key(0, 6), [.Number(2)])]), facts.kit.made_table([TEXT], .Complete, [(facts.kit.key(0, 7), [facts.kit.text("ITA")])])])
+    assert past.is_closed(1, 0) && past.is_closed(1, ALIVE) && !past.is_closed(0, 0) && !past.is_closed(0, ALIVE)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(4) && past.moves(facts.kit.PRODUCTION_LINES).touched == [0u32] && past.moves(facts.kit.TAG_HOLDERS).touched.is_empty()
+    past.go_to(100)
+    assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(1)
+    past.go_to(101)
+}

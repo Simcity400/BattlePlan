@@ -51,7 +51,7 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
 }
 /// The tables of the page's own hour, which stand first. Whoever takes them puts them back.
 fn Answers.lend_first(mut out: Answers) -> facts.kit.Tables {
-    if out.hours.is_empty() { out.hours.push(facts.kit.Tables.none()) }
+    out.make_room(0)
     std.mem.replace(mut out.hours[0], facts.kit.Tables.none())
 }
 /// The runs whose rows a log shows at an hour of a line. The last one counts from the hour that it read again when it has no other yet. A log

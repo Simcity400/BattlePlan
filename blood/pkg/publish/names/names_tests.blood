@@ -63,7 +63,10 @@ test "hours name the player's country, and later ones win" {
 test "what an hour lacks is told, and predicts nothing" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("SOV", "Soviet Union")])?
     let unnamed = Contents.of_hours((YEAR_1936, YEAR_1936), false, world(1, 0)?)?.name(.Some(texts))
-    assert unnamed.country == .Some("GER") && unnamed.by_tag == .Some("GER: no localisation key names GER")
+    // The game shows the key then. Only without any text at all nobody knows the name.
+    assert unnamed.country == .Some("GER") && unnamed.by_tag.is_none()
+    let nothing = content.texts.localisation.Localisation.from_pairs("english", [])?
+    assert Contents.of_hours((YEAR_1936, YEAR_1936), false, world(1, 0)?)?.name(.Some(nothing)).by_tag == .Some("GER: no localisation key names GER")
     let frame = world(1, 0)?
     frame.put(record.derive.Held.without(.Politics, .Unavailable { reason: "not read" }))
     assert Contents.of_hours((YEAR_1936, YEAR_1936), false, frame)?.predicted(.Some(texts)).is_none()

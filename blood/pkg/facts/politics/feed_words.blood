@@ -86,7 +86,8 @@ pub fn FoundFeed.nothing() -> FoundFeed { FoundFeed { log: facts.kit.LogRows.not
 
 impl facts.sweep.Lasting for FoundFeed {
     fn name() -> str { "feed" }
-    fn version() -> u32 { 1 }
+    // 2: surrenders and new subjects of an hour in which nobody could say who holds the slots are told in the next one.
+    fn version() -> u32 { 2 }
     fn is_sound(found: FoundFeed, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
         facts.sweep.is_sound_log(found.log, found.rows.len(), first, through) && found.changes.len() == found.log.amended.len()

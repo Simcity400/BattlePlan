@@ -27,6 +27,11 @@ part = "kept columns"
 what = "kept: random columns of random tables, all rows or some, kept in turns that share some with the one before; an hour of them against a plain read, planes brought from hour to hour, several hours in one question, and both ends of the hours that an answer is said to hold for"
 
 [[case]]
+kind = "cells"
+part = "columns in pieces"
+what = "cuts: columns whose epochs are so long that they are held in pieces, at both ends of every piece and between them, against a plain read"
+
+[[case]]
 kind = "digests"
 part = "looks"
 rust = ["looks.exe RECORDING PART PARTS 9000000 6000000 4 20000 35000 50000 [0 RUN]"]
@@ -43,8 +48,8 @@ what = "what no recording here has: tables cut short or not read for some hours,
 [[cost]]
 what = "Blood against the Rust app's reader, by perf/pace.py: the longest chain on four cores for an opening, the own thread for columns at an hour; 95 percent interval. Which of these runs count, and what is not reached, stands in P2.done"
 table = """
-opening Spain and its 99 far columns, once        0.919 [0.900, 0.938]   all threads 0.852   private memory 1.11, at most 0.85
-opening a small campaign, once                    0.983 [0.944, 1.024]   all threads 0.730   private memory 0.65, at most 0.78
+opening Spain and its 99 far columns, once        0.936 [0.918, 0.954]   all threads 0.85    private memory 1.11, at most 0.85, committed 1.54, at most 1.38
+opening a small campaign, once                    0.993 [0.964, 1.023]   all threads 0.718   private memory 0.64, at most 0.78, committed 1.11, at most 1.22
 12 kept columns of 6 tables at an hour, small     0.222 [0.216, 0.229]   all threads 0.087   private memory 0.72, at most 0.75
 the same, Spain                                   0.241 [0.231, 0.252]   all threads 0.059   private memory 1.13, at most 1.12
 99 kept far columns at an hour, Spain             0.752 [0.717, 0.788]   all threads 0.250   private memory 1.69, at most 1.67

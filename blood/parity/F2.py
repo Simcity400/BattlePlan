@@ -159,7 +159,33 @@ def logs(ours, kept):
     return 1 if wrong or unlike or hours != replies or not hours else 0
 
 
+REASONS = ("notRecorded|", "partial|", "atLeast|")
+
+
+def silent(whole, damaged):
+    whole, damaged = (path.read_text(encoding="utf-8").split("\n") for path in (whole, damaged))
+    if len(whole) != len(damaged):
+        print(f"{len(whole)} lines whole, {len(damaged)} damaged: not the same rows")
+        return 1
+    differ, quiet, shown = 0, 0, collections.Counter()
+    for own, other in zip(whole, damaged):
+        if own == other:
+            continue
+        differ += 1
+        left, right = own.split("\t"), other.split("\t")
+        cells = [f"cell {at}: {a[:40]} -> {b[:60]}" for at, (a, b) in enumerate(zip(left, right)) if a != b and not b.startswith(REASONS)]
+        if cells or len(left) != len(right):
+            quiet += 1
+            shown.update(cells or ["another number of cells"])
+    for cell, count in shown.most_common(12):
+        print(f"   {count} times {cell}")
+    print(f"{len(whole)} lines, {differ} differ in the damaged recording, {quiet} of them hold something else and do not say why")
+    return 1 if quiet else 0
+
+
 def main():
+    if sys.argv[1] == "silent":
+        return silent(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
     if sys.argv[1] == "logs":
         return logs(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
     ours, kept = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])

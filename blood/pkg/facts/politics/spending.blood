@@ -426,7 +426,7 @@ priv fn place(tables: facts.kit.Tables, standing: [u32], found: Spending, curren
     let unplaced: u32 = 0
     for row in cover.rows() { if !has(standing, cover.key(row).low.to_u32()) { unplaced += 1 } }
     for stray in found.strays { if stray.hour == tables.hour && stray.currency == std.arena.Ordinal.index(currency).to_u8() && !has(standing, stray.payer) { unplaced += 1 } }
-    let why = facts.kit.Holding.at(tables).unplaced()
+    let why = tables.holders().unplaced()
     answer.population.unplaced = unplaced
     if why is .Some(text) { answer.population.refused = .Some(value.Reason.of(text)) } else if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(UNPLACED)) }
 }

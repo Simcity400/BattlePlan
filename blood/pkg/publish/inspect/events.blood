@@ -4,43 +4,36 @@ namespace publish.inspect
 /// The hours whose changes are read in one go.
 priv const STRETCH: i64 = 720
 
-/// Tells the rows of a table of one row hour by hour, or why there are none. The key of such a row says nothing, so nobody reads it.
-priv fn each_hour<T: record.rows.Row + record.derive.Tabled>(
-    on: record.file.Recording,
-    kept: record.hour.Kept,
-    mode: record.file.CaptureMode,
-    span: record.session.Span,
-    hear: (i32, [T], Option<str>) -> (),
-) needs { record.file.Reading, std.tasks.Tasks } {
+/// An hour of a table of one row, or why it has none.
+priv struct HourTold<T> { hour: i32, rows: Vec<T>, refusal: Option<str> }
+
+/// The next hours of such a table, from `first` on. The key of its row says nothing, so nobody reads it.
+priv fn next_hours<T: record.rows.Row + record.derive.Tabled>(on: record.file.Recording, kept: record.hour.Kept, mode: record.file.CaptureMode, span: record.session.Span, first: i32) -> Vec<HourTold<T>> needs { record.file.Reading, std.tasks.Tasks } {
     let table = record.derive.Tabled.table<T>()
+    let last = std.num.min(span.last_hour.to_i64(), first.to_i64() + STRETCH - 1).to_i32()
+    let told: Vec<HourTold<T>> = []
     if !table.is_recorded_in(mode) {
-        for hour in span.first_hour..=span.last_hour { hear(hour, [], .Some("hour $hour ${table.name()} is not recorded in a ${if mode == .Full { "full" } else { "map" }} recording")) }
-        return
+        for hour in first..=last { told.push(HourTold { hour, rows: [], refusal: .Some("hour $hour ${table.name()} is not recorded in a ${if mode == .Full { "full" } else { "map" }} recording") }) }
+        return told
     }
     let columns = table.columns()
     let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.id()), fields: [.Value(at.to_u16()) for at in 0..columns.len()], rows: .All }]
-    let cells = record.rows.Cells.new()
-    let moved = record.hour.Moved.nothing()
-    let first = span.first_hour
-    loop {
-        let last = std.num.min(span.last_hour.to_i64(), first.to_i64() + STRETCH - 1).to_i32()
-        let steps = record.hour.steps(on, kept, wishes, span.run, first, last)
-        let planes = steps[0].start.clone()
-        for hour in first..=last {
-            if planes.at.hour != hour && !planes.step(steps[0], hour, mut moved) {
-                // The table stands differently than at the start of the stretch.
-                let again = record.hour.read(on, kept, wishes, [record.file.RunHour { run: span.run, hour }])
-                planes = again[0].clone()
-            }
-            let read: Result<Vec<T>, record.Invalid> = try rows_in<T>(table, planes, columns, mut cells)
-            match move read {
-                .Ok(rows) => hear(hour, rows, .None)
-                .Err(record.Invalid { why }) => hear(hour, [], .Some("hour $hour ${table.name()} $why"))
-            }
+    let (cells, moved) = (record.rows.Cells.new(), record.hour.Moved.nothing())
+    let steps = record.hour.steps(on, kept, wishes, span.run, first, last)
+    let planes = steps[0].start.clone()
+    for hour in first..=last {
+        if planes.at.hour != hour && !planes.step(steps[0], hour, mut moved) {
+            // The table stands differently than at the start of the stretch.
+            let again = record.hour.read(on, kept, wishes, [record.file.RunHour { run: span.run, hour }])
+            planes = again[0].clone()
         }
-        if last >= span.last_hour { return }
-        first = last + 1
+        let read: Result<Vec<T>, record.Invalid> = try rows_in<T>(table, planes, columns, mut cells)
+        match move read {
+            .Ok(rows) => told.push(HourTold { hour, rows, refusal: .None })
+            .Err(record.Invalid { why }) => told.push(HourTold { hour, rows: [], refusal: .Some("hour $hour ${table.name()} $why") })
+        }
     }
+    told
 }
 
 priv fn rows_in<T: record.rows.Row>(table: record.tables.Table, planes: record.hour.Planes, columns: [record.rows.Column], mut cells: record.rows.Cells) -> Vec<T> from {} fails { record.Invalid } {
@@ -89,7 +82,6 @@ priv fn place_of(mut all: Vec<Scripts>, branch: u64) -> u64 {
 /// Follows the scripts through all runs. The refusals are told as they come.
 fn say_scripts(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, say: str -> ()) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let all: Vec<Scripts> = []
-    let stopped: Option<str> = .None
     for number in 0..held.spans.len() {
         let span = held.spans[number]
         say("run branch=${span.branch} hours=${span.first_hour}..=${span.last_hour} run=${span.run}")
@@ -98,10 +90,11 @@ fn say_scripts(on: record.file.Recording, kept: record.hour.Kept, held: record.s
             if before.branch == span.branch && twice <= std.num.min(before.last_hour, span.last_hour) { fail record.Invalid { why: "duplicate hour on branch ${span.branch} at hour $twice" } }
         }
         let at = place_of(mut all, span.branch)
-        each_hour<record.tables.domains.events.EventFeedHistoryRow>(on, kept, held.capture_mode, span) { hour, rows, refusal =>
-            if stopped.is_none() && (try all[at].hear(hour, rows, refusal, say)) is .Err(record.Invalid { why }) { stopped = .Some(why.clone()) }
+        let first = span.first_hour.to_i64()
+        while first <= span.last_hour.to_i64() {
+            for one in next_hours<record.tables.domains.events.EventFeedHistoryRow>(on, kept, held.capture_mode, span, first.to_i32()) { all[at].hear(one.hour, one.rows, one.refusal, say)? }
+            first += STRETCH
         }
-        if stopped is .Some(why) { fail record.Invalid { why: why.clone() } }
     }
     for scripts in all { if scripts.is_known { say_state(scripts.branch, scripts.state, say) } }
     for scripts in all { if scripts.refused is .Some(refused) { say("event_feed_owner_refusals branch=${scripts.branch} delayed=${refused.0} decisions=${refused.1}") } }
@@ -187,8 +180,10 @@ priv struct Watched {
 fn say_map_events(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, say: str -> ()) needs { record.file.Reading, std.tasks.Tasks } {
     let families: Vec<Watched> = [Watched { events: 0, complete: 0, incomplete: [] } for _ in 0..record.tables.domains.events.MapEventFamily.COUNT]
     for span in held.spans {
-        each_hour<record.tables.domains.events.MapEventsRow>(on, kept, held.capture_mode, span) { hour, rows, refusal =>
-            if refusal is .None && rows.len() == 1 { hear_map(mut families, span.branch, hour, rows[0], say) }
+        let first = span.first_hour.to_i64()
+        while first <= span.last_hour.to_i64() {
+            for one in next_hours<record.tables.domains.events.MapEventsRow>(on, kept, held.capture_mode, span, first.to_i32()) { if one.refusal.is_none() && one.rows.len() == 1 { hear_map(mut families, span.branch, one.hour, one.rows[0], say) } }
+            first += STRETCH
         }
     }
     for index in 0..families.len() {
