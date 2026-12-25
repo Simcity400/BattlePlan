@@ -117,7 +117,7 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let alive = hour.numbers_of(held.from)
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
-    let rows: Option<RunRows> = if held.is_log { .None } else if hour.history.chapter_at(moment.at) is .Some(chapter) { hour.history.rows.in_chapter(id, chapter, moment.at.run)? } else { .None }
+    let rows: Option<RunRows> = if held.is_log { .None } else if held.is_own { held.own_rows.in_run(moment.at.run)? } else if hour.history.chapter_at(moment.at) is .Some(chapter) { hour.history.rows.in_chapter(id, chapter, moment.at.run)? } else { .None }
     // Nobody has read which rows this run has: that is no empty table.
     if rows is .None && !held.is_log { fail Withheld { why: "${name_of(id)} of session ${moment.at.run} is not read yet" } }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
@@ -146,25 +146,32 @@ priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
 pub struct LastChange {
     pub run: u32
     pub hour: i32
-    /// Where the rows have the numbers that they have there. In another chapter of the run they have others.
+    /// Where the rows have the numbers that they have there. In another chapter of the run they have others. 0 when no row was numbered by the
+    /// history: a log and a view count their own the same way over the whole run.
     pub chapter: u64 = 0
+    /// Whether the view had to look up the rows of one of the tables for itself. Then they have other numbers in the campaign
+    /// (`RunRows.numbers`) than the history gives them later.
+    pub is_own: bool = false
 }
 
-/// None when that is not known: not all of them were read for the hour, or a table is damaged here. How far the damage reaches
-/// nobody can say.
+/// None when that is not known: not all of them were read for the hour, nobody knows the rows of a table, or one is damaged here. How far
+/// the damage reaches nobody can say.
 pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     let .Some(moment) = hour.columns.moment() else { return .None }
     if !hour.columns.is_of(hour.history) { return .None }
-    let last = std.i32.MIN
+    let (last, chapter, is_own) = (std.i32.MIN, 0u64, false)
     for at in chosen.tables {
-        if !hour.columns.tables[at].is_read || hour.columns.tables[at].standing is .Unreadable(_) { return .None }
-        last = std.num.max(last, hour.columns.tables[at].stands_from)
+        let held: view TableHour = hour.columns.tables[at]
+        if !held.is_read || held.standing is .Unreadable(_) { return .None }
+        if !held.is_log && !held.has_rows && held.standing.has_values() { return .None }
+        last = std.num.max(last, held.stands_from)
+        if held.is_own { is_own = true } else if held.has_rows { chapter = hour.chapter_id() }
     }
     for at in chosen.columns {
         if !hour.columns.columns[at].is_read { return .None }
         last = std.num.max(last, hour.columns.columns[at].since)
     }
-    .Some(LastChange { run: moment.at.run, hour: last, chapter: hour.chapter_id() })
+    .Some(LastChange { run: moment.at.run, hour: last, chapter, is_own })
 }
 
 /// What tells the chapter of the shown hour from all others.
@@ -179,7 +186,7 @@ fn TableAt.last_change(table: TableAt, columns: [record.file.Column]) -> Option<
     let last = std.num.max(own.stands_from, held.columns[own.from].since)
     if table.read is .Some(_) { last = std.num.max(last, held.columns[own.from + 1].since) }
     for column in columns { last = std.num.max(last, held.columns[table.place_of(column)?].since) }
-    .Some(LastChange { run: moment.at.run, hour: last, chapter: table.hour.chapter_id() })
+    .Some(LastChange { run: moment.at.run, hour: last, chapter: if own.has_rows && !own.is_own { table.hour.chapter_id() } else { 0 }, is_own: own.is_own })
 }
 
 /// When a table was last read as of the hour, and which owners' rows were read when: some tables are read once a day, some a slice of
@@ -223,11 +230,20 @@ fn Hour.recording(hour: Hour) -> u64 { hour.history.recording }
 /// The hour of each owner's slice of a table that was read out of its turn. The upper half of the key is the table, the lower the owner.
 priv const SLICE_READS: NumberColumn = number(.SliceReads, "sample_hour")
 
+/// What is known of the run that is shown: by the history or, where that does not know it up to this hour, by the view itself.
+priv fn Hour.run_shown(hour: Hour, at: record.file.RunHour) -> Option<view RunHistory> from { hour } {
+    let runs = hour.history.runs.view_of()
+    if hour.history.run_reaching(at) is .Some(place) { return .Some(runs[place]) }
+    if hour.columns.own.place is .None || hour.columns.own.run != at.run { return .None }
+    .Some(hour.columns.own_run())
+}
+
+priv fn HourColumns.own_run(columns: HourColumns) -> view RunHistory from { columns } { columns.own }
+
 /// When the table was read by its rule and the recorder's notes.
 priv fn Hour.rule_of(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
-    let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${table.name()} is not read by the map's layers here" } }
-    let held: view RunHistory = hour.history.runs[run]
+    let .Some(held) = hour.run_shown(moment.at) else { fail Withheld { why: "${table.name()} of session ${moment.at.run} is not read yet" } }
     let id = record.file.TableId.Recorded(table.id())
     let .Some(place) = held.rules.find_index({ rule => rule.0 == id }) else { fail Withheld { why: "${table.name()} ${record.tables.NOT_IN_SESSION}" } }
     match held.notes {
@@ -311,16 +327,20 @@ pub fn TableAt.again(table: TableAt, kept: KeptRow) -> Option<u64> fails { Withh
     table.find(kept.key)
 }
 
+/// Whether both tables give their rows the same numbers in the campaign.
+fn TableAt.counts_like(table: TableAt, other: TableAt) -> bool {
+    let (one, two) = (table.hour.columns.tables[table.place].is_own, other.hour.columns.tables[other.place].is_own)
+    one == two && (!one || (table.hour.columns.moment() is .Some(first) && other.hour.columns.moment() is .Some(second) && first.at.run == second.at.run))
+}
+
 /// Every row the run has had, by key. A log has no such order.
 pub fn TableAt.rows(table: TableAt) -> Option<RunRows> from { table } { table.rows }
 
 /// The hour in which a row was born, or none when it is older than its run.
 pub fn TableAt.born(table: TableAt, row: u64) -> Option<i32> {
     let .Some(hours) = table.alive.value(row) else { return .None }
-    let .Some(moment) = table.hour.columns.moment() else { return .None }
-    let .Some(run) = table.hour.history.run_place(moment.at.run) else { return .None }
     if hours <= 0 { return .None }
-    let hour = table.hour.history.runs[run].first.to_i64().saturating_add(hours - 1)
+    let hour = table.hour.columns.tables[table.place].began.to_i64().saturating_add(hours - 1)
     if hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
 }
 

@@ -143,8 +143,8 @@ pub fn History.changes(history: History) -> u64 {
     changes
 }
 
-/// In how many chapters the campaign is held.
-pub fn History.chapter_count(history: History) -> u64 { history.chapters.len() }
+/// The first hour of each chapter in which the campaign is held.
+pub fn History.chapter_starts(history: History) -> Vec<record.file.RunHour> { [record.file.RunHour { run: history.runs[chapter.run].run, hour: chapter.first } for chapter in history.chapters] }
 
 /// Reads the columns `held` over the whole campaign, once, and the rows of all tables of `every`, which the others are read by.
 /// `on` should hold its epochs (`Recording.hold_epochs`).
@@ -155,35 +155,27 @@ pub fn History.fill(on: record.file.Recording, held: Wanted, every: Wanted, shar
 }
 
 /// What the first picture of a recording needs and no more: the hour of `moment` with all columns of `every`, straight from the file,
-/// and a history that knows the rows and the notes of that one run. The tables of any other run are refused by name until
-/// `history.take(history.follow(on))` has brought the rest, beside the picture. Then `beside` and `join` as ever.
+/// and a history that knows the rows and the notes of that one run. Any other hour, table and run can be shown with it as well: a view
+/// reads for itself what the history does not know, which is slower. `history.take(history.follow(on))` brings the other runs, beside
+/// the picture. Then `beside` and `join` as ever.
 pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment) -> (History, HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let history = History.begun(on, Wanted.nothing(), every, FAR_SHARE)
     let shown = HourColumns.of(history, every)
-    let .Some(at) = on.runs.find_index({ run => run.directory.run == moment.at.run }) else { return (history, shown) }
-    let early: Vec<Early> = [.Hour(moment), .Notes(at)]
-    for table in 0..history.rows.tables.len() { early.push(.Keys { table, from: at, to: at + 1 }) }
-    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, every, piece) }
-    let (rows, unheld): (Vec<RowsNews>, Vec<Unheld>) = ([], [])
-    let notes: Result<Option<record.hour.ReadMarks>, record.file.Refused> = .Ok(.None)
-    for one in move early_read {
-        match move one {
-            .Notes(_, read) => { notes = read }
-            .Keys(keys) => rows.push(keys)
-            .Hour(columns) => { shown = columns }
-        }
-    }
-    let begun = history.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
-    let first = history.begin_chapter(0, begun.first, begun.through)
+    if !on.runs.any({ run => run.directory.run == moment.at.run }) { return (history, shown) }
+    shown.begin(moment)
+    let all = shown.choose(every)
+    shown.finish(on, history, Near.nothing(), all)
+    // What the view had to read for itself is the beginning of the history. Both have the tables of `every` in its order.
+    let begun = std.mem.replace(mut shown.own, RunHistory.nothing())
     begun.chapters = (0, 1)
-    for table in 0..rows.len() {
-        let every: Vec<u32> = Vec.from_fn(rows[table].count_in(history.rows.tables[table], begun.run)) { row => row.to_u32() }
-        let own = rows[table].chapter(history.rows.tables[table], begun.run, move every)
-        rows[table].chapters.push(own)
-    }
+    history.chapters.push(history.begin_chapter(0, begun.first, begun.through))
     history.runs.push(begun)
-    history.chapters.push(first)
-    history.rows.take(rows, [ChapterFrom.New(0)])
+    for at in 0..shown.tables.len() {
+        let rows = std.mem.replace(mut shown.tables[at].own_rows, RowsOfTable.nothing(shown.tables[at].table))
+        rows.chapters = [rows.whole_run()]
+        history.rows.tables[at] = rows
+        shown.tables[at].is_own = false
+    }
     history.stamp = stamped(history.recording, moment.at.run.to_u64() + 1)
     shown.made_for = history.stamp
     (history, shown)
@@ -319,15 +311,10 @@ fn History.begin_run(history: History, on: record.file.Recording, run: record.fi
             begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false })
             continue
         }
-        let source: Source = .Held
-        if table.shape == .Log { source = .File }
-        for lane in history.lanes {
-            if lane.table != at { continue }
-            let column = lane.column
-            if table.column(column.field) is .Some(recorded) && expected_kind(column) is .Some(kind) && kind != recorded.kind {
-                source = .File
-                unheld.push(Unheld { run: begun.run, table: name_of(id), why: "a column holds something else than this version expects" })
-            }
+        let source: Source = if table.shape == .Log { .File } else { .Held }
+        if changed_kind(table) is .Some(_) {
+            source = .File
+            unheld.push(Unheld { run: begun.run, table: name_of(id), why: "a column holds something else than this version expects" })
         }
         begun.tables.push(RunTable { source, stands: stands_of(run, table), truncatable: table.truncatable })
     }
@@ -381,9 +368,12 @@ fn answering(eras: [record.held.Era], mark: Mark, hour: i32) -> Option<Mark> {
 
 fn History.run_place(history: History, run: u32) -> Option<u64> { history.runs.find_index({ held => held.run == run }) }
 
-/// The chapter that holds an hour of a run. For an hour outside of the run it is the nearest one.
+/// The same for a run that it knows up to this hour. While a recording is written the file may have come further.
+fn History.run_reaching(history: History, at: record.file.RunHour) -> Option<u64> { history.runs.find_index({ held => held.run == at.run && at.hour <= held.through }) }
+
+/// The chapter that holds an hour of a run, as far as the history knows that. For an hour before the run it is the first one.
 fn History.chapter_at(history: History, at: record.file.RunHour) -> Option<u64> {
-    let .Some(run) = history.run_place(at.run) else { return .None }
+    let .Some(run) = history.run_reaching(at) else { return .None }
     let (low, high) = history.runs[run].chapters
     if low == high { return .None }
     while low + 1 < high {

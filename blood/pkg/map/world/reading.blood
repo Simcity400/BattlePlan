@@ -335,6 +335,26 @@ priv fn plain_cutoff(rules: content.defines_values.Defines, name: str) -> Option
     if read is .Ok(number) { .Some(number.to_f32()) } else { .None }
 }
 
+/// The settings that the looks of the map are for, as the counters and the battles take them: the signs of supply all from the visual mods or, where
+/// one of them cannot be read there, all from the recording, which has those of a battle.
+fn GraphicsRules.look_rules(rules: GraphicsRules) -> Result<record.looks.Rules, str> {
+    if rules.shown is .Some(visual) {
+        let shown = try look_numbers(rules.recorded, visual)
+        if shown is .Ok(numbers) { return .Ok(record.looks.Rules.of(numbers)) }
+    }
+    let recorded = try look_numbers(rules.recorded, rules.recorded)
+    match recorded { .Ok(numbers) => .Ok(record.looks.Rules.of(numbers)), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+priv fn look_numbers(rules: content.defines_values.Defines, graphics: content.defines_values.Defines) -> [i64; 6] fails { content.Failure } {
+    let numbers = [0i64; 6]
+    for at in 0..6u64 {
+        let one = record.looks.RULE_DEFINES[at]
+        numbers[at] = if one.section == "NGraphics" { graphics.fixed5(one.section, one.name)? } else if one.whole { rules.int32(one.section, one.name)?.to_i64() } else { rules.fixed5(one.section, one.name)? }
+    }
+    numbers
+}
+
 /// The top of the highest box in which the colours are graded by the snow around the eye. A file that cannot be read gives no bound: then
 /// the snow is always read.
 priv fn snow_grade_of(layers: content.layers.Layers) -> f32 needs { content.Reading } {
@@ -395,6 +415,7 @@ struct Contents {
     effects: Vec<Result<shade.Effect, str>>
     camera: map.base.MapDefines
     limits: map.layers.run.Limits
+    look_rules: Result<record.looks.Rules, str>
     settings: GameSettings
     kept: Kept
 }
@@ -429,11 +450,13 @@ fn read_contents(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Sto
     let camera = camera_of(layers, found, tilt)?
     let rules = GraphicsRules { shown: if found.art_rules.is_empty() { .None } else { .Some(found.art_rules[0]) }, recorded: found.rules[0] }
     let limits = rules.limits(camera, snow_grade_of(layers.presentation()))
+    let look_rules = rules.look_rules()
+    if look_rules is .Ok(own) { limits.looks = .Some(own) }
     for note in found.regions[0].notes { found.warnings.push(note.clone()) }
     for note in found.state_notes { found.warnings.push(note.clone()) }
     if found.movement_note() is .Some(note) { found.warnings.push(note) }
     let settings = GameSettings.read(ask, keys, layers, mut found.warnings)?
-    Contents { decode, found, effects, camera, limits, settings, kept }
+    Contents { decode, found, effects, camera, limits, look_rules, settings, kept }
 }
 
 /// The camera's numbers from the visual mods' rules, or the recording's where those cannot be read.
@@ -447,7 +470,7 @@ priv fn camera_of(layers: content.layers.Layers, found: Found, tilt: f32) -> map
 
 /// Puts the basis together.
 fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Contents) -> Basis {
-    let Contents { decode, found, effects, camera, limits, settings, kept } = move contents
+    let Contents { decode, found, effects, camera, limits, look_rules, settings, kept } = move contents
     let Provinces { width, height, ids, definitions } = only(mut found.ground)
     let Land { terrain, files, bitmaps } = only(mut found.land)
     let regions = only(mut found.regions)
@@ -457,7 +480,7 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
         provinces: content.map.MapData { width, height, province_ids: ids, definitions, country_colors: only(mut found.colors) }
         geometry: only(mut found.geometry), regions: regions.regions, states: only(mut found.states), adjacencies: only(mut found.adjacencies)
         terrain, files, bitmaps, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
-        camera, limits, settings, warnings: found.warnings, costs: found.costs, region_notes: regions.notes, state_notes: found.state_notes, kept, made: found.made
+        camera, limits, look_rules, settings, warnings: found.warnings, costs: found.costs, region_notes: regions.notes, state_notes: found.state_notes, kept, made: found.made
     }
 }
 

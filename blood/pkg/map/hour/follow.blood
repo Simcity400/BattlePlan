@@ -48,18 +48,15 @@ enum ChapterFrom {
 
 /// What is read of a file before its epochs, one piece on each thread: the keys of a table, or the notes of a run. In a long run these
 /// take longer than all keys.
-enum Early {
+priv enum Early {
     Notes(u64)
     /// The keys that a table has in the runs from one place up to another.
     Keys { table: u64, from: u64, to: u64 }
-    /// An hour itself, for the first picture. It lies in the file by row, so it needs neither keys nor notes.
-    Hour(Moment)
 }
 
-enum EarlyRead {
+priv enum EarlyRead {
     Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
     Keys(RowsNews)
-    Hour(HourColumns)
 }
 
 /// The place in the history of a run that is where it was, or none when it has to be read.
@@ -77,7 +74,7 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None { early.push(.Notes(at)) } }
     for at in 0..history.rows.tables.len() { early.push(.Keys { table: at, from: 0, to: on.runs.len() }) }
     let notes: Vec<Option<Result<Option<record.hour.ReadMarks>, record.file.Refused>>> = [.None for _ in on.runs]
-    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, Wanted.nothing(), piece) }
+    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, piece) }
     for one in move early_read {
         match move one {
             .Notes(at, read) => { notes[at] = .Some(read) }
@@ -85,7 +82,6 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
                 news.keys += rows.read
                 news.rows.push(rows)
             }
-            .Hour(_) => ()
         }
     }
     for at in 0..on.runs.len() {
@@ -294,23 +290,18 @@ priv fn Followed.take_looks(mut news: Followed, history: History, on: record.fil
     }
 }
 
-fn History.read_early(history: History, on: record.file.Recording, wanted: Wanted, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
+priv fn History.read_early(history: History, on: record.file.Recording, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
     match piece {
-        .Notes(at) => {
-            let unpacker = on.container.unpacker()
-            defer unpacker.close()
-            .Notes(at, try on.read_marks(on.runs[at], mut unpacker))
-        }
+        .Notes(at) => .Notes(at, notes_of(on, at))
         .Keys { table, from, to } => .Keys(history.rows.tables[table].follow(on, on.runs.view_of()[from..to]))
-        .Hour(moment) => {
-            let nothing = History.nothing()
-            let shown = HourColumns.of(nothing, wanted)
-            shown.begin(moment)
-            let all = shown.choose(wanted)
-            read_columns(on, record.hour.Kept.nothing(), nothing, all.columns, mut shown)
-            .Hour(shown)
-        }
     }
+}
+
+/// The recorder's notes of the run at this place.
+fn notes_of(on: record.file.Recording, at: u64) -> Result<Option<record.hour.ReadMarks>, record.file.Refused> needs { record.file.Reading } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    try on.read_marks(on.runs[at], mut unpacker)
 }
 
 /// Brings a history that was filled beside an earlier state of this one up to its state now, so that it can join. Only the chapters that this one has

@@ -17,7 +17,6 @@ pub struct Snow {
     is_wide: bool
     /// How many pixels of a cell always lie under snow.
     permanent: Vec<u8>
-    pub winter: Winter
     buffers: Vec<wgpu.Buffer>
     program: map.base.Program
 }
@@ -28,7 +27,6 @@ pub fn Snow.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> ne
 pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
     let cells = SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow)?
-    let winter = Winter.read(basis)?
     let entries: Vec<u32> = []
     for at in 0..cells.provinces.len() {
         let (province, counts) = (cells.provinces[at], cells.counts[at])
@@ -48,7 +46,7 @@ pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut 
         map.base.compute_slot(3, .Storage { size: 4, moves: false }), map.base.compute_slot(4, .Storage { size: 4, moves: false }), map.base.compute_slot(5, .Storage { size: 4, moves: false })
         map.base.compute_slot(6, .Storage { size: 4, moves: false }), map.base.compute_slot(7, .Storage { size: 4, moves: false }), map.base.compute_slot(8, map.base.STORED_TEXELS)
     ])?
-    let snow = Snow { grid: cells.grid, largest: cells.largest, offsets: cells.offsets, entries, is_wide: cells.largest > 65535, permanent: cells.permanent, winter, buffers: [], program }
+    let snow = Snow { grid: cells.grid, largest: cells.largest, offsets: cells.offsets, entries, is_wide: cells.largest > 65535, permanent: cells.permanent, buffers: [], program }
     errdefer snow.release()
     snow.buffers.push(uploads.buffer(given.card, "snow compute offsets", bytes_of_words(snow.offsets), wgpu.BufferUsage.STORAGE)?)
     snow.buffers.push(uploads.buffer(given.card, "snow compute entries", bytes_of_words(snow.entries), wgpu.BufferUsage.STORAGE)?)

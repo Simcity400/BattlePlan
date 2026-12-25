@@ -87,6 +87,7 @@ priv fn LayerSet.with(needed: [bool], options: MapOptions, camera: Heights, limi
         let layer = Layer.of(at)
         let wanted = map.hour.Wanted.nothing()
         layer.reads(options, camera, limits, mut wanted)
+        wanted.rules = limits.looks
         set.layers.push(layer)
         set.reads.push(wanted)
         set.refused.push(layer.refuses(options))

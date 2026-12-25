@@ -7,7 +7,8 @@ pub struct Differs {
     pub rows: Vec<u32>
     /// Rows whose number went up by just the hours that passed, such as an age. They are not among `rows`.
     pub ticking: Vec<u32>
-    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers.
+    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers, or the two count them
+    /// differently because the history knew only one of them.
     pub everything: bool
 }
 
@@ -18,21 +19,25 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
         let table = now.columns.tables[place].table
         let (old, new) = (try before.table_of(table), try now.table_of(table))
         if old is .Err(why) && new is .Err(other) && why == other { continue }
-        let moved = if old is .Ok(one) && new is .Ok(other) && !in_one_chapter(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
+        let alike = old is .Ok(one) && new is .Ok(other) && one.counts_like(other)
+        let same_rows = alike && now.columns.tables[place].same_rows(before, now)
+        let moved = if alike && old is .Ok(one) && new is .Ok(other) && !same_rows { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
         for at in now.columns.tables[place].from..now.columns.tables[place].to {
             if !chosen.has[at] { continue }
             let column = now.columns.columns[at].column
             if column.field == .Read { continue }
             let made = Differs { column, rows: [], ticking: [], everything: true }
-            if old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, moved, mut made) }
+            if alike && old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, same_rows, moved, mut made) }
             if made.everything || !made.rows.is_empty() || !made.ticking.is_empty() { out.push(made) }
         }
     }
 }
 
-/// Whether the rows have the same numbers in both hours.
-priv fn in_one_chapter(before: Hour, now: Hour) -> bool {
+/// Whether the rows have the same numbers in both hours. A log and a view that counted for itself number them over the whole run, the history
+/// in each chapter.
+priv fn TableHour.same_rows(table: TableHour, before: Hour, now: Hour) -> bool {
     let (.Some(first), .Some(second)) = (before.columns.moment(), now.columns.moment()) else { return false }
+    if table.is_log || table.is_own { return first.at.run == second.at.run }
     let (.Some(one), .Some(other)) = (before.history.chapter_at(first.at), now.history.chapter_at(second.at)) else { return false }
     before.history.chapters[one].id == now.history.chapters[other].id
 }
@@ -57,11 +62,10 @@ priv fn MovedRows.of(old: TableAt, new: TableAt) -> MovedRows {
     made
 }
 
-priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, moved: MovedRows, mut out: Differs) {
+priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, same_rows: bool, moved: MovedRows, mut out: Differs) {
     let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
     if !before.columns.columns[old_at].is_read { return }
-    let same_rows = in_one_chapter(before, now)
-    // Nothing changed after the same hour of the same chapter, or never did: these are the same cells.
+    // Nothing changed after the same hour, or never did: these are the same cells.
     if same_rows && now.columns.columns[at].since == before.columns.columns[old_at].since {
         out.everything = false
         return

@@ -374,7 +374,6 @@ test "the first hour comes with its own run, and the rest behind it" {
         defer on.close()
         on.hold_epochs()
         let wanted = with_logs(on)
-        let table = record.tables.Table.of(200) ?? .Clock
         let whole = History.fill(on, wanted, wanted, FAR_SHARE)
         for run in on.runs {
             for hour in [run.directory.first, (run.directory.first + run.directory.through) / 2, run.directory.through] {
@@ -385,22 +384,10 @@ test "the first hour comes with its own run, and the rest behind it" {
                 assert shown.moment() == .Some(at) && shown.left(chosen).is_empty() && shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
                 let right = HourColumns.of(whole, wanted)
                 show(on, whole, Near.nothing(), at, chosen, mut right)
-                assert shown.look(history).last_read(table)? == right.look(whole).last_read(table)?
-                // The rows that are there are those of the whole history, with the same keys.
-                for one in wanted.tables {
-                    let (first, second) = (try shown.look(history).table_of(one.table), try right.look(whole).table_of(one.table))
-                    assert (first is .Ok(_)) == (second is .Ok(_))
-                    let (.Ok(a), .Ok(b)) = (first, second) else { continue }
-                    let (here, there): (Vec<record.file.Key>, Vec<record.file.Key>) = ([a.key(row) for row in 0..a.count if a.holds(row)], [b.key(row) for row in 0..b.count if b.holds(row)])
-                    assert here == there
-                }
-                // Another run is refused by name, not shown without rows.
-                for other in on.runs {
-                    if other.directory.run == run.directory.run { continue }
-                    let there = Moment { at: record.file.RunHour { run: other.directory.run, hour: other.directory.first + 1 }, read_from: other.directory.first }
-                    show(on, history, Near.nothing(), there, chosen, mut shown)
-                    assert (try shown.look(history).table_of(.Recorded(200))) is .Err(why) && why.why == "${table.name()} of session ${other.directory.run} is not read yet"
-                }
+                assert told_apart(shown.look(history), right.look(whole), wanted).is_empty()
+                // The view had to read the run for itself, and the history has it now.
+                assert history.runs.len() == 1 && shown.own.place is .None && shown.tables.all({ one => one.own_rows.runs.is_empty() })
+                assert shown.look(history).last_change(shown.choose(sure_columns())) is .Some(change) && !change.is_own
                 // The rest comes behind it, and then it is as one that was filled at once.
                 assert history.take(history.follow(on)) && history.join(history.beside(on, wanted, FAR_SHARE)) && is_as(history, whole)
                 show(on, history, Near.nothing(), at, chosen, mut shown)
@@ -411,5 +398,187 @@ test "the first hour comes with its own run, and the rest behind it" {
         // A run that the recording does not have shows nothing.
         let (none, empty) = History.at_first(on, wanted, moment(99, 1_300))
         assert empty.moment() is .None && (try empty.look(none).table_of(.Recorded(200))) is .Err(_)
+    }
+}
+
+/// What one hour says otherwise than the same hour of a history that has everything: which rows there are, their keys, when each was born,
+/// how they are found, and when the tables were read last.
+priv fn told_apart(one: Hour, whole: Hour, wanted: Wanted) -> Vec<str> {
+    let found: Vec<str> = []
+    for table in wanted.tables {
+        let name = name_of(table.table)
+        let (first, second) = (try one.table_of(table.table), try whole.table_of(table.table))
+        let (left, right) = (if first is .Err(why) { why.why.clone() } else { "" }, if second is .Err(why) { why.why.clone() } else { "" })
+        if left != right { found.push("$name is refused with '$left' and not with '$right'") }
+        let (.Ok(a), .Ok(b)) = (first, second) else { continue }
+        // One of them may hold more rows than are there: a chapter has its own.
+        let (here, there): (Vec<u64>, Vec<u64>) = ([row for row in 0..a.count if a.holds(row)], [row for row in 0..b.count if b.holds(row)])
+        if here.len() != there.len() || a.missing != b.missing || (a.rows() is .None) != (b.rows() is .None) {
+            found.push("$name has ${here.len()} rows and not ${there.len()}")
+            continue
+        }
+        for at in 0..here.len() {
+            let is_found = if a.rows() is .Some(rows) { rows.find(a.key(here[at])) == .Some(here[at]) } else { true }
+            if !is_found || a.key(here[at]) != b.key(there[at]) || a.born(here[at]) != b.born(there[at]) {
+                found.push("row ${here[at]} of $name is another")
+                break
+            }
+        }
+    }
+    for id in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(id.to_u16()) is .Some(table) && one.reading_of(table) != whole.reading_of(table) { found.push("${table.name()} was read at another hour") } }
+    found
+}
+
+/// Columns of a table and of a log that can be read at every hour. Others begin in the middle of a run, and before that hour they are damaged.
+priv fn sure_columns() -> Wanted {
+    let wanted = Wanted.nothing()
+    wanted.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+    wanted.add(record.file.Column { table: .Recorded(474), field: .Value(0) })
+    wanted
+}
+
+priv fn moment_of(run: record.file.Run, hour: i32) -> Moment { Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first } }
+
+test "what the history does not know of an hour the view reads for itself" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = with_logs(on)
+        let whole = History.fill(on, wanted, wanted, FAR_SHARE)
+        assert on.runs.len() > 1 && whole.unheld.is_empty()
+        // The first picture named nothing, a log, a column of one table, or everything.
+        let (log, one) = (Wanted.nothing(), Wanted.nothing())
+        log.add(record.file.Column { table: .Recorded(474), field: .Value(0) })
+        one.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+        for named in [Wanted.nothing(), log, one, wanted.clone()] {
+            for run in on.runs {
+                let (history, _) = History.at_first(on, named, moment_of(run, run.directory.first))
+                let (shown, spare, right) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted), HourColumns.of(whole, wanted))
+                let (chosen, sure) = (shown.choose(wanted), shown.choose(sure_columns()))
+                for other in on.runs {
+                    // Of the first picture's run the history knows the tables that this named.
+                    let is_known = other.directory.run == run.directory.run && named.holds(record.file.Column { table: .Recorded(200), field: .Alive })
+                    for hour in [other.directory.first, other.directory.first + 5, (other.directory.first + other.directory.through) / 2, other.directory.through, other.directory.first + 5] {
+                        let at = moment_of(other, hour)
+                        spare.learn(shown, at.at.run)
+                        show(on, history, Near.nothing(), at, chosen, mut spare)
+                        show(on, whole, Near.nothing(), at, chosen, mut right)
+                        let cells: u64 = 0
+                        assert spare.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+                        assert told_apart(spare.look(history), right.look(whole), wanted) == []
+                        assert spare.look(history).last_change(sure) is .Some(change) && change.is_own == !is_known && change.run == at.at.run
+                        assert spare.look(history).table_of(.Recorded(474))?.last_change([])? is .Some(change) && !change.is_own
+                        // Within a run its numbers are the same, from one to the next they are not.
+                        let (differs, compared): (Vec<Differs>, u64) = ([], 0)
+                        if shown.moment() is .Some(before) {
+                            differ(shown.look(history), spare.look(history), chosen, mut differs)
+                            if before.at.run == at.at.run { compared = check_told(shown.look(history), spare.look(history), every_column(on), differs)? } else {
+                                for table in wanted.tables {
+                                    let both = (try shown.look(history).table_of(table.table)) is .Ok(_) || (try spare.look(history).table_of(table.table)) is .Ok(_)
+                                    if both { assert table.fields.all({ field => differs.any({ made => made.everything && made.column == record.file.Column { table: table.table, field } }) }) }
+                                }
+                            }
+                            assert (before.at.run == at.at.run) == (compared > 0)
+                        }
+                        // The next view of this run has nothing left to read but the cells.
+                        let old = std.mem.replace(mut shown, HourColumns.nothing())
+                        shown = std.mem.replace(mut spare, old)
+                        spare.learn(shown, at.at.run)
+                        spare.begin(at)
+                        assert spare.lacks(on, history, chosen.columns).is_empty()
+                    }
+                }
+                // Then the history gets the rest, and the view keeps nothing for itself.
+                let last = shown.moment() ?? moment(1, 1_000)
+                assert history.take(history.follow(on)) && history.join(history.beside(on, wanted, FAR_SHARE)) && is_as(history, whole)
+                show(on, history, Near.nothing(), last, chosen, mut shown)
+                show(on, whole, Near.nothing(), last, chosen, mut right)
+                assert told_apart(shown.look(history), right.look(whole), wanted) == [] && shown.look(history).last_change(sure) is .Some(change) && !change.is_own
+                assert shown.own.place is .None && shown.tables.all({ one => one.own_rows.runs.is_empty() && !one.is_own })
+            }
+        }
+    }
+}
+
+priv fn counted_by(change: Option<LastChange>) -> str { if change is .Some(known) { if known.is_own { "the view" } else { "the history" } } else { "nobody" } }
+
+test "rows that the view had counted get the campaign's numbers when their table joins" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // The history knows every run and the rows of one table. The others come while the hour stands.
+        let (wanted, some) = (every_column(on), Wanted.nothing())
+        some.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+        let history = History.fill(on, some, some, FAR_SHARE)
+        let (before, now) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted))
+        let (chosen, known) = (now.choose(wanted), now.choose(some))
+        // Every column of the run has begun by its last hour.
+        let at = moment(1, on.runs[0].directory.through)
+        show(on, history, Near.nothing(), at, chosen, mut before)
+        let .Some(place) = wanted.tables.find_index({ one => one.table != .Recorded(200) && (try before.look(history).table_of(one.table)) is .Ok(_) }) else { assert false; return }
+        let joins = now.choose(Wanted { tables: [wanted.tables[place].clone()] })
+        let change = before.look(history).last_change(joins)
+        assert counted_by(change) == "the view" && counted_by(before.look(history).last_change(known)) == "the history"
+        assert history.join(history.beside(on, wanted, FAR_SHARE))
+        // The view goes on as it was. With its next hour, or when it is asked for the same one, it counts as the history does.
+        assert before.look(history).last_change(joins) == change
+        show(on, history, Near.nothing(), at, chosen, mut now)
+        let later = now.look(history).last_change(joins)
+        assert counted_by(later) == "the history" && later != change && now.look(history).last_change(known) == before.look(history).last_change(known)
+        let differs: Vec<Differs> = []
+        differ(before.look(history), now.look(history), chosen, mut differs)
+        assert !differs.is_empty() && differs.all({ made => made.everything && made.column.table != .Recorded(200) })
+        for table in wanted.tables {
+            if table.table == .Recorded(200) || (try now.look(history).table_of(table.table)) is .Err(_) { continue }
+            for field in table.fields { assert differs.any({ made => made.column == record.file.Column { table: table.table, field } }) }
+        }
+        show(on, history, Near.nothing(), at, chosen, mut before)
+        differ(before.look(history), now.look(history), chosen, mut differs)
+        assert differs.is_empty()
+    }
+}
+
+test "an hour that the recording has got since the history followed it is read from the file" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = with_logs(on)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        grow(mut on, file.view_of(), mut unpacker)?
+        on.hold_epochs()
+        let whole = History.fill(on, wanted, wanted, FAR_SHARE)
+        let (shown, right) = (HourColumns.of(history, wanted), HourColumns.of(whole, wanted))
+        let chosen = shown.choose(wanted)
+        let later: u64 = 0
+        for run in on.runs {
+            let reached = history.run_place(run.directory.run)
+            let known = if reached is .Some(place) { history.runs[place].through } else { run.directory.first - 1 }
+            for hour in [known, known + 1, (known + run.directory.through) / 2, run.directory.through, known] {
+                if hour < run.directory.first || hour > run.directory.through { continue }
+                let there = moment_of(run, hour)
+                show(on, history, Near.nothing(), there, chosen, mut shown)
+                show(on, whole, Near.nothing(), there, chosen, mut right)
+                if hour <= known { continue }
+                // With the history as it was, whatever rows and notes have come since.
+                assert told_apart(shown.look(history), right.look(whole), wanted) == []
+                later += 1
+            }
+        }
+        assert later > 0
     }
 }
