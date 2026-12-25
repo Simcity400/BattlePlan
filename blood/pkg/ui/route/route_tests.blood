@@ -145,3 +145,12 @@ test "a press on the edge that a field shares with a button gives the field the 
     assert r.has_keys(key("name")) && r.clicking == .Some(key("below"))
     assert has_click(after(mut r, layers, [button(5.0, 10.0, false)], 1.1), "below", 1) && r.focused is .None
 }
+test "a press on a menu over a focused widget takes the keyboard away from the widget" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)
+    let _ = after(mut r, layers, [button(5.0, 55.0, false)], 1.1)
+    assert r.has_keys(key("widget"))
+    layers.push(menu())
+    let _ = after(mut r, layers, [.Moved(point(5.0, 45.0)), button(5.0, 45.0, true)], 1.2)
+    assert r.focused is .None
+}

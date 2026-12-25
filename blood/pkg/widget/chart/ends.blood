@@ -104,7 +104,7 @@ priv fn handed_on(move kept: KeptEnds, covered: u64) -> KeptEnds { KeptEnds { he
 priv fn KeptEnds.row(mut kept: KeptEnds, c: TimeChart, ask: StepAsk, lines: [u64], shift: u32, first: u64, end: u64) -> u64 needs { sys.maths.C } {
     let digest = draw.marks.Digest.new()
     draw.marks.Keyed.feed((c.history.bits, shift, ask is .All, ask is .Layers), mut digest)
-    for line in lines { digest.u64(line) }
+    for line in lines { digest.u64(line); digest.text(c.lines[line].key.text) }
     let of = digest.stamp()
     let i = kept.asked.find_index({ own => own.of == of }) ?? kept.asked.len()
     if i == kept.asked.len() {

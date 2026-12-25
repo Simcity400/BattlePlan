@@ -47,78 +47,138 @@ part = "views-uk8"
 what = "the 41 of these views that the recording uk8 holds (another country, a mod): the same, 246 widgets; 2,044,195 lines"
 
 [[allowed]]
-where = "widget.breakdown: the header when an opened part is gone"
-why = "At the next hour the Rust app names the part in the header for one more build while the body shows what is above it (widget-heat/src/breakdown/family.rs, settle after the header was laid out). Ours names what the body shows. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
-approved = true
+case = "breakdowns, views, views-uk8"
+line = "widget.breakdown: what the hover card says a click does, after a place was held that cannot be reached"
+lines = 0
+shown = "parity/W5.done: the card of the Rust app still says Drill"
+reason = "Where a saved place is held whose parts are not there, a click on a part does nothing in both apps. The Rust app looks up what a click does only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so the card of a resting pointer still promises Drill. Ours looks when the card is made and promises nothing. None in the draw that is compared; 3 lines of 300 breakdowns with AGAIN=32, 4 with AGAIN=33."
+approved = false
 
 [[allowed]]
-where = "widget.breakdown and widget.matrix: something that fades out under the pointer"
-why = "The Rust app builds the widget after every step while it lies there (widget-core/src/panel.rs, rest), as after every click that opens a cell, which itself fades under the pointer. Ours builds once. It costs time only, but a widget that is built again is also stepped again, so that its haste after a jump in time ends sooner. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "breakdowns, views, views-uk8"
+line = "widget.breakdown: the header when an opened part is gone"
+lines = 0
+shown = "apps/parity/W5/reference.py: fn follow(model: &BreakdownModel, state: &BreakdownState) -> BreakdownState"
+reason = "At the next hour the Rust app names the part in the header for one more build while the body shows what is above it (widget-heat/src/breakdown/family.rs, settle after the header was laid out). Ours names what the body shows. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.lanes: a pointer that moves"
-why = "The Rust app builds lanes after every move (widget-heat/src/lanes, reduce). Ours builds when the pointer comes to another hour or lane. The same for a matrix while a mouse button is down on a head. In the app this too only costs time. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "breakdowns, matrices, cells, views, views-uk8"
+line = "widget.breakdown and widget.matrix: something that fades out under the pointer"
+lines = 0
+shown = "apps/parity/W5/reference.py: if over.is_some() && over == self.stranger { self.state = before }"
+reason = "The Rust app builds the widget after every step while it lies there (widget-core/src/panel.rs, rest), as after every click that opens a cell, which itself fades under the pointer. Ours builds once. It costs time only, but a widget that is built again is also stepped again, so that its haste after a jump in time ends sooner. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.lanes and widget.matrix: the band under the pointer"
-why = "It stands in a group that is kept (marks.rs, under and over), so in the Rust app it fades at the pace of other things once the widget is built again. Ours keeps its own pace. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "lanes, held-lanes, matrices, held-matrices, views, views-uk8"
+line = "widget.lanes and widget.matrix: a pointer that moves without changing what is drawn"
+lines = 0
+shown = "apps/parity/W5/reference.py: fn is_other(model: &LanesModel, layout: &LanesLayout, before: &LanesState, after: &LanesState) -> bool"
+reason = "The Rust app builds lanes after every move (widget-heat/src/lanes, reduce). Ours builds when the pointer comes to another hour or lane. The same for a matrix while a mouse button is down on a head. In the app this too only costs time. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.matrix: a row that is put down"
-why = "In the Rust app it goes among the rows as they were given, not as they are shown (widget-heat/src/matrix/family.rs, Release): with rows of the same rank it lands elsewhere and others jump. And it can be put down where the matrix has meanwhile become too small for all of its rows, though it could not be taken there. Ours puts it where it is shown, and nowhere in a matrix that leaves rows out. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "lanes, held-lanes, matrices, held-matrices, views, views-uk8"
+line = "widget.lanes and widget.matrix: the band under the pointer"
+lines = 0
+shown = "apps/parity/W5/reference.py: under(model, l, state, cx, out);"
+reason = "It stands in a group that is kept (marks.rs, under and over), so in the Rust app it fades at the pace of other things once the widget is built again. Ours keeps its own pace. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.matrix: an opened cell and the keyboard"
-why = "The keyboard of the Rust app stops at the entries of the matrix's own legend, which are not there while a cell is opened (family.rs, stops): a ring around nothing. Ours has the stops of what is shown. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "matrices, held-matrices, views, views-uk8"
+line = "widget.matrix: a row that is put down"
+lines = 0
+shown = "apps/parity/W5/reference.py: s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"
+reason = "In the Rust app it goes among the rows as they were given, not as they are shown (widget-heat/src/matrix/family.rs, Release): with rows of the same rank it lands elsewhere and others jump. And it can be put down where the matrix has meanwhile become too small for all of its rows, though it could not be taken there. Ours puts it where it is shown, and nowhere in a matrix that leaves rows out. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.matrix: no columns"
-why = "The Rust app tells scripts of rows that a matrix without columns does not show (family.rs, drawn). Ours tells of none. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "matrices, cells, views, views-uk8"
+line = "widget.matrix: an opened cell and the keyboard"
+lines = 0
+shown = "apps/parity/W5/reference.py: layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("
+reason = "The keyboard of the Rust app stops at the entries of the matrix's own legend, which are not there while a cell is opened (family.rs, stops): a ring around nothing. Ours has the stops of what is shown. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.matrix: a new row when an order of the user's own ends for it"
-why = "It stands there at once in the Rust app, where other new rows slide in (family.rs, settle: the second layout of the same build does not know it as new). Ours slides it in. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "matrices, views, views-uk8"
+line = "widget.matrix: no columns"
+lines = 0
+shown = "apps/parity/W5/reference.py: for p in layout.visible.iter().filter(|_| !marks::says_nothing(model, layout)) {"
+reason = "The Rust app tells scripts of rows that a matrix without columns does not show (family.rs, drawn). Ours tells of none. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.core: the words of an empty body in a widget that is zoomed"
-why = "They keep their size in the Rust app (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours are written in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there. Agreed by the lead on 25 December, 08:28."
+case = "matrices, held-matrices, views, views-uk8"
+line = "widget.matrix: a new row when an order of the user's own ends for it"
+lines = 0
+shown = "apps/parity/W5/reference.py: fn follow(model: &MatrixModel, state: &MatrixState) -> MatrixState"
+reason = "It stands there at once in the Rust app, where other new rows slide in (family.rs, settle: the second layout of the same build does not know it as new). Ours slides it in. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
 
 [[allowed]]
-where = "widget.lanes: where a lane is cut while it is held, and afterwards"
-why = "In the Rust app a lane that is taken with the mouse or let go keeps the clip that it had (widget-heat/src/lanes/layout.rs: done_stamp does not know lifted): while it is held its name and what is over are cut off at the edge of the lanes, and afterwards they are seen beyond it. The other lanes keep theirs when another number of lanes is seen whole. Ours always has the clip of what is shown. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+case = "breakdowns, matrices, cells, lanes, held-lanes, held-matrices, views, views-uk8"
+line = "widget.core: the words of an empty body in a widget that is zoomed"
+lines = 0
+shown = "apps/parity/W5/reference.py: cx.ty(STAMP_ROLE).size"
+reason = "They keep their size in the Rust app (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours are written in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = true
+agreed = "the lead, 2026-12-25, 08:28: yes, in each the Rust app shows what is not so"
+
+[[allowed]]
+case = "lanes, held-lanes, views, views-uk8"
+line = "widget.lanes: where a lane is cut while it is held, and afterwards"
+lines = 0
+shown = "apps/parity/W5/reference.py: p.lifted == (lifted == Some(i)) && head == p.done_stamp"
+reason = "In the Rust app a lane that is taken with the mouse or let go keeps the clip that it had (widget-heat/src/lanes/layout.rs: done_stamp does not know lifted): while it is held its name and what is over are cut off at the edge of the lanes, and afterwards they are seen beyond it. The other lanes keep theirs when another number of lanes is seen whole. Ours always has the clip of what is shown. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
 agreed = "the lead, 2026-12-25, 17:40: yes, a fault of the Rust app that ours does not copy"
 
 [[allowed]]
-where = "widget.breakdown: the hover card on a ring that has both the pointer and the keyboard"
-why = "The card speaks of the part that the keyboard is on, but in the Rust app it says what a click does to the part under the pointer (widget-core/src/panel.rs, tooltip: self.click). Ours says nothing of a click there, as the click does not mean this part. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+case = "breakdowns, views, views-uk8"
+line = "widget.breakdown: the hover card on a ring that has both the pointer and the keyboard"
+lines = 0
+shown = "apps/parity/W5/reference.py: F::hovered(&self.state).as_ref() == Some(&target)"
+reason = "The card speaks of the part that the keyboard is on, but in the Rust app it says what a click does to the part under the pointer (widget-core/src/panel.rs, tooltip: self.click). Ours says nothing of a click there, as the click does not mean this part. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
 agreed = "the lead, 2026-12-25, 17:40: yes, a fault of the Rust app that ours does not copy"
 
 [[allowed]]
-where = "widget.core: the button of an empty body"
-why = "It does not light up under the pointer, in both apps. In the Rust app it does where the body is laid out anew in that moment, and then stays lit when the pointer has gone (widget-core/src/states.rs, nothing: out.lit is not in its stamp). Ours never lights up. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+case = "breakdowns, matrices, cells, lanes, views, views-uk8"
+line = "widget.core: the button of an empty body"
+lines = 0
+shown = "apps/parity/W5/reference.py: let lit = out.lit.take();"
+reason = "It does not light up under the pointer, in both apps. In the Rust app it does where the body is laid out anew in that moment, and then stays lit when the pointer has gone (widget-core/src/states.rs, nothing: out.lit is not in its stamp). Ours never lights up. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
 agreed = "the lead, 2026-12-25, 17:40: yes, a fault of the Rust app that ours does not copy"
 
 [[allowed]]
-where = "widget.matrix: a digit that rolls in the legend"
-why = "While a row is held, and whenever columns change places, the Rust app draws the legend anew (widget-heat/src/matrix/layout.rs, keep_ctx), so that a digit which rolls in it jumps to its end. In ours it rolls on. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+case = "matrices, held-matrices, views, views-uk8"
+line = "widget.matrix: a digit that rolls in the legend"
+lines = 0
+shown = "apps/parity/W5/reference.py: if places(&pl.geo) == places(&geo) && pl.drilled.is_none()"
+reason = "While a row is held, and whenever columns change places, the Rust app draws the legend anew (widget-heat/src/matrix/layout.rs, keep_ctx), so that a digit which rolls in it jumps to its end. In ours it rolls on. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
 agreed = "the lead, 2026-12-25, 17:40: yes, a fault of the Rust app that ours does not copy"
 
 [[allowed]]
-where = "widget.core: when a widget wants to be woken"
-why = "The fourth entry of W1.toml, which is agreed: where nothing moves the Rust app says after a jump in time that it is due at once, and while a list is dragged that was wheeled it says so too. Ours sleeps. Both sides of the comparison say here when the pose is due as long as anything moves, and when the list is as long as it is not dragged."
+case = "breakdowns, matrices, cells, lanes, held-lanes, held-matrices, views, views-uk8"
+line = "widget.core: when a widget wants to be woken"
+lines = 0
+shown = "pkg/widget/core/drawing_tests.blood: after a jump in time a sheet at rest sleeps, and between the ends of a cue as well"
+reason = "The fourth entry of W1.toml, which is agreed: where nothing moves the Rust app says after a jump in time that it is due at once, and while a list is dragged that was wheeled it says so too. Ours sleeps. Both sides of the comparison say here when the pose is due as long as anything moves, and when the list is as long as it is not dragged."
 approved = true
+agreed = "the lead, 2026-12-24, 19:09: a fault of the Rust app, needless work in every frame, and nothing visible differs"
 
 [[cost]]
 how = "blood/apps/parity/W5/cost.rs and cost.blood: both programs do the same frames in turn on one Boat machine (Wine 9), five rounds. A frame is what an app does between two pictures: an input if there is one, a build where something changed, a step, and the hover card. Making the data is not in it. The middle frame of each phase, by the time that the program's only thread worked; the ratio is Rust : ours, the middle of the rounds with the least and the most. taken: how often ours took memory. The letters are measured by the made-up rule of the comparison, not by a font. The number behind a name: how many parts, countries on each side, or lanes with 60 runs each; up to 14 in 500 by 400, more in 1600 by 900. rest: nothing changed; hour: the next one with the one after it known, one figure of 500 is another; hour-all: every figure is another; far: a jump of 5,000 hours; play: time runs within an hour; pointer-new and wheel-new: the frame was built. 'with frame': the same with the round of that name (blood/frame at 32715fe723) under it, which is not in this branch"
