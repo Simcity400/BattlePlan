@@ -293,7 +293,7 @@ fn arguments(play: &mut world::Play, hook: &Hook, base: usize) -> ([u64; 8], u64
             let which = NAMES.iter().position(|&name| name == hook.receiver).unwrap() as u64;
             lines(play, "raid", Some(which), &mut args);
         }
-        "strikes" => match hook.index { 0 => lines(play, "strike", None, &mut args), _ => args[1] = play.of("province") },
+        "strikes" => match hook.index { 0 => { if let Some(words) = play.line("strike", None) { (args[0], args[1]) = (words[1], words[2]) } } _ => args[1] = play.of("province") },
         "bombing" => {
             if let Some(words) = play.line("damage", None) { (args[0], args[4], caller) = (words[1], words[2], words[3]) }
             args[1] = play.of("fresh");
@@ -304,6 +304,7 @@ fn arguments(play: &mut world::Play, hook: &Hook, base: usize) -> ([u64; 8], u64
             if play.one_in(3) { args[4] = play.of("room") }
             if play.one_in(3) { args[0] = play.of("room") }
             tags = [play.of("room"), play.of("link")];
+            if !play.one_in(4) { if let Some(words) = play.line("sky", None) { (args[0], args[1], args[4]) = (words[0], words[1], words[2]) } }
         }
         "causes" => {
             caller = caller_of(play, provenance::ENTRIES[hook.index].callers);
@@ -335,7 +336,10 @@ fn arguments(play: &mut world::Play, hook: &Hook, base: usize) -> ([u64; 8], u64
         "relations" => first(play, &["diplomacy", "diplomacy", "room"], &mut args),
         "parties" => first(play, &["party", "politics", "room"], &mut args),
         "buildings" => first(play, &["building", "building", "state", "province", "room"], &mut args),
-        "engagements" => first(play, &["room", "fresh", "army"], &mut args),
+        "engagements" => {
+            first(play, &["room", "fresh", "army"], &mut args);
+            if hook.index < 3 && !play.one_in(3) { if let Some(words) = play.line("battle", if hook.index == 2 { Some(1) } else { None }) { args[0] = *words.last().unwrap() } }
+        }
         "others" => {
             let kinds: &[&str] = match hook.index { 0 => &["country", "country", "room"], 1 => { lines(play, "countries", Some(18), &mut args); return (args, caller, tags) } 2 => &["politics", "politics", "room"], 14 | 16 => &["army", "room"], 15 => &["wing", "wing", "room"], _ => &["room", "fresh", "zero"] };
             first(play, kinds, &mut args);

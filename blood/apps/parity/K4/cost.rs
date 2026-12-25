@@ -10,6 +10,9 @@ pub unsafe extern "system-unwind" fn nothing() -> usize { 0 }
 
 struct Given { which: usize, args: [u64; 8], caller: u64, tags: [u64; 2] }
 
+/// 128 MB, more than any cache holds: whoever has gone over it finds nothing of ours near any more, as after the game's own work of an hour.
+fn go_far(far: &mut [u64]) { for i in 0..far.len() / 8 { far[i * 8] = black_box(far[i * 8]).wrapping_add(i as u64) } }
+
 pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<dyn Error>> {
     let bytes = std::fs::read(day)?;
     let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
@@ -42,8 +45,10 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
     }
     let mut by_site: BTreeMap<usize, Vec<&Given>> = BTreeMap::new();
     for call in &calls { by_site.entry(playing().hooks[call.which].site).or_default().push(call) }
-    let took = |calls: &[&Given]| {
+    let mut far = vec![1u64; 1 << 24];
+    let took = |calls: &[&Given], far: &mut [u64]| {
         let mut all: Vec<u64> = (0..rounds).map(|_| {
+            go_far(far);
             let begun = Instant::now();
             for call in calls { black_box(playing().run(call.which, call.args, call.caller, call.tags)); }
             begun.elapsed().as_nanos() as u64
@@ -55,18 +60,23 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
         (all[rounds / 2], first)
     };
     let whole: Vec<&Given> = calls.iter().collect();
-    let (middle, first) = took(&whole);
-    let mut text = format!("all {} {middle} {first}\n", calls.len());
+    let mut text = String::new();
+    for (name, search, is_cold) in [("all", "search", false), ("cold", "coldsearch", true)] {
+    let far: &mut [u64] = if is_cold { &mut far } else { &mut [] };
+    let (middle, first) = took(&whole, far);
+    text += &format!("{name} {} {middle} {first}\n", calls.len());
     // What of that is the test's own: it asks for each call whose callback it is.
     let mut all: Vec<u64> = (0..rounds).map(|_| {
+        go_far(far);
         let begun = Instant::now();
         for call in &whole { black_box(playing().run_nothing(call.which, call.args, call.caller, call.tags)); }
         begun.elapsed().as_nanos() as u64
     }).collect();
     let first = all[0];
     all.sort_unstable();
-    text += &format!("search {} {} {first}\n", whole.len(), all[rounds / 2]);
-    for (site, calls) in &by_site { let (middle, first) = took(calls); text += &format!("{site:x} {} {middle} {first}\n", calls.len()) }
+    text += &format!("{search} {} {} {first}\n", whole.len(), all[rounds / 2]);
+    }
+    for (site, calls) in &by_site { let (middle, first) = took(calls, &mut []); text += &format!("{site:x} {} {middle} {first}\n", calls.len()) }
     std::fs::write(out, text)?;
     Ok(())
 }

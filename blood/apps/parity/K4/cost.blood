@@ -21,13 +21,17 @@ fn cost(game: str, day: str, hour: u64, rounds: u64, out: str) needs {
     let sites: Vec<u64> = [call.site for call in calls]
     sites.sort()
     provide { engine.memory.Memory.Live } {
-        push_cost(mut text, "all", calls, rounds)
-        push_search(mut text, calls, rounds)
+        let none: Vec<u64> = []
+        let far: Vec<u64> = Vec.filled(FAR, 1u64)
+        push_cost(mut text, "all", calls, rounds, mut none)
+        push_search(mut text, "search", calls, rounds, mut none)
+        push_cost(mut text, "cold", calls, rounds, mut far)
+        push_search(mut text, "coldsearch", calls, rounds, mut far)
         for i in 0..sites.len() {
             if i != 0 && sites[i] == sites[i - 1] { continue }
             let some: Vec<Given> = []
             for call in calls { if call.site == sites[i] { some.push(call.clone()) } }
-            push_cost(mut text, std.text.fmt_hex_u64(sites[i], 0), some, rounds)
+            push_cost(mut text, std.text.fmt_hex_u64(sites[i], 0), some, rounds, mut none)
         }
     }
     std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
@@ -56,11 +60,15 @@ priv fn put_and_gather(mut script: Script, mut blocks: Set<u64>, mut calls: Vec<
         }
     }
 }
-priv fn push_cost(mut out: str, name: str, calls: Vec<Given>, rounds: u64) needs { collector.core.Hooked, Words } {
+/// 128 MB, more than any cache holds: whoever has gone over it finds nothing of ours near any more, as after the game's own work of an hour.
+priv const FAR: u64 = 1 << 24
+priv fn go_far(mut far: Vec<u64>) { for i in 0..far.len() / 8 { far[i * 8] = far[i * 8].wrapping_add(i) } }
+priv fn push_cost(mut out: str, name: str, calls: Vec<Given>, rounds: u64, mut far: Vec<u64>) needs { collector.core.Hooked, Words } {
     let all: Vec<u64> = []
     let events: [collector.core.Event; 4096] = [NOTHING; 4096]
     let allocations: u64 = 0
     for _ in 0..rounds {
+        go_far(mut far)
         let before = std.perf.heap_allocs()
         let begun = std.perf.now_ns()
         for given in calls { play(given) }
@@ -74,10 +82,11 @@ priv fn push_cost(mut out: str, name: str, calls: Vec<Given>, rounds: u64) needs
     out.push("$name ${calls.len()} ${all[rounds / 2]} $first $allocations\n")
 }
 /// What of that is the test's own: it searches for the callbacks of each call.
-priv fn push_search(mut out: str, calls: Vec<Given>, rounds: u64) needs { Words } {
+priv fn push_search(mut out: str, name: str, calls: Vec<Given>, rounds: u64, mut far: Vec<u64>) needs { Words } {
     let all: Vec<u64> = []
     let sum: u64 = 0
     for _ in 0..rounds {
+        go_far(mut far)
         let begun = std.perf.now_ns()
         for given in calls {
             let own = hook_at(given.site)
@@ -90,7 +99,7 @@ priv fn push_search(mut out: str, calls: Vec<Given>, rounds: u64) needs { Words 
     }
     let first = all[0]
     all.sort()
-    out.push("search ${calls.len()} ${all[rounds / 2]} $first ${sum & 1}\n")
+    out.push("$name ${calls.len()} ${all[rounds / 2]} $first ${sum & 1}\n")
 }
 priv fn play(given: Given) needs { collector.core.Hooked, Words } {
     let own = hook_at(given.site)

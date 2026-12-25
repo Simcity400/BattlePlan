@@ -59,9 +59,9 @@ def plant():
 
 def judge(rust, ours):
     told = defaultdict(int)
-    first = {}
+    first, ahead = {}, [0]
     for a, b in zip(compare.games(rust), compare.games(ours)):
-        for text, name, how, rule in compare.judge(a[2], b[2]):
+        for text, name, how, rule in compare.judge(a[2], b[2], ahead):
             if not rule:
                 kind = name.split()[-1]
                 told[kind] += 1

@@ -3,6 +3,7 @@
 ///        parity_k4 walks GAME TRACE MARKS OUT
 ///        parity_k4 cost GAME DAY HOUR ROUNDS OUT
 ///        parity_k4 steps TRACE FIRST LAST
+///        parity_k4 refuse            says what a callback says that has no memory, and ends with 3
 /// INPUT is what `changes.rs` has written: the base of the program, then for each game how many stretches of memory and how many bytes of text, the stretches with address and length before the bytes, and
 /// the text, whose lines are:
 ///
@@ -25,6 +26,11 @@ pub fn main() -> u8 {
             else if args.len() == 5 && args[0] == "walks" { walks(args[1], args[2], args[3], args[4])? }
             else if args.len() == 6 && args[0] == "cost" { provide { sys.blocks.Native, engine.memory.Native } { cost(args[1], args[2], std.num.parse_u64(args[3]) ?? 0, std.num.parse_u64(args[4]) ?? 1, args[5])? } }
             else if args.len() == 4 && args[0] == "steps" { steps(args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)? }
+            else if args.len() == 1 && args[0] == "refuse" {
+                assert collector.observe.changes.went_on(.Some(true))
+                let _ = collector.observe.changes.went_on(.Some(false))
+                fail Failure { text: "a callback refused without a word" }
+            }
             else { fail Failure { text: "usage: parity_k4 made GAME INPUT OUT | walks GAME TRACE MARKS OUT" } }
             0
         } catch {
@@ -88,8 +94,9 @@ priv const LAST: collector.slots.Local = .StrikeEquipment
 fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.timing.Marking } fails { Failure } {
     let program = read_file(game)?
     let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
-    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
-    assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: installed.tables.fixed_words() })
+    let identity = exe.build.Identity.of(program)
+    let keywords = collector.core.keywords_of(move program, identity) catch { exe.Invalid { why } => fail Failure { text: why } }
+    assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: keywords.fixed_words(), keywords: move keywords })
     open_watches()
     let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.observe.changes.causes.open() } }
     assert opened == .Some(true)
