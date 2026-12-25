@@ -82,10 +82,11 @@ class Tables(unittest.TestCase):
         self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
 
     def test_a_table_that_passed_is_noted_with_every_line_of_it(self):
-        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for ours\n"
+        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for made\n"
         now = asks.noted(text, "shell/x", "rust")
-        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for ours"])
-        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for ours"])
+        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/y", "rust").splitlines()[3:]], ["passes Rust", "passes both", "passes Rust"])
 
     def test_a_line_points_to_a_table_that_names_it(self):
         table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
@@ -308,6 +309,18 @@ class Runs(unittest.TestCase):
             table4 = self.table(folder)
             run_end(table4, events, lambda t: t.sessions.add("demo"))
             self.assertEqual(events, ["programs_exit"])
+
+    def test_private_environment_keeps_shader_cache_and_stub_folders_inside_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            env = asks.private_environment(run_dir, run_dir / "bin" / "battleplan")
+            shader_cache = Path(env["BATTLEPLAN_TEST_SHADER_CACHE"])
+            self.assertEqual(shader_cache.parent, run_dir)
+            content = json.loads((run_dir / "private" / "roaming" / asks.APP / "content.json").read_text(encoding="utf-8"))
+            game_dir, user_dir = Path(content["game_dir"]), Path(content["user_dir"])
+            self.assertEqual(game_dir.parent.parent, run_dir)
+            self.assertEqual(user_dir.parent.parent, run_dir)
+            self.assertTrue((game_dir / "hoi4.exe").is_file() and (game_dir / "hoi4").is_file() and user_dir.is_dir())
 
     def test_the_folder_of_a_table_goes_when_nobody_wants_to_look_into_it(self):
         for wanted in (True, False):

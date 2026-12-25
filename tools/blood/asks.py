@@ -140,7 +140,7 @@ MADE = SCRIPTS / "made.json"
 DEFAULTS = SCRIPTS / "defaults.json"
 LIST = SCRIPTS / "tests.txt"
 ALONE = "# asked by no Rust test"
-STATES = WAITS, RUST, OURS, BOTH = ("waits for ours", "passes Rust", "passes ours", "passes both")
+STATES = WAITS_MADE, WAITS, RUST, OURS, BOTH = ("waits for made", "waits for ours", "passes Rust", "passes ours", "passes both")
 TRIES = 300
 MAX_TIMEOUT = 3600
 IDLE_THREADS = 5
@@ -1226,6 +1226,26 @@ def write_defaults(program, environment):
     print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
 
 
+def private_environment(folder, program):
+    """Run-owned folders and environment so shader caches and standalone commands never touch the user's machine."""
+    import reference
+
+    base = reference.private(folder / "private")
+    stub_game, stub_user = folder / "private" / "game", folder / "private" / "user"
+    stub_game.mkdir(parents=True, exist_ok=True)
+    stub_user.mkdir(parents=True, exist_ok=True)
+    for exe in ("hoi4.exe", "hoi4"):
+        (stub_game / exe).touch()
+    content_dir = folder / "private" / "roaming" / APP
+    content_dir.mkdir(parents=True, exist_ok=True)
+    content_file = content_dir / "content.json"
+    if not content_file.exists():
+        content_file.write_text(json.dumps({"game_dir": str(stub_game), "user_dir": str(stub_user)}), encoding="utf-8")
+    return {**base, "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
+            "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent),
+            "BATTLEPLAN_TEST_SHADER_CACHE": str(folder / "battleplan-test-shaders")}
+
+
 def main(argv):
     import blood
     import reference
@@ -1251,8 +1271,7 @@ def main(argv):
     program = {"rust": lambda: reference.program("battleplan", "app"), "blood": lambda: blood.TREE / "build" / "release" / f"battleplan{reference.EXE}"}.get(asked.program, lambda: Path(asked.program).resolve())()
     if not program.is_file():
         raise reference.Refused(f"{program} is missing")
-    around = lambda folder: {**reference.private(folder / "private"), "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
-                             "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "BATTLEPLAN_TEST_SHADER_CACHE": str(Path(tempfile.gettempdir()) / "battleplan-test-shaders")}
+    around = lambda folder: private_environment(folder, program)
     if asked.defaults:
         write_defaults(program, around)
         return 0
