@@ -12,14 +12,122 @@ pub struct NoRules { pub why: str }
 ///     for one in recorder.after.look_definitions() { wanted.push(one) }
 ///     let known = derived.kit.read_definitions(place, length, identity, options, wanted)
 ///     let rules = (try recorder.after.rules_in(known)).ok()
-pub fn look_definitions() -> Vec<derived.kit.Definition> { sys.missing() }
+pub fn look_definitions() -> Vec<derived.kit.Definition> { [.Define(define_of(one)) for one in record.looks.RULE_DEFINES] }
+
+priv fn define_of(one: record.looks.RuleDefine) -> derived.kit.Define { derived.kit.Define { section: one.section.clone(), name: one.name.clone(), form: if one.whole { .Int32 } else { .Fixed5 } } }
 
 /// The rules out of definitions that were read with `look_definitions` among them.
-pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } { sys.missing() }
+pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } {
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..record.looks.RULE_DEFINES.len() {
+        let define = define_of(record.looks.RULE_DEFINES[at])
+        match definitions.define(define.section, define.name) {
+            .Ok(number) => numbers[at] = number
+            .Err(why) => fail NoRules { why }
+        }
+    }
+    record.looks.Rules.of(numbers)
+}
+
+/// The rules for `treat`, but only when it is going to need them: for a recording of ours in which looks are lacking. Mounting the game's
+/// files takes longer than all that the pass costs for a recording that needs nothing, or that it leaves alone because another recorder
+/// made it. Nothing as well when they can't be read: then the looks that the recording has stay, and none are added.
+///
+///     let outcome = recorder.after.treat(path, recorder.after.rules_for(path, options), stop)
+pub fn rules_for(path: str, options: content.layers.ResolveOptions) -> Option<record.looks.Rules> needs { content.Reading, lua.Native } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    if !is_for_the_pass(path, mut unpacker) { return .None }
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    match move opened {
+        .Ok(on) => {
+            let rules: Option<record.looks.Rules> = .None
+            if wants_rules(on) {
+                let read = try rules_of(on, options)
+                if read is .Ok(own) { rules = .Some(own) }
+            }
+            on.close()
+            rules
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Whether the pass would touch the recording, as far as its root tells.
+fn is_for_the_pass(path: str, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            let is_so = container.damaged_roots == 0 && container.root.open.is_empty() && record.session.is_ours(container, mut unpacker)
+            container.close()
+            is_so
+        }
+        .Err(_) => false
+    }
+}
+
+/// Whether a run that ended has no looks that count, whoever recorded it.
+pub fn wants_rules(on: record.file.Recording) -> bool needs { record.file.Reading } {
+    let unpacker = on.container.unpacker()
+    let wants = false
+    for at in 0..on.runs.len() {
+        if !on.runs[at].directory.finished { continue }
+        if !has_looks(on, at, mut unpacker) {
+            wants = true
+            break
+        }
+    }
+    unpacker.close()
+    wants
+}
+
+/// Whether the looks of a run count for the numbers that they say they were made with. A recording carries its game along, so those are
+/// its own.
+priv fn has_looks(on: record.file.Recording, run: u64, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    let read = try on.container.named(record.looks.section_of(on.runs[run].directory.run), mut unpacker)
+    let .Ok(.Some(raw)) = read else { return false }
+    let told = try numbers_told(raw)
+    if told is .Ok(rules) { record.looks.held_for(on, run, rules, mut unpacker) is .Some(_) } else { false }
+}
+
+/// They stand behind the version (`record.looks.Looks.encode`). When that changes, `held_for` knows nothing of what is read here.
+priv fn numbers_told(raw: [u8]) -> record.looks.Rules fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let _version = c.varint()?
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..6u64 { numbers[at] = c.zigzag()? }
+    record.looks.Rules.of(numbers)
+}
 
 /// The rules of a recording that is open: out of the game files that it carries, or out of the installation that it names, which
-/// `options` says the place of. Mounts the content and reads the game's defines, once for each recording.
-///
-///     let rules = (try recorder.after.rules_of(on, options)).ok()
-///     let outcome = recorder.after.treat(path, rules, stop)
-pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } { sys.missing() }
+/// `options` says the place of. Mounts the content and reads the game's defines. For `convert`; before the pass ask `rules_for`.
+pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } {
+    let unpacker = on.container.unpacker()
+    let read = try facts_of(on, mut unpacker)
+    unpacker.close()
+    let GameFacts { place, length, identity } = (move read)?
+    let known = derived.kit.read_definitions(move place, length, identity, options, look_definitions())
+    rules_in(known)?
+}
+
+/// The game files that a recording carries: where they lie, how long they are, and whose they are.
+priv struct GameFacts { place: content.layers.PackPlace, length: u64, identity: record.identity.Identity }
+
+/// The name of the pack in a recording, and the version of its layout that is read here.
+const FACTS: str = "session facts"
+priv const FACTS_FORMAT: u32 = 1
+
+priv fn facts_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> GameFacts needs { record.file.Reading } fails { NoRules } {
+    let .Some(at) = on.container.root.facts.find_index({ fact => fact.name == FACTS }) else { fail NoRules { why: "the recording carries no game facts" } }
+    let (format, extent) = (on.container.root.facts[at].format, on.container.root.facts[at].extent)
+    if format != FACTS_FORMAT { fail NoRules { why: "the recording's game facts are in format $format, which this build does not read" } }
+    let told = record.session.RecordedCampaign.of(on, mut unpacker) catch { why => fail NoRules { why: why.text() } }
+    // They are stored as they are, behind one byte that says what the section is, so nothing of them has to be held.
+    if extent.codec == .Packed && extent.stored == extent.raw {
+        return GameFacts { place: .At { path: on.container.path.clone(), offset: extent.offset + 1 }, length: extent.raw.to_u64().saturating_sub(1), identity: told.identity.clone() }
+    }
+    let found = on.container.fact(FACTS, mut unpacker) catch { why => fail NoRules { why: why.text() } }
+    let .Some(fact) = move found else { fail NoRules { why: "the recording carries no game facts" } }
+    let length = fact.bytes.len()
+    GameFacts { place: .Held(fact.bytes.clone()), length, identity: told.identity.clone() }
+}

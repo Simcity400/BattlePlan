@@ -6,8 +6,8 @@ namespace recorder.after
 pub struct Compared {
     pub runs: u64
     pub hours: u64
+    /// The recorded tables of all runs, and their columns, each at every hour of its run.
     pub tables: u64
-    /// Each at every hour of its run.
     pub columns: u64
     /// Made a second time, from the new file.
     pub findings: u64
@@ -37,16 +37,88 @@ pub enum NotConverted {
     New(record.write.NotWritten)
 }
 
-pub fn NotConverted.text(refused: NotConverted) -> str { sys.missing() }
+pub fn NotConverted.text(refused: NotConverted) -> str {
+    match refused {
+        .Unread(why) => why.text()
+        .Unfit(reason) => reason.text()
+        .Taken { path } => "$path is there already"
+        .TooLarge { plain, after } => too_large_text(plain, after)
+        .New(.Stopped) => "converting the recording was stopped"
+        .New(why) => why.text()
+    }
+}
+
+priv fn Reason.text(reason: Reason) -> str {
+    match reason {
+        .NotOurs => "another recorder wrote the recording"
+        .StillRecorded => "the recording is not finished: a run goes on, or there are hours behind the last save"
+        .ReadOnly => "the recording may not be written"
+        .Damaged => "the recording's latest revision failed its integrity check"
+        .Empty => "the recording has no run"
+    }
+}
 
 /// Converts the recording at `from` into a new file at `to`. `from` is opened for reading only and may be write-protected. The new file
 /// has another name until it is whole and compared, and there must be none at `to`, before and after.
 ///
-/// What an older app worked out is left behind and swept anew from the recorded cells. A table that did not exist then says at every hour
-/// that it was not recorded. Whoever wrote the last run does not matter here, and the pass treats the new file as ours from then on.
+/// What the app of format 1 worked out is left behind and swept anew from the recorded cells. A table that did not exist then says at
+/// every hour that it was not recorded. Whoever wrote the last run does not matter here, and the pass treats the new file as ours from
+/// then on.
 ///
 /// `stop` as in `treat`. Some minutes for a campaign of 65,000 hours; it is asked for by a command and by nobody who waits for a picture.
 ///
 ///     let made = recorder.after.convert("L:/copy/spain.battleplan", "L:/out/spain.battleplan", rules, record.write.Stop.new())?
 ///     // made.sizes.after <= made.plain / 100 * 115, made.compared.runs == 8
-pub fn convert(from_: str, to: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Converted needs { Working } fails { NotConverted } { sys.missing() }
+pub fn convert(from_: str, to: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Converted needs { Working } fails { NotConverted } {
+    let is_taken = std.sys.Fs.exists(to) catch { error => fail .New(.File(error)) }
+    if is_taken { fail .Taken { path: to.clone() } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(from_, .Today, mut unpacker) catch { why => fail .Unread(why) }
+    defer on.close()
+    if unfit_for(on.container, mut unpacker)? is .Some(reason) { fail .Unfit(reason) }
+    let old = std.sys.Fs.open(from_, .Read) catch { error => fail .New(.File(error)) }
+    defer std.sys.Fs.close_quiet(move old)
+    let before = std.sys.Fs.size(old) catch { error => fail .New(.File(error)) }
+    let worked = work_out(on, rules, stop) catch { why => fail .New(why) }
+    let into = unfinished_path(to)
+    let file = begin_file(into, old) catch { why => fail .New(why) }
+    let made = try place_new(on, worked, rules, to, into, move file, stop)
+    if made is .Err(_) { let _ = try std.sys.Fs.remove(into) }
+    let (treated, compared) = (move made)?
+    Converted { sizes: Sizes { before, after: treated.after }, plain: treated.plain, compared, left_out: treated.left_out }
+}
+
+/// Why a recording can't be converted, if it can't.
+priv fn unfit_for(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<Reason> needs { record.file.Reading } fails { NotConverted } {
+    if container.runs.is_empty() { return .Some(.Empty) }
+    if container.damaged_roots > 0 { return .Some(.Damaged) }
+    // The recorder's state goes along and names the last saved revision, which only the old file has when it is not the newest.
+    let saved = container.saved_revision(mut unpacker) catch { why => fail .New(.Held(why)) }
+    if !container.root.open.is_empty() || saved != .Some(container.revision()) { .Some(.StillRecorded) } else { .None }
+}
+
+/// The tables that the app of format 1 worked out by rules that are no longer those of today. It did not mark them, but all others are the
+/// recorder's.
+priv fn outdated_in(container: record.file.Container) -> Vec<str> {
+    if container.format != 1 { return [] }
+    [form.name.clone() for form in container.root.forms if !form.name.starts_with("recorder.")]
+}
+
+/// Writes the new file, proves it and gives it its name.
+priv fn place_new(on: record.file.Recording, worked: WorkedOut, rules: Option<record.looks.Rules>, to: str, into: str, move file: std.os.Fd, stop: record.write.Stop) -> (record.write.Treated, Compared) needs { Working } fails { NotConverted } {
+    let outdated = outdated_in(on.container)
+    let treated = record.write.treat(on.container, move file, worked.tables, worked.looks, outdated, record.write.SHARES, stop) catch { why => fail .New(why) }
+    // As in the pass: what is proved is what gets the name.
+    let new = write_alone(into, .Existing) catch { why => fail .New(why) }
+    defer std.sys.Fs.close_quiet(move new)
+    if is_too_large(treated) { fail .TooLarge { plain: treated.plain, after: treated.after } }
+    let compared = prove(on, worked, rules, treated.left_out, into, stop) catch { why => fail .New(why) }
+    if stop.is_asked() { fail .New(.Stopped) }
+    sys.places.sync(into) catch { refused => fail .New(not_placed(refused)) }
+    let _ = sys.places.rename_new(into, to) catch { refused => {
+        if refused.is_taken() { fail .Taken { path: to.clone() } }
+        fail .New(not_placed(refused))
+    } }
+    (treated, compared)
+}
