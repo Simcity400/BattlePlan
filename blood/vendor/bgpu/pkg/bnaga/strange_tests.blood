@@ -1,5 +1,5 @@
 /// Shaders that are damaged, or made to be strange, as a mod can bring them. Each is refused by name or written, and none ends the
-/// program. apps/parity/bgpu-shaders sends them through by the million.
+/// program. vendor/bgpu/apps/shaders sends them through by the million.
 namespace bnaga
 
 priv fn valid_or_why(m: Module) -> str {
