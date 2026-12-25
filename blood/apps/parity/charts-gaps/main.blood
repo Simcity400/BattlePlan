@@ -4,14 +4,14 @@ namespace parity_charts_gaps
 
 struct Failed { message: str }
 fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-const USAGE: str = "rows RECORDING HOURS GAME USER CACHE\nasks\ncost RECORDING"
+const USAGE: str = "rows RECORDING HOURS GAME USER CACHE\nasks\ncost RECORDING\ndense RECORDING EVERY"
 pub bundle All = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.process.Native } {
-            if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else if args.len() == 2 && args[0] == "cost" { cost(args[1])? } else { fail failed(USAGE) }
+            if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else if args.len() == 2 && args[0] == "cost" { cost(args[1])? } else if args.len() == 3 && args[0] == "dense" { dense(args[1], (try std.num.parse_i32(args[2])).ok() ?? 97)? } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -42,13 +42,84 @@ priv fn cost(path: str) needs { All, sys.process.Native, std.sys.Clock } fails {
         say("history ${line.branch.id} of ${line.stretches.len()} runs: packets ${(read - start) / 1_000} us, counted ${(counted - read) / 1_000} us, $told row")?
     }
     provide { Placed(Places { areas: std.BTreeMap.new(), weather: .None }) } {
-        for (what, only) in [("what every page needs", facts.all.Dataset.Factories), ("orders of all histories, as a page has them made", .CampaignClock)] {
+        // A page with a clock and something else, in the newest history, piece by piece as the app has them made.
+        let newest = own.lines.len() - 1
+        own.show_line(newest)
+        own.want([.CampaignClock, .PlayersApm { paused: .LeftOut, axis: .Real }, .Factories], [])
+        let (missing, never) = (own.missing(), record.write.Stop.new())
+        loop {
             let (start, from) = (sys.process.process_ns(), std.sys.Clock.now())
-            own.prepare([only]) catch { why => fail failed(why.text()) }
-            say("$what: ${(sys.process.process_ns() - start) / 1_000_000} ms of all threads, ${(std.sys.Clock.now() - from) / 1_000_000} ms on the clock")?
+            let piece = campaign.open.make(own.recording, mut missing, never) catch { why => fail failed(why.text()) }
+            let .Some(made) = move piece else { break }
+            let _ = own.take(move made)
+            let (other, clock) = (own.readiness(.Factories) == .Ready, own.readiness(.CampaignClock) == .Ready)
+            say("piece: ${(sys.process.process_ns() - start) / 1_000} us of all threads, ${(std.sys.Clock.now() - from) / 1_000} us on the clock; factories ${if other { "ready" } else { "wait" }}, clock ${if clock { "ready" } else { "waits" }}")?
         }
     }
 }
+
+/// Everything about players in every history, to be held against what another build says: a digest of the rows of each dataset in one of so many
+/// hours, and of each line of `players.apm`, hour by hour, in stretches of 4,096.
+priv fn dense(path: str, every: i32) needs { All } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .ClockChanges]
+    let charts: Vec<facts.all.Dataset> = []
+    for paused in [facts.players.Paused.Counted, .LeftOut] {
+        datasets.push(.PlayerApm { paused })
+        for axis in [facts.players.Axis.Game, .Real] { charts.push(.PlayersApm { paused, axis }) }
+        datasets.push(.PlayersApm { paused, axis: .Real })
+    }
+    provide { Placed(Places { areas: std.BTreeMap.new(), weather: .None }) } {
+        let wanted = datasets.clone()
+        wanted.append_copy(charts)
+        own.prepare(wanted) catch { why => fail failed(why.text()) }
+        for line in 0..own.lines.len() {
+            for stretch in own.lines[line].stretches.clone() {
+                let hour = stretch.first
+                while hour <= stretch.last {
+                    let given = facts.all.Answers.nothing()
+                    own.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail failed(why.text()) }
+                    for place in 0..datasets.len() {
+                        let text = told(own, line, hour, datasets[place], place, mut given)?
+                        say("$hour ${datasets[place].descriptor().name}[${datasets[place].descriptor().choices}]@${own.lines[line].branch.id} ${digest(text)}")?
+                    }
+                    hour = hour + every
+                }
+            }
+            for chart in charts {
+                let given = facts.all.Answers.nothing()
+                let ask = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: chart, reach: facts.kit.Reach { across: 10_000_000 } }] }
+                own.answers(line, own.lines[line].through(), ask, mut given) catch { why => fail failed(why.text()) }
+                let lines: view facts.kit.Lines = given.charts[0].lines
+                let name = "${chart.descriptor().choices}@${own.lines[line].branch.id}"
+                for key in lines.stepped() {
+                    let (text, from): (str, u64) = ("", 0)
+                    let out: Vec<str> = []
+                    lines.each_step(key, { step, sum, why =>
+                        if step >= from + 4_096 && !text.is_empty() {
+                            out.push("line $name $key from $from ${digest(text)}")
+                            text = ""
+                        }
+                        if text.is_empty() { from = step }
+                        text.push("$step ${sum.flags} ${sum.last} ${if why.to_u64() < lines.reasons.len() { lines.reasons[why.to_u64()].clone() } else { "" }};")
+                    })
+                    out.push("line $name $key from $from ${digest(text)}")
+                    for one in out { say(one)? }
+                }
+                let (lights, dark): (str, u64) = ("", 0)
+                for step in 0..lines.steps {
+                    if lines.cover(step).dark is .Some(_) {
+                        dark += 1
+                        lights.push("$step,")
+                    }
+                }
+                say("dark $name $dark ${digest(lights)}")?
+            }
+        }
+    }
+}
+priv fn digest(text: str) -> str { "${std.bytes.load_u64_le(std.hash.blake3(std.bytes.of_str(text)), 0)}" }
 
 /// What each view asks with every switch of its own turned on.
 priv fn asks() needs { std.sys.Stdio } fails { Failed } {

@@ -24,10 +24,11 @@ pub struct Missing {
     round: Round
     /// Whether the first round makes the tenures of the lines too.
     tenures: bool = false
-    /// Whether nobody has read yet what the players of the lines ordered. The first round with a dataset that goes by it does.
-    lacks_orders: bool = false
+    /// The recorder's records, from the first line whose orders are read to the last.
+    records: Vec<record.session.RecordedCampaign> = []
 }
-priv enum Step { Datasets(Vec<facts.all.Dataset>), Columns(Vec<ColumnsDue>) }
+/// `Orders`: the id of the line whose orders are read.
+priv enum Step { Datasets(Vec<facts.all.Dataset>), Columns(Vec<ColumnsDue>), Orders(u64) }
 /// `found`: by the places of the runs in the recording. `sweeps`: the last ones come first. `swept`: the findings among `found` that stand in no
 /// file.
 priv struct Round { datasets: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, sweeps: Vec<Vec<RunSweep>>, swept: Vec<(u32, facts.all.Finding)>, tenures: bool = false }
@@ -42,20 +43,24 @@ pub fn Missing.left(missing: Missing) -> u32 { (missing.steps.len() + missing.ro
 /// What is wanted and not there. In a frame: under 20 microseconds, and nothing when nothing is missing. Only a recording that holds no
 /// findings costs more: the ones that were swept are copied for datasets that come later.
 pub fn Campaign.missing(campaign: Campaign) -> Missing {
-    campaign.missing_for([campaign.due(campaign.wants.shown), campaign.due(campaign.wants.others)], campaign.columns_due(columns_of(campaign.wants.shown)))
+    let every = campaign.wants.shown.clone()
+    every.append_copy(campaign.wants.others)
+    campaign.missing_for([campaign.due(campaign.wants.shown), campaign.due(campaign.wants.others)], campaign.columns_due(columns_of(campaign.wants.shown)), campaign.orders_due(every))
 }
-/// `rounds`: datasets that are made one after the other, the shown ones first. The columns come behind the first of them.
-fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], columns: [ColumnsDue]) -> Missing {
+/// `rounds`: datasets that are made one after the other, the shown ones first. The columns come behind the first of them, and then the first of
+/// `orders`, which are lines by their ids; the other lines come last.
+fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], columns: [ColumnsDue], orders: [u64]) -> Missing {
     let missing = Missing { state: campaign.state, revision: campaign.recording.container.revision(), lines: [], steps: [], lent: [], swept: [], round: Round.none() }
     missing.tenures = campaign.lacks_tenures()
-    missing.lacks_orders = !campaign.has_orders
     let needed: Vec<facts.all.Finding> = if missing.tenures { [.Tenures] } else { [] }
     for at in 0..rounds.len() {
         if !rounds[at].is_empty() || (at == 0 && missing.tenures) { missing.steps.push(.Datasets(rounds[at].clone())) }
         if at == 0 && !columns.is_empty() { missing.steps.push(.Columns([own.clone() for own in columns])) }
+        if at == 0 && !orders.is_empty() { missing.steps.push(.Orders(orders[0])) }
         for finding in findings_of(rounds[at]) { if !needed.contains(finding) { needed.push(finding) } }
     }
-    if missing.tenures || rounds.any({ round => !round.is_empty() }) { missing.lines = campaign.lines.clone() }
+    for at in 1..orders.len() { missing.steps.push(.Orders(orders[at])) }
+    if missing.tenures || !orders.is_empty() || rounds.any({ round => !round.is_empty() }) { missing.lines = campaign.lines.clone() }
     missing.lend(campaign.found, campaign.swept, needed)
     missing
 }
@@ -94,8 +99,8 @@ pub struct Made {
     unsure: Vec<facts.all.Dataset>
     /// By the places of the lines, or none.
     tenures: Vec<facts.shared.Tenures>
-    /// The same, with nothing but the orders.
-    orders: Vec<facts.all.LineFacts>
+    /// Those of one line, or none.
+    orders: Vec<Orders>
     /// How many are left behind it.
     left: u32
 }
@@ -153,6 +158,13 @@ fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.writ
             missing.drop_step()
             return .Some(Made { kept: move kept, columns, ..Made.nothing(missing) })
         }
+        if missing.steps[0] is .Orders(id) {
+            let place = missing.lines.find_index({ line => line.id == id }) ?? 0
+            let orders = orders_of(on, missing.lines[place], mut missing.records, stop)?
+            missing.drop_step()
+            if !missing.steps.any({ step => step is .Orders(_) }) { missing.records.clear() }
+            return .Some(Made { orders: [orders], ..Made.nothing(missing) })
+        }
         missing.begin_round(on)
         if stop.is_asked() { fail Unmade.Stopped }
     }
@@ -167,7 +179,7 @@ fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.writ
         missing.round.sweeps.truncate(waiting - 1)
         return .Some(Made.nothing(missing))
     }
-    .Some(missing.end_round(on, stop)?)
+    .Some(missing.end_round(on)?)
 }
 priv fn Missing.drop_step(mut missing: Missing) { missing.steps = [step.clone() for step in missing.steps.view_of()[1..]] }
 priv fn held_beside(on: record.file.Recording, due: [ColumnsDue]) -> record.hour.Kept needs { record.file.Reading, std.tasks.Tasks } {
@@ -275,21 +287,19 @@ priv fn unmade_of(run: u32, why: record.write.NotWritten) -> Unmade {
 }
 
 /// Works out what the runs hand on to each other for the datasets at hand, now that all their findings are there.
-priv fn Missing.end_round(mut missing: Missing, on: record.file.Recording, stop: record.write.Stop) -> Made needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+priv fn Missing.end_round(mut missing: Missing, on: record.file.Recording) -> Made needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     missing.pull_in()
     let kept = record.hour.Kept.nothing()
     let datasets = missing.round.datasets.clone()
     join_logs(on, kept, missing.lines, datasets, mut missing.round.found)
     let entries = Entries.nothing()
     let unsure = entered(on, kept, missing.lines, missing.round.found, datasets, mut entries) catch { why => fail Unmade.At(why) }
-    let orders: Vec<facts.all.LineFacts> = if missing.lacks_orders && datasets.any({ dataset => dataset.goes_by_orders() }) { orders_of(on, missing.lines, stop)? } else { [] }
-    if !orders.is_empty() { missing.lacks_orders = false }
     let tenures: Vec<facts.shared.Tenures> = if missing.round.tenures { tenures_of(missing.round.found, missing.lines) } else { [] }
     let later: Vec<facts.all.Finding> = []
     for step in missing.steps { if step is .Datasets(own) { later.append_copy(findings_of(own)) } }
     let Round { found, swept, .. } = std.mem.replace(mut missing.round, Round.none())
     missing.lend(found, swept, later)
-    Made { found: move found, swept: move swept, datasets, entries: move entries, unsure, tenures: move tenures, orders: move orders, ..Made.nothing(missing) }
+    Made { found: move found, swept: move swept, datasets, entries: move entries, unsure, tenures: move tenures, ..Made.nothing(missing) }
 }
 priv fn entered(on: record.file.Recording, kept: record.hour.Kept, lines: Vec<record.hour.Line>, found: Vec<facts.all.Found>, datasets: [facts.all.Dataset], mut entries: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } { Ground { on, kept, lines, found }.enter(datasets, mut entries)? }
 /// Datasets that would come later and go by nothing but what is at hand come along when something was swept: then nobody needs a copy.
@@ -327,7 +337,7 @@ pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
     }
     for own in swept { if !campaign.swept.contains(own) { campaign.swept.push(own) } }
     if !tenures.is_empty() { campaign.take_tenures(move tenures) }
-    if !orders.is_empty() { campaign.take_orders(move orders) }
+    for own in move orders { campaign.take_orders(move own) }
     if !datasets.is_empty() { campaign.take_entries(datasets, move entries, unsure) }
     campaign.wants.trouble = .None
     campaign.wants.made += 1

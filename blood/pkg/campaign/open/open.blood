@@ -9,11 +9,11 @@ pub linear struct Campaign {
     pub histories: record.hour.Histories
     /// The histories that hold hours, in the order of their last runs.
     pub lines: Vec<record.hour.Line>
-    /// What belongs to a line as a whole: first what is said while nothing is known, then that of each line. `has_tenures`,
-    /// `has_orders`: that part of it was made in this state of the campaign.
+    /// What belongs to a line as a whole: first what is said while nothing is known, then that of each line. `has_tenures`: that part of it was
+    /// made in this state of the campaign. `orders`: for which lines the other one was.
     of_lines: Vec<facts.all.LineFacts>
     has_tenures: bool
-    has_orders: bool
+    orders: Vec<OrdersHeld>
     /// Columns that stay in memory for as long as their page is shown, and which they are.
     kept: record.hour.Kept
     shelf: Shelf
@@ -51,9 +51,10 @@ struct Player { run: u32, first: i32, slot: Option<u32> }
 /// Which columns are held, for which runs: each column for all of these runs.
 struct Shelf { columns: Vec<record.file.Column>, runs: Vec<u32> }
 /// What the pages want. `before`: the page that was shown before this one. `lacking`: whose names need parts of the game's files that are
-/// not read yet. `again`: those of `unsure` that are to be tried once more.
-struct Wants { shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
-fn Wants.nothing() -> Wants { Wants { shown: [], before: [], others: [], lacking: [], again: [], trouble: .None, made: 0, left: 0 } }
+/// not read yet. `again`: those of `unsure` that are to be tried once more. `line`: the history that is shown, by its id, once somebody has said
+/// which (`Campaign.show_line`).
+struct Wants { line: Option<u64>, shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
+fn Wants.nothing() -> Wants { Wants { line: .None, shown: [], before: [], others: [], lacking: [], again: [], trouble: .None, made: 0, left: 0 } }
 
 /// Why a recording does not open, or a dataset cannot be made ready. `Run`: what a run holds was needed and could not be read.
 pub enum NotOpened { File(record.file.NotOpened), Line(record.hour.NoLine), Run { run: u32, why: record.file.Refused } }
@@ -94,7 +95,7 @@ fn Campaign.new(move recording: record.file.Recording, move histories: record.ho
     let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in recording.runs]
     let state = state_of(recording.container.revision(), lines, 0)
     Campaign {
-        recording: move recording, histories: move histories, lines: move lines, of_lines: [nothing_of_a_line()], has_tenures: false, has_orders: false, kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
+        recording: move recording, histories: move histories, lines: move lines, of_lines: [nothing_of_a_line()], has_tenures: false, orders: [], kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
         entries: [], places: Map.new(), unsure: [], joins: std.BTreeMap.new(), choices: [], told: [], wants: Wants.nothing(), state, renewed: 0, moves: 0
         coming: [], came_from: 0, anew_from: std.i32.MIN
     }
@@ -129,8 +130,9 @@ fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u
 pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let fresh: Vec<facts.all.Dataset> = []
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
-    if fresh.is_empty() { return }
-    let missing = campaign.missing_for([fresh], [])
+    let orders = campaign.orders_due(datasets)
+    if fresh.is_empty() && orders.is_empty() { return }
+    let missing = campaign.missing_for([fresh], [], orders)
     let never = record.write.Stop.new()
     loop {
         let piece = try next_piece(campaign.recording, mut missing, never)

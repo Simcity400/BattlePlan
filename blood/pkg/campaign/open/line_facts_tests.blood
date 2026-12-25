@@ -1,7 +1,7 @@
 /// What is known of a line as a whole, when it is made, and what becomes of it. That the orders are the right ones is compared with the Rust app.
 namespace campaign.open
 
-priv fn why_no_orders(opened: Campaign) -> Option<str> { if opened.of_line(0).commands.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }
+priv fn why_no_orders(opened: Campaign) -> Option<str> { if opened.of_line(0).played.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }
 
 test "the orders of players are read once a page goes by them, and until then nobody says who held what" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
@@ -11,43 +11,98 @@ test "the orders of players are read once a page goes by them, and until then no
         defer unpacker.close()
         let opened = Campaign.open("made.battleplan", [.ProductionLines], mut unpacker)?
         defer opened.close()
-        assert opened.has_tenures && !opened.has_orders && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
+        assert opened.has_tenures && !opened.has_orders(0) && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
         opened.prepare([.CampaignClock])?
-        assert opened.has_tenures && opened.has_orders && why_no_orders(opened) is .None
+        assert opened.has_tenures && opened.has_orders(0) && why_no_orders(opened) is .None
         // Another dataset of players finds them there.
-        let missing = opened.missing_for([[.ClockChanges]], [])
-        assert !missing.lacks_orders
+        assert opened.orders_due([.ClockChanges]).is_empty()
         // A film has them too, and what is let go of is read again.
         let never = record.write.Stop.new()
         let hand = Hand.open(opened.known(), never)?
         let film = opened.apart(move hand)?
         defer film.close()
-        assert film.has_orders && why_no_orders(film) is .None && film.is_ready(.CampaignClock)
+        assert film.has_orders(0) && why_no_orders(film) is .None && film.is_ready(.CampaignClock)
         opened.release(true)
-        assert !opened.has_orders && !opened.is_ready(.CampaignClock) && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
+        assert !opened.has_orders(0) && opened.orders_due([.CampaignClock]) == [opened.lines[0].id] && why_no_orders(opened) == .Some(facts.shared.NO_COMMANDS)
         opened.prepare([.CampaignClock])?
         assert why_no_orders(opened) is .None
         opened.choose_joins(std.BTreeMap.new())?
-        assert !opened.has_orders && !opened.has_tenures
+        assert !opened.has_orders(0) && !opened.has_tenures
     }
 }
 
-test "orders go over to the campaign that takes the place of this one only when nothing was recorded since" {
-    let alike = Alike { runs: [1], placed: [1], histories: true, ends: false }
-    assert alike.keeps(.ProductionLines) && !alike.keeps(.CampaignClock) && !alike.keeps(LOSSES)
+test "orders go over to the campaign that takes the place of this one only for the lines that stayed as they were" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let never = record.write.Stop.new()
+        for (change, comes) in [("nothing", true), ("a packet", false), ("a run", false)] {
+            let old = Campaign.start(Opening { path: "made.battleplan", joins: std.BTreeMap.new() }, never)?
+            defer old.close()
+            old.want([.CampaignClock], [])
+            old.prepare([.CampaignClock])?
+            let known = old.known()
+            if change == "a packet" { known.orders[0].packets += 1 }
+            if change == "a run" { for run in mut known.runs { run.at.through += 1; run.ended = false } }
+            let newer = Campaign.start_again(known, never)?
+            assert newer.orders_due([.CampaignClock]).is_empty() == comes && !newer.has_orders(0)
+            let before = old.change_to(move newer)
+            assert old.has_orders(0) == comes && (why_no_orders(old) is .None) == comes && (old.readiness(.CampaignClock) == .Ready) == comes
+            before.close()
+        }
+    }
+}
+
+test "a page waits for the orders of its own history alone, and nothing else on it waits for them" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("made.battleplan", file)?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
-        for same in [true, false] {
-            let old = Campaign.open("made.battleplan", [.CampaignClock], mut unpacker)?
-            defer old.close()
-            // It has made its own tenures and leaves the orders to the open one.
-            let newer = Campaign.open("made.battleplan", [.ProductionLines], mut unpacker)?
-            defer newer.close()
-            newer.take_line_facts(mut old, same)
-            assert newer.has_tenures && newer.has_orders == same && why_no_orders(newer) is .None && why_no_orders(old) is .Some(_)
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let second = opened.lines[0].clone()
+        second.id += 1
+        opened.lines.push(second)
+        opened.want([.CampaignClock, .ProductionLines], [])
+        let main = opened.first_line()
+        // Nobody has said which history is shown: the one that the app opens with comes first.
+        assert opened.orders_due([.CampaignClock]) == [opened.lines[main].id, opened.lines[1 - main].id] && opened.orders_due([.ProductionLines]).is_empty()
+        opened.show_line(1 - main)
+        assert opened.orders_due([.CampaignClock]) == [opened.lines[1 - main].id]
+        let (missing, never) = (opened.missing(), record.write.Stop.new())
+        let ready: Vec<(bool, bool)> = []
+        loop {
+            let piece = make(opened.recording, mut missing, never)?
+            let .Some(own) = move piece else { break }
+            assert opened.take(move own)
+            ready.push((opened.readiness(.ProductionLines) == .Ready, opened.readiness(.CampaignClock) == .Ready))
+        }
+        // The other dataset is there before the orders are.
+        assert ready.contains((true, false)) && ready[ready.len() - 1] == (true, true) && !ready.contains((false, true))
+        assert opened.has_orders(1 - main) && !opened.has_orders(main) && opened.progress() == .Settled && missing.records.is_empty()
+        opened.show_line(main)
+        assert opened.readiness(.CampaignClock) == .Making && opened.readiness(.ProductionLines) == .Ready && opened.missing().left() == 1
+    }
+}
+
+test "an hour that the orders of a running recording have not reached is refused as one behind the recording is" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [.CampaignClock], mut unpacker)?
+        defer opened.close()
+        let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+        assert first < last
+        opened.of_lines[1].played.awaited = [(last, last)]
+        let board = Board.nothing()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions.of([.CampaignClock]) }])
+        for (hour, is_refused) in [(last - 1, false), (last, true), (first, false)] {
+            assert opened.turn(0, PageHour { hour }, mut board) == .Answered
+            let said: str = if board.shown(7).body is .Failed { failure, .. } { failure.detail.clone() } else { "" }
+            assert said == (if is_refused { "Hours after ${last - 1} are not recorded yet" } else { "" })
         }
     }
 }

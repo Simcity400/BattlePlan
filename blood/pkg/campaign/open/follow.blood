@@ -23,6 +23,7 @@ pub struct Known {
     wants: Wants
     renewed: u64
     has_tenures: bool
+    orders: Vec<OrdersHeld>
 }
 /// In a frame: some microseconds. Ask again after `take` and `change_to`.
 pub fn Campaign.known(campaign: Campaign) -> Known {
@@ -30,7 +31,7 @@ pub fn Campaign.known(campaign: Campaign) -> Known {
         path: campaign.recording.container.path.clone(), revision: campaign.recording.container.revision(), damaged_roots: campaign.recording.container.damaged_roots
         campaign: campaign.campaign_id(), joins: campaign.joins.clone(), runs: seen_runs(campaign.recording), swept: campaign.swept.clone()
         lines: [line.id for line in campaign.lines], made: [dataset for dataset in campaign.wants.every() if campaign.is_ready(dataset)]
-        columns: campaign.shelf.columns.clone(), wants: campaign.wants.clone(), renewed: campaign.renewed, has_tenures: campaign.has_tenures
+        columns: campaign.shelf.columns.clone(), wants: campaign.wants.clone(), renewed: campaign.renewed, has_tenures: campaign.has_tenures, orders: campaign.orders.clone()
     }
 }
 /// All that the pages want or wanted last, each once.
@@ -71,8 +72,9 @@ pub fn look(known: Known) -> News needs { record.file.Reading } {
 /// Whether a run is still being written, so that it is worth looking again and again.
 pub fn Campaign.is_live(campaign: Campaign) -> bool { campaign.recording.runs.any({ run => !run.directory.finished }) }
 
-/// What the campaign that is open will bring along when this one takes its place. `tenures`: those of all lines, as they are now.
-struct Coming { made: Vec<facts.all.Dataset>, swept: Vec<facts.all.Finding>, columns: Vec<record.file.Column>, same: Alike, tenures: bool = false }
+/// What the campaign that is open will bring along when this one takes its place. `tenures`: those of all lines, as they are now. `orders`: of which
+/// lines what the players ordered stays as it is.
+struct Coming { made: Vec<facts.all.Dataset>, swept: Vec<facts.all.Finding>, columns: Vec<record.file.Column>, same: Alike, tenures: bool = false, orders: Vec<OrdersHeld> = [] }
 /// How much two states of a campaign have in common. `runs`: those that tell the same. `placed`: those among them that stand where they stood
 /// in the file; columns are held by their places. `histories`: every history is there as before, but that its last run may have grown.
 /// `ends`: not even that.
@@ -98,8 +100,19 @@ fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [record.
     }
     Alike { runs, placed, histories, ends: histories && ends }
 }
-/// Whether what a dataset brings along is the same in both. Where it goes by findings or by the orders of the line, the last run counts as well.
-fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty() && !dataset.goes_by_orders()) }
+/// Whether what a dataset brings along is the same in both. Where it goes by findings, the last run counts as well.
+fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty()) }
+/// Those of some orders that are the same in a newer campaign: no run of their line is another one, and no packet has come to it.
+priv fn Campaign.same_orders(newer: Campaign, orders: [OrdersHeld], runs: Vec<u32>) -> Vec<OrdersHeld> {
+    let same: Vec<OrdersHeld> = []
+    if newer.told.is_empty() { return same }
+    for held in orders {
+        let .Some(at) = newer.lines.find_index({ line => line.id == held.line }) else { continue }
+        if !newer.lines[at].stretches.all({ stretch => runs.contains(stretch.run) }) { continue }
+        if campaign.content.packets_of(newer.recording, newer.lines[at], newer.told[0].records.records.controls) == held.packets { same.push(held) }
+    }
+    same
+}
 /// Whether a dataset need not be made for the newer campaign, because the open one has it, or cannot be made yet: a finding that stands in
 /// no file comes only with the change, and copying it before would cost a frame.
 fn Campaign.comes_along(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
@@ -118,9 +131,11 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     let swept: Vec<facts.all.Finding> = []
     for (run, finding) in known.swept { if same.runs.contains(run) && !swept.contains(finding) { swept.push(finding) } }
     campaign.shelf = Shelf { columns: known.columns.clone(), runs: same.placed.clone() }
-    campaign.coming.push(Coming { made: known.made.clone(), swept, columns: known.columns.clone(), tenures: known.has_tenures && same.ends, same })
+    let orders = campaign.same_orders(known.orders, same.runs)
+    campaign.coming.push(Coming { made: known.made.clone(), swept, columns: known.columns.clone(), tenures: known.has_tenures && same.ends, same, orders })
     campaign.renewed = known.renewed
     campaign.wants.lacking = known.wants.lacking.clone()
+    campaign.wants.line = known.wants.line
     campaign.wants.shown = known.wants.shown.clone()
     campaign.wants.before = known.wants.before.clone()
     campaign.wants.others = known.wants.others.clone()
@@ -155,7 +170,8 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.came_from = old.state
     campaign.anew_from = if is_older { std.i32.MIN } else { first_other_hour(before, now) }
     campaign.coming.clear()
-    // The user may have gone to another page meanwhile.
+    // The user may have gone to another page or history meanwhile.
+    campaign.wants.line = old.wants.line
     campaign.wants.shown = old.wants.shown.clone()
     campaign.wants.before = old.wants.before.clone()
     campaign.wants.others = old.wants.others.clone()
@@ -265,7 +281,8 @@ pub fn Campaign.apart(campaign: Campaign, move hand: Hand) -> Campaign needs { s
     own.told = campaign.told.clone()
     own.of_lines = campaign.of_lines.clone()
     own.has_tenures = campaign.has_tenures
-    own.has_orders = campaign.has_orders
+    own.orders = campaign.orders.clone()
+    own.wants.line = campaign.wants.line
     own.renewed = campaign.renewed
     own.wants.lacking = campaign.wants.lacking.clone()
     own.enter_state()

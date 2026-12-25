@@ -59,6 +59,71 @@ test "a jump of the clock between two hours of play makes the totals unknown for
     assert units_of(apm(played, at_hour(104), 103, .LeftOut))[1] == 13
 }
 
+test "hours that the orders have not reached yet are refused by name while the run is written, and the lines end before them" {
+    for (evening, through) in [(Evening { orders: [4, 5, 6, 7] }, 104i32), (Evening { orders: [] }, 100)] {
+        let commands = facts.shared.Commands.of(!evening.orders.is_empty(), [session_of(evening)], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }])
+        commands.still_written([(101, 110)])
+        let played = Played.of(commands)
+        for hour in [through + 1, 110] {
+            for answer in [apm(played, at_hour(hour), 101, .LeftOut), player_apm(played, at_hour(hour), 101, .LeftOut), clock(played, at_hour(hour), 101), clock_changes(played, at_hour(hour), 101)] {
+                assert answer.missing is .Some(why) && why.why == "Hours after $through are not recorded yet" && answer.held.holds(hour) && !answer.held.holds(hour - 1)
+            }
+        }
+        assert apm(played, at_hour(111), 101, .LeftOut).missing is .None || evening.orders.is_empty()
+        for shift in [Option<u32>.None, .Some(0)] {
+            let out = facts.kit.Points.new(101, 110, shift)
+            put_apm_lines(played, 101, 101, 110, .LeftOut, .Game, mut out)
+            assert out.standing().is_empty() && out.lights.len() == 1 && out.lights[0].light == .Lit
+            if evening.orders.is_empty() { assert out.keys.is_empty(); continue }
+            if shift is .None { assert out.changes[0][out.changes[0].len() - 1] == facts.kit.Change { hour: through + 1, reading: .Absent } }
+        }
+        if !evening.orders.is_empty() { assert units_of(apm(played, at_hour(104), 101, .LeftOut))[1] == 22 }
+    }
+    // Once the run has ended nothing more will come, and the hours are gaps.
+    let ended = played_on(Evening { orders: [4, 5] })
+    assert ended.reached(103) is .None && said_beside(apm(ended, at_hour(103), 101, .LeftOut), ORDERS) == APM_GAP
+}
+
+/// What an hour adds, for each of 400 in which Anna plays Germany and Ben comes in the middle of hour 120 and leaves in that of hour 300.
+priv fn long_evening() -> facts.shared.Commands {
+    let quiet: Vec<u64> = [if at % 90 == 7 { 3 } else { 0 } for at in 0u64..400]
+    let session = session_of(Evening { orders: quiet })
+    let (from, to) = (19 * HOUR_LONG + 100, 199 * HOUR_LONG + 300)
+    let own = facts.shared.HourOrders { hour: 150, counts: facts.shared.OrderCounts { orders: 2 }, incomplete: false }
+    let seen = facts.shared.Observation { at: from, end: to, country: 2, player: 8, tag: .Some("ITA"), name: .Set("Ben"), counts: [own] }
+    session.actors.push(facts.shared.ActorTimeline { actor: 2, player_id: "ben", observations: [seen] })
+    session.spans[59].complete = false
+    facts.shared.Commands.of(true, [session], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5)), (400, .Ok(6))] }, facts.shared.CountryPlaces { country: 2, from: [(101, .Ok(9)), (200, .Err("away"))] }])
+}
+test "an entry stands only where something changes, and every hour between two of them is told" {
+    let played = Played.of(long_evening())
+    let (anna, ben) = (played.countries[0].clone(), played.countries[2].clone())
+    assert [lane.slot for lane in played.countries] == [5u32, 6, 9] && anna.stays.len() < 20 && ben.stays.len() < 10
+    // Hour 160 is not whole.
+    for (hour, ticks, orders, there) in [(130i32, 30u64 * HOUR_LONG, 3u32, 30u32), (250, 150 * HOUR_LONG, 6, 150), (399, 299 * HOUR_LONG, 12, 299), (450, 299 * HOUR_LONG, 12, 299)] {
+        let own = played.at(anna, hour)
+        assert own.running == ticks && own.present == ticks && own.orders == orders && own.there == there && own.measured == there && own.incomplete == (if hour < 160 { 0 } else { 1 })
+    }
+    assert played.at(ben, 119).there == 0 && played.at(ben, 120).running == 300 && played.at(ben, 130).running == 300 + 10 * HOUR_LONG && played.at(ben, 199).orders == 2
+    assert played.at(ben, 500).hour == 199 && played.at(ben, 500).there == 80
+    assert played.comes(ben, 101) is .Some(came) && came.0 == 120
+    assert played.comes(ben, 125) is .Some(first) && first.0 == 125 && played.comes(ben, 200) is .None && played.comes(anna, 300) is .Some(own) && own.0 == 300
+    // Without a slot he is there until he leaves.
+    assert [(own.first, own.last) for own in played.unplaced] == [(200i32, 300i32)]
+    // The lines say in every hour what the rows of that hour alone say.
+    let out = facts.kit.Points.new(101, 500, .None)
+    put_apm_lines(played, 101, 101, 500, .LeftOut, .Game, mut out)
+    for hour in [101i32, 102, 119, 120, 121, 159, 160, 161, 199, 200, 399, 400, 500] {
+        let short = facts.kit.Points.new(hour, hour, .None)
+        put_apm_lines(played, 101, hour, hour, .LeftOut, .Game, mut short)
+        for key in [5u64, 6, 9] {
+            let row = apm(played, at_hour(hour), hour, .LeftOut).keys.find_index({ own => own.high == key })
+            let line = if short.places.get_cloned(key) is .Some(at) { short.drawn[at.to_u64()].now } else { facts.kit.Reading.Absent }
+            assert (line == .Absent) == (row is .None)
+        }
+    }
+}
+
 /// The last point of the line that is drawn from hour 101 on.
 priv fn last_point(played: Played, last: i32, axis: Axis) -> (i64, str) {
     let out = facts.kit.Points.new(101, last, .None)

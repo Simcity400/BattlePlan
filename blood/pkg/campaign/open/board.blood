@@ -118,7 +118,7 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
     }
     if is_other {
         board.is_laid = false
-        board.plan(campaign, own)
+        board.plan(campaign, line)
         board.ahead_for = .None
     }
     board.line = own.id
@@ -149,7 +149,7 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
         }
     }
     board.did.made = board.count - versions
-    board.settle(own, now)
+    board.settle(own, campaign.of_line(line), now)
     board.show(campaign, own, now)
     board.now = now
     board.moves = campaign.moves
@@ -198,8 +198,8 @@ priv fn Board.pass_to(mut board: Board, now: PageHour) {
 /// kept by its place.
 ///
 /// Whether a table has lines is asked here, so not in every hour.
-priv fn Board.plan(mut board: Board, campaign: Campaign, line: record.hour.Line) needs { facts.kit.Content } {
-    let asks: Vec<facts.all.Questions> = [at_hours_of(widget.ask, line) for widget in board.widgets]
+priv fn Board.plan(mut board: Board, campaign: Campaign, line: u64) needs { facts.kit.Content } {
+    let asks: Vec<facts.all.Questions> = [at_hours_of(widget.ask, campaign.lines[line]) for widget in board.widgets]
     let (all, places) = facts.all.joined(asks)
     let rows = places_from(all.rows, board.asked.rows)
     let lines = places_from(all.lines, board.asked.lines)
@@ -210,10 +210,10 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: record.hour.Line)
         board.widgets[at].places = facts.all.Places { rows: [rows[place] for place in own.rows], lines: [lines[place] for place in own.lines], pages: [pages[place] for place in own.pages], spans: [spans[place] for place in own.spans] }
     }
     board.asked = facts.all.Questions { rows: laid(all.rows, rows), lines: laid(all.lines, lines), pages: laid(all.pages, pages), spans: laid(all.spans, spans) }
-    let of_rows: Vec<Readiness> = [campaign.readiness_for(own.dataset, false) for own in board.asked.rows]
-    let of_lines: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.lines]
-    let of_pages: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.pages]
-    let of_spans: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.spans]
+    let of_rows: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, false) for own in board.asked.rows]
+    let of_lines: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.lines]
+    let of_pages: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.pages]
+    let of_spans: Vec<Readiness> = [campaign.readiness_for(line, own.dataset, true) for own in board.asked.spans]
     board.rows = slots_for(board.rows, of_rows)
     board.lines = slots_for(board.lines, of_lines)
     board.pages = slots_for(board.pages, of_pages)
@@ -319,14 +319,17 @@ priv fn has_steps_of(own: facts.all.GivenLines, other: facts.all.GivenLines) -> 
 }
 
 /// Says of each question whether it has an answer, and for how long all of it stays as it is.
-priv fn Board.settle(mut board: Board, line: record.hour.Line, now: PageHour) {
+priv fn Board.settle(mut board: Board, line: record.hour.Line, of_line: facts.all.LineFacts, now: PageHour) {
     let held = record.hour.Held.EVER
     for at in 0..board.rows.len() {
         let hour = board.asked.rows[at].hour
         let answer: view facts.kit.Answer = board.given.of[at].answer
         if hour is .None { held = held.and(within(answer.held, now.hour, line)) }
         board.rows[at].version = answer.version
-        board.rows[at].body = first_of(board.rows[at].fault, absence(line, hour, now.hour, false), told(answer.missing))
+        // The orders of players come behind the hours that they were given in.
+        let reached = of_line.reached(board.asked.rows[at].dataset, hour ?? now.hour)
+        let otherwise = if reached is .Some(through) { not_recorded_yet(through) } else { told(answer.missing) }
+        board.rows[at].body = first_of(board.rows[at].fault, absence(line, hour, now.hour, false), otherwise)
     }
     for at in 0..board.lines.len() {
         let hour = board.asked.lines[at].hour
@@ -381,9 +384,10 @@ priv fn absence(line: record.hour.Line, own: Option<i32>, hour: i32, over_time: 
         .At(_) => .None
         .Gap(gap) => if over_time { .None } else { .Some(.NotRecorded { reason: .Some(value.missing.Missing.whole(gap.reason)), span: .Some(value.body.Span { first: gap.first, last: gap.last }) }) }
         .Outside { first, last } => .Some(.OutsideRecording { covers: .Some(value.body.Span { first, last }) })
-        .Beyond { through } => .Some(.Failed { failure: value.body.Failure { reason: .None, detail: "Hours after $through are not recorded yet" }, retry: .Local })
+        .Beyond { through } => .Some(not_recorded_yet(through))
     }
 }
+priv fn not_recorded_yet(through: i32) -> value.body.Body { .Failed { failure: value.body.Failure { reason: .None, detail: facts.shared.hours_after(through) }, retry: .Local } }
 priv fn told(missing: Option<value.missing.Missing>) -> value.body.Body { if missing is .Some(why) { .NotRecorded { reason: .Some(why.clone()), span: .None } } else { .Picture } }
 priv fn not_over_time(dataset: facts.all.Dataset) -> value.body.Body {
     let own = dataset.descriptor()

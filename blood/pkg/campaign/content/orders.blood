@@ -9,19 +9,39 @@ const COUNTRIES_AWAY: str = "Countries were not available at this hour"
 const COUNTRIES_UNREAD: str = "Countries could not be read from the recording"
 const STOPPED: str = "the reading was stopped"
 
+/// The hours of a line's runs that are still being written: their orders may come yet.
+priv fn open_hours(on: record.file.Recording, line: record.hour.Line) -> Vec<(i32, i32)> { [(stretch.first, stretch.last) for stretch in line.stretches if is_open(on, stretch.run)] }
+priv fn is_open(on: record.file.Recording, run: u32) -> bool { if on.run(run) is .Some(own) { !own.directory.finished } else { false } }
+/// The same line's orders where the recorder's records cannot be read. `why`: what is said then.
+pub fn unread_commands(on: record.file.Recording, line: record.hour.Line, why: str) -> facts.shared.Commands {
+    let commands = facts.shared.Commands.none("Command index could not be read: $why")
+    commands.still_written(open_hours(on, line))
+    commands
+}
+/// How many packets of orders there are of a line's runs. While it stays the same and no run grew, so do the orders.
+pub fn packets_of(on: record.file.Recording, line: record.hour.Line, controls: [record.records.Control]) -> u64 {
+    let branches: Vec<u64> = []
+    for stretch in line.stretches { if branch_of(on, stretch.run) is .Some(branch) && !branches.contains(branch) { branches.push(branch) } }
+    let count: u64 = 0
+    for control in controls { if control is .PlayerCommands { packet, .. } && branches.contains(packet.head.branch) { count += 1 } }
+    count
+}
+
 /// The orders of a line. Every packet is unpacked for it, so it can take as long as reading several runs: beside the frames, once a line.
 /// `records`: what the campaign read of itself at its opening. After `stop` was asked it says so in place of the orders.
 pub fn commands_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, records: record.session.RecordedCampaign, stop: record.write.Stop) -> facts.shared.Commands needs { record.file.Reading, std.tasks.Tasks } {
     let pieces = pieces_of(on, line, records.records.branches)
     let fallback: u64 = if line.stretches.is_empty() { 0 } else { branch_of(on, line.stretches[line.stretches.len() - 1].run) ?? 0 }
     let index = record.spool.commands.index_line(records.records.sessions, records.records.controls, pieces, fallback, { => if stop.is_asked() { fail refusal(STOPPED.clone()) } }) catch {
-        record.Invalid { why } => return facts.shared.Commands.none("Command index could not be read: $why")
-        content.Refused { why } => return facts.shared.Commands.none("Command index could not be read: $why")
+        record.Invalid { why } => return unread_commands(on, line, why)
+        content.Refused { why } => return unread_commands(on, line, why)
     }
     let countries: std.BTreeSet<u32> = std.BTreeSet.new()
     for timeline in index.timelines { for player in timeline.players { for seen in player.seen { if seen.actor.country != 0 { let _ = countries.insert(seen.actor.country) } } } }
     let places = places_of(on, kept, line, countries.to_vec_cloned())
-    facts.shared.Commands.of(index.recorded, [session_of(timeline) for timeline in index.timelines], places)
+    let commands = facts.shared.Commands.of(index.recorded, [session_of(timeline) for timeline in index.timelines], places)
+    commands.still_written(open_hours(on, line))
+    commands
 }
 
 // The pieces of the line
