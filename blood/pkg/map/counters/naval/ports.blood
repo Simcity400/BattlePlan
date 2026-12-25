@@ -103,11 +103,18 @@ fn PortWindows.renew(mut ports: PortWindows) {
 }
 fn PortWindows.is_running(ports: PortWindows) -> bool { ports.are_tiles_running || ports.view_.is_running() }
 
+/// Whether the picture has counters of ships at all, at sea or in port.
+fn has_ship_counters(made: map.layers.counters.Made, defines: map.counters.land.CounterDefines, mode: map.modes.Visibility, camera: map.base.Camera) -> bool {
+    map.counters.land.shows_units(defines, mode, camera, if made.countries is .Some(countries) { countries.at_peace_conference } else { false })
+}
+
 /// Works out which naval bases have an icon and what lies in them, unless that stands. No column is read.
 priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.layers.counters.Made, still: map.counters.base.Counters, defines: map.counters.land.CounterDefines, mut canvas: Canvas) {
     let mode = now.options.mode.shows()
     let is_shown = mode.province_icons && map.counters.land.is_near(now.camera, defines.naval_base_cutoff)
-    let forces: Option<view SeaForces> = if now.options.overlay.ports { made.naval_forces } else { .None }
+    // A mode without counters of units, as that of resources, shows the bases but no ships in them.
+    let shows_ports = now.options.overlay.ports && has_ship_counters(made, defines, mode, now.camera)
+    let forces: Option<view SeaForces> = if shows_ports { made.naval_forces } else { .None }
     // Without the list of bases nobody knows which provinces have one, and so none has a window, also where nobody asks for the ships in them.
     let is_cut = made.naval_forces is .Some(own) && !own.are_bases_whole
     if is_shown && is_cut {
@@ -121,7 +128,7 @@ priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.laye
     }
     let key = LaidPorts {
         countries: made.versions[0], relations: made.versions[1], forces: made.versions[9], installations: made.versions[10], picked: now.picked.version, world: now.world.version(), is_strategic: mode.priorities == .StrategicNavy
-        shows_ports: now.options.overlay.ports
+        shows_ports
     }
     let stands = ports.laid == .Some(key)
     if !stands {

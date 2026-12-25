@@ -52,7 +52,7 @@ test "factions, players and ideologies colour whole countries" {
     // A faction without a row of its own counts as none.
     assert seen(own.country, 2) == (13, 0x33_3333, 127)
 
-    let players = MadeTable { table: .Players, fields: ["country", "name", "ordinal"], rows: [row(5, [.Number(2), .Text("x"), .Number(0)])] }
+    let players = MadeTable { table: .Players, fields: ["country", "name", "user", "ordinal"], rows: [row(5, [.Number(2), .Text("x"), .Text(""), .Number(0)])] }
     let led = paint(.Players, [players], .None)?
     assert seen(led.country, 2) == (13, 0x00_ff00, 255) && seen(led.country, 3).2 == 102 && seen(led.country, 1).2 == 102
     let viewer_area = led.country.areas[led.country.area_of[1].to_u64()]

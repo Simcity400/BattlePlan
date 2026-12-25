@@ -178,14 +178,14 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     view_.close(mut ring)
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
-/// Reads what only the whole line tells, for the country that the hour is seen through. Not the raids: their windows come with M22.
+/// Reads what only the whole line tells, for the country that the hour is seen through.
 priv fn read_line(bench: Bench, asked: Scripted, on: record.file.Recording, mut memory: map.view.Held, line: record.hour.Line, hour: i32, world: map.world.World, options: map.layers.run.MapOptions, mut out: Out) needs { All } fails { Broken } {
     let slot = map.view.HourSlot.new(memory.history)
     turned(on, memory, line, hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 1800.0f32, target: .None }, ground: everywhere_in(bench.basis), world }, mut slot)?
     let countries: Vec<u32> = if slot.layers.slot(.Viewer) is .Some(own) && !own.out.viewer.is_empty() { [own.out.viewer[0].ours] } else { [] }
     let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
     let moves = rules.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
-    let news = memory.read_line(on, map.view.LineAsk { line, basis: bench.basis, facts: .Some(asked.facts), moves: .Some(moves), countries })
+    let news = memory.read_line(on, map.view.LineAsk { line, basis: bench.basis, facts: .Some(asked.facts), moves: .Some(moves), world: .Some(world), countries })
     if memory.take(news) is .None { fail Broken { why: "a line was read for another state" } }
     out.lines("line", memory.told())
 }
@@ -231,6 +231,7 @@ priv fn tell_icons(of: Still, view_: map.view.View, over: Over, mut out: Out, pl
     let lines: Vec<str> = []
     over.painter.notes({ spot => of.bench.basis.interface.path(spot) }).for_each { reason, count => lines.push("$reason ($count)") }
     for own in over.marks.warnings() { lines.push(own.clone()) }
+    over.canvas.notes.for_each { reason, count => lines.push("raids: $reason ($count)") }
     for own in over.labels.warnings() { lines.push(own.clone()) }
     out.lines("$place icons", lines)
 }

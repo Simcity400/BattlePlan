@@ -1,4 +1,4 @@
-/// The game's icons over the ground of a still: bases, marks of the mode, names of towns, counters, in the order of the live map (M23, `map.input.Overlay`,
+/// The game's icons over the ground of a still: bases, marks of the mode, raids, agents, names of towns, counters, in the order of the live map (M23, `map.input.Overlay`,
 /// which takes the place of this file once both lie in one tree).
 namespace parity_m2
 
@@ -7,6 +7,9 @@ linear struct Over {
     counters: map.counters.base.CountersView
     marks: map.names.ModeIconsShown
     labels: map.names.LabelsShown
+    raids: map.raids.RaidWindows
+    intel: map.raids.IntelWindows
+    canvas: map.raids.RaidCanvas
     walk: map.gui.files.Walk
     chosen: map.counters.base.Chosen
 }
@@ -14,7 +17,8 @@ fn Over.open(given: map.view.MapGiven, card: wgpu.Card) -> Over needs { All } fa
     let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
     let painter = map.gui.sprites.Painter.open(card, given.passes, sprites.art, .Bgra8Unorm) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     Over {
-        painter: move painter, counters: map.counters.base.CountersView.new(), marks: map.names.ModeIconsShown.new(), labels: map.names.LabelsShown.new(), walk: map.gui.files.Walk.new()
+        painter: move painter, counters: map.counters.base.CountersView.new(), marks: map.names.ModeIconsShown.new(), labels: map.names.LabelsShown.new()
+        raids: map.raids.RaidWindows.new(), intel: map.raids.IntelWindows.new(), canvas: map.raids.RaidCanvas.new(), walk: map.gui.files.Walk.new()
         chosen: map.counters.base.Chosen.nothing()
     }
 }
@@ -32,6 +36,7 @@ fn Over.lay(mut own: Over, now: OverGiven, seen: map.view.Shown, mut glides: map
     let made = map.layers.counters.Made.of(seen.layers, seen.hour)
     let hour = seen.hour.hour() ?? 0
     own.painter.batch.begin(sprites.art)
+    own.canvas.begin()
     let picture = map.counters.base.CounterPicture {
         world: now.given.world, made, hour, options: now.options, settings: map.counters.land.CounterSettings { by_country: false, nato: now.nato }, camera: seen.camera, admission: seen.admission, viewport: seen.size
         ui_scale: 1.0f32, time: now.seconds, chosen: own.chosen, under: map.counters.base.NOTHING_UNDER, wants_hits: false
@@ -41,7 +46,7 @@ fn Over.lay(mut own: Over, now: OverGiven, seen: map.view.Shown, mut glides: map
     if !now.left_out.counters { own.counters.present(picture, mut glides, mut own.painter.batch) }
     own.painter.batch.done()
 }
-/// The marks of the mode and the names of towns.
+/// The marks of the mode, raids, agents and the names of towns.
 priv fn Over.lay_names(mut own: Over, now: OverGiven, seen: map.view.Shown, made: map.layers.counters.Made, sprites: map.gui.sprites.Sprites) needs { All } {
     let basis = now.given.world.basis()
     let icons = now.given.world.ground_icons() catch { _ => return }
@@ -58,6 +63,16 @@ priv fn Over.lay_names(mut own: Over, now: OverGiven, seen: map.view.Shown, made
     let marks: Option<view map.names.OccupationMarks> = if seen.layers.slot(.OccupationMarks) is .Some(slot) && !slot.out.occupation_marks.is_empty() { .Some(slot.out.occupation_marks[0]) } else { .None }
     let ours = if made.viewer is .Some(viewer) { viewer.ours } else { 0 }
     own.marks.paint(icons, resources, marks, ours, now.options.mode, given, mut own.walk, mut own.painter.batch)
+    let nobody = map.counters.naval.Picked.nothing()
+    let picture = map.counters.naval.Picture {
+        world: now.given.world, options: now.options, settings: map.counters.land.CounterSettings { by_country: false, nato: now.nato }, hour: seen.hour.hour() ?? 0, camera: seen.camera, matrix: seen.matrix
+        admission: seen.admission, viewport: seen.size, ui_scale: 1.0f32, art, picked: nobody, pointed: .None, left: [], time: now.seconds, wants_hits: false
+    }
+    // The Rust app leaves raids out together with the names (scene_content.rs, `omitting`).
+    if !now.left_out.labels && seen.layers.slot(.Scripts) is .Some(slot) && !slot.out.scripts.is_empty() {
+        own.raids.present(picture, slot.out.scripts[0].raid_icons, map.raids.RaidShown {}, mut own.painter.batch, mut own.canvas)
+    }
+    if seen.layers.slot(.IntelIcons) is .Some(slot) && !slot.out.intel_icons.is_empty() { own.intel.present(picture, slot.out.intel_icons[0].icons, mut own.painter.batch, mut own.canvas) }
     if now.left_out.labels { return }
     if seen.layers.slot(.Labels) is .Some(slot) && !slot.out.labels.is_empty() {
         let admission = seen.admission
@@ -105,6 +120,7 @@ fn arrived(bench: Bench, slot: map.view.HourSlot, mut parts: map.world.Parts, mu
     if parts.sprites.is_empty() || parts.land_counters.is_empty() { return false }
     let any = false
     if slot.layers.slot(.Counters) is .Some(own) && !own.out.counters.is_empty() { parts.land_counters[0].want_portraits(own.out.counters[0].looks, bench.basis.interface) }
+    if slot.layers.slot(.IntelIcons) is .Some(own) && !own.out.intel_icons.is_empty() { own.out.intel_icons[0].icons.want_portraits(mut parts.land_counters[0], bench.basis.interface) }
     if parts.sprites[0].is_waiting() {
         any = true
         let read = parts.sprites[0].read_asked(bench.basis, bench.shaders, card, map.gui.sprites.Wanted.nothing()) catch {

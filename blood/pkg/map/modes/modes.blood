@@ -353,6 +353,8 @@ const MEMBER_OF: map.hour.NumberColumn = map.hour.number(.FactionMembers, "facti
 const WORD: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
 const PLAYER_COUNTRY: map.hour.NumberColumn = map.hour.number(.Players, "country")
 priv const PLAYER_NAME: map.hour.ByteColumn = map.hour.bytes(.Players, "name")
+/// The name of a player's account, which older recordings hold. It is never shown.
+priv const PLAYER_ACCOUNT: map.hour.ByteColumn = map.hour.bytes(.Players, "user")
 priv const PLAYER_ORDINAL: map.hour.NumberColumn = map.hour.number(.Players, "ordinal")
 
 /// Adds the columns that the names of a layer read here. Only `.Factions` and `.Players` have any.
@@ -366,6 +368,7 @@ pub fn NameLayer.wants(layer: NameLayer, mut wanted: map.hour.Wanted) {
     if layer == .Players {
         wanted.number(PLAYER_COUNTRY)
         wanted.bytes(PLAYER_NAME)
+        wanted.bytes(PLAYER_ACCOUNT)
         wanted.number(PLAYER_ORDINAL)
     }
 }
@@ -498,7 +501,8 @@ priv fn some_text(move read: Result<str, map.hour.Withheld>) -> Result<Option<st
 /// The player who leads each country, the first of several.
 pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> GroupLabels fails { map.hour.Withheld } {
     let players = mode_table(hour, .Players, "players")?
-    let (countries, names, ordinals) = (players.numbers(PLAYER_COUNTRY)?, players.bytes(PLAYER_NAME)?, players.numbers(PLAYER_ORDINAL)?)
+    let (countries, ordinals) = (players.numbers(PLAYER_COUNTRY)?, players.numbers(PLAYER_ORDINAL)?)
+    let (names, accounts) = (players.bytes(PLAYER_NAME)?, players.bytes(PLAYER_ACCOUNT)?)
     let rows: Vec<u32> = []
     let taken: Vec<PlayerSeat> = []
     for row in players.there(mut rows) {
@@ -506,17 +510,20 @@ pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> 
         let .Some(slot) = viewer.slot((countries.value(at) ?? 0).to_u32()) else { continue }
         taken.push(PlayerSeat { slot, id: players.key(at).low.to_i32(), ordinal: ordinals.value(at), row })
     }
-    let text: Vec<u8> = []
+    let (text, other): (Vec<u8>, Vec<u8>) = ([], [])
     let made = GroupLabels { groups: [], others_named: false }
     for one in leaders_of(move taken) {
         let name: Result<str, str> = match one.1 {
-            .Ok(seat) => .Ok(game.values.player_name.PlayerName.of(names.value(seat.row.to_u64(), mut text) ?? []).label(seat.id))
+            .Ok(seat) => .Ok(chosen_name(names.value(seat.row.to_u64(), mut text) ?? [], accounts.value(seat.row.to_u64(), mut other) ?? []).label(seat.id))
             .Err(why) => .Err(why.clone())
         }
         made.groups.push(GroupLabel { slot: one.0, group: one.0.to_u64(), name })
     }
     made
 }
+
+/// The name that a player gave himself. Who gave none is recorded with that of his account, which nobody is shown (`settle_player` for whole rows; Rust: `PlayerRow::settle_name`).
+fn chosen_name(name: [u8], account: [u8]) -> game.values.player_name.PlayerName { if !account.is_empty() && name == account { .NotSet } else { game.values.player_name.PlayerName.of(name) } }
 
 @derive(Copy)
 struct PlayerSeat { slot: u32, id: i32, ordinal: Option<i64>, row: u32 }

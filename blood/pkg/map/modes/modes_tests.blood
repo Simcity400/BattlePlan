@@ -33,7 +33,7 @@ priv fn hour_with(more: [MadeTable]) -> (map.hour.HourColumns, map.hour.History)
 }
 
 test "players and factions name the land of several countries" {
-    let players = MadeTable { table: .Players, fields: ["country", "name", "ordinal"], rows: [row(5, [.Number(2), .Text("Ann"), .Number(0)]), row(6, [.Number(9), .Text("Bob"), .Number(0)])] }
+    let players = MadeTable { table: .Players, fields: ["country", "name", "user", "ordinal"], rows: [row(5, [.Number(2), .Text("Ann"), .Text("ann1"), .Number(0)]), row(6, [.Number(9), .Text("Bob"), .Text(""), .Number(0)])] }
     let factions = MadeTable { table: .Factions, fields: ["name", "template_token"], rows: [row(70, [.Text("Axis"), .Missing])] }
     let members = MadeTable { table: .FactionMembers, fields: ["faction"], rows: [row(1, [.Number(70)]), row(3, [.Number(71)])] }
     let (columns, history) = hour_with([players, factions, members])
@@ -74,4 +74,13 @@ test "the reasons of terrain that has no colour" {
     let reasons: Vec<(str, u64)> = []
     for why in ["b", "a", "b"] { count_reason(mut reasons, why) }
     assert reasons == [("b", 2u64), ("a", 1)]
+}
+
+test "the name of a player's account is not shown" {
+    assert chosen_name(b"Somebody", b"Somebody").label(5) == "Player 5 (name not set)"
+    assert chosen_name(b"Somebody", b"account").label(5) == "Somebody" && chosen_name(b"Somebody", []).label(5) == "Somebody"
+    assert chosen_name([], []).label(5) == "Player 5 (name not set)"
+    let wanted = map.hour.Wanted.nothing()
+    NameLayer.Players.wants(mut wanted)
+    assert wanted.tables.len() == 1 && wanted.tables[0].fields.len() == 4
 }

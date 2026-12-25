@@ -94,6 +94,13 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
     let game_version: str = if args[0] == "shots" || args[0] == "modes" { build_of(args[6])? } else { "" }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
+    if std.sys.Env.var("M2_VISUAL") is .Some(chosen) {
+        let shown = try show_visual(args, chosen, mut mount)
+        if shown is .Err(broken) {
+            let _ = mount.close()
+            fail Broken { why: broken.why.clone() }
+        }
+    }
     let ask = map.world.LoadAsk {
         user_dir: args[2].clone(), language: "english", game_version, program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
@@ -111,6 +118,17 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
         }
+    }
+}
+
+/// Lays mods over the recording's files only to be looked at, by their names with commas between: M2_VISUAL, as `viewer --visual-mod`.
+priv fn show_visual(args: Vec<str>, chosen: str, mut mount: content.layers.Mount) needs { All } fails { Broken } {
+    let choices = [content.layers.visual.Choice { id: id.clone(), name: id.clone() } for id in chosen.split(",")]
+    let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+    let applied = try content.layers.visual.apply(mut mount, options, choices, [], content.layers.Stop.new())
+    match applied {
+        .Ok(plan) => if plan.order.len() != choices.len() { fail Broken { why: "not shown: ${std.text.join(plan.warnings, " ")}" } }
+        .Err(failure) => fail Broken { why: failure.why.clone() }
     }
 }
 

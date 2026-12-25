@@ -216,13 +216,15 @@ fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Libra
         ways.is_ready.push(false)
     }
     for number in models {
-        let model: view Model = library.models[number.to_u64()]
-        if ways.is_ready[number.to_u64()] { continue }
+        // Of a shard the ways go by the place among its own models: they are only made so that the pipelines are there.
+        let place = (number - library.first.models).to_u64()
+        let model: view Model = library.models[place]
+        if ways.is_ready[place] { continue }
         let made: Vec<BodyWays> = []
         for body in model.bodies {
             let own = BodyWays { pieces: [], has: [false, false], faults: [] }
             for piece in body.pieces {
-                let paint = library.paints[piece.paint.to_u64()]
+                let paint = library.paint_at(piece.paint)
                 if art.fault(paint) is .Some(why) {
                     own.faults.push((piece.level, why))
                     own.pieces.push(.None)
@@ -241,13 +243,13 @@ fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Libra
             }
             made.push(own)
         }
-        ways.models[number.to_u64()] = made
-        ways.is_ready[number.to_u64()] = true
+        ways.models[place] = made
+        ways.is_ready[place] = true
     }
 }
 
 priv fn Workshop.way(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, piece: Piece, paint: Paint, is_recorded: bool, kind: Kind) -> PieceWay needs { map.world.Loading } fails { shade.ShaderFault } {
-    let shape: view Shape = library.shapes[piece.shape.to_u64()]
+    let shape: view Shape = library.shape_at(piece.shape)
     let lit = shop.choose(opening, piece, shape, is_recorded, false)?
     let shadow = shop.choose(opening, piece, shape, is_recorded, true)?
     let (has_texture, is_clear) = blending(shop.blend(opening, lit, is_recorded)?, shop.blend(opening, shadow, is_recorded)?, piece.has_diffuse)
@@ -259,7 +261,9 @@ priv fn Workshop.way(mut shop: Workshop, opening: map.ground.Opening, library: L
 }
 
 priv fn Art.picture(art: Art, at: u32) -> wgpu.TextureView fails { shade.ShaderFault } {
-    if art.pictures[at.to_u64()] is .Some(own) { return own.view_ }
+    if at.to_u64() < art.pictures.len() && art.pictures[at.to_u64()] is .Some(own) { return own.view_ }
+    // What a shard's models share with the library that it was cut from lies on the card already.
+    if !art.whole.is_empty() { return art.whole[0].picture(at)? }
     fail shade.ShaderFault { why: "native mesh material is not resident" }
 }
 

@@ -31,8 +31,13 @@ what = "hours of a recording straight from the file, and step by step out of mem
 name = "shots"
 kind = "pictures"
 what = """
-Stills of an hour with everything that lies over the ground, beside `viewer --dump` with the same hour, place, clocks and mode. Outside of the buttons of the map
-modes (x 1198 to 1279, y 476 to 719 of 1280 x 720) every texel is equal with `winter` left out on our side."""
+Stills of an hour with everything that lies over the ground, beside `viewer --dump` with the same hour, place, clocks (10 s) and mode, 1280 x 720. Outside of the
+map's own buttons (x 1198 to 1279, y 476 to 719) every texel is equal with `winter` left out on our side:
+long8, hour 60805091, at 2816,1400 from 1500, 600, 300 and 130, at 2745,1270,90 and 3000,1250,70 (figures, trains, towns, portraits), all 17 map modes at
+2816,1400,600, and with `night` (--day-night on) from 600 and 130; long8, hour 60792793 (battles, arrows, plans) at 2816,1400 from 500 and 180; long8, January and
+July 1941 (60803500, 60807800) at 3150,1500,300; uk8, hour 60815000, at 2900,1500,500 (raids, missions, words along plans); open8, hour 60787400, at
+3000,1250,400; fixture8, hour 60760000, at 2816,1400,600, alone and with a mod that is only looked at (M2_VISUAL). blood/apps/parity/M2/over.blood lays the icons
+in the order of the live map; it goes once map.input.Overlay is in the same tree."""
 
 [[allowed]]
 part = "winter"
