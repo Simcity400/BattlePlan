@@ -1,0 +1,235 @@
+/// Every faction from the day it was founded, with its members and who led it.
+namespace views.wars
+
+/// What factions are called now, and what they were called from which hour on. `refused`: why nobody can tell.
+priv struct CalledFactions { refused: Option<str>, latest: Map<u64, value.Value<value.Text>>, past: Map<u64, Vec<(i32, value.Value<value.Text>)>> }
+priv fn called_factions(on: views.shared.Ground, mut work: views.shared.Work) -> CalledFactions needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let own = CalledFactions { refused: .None, latest: Map.new(), past: Map.new() }
+    if work.answer_or_why(0) is .Err(why) { own.refused = .Some(why.why.clone()); return own }
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    for row in 0..answer.keys.len() {
+        let place = facts.wars.faction_name_row(answer.keys[row])
+        let name = views.shared.text_at(names, facts.wars.FACTION_NAMES_NAME, row, NO_FACTION_NAME)
+        if place.run is .None { own.latest.insert(place.faction, name); continue }
+        let .Some(since) = hour_at(answer, facts.wars.FACTION_NAMES_SINCE, row) else { continue }
+        let held = own.past.remove(place.faction) ?? []
+        held.push((since, name))
+        own.past.insert(place.faction, held)
+    }
+    own
+}
+priv const NO_FACTION_NAME: str = "wars.faction-names holds no name for this faction up to this hour"
+priv fn CalledFactions.name(called: CalledFactions, faction: u64) -> value.Value<value.Text> {
+    if called.refused is .Some(why) { return value.not_recorded(value.Reason.of(why)) }
+    let name = called.latest.get_cloned(faction) ?? value.not_recorded(value.Reason.of(NO_FACTION_NAME))
+    if name is .Absent { gap: .NotRecorded, .. } { value.not_recorded(value.Reason.of(NO_FACTION_NAME)) } else { name }
+}
+
+/// Hours in which a faction had one name, both ends included.
+@derive(Eq)
+struct NameStretch { first: i32, last: i32, name: value.Value<value.Text> }
+/// The names of some hours, out of names that each count from an hour on. Before the first of them its name counts too.
+fn names_between(names: [(i32, value.Value<value.Text>)], first: i32, last: i32) -> Vec<NameStretch> {
+    let out: Vec<NameStretch> = []
+    if first > last { return out }
+    for at in 0..names.len() {
+        let from = std.num.max(names[at].0, first)
+        let to = if at + 1 < names.len() { std.num.min(names[at + 1].0 - 1, last) } else { last }
+        if from > to { continue }
+        let count = out.len()
+        if count > 0 && out[count - 1].name == names[at].1 { out[count - 1].last = to } else { out.push(NameStretch { first: from, last: to, name: names[at].1.clone() }) }
+    }
+    if !out.is_empty() { out[0].first = first }
+    out
+}
+/// From which hours on there is one member more or less. Two spans of a member that touch are one.
+fn member_changes(members: [LaneMember], hour: i32) -> Vec<(i32, i64)> {
+    let changes: Vec<(i32, i64)> = []
+    for member in members {
+        let spans: Vec<(i32, i32)> = [(run.start, known_end(run.end, run.start, hour)) for run in member.runs]
+        spans.sort()
+        let whole: Vec<(i32, i32)> = []
+        for span in spans {
+            let count = whole.len()
+            if count > 0 && span.0 <= whole[count - 1].1.saturating_add(1) { whole[count - 1].1 = std.num.max(whole[count - 1].1, span.1) } else { whole.push(span) }
+        }
+        for span in whole {
+            changes.push((span.0, 1))
+            changes.push((span.1.saturating_add(1), -1))
+        }
+    }
+    changes.sort()
+    changes
+}
+/// Hours in which a faction had one name and as many members.
+@derive(Eq)
+struct FactionPiece { first: i32, last: i32, name: value.Value<value.Text>, members: i64 }
+fn faction_pieces(names: [NameStretch], otherwise: value.Value<value.Text>, changes: [(i32, i64)], first: i32, last: i32) -> Vec<FactionPiece> {
+    let cuts: Vec<i32> = [first]
+    for own in names { if own.first > first && own.first <= last { cuts.push(own.first) } }
+    for own in changes { if own.0 > first && own.0 <= last { cuts.push(own.0) } }
+    cuts.sort()
+    cuts.dedup()
+    let out: Vec<FactionPiece> = []
+    for at in 0..cuts.len() {
+        let from = cuts[at]
+        let to = if at + 1 < cuts.len() { cuts[at + 1] - 1 } else { last }
+        let name = if names.find_index({ own => own.first <= from && from <= own.last }) is .Some(place) { names[place].name.clone() } else { otherwise.clone() }
+        let members: i64 = 0
+        for own in changes { if own.0 <= from { members += own.1 } }
+        let count = out.len()
+        if count > 0 && out[count - 1].name == name && out[count - 1].members == members { out[count - 1].last = to } else { out.push(FactionPiece { first: from, last: to, name, members }) }
+    }
+    out
+}
+
+/// `leader`: who led it last. `active`: how many are in it now, shown or not.
+priv struct FactionLanes { faction: u64, name: value.Value<value.Text>, reach: Reach, active: u64, changes: Vec<(i32, i64)>, leader: Option<views.shared.Who>, members: Vec<LaneMember> }
+/// What a span's `id` says of a leader (`facts.wars.FactionHistory`).
+priv const LEADS: i64 = 1
+priv fn last_leader(members: [LaneMember]) -> Option<views.shared.Who> {
+    let best: Option<(i32, u64)> = .None
+    for at in 0..members.len() {
+        for run in members[at].runs {
+            if run.id != LEADS { continue }
+            let last = known_end(run.end, run.start, std.i32.MAX)
+            if best is .Some(held) { if held.0 > last { continue } }
+            best = .Some((last, at))
+        }
+    }
+    if best is .Some(own) { .Some(members[own.1].who.clone()) } else { .None }
+}
+priv fn leads_now(member: LaneMember) -> bool { member.runs.any({ run => run.id == LEADS && run.end is .None }) }
+priv fn by_name_and_key(a: LaneMember, b: LaneMember) -> Ordering { a.who.name.compare(b.who.name, .Ascending).then(std.Ord.cmp(a.key, b.key)) }
+
+/// What is said of factions that share a name: who led each, if that tells them apart, else when they were founded. By their places.
+priv fn faction_marks(factions: [FactionLanes]) -> Vec<Option<(str, Option<i32>)>> {
+    let marks: Vec<Option<(str, Option<i32>)>> = []
+    for own in factions {
+        let name = words_of(own.name)
+        let same: Vec<u64> = [at for at in 0..factions.len() if words_of(factions[at].name) == name]
+        if name.is_empty() || same.len() < 2 { marks.push(.None); continue }
+        let leaders: Set<str> = Set.new()
+        for at in same { let _ = leaders.insert(leader_words(factions[at])) }
+        let leader = leader_words(own)
+        marks.push(if leaders.len() == same.len() && !leader.is_empty() { .Some(("Led by $leader", .None)) } else { .Some(("Founded ${value.date.format_day(own.reach.first)}", .Some(own.reach.first))) })
+    }
+    marks
+}
+priv fn leader_words(own: FactionLanes) -> str { if own.leader is .Some(who) { words_of(who.name) } else { "" } }
+/// When a member was in a faction, where another one has its name or its slot.
+priv fn member_days(members: [LaneMember], at: u64, hour: i32) -> Option<(str, i32, Option<i32>)> {
+    let own: view LaneMember = members[at]
+    let name = words_of(own.who.name)
+    let is_shared = members.any({ other => other.key != own.key && (other.slot == own.slot || (!name.is_empty() && words_of(other.who.name) == name)) })
+    if !is_shared { return .None }
+    if own.is_ongoing() { return .Some(("Since ${value.date.format_day(own.first)}", own.first, .None)) }
+    let last = own.first
+    for run in own.runs { last = std.num.max(last, known_end(run.end, run.start, hour)) }
+    .Some((value.date.format_date_range(own.first, last), own.first, .Some(last)))
+}
+
+/// In a frame: nothing unless somebody joined or left, a faction got another name or a country another look; then every faction is put
+/// together anew out of its spans.
+fn factions_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    work.settle_tenancy(on)
+    if views.shared.trailing_hours(options) is .Some(_) { work.at_this_hour() }
+    let called = called_factions(on, mut work)?
+    let history = work.spans(0)?
+    let tenancy: view views.shared.Tenancy = work.tenancy[0]
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if !chosen.is_empty() { if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) } }
+    let wanted = countries_meant(chosen, tenancy)
+
+    let first = first_shown(options, on, history)
+    let spans = shown_from(history.spans, first)
+    spans.sort_by_key { span => (span.lane, (span.start, (span.key, span.id))) }
+    let (factions, matched): (Vec<FactionLanes>, u64) = ([], 0)
+    let from: u64 = 0
+    while from < spans.len() {
+        let end = from
+        while end < spans.len() && spans[end].lane == spans[from].lane { end += 1 }
+        let own = spans.view_of()[from..end]
+        from = end
+        let members: Vec<LaneMember> = []
+        for span in own { add_span(mut members, options, on, tenancy, span.key.to_u32(), span) }
+        if !chosen.is_empty() && !members.any({ member => member.country is .Some(place) && wanted.contains(place) }) { continue }
+        matched += 1
+        let reach = reach_of(own, on.hour())
+        if !options.toggle(ENDED) && !reach.is_ongoing { continue }
+        factions.push(faction_lanes(options, on, called, own[0].lane, reach, move members))
+    }
+    let order: str = options.choice(views.shared.ORDER).to_owned()
+    factions.sort_by({ a, b =>
+        if order == BY_NAME { a.name.compare(b.name, .Ascending).then(a.faction.cmp(b.faction)) } else if order == views.shared.MEMBERS && a.active != b.active { b.active.cmp(a.active) } else { a.reach.first.cmp(b.reach.first).then(a.faction.cmp(b.faction)) }
+    })
+
+    let spec = widget.timeline.TimelineSpec { first, gaps: gaps_from(history, first) }
+    if factions.is_empty() { spec.empty = if !chosen.is_empty() && matched == 0 { "None of the chosen countries has been in a faction yet." } else if matched > 0 { "No active factions." } else { "No factions yet." } }
+    let marks = faction_marks(factions)
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for at in 0..factions.len() { put_faction(factions[at], marks[at], called, on.hour(), mut lanes, mut runs) }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+priv fn faction_lanes(options: views.shared.Options, on: views.shared.Ground, called: CalledFactions, faction: u64, reach: Reach, move members: Vec<LaneMember>) -> FactionLanes {
+    let changes = member_changes(members, on.hour())
+    let active: u64 = 0
+    for member in members { if member.is_ongoing() { active += 1 } }
+    let has_former = options.toggle(ENDED)
+    let shown: Vec<LaneMember> = [member.clone() for member in members if has_former || member.is_ongoing()]
+    if options.choice(views.shared.MEMBERS) == BY_NAME { shown.sort_by({ a, b => by_name_and_key(a, b) }) } else {
+        shown.sort_by({ a, b => a.first.cmp(b.first).then(std.Ord.cmp(!leads_now(a), !leads_now(b))).then(by_name_and_key(a, b)) })
+    }
+    FactionLanes { faction, name: called.name(faction), reach, active, changes, leader: last_leader(shown), members: shown }
+}
+priv fn put_faction(own: FactionLanes, mark: Option<(str, Option<i32>)>, called: CalledFactions, hour: i32, mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>) {
+    let group = "fac:${own.faction}"
+    let detail: Option<(str, str)> = .Some((facts.shared.FACTION_DETAIL.clone(), facts.shared.faction_key(own.faction)))
+    let paint = faction_paint(own.faction)
+    let former: u64 = 0
+    for member in own.members { if !member.is_ongoing() { former += 1 } }
+    let status: str = if !own.reach.is_ongoing { "Dissolved" } else if former == 0 { value.format.counted(own.active.to_i64(), "Member", "Members") } else { "${own.active} Current \u{b7} $former Former" }
+    let lane = widget.timeline.Lane { key: value.RowKey.of(group), name: own.name.clone(), kind: .Group, sub: .Some(words(if mark is .Some(said) { "${said.0}$BETWEEN_WORDS$status" } else { status })), opens: .Some(own.reach.is_ongoing), detail: detail.clone() }
+    if mark is .Some(said) { if said.1 is .Some(day) { lane.sub_days = .Some((day, .None)) } }
+    if own.leader is .Some(who) { lane.flag = who.art.clone() }
+    lanes.push(move lane)
+
+    let last = if own.reach.is_ongoing { std.num.max(hour, own.reach.first) } else { std.num.max(own.reach.last, own.reach.first) }
+    let past: Vec<(i32, value.Value<value.Text>)> = called.past.get_cloned(own.faction) ?? []
+    let names = names_between(past, own.reach.first, last)
+    let pieces = faction_pieces(names, own.name, own.changes, own.reach.first, last)
+    for at in 0..pieces.len() {
+        let piece: view FactionPiece = pieces[at]
+        let is_last = at + 1 == pieces.len()
+        let run = run_between(group, "span@${piece.first}", piece.first, if is_last && own.reach.is_ongoing { .None } else { .Some(piece.last) }, at == 0 && own.reach.held_before, is_last && own.reach.unseen)
+        // Of several pieces one that lasts an hour is a bar all the same.
+        if pieces.len() > 1 { run.shape = .Bar }
+        run.label = .Some(piece.name.clone())
+        run.paint = .Some(paint)
+        if piece.members > 0 { run.facts.push(("Members", words("${piece.members}"))) }
+        runs.push(move run)
+    }
+    for at in 0..own.members.len() {
+        let member: view LaneMember = own.members[at]
+        let key = "$group:${member.key}"
+        let line = widget.timeline.Lane {
+            key: value.RowKey.of(key), name: member.who.name.clone(), parent: .Some(value.RowKey.of(group)), blank: .Some(words("Not a member")), detail: detail.clone(), swatch: views.shared.data_paint(member.who.paint), flag: member.who.art.clone()
+        }
+        if member_days(own.members, at, hour) is .Some(days) {
+            line.sub = .Some(words(days.0))
+            line.sub_days = .Some((days.1, days.2))
+        }
+        lanes.push(move line)
+        for held in member.runs {
+            let run = run_between(key, "${held.start}@${held.id}", held.start, held.end, held.held_before, held.unseen)
+            run.label = .Some(words(if held.id == LEADS { "Leader" } else { "Member" }))
+            run.tone = .Some(if held.id == LEADS { .Full } else { .Light })
+            run.paint = .Some(paint)
+            runs.push(move run)
+        }
+    }
+}
