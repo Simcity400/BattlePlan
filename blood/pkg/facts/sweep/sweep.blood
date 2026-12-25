@@ -112,7 +112,9 @@ priv fn starting_tables(container: record.file.Container, run: record.file.Run, 
         let found: Option<Vec<record.file.Key>> = if run.directory.table(.Recorded(wanted.table)) is .Some(there) { keys_of(container, there, mut unpacker)? } else { .None }
         keyed.push(found is .Some(_))
         let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else {
-            starting.push(facts.kit.TableAt.nothing(wanted.table, .Unavailable))
+            let never = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
+            never.is_in_run = false
+            starting.push(move never)
             continue
         }
         let .Some(keys) = move found else {

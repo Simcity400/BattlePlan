@@ -118,6 +118,35 @@ test "a sweep and a read of a single hour say the same, whichever part of the ta
     }
 }
 
+/// Whether the run has the tables that it reads: one that is there, and one that no recorder of the time knew.
+priv const NEVER: facts.kit.Field = facts.kit.Field { table: 299, column: 0, letter: 'n' }
+priv struct Owned { stock: bool, never: bool, hours: u64 }
+impl Sweep for Owned {
+    fn reads(sweep: Owned) -> Vec<facts.kit.Field> { let _ = sweep.hours; [STOCK, NEVER] }
+    fn hour(mut sweep: Owned, mut past: Past) {
+        sweep.stock = past.tables.held[past.tables.place(STOCK.table)].in_run()
+        sweep.never = past.tables.held[past.tables.place(NEVER.table)].in_run()
+        sweep.hours += 1
+    }
+    fn wake(sweep: Owned) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn remembers(sweep: Owned) -> i32 { let _ = sweep.hours; std.i32.MAX }
+    fn end(mut sweep: Owned, through: i32) { let _ = (sweep.hours, through) }
+}
+
+test "a sweep says of a table whether the run has it at all" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let sweeps: Vec<Owned> = [Owned { stock: false, never: true, hours: 0 }]
+        sweep(on, on.runs[0], mut sweeps, mut unpacker)?
+        assert sweeps[0].hours > 1 && sweeps[0].stock && !sweeps[0].never
+    }
+}
+
 test "the epoch that answers a question about an hour is the one that a sweep takes in it" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
