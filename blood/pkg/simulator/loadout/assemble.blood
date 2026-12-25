@@ -50,30 +50,38 @@ pub struct Assembled {
 }
 
 /// Makes a battle of a setup. Fails when a setting that the engine needs is missing in the game's files or can't be used, and for more
-/// ships than there is room for; that is asked before any room is made.
+/// ships than the engine can count; that is asked before any room is made.
 ///
 /// The first battle of a set of designs costs about a millisecond, one that differs from the last in a single thing a few
 /// microseconds for a group of ships. Estimated from reading, not timed.
-pub fn assemble(own: Content, setup: naval.setup.Setup, mut drafts: Drafts) -> Assembled fails { content.Failure } { sys.missing() }
-
-/// What was worked out for settings, countries, admirals and designs, each kept under everything it was made from. A search tries
-/// hundreds of fleets that differ in one thing, against the same enemies: it finds the rest here.
-///
-/// Each task has its own, like the engine's `Room`. It belongs to one `Content`; one that meets another begins anew.
-pub struct Drafts { priv round: u64 }
-pub fn Drafts.new() -> Drafts { sys.missing() }
-/// Lets go of what nobody asked for since the last call. A search calls it after each brood, or it keeps every fleet it ever tried.
-///
-///     for side in brood { judge(assemble(own, setup_of(side), mut drafts)?) }
-///     drafts.forget_unused()
-pub fn Drafts.forget_unused(mut drafts: Drafts) { sys.missing() }
-/// All stats of a design of the country with what its technologies, doctrines and spirits add, by the numbers of
-/// `content.script.equipment_stats`, but without the ship type's own and without what the player changed. This is what a ship costs
-/// before a battle is made of it. A look into the kept ones, or as much as a new design in `assemble`.
-///
-///     let stats = drafts.stats(own, nation, at) catch { content.Refused { .. } => return std.f64.MAX }
-///     let cost = stats[content.script.equipment_stats.BUILD_COST_IC_STAT]
-pub fn Drafts.stats(mut drafts: Drafts, own: Content, nation: naval.setup.Nation, design: u64) -> [i64] from { drafts } fails { content.Refused } { sys.missing() }
+pub fn assemble(own: Content, setup: naval.setup.Setup, mut drafts: Drafts) -> Assembled fails { content.Failure } {
+    drafts.meet(own)
+    let settings = drafts.settings(own, setup.edits)?
+    let rules = drafts.rules[settings].rules.clone()
+    let scenery = scenery_of(own, setup, rules)?
+    if setup.ships() > std.i32.MAX.to_u64() { fail content.Failure.content("${setup.ships()} ships are more than a battle can count") }
+    let conditions: view naval.setup.Conditions = setup.conditions
+    let problems: Vec<str> = []
+    if scenery.terrain is .None { problems.push("${conditions.terrain} is not a terrain in these files") }
+    let unknown: std.BTreeSet<str> = std.BTreeSet.new()
+    let first = side_of(scenery, 0, mut drafts, mut problems, mut unknown)?
+    let second = side_of(scenery, 1, mut drafts, mut problems, mut unknown)?
+    let night = drafts.night(own, conditions)?
+    let opening: simulator.battle.Opening = match conditions.opening {
+        .InBattle => .InBattle(match conditions.attacker { .Either => .None, .Own => .Some(0), .Enemy => .Some(1) })
+        .Hunting => .Hunting(conditions.search_days.to_i32() * 24)
+    }
+    let Built { force: own_force, wings: own_wings, berths: own_berths, classes: own_classes, waters: own_waters } = move first
+    let Built { force: enemy_force, wings: enemy_wings, berths: enemy_berths, classes: enemy_classes, waters: enemy_waters } = move second
+    let plan = simulator.battle.Plan {
+        sides: [own_force, enemy_force], darkness: drafts.nights[night].hours.clone(), start_hour: conditions.start_hour % 24, night: scenery.night, screening_bonus: own.fixed("screening_bonus")
+        rear_screening_bonus: own.fixed("capital_screening_bonus"), weather_changes: weather_changes(own, conditions), first_strike: first_strike(rules, conditions), crews: own.crews()
+    }
+    let operation = simulator.battle.Operation { plan, waters: [own_waters, enemy_waters], weather_detection: scenery.weather.of(.Detection), opening }
+    Assembled {
+        operation, wings: simulator.battle.Wings { sides: [own_wings, enemy_wings] }, berths: [own_berths, enemy_berths], classes: [own_classes, enemy_classes], problems, unknown, rules
+    }
+}
 
 /// Where the bonuses of a battle come from and what it was fought with, for its report. Lists of two are the setup's sides.
 @derive(Eq)
@@ -91,7 +99,49 @@ pub struct Explained {
 }
 /// `battle` is what `assemble` made of this setup. Once a run, before the first report; a search never asks. With the same `drafts`
 /// it only copies.
-pub fn explain(own: Content, setup: naval.setup.Setup, battle: Assembled, mut drafts: Drafts) -> Explained fails { content.Failure } { sys.missing() }
+pub fn explain(own: Content, setup: naval.setup.Setup, battle: Assembled, mut drafts: Drafts) -> Explained fails { content.Failure } {
+    drafts.meet(own)
+    let settings = drafts.settings(own, setup.edits)?
+    let scenery = scenery_of(own, setup, battle.rules)?
+    let told = Explained { classes: [[], []], command: [[], []], leaders: [[], []], settings: drafts.rules[settings].settings.clone() }
+    for side in 0u64..2 {
+        let held: view naval.setup.Side = setup.sides[side]
+        let commanders = held.commanders()
+        let by_nation = commanded(held, commanders)
+        let admirals = drafts.leaders(scenery, held, commanders, by_nation)
+        for place in admirals { told.leaders[side].push(drafts.admirals[place].leading.sources.clone()) }
+        if scenery.terrain is .Some(at) { told.command[side].push(source_of(.Terrain, setup.conditions.terrain, own.ready.seas[at].common.factors)) }
+        if held.nations.len() > 0 {
+            let country = drafts.country(own, held.nations[0])
+            for source in drafts.countries[country].given.sources { told.command[side].push(source.clone()) }
+        }
+        for class in battle.classes[side] {
+            let nation: view naval.setup.Nation = held.nations[class.nation]
+            let country = drafts.country(own, nation)
+            let ship = drafts.ship(own, country, nation.designs[class.design]) catch { content.Refused { why } => fail content.Failure.content(why) }
+            let command = command_of(scenery, side, class.nation, drafts.countries[country].given.total)
+            let sources = drafts.countries[country].given.sources.clone()
+            // The class is told as the first group that sails it.
+            let .Some((force, group)) = first_group(nation, class.design) else { continue }
+            if by_nation[class.nation][force] is .Some(admiral) && drafts.admirals[admirals[admiral]].leading.rests == 0 {
+                for source in drafts.admirals[admirals[admiral]].leading.sources { sources.push(source.clone()) }
+            }
+            let sailed: view Sailed = drafts.designs[ship].ship[0]
+            let unit = own.type_named(sailed.unit)?
+            command.surround(scenery, unit.role, nation.forces[force].ships[group].experience, sailed.exposure - SCALE + command.exposed(), scenery.sea(unit).factors, { origin, key, given =>
+                if !given.is_empty() { sources.push(source_of(origin, key, given)) }
+            })
+            told.classes[side].push(sources)
+        }
+    }
+    told
+}
+priv fn source_of(origin: naval.setup.Origin, key: str, given: simulator.battle.Factors) -> Source { Source { origin, key: key.clone(), gives: given.listed() } }
+/// The force and the group.
+priv fn first_group(nation: naval.setup.Nation, design: u64) -> Option<(u64, u64)> {
+    for force in 0..nation.forces.len() { for group in 0..nation.forces[force].ships.len() { if nation.forces[force].ships[group].design == design { return .Some((force, group)) } } }
+    .None
+}
 
 /// Whether a change of the player reaches this design. `side` is 0 or 1.
 pub fn applies(reach: naval.setup.Reach, side: u64, tag: str, design: str) -> bool {
@@ -105,4 +155,480 @@ pub fn applies(reach: naval.setup.Reach, side: u64, tag: str, design: str) -> bo
 /// The engine's word for what a ship is, as setups, catalogue and report have it.
 pub fn shown_role(role: simulator.battle.Role) -> naval.setup.Role {
     match role { .Screen => .Screen, .Capital => .Capital, .Carrier => .Carrier, .Support => .Support, .Submarine => .Submarine, .Convoy => .Convoy }
+}
+
+/// What is the same for all ships of a battle.
+struct Scenery {
+    own: view Content
+    setup: view naval.setup.Setup
+    rules: view simulator.battle.Rules
+    /// The place among the terrains of the files, if it is one of them.
+    terrain: Option<u64>
+    /// The weather in which it begins, arctic water included.
+    weather: simulator.battle.Factors
+    night: simulator.battle.Factors
+    mines: simulator.battle.Factors
+    pride: simulator.battle.Factors
+    crews: simulator.battle.Crews
+    /// How hard it is on carrier planes that there are too many of them.
+    crowding: i64
+}
+priv fn scenery_of(own: Content, setup: naval.setup.Setup, rules: simulator.battle.Rules) -> Scenery from { own, setup, rules } fails { content.Failure } {
+    let weather = own.weather(setup.conditions.weather)
+    if setup.conditions.arctic_water { weather.add(own.fixed("weather_arctic_water")) }
+    let crowding = own.defines.fixed5("NAir", "CAPACITY_PENALTY")?
+    Scenery {
+        own, setup, rules, terrain: own.terrain.category(setup.conditions.terrain), weather, night: own.fixed("night"), mines: own.fixed("naval_mines_effect"), pride: own.fixed("pride_of_the_fleet")
+        crews: own.crews(), crowding
+    }
+}
+fn Content.weather(own: Content, weather: naval.setup.Weather) -> simulator.battle.Factors { if weather.modifier() is .Some(name) { own.fixed(name) } else { simulator.battle.Factors.default() } }
+fn Content.type_named(own: Content, key: str) -> view UnitType from { own } fails { content.Failure } { own.units.types.get_view(key) ?? fail content.Failure.content("no ship type is called $key") }
+/// What the terrain does to ships of this type.
+priv fn Scenery.sea(scenery: Scenery, unit: UnitType) -> Sea { if scenery.terrain is .Some(at) { scenery.own.ready.seas[at].over(unit) } else { Sea.calm() } }
+
+/// The places of the side's admirals in `Drafts.admirals`, in the order of `commanders`.
+fn Drafts.leaders(mut drafts: Drafts, scenery: Scenery, side: naval.setup.Side, commanders: Vec<view naval.setup.Commander>, by_nation: [Vec<Option<u64>>]) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for at in 0..commanders.len() {
+        let task_forces = task_forces_of(side, by_nation, at, commanders[at])
+        places.push(drafts.admiral(scenery.own, commanders[at], scenery.setup.conditions.terrain, task_forces, scenery.rules.attended(task_forces)))
+    }
+    places
+}
+
+/// What counts for all ships of one country.
+struct Command {
+    nation: view naval.setup.Nation
+    side: u64
+    /// The place of the country in its side.
+    at: u64
+    country: simulator.battle.Factors
+    headquarters: simulator.battle.Factors
+    /// How thick the enemy's mines lie.
+    mines: i64
+}
+priv fn command_of(scenery: Scenery, side: u64, at: u64, country: simulator.battle.Factors) -> Command from { scenery } {
+    let nation: view naval.setup.Nation = scenery.setup.sides[side].nations[at]
+    Command { nation, side, at, country, headquarters: scenery.own.headquarters(nation), mines: scenery.setup.sides[1 - side].mines }
+}
+/// How much of the weather the country's bonuses leave.
+@overflow(wrap)
+priv fn Command.exposed(command: Command) -> i64 { std.num.clamp(command.country.of(.WeatherPenalty) + SCALE, 0, SCALE) }
+/// Hands on what crew, weather, terrain, mines and headquarters give to a ship, each with its origin and name, also what gives nothing.
+/// `exposure` is how much of the weather reaches her.
+priv fn Command.surround(command: Command, scenery: Scenery, role: simulator.battle.Role, experience: i64, exposure: i64, sea: simulator.battle.Factors, take: (naval.setup.Origin, str, simulator.battle.Factors) -> ()) {
+    take(.Experience, "experience", scenery.crews.bonus(scenery.rules, scenery.rules.crew_level(experience), role))
+    let weather = simulator.battle.Factors.default()
+    weather.add_scaled(scenery.weather, exposure)
+    take(.Weather, scenery.setup.conditions.weather.modifier() ?? "weather", weather)
+    take(.Terrain, scenery.setup.conditions.terrain, sea)
+    let mines = simulator.battle.Factors.default()
+    mines.add_scaled(scenery.mines, command.mines)
+    take(.Mines, "naval_mines_effect", mines)
+    take(.Headquarters, "naval_headquarters", command.headquarters)
+}
+
+/// One side of the battle.
+struct Built {
+    force: simulator.battle.Force
+    wings: Vec<simulator.battle.Wing>
+    berths: Vec<Option<Berth>>
+    classes: Vec<Class>
+    waters: simulator.battle.Waters
+}
+/// What weather and night do to a strike, and nothing here counts for planes from land.
+priv const LEFT_OUT_FROM_LAND: [simulator.battle.Factor; 3] = [.NavalStrikeAttack, .NavalStrikeTargeting, .NavalStrikeAgility]
+
+@overflow(wrap)
+priv fn side_of(scenery: Scenery, side: u64, mut drafts: Drafts, mut problems: Vec<str>, mut unknown: std.BTreeSet<str>) -> Built fails { content.Failure } {
+    let own: view Content = scenery.own
+    let conditions: view naval.setup.Conditions = scenery.setup.conditions
+    let held: view naval.setup.Side = scenery.setup.sides[side]
+    let commanders = held.commanders()
+    let by_nation = commanded(held, commanders)
+    let admirals = drafts.leaders(scenery, held, commanders, by_nation)
+    let dominance = if side == 0 { conditions.dominance } else { SCALE - conditions.dominance }
+    let built = Built {
+        force: simulator.battle.Force { controls_region: simulator.battle.Waters.controls(dominance), setting: scenery.weather, ..simulator.battle.Force.default() }, wings: [], berths: [], classes: []
+        waters: simulator.battle.Waters {
+            stations: [], convoys: [], radar: held.radar, decryption: if side == 0 { conditions.decryption } else { 0 - conditions.decryption }, dominance, planes: [], air_superiority: held.air_superiority
+        }
+    }
+    if scenery.terrain is .Some(at) { built.force.setting.add(own.ready.seas[at].common.factors) }
+    for place in admirals {
+        built.force.admirals.push(drafts.admirals[place].admiral.clone())
+        take_in(mut unknown, drafts.admirals[place].leading.unknown)
+    }
+    for hour in held.disengages { if small(hour) is .Some(own_hour) { built.force.disengages.push(own_hour) } }
+    let aids = Aids { known: [], given: [] }
+    let rivalries: Vec<Vec<simulator.battle.Against>> = []
+    for index in 0..held.nations.len() {
+        let nation: view naval.setup.Nation = held.nations[index]
+        let country = drafts.country(own, nation)
+        let command = command_of(scenery, side, index, drafts.countries[country].given.total)
+        rivalries.push(drafts.countries[country].given.against(nation, scenery.setup.sides[1 - side].nations))
+        take_in(mut unknown, drafts.countries[country].given.unknown)
+        own.note_unknown(nation, mut unknown)
+        if index == 0 { built.force.country = command.country }
+        let decks: Vec<Deck> = []
+        let first_station = built.waters.stations.len()
+        for force in 0..nation.forces.len() {
+            built.add_task_force(scenery, command, country, force, first_station, by_nation[index][force], admirals, mut drafts, mut aids, mut decks, mut problems)?
+        }
+        built.add_planes(scenery, command, country, first_station, decks, mut drafts, mut problems)
+    }
+    built.force.supports = aids.given
+    built.force.rivalries = simulator.battle.Rivalries.new(rivalries)
+    built.add_convoys(scenery, held, admirals, mut drafts, mut problems)?
+    built
+}
+priv fn take_in(mut unknown: std.BTreeSet<str>, more: std.BTreeSet<str>) { more.for_each { name => let _ = unknown.insert(name.clone()) } }
+/// The aces and medals that the files don't have.
+priv fn Content.note_unknown(own: Content, nation: naval.setup.Nation, mut unknown: std.BTreeSet<str>) {
+    for group in nation.planes { if group.ace is .Some(ace) && !own.aces.contains(ace) { let _ = unknown.insert(ace.clone()) } }
+    for force in nation.forces { for group in force.ships { group.medals.for_each { medal => if !own.medals.contains(medal) { let _ = unknown.insert(medal.clone()) } } } }
+}
+/// Rust's `i32::try_from(value).ok()`.
+priv fn small(value: u32) -> Option<i32> { if value > std.i32.MAX.to_u32() { .None } else { .Some(value.to_i32()) } }
+
+/// Help that support ships of a side give, each kind of each country once.
+priv struct Aids { known: Vec<(u64, str)>, given: Vec<simulator.battle.Support> }
+/// What ships of this hull give: the places in `given`, and how much of it.
+priv fn Aids.of(mut aids: Aids, own: Content, nation: u64, bonuses: Bonuses, hull: str) -> Vec<(u64, i64)> {
+    let found: Vec<(u64, i64)> = []
+    let .Some(supports) = own.units.supports.get_view(std.text.ascii_lower_str(hull)) else { return found }
+    for (name, amount) in supports.view_of() {
+        let at = aids.known.find_index({ held => held.0 == nation && held.1 == name }) ?? aids.known.len()
+        if at == aids.known.len() {
+            let effect = simulator.battle.Factors.default()
+            effect.add_scaled(own.fixed(name), bonuses.strength("${name}_factor"))
+            aids.known.push((nation, name.clone()))
+            aids.given.push(simulator.battle.Support { effect, growth: bonuses.strength("${name}_value_factor") })
+        }
+        found.push((at, amount))
+    }
+    found
+}
+/// Whether two forces of a country were one task force.
+priv fn is_split(a: naval.setup.TaskForce, b: naval.setup.TaskForce) -> bool { a.identity.is_some() && a.identity == b.identity }
+/// Whether a support ship sails with the force, also in another part of it.
+priv fn Content.is_aided(own: Content, nation: naval.setup.Nation, force: u64) -> bool {
+    for at in 0..nation.forces.len() {
+        if at != force && !is_split(nation.forces[force], nation.forces[at]) { continue }
+        for group in nation.forces[at].ships { if group.design < nation.designs.len() && own.units.supports.contains(std.text.ascii_lower_str(nation.designs[group.design].hull)) { return true } }
+    }
+    false
+}
+
+/// A group of ships before their names: what the design gives, with its country, its admiral and the sea.
+priv struct Crewed {
+    designed: simulator.battle.Stats
+    stats: simulator.battle.Stats
+    factors: simulator.battle.Factors
+    exposure: i64
+    sea: Sea
+    edited: std.BTreeSet<str>
+}
+@overflow(wrap)
+priv fn Command.crewed(command: Command, scenery: Scenery, design: naval.setup.Design, experience: i64, unit: UnitType, sailed: Sailed, leads: [simulator.battle.Lead], admiral: Option<u64>) -> Crewed {
+    let designed = sailed.stats
+    designed.speed = std.num.max(designed.speed, scenery.rules.minimum_speed)
+    let factors = command.country
+    if admiral is .Some(at) && leads[at].rests == 0 { factors.add(leads[at].factors) }
+    let exposure = sailed.exposure - SCALE + command.exposed()
+    let sea = scenery.sea(unit)
+    command.surround(scenery, unit.role, experience, exposure, sea.factors, { _, _, given => factors.add(given) })
+    let stats = designed
+    let edited = apply_edits(scenery.setup.edits, command.side, command.nation.tag, design.name, mut factors, mut stats)
+    Crewed { designed, stats, factors, exposure, sea, edited }
+}
+/// Sets what the player changed for a design. Returns the names.
+priv fn apply_edits(edits: [naval.setup.Edit], side: u64, tag: str, design: str, mut factors: simulator.battle.Factors, mut stats: simulator.battle.Stats) -> std.BTreeSet<str> {
+    let changed: std.BTreeSet<str> = std.BTreeSet.new()
+    for edit in edits {
+        match edit {
+            .Factor(one) => {
+                if applies(one.reach, side, tag, design) && simulator.battle.Factor.named(one.name) is .Some(factor) {
+                    factors.set(factor, one.value)
+                    let _ = changed.insert(one.name.clone())
+                }
+            }
+            .Stat(one) => {
+                if applies(one.reach, side, tag, design) && simulator.battle.Stat.named(one.name) is .Some(stat) {
+                    stats.set(stat, one.value)
+                    let _ = changed.insert(one.name.clone())
+                }
+            }
+            .Setting(_) => ()
+        }
+    }
+    changed
+}
+
+@overflow(wrap)
+priv fn Built.add_task_force(mut built: Built, scenery: Scenery, command: Command, country: u64, force_at: u64, first_station: u64, admiral: Option<u64>, admirals: [u64], mut drafts: Drafts, mut aids: Aids, mut decks: Vec<Deck>, mut problems: Vec<str>) fails { content.Failure } {
+    let own: view Content = scenery.own
+    let nation: view naval.setup.Nation = command.nation
+    let task_force: view naval.setup.TaskForce = nation.forces[force_at]
+    let first = built.force.ships.len()
+    let squad = first_station + (nation.forces.find_index({ other => is_split(task_force, other) }) ?? force_at)
+    let is_aided = own.is_aided(nation, force_at)
+    // The sea for each group, and how many ships feel it.
+    let seas: Vec<(simulator.battle.Factors, u32)> = []
+    for group_at in 0..task_force.ships.len() {
+        let group: view naval.setup.Group = task_force.ships[group_at]
+        if group.design >= nation.designs.len() {
+            problems.push("${task_force.name}: a ship has no design")
+            continue
+        }
+        let design: view naval.setup.Design = nation.designs[group.design]
+        let drawn = drafts.ship(own, country, design) catch { content.Refused { why } => {
+            problems.push("${task_force.name}: ${design.name}: $why")
+            continue
+        } }
+        let unit = own.type_named(drafts.designs[drawn].ship[0].unit)?
+        let leads = [drafts.admirals[place].leading.over(unit) for place in admirals]
+        let crewed = command.crewed(scenery, design, group.experience, unit, drafts.designs[drawn].ship[0], leads, admiral)
+        let supports = aids.of(own, command.at, drafts.countries[country].given, design.hull)
+        let need: i64 = 0
+        if is_aided && unit.role != .Support {
+            let plain = drafts.design(own, .None, design)
+            if drafts.designs[plain].why.is_empty() { need = own.support_need(scenery.rules, design, unit, drafts.designs[plain].stats) }
+        }
+        let class = built.classes.find_index({ known => known.nation == command.at && known.design == group.design }) ?? built.classes.len()
+        let names = nation.ship_names(force_at, group_at)
+        if names.count > 0 {
+            let parts = drafts.designs[drawn].ship[0].parts.clone()
+            for part in mut parts { part.hits = std.num.min(group.damage.get_cloned(part.key) ?? 0, part.limit ?? std.u32.MAX) }
+            built.force.builds.push(simulator.battle.Build { parts, leads })
+            let medals = drafts.countries[country].given.strength("unit_medal_effectiveness")
+            let ship = command.ship(scenery, task_force, group, unit, crewed, drafts.designs[drawn].ship[0].offensive, medals)
+            ship.build = built.force.builds.len() - 1
+            ship.admiral = admiral
+            ship.squad = squad
+            ship.support_need = need
+            ship.supports = supports
+            for number in 0..names.count {
+                let one = ship.clone()
+                one.name = names.name(number)
+                if group.pride && number == 0 {
+                    one.pride = true
+                    one.factors.add(scenery.pride)
+                }
+                if one.role == .Carrier && one.stats.carrier_size > 0 {
+                    decks.push(Deck { ship: built.force.ships.len(), name: one.name.clone(), size: one.stats.carrier_size / SCALE * scenery.rules.deck_planes, stance: task_force.stance.to_u64() })
+                }
+                built.force.ships.push(one)
+                built.berths.push(.Some(Berth { nation: command.at, force: force_at, group: group_at, design: group.design, class }))
+            }
+            seas.push((crewed.sea.factors, names.count))
+        }
+        if class == built.classes.len() {
+            built.classes.push(Class {
+                nation: command.at, design: group.design, unit: unit.kind.key.clone(), sprite: unit.sprite.clone(), rank: unit.rank, role: unit.kind.role, designed: crewed.designed, stats: crewed.stats
+                factors: crewed.factors, edited: crewed.edited.clone()
+            })
+        }
+    }
+    let leader = simulator.battle.Factors.default()
+    let rests: i32 = 0
+    // Without ships nobody commands.
+    if built.force.ships.len() > first && admiral is .Some(at) {
+        leader = drafts.admirals[admirals[at]].leading.total
+        rests = drafts.admirals[admirals[at]].leading.rests
+    }
+    let span = simulator.battle.Span { start: first, end: built.force.ships.len() }
+    let station = command.station(scenery, task_force, span, built.force, seas, leader, rests)
+    built.waters.stations.push(station)
+}
+
+/// A ship of the group without a name. Her place among builds, forces and admirals is the caller's.
+priv fn Command.ship(command: Command, scenery: Scenery, task_force: naval.setup.TaskForce, group: naval.setup.Group, unit: UnitType, crewed: Crewed, offensive: bool, medals: i64) -> simulator.battle.Ship {
+    let factors = crewed.factors
+    group.medals.for_each { name => if scenery.own.medals.get_view(name) is .Some(medal) { factors.add_scaled(gathered(medal.ship), medals) } }
+    factors.add(named_factors(group.medal_bonuses))
+    let rescue: [i64; 2] = [0; 2]
+    for (at, factor) in [(0u64, simulator.battle.Factor.Rescue), (1, simulator.battle.Factor.RescueFactor)] {
+        // What the player set for the ship counts, otherwise what her country has.
+        rescue[at] = if crewed.edited.contains(factor.name()) { crewed.factors.of(factor) } else { command.country.of(factor) }
+    }
+    simulator.battle.Ship {
+        name: "", design: group.design.to_u32(), country: command.at.to_u32(), role: unit.role, pride: false, stats: crewed.stats, factors, attack_bonus: crewed.sea.attack, defence_bonus: crewed.sea.defence
+        speed_bonus: crewed.sea.movement, fuel: task_force.fuel, strength_ratio: group.strength, organisation_ratio: group.organisation, crew_ratio: group.crew, experience: group.experience, build: 0
+        part_vulnerability: unit.part_vulnerability, offensive, risk: risk_of(task_force.risk), convoy_raider: task_force.mission == .ConvoyRaiding, stance: task_force.stance.to_u64()
+        exposure: crewed.exposure, admiral: .None
+        course: simulator.battle.Course.of(scenery.rules.sailing, mission_of(task_force.mission), task_force.leaving, command.country)
+        ordered_out: hours_of(task_force.ordered_out), squad: 0, support_need: 0, supports: [], rescue_chance: rescue[0], rescue_factor: rescue[1]
+    }
+}
+/// Hours beyond the engine's numbers never come.
+priv fn hours_of(hours: Option<u32>) -> Option<i32> { if hours is .Some(own) { small(own) } else { .None } }
+priv fn mission_of(mission: naval.setup.Mission) -> simulator.battle.Mission {
+    match mission { .Patrol => .Patrol, .StrikeForce => .StrikeForce, .ConvoyRaiding => .ConvoyRaiding, .ConvoyEscort => .ConvoyEscort, .NoMission => .Hold }
+}
+priv fn repair_of(level: naval.setup.RepairPriority) -> simulator.battle.RepairPriority { match level { .Never => .Never, .Low => .Low, .Medium => .Medium, .High => .High } }
+priv fn risk_of(risk: naval.setup.Boldness) -> simulator.battle.Risk { match risk { .DoNotEngage => .DoNotEngage, .Low => .Low, .Medium => .Medium, .High => .High, .AlwaysEngage => .AlwaysEngage } }
+
+/// A task force with its orders. `span` are its ships in `force`, `leader` is what its admiral gives once he does not rest any more.
+priv fn Command.station(command: Command, scenery: Scenery, task_force: naval.setup.TaskForce, span: simulator.battle.Span, force: simulator.battle.Force, seas: [(simulator.battle.Factors, u32)], leader: simulator.battle.Factors, rests: i32) -> simulator.battle.Station {
+    let ships = force.ships[span.start..span.end]
+    let mines = simulator.battle.mine_share(scenery.rules, command.mines, ships, force.builds, command.country)
+    let around = command.around(scenery, seas, ships.len(), mines)
+    simulator.battle.Station {
+        ships: span, leader, rests, resting: command.guidance(scenery, around, simulator.battle.Factors.default(), mines), led: command.guidance(scenery, around, leader, mines)
+        mission: mission_of(task_force.mission), risk: risk_of(task_force.risk), posture: .OnMission, repair_priority: repair_of(task_force.repair), supply: task_force.supply
+        terrain_speed: if scenery.terrain is .Some(at) { scenery.own.ready.seas[at].common.movement } else { 0 }, hangars: [], efficiency: task_force.efficiency, hours_away: task_force.arrives
+        lines_up: hours_of(task_force.lines_up)
+    }
+}
+/// Everything that a task force sails under but its admiral: the country, headquarters, weather, mines, and the mean of what the sea does to
+/// its ships.
+@overflow(wrap)
+priv fn Command.around(command: Command, scenery: Scenery, seas: [(simulator.battle.Factors, u32)], ships: u64, mines: i64) -> simulator.battle.Factors {
+    let sum = command.country
+    sum.add(command.headquarters)
+    sum.add_scaled(scenery.weather, command.exposed())
+    sum.add_scaled(scenery.mines, mines)
+    let share = SCALE / std.num.max(ships, 1).to_i64()
+    for (sea, count) in seas {
+        // Each ship's part is cut by itself; all ships of a group have the same.
+        let one = simulator.battle.Factors.default()
+        one.add_scaled(sea, share)
+        for (factor, value) in one.listed() { sum.raise(factor, value * count.to_i64()) }
+    }
+    sum
+}
+@overflow(wrap)
+priv fn Command.guidance(command: Command, scenery: Scenery, around: simulator.battle.Factors, leader: simulator.battle.Factors, mines: i64) -> simulator.battle.Guidance {
+    let sum = around
+    sum.add(leader)
+    let hit = SCALE + command.country.of(.MineHitChance) + leader.of(.MineHitChance)
+    let accidents = std.num.max(sum.of(.Accidents), 0) * hit / SCALE
+    simulator.battle.Guidance { command: sum, mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 } }
+}
+
+/// The planes of a country, on their carriers and over the region.
+@overflow(wrap)
+priv fn Built.add_planes(mut built: Built, scenery: Scenery, command: Command, country: u64, first_station: u64, decks: [Deck], mut drafts: Drafts, mut problems: Vec<str>) {
+    let own: view Content = scenery.own
+    let planes: [naval.setup.AirGroup] = command.nation.planes
+    if std.slice.any(planes, { group => !group.carrier && !group.fighter && !group.patrol }) {
+        for factor in LEFT_OUT_FROM_LAND {
+            if scenery.weather.of(factor) == 0 && scenery.night.of(factor) == 0 { continue }
+            problems.push("Weather or night changes ${factor.name()} in these files, which does not count here for planes from land")
+            break
+        }
+    }
+    let nothing = Help.nothing()
+    let stats: Vec<[i64; 9]> = []
+    for group in planes {
+        if group.equipment is .Some(plane) {
+            let help = drafts.help(own, country, plane)
+            stats.push(own.raised(group, drafts.countries[country].planes[help].1))
+        } else {
+            stats.push(own.raised(group, nothing))
+        }
+    }
+    let squadrons = Squadrons { scenery, nation: command.at.to_u32(), country: command.country }
+    let aboard = launch(squadrons, planes, stats, decks, mut built.wings)
+    for (ship, count) in aboard.entries_cloned() {
+        let .Some(deck) = std.slice.find_index(decks, { deck => deck.ship == ship }) else { continue }
+        for at in first_station..built.waters.stations.len() {
+            let ships = built.waters.stations[at].ships
+            if ship < ships.start || ship >= ships.end { continue }
+            let hangar = simulator.battle.Hangar {
+                ship: ship - ships.start, fill: count * SCALE / std.num.max(decks[deck].size, 1), surface_detection: built.force.ships[ship].stats.carrier_surface_detection
+                submarine_detection: built.force.ships[ship].stats.carrier_submarine_detection
+            }
+            built.waters.stations[at].hangars.push(hangar)
+            break
+        }
+    }
+    for seen in spotters(planes, stats) { built.waters.planes.push(seen) }
+}
+
+/// The convoys of all countries, behind all warships.
+priv fn Built.add_convoys(mut built: Built, scenery: Scenery, side: naval.setup.Side, admirals: [u64], mut drafts: Drafts, mut problems: Vec<str>) fails { content.Failure } {
+    let build: Option<u64> = .None
+    for index in 0..side.nations.len() {
+        let merchants = side.nations[index].merchants()
+        if merchants.is_empty() { continue }
+        let found = scenery.own.convoy() catch { content.Refused { why } => fail content.Failure.content(why) }
+        let .Some(hull) = found else {
+            problems.push("These files define no convoys")
+            continue
+        }
+        if build is .None {
+            let leads: Vec<simulator.battle.Lead> = []
+            for place in admirals { leads.push(simulator.battle.Lead { attack: 0, night_attack: 0, ..drafts.admirals[place].leading.general() }) }
+            built.force.builds.push(simulator.battle.Build { parts: [], leads })
+            build = .Some(built.force.builds.len() - 1)
+        }
+        let design = naval.setup.Design {
+            name: "", hull: content.script.native.lossy(hull.name), modules: std.BTreeMap.new(), upgrades: std.BTreeMap.new(), maker: .None, built_as: .None, apart: std.BTreeMap.new(), drawn: []
+        }
+        let country = drafts.country(scenery.own, side.nations[index])
+        let drawn = drafts.design(scenery.own, .Some(country), design)
+        if !drafts.designs[drawn].why.is_empty() { fail content.Failure.content(drafts.designs[drawn].why.clone()) }
+        let stats = scenery.own.engine_stats(drafts.designs[drawn].stats) catch { content.Refused { why } => fail content.Failure.content(why) }
+        stats.speed = std.num.max(stats.speed, scenery.rules.minimum_speed)
+        built.add_merchants(convoy_of(stats, index.to_u32(), build ?? 0, scenery.own.offensive(design), built.force.country, built.force.setting), merchants)
+    }
+    built.berths.append_move(Vec.filled(built.force.ships.len() - built.berths.len(), .None))
+}
+/// A convoy without a name: whole, with the bonuses of the side's first country, and nobody commands it.
+priv fn convoy_of(stats: simulator.battle.Stats, country: u32, build: u64, offensive: bool, own: simulator.battle.Factors, setting: simulator.battle.Factors) -> simulator.battle.Ship {
+    let factors = own
+    factors.add(setting)
+    simulator.battle.Ship {
+        name: "", design: std.u32.MAX, country, role: .Convoy, pride: false, stats, factors, attack_bonus: 0, defence_bonus: 0, speed_bonus: 0, fuel: SCALE, strength_ratio: SCALE, organisation_ratio: SCALE
+        crew_ratio: SCALE, experience: 0, build, part_vulnerability: 0, offensive, risk: .Low, convoy_raider: false, stance: 0, exposure: SCALE, admiral: .None, course: simulator.battle.Course.default()
+        ordered_out: .None, squad: 0, support_need: 0, supports: [], rescue_chance: 0, rescue_factor: 0
+    }
+}
+/// The convoys of a country, those with one cargo together. Their numbers go on from those that are there already.
+priv fn Built.add_merchants(mut built: Built, convoy: simulator.battle.Ship, merchants: [naval.setup.Convoys]) {
+    let number: u64 = 0
+    for ship in built.force.ships { if ship.role == .Convoy { number += 1 } }
+    for cargo in naval.setup.Cargo.ALL {
+        let first = built.force.ships.len()
+        let arrivals: Vec<(i32, simulator.battle.Span)> = []
+        for group in merchants {
+            if group.cargo != cargo { continue }
+            let start = built.force.ships.len()
+            for _ in 0..group.count {
+                number += 1
+                built.force.ships.push(simulator.battle.Ship { name: "Convoy $number", ..convoy.clone() })
+            }
+            arrivals.push((small(group.arrives) ?? std.i32.MAX, simulator.battle.Span { start, end: built.force.ships.len() }))
+        }
+        if arrivals.is_empty() { continue }
+        let count = (built.force.ships.len() - first).to_i32()
+        let hunted = simulator.battle.Convoys {
+            cargo: match cargo { .Trade => .Trade, .Troops => .Troops, .Invasion => .Invasion }, country: convoy.country, count, route_regions: 1, surface_visibility: convoy.stats.surface_visibility
+            surface_detection: convoy.stats.surface_detection, submarine_detection: convoy.stats.submarine_detection, speed: convoy.stats.speed
+        }
+        built.waters.convoys.push(simulator.battle.Merchants { hunted, arrivals })
+    }
+}
+
+/// The hour in which planes strike first: the game's hours count for all regions, each with its own number on top. None without them; then the
+/// seed decides.
+priv fn first_strike(rules: simulator.battle.Rules, conditions: naval.setup.Conditions) -> Option<i32> {
+    let .Some(area) = hours_of(conditions.area) else { return .None }
+    let .Some(hour) = conditions.game_hour else { return .None }
+    .Some(game.number.rem_euclid_i32(area.wrapping_sub(hour), rules.strike_period()))
+}
+/// From which hour on the weather differs from the first, and by how much.
+priv fn weather_changes(own: Content, conditions: naval.setup.Conditions) -> Vec<(i32, simulator.battle.Factors)> {
+    let start = own.weather(conditions.weather)
+    let changes: Vec<(i32, simulator.battle.Factors)> = []
+    for (after, weather) in conditions.weather_changes {
+        let change = own.weather(weather)
+        change.add_scaled(start, -SCALE)
+        changes.push((after, change))
+    }
+    changes.sort_by_key { change => change.0 }
+    changes
 }

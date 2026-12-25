@@ -4,7 +4,7 @@ namespace simulator.loadout
 
 pub struct Content {
     /// The names of stats, categories and missions, which every question about equipment wants: `own.library.equipment.selected(own.words,
-    /// own.groups, name, at)`. Nothing else is in it, so no script can be read with it.
+    /// own.groups, name, at)`. No keyword, trigger or effect is in it, so no script can be read with it.
     pub words: content.script.Vocabulary
     /// Names, equipment, ideas, admirals, advisors, and how a country starts.
     pub library: simulator.loadout.history.Library
@@ -29,6 +29,7 @@ pub struct Content {
     priv traits: content.military.leader_traits.LeaderTraits
     /// Night, screening, weather, crews and all that support ships give, already gathered.
     priv statics: std.BTreeMap<str, simulator.battle.Factors>
+    priv ready: Ready
 }
 
 /// An ace that a pilot can become.
@@ -41,14 +42,305 @@ pub struct Ace {
     pub effect: content.script.modifiers.Modifiers
 }
 
+/// What would otherwise be looked up by name for each ship and wing of every battle.
+priv struct Ready {
+    /// Names the files and the program's tables that all this comes from. `Drafts` of one content are of no use to another.
+    digest: [u8; 32]
+    /// The numbers of the stats in the order of `simulator.battle.Stat.ALL`, and what to say if the game lacks one.
+    stats: Vec<Option<u64>>
+    lacking: str
+    strength: Option<u64>
+    strength_factor: Option<u64>
+    /// How much of the weather reaches a design.
+    exposure: Option<u64>
+    /// Range, speed, hangar and heavy guns, for how much a ship counts.
+    power: [Option<u64>; 4]
+    /// In the order of `PLANE_STATS`.
+    planes: [Option<u64>; 9]
+    /// For each type of wing its plane's archetype, and whether the plane flies from carriers.
+    frames: Vec<Option<(u64, bool)>>
+    /// In the order of `Content.aces`.
+    aces: Vec<AceGain>
+    /// In the order of `terrain.categories`.
+    seas: Vec<Ground>
+    convoy: Option<u64>
+}
+/// What a terrain does to a ship: bonuses, and what it adds to her attack, defence and speed.
+@derive(Copy)
+struct Sea { factors: simulator.battle.Factors, attack: i64, defence: i64, movement: i64 }
+fn Sea.calm() -> Sea { Sea { factors: simulator.battle.Factors.default(), attack: 0, defence: 0, movement: 0 } }
+/// What it does to all ships, and what besides to single types and categories, by their names in small letters.
+priv struct Ground { common: Sea, classes: Vec<(str, Sea)> }
+priv fn Ground.of(category: content.script.terrain.TerrainCategory) -> Ground {
+    let all = category.common_adjuster
+    let ground = Ground { common: Sea { factors: gathered(category.modifiers), attack: all.attack, defence: all.defence, movement: all.movement }, classes: [] }
+    for at in 0..std.num.min(category.classes.len(), category.class_adjusters.len()) {
+        let own = category.class_adjusters[at]
+        ground.classes.push((std.text.ascii_lower_str(content.script.native.lossy(category.classes[at].0)), Sea { factors: gathered(category.classes[at].1), attack: own.attack, defence: own.defence, movement: own.movement }))
+    }
+    ground
+}
+@overflow(wrap)
+fn Ground.over(ground: Ground, unit: UnitType) -> Sea {
+    let sea = ground.common
+    for (name, more) in ground.classes {
+        if name != unit.kind.key && !unit.categories.contains(name) { continue }
+        sea.factors.add(more.factors)
+        sea.attack += more.attack
+        sea.defence += more.defence
+        sea.movement += more.movement
+    }
+    sea
+}
+/// What an ace gives to the attack, targeting, agility and speed of his wing.
+priv struct AceGain { name: str, planes: u64, weight: i64, attack: i64, targeting: i64, agility: i64, speed: i64 }
+
+/// The static modifiers that a naval battle asks for, besides those that ships give to others.
+priv const STATICS: [str; 15] = [
+    "night", "screening_bonus", "capital_screening_bonus", "pride_of_the_fleet", "ship_experience_bonus_max", "ship_experience_malus_min", "carrier_experience_bonus_max"
+    "carrier_experience_malus_min", "weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_arctic_water", "naval_mines_effect"
+]
+
 /// Reads all of it from the files of a recording or an installation. `rules` are those of the same program, as
 /// `content.politics.ideas.read` wants them.
 ///
 /// By far the longest step here: most folders below `common`, with the names of all keys, the equipment, the ideas and the characters. In a
 /// job, and the user waits for it. Files are read side by side.
-pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } { sys.missing() }
+pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
+    // What a history or a recording is held against never comes from a visual mod.
+    let recorded = layers.without_overlays() ?? layers
+    let defines = try content.defines.read(layers)
+    let read = try content.names.key_name_products.KeyNameProducts.read(recorded, defines)
+    let terrain = content.map.terrain.read_definitions(layers)?
+    let products = read?
+    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = move products
+    let .Some(listed) = listed_in(names) else { fail content.Failure.content("the units of these files were not read") }
+    let known: view content.script.terrain.TerrainDefinitions = terrain
+    let (units, doctrines, leaders, organisations, rest, small) = all {
+        try Units.read(layers, listed)
+        try content.military.doctrines.read(layers, names, equipment)
+        try content.names.unit_leader.Leaders.load(layers, names, .Some(known), { _ => .None })
+        try content.military.mio_traits.read(layers, names)
+        try simulator.loadout.history.Rest.read(recorded, names, equipment, rules)
+        Small.read(layers, names)
+    }
+    let Small { years, traits, medals, aces, projects, groups } = move small
+    // One after the other, so that of several faults always the same one is told.
+    let units = units?
+    let statics = statics_of(layers, names, units)?
+    let defines = defines?
+    equipment.complete()?
+    let years = years?
+    let doctrines = doctrines?
+    let leaders = leaders?
+    let rest = rest?
+    let traits = traits?
+    let organisations = organisations?
+    let medals = medals?
+    let aces = aces?
+    let projects = projects?
+    let groups = groups?
+    let ready = Ready.of(layers.words(), equipment, units, aces, terrain, digest_of(layers))
+    let library = simulator.loadout.history.Library.of(names, equipment, rest)
+    let aimed_by_variable = aimed_ideas(library.ideas)
+    Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, organisations, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready }
+}
+/// Lent, for `is` on the field itself copies all of them.
+priv fn listed_in(names: content.script.key_names.KeyNames) -> Option<view content.script.sub_units.SubUnits> from { names } { if names.sub_units is .Some(units) { .Some(units) } else { .None } }
+
+/// The tables of the program that say what stats, categories and missions are called.
+priv fn words_of(words: content.script.Vocabulary) -> content.script.Vocabulary {
+    let left_out = exe.Withheld { part: "scripts", reason: "the simulator keeps only what stats, categories and missions are called" }
+    content.script.Vocabulary.new(.Err(left_out.clone()), .Err(left_out.clone()), .Ok(words.auxiliary.clone()), .Err(left_out))
+}
+priv fn digest_of(layers: content.layers.Layers) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    hash.update(layers.context_digest())
+    // The numbers of stats and the bits of categories are the program's, not the files'.
+    if (try content.script.equipment_stats.stat_metadata(layers.words())) is .Ok(stats) { for stat in stats { hash.update("${stat.0} ") } }
+    if (try content.script.equipment_stats.categories(layers.words())) is .Ok(kinds) { for kind in kinds { hash.update("${kind.0}=${kind.1} ") } }
+    hash.finish()
+}
+
+/// The readers of a few files each. Every one can fail alone.
+priv struct Small {
+    years: Result<std.BTreeMap<str, i32>, content.Failure>
+    traits: Result<content.military.leader_traits.LeaderTraits, content.Failure>
+    medals: Result<std.BTreeMap<str, content.military.unit_medals.Medal>, content.Failure>
+    aces: Result<std.BTreeMap<str, Ace>, content.Failure>
+    projects: Result<std.BTreeSet<str>, content.Failure>
+    groups: Result<content.names.equipment.groups.Groups, content.Failure>
+}
+priv fn Small.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Small needs { content.Reading } {
+    let years = try years_in(layers)
+    let traits = try traits_in(layers, names)
+    let medals = try medals_in(layers, names)
+    let aces = try aces_in(layers)
+    let projects = try projects_in(layers)
+    let groups = try content.names.equipment.groups.Groups.load(layers)
+    Small { years, traits, medals, aces, projects, groups }
+}
+priv fn traits_in(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.military.leader_traits.LeaderTraits needs { content.Reading } fails { content.Failure } {
+    let (traits, _) = content.military.leader_traits.read(layers, names)?
+    traits
+}
+/// A year can be a constant of the file, `@1936`.
+priv fn years_in(layers: content.layers.Layers) -> std.BTreeMap<str, i32> needs { content.Reading } fails { content.Failure } {
+    let years: std.BTreeMap<str, i32> = std.BTreeMap.new()
+    for file in parsed_files(layers, layers.directory_files("common/technologies", ".txt")?)? {
+        let constants: std.BTreeMap<str, str> = std.BTreeMap.new()
+        for item in file { if item.key is .Some(key) && std.bytes.starts_with(key, "@") && item.value.scalar_str() is .Some(value) { constants.insert(content.script.native.lossy(key), value) } }
+        for root in file {
+            if !root.keyword_is("technologies") { continue }
+            if root.value.items() is .Some(technologies) {
+                for technology in technologies {
+                    let token = content.politics.word(technology)
+                    if token.is_empty() { continue }
+                    if technology.value.items() is .Some(fields) {
+                        for field in fields {
+                            if !field.keyword_is("start_year") { continue }
+                            let text = field.value.scalar_str() ?? ""
+                            let year: Option<i32> = try std.num.parse_i32(constants.get_cloned(text) ?? text)
+                            if year is .Some(own) { years.insert(token.clone(), own) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    years
+}
+priv fn medals_in(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> std.BTreeMap<str, content.military.unit_medals.Medal> needs { content.Reading } fails { content.Failure } {
+    let content.military.unit_medals.Medals { definitions, .. } = content.military.unit_medals.Medals.load(layers, names, { _ => .Some(true) })?
+    let medals: std.BTreeMap<str, content.military.unit_medals.Medal> = std.BTreeMap.new()
+    for medal in move definitions { medals.insert(content.script.native.lossy(medal.name), medal) }
+    medals
+}
+priv fn aces_in(layers: content.layers.Layers) -> std.BTreeMap<str, Ace> needs { content.Reading } fails { content.Failure } {
+    let aces: std.BTreeMap<str, Ace> = std.BTreeMap.new()
+    for file in parsed_files(layers, layers.directory_files("common/aces", ".txt")?)? {
+        for root in file {
+            if !root.keyword_is("modifiers") { continue }
+            if root.value.items() is .Some(entries) {
+                for entry in entries {
+                    let name = content.politics.word(entry)
+                    if name.is_empty() { continue }
+                    let ace = ace_of(layers.words(), entry) catch { content.Refused { why } => fail content.Failure.content(why) }
+                    aces.insert(name, ace)
+                }
+            }
+        }
+    }
+    aces
+}
+priv fn ace_of(words: content.script.Vocabulary, entry: content.parser.Item) -> Ace fails { content.Refused } {
+    let ace = Ace { planes: 0, weight: 0, effect: content.script.modifiers.Modifiers.default() }
+    let .Some(fields) = entry.value.items() else { return ace }
+    for field in fields {
+        if field.keyword_is("type") {
+            if field.value.scalar() is .Some(kind) { ace.planes = ace.planes | mask_of(words, kind)? }
+            if field.value.items() is .Some(kinds) { for one in kinds { if one.value.scalar() is .Some(kind) { ace.planes = ace.planes | mask_of(words, kind)? } } }
+        } else if field.keyword_is("chance") {
+            ace.weight = content.parser.parse_fixed5_string(content.politics.scalar_or_empty(field.value))
+        } else if field.keyword_is("effect") && field.value.items() is .Some(items) {
+            ace.effect.read_all(items)
+        }
+    }
+    ace
+}
+/// The bits of a category, 0 for a word that is none.
+fn mask_of(words: content.script.Vocabulary, kind: [u8]) -> u64 fails { content.Refused } {
+    let mask = content.script.equipment_stats.category_mask(words, kind)?
+    mask ?? 0
+}
+priv fn projects_in(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
+    let projects: std.BTreeSet<str> = std.BTreeSet.new()
+    for file in parsed_files(layers, layers.directory_files("common/special_projects/projects", ".txt")?)? {
+        for item in file {
+            let name = content.politics.word(item)
+            if !name.is_empty() { let _ = projects.insert(name) }
+        }
+    }
+    projects
+}
+
+priv fn statics_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames, units: Units) -> std.BTreeMap<str, simulator.battle.Factors> needs { content.Reading } fails { content.Failure } {
+    let given: std.BTreeSet<str> = std.BTreeSet.new()
+    units.supports.for_each { _, supports => for one in supports.view_of() { let _ = given.insert(one.0.clone()) } }
+    let asked: Vec<str> = [name.clone() for name in STATICS]
+    for name in move given.to_vec_cloned() { asked.push(name) }
+    let read = content.politics.static_modifiers.read_blocks(layers, names, asked)?
+    let statics: std.BTreeMap<str, simulator.battle.Factors> = std.BTreeMap.new()
+    for at in 0..asked.len() {
+        match read.blocks[at] {
+            .Ok(block) => statics.insert(asked[at].clone(), gathered(block))
+            .Err(refusal) => fail content.Failure.content("static modifier ${asked[at]}: ${refusal.reason}")
+        }
+    }
+    statics
+}
+/// A static modifier of `STATICS` or of a support ship; all 0 for any other name.
+fn Content.fixed(own: Content, name: str) -> simulator.battle.Factors { own.statics.get_cloned(name) ?? simulator.battle.Factors.default() }
+
+priv fn aimed_ideas(ideas: content.politics.ideas.IdeaContent) -> std.BTreeMap<str, std.BTreeSet<str>> {
+    let found: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    let (tokens, _) = ideas.tokens()
+    for token in tokens {
+        let .Some(idea) = (ideas.idea(token) ?? .None) else { continue }
+        let variables: std.BTreeSet<str> = std.BTreeSet.new()
+        for targeted in idea.targeted {
+            if aimed(targeted.modifiers) == simulator.battle.Against.default() { continue }
+            let name = target_of(targeted)
+            if name.contains(".") { let _ = variables.insert(name) }
+        }
+        if !variables.is_empty() { found.insert(std.text.ascii_lower_str(token), variables) }
+    }
+    found
+}
+
+/// The stats of a wing in a setup, in the order in which they are worked out.
+const PLANE_STATS: [str; 9] = ["surface_detection", "sub_detection", "naval_strike_attack", "naval_strike_targetting", "air_attack", "air_defence", "air_agility", "maximum_speed", "night_penalty"]
+
+priv fn Ready.of(words: content.script.Vocabulary, equipment: content.names.equipment.Database, units: Units, aces: std.BTreeMap<str, Ace>, terrain: content.script.terrain.TerrainDefinitions, digest: [u8; 32]) -> Ready {
+    let stats: Vec<Option<u64>> = []
+    let lacking = ""
+    for stat in simulator.battle.Stat.ALL {
+        let place = content.names.equipment.stat_of(words, stat.name())
+        if place is .None && lacking.is_empty() { lacking = "the game has no ${stat.name()} stat" }
+        stats.push(place)
+    }
+    let power: [Option<u64>; 4] = [.None, .None, .None, .None]
+    for (at, name) in [(0u64, "naval_range"), (1, "naval_speed"), (2, "carrier_size"), (3, "hg_attack")] { power[at] = content.names.equipment.stat_of(words, name) }
+    let planes: [Option<u64>; 9] = [.None, .None, .None, .None, .None, .None, .None, .None, .None]
+    for at in 0u64..9 { planes[at] = content.names.equipment.stat_of(words, PLANE_STATS[at]) }
+    let frames: Vec<Option<(u64, bool)>> = []
+    for flyer in units.flyers {
+        let frame: Option<(u64, bool)> = .None
+        if equipment.get(flyer.plane) is .Some(at) { frame = .Some((equipment.equipment[at].archetype ?? at, equipment.equipment[at].carrier_capable)) }
+        frames.push(frame)
+    }
+    let gains: Vec<AceGain> = []
+    aces.for_each { name, ace =>
+        let sum = gathered(ace.effect)
+        gains.push(AceGain { name: name.clone(), planes: ace.planes, weight: ace.weight, attack: sum.of(.NavalStrikeAttack), targeting: sum.of(.NavalStrikeTargeting), agility: sum.of(.NavalStrikeAgility), speed: sum.of(.AceSpeed) })
+    }
+    let mask = mask_of(words, CONVOY) ?? 0
+    let convoy = equipment.equipment.find_index({ hull => !hull.is_archetype && equipment.category(hull) & mask != 0 })
+    Ready {
+        digest, stats, lacking, strength: content.script.equipment_stats.unit_bonus_stat_index(words, "max_strength") ?? .None
+        strength_factor: content.script.equipment_stats.unit_bonus_stat_index(words, "max_strength_factor") ?? .None, exposure: content.names.equipment.stat_of(words, "naval_weather_penalty_factor")
+        power, planes, frames, aces: gains, seas: [Ground.of(category) for category in terrain.categories], convoy
+    }
+}
 
 /// The type of wing that flies a plane, by the plane's name in any letters. One from carriers comes first.
 ///
 ///     let unit = if own.flyer("cv_fighter_equipment_1") is .Some(flyer) { flyer.key.clone() } else { "" }
-pub fn Content.flyer(own: Content, plane: str) -> Option<view Flyer> from { own } { sys.missing() }
+pub fn Content.flyer(own: Content, plane: str) -> Option<view Flyer> from { own } {
+    let .Some(place) = own.library.equipment.get(plane) else { return .None }
+    let wanted = own.library.equipment.equipment[place].archetype ?? place
+    for carried in [true, false] {
+        for at in 0..own.ready.frames.len() { if own.ready.frames[at] == .Some((wanted, carried)) { return .Some(own.units.flyers[at]) } }
+    }
+    .None
+}
