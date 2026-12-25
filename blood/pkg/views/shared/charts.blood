@@ -272,7 +272,7 @@ priv fn joined_segments(plan: ChartPlan) -> Vec<Segment> {
 }
 priv fn draft_facts(options: Options, plot: Plot, work: Work, lines: facts.kit.Lines, absent: str, mut spec: widget.chart.ChartSpec, mut memory: ChartMemory) -> Vec<widget.chart.DraftFact> {
     let out: Vec<widget.chart.DraftFact> = []
-    let look = plot.look
+    let look: view LinesLook = plot.look
     if !look.facts.is_empty() {
         let every = joined_segments(memory.plan)
         if look.world_facts is .Some(world) {

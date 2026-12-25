@@ -313,7 +313,7 @@ fn factory_spending(options: views.shared.Options, on: views.shared.Ground, form
     let parts = gathered.parts()
     let details = attach(mut parts, false, lines, moves)
     let (nothing, own_whole) = (no_factory_ic(branch), whole_of(parts, whole))
-    let tree = production_tree(views.shared.chosen_decimals(options, views.shared.IC_DECIMALS), move own_whole, move parts, move nothing)
+    let tree = production_tree(views.shared.chosen_decimals(options, views.shared.IC_DECIMALS), own_whole, move parts, nothing)
     tree.details = details
     tree.holds = [gathered.hold(NOTHING_CONVERTS)]
     views.shared.breakdown_of(on, options, look, move tree)?
