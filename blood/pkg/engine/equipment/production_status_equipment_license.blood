@@ -11,8 +11,8 @@ priv const LICENSE_REQUIRED_CIC: u64 = 0x0c
 priv const LICENSE_GIVER: u64 = 0x14
 priv const LICENSE_START_DATE: u64 = 0x20
 priv const LICENSE_OPERAND: u64 = 0x30
-priv const LICENSE_EQUIPMENT: u64 = 0x38
-priv const LICENSE_PARENT: u64 = 0x50
+pub const LICENSE_EQUIPMENT: u64 = 0x38
+pub const LICENSE_PARENT: u64 = 0x50
 
 /// `equipment_start` and `equipment_len` say which of the handles are its own.
 @derive(Copy, Eq, Default)

@@ -1,0 +1,14 @@
+LineOutputReason whether it was told once why something of a production line couldn't be read
+ConstructionReason whether it was told once why something of a construction couldn't be read
+thread LineDelivery which of the four kinds of lines has just delivered on this thread, 0 for none, and whether twice
+thread LineDeliveryDesign the address of the design that it delivered
+thread LineDeliveryAmount how much
+thread RocketLine the country whose rocket line is working on this thread, 0 for no line
+thread RocketLineDesign what it builds
+thread RailwayLine the railway that is being built on this thread, 0 for none
+thread RailwaySegments whether a segment of it was paid for already
+thread AdvanceLine the building line that is getting on on this thread, 0 for none
+thread AdvanceHandle its handle
+thread AdvanceLevels how many levels its building had
+thread AdvancePartner the line that gets on together with it
+thread AdvancePartnerAmount how many levels that one still had to build

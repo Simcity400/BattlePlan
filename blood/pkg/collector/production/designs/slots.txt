@@ -1,0 +1,5 @@
+DesignWriting how often the game has begun to write to a design, and in the lower half how many are at it
+DesignsUnheard whether the hooks that hear of designs are missing
+DesignsInDoubt how many designs, or lists of what they use, are newer than what the hooks go by
+DesignsUsed the designs that we know, and the bonuses and organisations that they use
+DesignContentReloads how often the game has loaded its content again

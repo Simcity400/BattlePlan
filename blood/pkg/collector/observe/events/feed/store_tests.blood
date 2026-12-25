@@ -1,0 +1,277 @@
+namespace collector.observe.events.feed
+
+priv const NOTHING: record.tables.domains.events.EventFeedCounts = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
+priv fn land(id: u32, instance: u32) -> record.tables.domains.events.EventFeedCountry { record.tables.domains.events.EventFeedCountry { reference: id, id, instance } }
+priv fn plain(hour: i32) -> Plain { Plain { hour, source: .Declaration, actor: land(1, 0), target: land(2, 0), cause: NO_CAUSE } }
+priv fn begun() -> Store fails { engine.memory.Refused } {
+    let store = Store.new(.None, NOTHING)?
+    store.prepare(1)
+    let _ = store.seal(10, false, .None)?
+    store.settled()
+    store
+}
+/// The next hour of the world.
+priv fn Store.hour(mut store: Store, world: u64, hour: i32) -> Sealed fails { engine.memory.Refused } {
+    store.prepare(world)
+    store.seal(hour, false, .None)?
+}
+priv fn why(sealed: Sealed) -> str { if sealed.row.failure is .Some(text) { std.text.from_utf8_lossy(text) } else { "" } }
+
+test "a decision keeps its number, and another one at its address gets a new one" {
+    let all = Decisions.new()
+    assert all.reset(1) && !all.reset(1)
+    let (first, is_new) = all.put(0x100, 0x9000, land(5, 0), 3)?
+    assert is_new && first.id == 1
+    let (again, is_new_again) = all.put(0x100, 0x9000, land(5, 0), 3)?
+    assert !is_new_again && again.id == 1
+    all.certify(0x9000, land(5, 0))
+    assert all.find(0x100) is .Some(slot) && slot.id == 1 && all.find_uncertified(0x100) is .None
+    all.remove(0x100)
+    assert all.find(0x100) is .None && all.put(0x100, 0x9000, land(5, 0), 3)?.0.id == 2
+    // Another world begins to count anew, and knows nobody.
+    assert all.reset(2) && !all.is_certified(0x9000) && all.put(0x100, 0x9000, land(5, 0), 3)?.0.id == 1
+}
+
+test "only the country that is made anew loses its decisions, and a surrender loses none" {
+    let all = Decisions.new()
+    let _ = all.reset(1)
+    for (country, id) in [(0x9000u64, 5u32), (0xa000, 6)] {
+        let _ = all.put(country + 1, country, land(id, 0), 0)?
+        all.certify(country, land(id, 0))
+        all.keep_power(country, .Some(100))
+    }
+    // It has surrendered once more: the same country.
+    let _ = all.owner(0x9000, land(5, 1))
+    assert all.find(0x9001).is_some() && all.power(0x9000) == .Some(100)
+    assert all.void(0x9000, land(5, 1)) && all.find(0x9001).is_none() && all.find(0xa001).is_some() && all.power(0x9000) is .None
+    // Another country lies where the second one was.
+    all.census(0xa000, 7)
+    assert !all.is_certified(0xa000) && all.find(0xa001).is_none()
+}
+
+test "a balance of political power holds as long as every change was heard" {
+    let all = Decisions.new()
+    let _ = all.reset(1)
+    all.certify(0x9000, land(5, 0))
+    all.keep_power(0x9000, .Some(100))
+    all.change_power(0x9000, 5, 100, 80)
+    assert all.power(0x9000) == .Some(80)
+    all.change_power(0x9000, 6, 80, 1)
+    assert all.power(0x9000) == .Some(80)
+    all.change_power(0x9000, 5, 90, 70)
+    assert all.power(0x9000) is .None && !all.has_power(0x9000)
+    all.keep_power(0x9000, .Some(70))
+    all.power_epoch += 1
+    assert all.power(0x9000) is .None && !all.has_power(0x9000)
+    assert !all.refuse(0x1234) || all.refuse(0x9000) && !all.refuse(0x9000)
+}
+
+test "a coming event keeps its number, whoever surrenders, and belongs to one country" {
+    let all = Delayed.new()
+    assert all.reset(1)
+    assert all.insert(0x500, 0x9000, 5)? == 1 && all.insert(0x500, 0x9000, 5)? == 1 && all.insert(0x600, 0x9000, 5)? == 2
+    assert (try all.insert(0x500, 0xa000, 6)) is .Err(refusal) && refusal.why == "delayed-event native owner certificate differs"
+    assert (try all.insert(0, 0xa000, 6)) is .Err(_)
+    assert !all.reset(1)
+    all.is_revoked = true
+    assert all.reset(1) && all.slots.is_empty() && all.insert(0x500, 0xa000, 6)? == 3
+}
+
+test "the numbers of events go on where the recording ends" {
+    let counts = record.tables.domains.events.EventFeedCounts { acquired: 9, settled: 9, failed: 1, rejected: 4 }
+    let store = Store.new(.Some(41), counts)?
+    store.prepare(1)
+    store.fact(1, plain(10))
+    let sealed = store.seal(10, false, .None)?
+    assert sealed.row.events.list[0].sequence == 42 && sealed.row.coverage == .Partial
+    assert sealed.row.counts == .Some(record.tables.domains.events.EventFeedCounts { acquired: 10, settled: 10, failed: 1, rejected: 4 })
+    assert (try Store.new(.Some(std.u64.MAX), counts)) is .Err(refusal) && refusal.why == "Event feed sequence exhausted"
+    // Counts that don't fit each other can't be gone on with.
+    let odd = Store.new(.None, record.tables.domains.events.EventFeedCounts { acquired: 9, settled: 8, failed: 0, rejected: 0 })?
+    odd.prepare(1)
+    let refused_hour = odd.seal(10, false, .None)?
+    assert refused_hour.row.coverage == .Unavailable && refused_hour.row.counts is .None && why(refused_hour) == "retained Event feed acquisitions have no settlement receipt"
+}
+
+test "a frame that is lost is told again with the same numbers, and says so" {
+    let store = begun()?
+    store.fact(1, plain(11))
+    let first = store.hour(1, 11)?
+    assert first.row.coverage == .Complete && first.row.events.list.len() == 1
+    store.lost()
+    store.prepare(1)
+    let second = store.seal(12, false, .None)?
+    assert second.row.coverage == .Unavailable && why(second) == "Event feed hourly snapshot discarded before output"
+    assert second.row.events.list.len() == 1 && second.row.events.list[0].sequence == first.row.events.list[0].sequence && second.row.events.list[0].age == 1
+    store.settled()
+    assert store.hour(1, 13)?.row.events.list.is_empty()
+}
+
+test "what another world hasn't told is counted and never told in this one" {
+    let store = begun()?
+    store.fact(1, plain(11))
+    let sealed = store.hour(2, 11)?
+    assert sealed.row.events.list.is_empty() && sealed.row.coverage == .Unavailable && why(sealed) == "Event feed unsampled prior-world events discarded"
+    assert sealed.row.counts is .Some(counts) && counts.rejected == 1
+    store.settled()
+    // Its own lists were read whole with that hour.
+    assert store.hour(2, 12)?.row.coverage == .Complete
+}
+
+test "in a world that nobody has looked at yet a decision is refused, and a countdown is nothing" {
+    let store = begun()?
+    let at = Standing { country: 0x9000, owner: engine.events.CountryIdentity { reference: 5, id: 5, instance: 0 }, hour: 11 }
+    store.play(2, .DelayedStep { at, count: 3, is_over: true })
+    assert store.counts.rejected == 0
+    store.play(2, .PassQuiet { at: .Ok(at), list: 0, count: 1 })
+    let sealed = store.hour(2, 11)?
+    assert sealed.row.coverage == .Unavailable && why(sealed) == NOT_OBSERVED && sealed.row.events.list.is_empty()
+}
+
+test "a war is told once the game has tied it, and an annexation at once" {
+    let store = begun()?
+    store.begin(1, 7, plain(11))
+    store.begin(1, 8, Plain { source: .Annex, ..plain(11) })
+    let open = store.hour(1, 11)?
+    assert open.row.outstanding == 2 && open.row.coverage == .Unavailable && why(open) == "Event feed acquired events unsettled" && open.row.events.list.len() == 1
+    store.settled()
+    // Another hour goes by, and both are still under way. The annexation isn't told twice, not even when that hour's frame is lost.
+    let still = store.hour(1, 11)?
+    assert still.row.outstanding == 2 && still.row.events.list.is_empty()
+    store.lost()
+    assert store.hour(1, 11)?.row.events.list.is_empty()
+    store.settled()
+    store.settle(1, 7, .Ok(true))
+    store.settle(1, 8, .Ok(true))
+    let done = store.hour(1, 12)?
+    assert done.row.events.list.len() == 1 && done.row.events.list[0].source == .Declaration && done.row.events.list[0].age == 1 && done.row.outstanding == 0
+    assert done.row.counts is .Some(sums) && sums.acquired == 2 && sums.settled == 2
+    store.settled()
+    assert store.entries.is_empty() && store.kept.texts.is_empty()
+    store.begin(1, 9, plain(13))
+    store.settle(1, 9, .Err(engine.memory.Refused { why: "not proved" }))
+    let failed = store.hour(1, 13)?
+    assert failed.row.events.list.is_empty() && why(failed) == "not proved" && failed.row.counts is .Some(counts) && counts.failed == 1
+}
+
+test "an event gets the number and the window of its own firing" {
+    let store = begun()?
+    for frame in [0x100u64, 0x200] {
+        let told = state_told(11, .FiredMember, .None)
+        told.plain.source = .ScriptEvent
+        told.script.change = .None
+        told.frame = frame
+        told.scope = 0x5000
+        told.definition = 0x6000
+        let _ = store.script(1, move told)
+    }
+    store.give_window(1, 0x100, .Some(.AlreadyOpen))
+    // The one inside registers first.
+    store.give_registered(1, 0x5000, 0x6000, 31)
+    store.give_instance(1, 0x100, 30)
+    let sealed = store.hour(1, 11)?
+    let numbers = [if event.script is .Some(script) { script.instance ?? 0 } else { 0u32 } for event in sealed.row.events.list]
+    assert numbers == [30u32, 31] && sealed.verdicts.len() == 1 && sealed.verdicts[0].sequence == sealed.row.events.list[0].sequence && sealed.verdicts[0].verdict == .AlreadyOpen
+}
+
+test "an event that waits for the next hour keeps its text and its scopes" {
+    let store = begun()?
+    // Something is told and staged, and a war stays under way beside an event behind the closed hour.
+    let gone = state_told(11, .DelayedRefused, .None)
+    gone.token = .Ok(store.kept.add(std.bytes.of_str("goes")))
+    let _ = store.script(1, move gone)
+    store.begin(1, 7, plain(11))
+    let _ = store.hour(1, 11)?
+    let stays = state_told(11, .FiredMember, .None)
+    stays.plain.source = .ScriptEvent
+    stays.script.change = .None
+    stays.token = .Ok(store.kept.add(std.bytes.of_str("stays")))
+    let names: [collector.observe.events.notes.Span; 3] = [store.kept.add(std.bytes.of_str("A")), store.kept.add(std.bytes.of_str("BB")), store.kept.add(std.bytes.of_str("CCC"))]
+    let scope: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    scope.country = 5
+    store.kept.scopes.push(NamedScope { scope: move scope, names: .Some(names) })
+    stays.scopes = .Ok(collector.observe.events.notes.Span { start: 0, length: 1 })
+    let _ = store.script(1, move stays)
+    store.settled()
+    assert store.entries.len() == 2 && store.kept.texts == std.bytes.of_str("staysABBCCC")
+    store.settle(1, 7, .Ok(true))
+    let row = store.hour(1, 12)?.row
+    assert row.events.list.len() == 2 && row.script_tokens == std.bytes.of_str("stays") && row.script_scopes.len() == 1 && row.script_scopes[0].country == 5
+    assert row.script_scopes[0].country_names is .Some(told) && told[1] == std.bytes.of_str("BB") && told[2] == std.bytes.of_str("CCC")
+}
+
+test "an hour with a refusal says why, and the next one is complete" {
+    let store = begun()?
+    store.fact(1, plain(11))
+    store.reject("a text broke off")
+    store.reject("something else")
+    let bad = store.hour(1, 11)?
+    assert bad.row.coverage == .Unavailable && why(bad) == "a text broke off" && bad.row.events.list.len() == 1 && bad.row.script_refusals == record.tables.domains.events.DECISION_FAMILY_REFUSALS
+    store.settled()
+    assert store.hour(1, 12)?.row.coverage == .Complete
+}
+
+/// Whoever calls, what is told is the feed's.
+priv layer Counting(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) { assert false }
+    fn tell_as(hook: u32, _fields: [u64; 6]) { assert HEARS.any({ family => family == collector.timing.Hook.of(hook).family() }) }
+    fn is_heard(_hook: u32) -> bool { true }
+}
+/// A map recording: the feed's hooks are out.
+priv layer Unheard(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) { assert false }
+    fn tell_as(_hook: u32, _fields: [u64; 6]) { assert false }
+    fn is_heard(hook: u32) -> bool { !HEARS.any({ family => family == collector.timing.Hook.of(hook).family() }) }
+}
+test "where the feed's hooks are out, those of other families tell it nothing" {
+    provide { collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Unheard() } {
+        let one = engine.events.CountryIdentity { reference: 1, id: 1, instance: 0 }
+        fact(11, .WarEnded, one, one, NO_CAUSE)
+        refuse("unreadable")
+        political_power(0x9000, 5, 1, 2)
+        political_power_lost()
+        delayed_reset(0x9000)
+        decision_runs(.DecisionSelected, 0x9000, 0x9000, .None)
+    }
+}
+/// A build that withholds one family.
+priv layer Without(out: collector.timing.Family): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) {}
+    fn tell_as(_hook: u32, _fields: [u64; 6]) {}
+    fn is_heard(hook: u32) -> bool { collector.timing.Hook.of(hook).family() != out }
+}
+test "a country's names are told only where all who write them are counted" {
+    provide { Without(.CountryInputChanges) } { assert !are_names_watched() }
+    provide { Without(.PoliticsChanges) } { assert !are_names_watched() }
+    provide { Without(.MarketChanges) } { assert are_names_watched() }
+}
+test "what hooks of other families tell for the feed is the feed's" {
+    provide {
+        collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing
+        collector.observe.events.notes.Telling.Collected()
+    } {
+        let one = engine.events.CountryIdentity { reference: 1, id: 1, instance: 0 }
+        provide { Counting() } { fact(11, .WarEnded, one, one, NO_CAUSE); refuse("unreadable"); political_power(0x9000, 5, 1, 2); political_power_lost() }
+        fact(11, .WarEnded, one, one, NO_CAUSE)
+        let pages: Vec<u64> = []
+        assert hear(collector.observe.events.notes.Told.taken()[0], mut pages) is .Fact(plain) && plain.source == .WarEnded && plain.hour == 11
+    }
+}
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn look_without_memory(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } { act(spot, is_after, mut seen, mut aids) }
+test "a hook takes no memory, whatever it can or can't read" {
+    provide {
+        collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Counting()
+    } {
+        let _ = collector.memory.prepare_texts()
+        let aids = Aids.new()
+        aids.make_room()
+        for spot in [Spot.WarTied, .AnnexDone, .EventAccepted, .MissionCompleted, .TimedPass, .RemovalPass, .DelayedPass, .AppendRemoval, .TimersErased, .CandidatesFinal, .StateCandidates, .GlobalStates] {
+            // Whatever lay in the two words before, what the hook leaves alone is nothing to the second half.
+            let seen = Seen { arguments: [0x100; 8], result: 1, kept: [0x14cb7000000005, 2], registers: [0x100; 16], stack: 0x100 }
+            look_without_memory(spot, false, mut seen, mut aids)
+            assert seen.kept == [0; 2]
+            look_without_memory(spot, true, mut seen, mut aids)
+        }
+    }
+}

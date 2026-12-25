@@ -1,0 +1,250 @@
+/// An epoch's snapshot: every cell of a column at the epoch's first hour, in chunks of 1,024 rows that are written on their own.
+namespace record.write
+
+/// Cells of rows that follow each other, one entry a row in every list.
+@derive(Copy)
+struct CellsView {
+    states: [record.file.State]
+    /// Values of a number column, and the reasons of missing cells in any column.
+    numbers: [i64]
+    /// Values of a bytes column.
+    spans: [record.file.Span]
+    heap: [u8]
+}
+
+fn view_of_rows(plane: record.file.Plane, from: u64, to: u64) -> CellsView from { plane } {
+    // Only a column of bytes has spans.
+    let (start, end) = if plane.kind == .Bytes { (from, to) } else { (0u64, 0u64) }
+    CellsView { states: plane.states[from..to], numbers: plane.numbers[from..to], spans: plane.spans[start..end], heap: plane.heap }
+}
+
+@inline
+fn CellsView.bytes(cells: CellsView, row: u64) -> [u8] from { cells } {
+    let span = cells.spans[row]
+    cells.heap[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()]
+}
+
+/// Writes one chunk of up to 1,024 rows.
+fn push_chunk(mut out: std.bytes.Bytes, kind: record.file.ColumnKind, cells: CellsView) {
+    if all_are(cells.states, .Absent) {
+        out.push_byte(record.file.ALL_ABSENT)
+        return
+    }
+    let at = out.len()
+    let plain = all_are(cells.states, .Value)
+    out.push_byte(0)
+    if !plain { push_marks(mut out, cells.states) }
+    let form = if kind == .Number { push_chunk_numbers(mut out, cells) } else { push_chunk_bytes(mut out, cells) }
+    out.set(at, form | (if plain { 0 } else { record.file.HAS_MARKS }))
+}
+
+priv fn form_flags(form: NumberForm) -> u8 {
+    match form { .Packed => 0, .Varints => record.file.VARINTS, .Steps => record.file.VARINTS | record.file.DIFFERENCES }
+}
+
+priv fn push_chunk_numbers(mut out: std.bytes.Bytes, cells: CellsView) -> u8 {
+    let numbers: Vec<i64> = Vec.with_capacity(cells.states.len())
+    for row in 0..cells.states.len() {
+        if cells.states[row].carries() { numbers.push(cells.numbers[row]) }
+    }
+    if Multiples.shorter(numbers, true) is .Some(multiples) {
+        record.codec.push_zigzag(mut out, multiples.law.base)
+        record.codec.push_varint_u64(mut out, multiples.law.scale)
+        let (form, _) = shortest_form(multiples.numbers, true)
+        push_form(mut out, multiples.numbers, form)
+        return record.file.SCALED | form_flags(form)
+    }
+    let (form, _) = shortest_form(numbers, true)
+    push_form(mut out, numbers, form)
+    form_flags(form)
+}
+
+/// The fewest values, and the fewest bytes in all, that are worth a dictionary.
+const DICTIONARY_VALUES: u64 = 4
+const DICTIONARY_BYTES: u64 = 32
+
+priv fn push_chunk_bytes(mut out: std.bytes.Bytes, cells: CellsView) -> u8 {
+    // The length of each value, or the reason why there is none.
+    let lengths: Vec<i64> = Vec.with_capacity(cells.states.len())
+    let values: Vec<Piece> = Vec.with_capacity(cells.states.len())
+    let total: u64 = 0
+    for row in 0..cells.states.len() {
+        match cells.states[row] {
+            .Value => {
+                let span = cells.spans[row]
+                values.push(Piece { from: span.from.to_u64(), length: span.length.to_u64() })
+                lengths.push(span.length.to_i64())
+                total += span.length.to_u64()
+            }
+            .Missing => lengths.push(cells.numbers[row])
+            .Unrecorded | .Absent => ()
+        }
+    }
+    let (form, size) = shortest_form(lengths, true)
+    if values.len() >= DICTIONARY_VALUES && total >= DICTIONARY_BYTES {
+        if push_chunk_dictionary(mut out, cells, values, lengths, size + total) is .Some(flags) { return flags }
+    }
+    push_form(mut out, lengths, form)
+    form_flags(form) | push_values(mut out, values, cells.heap, total)
+}
+
+/// Writes each different value once and numbers for the cells, when that takes fewer than `whole` bytes.
+priv fn push_chunk_dictionary(mut out: std.bytes.Bytes, cells: CellsView, values: [Piece], lengths: [i64], whole: u64) -> Option<u8> {
+    let distinct = Distinct.new()
+    let numbers: Vec<u32> = Vec.with_capacity(values.len())
+    for value in values { numbers.push(distinct.add(cells.heap, value)) }
+    let expanded: u64 = 0
+    for piece in distinct.pieces { expanded += piece.length }
+    if distinct.len() * 4 > values.len() * 3 || expanded > record.file.MAX_DICTIONARY_BYTES { return .None }
+    let sorted = distinct.sorted(cells.heap)
+    let named: Vec<i64> = Vec.with_capacity(lengths.len())
+    let next: u64 = 0
+    let carried: u64 = 0
+    for state in cells.states {
+        if state == .Value {
+            named.push(sorted.places[numbers[next].to_u64()].to_i64())
+            next += 1
+        } else if state == .Missing {
+            named.push(lengths[carried])
+        }
+        if state.carries() { carried += 1 }
+    }
+    let (form, size) = shortest_form(named, true)
+    if size + varint_size(sorted.pieces.len()) + sorted.size(cells.heap) >= whole { return .None }
+    push_form(mut out, named, form)
+    sorted.push(mut out, cells.heap)
+    .Some(form_flags(form) | record.file.DICTIONARY)
+}
+
+/// The fewest bytes that are worth writing as a list of integers, or lane by lane.
+const LIST_BYTES: u64 = 32
+const LANE_BYTES: u64 = 64
+
+/// Writes values end to end, as differences between their integers or lane by lane, and says which.
+priv fn push_values(mut out: std.bytes.Bytes, values: [Piece], heap: [u8], total: u64) -> u8 {
+    let (by_eight, by_four) = (true, true)
+    for value in values {
+        by_eight = by_eight && value.length % 8 == 0
+        by_four = by_four && value.length % 4 == 0
+    }
+    if total >= LIST_BYTES && by_four {
+        let list = if by_eight { list_of_handles(values, heap, total) } else { list_of_words(values, heap, total) }
+        let listed = list.len()
+        if listed > 0 {
+            push_blob(mut out, list)
+            return record.file.LANES_OF_4 | record.file.LANES_OF_8
+        }
+    }
+    let width: u64 = if total < LANE_BYTES || !by_four { 0 } else if by_eight { 8 } else { 4 }
+    if width > 0 && zeros_enough(values, heap, total / width, width) {
+        let from = out.len()
+        out.resize(from + total, 0)
+        let words = total / width
+        let word: u64 = 0
+        for value in values {
+            let bytes = value.of(heap)
+            for i in 0..value.length / width {
+                for lane in 0..width { out.set(from + lane * words + word, bytes[i * width + lane]) }
+                word += 1
+            }
+        }
+        return if width == 8 { record.file.LANES_OF_8 } else { record.file.LANES_OF_4 }
+    }
+    for value in values { out.push_bytes(value.of(heap)) }
+    0
+}
+
+/// Whether so many of the upper bytes are zero that lanes pay off.
+priv fn zeros_enough(values: [Piece], heap: [u8], words: u64, width: u64) -> bool {
+    let zeros: u64 = 0
+    for value in values {
+        let bytes = value.of(heap)
+        for i in 0..value.length / width {
+            let word = i * width
+            for lane in 2..width {
+                if lane != 4 && bytes[word + lane] == 0 { zeros += 1 }
+            }
+        }
+    }
+    if width == 8 { zeros * 2 >= words * 5 } else { zeros >= words }
+}
+
+/// Adds the step from `before` to a 32-bit word. The steps wrap around.
+@inline
+priv fn push_word_step(mut steps: Vec<i64>, mut before: u32, word: u32) {
+    steps.push(word.wrapping_sub(before).to_i32().to_i64())
+    before = word
+}
+
+/// Whether a list of this size saves a quarter of the bytes it stands for.
+priv fn list_pays(size: u64, total: u64) -> bool { size + varint_size(size) < total * 3 / 4 }
+
+priv fn counted_size(steps: [i64]) -> u64 {
+    let size = zigzags_size(steps)
+    size + varint_size(size)
+}
+
+/// Lists of 32-bit numbers as steps, or nothing when that saves too little.
+priv fn list_of_words(values: [Piece], heap: [u8], total: u64) -> std.bytes.Bytes {
+    let steps: Vec<i64> = Vec.with_capacity(total / 4)
+    let before: u32 = 0
+    for value in values {
+        for i in 0..value.length / 4 { push_word_step(mut steps, mut before, std.bytes.load_u32_le(heap, value.from + 4 * i)) }
+    }
+    let list = std.bytes.Bytes.new()
+    if list_pays(1 + counted_size(steps), total) {
+        list.push_byte(0)
+        push_zigzags(mut list, steps)
+    }
+    list
+}
+
+/// Lists of 64-bit numbers as steps of their low halves, then of their high ones.
+priv fn list_of_handles(values: [Piece], heap: [u8], total: u64) -> std.bytes.Bytes {
+    let (low, high): (Vec<i64>, Vec<i64>) = (Vec.with_capacity(total / 8), Vec.with_capacity(total / 8))
+    let (before_low, before_high) = (0u32, 0u32)
+    for value in values {
+        for i in 0..value.length / 8 {
+            push_word_step(mut low, mut before_low, std.bytes.load_u32_le(heap, value.from + 8 * i))
+            push_word_step(mut high, mut before_high, std.bytes.load_u32_le(heap, value.from + 8 * i + 4))
+        }
+    }
+    let list = std.bytes.Bytes.new()
+    if list_pays(1 + counted_size(low) + counted_size(high), total) {
+        list.push_byte(1)
+        push_zigzags(mut list, low)
+        push_zigzags(mut list, high)
+    }
+    list
+}
+
+/// A snapshot out of its written chunks.
+fn join_chunks(chunks: [Vec<u8>]) -> Vec<u8> {
+    let size: u64 = 0
+    for chunk in chunks { size += chunk.len() + varint_size(chunk.len()) }
+    let out = std.bytes.Bytes.with_capacity(size + varint_size(chunks.len()))
+    record.codec.push_varint_u64(mut out, chunks.len())
+    for chunk in chunks { record.codec.push_varint_u64(mut out, chunk.len()) }
+    for chunk in chunks { out.push_bytes(chunk) }
+    out.into_vec()
+}
+
+/// The snapshot of a column's first `rows` rows. The plane may hold fewer: rows behind its end are absent.
+pub fn encode_snapshot(plane: record.file.Plane, rows: u64) -> Vec<u8> fails { record.file.Refused } {
+    let chunks: Vec<Vec<u8>> = Vec.with_capacity((rows + record.file.CHUNK - 1) / record.file.CHUNK)
+    let from: u64 = 0
+    while from < rows {
+        let to = std.num.min(from + record.file.CHUNK, rows)
+        let out = std.bytes.Bytes.new()
+        if to <= plane.len() {
+            push_chunk(mut out, plane.kind, view_of_rows(plane, from, to))
+        } else {
+            let part = record.file.Plane.with_capacity(plane.kind, to - from)
+            for row in from..to { part.push_cell(plane, row)? }
+            push_chunk(mut out, plane.kind, view_of_rows(part, 0, to - from))
+        }
+        chunks.push(out.into_vec())
+        from = to
+    }
+    join_chunks(chunks)
+}

@@ -1,0 +1,103 @@
+/// The ways that convoys take, and how they fare on the bad ones: read on whatever thread.
+namespace collector.projects.resources
+
+/// A route, where it lies, and whether goods of the market travel on it: then the states at both ends are recorded too.
+@derive(Copy, Eq)
+struct Way { key: engine.production.RouteKey, address: u64, is_market: bool }
+
+/// Every route that an origin or a client names, each once, by country, class and number. Refused when a key names two.
+fn all_ways(map: engine.production.ResourceMapOutputs) -> Vec<Way> fails { engine.memory.Refused } {
+    let named: Vec<Way> = Vec.with_capacity(map.origins.len() + map.clients.len())
+    for one in map.origins { named.push(Way { key: engine.production.RouteKey { class: engine.parts.ResourceMap.ORIGIN_ROUTE_CLASS, country: one.country, other: one.state }, address: one.route_address, is_market: false }) }
+    for one in map.clients { named.push(Way { key: one.route, address: one.route_address, is_market: one.category == engine.parts.ResourceMap.MARKET }) }
+    named.sort_by { a, b => a.key.country.cmp(b.key.country).then(a.key.class.cmp(b.key.class)).then(a.key.other.cmp(b.key.other)).then(a.address.cmp(b.address)) }
+    let ways: Vec<Way> = Vec.with_capacity(named.len())
+    for one in named {
+        let last = ways.len()
+        if last > 0 && ways[last - 1].key == one.key {
+            if ways[last - 1].address != one.address { fail engine.memory.Refused { why: "one trade route key names two routes" } }
+            ways[last - 1].is_market = ways[last - 1].is_market || one.is_market
+            continue
+        }
+        ways.push(one)
+    }
+    ways
+}
+
+/// Some routes with their ways, which lie one behind the other in `path`.
+struct Routes { rows: Vec<engine.production.RouteRow>, path: Vec<u32> }
+/// What came of an errand, or of all together: each of the two tables is whole or missing.
+struct Ways { regional: Vec<engine.production.RegionalRow>, regional_failure: Option<str>, routes: Vec<Routes>, route_failure: Option<str>, withheld: collector.memory.Withheld }
+fn Ways.nothing() -> Ways { Ways { regional: [], regional_failure: .None, routes: [], route_failure: .None, withheld: collector.memory.Withheld.nothing() } }
+fn Ways.refused(regional: str, routes: str) -> Ways {
+    let ways = Ways.nothing()
+    ways.regional_failure = .Some(regional.clone())
+    ways.route_failure = .Some(routes.clone())
+    ways
+}
+
+/// Either the bad origins and clients of all countries, or some routes. `is_regional` tells them apart, for there may be nobody whose route is bad.
+struct Errand { game: u64, is_regional: bool, origins: Vec<engine.production.OriginRow>, clients: Vec<engine.production.ClientRow>, ways: Vec<Way> }
+/// So many routes are read as one job. Fewer are read at once.
+priv const TOGETHER: u64 = 64
+
+/// Reads how the convoys fare on the bad routes, and the ways of the routes that were chosen, side by side when there are many.
+fn read_all_ways(game: u64, move origins: Vec<engine.production.OriginRow>, move clients: Vec<engine.production.ClientRow>, move ways: Vec<Way>) -> Ways needs { engine.memory.Game, collector.workers.Crews } {
+    let is_little = origins.len() + clients.len() + ways.len() < TOGETHER
+    let errands: Vec<Errand> = [Errand { game, is_regional: true, origins: move origins, clients: move clients, ways: [] }]
+    let first: u64 = 0
+    while first < ways.len() {
+        let end = std.num.min(first + TOGETHER, ways.len())
+        errands.push(Errand { game, is_regional: false, origins: [], clients: [], ways: ways[first..end].to_vec() })
+        first = end
+    }
+    let all = Ways.nothing()
+    if is_little {
+        for errand in errands { all.add(read_some_ways(errand)) }
+        return all
+    }
+    let done = collector.workers.Crew.Readers.map<Errand, Ways>(collector.workers.Crews.trade_ways_part(), move errands)
+    let .Some(parts) = move done else { return Ways.refused("regional convoy efficiency worker broke off", "trade route worker broke off") }
+    for part in move parts { all.add(move part) }
+    all
+}
+/// Of two reasons the first counts.
+priv fn Ways.add(mut ways: Ways, move other: Ways) {
+    let Ways { regional, regional_failure, routes, route_failure, withheld } = move other
+    ways.regional.append_move(move regional)
+    ways.routes.append_move(move routes)
+    ways.withheld.add(withheld)
+    if ways.regional_failure.is_none() { ways.regional_failure = move regional_failure }
+    if ways.route_failure.is_none() { ways.route_failure = move route_failure }
+}
+@c_fn("collector_trade_ways_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Errand, Ways>(job, { move errand =>
+            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { read_some_ways(errand) } } ?? Ways.refused("the executable has not been located yet", "the executable has not been located yet")
+        })
+    }
+}
+fn read_some_ways(errand: Errand) -> Ways needs { engine.memory.Game } {
+    let ways = Ways.nothing()
+    let withheld = collector.memory.Withheld.nothing()
+    if errand.is_regional {
+        let regional: Vec<engine.production.RegionalRow> = []
+        let read = try withheld.reading(.RegionalConvoyEfficiency) { => engine.production.ResourceMap.walk_regional(errand.game, errand.origins, errand.clients, mut regional)? }
+        if read is .Err(refused) { ways.regional_failure = .Some(refused.why.clone()) }
+        ways.regional = move regional
+    } else {
+        let some = Routes { rows: [], path: [] }
+        let read = try withheld.reading(.TradeRoutes) { => read_routes(errand, mut some)? }
+        if read is .Err(refused) { ways.route_failure = .Some(refused.why.clone()) }
+        ways.routes.push(move some)
+    }
+    ways.withheld = move withheld
+    ways
+}
+priv fn read_routes(errand: Errand, mut some: Routes) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for way in errand.ways {
+        let market: Option<u64> = if way.is_market { .Some(errand.game) } else { .None }
+        some.rows.push(engine.production.ResourceMap.read_route(way.key, way.address, market, mut some.path)?)
+    }
+}

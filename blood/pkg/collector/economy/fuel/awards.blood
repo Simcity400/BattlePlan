@@ -1,0 +1,357 @@
+/// What the hooks see while the game hands out fuel, and how the reader takes it apart (Rust: the callback of `fuel_awards.rs`).
+///
+/// Every hour each country has its turn, and the whole of it runs on one thread: the turn begins, everybody who gets some gets it, the turn ends. There are thousands of awards an hour, so none is an event. The bytes of each
+/// are kept without a lock (`collector.memory.keep`) and name those of the award before; the thread knows the last one. Only the end of the turn is told, with the last award and what the turn came to.
+///
+/// **What it spares the game.** As Rust does: who gets some twice running, as an air base does for each of its wings, is read once. Rust remembers for each unit where it stands in the registry and where its name lies, to read all of
+/// it in one copy. Here a hook doesn't ask the registry at all: it copies a unit in one go and its name behind it, about 100 bytes, takes no memory and works nothing out. The reader sees afterwards whether that was what the place in the
+/// program says (`Tables`). Only where something isn't as it mostly is, the hook goes the long way through `engine.fuel.FuelAwards`, which knows the reasons.
+namespace collector.economy.fuel
+
+/// The first word of an event. The second one is the bytes of a turn, the last award of a turn that never ended, or a status.
+const TURN: u64 = 1
+const DROPPED: u64 = 2
+const RESET: u64 = 3
+
+/// The turns under way, each in a place that its thread knows.
+priv struct Turns { begun: Vec<Option<engine.fuel.FuelAwardsStarted>> }
+priv const TURNS: collector.slots.Root<Turns> = collector.slots.Root.at(.FuelTurns)
+/// Before the hooks are placed. False: no memory.
+pub fn open() -> bool needs { collector.slots.Native } { TURNS.open(Turns { begun: Vec.filled(256, .None) }) }
+pub fn close() needs { collector.slots.Native } { TURNS.close() }
+
+priv fn Turns.begin(mut turns: Turns, begun: engine.fuel.FuelAwardsStarted) -> u64 {
+    for place in 0..turns.begun.len() {
+        if turns.begun[place].is_none() {
+            turns.begun[place] = .Some(begun)
+            return place
+        }
+    }
+    turns.begun.push(.Some(begun))
+    turns.begun.len() - 1
+}
+priv fn Turns.status(turns: Turns, turn: u64) -> u64 { if turns.begun[place_of(turn)] is .Some(begun) { begun.status } else { 0 } }
+
+/// `FuelTurn` is the place plus one, a bit for a turn that can't be told, and in the upper half the number of the country.
+priv const SPOILT: u64 = 1 << 31
+priv fn place_of(turn: u64) -> u64 { (turn & (SPOILT - 1)) - 1 }
+priv fn country_of(turn: u64) -> u32 { (turn >> 32).to_u32() }
+/// Something of the turn couldn't be read. It goes on, so that its end is known, but the country's day begins anew.
+priv fn spoil() needs { collector.slots.Native } { collector.slots.Local.FuelTurn.store(collector.slots.Local.FuelTurn.load() | SPOILT) }
+/// The thread is in no turn any more.
+priv fn leave() needs { collector.slots.Native } {
+    collector.slots.Local.FuelTurn.store(0)
+    collector.slots.Local.FuelAwarded.store(0)
+    collector.slots.Local.FuelReceiver.store(0)
+}
+
+/// The hooks tell of these.
+@derive(Copy)
+priv enum Seen { Begins(u64), Ends(u64), Reset(u64), Given(Given) }
+/// A division (kind 0), an air base (1) or a task force (2) gets an amount.
+@derive(Copy)
+struct Given { kind: u32, pointer: u64, container: u64, amount: i64 }
+
+/// False when there is no memory for what is to be told.
+priv fn happened(seen: Seen) -> bool needs { collector.observe.changes.Seeing } {
+    match seen {
+        .Begins(status) => begins(status)
+        .Ends(status) => ends(status)
+        .Reset(status) => was_reset(status)
+        .Given(one) => was_given(one)
+    }
+}
+/// A turn that begins while another one hasn't ended has lost something, too.
+fn begins(status: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let was_open = drop_turn()
+    let .Ok(begun) = (try engine.fuel.FuelAwards.start(status)) else { return true }
+    let taken = TURNS.with { mut turns => turns.begin(begun) }
+    let .Some(place) = taken else { return true }
+    collector.slots.Local.FuelTurn.store((place + 1) | begun.country.to_u64() << 32)
+    if was_open { spoil() }
+    true
+}
+/// Its awards are told only so that their bytes are let go of.
+priv fn drop_turn() -> bool needs { collector.slots.Native, collector.observe.events.notes.Telling } {
+    let turn = collector.slots.Local.FuelTurn.load()
+    if turn == 0 { return false }
+    let _ = TURNS.with { mut turns => turns.begun[place_of(turn)] = .None }
+    let awarded = collector.slots.Local.FuelAwarded.load()
+    if awarded != 0 { collector.observe.events.notes.Telling.tell([DROPPED, awarded, 0, 0, 0, 0]) }
+    leave()
+    true
+}
+fn ends(status: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let turn = collector.slots.Local.FuelTurn.load()
+    if turn == 0 { return true }
+    let begun = TURNS.with { mut turns => std.mem.replace(mut turns.begun[place_of(turn)], .None) }
+    let .Some(.Some(started)) = begun else {
+        let _ = drop_turn()
+        return true
+    }
+    let settled = try engine.fuel.FuelAwards.settle(started, status)
+    let kept = keep_turn(started, if settled is .Ok(all) { .Some(all) } else { .None }, turn & SPOILT == 0)
+    leave()
+    let .Some(text) = kept else { return false }
+    collector.observe.events.notes.Telling.tell([TURN, text, 0, 0, 0, 0])
+    true
+}
+/// The game has set the fuel of a country back, as it does with one that begins anew.
+fn was_reset(status: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let turn = collector.slots.Local.FuelTurn.load()
+    if turn != 0 {
+        let own = TURNS.with { mut turns => turns.status(turn) }
+        if own == .Some(status) { spoil() }
+    }
+    collector.observe.events.notes.Telling.tell([RESET, status, 0, 0, 0, 0])
+    true
+}
+
+/// Copies what says who it is, with his name, for he may be gone or renamed when the hour is told. `.None`: something isn't as it mostly is, and `was_given` finds out what. `.Some(false)`: no memory.
+fn keep_copied(one: Given) -> Option<bool> needs { engine.memory.Memory, collector.slots.Native, collector.memory.Keeping } {
+    let page: [u8; 256] = [0; 256]
+    let (who, found, length) = if one.kind == 1 { copy_base(one)? } else { copy_unit(one, mut page)? }
+    .Some(keep_award(if one.kind == 1 { NAMELESS } else { NAMED }, one.amount, who, found, length, mut page) && follows(one))
+}
+/// Who it is, the table of functions that he had, and how long the name in the page is. A copy has the unit's first 32 bytes, its owner, and from 48 on the head of its name, which a division has in an object of its own.
+priv fn copy_unit(one: Given, mut page: [u8; 256]) -> Option<(engine.fuel.FuelAwardsRecipient, (u64, u64), u64)> needs { engine.memory.Memory } {
+    let raw: [u8; 80] = [0; 80]
+    let is_division = one.kind == 0
+    let named = if is_division { engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset), start: 40, length: 8 } }
+        else { engine.memory.Copied { address: one.pointer.wrapping_add(engine.ship.TaskForce.CACHED_NAME.offset), start: 48, length: 32 } }
+    let places = [engine.memory.Copied { address: one.pointer, start: 0, length: 32 }, engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.Unit.ROSTER_OWNER.offset), start: 32, length: 4 }, named]
+    if engine.memory.Memory.spans(places, mut raw) != 3 { return .None }
+    let table = std.bytes.load_u64_le(raw, 0)
+    let reference = std.bytes.load_u64_le(raw, engine.army.Unit.HANDLE.offset)
+    let class = std.bytes.load_u32_le(raw, engine.army.Unit.CLASS.offset)
+    let wanted = if is_division { game.values.native.land_combat.DIVISION_CLASS } else { game.values.native.land_combat.TASK_FORCE_CLASS }
+    if table == 0 || reference >> 32 == 0 || class != wanted { return .None }
+    if is_division && !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 40).wrapping_add(engine.army.NameGroupMember.CACHED_NAME.offset), mut raw[48..80]) { return .None }
+    let length = copy_name(raw, mut page)?
+    .Some((engine.fuel.FuelAwardsRecipient { kind: one.kind, reference, owner: std.bytes.load_u32_le(raw, 32), host: 0 }, (table, 0), length))
+}
+/// A name whose head stands at 48. One that is too long for the page goes the long way too.
+priv fn copy_name(raw: [u8; 80], mut page: [u8; 256]) -> Option<u64> needs { engine.memory.Memory } {
+    let length = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY || length >= PAGE - WORDS { return .None }
+    // With the zero behind it.
+    if capacity == engine.memory.Text.INLINE_CAPACITY { sys.bytes.copy(mut page[WORDS..WORDS + length + 1], raw[48..48 + length + 1]) }
+    else if !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 48), mut page[WORDS..WORDS + length + 1]) { return .None }
+    if page[WORDS + length] == 0 { .Some(length) } else { .None }
+}
+/// The base's first 16 bytes and the ship that it is on, and the first word of the country's part of it and whose that is. One of another country than the one whose turn it is goes the long way.
+priv fn copy_base(one: Given) -> Option<(engine.fuel.FuelAwardsRecipient, (u64, u64), u64)> needs { engine.memory.Memory, collector.slots.Native } {
+    let raw: [u8; 40] = [0; 40]
+    let places = [
+        engine.memory.Copied { address: one.pointer, start: 0, length: 16 }, engine.memory.Copied { address: one.pointer.wrapping_add(engine.parts.AirBase.HOST_REFERENCE.offset), start: 16, length: 8 }
+        engine.memory.Copied { address: one.container, start: 24, length: 8 }, engine.memory.Copied { address: one.container.wrapping_add(engine.parts.CountryAirContainer.COUNTRY.offset), start: 32, length: 4 }
+    ]
+    if engine.memory.Memory.spans(places, mut raw) != 4 { return .None }
+    let found = (std.bytes.load_u64_le(raw, 0), std.bytes.load_u64_le(raw, 24))
+    let reference = std.bytes.load_u64_le(raw, engine.parts.AirBase.HANDLE.offset)
+    let owner = std.bytes.load_u32_le(raw, 32)
+    if found.0 == 0 || found.1 == 0 || reference >> 32 == 0 || owner != country_of(collector.slots.Local.FuelTurn.load()) { return .None }
+    .Some((engine.fuel.FuelAwardsRecipient { kind: 1, reference, owner, host: std.bytes.load_u64_le(raw, 16) }, found, 0))
+}
+/// The tables of functions that a division, an air base and a task force must have here, and a country's part of an air base. 0 where this build withholds one.
+@derive(Copy)
+struct Tables { of_kind: [u64; 3], part: u64 }
+fn Tables.here() -> Tables needs { exe.sites.Sites } {
+    Tables { of_kind: [table_at(engine.army.Army.VTABLE_RVA), table_at(engine.parts.AirBase.VTABLE_RVA), table_at(engine.ship.TaskForce.VTABLE_RVA)], part: table_at(engine.parts.CountryAirContainer.VTABLE_RVA) }
+}
+priv fn table_at(table: exe.Rva) -> u64 needs { exe.sites.Sites } { exe.sites.at(table) ?? 0 }
+/// Whether what a hook has found is right. 0: the hook has looked at it itself.
+priv fn Tables.fit(tables: Tables, kind: u32, found: (u64, u64)) -> bool { (found.0 == 0 || found.0 == tables.of_kind[kind.to_u64()]) && (found.1 == 0 || found.1 == tables.part) }
+
+/// Reads who it is with every reason why not.
+fn was_given(one: Given) -> bool needs { collector.observe.changes.Seeing } {
+    let registry = engine.equipment.HeaderResolver.new()
+    if one.kind == 1 {
+        let read = try engine.fuel.FuelAwards.air(one.pointer, one.container, country_of(collector.slots.Local.FuelTurn.load()), .None, mut registry)
+        let .Ok(who) = read else {
+            spoil()
+            return true
+        }
+        let page: [u8; 256] = [0; 256]
+        return keep_award(NAMELESS, one.amount, who, (0, 0), 0, mut page) && follows(one)
+    }
+    let read = try engine.fuel.FuelAwards.unit(one.pointer, one.kind, mut registry)
+    let .Ok((who, name)) = read else {
+        spoil()
+        return true
+    }
+    keep_unit(one, who, name)
+}
+/// The next one is this one again when the addresses are the same.
+priv fn follows(one: Given) -> bool needs { collector.slots.Native } {
+    collector.slots.Local.FuelReceiver.store(one.pointer)
+    collector.slots.Local.FuelContainer.store(one.container)
+    true
+}
+
+/// How an award is kept: the one before, its form with the kind above, the amount, who got it, and which tables of functions the hook has found (0 when it has looked at them itself), in words of eight bytes; then his name. A long name, or
+/// why there is none, lies in a note of its own, whose number stands in place of the name.
+const WORDS: u64 = 64
+priv const PAGE: u64 = 256
+const NAMELESS: u64 = 1
+const NAMED: u64 = 2
+const NOTED: u64 = 3
+/// More for whoever got the one before.
+const MORE: u64 = 4
+
+/// `length` bytes stand in the page behind the words already. False when there is no memory.
+fn keep_award(form: u64, amount: i64, who: engine.fuel.FuelAwardsRecipient, found: (u64, u64), length: u64, mut page: [u8; 256]) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
+    let words: [u64; 8] = [collector.slots.Local.FuelAwarded.load(), form | who.kind.to_u64() << 8, amount.to_u64(), who.reference, who.host, who.owner.to_u64() | length << 32, found.0, found.1]
+    for i in 0u64..8 { std.bytes.store_u64_le_slice(mut page, i * 8, words[i]) }
+    let .Some(kept) = collector.memory.keep(page[..WORDS + length]) else { return false }
+    collector.slots.Local.FuelAwarded.store(kept)
+    true
+}
+priv fn keep_unit(one: Given, who: engine.fuel.FuelAwardsRecipient, name: Result<engine.memory.TextAt, engine.memory.Refused>) -> bool needs { collector.observe.changes.Seeing } {
+    let page: [u8; 256] = [0; 256]
+    if name is .Ok(text) && text.length <= PAGE - WORDS {
+        let read = try text.read_chunk(0, mut page[WORDS..WORDS + text.length])
+        if read is .Ok(_) { return keep_award(NAMED, one.amount, who, (0, 0), text.length, mut page) && follows(one) }
+    }
+    let note = collector.observe.events.notes.Note.new()
+    match name {
+        .Ok(text) => {
+            note.byte(1)
+            note.game_text(text)
+        }
+        .Err(refused) => note.refusal(refused.why)
+    }
+    let .Some(kept) = note.close() else { return false }
+    std.bytes.store_u64_le_slice(mut page, WORDS, kept)
+    collector.slots.Local.FuelReceiver.store(0)
+    keep_award(NOTED, one.amount, who, (0, 0), 8, mut page)
+}
+fn keep_more(amount: i64) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
+    let page: [u8; 24] = [0; 24]
+    std.bytes.store_u64_le_slice(mut page, 0, collector.slots.Local.FuelAwarded.load())
+    std.bytes.store_u64_le_slice(mut page, 8, MORE)
+    std.bytes.store_u64_le_slice(mut page, 16, amount.to_u64())
+    let .Some(kept) = collector.memory.keep(page) else { return false }
+    collector.slots.Local.FuelAwarded.store(kept)
+    true
+}
+/// The end of a turn. Without `settled` nobody knows what it came to. `.None`: no memory.
+fn keep_turn(begun: engine.fuel.FuelAwardsStarted, settled: Option<engine.fuel.FuelAwardsSettled>, is_good: bool) -> Option<u64> needs { collector.slots.Native, collector.memory.Keeping } {
+    let numbers: [i64; 13] = [0; 13]
+    if settled is .Some(all) {
+        numbers = [all.gains[0], all.gains[1], all.gains[2], all.gains[3], all.own_gain, all.transfers[0], all.transfers[1], all.transfers[2], all.transfers[3], all.consumed, all.received[0], all.received[1], all.received[2]]
+    }
+    let page: [u8; 136] = [0; 136]
+    let head: [u64; 4] = [collector.slots.Local.FuelAwarded.load(), begun.status, begun.country.to_u64() | begun.country_instance.to_u64() << 32, if is_good && settled.is_some() { 1 } else { 0 }]
+    for i in 0u64..4 { std.bytes.store_u64_le_slice(mut page, i * 8, head[i]) }
+    for i in 0u64..13 { std.bytes.store_u64_le_slice(mut page, 32 + i * 8, numbers[i].to_u64()) }
+    collector.memory.keep(page)
+}
+
+/// What a country's turn came to.
+@derive(Copy, Eq)
+struct Turn { status: u64, country: u32, instance: u32, is_good: bool, gains: [i64; 4], own_gain: i64, transfers: [i64; 4], consumed: i64, received: [i64; 3] }
+fn Turn.nothing() -> Turn { Turn { status: 0, country: 0, instance: 0, is_good: false, gains: [0; 4], own_gain: 0, transfers: [0; 4], consumed: 0, received: [0; 3] } }
+/// Who got how much in it. His name, or why there is none, lies in the texts of the update.
+@derive(Copy, Eq)
+struct Award { kind: u32, owner: u32, reference: u64, host: u64, amount: i64, is_named: bool, text: engine.memory.Span }
+/// One update of a country's fuel: its turn with everybody who got some. `is_sound`: they all were what the hook took them for.
+struct Update { turn: Turn, awards: Vec<Award>, texts: Vec<u8>, is_sound: bool }
+fn Update.nothing() -> Update { Update { turn: Turn.nothing(), awards: [], texts: [], is_sound: true } }
+
+/// Takes the bytes of a turn apart, and pushes what is to be let go of once the frame is staged. `scratch` is room.
+fn Update.read(mut update: Update, kept: u64, tables: Tables, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    scratch.clear()
+    collector.memory.push_kept(kept, mut scratch)
+    pages.push(kept)
+    let word = [std.bytes.load_u64_le(scratch, i * 8) for i in 0u64..17]
+    update.turn = Turn {
+        status: word[1], country: word[2].to_u32(), instance: (word[2] >> 32).to_u32(), is_good: word[3] != 0, gains: [word[4].to_i64(), word[5].to_i64(), word[6].to_i64(), word[7].to_i64()], own_gain: word[8].to_i64()
+        transfers: [word[9].to_i64(), word[10].to_i64(), word[11].to_i64(), word[12].to_i64()], consumed: word[13].to_i64(), received: [word[14].to_i64(), word[15].to_i64(), word[16].to_i64()]
+    }
+    update.read_awards(word[0], tables, mut scratch, mut pages)
+}
+/// From the last award back to the first, so whoever got more is met after it.
+fn Update.read_awards(mut update: Update, last: u64, tables: Tables, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    update.awards.clear()
+    update.texts.clear()
+    update.is_sound = true
+    let more: i64 = 0
+    let next = last
+    while next != 0 {
+        scratch.clear()
+        collector.memory.push_kept(next, mut scratch)
+        pages.push(next)
+        next = std.bytes.load_u64_le(scratch, 0)
+        let form = std.bytes.load_u64_le(scratch, 8)
+        let amount = std.bytes.load_u64_le(scratch, 16).to_i64().wrapping_add(more)
+        if form & 0xff == MORE {
+            more = amount
+            continue
+        }
+        more = 0
+        let kind = (form >> 8).to_u32()
+        if !tables.fit(kind, (std.bytes.load_u64_le(scratch, 48), std.bytes.load_u64_le(scratch, 56))) { update.is_sound = false }
+        let owner = std.bytes.load_u64_le(scratch, 40)
+        let start = update.texts.len()
+        let is_named = form & 0xff == NAMED
+        if form & 0xff == NOTED { is_named = push_noted(std.bytes.load_u64_le(scratch, WORDS), mut update.texts, mut pages) } else { update.texts.push_bytes(scratch[WORDS..WORDS + (owner >> 32)]) }
+        update.awards.push(Award {
+            kind, owner: owner.to_u32(), reference: std.bytes.load_u64_le(scratch, 24), host: std.bytes.load_u64_le(scratch, 32), amount, is_named
+            text: engine.memory.Span { start, length: update.texts.len() - start }
+        })
+    }
+}
+/// Pushes the name out of a note, or the words that say why there is none. Whether it is a name.
+priv fn push_noted(note: u64, mut texts: Vec<u8>, mut pages: Vec<u64>) -> bool needs { collector.memory.Keeping } {
+    let written = collector.observe.events.notes.Written.open(note, mut pages)
+    let name: Result<Vec<u8>, engine.memory.Refused> = try {
+        written.granted()?
+        written.text()?
+    }
+    match name {
+        .Ok(text) => {
+            texts.push_bytes(text)
+            true
+        }
+        .Err(refused) => {
+            texts.push_bytes(std.bytes.of_str(refused.why))
+            false
+        }
+    }
+}
+/// What everybody got together, for armies, air forces and fleets. The game's own sums wrap.
+fn Update.received(update: Update) -> [i64; 3] {
+    let sums: [i64; 3] = [0; 3]
+    for one in update.awards { sums[one.kind.to_u64()] = sums[one.kind.to_u64()].wrapping_add(one.amount) }
+    sums
+}
+
+/// With the game's parts at hand.
+priv fn look(notice: collector.core.Notice, seen: Seen) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { happened(seen) } }
+    })
+}
+priv fn give(notice: collector.core.Notice, one: Given) -> bool needs { collector.core.Hooked } {
+    if collector.slots.Local.FuelTurn.load() == 0 { return true }
+    if one.pointer != 0 && collector.slots.Local.FuelReceiver.load() == one.pointer && collector.slots.Local.FuelContainer.load() == one.container { return collector.observe.changes.went_on(.Some(keep_more(one.amount))) }
+    if keep_copied(one) is .Some(is_kept) { return collector.observe.changes.went_on(.Some(is_kept)) }
+    look(notice, .Given(one))
+}
+priv fn give_division(notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give(notice, Given { kind: 0, pointer: notice.register(.Rax), container: 0, amount: notice.register(.Rdx).to_i64() }) }
+pub fn fuel_turn_begins_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(notice, .Begins(notice.register(.Rsi))) }
+pub fn fuel_turn_ends_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(notice, .Ends(notice.register(.Rbx))) }
+pub fn fuel_division_first_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give_division(notice) }
+pub fn fuel_division_second_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give_division(notice) }
+pub fn fuel_division_third_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give_division(notice) }
+pub fn fuel_division_fourth_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give_division(notice) }
+pub fn fuel_division_fifth_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give_division(notice) }
+pub fn fuel_task_force_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    give(notice, Given { kind: 2, pointer: notice.register(.Rcx), container: 0, amount: notice.register(.Rdx).to_i64() })
+}
+pub fn fuel_air_base_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    give(notice, Given { kind: 1, pointer: notice.register(.Rdi), container: notice.register(.Rdx), amount: notice.register(.Rbx).to_i64() })
+}
+pub fn fuel_reset_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(notice, .Reset(notice.register(.Rsi))) }

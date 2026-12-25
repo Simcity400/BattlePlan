@@ -1,0 +1,55 @@
+namespace record.write
+
+/// Cells of many shapes: numbers that are small, large, alike, multiples or missing, and texts that repeat.
+priv fn made_plane(kind: record.file.ColumnKind, rows: u64, seed: u64) -> record.file.Plane fails { record.file.Refused } {
+    let random = std.rand.seeded(seed)
+    let plane = record.file.Plane.with_capacity(kind, rows)
+    let shape = random.below(8)
+    let empties = random.below(4)
+    for row in 0..rows {
+        let odd = random.below(16)
+        if empties == 1 && odd < 3 || empties == 2 && odd != 0 {
+            let state: record.file.State = if odd == 0 { .Missing } else if odd == 1 { .Unrecorded } else { .Absent }
+            plane.set(row, state, if state == .Missing { random.below(9).to_i64() } else { 0 }, [])?
+            continue
+        }
+        if kind == .Number {
+            let number = match shape {
+                0 => 7i64
+                1 => random.next().to_i64()
+                2 => row.to_i64() * 1_000 - 5
+                3 => random.below(300).to_i64() * 100_000 + 7
+                4 => if random.below(2) == 0 { std.i64.MIN } else { std.i64.MAX }
+                5 => 5_000_000_000 + random.below(40).to_i64()
+                6 => random.below(3).to_i64() - 1
+                _ => random.below(70_000).to_i64()
+            }
+            plane.put_number(row, number)
+            continue
+        }
+        let length = match shape { 0 => 0u64, 1 => random.below(9), 2 => 4 * random.below(6), 3 => 8 * random.below(5), 4 => 8, 5 => random.below(60), _ => 12 }
+        let bytes: Vec<u8> = []
+        for i in 0..length {
+            bytes.push(match shape {
+                2 | 3 => if i % 4 == 0 { random.below(20).to_u8() } else { 0 }
+                4 => if i == 1 { random.next().to_u8() } else if i == 4 { 3 } else { 0 }
+                6 => (random.below(2) * i).to_u8()
+                _ => random.next().to_u8()
+            })
+        }
+        plane.put_bytes(row, bytes)?
+    }
+    plane
+}
+
+test "a snapshot gives back the cells that went in" {
+    for seed in 0..120u64 {
+        let kind: record.file.ColumnKind = if seed % 2 == 0 { .Number } else { .Bytes }
+        let rows = [0u64, 1, 3, 40, 1_024, 1_025, 2_500][seed % 7]
+        let plane = made_plane(kind, rows, seed)?
+        let raw = encode_snapshot(plane, rows + seed % 3)?
+        let back = record.file.decode_snapshot(raw, kind, rows + seed % 3, record.file.EVERY_CHUNK)?
+        assert back.len() == rows + seed % 3
+        for row in 0..back.len() { assert back.same_cell(row, plane, row) }
+    }
+}

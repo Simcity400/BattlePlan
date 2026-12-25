@@ -59,15 +59,15 @@ priv const INTEL_STRIDE: u64 = 0x18
 priv const INTEL_LEVEL_AT: u64 = 0x10
 /// The list of who sees a unit.
 pub fn MapEventSites.intel(unit: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { list_at(unit, engine.army.Unit.VIEWER_DATA.offset, INTEL_STRIDE, MAP_BEHIND, "map event intel array unreadable")? }
-/// Pushes `count` entries of that list from `start` on.
-pub fn MapEventSites.intel_entries(intel: engine.memory.List, start: u64, count: u64, mut output: Vec<(u32, i8)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Fills `output` with the entries of that list from `start` on. It takes no memory, so a hook may call it.
+pub fn MapEventSites.intel_entries(intel: engine.memory.List, start: u64, mut output: [(u32, i8)]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bytes: [u8; 768] = [0; 768]
     let read: u64 = 0
-    while read < count {
-        let some = std.num.min(count - read, 32)
+    while read < output.len() {
+        let some = std.num.min(output.len() - read, 32)
         if start + read > std.u64.MAX / INTEL_STRIDE { return refused("map event intel address overflow")? }
         fill(plus(intel.data, (start + read) * INTEL_STRIDE, "map event intel address overflow")?, mut bytes[..some * INTEL_STRIDE], "map event intel entries unreadable")?
-        for i in 0..some { output.push((std.bytes.load_u32_le(bytes, i * INTEL_STRIDE), bytes[i * INTEL_STRIDE + INTEL_LEVEL_AT].to_i8())) }
+        for i in 0..some { output[read + i] = (std.bytes.load_u32_le(bytes, i * INTEL_STRIDE), bytes[i * INTEL_STRIDE + INTEL_LEVEL_AT].to_i8()) }
         read += some
     }
 }

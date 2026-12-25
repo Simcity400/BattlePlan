@@ -1,0 +1,226 @@
+namespace collector.timing
+
+/// The tests stand on C alone. The core's marks, which `begin_look` asks, exist only in the DLL; the test game of Z4 has them.
+priv const STATES: u32 = 400
+priv const THINGS: u32 = 401
+priv const ODD: u32 = 402
+priv const FLOOD: u32 = 403
+
+priv fn same(table: u32, key: u64, since: u32) -> bool needs { Marking } { Marking.same(table, key, since) != 0 }
+priv fn touched(table: u32, since: u32) -> Option<Vec<u64>> needs { Marking } {
+    if Marking.vouches(table, since) == 0 { return .None }
+    let keys: Vec<u64> = []
+    push_touched(table, since, mut keys)
+    keys.sort()
+    .Some(move keys)
+}
+
+test "a row stands until it is touched, for every reader by its own look" {
+    provide { Marking } {
+        assert Marking.open(STATES, 300) == 1 && Marking.open(STATES, 300) == 0
+        let first = Marking.look()
+        assert same(STATES, 7, first) && same(STATES, 0, first)
+        // A value from before the table was there.
+        assert !same(STATES, 7, first - 1) && touched(STATES, first - 1) == .None
+        Marking.touch(STATES, 7)
+        Marking.touch(STATES, 0)
+        assert !same(STATES, 7, first) && !same(STATES, 0, first) && same(STATES, 8, first)
+        let second = Marking.look()
+        // Read now, so it stands for whoever read it now, and not for whoever read it before.
+        assert same(STATES, 7, second) && !same(STATES, 7, first)
+        assert touched(STATES, first) == .Some([0, 7]) && touched(STATES, second) == .Some([])
+        Marking.close(STATES)
+        assert !same(STATES, 7, second) && touched(STATES, second) == .None
+    }
+}
+
+test "an object that nobody has asked for is told of" {
+    provide { Marking } {
+        assert Marking.open(THINGS, 4) == 1
+        let first = Marking.look()
+        for i in 1u64..=100 { assert same(THINGS, i * 16, first) }
+        // One that is new, or that the reader has never met.
+        Marking.touch(THINGS, 0x99990)
+        Marking.touch(THINGS, 0x20)
+        Marking.touch(THINGS, 0x20)
+        let second = Marking.look()
+        assert touched(THINGS, first) == .Some([0x20, 0x99990]) && !same(THINGS, 0x99990, first) && same(THINGS, 0x99990, second)
+        Marking.touch_all(THINGS)
+        assert !same(THINGS, 0x30, second) && touched(THINGS, second) == .None
+        let third = Marking.look()
+        assert same(THINGS, 0x30, third) && !same(THINGS, 0x30, second) && touched(THINGS, third) == .Some([])
+        Marking.close(THINGS)
+    }
+}
+
+test "whoever lives by the list alone never loses a touch, however many come and go" {
+    provide { Marking } {
+        assert Marking.open(THINGS, 100) == 1
+        let read_at = Marking.look()
+        let (lost, unvouched): (u64, u64) = (0, 0)
+        for hour in 0u64..2000 {
+            // Two new ones every hour, one old one that is always the same, and one that comes round every 90 hours.
+            let now: [u64; 4] = [16, (1000 + hour * 2) * 16, (1001 + hour * 2) * 16, (2 + hour % 90) * 16]
+            for one in now { Marking.touch(THINGS, one) }
+            let look = Marking.look()
+            if touched(THINGS, read_at) is .Some(keys) {
+                let wanted = now.to_vec()
+                wanted.sort()
+                if keys != wanted { lost += 1 }
+            } else { unvouched += 1 }
+            // Whoever comes once a day hears of the whole day.
+            if hour % 24 == 23 {
+                if touched(THINGS, look - 24) is .Some(keys) { if keys.len() != 1 + 48 + 24 { lost += 1 } } else { unvouched += 1 }
+            }
+            read_at = look
+        }
+        assert lost == 0 && unvouched == 0
+        // Not 300 of them are of the last 96 hours, and the thousands before them make no table grow.
+        assert Marking.places(THINGS) <= 2048
+        Marking.close(THINGS)
+    }
+}
+
+test "what was forgotten is doubtful for whoever read before it, and for nobody else" {
+    provide { Marking } {
+        assert Marking.open(THINGS, 100) == 1
+        let first = Marking.look()
+        Marking.touch(THINGS, 0x70)
+        let second = Marking.look()
+        let look = second
+        for hour in 0u64..200 {
+            for i in 0u64..20 { Marking.touch(THINGS, (1 << 30) + (hour * 20 + i) * 16) }
+            look = Marking.look()
+        }
+        // The touch of 0x70 is long forgotten, so nobody can say that any of them stands since the first look.
+        assert touched(THINGS, first) == .None && !same(THINGS, 0x70, first) && !same(THINGS, 0x80, first)
+        assert same(THINGS, 0x70, look - 90) && same(THINGS, 0x80, look - 90) && touched(THINGS, look - 90) is .Some(keys) && keys.len() == 1800
+        assert !same(THINGS, (1 << 30) + 199 * 20 * 16, look - 1)
+        Marking.close(THINGS)
+    }
+}
+
+test "touches without room are told as not vouched for, and then there is room" {
+    provide { Marking } {
+        assert Marking.open(FLOOD, 1) == 1 && Marking.places(FLOOD) == 256
+        let read_at = Marking.look()
+        let (vouched, looks): (u64, u64) = (0, 0)
+        while vouched < 3 {
+            for i in 0u64..3000 { Marking.touch(FLOOD, i * 0x90) }
+            let look = Marking.look()
+            // Whatever it says, it calls nobody untouched who was.
+            for i in 0u64..3000 { assert !same(FLOOD, i * 0x90, read_at) && same(FLOOD, i * 0x90, look) }
+            if touched(FLOOD, read_at) is .Some(keys) {
+                assert keys == [i * 0x90 for i in 0u64..3000] && same(FLOOD, 1, read_at)
+                vouched += 1
+            } else { assert vouched == 0 && !same(FLOOD, 1, read_at) }
+            read_at = look
+            looks += 1
+        }
+        assert looks <= 10 && Marking.places(FLOOD) <= 16_384
+        Marking.close(FLOOD)
+    }
+}
+
+test "threads that touch at once lose nothing" {
+    provide { std.tasks.PoolTasks, Marking } {
+        assert Marking.open(FLOOD, 40_000) == 1
+        for _ in 0u64..20 {
+            let before = Marking.look()
+            let threads = [thread for thread in 0u64..8]
+            let _ = std.tasks.par_map(threads) { thread =>
+                // Half of what each touches the others touch as well.
+                for i in 0u64..4000 { Marking.touch(FLOOD, if i % 2 == 0 { i } else { 100_000 * (thread + 1) + i }) }
+                0u64
+            }
+            let _ = Marking.look()
+            let keys = touched(FLOOD, before) ?? []
+            assert keys.len() == 2000 + 8 * 2000 && keys[..2000].to_vec() == [i * 2 for i in 0u64..2000]
+        }
+        Marking.close(FLOOD)
+    }
+}
+
+test "a number that makes no sense takes no memory, and -1 may be anybody" {
+    provide { Marking } {
+        assert Marking.open(ODD, 1000) == 1 && Marking.open(ODD + 1000, 1) == 0
+        let places = Marking.places(ODD)
+        let first = Marking.look()
+        for key in [90_000_000u64, 0xffff_ffff, 1 << 40, std.u64.MAX - 1] {
+            assert same(ODD, key, first)
+            Marking.touch(ODD, key)
+            assert !same(ODD, key, first) && same(ODD, key - 1, first)
+        }
+        let second = Marking.look()
+        assert touched(ODD, first) == .Some([90_000_000, 0xffff_ffff, 1 << 40, std.u64.MAX - 1]) && Marking.places(ODD) == places
+        assert !same(ODD, std.u64.MAX, second)
+        Marking.touch(ODD, std.u64.MAX)
+        assert !same(ODD, 3, second) && touched(ODD, second) == .None
+        Marking.close(ODD)
+    }
+}
+
+/// The look that a stamp holds, or 0.
+priv fn look_in(stamp: Option<(u64, u64)>) -> u64 {
+    let .Some((look, spare)) = stamp else { return 0 }
+    assert spare == 0 && look > 0
+    look
+}
+
+test "a stamp goes up with every touch and never comes back, also when touches are forgotten" {
+    provide { Marking } {
+        let table: Marks = .CapitalMarks
+        let watch = Watch.of(table)
+        watch.touch_every()
+        assert watch.stamp(5) is .None && watch.stamp_of_all() is .None
+        assert Marking.open(std.arena.Ordinal.index(table).to_u32(), 4) == 1
+        let _ = Marking.look()
+        let (last, last_of_all) = (look_in(watch.stamp(5)), look_in(watch.stamp_of_all()))
+        assert last > 0 && last_of_all > 0 && watch.stamp(std.u64.MAX) is .None
+        let without_need: u64 = 0
+        for hour in 0u64..400 {
+            let is_touched = hour % 150 == 7
+            // Hours in which nobody is touched, and many in which twenty new ones come.
+            let some: u64 = if hour % 50 == 0 { 0 } else { 20 }
+            if is_touched { watch.touch_also(5) }
+            for i in 0..some { watch.touch_also(1000 + hour * 20 + i) }
+            let look = Marking.look()
+            let (now, of_all) = (look_in(watch.stamp(5)), look_in(watch.stamp_of_all()))
+            assert now >= last && now <= look.to_u64() && (!is_touched || now > last)
+            assert of_all >= last_of_all && (of_all > last_of_all) == (some > 0 || is_touched)
+            if now > last && !is_touched { without_need += 1 }
+            last = now
+            last_of_all = of_all
+        }
+        // What is older than 96 looks is forgotten in one go, and so not more often than about once in as many.
+        assert without_need <= 5
+        watch.touch_every()
+        let _ = Marking.look()
+        assert look_in(watch.stamp(5)) > last && look_in(watch.stamp_of_all()) > last_of_all
+        watch.close()
+        assert watch.stamp(5) is .None && watch.stamp_of_all() is .None
+    }
+}
+
+test "a unit asks and touches by way of its watch" {
+    provide { Marking } {
+        let table: Marks = .CapitalMarks
+        let watch = Watch.of(table)
+        assert Marking.open(std.arena.Ordinal.index(table).to_u32(), 1000) == 1
+        let first = Marking.look()
+        assert watch.is_same(5, first) && watch.is_same(6, first)
+        watch.touch_also(5)
+        let keys: Vec<u64> = []
+        assert !watch.is_same(5, first) && watch.is_same(6, first) && watch.touched(first, mut keys) && keys == [5]
+        watch.touch_every()
+        assert !watch.is_same(6, first) && !watch.touched(first, mut keys) && keys == [5]
+        // More than fit into one answer of the C behind it.
+        let second = Marking.look()
+        for i in 0u64..700 { watch.touch_also(i) }
+        keys.clear()
+        assert watch.touched(second, mut keys) && !watch.is_same(699, second)
+        keys.sort()
+        assert keys == [i for i in 0u64..700]
+        watch.close()
+    }
+}

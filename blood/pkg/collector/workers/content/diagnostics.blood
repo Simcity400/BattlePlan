@@ -1,0 +1,53 @@
+namespace collector.workers.content
+
+/// `content.json` in the session folder: all that was read and compared, with the paths, which the words of the recording leave out.
+pub fn diagnostics(roster: Roster, took: i64, expected_mounts: [str], verification: record.identity.Verification) -> str needs { std.sys.Fs } {
+    let difference = if engine.deploy.mount_difference(roster.mounts, expected_mounts) is .Some(difference) { difference_of(difference) } else { "null" }
+    let hour = if roster.hour is .Some(hour) { "$hour" } else { "null" }
+    "{\"sampled\":${roster.is_read},\"hour\":$hour,\"callback_ticks\":$took,\"expected_mounts\":${ids(expected_mounts)},\"sample\":${sample_of(roster)},\"verification\":${verified(verification)},\"mount_difference\":$difference}"
+}
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+/// Text of the game that isn't valid is told byte by byte.
+priv fn shown(bytes: [u8]) -> str {
+    if (try bytes.to_str()) is .Ok(text) { return quoted(text) }
+    "{\"invalid_utf8_bytes\":[${std.text.join(["${byte.to_u64()}" for byte in bytes], ",")}]}"
+}
+priv fn all_shown(texts: [Vec<u8>]) -> str { "[${std.text.join([shown(text) for text in texts], ",")}]" }
+
+priv fn sample_of(roster: Roster) -> str {
+    let found = roster.deployment
+    let outcomes = roster.outcomes()
+    let counts = [found.dlc_filter_strings.len(), found.requested_mods.len(), found.dlcs.len(), found.mods.len(), roster.mounts.len()]
+    let read: Vec<str> = ["${quoted(NAMES[i])}:${outcome_of(outcomes[i])}" for i in 0u64..5]
+    let had: Vec<str> = ["${quoted(NAMES[i])}:${counts[i]}" for i in 0u64..5]
+    "{\"outcomes\":{${std.text.join(read, ",")}},\"capacities\":{${std.text.join(had, ",")}},\"dlc_filter_strings\":${all_shown(found.dlc_filter_strings)},\"mount_paths\":${all_shown(roster.mounts)},\"dlcs\":${contents(found.dlcs)},\"mods\":${contents(found.mods)},\"requested_mods\":${all_shown(found.requested_mods)}}"
+}
+priv fn outcome_of(outcome: engine.memory.Outcome) -> str {
+    match outcome {
+        .Rows(rows) => "{\"state\":\"rows\",\"rows\":$rows}"
+        .Partial { rows, unread } => "{\"state\":\"truncated\",\"rows\":$rows,\"unread_rows\":$unread}"
+        .Unavailable(why) => "{\"state\":\"unavailable\",\"reason\":${quoted(why)}}"
+    }
+}
+priv fn contents(rows: [engine.deploy.ContentRow]) -> str {
+    let each: Vec<str> = ["{\"name\":${shown(row.name)},\"descriptor\":${shown(row.descriptor)},\"reported_active\":${row.reported_active}}" for row in rows]
+    "[${std.text.join(each, ",")}]"
+}
+priv fn ids(names: [str]) -> str { "[${std.text.join([quoted(name) for name in names], ",")}]" }
+priv fn verified(verification: record.identity.Verification) -> str {
+    match verification {
+        .Unchecked => "{\"state\":\"unchecked\"}"
+        .Verified { .. } => "{\"state\":\"verified\"}"
+        .Unverified { reason, .. } => "{\"reason\":${quoted(reason)},\"state\":\"unverified\"}"
+        .Partial { reason, loaded, .. } => "{\"reason\":${quoted(reason)},\"unproven_dlc\":${ids(loaded.unproven.dlc)},\"unproven_mods\":${ids(loaded.unproven.mods)},\"absent_dlc\":${ids(loaded.absent.dlc)},\"absent_mods\":${ids(loaded.absent.mods)},\"order_dlc\":${ids(loaded.order.dlc)},\"order_mods\":${ids(loaded.order.mods)},\"state\":\"partial\"}"
+    }
+}
+priv fn difference_of(difference: engine.deploy.MountDifference) -> str {
+    let (position, observed, expected, differs): (u64, str, str, str) = match difference {
+        .NoneExpected => return "{\"differs\":\"no mounts were expected\"}"
+        .Missing { position, expected } => (position, "null", quoted(expected), "was not mounted")
+        .Extra { position, observed } => (position, shown(observed), "null", "was not expected")
+        .Differs { position, observed, expected, folders } => (position, shown(observed), quoted(expected), folder_words(folders))
+    }
+    "{\"mount\":${position + 1},\"observed\":$observed,\"expected\":$expected,\"differs\":${quoted(differs)}}"
+}
