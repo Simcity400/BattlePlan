@@ -1,6 +1,3 @@
-picker picker
-minimap minimap
-find find berl
 land battle 8392366096446
 tactics battle 8392366096446 tactics
 land2 battle 8482560409662
@@ -12,3 +9,6 @@ state state 6521
 state2 state 11583
 sea sea 42
 sea2 sea 69
+picker picker
+minimap minimap
+find find berl

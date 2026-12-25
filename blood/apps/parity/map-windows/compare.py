@@ -7,6 +7,7 @@ Values are compared by the path of their element, sprites in their order; texts 
 """
 from collections import Counter, defaultdict
 from pathlib import Path
+import re
 import struct
 import sys
 from urllib.parse import unquote
@@ -39,6 +40,23 @@ def read(folder, names):
                 kind, _, rest = line.partition(" ")
                 out[kind].append(rest)
     return out
+
+
+def plain(line):
+    """A line of the report without the window's name before it and the count behind it, which only one side has."""
+    for head in ("Map mode picker: ", "Minimap: ", "Find view: "):
+        line = line.removeprefix(head)
+    return re.sub(r" \(\d+ (refused|times)\)$", "", line)
+
+
+def place(rest):
+    """Corner, size and whether it is closed, of a control."""
+    words = rest.split(" ")
+    if words[1].startswith("["):
+        numbers = [float(x) for x in words[1].strip("[]").split("/")]
+    else:
+        numbers = [struct.unpack(">f", bytes.fromhex(x))[0] for x in words[1].split("/")]
+    return " ".join(f"{x:.3f}" for x in numbers) + " " + words[2]
 
 
 def fields(rest):
@@ -82,7 +100,7 @@ for line in Path(cases).read_text(encoding="utf-8").splitlines():
         continue
     name = words[0]
     ours = read(ours_folder, [name])
-    rust = read(rust_folder, ["picker", "minimap", "find"] if words[1] == "controls" else [name])
+    rust = read(rust_folder, ["minimap", "picker", "find"] if words[1] == "controls" else [name])
     found = []
 
     def differ(kind, text):
@@ -112,15 +130,16 @@ for line in Path(cases).read_text(encoding="utf-8").splitlines():
         for own in (b - a).elements():
             differ("hover", "only the Rust app: " + " ".join(map(told, own.split(" "))))
     if "report" in kinds:
-        a, b = (Counter(unquote(x.partition(" ")[2] if k != "warning" else x) for k in REPORT for x in side[k]) for side in (ours, rust))
+        a, b = (Counter(plain(unquote(x.partition(" ")[2] if k != "warning" else x)) for k in REPORT for x in side[k]) for side in (ours, rust))
         for text in sorted(a.keys() - b.keys()):
             differ("report", "only ours: " + text)
         for text in sorted(b.keys() - a.keys()):
             differ("report", "only the Rust app: " + text)
     if "control" in kinds and words[1] == "controls":
-        a, b = (Counter(" ".join(x.split(" ")[1:]) for x in side["control"]) for side in (ours, rust))
+        # The app's own still picture of the search tells no places.
+        a, b = (Counter(place(x) for x in side["control"] if not x.startswith("find:")) for side in (ours, rust))
         for own in ((a - b) + (b - a)).elements():
-            differ("control", f"{'ours' if own in a else 'the Rust app'}: {told(own)}")
+            differ("control", f"{'ours' if own in a else 'the Rust app'}: {own}")
     if "quad" in kinds:
         mine, theirs = ([quad(x) for x in side["quad"]] for side in (ours, rust))
         same = sum(a == b for a, b in zip(mine, theirs))

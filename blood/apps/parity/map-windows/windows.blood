@@ -227,7 +227,7 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
     stack.raise(.Find)
     let walk = map.gui.files.Walk.new()
     let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
-    let toggles = map.windows.controls.Toggles { day_night: .None, player_counters: .Some(false), counter_colors: .Some(false), allied_plans: .None, fog: .Some(true), radar: .Some(true) }
+    let toggles = map.windows.controls.Toggles { day_night: .None, player_counters: .Some(false), counter_colors: .Some(false), allied_plans: .None, fog: .Some(true), radar: .Some(false) }
     let mode = map.modes.MapMode.Stock(.Default)
     let is_open = false
     for _ in 0..ROUNDS {
