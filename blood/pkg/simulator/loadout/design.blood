@@ -57,27 +57,31 @@ pub fn Content.convoy(own: Content) -> Option<view content.names.equipment.Equip
 priv fn Content.module_group(own: Content, module: str) -> view content.names.equipment.design.StatGroup from { own } fails { content.Refused } { own.library.equipment.module_stats(module) ?? fail content.Refused { why: missing(module) } }
 priv fn Content.upgrade_group(own: Content, upgrade: str) -> view content.names.equipment.design.StatGroup from { own } fails { content.Refused } { own.library.equipment.upgrade_stats(upgrade) ?? fail content.Refused { why: missing(upgrade) } }
 /// The upgrades of a design that count, with their levels.
-fn Content.raised_by(own: Content, upgrades: std.BTreeMap<str, u8>) -> Vec<(content.names.equipment.design.StatGroup, u8)> fails { content.Refused } {
-    let groups: Vec<(content.names.equipment.design.StatGroup, u8)> = []
-    upgrades.for_each({ upgrade, level => if level > 0 { groups.push((own.upgrade_group(upgrade)?.to_owned(), level)) } })?
+fn Content.raised_by(own: Content, upgrades: std.BTreeMap<str, u8>) -> Vec<(view content.names.equipment.design.StatGroup, u8)> from { own } fails { content.Refused } {
+    let groups: Vec<(view content.names.equipment.design.StatGroup, u8)> = []
+    for (upgrade, level) in upgrades.entries_cloned() {
+        if level == 0 { continue }
+        let group: view content.names.equipment.design.StatGroup = own.upgrade_group(upgrade)?
+        groups.push((group, level))
+    }
     groups
 }
 /// Everything that a ship's stats are worked out of. `bonuses` are lists of stats by their numbers.
-priv fn Content.parts_of(own: Content, design: naval.setup.Design, move bonuses: Vec<Vec<(u64, i64)>>) -> content.names.equipment.design.DesignParts fails { content.Refused } {
+priv fn Content.parts_of(own: Content, design: naval.setup.Design, move bonuses: Vec<Vec<(u64, i64)>>) -> content.names.equipment.design.LentParts from { own } fails { content.Refused } {
     let hull = own.hull_of(design)?
-    let modules: Vec<content.names.equipment.design.StatGroup> = []
-    design.modules.for_each({ _, module => modules.push(own.module_group(module)?.to_owned()) })?
+    let modules: Vec<view content.names.equipment.design.StatGroup> = []
+    for (_, module) in design.modules.entries_cloned() {
+        let group: view content.names.equipment.design.StatGroup = own.module_group(module)?
+        modules.push(group)
+    }
     let upgrades = own.raised_by(design.upgrades)?
     let organisation = own.maker_bonuses(design)?
-    content.names.equipment.design.DesignParts {
-        equipment: hull.to_owned(), stat_count: game.values.native.equipment_variant.STAT_COUNT, bonuses, organisation, upgrades, modules, plane: false, modular_plane: .None, committed: true
-    }
+    content.names.equipment.design.LentParts { equipment: hull, bonuses, organisation, upgrades, modules }
 }
 /// The stats of a design with these bonuses.
 fn Content.composed(own: Content, design: naval.setup.Design, move bonuses: Vec<Vec<(u64, i64)>>) -> Vec<i64> fails { content.Refused } {
     let parts = own.parts_of(design, bonuses)?
-    let content.names.equipment.design.ComposedStats { stats, .. } = content.names.equipment.design.StatComponents.compose(own.words, parts)?
-    stats
+    parts.compose(own.words)?.to_vec()
 }
 /// All stats of a design by their numbers, with its modules, upgrades and maker but without anything its country adds; for that ask
 /// `Drafts.stats`. Some ten microseconds each time (estimated): nothing is kept.
@@ -171,7 +175,8 @@ fn Content.breakable(own: Content, unit: UnitType, modules: std.BTreeMap<str, st
 @overflow(wrap)
 priv fn Content.count_part(own: Content, key: str, mut counts: Vec<(str, i64)>) {
     let .Some(part) = own.units.parts.get_view(key) else { return }
-    let at = counts.find_index({ held => held.0 == key }) ?? counts.len()
+    let at: u64 = 0
+    while at < counts.len() && counts[at].0 != key { at += 1 }
     if at == counts.len() { counts.push((key.clone(), part.base_instances)) } else if counts[at].1 >= 0 { counts[at].1 = counts[at].1 + part.instances_per_module }
 }
 
@@ -210,11 +215,10 @@ pub fn apart(own: Content, bonuses: Bonuses, design: naval.setup.Design, drawn: 
     shares
 }
 /// The stats with these bonuses in the last list.
-priv fn with_more(own: Content, mut parts: content.names.equipment.design.DesignParts, move more: Vec<(u64, i64)>) -> Vec<i64> fails { content.Refused } {
+priv fn with_more(own: Content, mut parts: content.names.equipment.design.LentParts, move more: Vec<(u64, i64)>) -> [i64; 78] fails { content.Refused } {
     let last = parts.bonuses.len() - 1
     parts.bonuses[last] = more
-    let content.names.equipment.design.ComposedStats { stats, .. } = content.names.equipment.design.StatComponents.compose(own.words, parts)?
-    stats
+    parts.compose(own.words)?
 }
 /// `a / b` in the game's numbers, worked out in 128 bits; 0 for one that is too large. `b` is not 0.
 priv fn share_of(a: i64, b: i64) -> i64 {

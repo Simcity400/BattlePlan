@@ -70,8 +70,8 @@ priv struct Ready {
 struct Sea { factors: simulator.battle.Factors, attack: i64, defence: i64, movement: i64 }
 fn Sea.calm() -> Sea { Sea { factors: simulator.battle.Factors.default(), attack: 0, defence: 0, movement: 0 } }
 /// What it does to all ships, and what besides to single types and categories, by their names in small letters.
-priv struct Ground { common: Sea, classes: Vec<(str, Sea)> }
-priv fn Ground.of(category: content.script.terrain.TerrainCategory) -> Ground {
+struct Ground { common: Sea, classes: Vec<(str, Sea)> }
+fn Ground.of(category: content.script.terrain.TerrainCategory) -> Ground {
     let all = category.common_adjuster
     let ground = Ground { common: Sea { factors: gathered(category.modifiers), attack: all.attack, defence: all.defence, movement: all.movement }, classes: [] }
     for at in 0..std.num.min(category.classes.len(), category.class_adjusters.len()) {
@@ -93,7 +93,7 @@ fn Ground.over(ground: Ground, unit: UnitType) -> Sea {
     sea
 }
 /// What an ace gives to the attack, targeting, agility and speed of his wing.
-priv struct AceGain { name: str, planes: u64, weight: i64, attack: i64, targeting: i64, agility: i64, speed: i64 }
+struct AceGain { name: str, planes: u64, weight: i64, attack: i64, targeting: i64, agility: i64, speed: i64 }
 
 /// The static modifiers that a naval battle asks for, besides those that ships give to others.
 priv const STATICS: [str; 15] = [
@@ -109,37 +109,26 @@ priv const STATICS: [str; 15] = [
 pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
     // What a history or a recording is held against never comes from a visual mod.
     let recorded = layers.without_overlays() ?? layers
-    let defines = try content.defines.read(layers)
-    let read = try content.names.key_name_products.KeyNameProducts.read(recorded, defines)
     let terrain = content.map.terrain.read_definitions(layers)?
-    let products = read?
-    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = move products
+    let defines = try content.defines.read(layers)
+    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = content.names.key_name_products.KeyNameProducts.read(recorded, defines)?
     let .Some(listed) = listed_in(names) else { fail content.Failure.content("the units of these files were not read") }
-    let known: view content.script.terrain.TerrainDefinitions = terrain
-    let (units, doctrines, leaders, organisations, rest, small) = all {
-        try Units.read(layers, listed)
-        try content.military.doctrines.read(layers, names, equipment)
-        try content.names.unit_leader.Leaders.load(layers, names, .Some(known), { _ => .None })
-        try content.military.mio_traits.read(layers, names)
-        try simulator.loadout.history.Rest.read(recorded, names, equipment, rules)
-        Small.read(layers, names)
-    }
-    let Small { years, traits, medals, aces, projects, groups } = move small
-    // One after the other, so that of several faults always the same one is told.
-    let units = units?
+    // One after the other, so that of several faults always the same one is told; each reads its files side by side.
+    let units = Units.read(layers, listed)?
     let statics = statics_of(layers, names, units)?
     let defines = defines?
     equipment.complete()?
-    let years = years?
-    let doctrines = doctrines?
-    let leaders = leaders?
-    let rest = rest?
-    let traits = traits?
-    let organisations = organisations?
-    let medals = medals?
-    let aces = aces?
-    let projects = projects?
-    let groups = groups?
+    let years = years_in(layers)?
+    let doctrines = content.military.doctrines.read(layers, names, equipment)?
+    let known: view content.script.terrain.TerrainDefinitions = terrain
+    let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(known), { _ => .None })?
+    let (traits, _) = content.military.leader_traits.read(layers, names)?
+    let rest = simulator.loadout.history.Rest.read(recorded, names, equipment, rules)?
+    let organisations = content.military.mio_traits.read(layers, names)?
+    let medals = medals_in(layers, names)?
+    let aces = aces_in(layers)?
+    let projects = projects_in(layers)?
+    let groups = content.names.equipment.groups.Groups.load(layers)?
     let ready = Ready.of(layers.words(), equipment, units, aces, terrain, digest_of(layers))
     let library = simulator.loadout.history.Library.of(names, equipment, rest)
     let aimed_by_variable = aimed_ideas(library.ideas)
@@ -162,28 +151,6 @@ priv fn digest_of(layers: content.layers.Layers) -> [u8; 32] {
     hash.finish()
 }
 
-/// The readers of a few files each. Every one can fail alone.
-priv struct Small {
-    years: Result<std.BTreeMap<str, i32>, content.Failure>
-    traits: Result<content.military.leader_traits.LeaderTraits, content.Failure>
-    medals: Result<std.BTreeMap<str, content.military.unit_medals.Medal>, content.Failure>
-    aces: Result<std.BTreeMap<str, Ace>, content.Failure>
-    projects: Result<std.BTreeSet<str>, content.Failure>
-    groups: Result<content.names.equipment.groups.Groups, content.Failure>
-}
-priv fn Small.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Small needs { content.Reading } {
-    let years = try years_in(layers)
-    let traits = try traits_in(layers, names)
-    let medals = try medals_in(layers, names)
-    let aces = try aces_in(layers)
-    let projects = try projects_in(layers)
-    let groups = try content.names.equipment.groups.Groups.load(layers)
-    Small { years, traits, medals, aces, projects, groups }
-}
-priv fn traits_in(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.military.leader_traits.LeaderTraits needs { content.Reading } fails { content.Failure } {
-    let (traits, _) = content.military.leader_traits.read(layers, names)?
-    traits
-}
 /// A year can be a constant of the file, `@1936`.
 priv fn years_in(layers: content.layers.Layers) -> std.BTreeMap<str, i32> needs { content.Reading } fails { content.Failure } {
     let years: std.BTreeMap<str, i32> = std.BTreeMap.new()
@@ -285,7 +252,8 @@ fn Content.fixed(own: Content, name: str) -> simulator.battle.Factors { own.stat
 priv fn aimed_ideas(ideas: content.politics.ideas.IdeaContent) -> std.BTreeMap<str, std.BTreeSet<str>> {
     let found: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
     let (tokens, _) = ideas.tokens()
-    for token in tokens {
+    for at in 0..tokens.len() {
+        let token = tokens[at].clone()
         let .Some(idea) = (ideas.idea(token) ?? .None) else { continue }
         let variables: std.BTreeSet<str> = std.BTreeSet.new()
         for targeted in idea.targeted {

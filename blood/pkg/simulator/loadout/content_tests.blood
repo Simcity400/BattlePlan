@@ -1,0 +1,175 @@
+/// What the made-up navy (`sample_tests.blood`) says: its types, parts and bonuses, its designs and planes. All numbers are worked out by hand.
+namespace simulator.loadout
+
+test "a unit's bonus is an amount for some stats and a share for all others" {
+    assert is_flat(0) && is_flat(6) && is_flat(16) && !is_flat(17) && !is_flat(34) && is_flat(35) && is_flat(43) && !is_flat(44) && is_flat(56) && is_flat(61) && !is_flat(62) && is_flat(65)
+    assert is_flat(67) && !is_flat(68) && is_flat(69) && is_flat(70) && !is_flat(71) && !is_flat(72) && !is_flat(73) && is_flat(74) && is_flat(75) && !is_flat(76)
+    // A share of a half on 200, and an amount of 10 on nothing.
+    assert improved(1, 20_000_000, 50_000) == 30_000_000 && improved(0, 0, 1_000_000) == 1_000_000 && improved(1, 33_333, 0) == 33_333
+    for (stat, held, bonus) in [(1u64, 30_000_001i64, 50_000i64), (31, 700_000, 0), (0, 1_100_000, 1_000_000), (47, 99_999, 33_333)] {
+        let before = before_improving(stat, held, bonus)
+        assert improved(stat, before, bonus) >= held && improved(stat, before - 1, bonus) < held
+    }
+    let list: Vec<(u64, i64)> = []
+    for (stat, value) in [(3u64, 5i64), (1, 7), (3, 6), (78, 100_000)] { add_stat(mut list, stat, value) }
+    assert list == [(1u64, 7i64), (3, 11), (78, 100_000)] && stat_in(list, 3) == 11 && stat_in(list, 2) == 0
+    // The share of `max_strength_factor` comes on top of all others.
+    assert combined([100_000, 200_000, 300_000], [(1u64, 50_000i64), (78, 100_000)], .Some(1), .Some(78)) == [100_000i64, 600_000, 300_000]
+    assert combined([100_000, 200_000], [(1u64, 50_000i64)], .Some(1), .None) == [100_000i64, 300_000]
+}
+
+test "the files say what sails, what breaks and what helps" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        assert own.units.types.keys_cloned() == ["zz_battleship", "zz_carrier", "zz_destroyer", "zz_tender"]
+        let slab = own.type_named("zz_battleship")?
+        assert slab.sprite == "zz_slab" && slab.role == .Capital && slab.kind.role == .Capital && slab.kind.priority == 300_000 && slab.hulls == ["zz_battle_hull"] && slab.parts == ["zz_rudder"]
+        assert slab.stats == [(1u64, 50_000i64)] && slab.profile_factor == 120_000 && slab.part_vulnerability == 50_000 && slab.categories.contains("category_zz_line") && slab.categories.contains("capital_ship")
+        assert own.type_named("zz_destroyer")?.sprite == "zz_destroyer" && (try own.type_named("zz_flyer")) is .Err(_)
+        assert own.units.flyers.len() == 1 && own.units.flyers[0].key == "zz_flyer" && own.units.flyers[0].names.contains("category_zz_air") && own.units.flyers[0].names.contains("zz_flyer")
+        assert own.units.module_types.get_cloned("zz_ram") == .Some("capital_ship") && own.makes_capital("zz_ram") && !own.makes_capital("zz_long_gun") && own.units.module_parts.get_cloned("zz_long_gun") == .Some(["zz_magazine"])
+        // A hull that gives nothing itself has what its parent gives.
+        for hull in ["zz_tender_hull_1", "zz_tender_hull_2"] { assert own.units.supports.get_cloned(hull) == .Some([("zz_fleet_aid", 3i64)]) }
+        assert !own.units.supports.contains("zz_tender_hull") && own.years.get_cloned("zz_range_tables") == .Some(1938) && own.years.get_cloned("zz_shipwrights") == .Some(1934)
+        assert own.projects.contains("zz_deep_plant") && own.medals.contains("zz_sea_cross") && own.fixed("night").of(.HitChance) == -10_000 && own.fixed("zz_nothing").is_empty()
+        if own.aces.get_view("zz_steady_hand") is .Some(ace) { assert ace.planes == 0x8000 && ace.weight == 50_000 && gathered(ace.effect).of(.NavalStrikeTargeting) == 40_000 } else { assert false }
+        assert own.aimed_by_variable.keys_cloned() == ["zz_new_fear"] && own.aimed_by_variable.get_cloned("zz_new_fear") == .Some(set_of(["ZZA.ZZ_DREADED_RIVAL"]))
+        if own.flyer("ZZ_KITE_1") is .Some(flyer) { assert flyer.key == "zz_flyer" } else { assert false }
+        assert own.flyer("zz_nothing") is .None && own.flyer("zz_battle_hull_1") is .None
+        assert stats_in(own, content.parser.parse("sprite = x Naval_Speed = 0.1 max_strength = 0.2 max_strength = 0.3 zz_other = 1")?.items)? == [(1u64, 30_000i64), (21, 10_000)]
+    }
+}
+
+test "a design has a type, stats, a crew and parts that break" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        assert own.sails(anvil())?.kind.key == "zz_battleship" && own.sails(picket())?.kind.key == "zz_destroyer"
+        for (design, why) in [(drawn_as("x", "zz_ghost", []), "zz_ghost is not in these files"), (drawn_as("x", "zz_kite_1", []), "no ship type sails zz_kite_1")] {
+            if (try own.sails(design)) is .Err(refused) { assert refused.why == why } else { assert false }
+        }
+        let stats = own.stats(anvil())?
+        assert stats.len() == 78 && stats[1] == 20_000_000 && stats[3] == 4_000_000 && stats[19] == 3_000_000 && stats[21] == 1_500_000 && stats[65] == 80_000 && stats[77] == 370_000_000
+        if (try own.stats(drawn_as("x", "zz_battle_hull_1", [("zz_main_slot", "zz_no_gun")]))) is .Err(refused) { assert refused.why == "zz_no_gun is not in these files" } else { assert false }
+        let raised = anvil()
+        raised.upgrades.insert("zz_no_upgrade", 0)
+        assert own.stats(raised)? == stats
+        raised.upgrades.insert("zz_no_upgrade", 1)
+        assert (try own.stats(raised)) is .Err(_) && own.maker_bonuses(anvil())?.is_empty()
+        assert own.crew(anvil()) == 900 && own.crew(drawn_as("x", "zz_ghost", [])) == 0 && own.offensive(anvil()) && !own.offensive(drawn_as("x", "zz_freighter_hull_1", []))
+        if own.convoy()? is .Some(hull) { assert own.is_convoy(hull)? && hull.name == std.bytes.of_str("zz_freighter_hull_1") } else { assert false }
+        // Her own part, then that of the magazine: two guns bring two of them.
+        let twin = drawn_as("Twin", "zz_battle_hull_1", [("zz_main_slot", "zz_long_gun"), ("zz_side_slot", "zz_long_gun"), ("zz_engine_slot", "zz_boilers")])
+        let slab = own.type_named("zz_battleship")?
+        let parts = own.breakable(slab, twin.modules)
+        assert [part.key.clone() for part in parts] == ["zz_rudder", "zz_magazine"] && parts[0].limit == .Some(2) && parts[1].limit == .Some(2) && own.breakable(slab, anvil().modules)[1].limit == .Some(1)
+        assert parts[0].weight == 200_000 && parts[0].strength_factor == 150_000 && parts[0].penalties == [(simulator.battle.Stat.Speed, -50_000i64)] && parts[1].strength_loss == 1_100_000 && parts[1].organisation_loss == 700_000
+        assert parts[1].factors.of(.Speed) == -10_000 && parts[1].penalties == [(simulator.battle.Stat.HeavyAttack, -20_000i64)]
+    }
+}
+
+test "technologies, doctrines and spirits add up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let nation = nation_of("ZZA")
+        nation.technologies = set_of(["ZZ_Deep_Plant", "zz_range_tables", "zz_unheard"])
+        nation.ideas = set_of(["ZZ_harbour_master", "zz_bold_captains", "zz_nobody", "zz_sea_spirit", "zz_old_fear"])
+        nation.doctrine.grand = .Some("zz_long_watch")
+        nation.doctrine.tracks.insert("zz_gunline_track", naval.setup.Track { subdoctrine: "zz_broadside_school", rewards: 1 })
+        let given: std.BTreeMap<str, i64> = std.BTreeMap.new()
+        given.insert("naval_hit_chance", 1_000)
+        given.insert("unit_medal_effectiveness", 50_000)
+        nation.bonuses.insert("zz_sea_spirit", given)
+        let bonuses = nation_bonuses(own, nation)
+        assert bonuses.unknown.to_vec_cloned() == ["zz_nobody", "zz_unheard"]
+        // Research, the grand doctrine, the school, its first reward, three spirits; one against a single country has nothing for all.
+        assert [source.key.clone() for source in bonuses.sources] == ["zz_range_tables", "zz_long_watch", "zz_broadside_school", "zz_gun_drill", "ZZ_harbour_master", "zz_bold_captains", "zz_sea_spirit"]
+        assert bonuses.sources[0].origin == .Research && bonuses.sources[0].gives == [(simulator.battle.Factor.HitChance, 13_000i64)] && bonuses.sources[1].origin == .GrandDoctrine && bonuses.sources[3].origin == .Subdoctrine
+        assert bonuses.total.of(.HitChance) == 16_000 && bonuses.total.of(.Damage) == 21_000 && bonuses.total.of(.Positioning) == 3_000 && bonuses.strength("unit_medal_effectiveness") == 150_000
+        assert bonuses.of_unit(own.type_named("zz_battleship")?) == [(1u64, 10_000i64), (21, 20_000)] && bonuses.of_unit(own.type_named("zz_destroyer")?).is_empty()
+        let rivals = [nation_of("ZZC"), nation_of("ZZB")]
+        let against = bonuses.against(nation, rivals)
+        assert against.len() == 2 && against[0] == simulator.battle.Against.default() && against[1] != simulator.battle.Against.default()
+        // One that a variable names counts against the first country until somebody says whom it means.
+        let feared = nation_of("ZZA")
+        feared.ideas = set_of(["zz_new_fear"])
+        let fear = nation_bonuses(own, feared)
+        assert fear.against(feared, rivals)[0] == against[1]
+        feared.targets.insert("ZZA.ZZ_DREADED_RIVAL", "zzb")
+        assert fear.against(feared, rivals)[0] == simulator.battle.Against.default() && fear.against(feared, rivals)[1] == against[1]
+        // All rewards of the track reach the milestone of the grand doctrine, which gives nothing here.
+        nation.doctrine.tracks.insert("zz_gunline_track", naval.setup.Track { subdoctrine: "zz_broadside_school", rewards: 9 })
+        assert nation_bonuses(own, nation).total.of(.Damage) == 25_000
+        nation.doctrine.tracks.insert("zz_gunline_track", naval.setup.Track { subdoctrine: "zz_no_school", rewards: 1 })
+        assert nation_bonuses(own, nation).unknown.contains("zz_no_school")
+        if own.library.dynamics.find("zz_sea_spirit")? is .Some(dynamic) {
+            assert is_naval(dynamic) && valued(dynamic, { _, _ => 15_000 }).entries_cloned() == [("naval_defense_factor", 5_000i64), ("naval_hit_chance", 15_000)]
+            assert recorded_bonuses(dynamic, [1, 2, 3, 4, 5]) is .None
+        } else {
+            assert false
+        }
+        if own.spirit("zz_harbour_master") is .Some(spirit) { assert spirit.modifiers.len() == 2 } else { assert false }
+    }
+}
+
+test "what a recording says of a design and its damage is found again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let bonuses = Bonuses.nothing()
+        // A tenth more strength, a speed as worked out, a stat that is 0 whatever is added, and one that needs all five digits.
+        let shares = apart(own, bonuses, anvil(), [(1u32, 22_000_000i64), (21, 1_500_000), (5, 7), (3, 4_321_000), (400, 1)])?
+        assert shares.entries_cloned() == [("hg_attack", 8_025i64), ("max_strength", 10_000)]
+        let design = anvil()
+        design.apart = shares
+        let stats = own.stats_for(design, bonuses)?
+        assert stats[1] == 22_000_000 && stats[3] == 4_321_000 && stats[21] == 1_500_000
+        let slowed: std.BTreeMap<str, i64> = std.BTreeMap.new()
+        slowed.insert("naval_speed_factor", -10_000)
+        let twin = drawn_as("Twin", "zz_battle_hull_1", [("zz_main_slot", "zz_long_gun"), ("zz_side_slot", "zz_long_gun"), ("zz_engine_slot", "zz_boilers")])
+        assert damaged(own, bonuses, twin, naval.setup.Harm { attack: [0, 4_800_000, 0, 0, 3_000_000], parts: [(2u32, slowed.clone())] })?.entries_cloned() == [("zz_magazine", 2u32)]
+        // More hits than there are places for, and a part that nobody knows.
+        assert damaged(own, bonuses, anvil(), naval.setup.Harm { attack: [0; 5], parts: [(3u32, slowed)] })?.is_empty()
+    }
+}
+
+test "a wing knows what its country does for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let group = kites(own, .None)?
+        assert group.carrier && !group.fighter && !group.patrol && group.equipment == .Some("zz_kite_1") && plane_stats(group) == [900_000i64, 0, 1_300_000, 1_100_000, 300_000, 700_000, 3_100_000, 31_000_000, 0]
+        assert group.unhelped.get_cloned("naval_strike_attack") == .Some(1_300_000) && !group.unhelped.contains("sub_detection")
+        assert Task.NavalBomber.mask(own)? == 0x8000 && Task.Patrol.mask(own)? == 0x2_0000_0000
+        let nation = nation_of("ZZA")
+        nation.ideas = set_of(["zz_sky_hunters"])
+        nation.doctrine.tracks.insert("zz_gunline_track", naval.setup.Track { subdoctrine: "zz_broadside_school", rewards: 0 })
+        let bonuses = nation_bonuses(own, nation)
+        assert helped(own, bonuses, group)?.entries_cloned() == [("naval_strike_attack", 50_000i64)]
+        // Half as much again for the plane, and that again for the wing.
+        let help = own.help_for("zz_kite_1", bonuses)
+        assert own.raised(group, help)[2] == 2_925_000 && own.raised(group, Help.nothing()) == plane_stats(group)
+        group.helped = helped(own, bonuses, group)?
+        assert own.raised(group, help)[2] == 1_950_000
+        group.flown = .Some([111_111, 222_222, 333_333])
+        measured(own, bonuses, mut group)
+        assert group.flown is .None && group.air_attack == 111_111 && group.air_defence == 222_222 && group.speed == 333_333 && group.strike_attack == 1_300_000
+    }
+}

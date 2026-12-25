@@ -54,7 +54,10 @@ priv fn Content.traits_named(own: Content, names: [str]) -> Vec<view content.mil
     let found: Vec<view content.military.leader_traits.LeaderTrait> = []
     for name in names {
         let held: Option<view content.military.leader_traits.LeaderTrait> = own.traits.get(name) ?? .None
-        if held is .Some(one) { found.push(one) }
+        if held is .Some(one) {
+            let kept: view content.military.leader_traits.LeaderTrait = one
+            found.push(kept)
+        }
     }
     found
 }

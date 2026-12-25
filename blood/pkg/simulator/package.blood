@@ -4,9 +4,12 @@ Package {
     name: "simulator"
     // Only what `content` passes on: the engine itself reaches nothing outside.
     caps: [.Fs, .Scheduler]
+    // The tests of `loadout` read a made-up game, and provide what only C and the system can do.
+    ffi: Ffi {}
+    test_caps: [.Fs, .Env, .Scheduler]
     deps: [
-        Dep { name: "sys" }, Dep { name: "game" }, Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "content", caps: [.Fs, .Scheduler] }
         // For `loadout` (NS5): the setups, the rules of the game's program, night over a province, and the files with the settings.
-        Dep { name: "naval" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "lua" }
+        Dep { name: "naval" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "lua", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }
     ]
 }
