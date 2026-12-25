@@ -61,7 +61,7 @@ import sys
 import tempfile
 
 import pace
-from pace_judge import BESIDE_IT, COUNTS, FOR_NOTHING, NOT_MET, Failed, Run, beside, judge, median, operations, put_together, row_named, spans, tell
+from pace_judge import BESIDE_IT, COUNTS, FOR_NOTHING, GATE_ROWS, NOT_MET, Failed, Run, beside, judge, median, operations, put_together, row_named, spans, tell
 from pace_program import Program
 
 HERE = Path(__file__).resolve().parent
@@ -359,9 +359,10 @@ def free_runs(options, rows):
     with tempfile.TemporaryDirectory(prefix="battleplan-alone-") as stage:
         stage = Path(stage)
         shutil.copytree(HERE, stage / "perf", ignore=shutil.ignore_patterns("__pycache__", "scenarios"))
-        rows_file = stage / "blood" / "pkg" / "gate" / "rows.blood"
-        rows_file.parent.mkdir(parents=True)
-        shutil.copy2(ROOT / "blood" / "pkg" / "gate" / "rows.blood", rows_file)
+        # The rows lie there as here, below another folder after the switch than before it.
+        rows_file = GATE_ROWS.relative_to(ROOT)
+        (stage / rows_file).parent.mkdir(parents=True)
+        shutil.copy2(GATE_ROWS, stage / rows_file)
         (stage / "app").mkdir()
         exe = Path(options.blood)
         for part in (exe, *exe.parent.glob("*.dll")):
@@ -372,7 +373,7 @@ def free_runs(options, rows):
             commands.append(" ".join(f"'{word}'" for word in [*words, *(["--emptied"] if at == 1 else [])]))
         raw_folder = held_at(options)
         raw_folder.mkdir(parents=True, exist_ok=True)
-        subprocess.run([sys.executable, str(HERE / "alone.py"), "--from", options.free, "--minutes", "60", "--send", str(stage / "perf"), str(stage / "blood"), str(stage / "app"), str(recording),
+        subprocess.run([sys.executable, str(HERE / "alone.py"), "--from", options.free, "--minutes", "60", "--send", str(stage / "perf"), str(stage / rows_file.parts[0]), str(stage / "app"), str(recording),
                         "--fetch", *(raw.name for *_, raw in wanted), "--to", str(raw_folder), "--", *commands], check=False)
 
 

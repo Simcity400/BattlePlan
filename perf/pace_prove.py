@@ -664,15 +664,35 @@ def prove_medians(check, paired, kept, program, judged):
 def prove_gate(check):
     """The table of gate.py over made-up runs: what it plans, what it finds there already and what it says of a row."""
     import gate
+    import pace
     row = row_named("dashboard_page_switch_cold")
     with tempfile.TemporaryDirectory() as folder:
         for name in ("rust.exe", "blood.exe"):
             (Path(folder) / name).write_bytes(name.encode())
-        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, runs=3, starts=None, chip=None, no_old=True, table=True)
+        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, processes=None, runs=3, starts=None, chip=None, no_old=True, table=True)
         rows = gate.rows_asked(options)
         check("lines of the table: the rows, and what stands beside nine of them", len(rows), 59 + 9, 0)
-        check("runs that a whole pass makes: three on four cores and one on eight for each", len(gate.plan(options, rows)), 4 * len(rows), 0)
-        check("the runs of one row lie apart: how many of others lie between its first two", [one.row for one in gate.plan(options, rows)].index(rows[0]["name"], 1) - 1, len(rows) - 1, 0)
+        planned = gate.plan(options, rows)
+        check("runs that a whole pass makes: three on four cores and one on eight for each of eleven processes", len(planned), 4 * 11, 0)
+        check("rows that are done in each kind of run: all but the nine that are judged on others' rounds", sum(len(one.rows) for one in planned), 4 * (len(rows) - 9), 0)
+        check("the runs of one process lie apart: how many of others lie between its first two", [one.process for one in planned].index(planned[0].process, 1) - 1, 11 - 1, 0)
+        uneven, unlike = [], []
+        for one in planned[:11]:
+            asked = [pace.read_words(gate.words_of(options, one, name)) for name in one.rows]
+            for each in asked:
+                pace.for_the_row(each, pace.MOST_PAIRS)
+                turns = [pace.part_of(each, pair) for pair in range(each.pairs or pace.whole_pairs(each, pace.LEAST_PAIRS))]
+                uneven += [each.row] if pace_judge.uneven(each.inputs, turns) else []
+            unlike += [one.process] if len({(each.starts, each.cores, each.threads, each.clock, each.rust_beside) for each in asked}) > 1 else []
+        check("rows whose turns, as gate.py asks for them, do not do every input equally often", len(uneven), 0, 0)
+        check("processes whose rows, as gate.py asks for them, cannot share their starts", len(unlike), 0, 0)
+        options.processes = ["export"]
+        check("the rows of one process alone", float([one["name"] for one in gate.rows_asked(options)] == [one["name"] for one in rows if one["process"] == "export"] and len(gate.rows_asked(options)) == 3), 1, 0)
+        options.processes = ["no such"]
+        with contextlib.suppress(Failed):
+            gate.rows_asked(options)
+            check("a process that no row has is refused", 0, 1, 0)
+        options.processes = None
         nothing = gate.lines(options, [row])[0]
         check("a row without a run: that it is open and has no figures but its goal", float(nothing.verdict == "open" and [name for name, value in nothing.figures.items() if value is not None] == ["goal ms"]), 1, 0)
         for at, purpose in enumerate(("four", "four", "emptied", "eight")):
@@ -687,10 +707,14 @@ def prove_gate(check):
         check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
         check("a row with three right runs: Blood's length, ms", line.figures["Blood ms"], 0.08 * 0.8 * row["baseline_ms"], 0.02)
         check("a row with three right runs: that eight cores and the old way are not told", float(line.figures.get("Blood 8 cores") is None and line.figures["old Rust"] is None), 1, 0)
-        storm, both = row_named("dashboard_storm_page_p95"), []
-        gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one is storm and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}
-        apart = [gate.unlike(options, [row, storm]) for _ in range(2)][1]
-        check("two apps that say something else to three of 91 inputs of a storm: the inputs, and that they are asked once", float(apart == {row["name"]: [], storm["name"]: [3, 4, 9]} and both == ["rust", "blood"]), 1, 0)
+        storm, every, both = row_named("dashboard_storm_page_p95"), row_named("dashboard_storm_change"), []
+        # What is found in the rounds of a kind counts for the rows that are judged on them, behind the 125 near seeks and the 84 far ones where these come first.
+        gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one['name'] == 'dashboard_storm_page_p50' and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                gate.unlike(options, gate.with_rounds([row, storm, every]), {})
+        apart = [gate.kept_of(options, one, "said") for one in (row, storm, every)]
+        check("two apps that say something else to three of 91 inputs of a storm: the inputs, and that they are asked once", float(apart == [[], [3, 4, 9], [212, 213, 218]] and both == ["rust", "blood"]), 1, 0)
         check("two apps that say something else: that the table names the inputs", float("3 of 91 inputs (3 to 4, 9)" in " ".join(gate.lines(options, [storm])[0].reasons)), 1, 0)
 
 
