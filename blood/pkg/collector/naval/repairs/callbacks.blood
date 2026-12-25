@@ -36,7 +36,7 @@ const OF_BASES: u64 = 2
 fn named_in(events: [collector.core.Event], part: u64) -> Vec<u64> {
     let objects: Vec<u64> = []
     for event in events {
-        if event.fields[0] == part && collector.timing.Hook.of(event.hook).family() == HEARS[0] { objects.push(event.fields[1]) }
+        if event.fields[0] == part && event.is_of(HEARS) { objects.push(event.fields[1]) }
     }
     objects.sort()
     objects.dedup()

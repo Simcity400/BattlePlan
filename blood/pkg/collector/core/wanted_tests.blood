@@ -25,14 +25,14 @@ test "a map recording does without the hooks whose events nobody plays there, an
     let all = config(.None)
     for family in [
         "combat_log_history", "combat_log_prune", "land_events", "land_combat_edges", "division_damage", "line_output", "construction_ic", "propaganda_changes", "intel_sources", "network_auxiliary", "event_feed_observer"
-        "event_feed_provenance", "market_changes", "fuel_awards", "experience_gains", "peace_settlements", "war_participation", "faction_goals", "faction_companions", "naval_result_sources"
+        "event_feed_provenance", "market_changes", "fuel_awards", "experience_gains", "peace_settlements", "war_participation", "faction_goals", "faction_companions", "naval_result_sources", "division_deletions"
     ] {
         assert unwanted(family, all, .Map) == .Some("not recorded in this capture mode") && unwanted(family, all, .Full) is .None
         assert is_unheard(family, .Map) && !is_unheard(family, .Full)
     }
     // Its hooks stand for the watches, and nobody plays what they could tell.
     assert unwanted("politics_changes", all, .Map) is .None && is_unheard("politics_changes", .Map) && !is_unheard("politics_changes", .Full)
-    for family in ["politics_changes", "party_leader_changes", "relation_changes", "building_changes", "territory_changes", "country_input_changes", "opinion_changes", "design_changes", "mission_changes", "portrait_changes", "nuclear_strikes", "building_bombing", "combat_engagement_refreshes", "player_commands"] {
+    for family in ["politics_changes", "party_leader_changes", "relation_changes", "building_changes", "territory_changes", "country_input_changes", "opinion_changes", "design_changes", "mission_changes", "portrait_changes", "nuclear_strikes", "building_bombing", "combat_engagement_refreshes", "player_commands", "equipment_destruction"] {
         assert unwanted(family, all, .Map) is .None && unwanted(family, all, .Full) is .None && (family == "politics_changes" || !is_unheard(family, .Map))
     }
 }

@@ -175,6 +175,7 @@ priv fn events_for(family: str) -> Vec<record.tables.Table> {
         "faction_goals" => [.FactionGoalStatus, .FactionGoalEntries]
         "faction_companions" => [.FactionRules, .FactionPrograms, .FactionManpower, .FactionUnlocks, .FactionAccounts, .FactionProjection, .FactionResources, .FactionAdvisorModifiers, .FactionMinimumUpgrades, .FactionDoctrine]
         "naval_result_sources" => [.NavalResultSources]
+        "division_deletions" => [.EquipmentDestruction, .DivisionEquipmentDeletions]
         "politics_changes" => [.CountryPowerDaily, .CountryPowerChanges, .CountryPowerDailyCosts, .GovernmentChanges]
         _ => []
     }

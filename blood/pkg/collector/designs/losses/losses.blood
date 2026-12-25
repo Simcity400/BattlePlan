@@ -6,6 +6,8 @@
 /// **It reads nothing of the game** and has nothing to settle. The hooks (`callbacks.blood`) copy what a pool holds before and after the game's function, and whose it is; the difference is worked out here (`ledger.blood`). A division that
 /// goes back into the stockpile or into another one has lost nothing, so what the game gave back for it is kept until it is gone, over as many hours as that takes.
 ///
+/// **Also in a map recording,** which has neither table: the four of `equipment_destruction` stand there for the watches of others and for falling bombs, and only `tell` lets go of what they noted.
+///
 /// **What vouches.** The events. In the first hour, and in one behind a gap, nobody knows what was lost before the hooks stood: `EquipmentDestruction` then has one row that says so (`PartialInterval`), and the divisions
 /// are unavailable. An hour in which a hook couldn't read something is unavailable whole, for a part of the losses would be taken for all. The hour after it is told again.
 ///
@@ -54,10 +56,6 @@ pub fn Losses.forget(mut losses: Losses) {
 pub fn Losses.tell(mut losses: Losses, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
     times.timed(.EquipmentDestruction) { mut _more => losses.tell_hour(at, events, stretch, hooks) }
 }
-priv fn is_ours(event: collector.core.Event) -> bool {
-    let family = collector.timing.Hook.of(event.hook).family()
-    family == HEARS[0] || family == HEARS[1]
-}
 priv fn Losses.tell_hour(mut losses: Losses, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks) -> Tables needs { collector.memory.Keeping } {
     let is_unbroken = false
     if losses.last is .Some(last) {
@@ -66,7 +64,7 @@ priv fn Losses.tell_hour(mut losses: Losses, at: collector.projection.At, events
     losses.last = .Some((at.world, at.hour))
     let texts: Vec<u64> = []
     for event in events {
-        if !is_ours(event) { continue }
+        if !event.is_of(HEARS) { continue }
         if losses.played is .Some(last) { if event.number <= last { continue } }
         losses.played = .Some(event.number)
         let item = item_of(event.fields, mut texts)
