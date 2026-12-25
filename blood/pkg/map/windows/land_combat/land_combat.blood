@@ -22,9 +22,21 @@ pub fn LandCombat.scores(part: LandCombat) -> map.reads.combat.ScoreDefines fail
 
 /// The columns that the window of a battle on land is read from, besides `host.DESK_READS`.
 pub fn reads() -> Vec<record.derive.Reads> { sys.missing() }
-/// Those of the card over its marker, and of the card of a division.
+/// Those that this folder asks of a battle at sea or of its result; `map.windows.naval_combat.reads` has the others.
+pub fn naval_reads(is_result: bool) -> Vec<record.derive.Reads> { sys.missing() }
+/// Those of the card over the marker of a battle, and of the card of a division.
 pub fn card_reads() -> Vec<record.derive.Reads> { sys.missing() }
 pub fn division_reads() -> Vec<record.derive.Reads> { sys.missing() }
+/// Whether the window of a selection needs the world of the scripts: only the list of tactics tells conditions.
+pub fn wants_scripts(selection: map.reads.combat.Selection) -> bool { selection is .Land(_) }
 
-/// Fills the window of a battle. The room calls it, and `host.bind_authored` after it.
+// The room calls these, and `host.bind_authored` after the first two.
+
+/// Fills the window of a battle on land.
 pub fn bind(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) { sys.missing() }
+/// Fills the window of a battle at sea or of its result, in the order of Rust's `Bindings::read`, with M20's four steps in between.
+pub fn bind_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) { sys.missing() }
+/// The card over the marker of a battle on land.
+pub fn marker_card(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) -> map.base.Tooltip { sys.missing() }
+/// What the card of a division gets below M18's text.
+pub fn division_panel(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, division: u64) -> map.base.Tooltip { sys.missing() }

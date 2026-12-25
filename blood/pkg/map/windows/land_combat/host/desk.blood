@@ -4,6 +4,7 @@ namespace map.windows.land_combat.host
 /// It holds only views: copy it freely. A window finds in `frame` the columns that its own list of reads names, and those of `DESK_READS`.
 @derive(Copy)
 pub struct Desk {
+    pub at: record.file.RunHour
     pub world: map.world.World
     pub frame: view record.derive.Frame
     pub links: view record.derive.Links
@@ -11,6 +12,8 @@ pub struct Desk {
     pub viewer: view map.reads.Viewer
     pub vision: view map.reads.Vision
     pub engagements: view map.reads.Engagements
+    /// Which countries the air pass of midnight has visited.
+    pub rosters: view map.cards.AirRosters
     pub words: map.windows.land_combat.texts.Wording
     pub flags: view FlagKeys
     /// The modifiers of the recording. Where it has none, each question about them is refused with the reason.
@@ -21,6 +24,14 @@ pub struct Desk {
     tag: view Result<str, str>
     /// None unless `wants_scripts` says that the window needs them.
     scripts: Option<script.texts.Texts>
+    program: Option<view exe.auxiliary.Tables>
+}
+/// The still map and the rows, for the questions that cards and windows share.
+pub fn Desk.rows(desk: Desk) -> map.cards.RowsGiven from { desk } { map.cards.RowsGiven { world: desk.world, frame: desk.frame, links: desk.links } }
+/// What the game's program says of the interface, such as the colours of a chart.
+pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk } fails { content.Refused } {
+    let .Some(own) = desk.program else { fail content.Refused { why: "executable metadata unavailable; choose the game folder" } }
+    own
 }
 
 /// What stays in the room while the tables that it comes from stay the same.
@@ -309,5 +320,9 @@ pub fn FlagKeys.first(flags: FlagKeys, countries: [u32]) -> Option<Result<str, s
 pub struct Speech {
     /// Brackets in texts, and what they lacked.
     pub expander: script.texts.Expander
+    /// The names of countries at the hour.
+    names: map.cards.CountryWords
+    /// What the windows of regions go on from.
+    regions: map.windows.regions.RegionRoom
 }
-pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new() } }
+pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new(), names: map.cards.CountryWords.new(), regions: map.windows.regions.RegionRoom.new() } }

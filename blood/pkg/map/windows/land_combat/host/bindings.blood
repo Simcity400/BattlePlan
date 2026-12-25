@@ -31,7 +31,7 @@ pub struct NavalEntry {
 @derive(Copy, Eq)
 pub struct CarrierPenalty { pub multiplier: i64, pub enemy_fleet: i32, pub minimum: i32 }
 
-/// The lines of a chart, each from a point to the next: x and y of both. M21 fills and draws the one of the air window.
+/// The lines of a chart, each point as its colour (red, green, blue) and how high it stands. M21 fills and draws the one of the air window.
 pub struct Chart { pub graphs: Vec<Vec<[f32; 4]>> = [] }
 
 pub struct Bindings {
@@ -137,7 +137,7 @@ pub fn Bindings.title(out: Bindings) -> Option<str> {
     .None
 }
 priv const TITLES: [str; 4] = ["state_name", "region_name", "window_title", "naval_battle_title"]
-priv fn last_part(path: str) -> view str from { path } {
+fn last_part(path: str) -> view str from { path } {
     let bytes: [u8] = path
     let from = bytes.len()
     while from > 0 && bytes[from - 1] != '/' { from -= 1 }
@@ -152,8 +152,7 @@ pub fn bind_authored(mut out: Bindings, words: map.windows.land_combat.texts.Wor
     gui.window(window_name(selection), mut out.values, mut refused)
     if selection is .Land(_) {
         for side in 0u64..4 {
-            let name = if side == 0 { "division_combat_attacker_entry" } else if side == 1 { "division_combat_defender_entry" } else { "reserve_combat_entry" }
-            for at in 0..out.entries[side].len() { gui.entry(name, mut out.entries[side][at].values, mut refused) }
+            for at in 0..out.entries[side].len() { gui.entry(division_row(side), mut out.entries[side][at].values, mut refused) }
         }
         gui.window("tactics_list_view", mut out.tactics.values, mut refused)
         for at in 0..out.tactics.entries.len() { gui.entry("tactics_list_entry", mut out.tactics.entries[at], mut refused) }
