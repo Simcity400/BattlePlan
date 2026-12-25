@@ -63,7 +63,7 @@ test "a shader that failed is tried again with new files, and one that two have 
     assert shaders.lacking(second, wanted) == (true, [0, 1]) && shaders.flag_answer(wanted[0].name) is .None
     let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
     let store = Store.open("no such library", .None)
-    let effect = store.effect_of(empty_file(), [], [], .None)
+    let effect = store.effect_of(empty_file(), [], [], .None, false)
     let good = ArtShader { effects: [effect], techniques: [ArtTechnique { compiled: Compiled { name: "a", vertex: half.clone(), pixel: half, joins: false }, state: State { samplers: [], blend: .None, mask: 15 } }], why: "" }
     let (once, twice) = (shaders.take_in([(wanted[0].name, good.clone())]), shaders.take_in([(wanted[0].name, good)]))
     // It stays when the next set of files comes.
