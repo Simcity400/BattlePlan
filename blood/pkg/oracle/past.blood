@@ -62,14 +62,18 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
         frames[hour].put(move held)
         next += 1
     }
-    for hour in 0..hours.len() {
-        for table in tables {
-            if !table.is_recorded_in(mode) { frames[hour].put(record.derive.Held.without(table, .NotRecorded { capture: mode })) } else if table.is_log() {
-                let held = record.derive.held_of_log(past.recording, table, at[hour])
-                if held.stand == .Complete { held.sampled = past.last_read(own, table, hours[hour]) }
-                frames[hour].put(move held)
-            }
+    let logs = [table for table in tables if table.is_recorded_in(mode) && table.is_log()]
+    for rows in move record.derive.held_of_logs(past.recording, logs, run, hours) {
+        let hour: u64 = 0
+        for held in move rows {
+            if held.stand == .Complete { held.sampled = past.last_read(own, held.table, hours[hour]) }
+            frames[hour].put(move held)
+            hour += 1
         }
+    }
+    for table in tables {
+        if table.is_recorded_in(mode) { continue }
+        for hour in 0..hours.len() { frames[hour].put(record.derive.Held.without(table, .NotRecorded { capture: mode })) }
     }
     frames
 }

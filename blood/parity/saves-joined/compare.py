@@ -3,7 +3,7 @@
     python blood/parity/saves-joined/compare.py OURS WORK CASE ..      OURS: parity_saves_joined.exe, or - for the Rust app alone
         CASE: NAME=RECORDING,SAVE,STACK    RECORDING and SAVE below captures/saves-joined, STACK below stacks
     BASE=NAME before a case's files (NAME=BASE:RECORDING,SAVE,STACK): judge.py also says which groups Rust's report has changed against WORK/BASE.rust.
-    ONLY_VM chooses the machine, so that the hashes of the game's files are there from the run before. With --final WHY it is the run that is reported.
+    With --final WHY it is the run that is reported.
 """
 import argparse
 import pathlib
@@ -19,6 +19,7 @@ parser.add_argument("ours")
 parser.add_argument("work", type=pathlib.Path)
 parser.add_argument("cases", nargs="+")
 parser.add_argument("--rust", choices=("run", "kept"), default="run", help="kept: Rust's reports lie in WORK from an earlier run")
+parser.add_argument("--lanes", type=int, default=2, help="commands at once; the cases of a lane run one after the other with one cache of the game files' hashes")
 parser.add_argument("--final")
 asked = parser.parse_args()
 asked.work.mkdir(parents=True, exist_ok=True)
@@ -42,8 +43,8 @@ for case in asked.cases:
         if base and asked.work / f"{base}.rust" not in send:
             send.append(asked.work / f"{base}.rust")
     commands.append("; ".join(steps))
+lanes = ["; ".join(commands[lane::asked.lanes]).replace("=co-r ", f"=co-r{lane} ").replace("=co-o ", f"=co-o{lane} ") for lane in range(min(asked.lanes, len(commands)))]
 names = [case.split("=")[0] for case in asked.cases]
 fetch = [f"{name}.{side}" for name in names for side in (("rust", "ours") if asked.ours != "-" else ("rust",))]
-for first in range(0, len(commands), 8):
-    subprocess.run([sys.executable, BOAT, "--send", *map(str, send), "--data", RUST, "mods/3747646769", "mods/bpnaval", "--cache", "co-*", "--fetch", *fetch[first * (len(fetch) // len(names)):(first + 8) * (len(fetch) // len(names))], "--to", str(asked.work),
-                    *(["--final", asked.final, "--minutes", "30"] if asked.final else []), "--", *commands[first:first + 8]])
+subprocess.run([sys.executable, BOAT, "--send", *map(str, send), "--data", RUST, "mods/3747646769", "mods/bpnaval", "--cache", "co-*", "--fetch", *fetch, "--to", str(asked.work),
+                *(["--final", asked.final, "--minutes", "30"] if asked.final else []), "--", *lanes])

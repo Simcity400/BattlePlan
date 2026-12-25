@@ -134,10 +134,9 @@ priv fn compare_order(label: str, actual: record.tables.domains.land.ArmyOrderRo
 test "a handle is shown as kind and number" { assert handle_text(5 << 32 | 51) == "type=51 id=5" }
 test "a unit that the save lacks can be of any kind" {
     let report = oracle.Report.new(.None)
-    let class_of_five: (u64) -> Option<u32> = { unit => if unit == 5 { .Some(0) } else { .None } }
-    compare_classes({ => "x" }, [0, 13], [5, 6], class_of_five, mut report)
+    compare_classes({ => "x" }, [0, 13], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
     assert report.differences.is_empty()
-    compare_classes({ => "x" }, [0], [5, 6], class_of_five, mut report)
-    compare_classes({ => "x" }, [1, 13], [5, 6], class_of_five, mut report)
+    compare_classes({ => "x" }, [0], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
+    compare_classes({ => "x" }, [1, 13], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
     assert report.differences == ["x: replay [0], save [Some(0), None]", "x: replay [1, 13], save [Some(0), None]"]
 }

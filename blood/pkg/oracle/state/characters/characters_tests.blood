@@ -70,8 +70,8 @@ test "traits of roles are compared by name and the unknown ones told" {
     leader.country_leaders = [content.save.characters.CountryLeader { ideology: b"fascism".to_vec(), id: .None, traits: [b"brave".to_vec()] }]
     leader.advisors = [content.save.characters.Advisor { slot: .None, idea: .None, traits: [b"clever".to_vec()] }]
     manager.characters.insert(character_handle(1), leader)
-    let roles = [record.tables.domains.intelligence.CountryLeaderRoleRow { character: 1, ideology: 7, country: 5, current_ideology: .NotRecorded }]
-    let traits = [
+    let roles: Vec<record.tables.domains.intelligence.CountryLeaderRoleRow> = [record.tables.domains.intelligence.CountryLeaderRoleRow { character: 1, ideology: 7, country: 5, current_ideology: .NotRecorded }]
+    let traits: Vec<record.tables.domains.intelligence.CharacterRoleTraitRow> = [
         record.tables.domains.intelligence.CharacterRoleTraitRow { character: 1, kind: COUNTRY_LEADER, role: 7, tokens: [41], definitions: [9] }
         record.tables.domains.intelligence.CharacterRoleTraitRow { character: 1, kind: ADVISOR, role: 0, tokens: [41], definitions: [9] }
     ]

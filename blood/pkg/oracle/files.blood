@@ -130,6 +130,10 @@ fn recorded_words(recording: record.file.Recording, identity: record.identity.Id
     let .Some(fact) = read else { return .Err("the recording carries no game facts") }
     let length = fact.bytes.len()
     let pack = content.layers.Pack.open(.Held(fact.bytes), length) catch { content.Failure { why, .. } => return .Err(why.clone()) }
+    if content.layers.pack_differs(pack, mounted_as(identity)) is .Some(why) {
+        pack.close()
+        return .Err(why)
+    }
     let words = try content.script.Vocabulary.recorded(pack.executable, identity.exe_hash)
     pack.close()
     match move words {
