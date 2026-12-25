@@ -187,6 +187,9 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
                     assert judged.differ == 0 && !points.lost
                     if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
                 }
+                // Hours of the run's second year, into which epochs of the first one reach.
+                let (later, _) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 31, mut unpacker)?
+                assert later.told == ""
                 let (judged, points) = columns_apart(on, first, last, 211, mut unpacker)?
                 assert judged.told == ""
                 assert judged.differ == 0 && !points.lost
@@ -197,6 +200,37 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
             }
             // A part hides the hours that it answers for, and leaves the others.
             assert tried >= 8 && hidden * 2 > tried && columns_hidden * 2 >= tried && spared >= 2
+        }
+    }
+}
+
+test "a column can be read in the hours that an epoch of it answers for, also one of an earlier year" {
+    for name in ["rewritten", "following"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            let (begins, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            let earlier: u64 = 0
+            for field in TWINS {
+                let .Some(table) = on.runs[0].directory.table(.Recorded(field.table)) else { continue }
+                for column in table.columns {
+                    for from in [begins, begins + 6_000, begins + 8_759, begins + 8_760, begins + 8_763, begins + 8_900] {
+                        let is_damaged = false
+                        let readable = readable_in(on.container, column, table.rows(), begins, (from, last), mut unpacker, mut is_damaged)?
+                        assert !is_damaged
+                        for hour in from..=std.num.min(from + 40, last) {
+                            let place = on.container.epoch_at(column, begins, hour, mut unpacker)?
+                            assert readable.holds(hour) == (place is .Some(_))
+                            if place is .Some(own) && record.file.year_of(begins, own.entry.first) < record.file.year_of(begins, from) { earlier += 1 }
+                        }
+                    }
+                }
+            }
+            if name == "rewritten" { assert earlier > 100 }
         }
     }
 }

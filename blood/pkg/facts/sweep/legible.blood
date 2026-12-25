@@ -26,10 +26,10 @@ priv fn hours_of(container: record.file.Container, run: record.file.RunDirectory
     for field in wanted.fields { fields.push(.Value(field.column)) }
     let columns: Vec<Readable> = []
     let is_damaged = false
-    for field in fields { if directory.column(field) is .Some(column) { columns.push(container.readable(column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) } }
+    for field in fields { if directory.column(field) is .Some(column) { columns.push(readable_in(container, column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) } }
     // Which rows were read is asked only where the table is there in part.
     let marks: Vec<Readable> = []
-    if directory.truncatable && directory.column(.Read) is .Some(column) { marks.push(container.readable(column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) }
+    if directory.truncatable && directory.column(.Read) is .Some(column) { marks.push(readable_in(container, column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) }
     let looked: Vec<i32> = [first]
     for held in directory.standings { looked.push(held.from) }
     for own in columns { put_turns(own.stretches, mut looked) }
@@ -63,15 +63,11 @@ fn turns_within(hours: [i32], first: i32, last: i32) -> Vec<i32> {
 }
 
 /// The hours in which a column can be read, as far as an epoch of it reaches into those from `hours.0` to `hours.1`.
-priv fn record.file.Container.readable(container: record.file.Container, column: record.file.ColumnDirectory, rows: u64, run_first: i32, hours: (i32, i32), mut unpacker: record.file.Unpacker, mut is_damaged: bool) -> Readable needs { record.file.Reading } fails { record.file.Refused } {
-    // The first of the hours may lie in an epoch of an earlier year. Behind a year whose page is damaged nobody looks further back.
+fn readable_in(container: record.file.Container, column: record.file.ColumnDirectory, rows: u64, run_first: i32, hours: (i32, i32), mut unpacker: record.file.Unpacker, mut is_damaged: bool) -> Readable needs { record.file.Reading } fails { record.file.Refused } {
+    // The epoch that answers for the first of the hours may have begun in an earlier year. Where nobody can say which it is, none does.
     let year = record.file.year_of(run_first, hours.0)
-    while year > 0 {
-        let told = try container.epochs_of_year(column, run_first, year, mut unpacker)
-        let goes_back = match told { .Ok(list) => list.entries.is_empty() || list.entries[0].first > hours.0, .Err(_) => false }
-        if !goes_back { break }
-        year -= 1
-    }
+    let answering = try container.epoch_at(column, run_first, hours.0, mut unpacker)
+    if answering is .Ok(found) && found is .Some(place) { year = record.file.year_of(run_first, place.entry.first) }
     let readable = Readable.nothing()
     for own in year..=record.file.year_of(run_first, hours.1) {
         let told = try container.epochs_of_year(column, run_first, own, mut unpacker)
