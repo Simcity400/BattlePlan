@@ -1,0 +1,55 @@
+/// Sections that lie near one another come in one read of the file.
+namespace record.file
+
+/// A stretch of the file that was read at once. A section that lies in it is taken from here, against its check like any other.
+struct Ahead {
+    from: u64
+    bytes: std.bytes.Bytes
+}
+
+fn Ahead.nothing() -> Ahead { Ahead { from: 0, bytes: std.bytes.Bytes.new() } }
+
+/// Whether the stored bytes of a section are here, and whole.
+fn Ahead.holds(ahead: Ahead, extent: Extent) -> bool { extent.offset >= ahead.from && extent.end() <= ahead.from + ahead.bytes.len() && check_of(ahead.stored(extent)) == extent.check }
+
+fn Ahead.stored(ahead: Ahead, extent: Extent) -> [u8] {
+    let at = extent.offset - ahead.from
+    ahead.bytes.view_of()[at..at + extent.stored.to_u64()]
+}
+
+/// Reads the file from one place up to another, for sections that `unpacker` is asked for next. One that does not come out of it whole is read by
+/// itself, and refused by itself.
+pub fn Container.read_ahead(container: Container, from: u64, until: u64, mut unpacker: Unpacker) needs { Reading } {
+    unpacker.ahead = Ahead.nothing()
+    if from < HEADER_BYTES || until > container.length || until <= from { return }
+    let bytes = std.bytes.Bytes.with_capacity(until - from)
+    let read = try read_onto(container.fd, from, until - from, mut bytes)
+    if read is .Ok(_) { unpacker.ahead = Ahead { from, bytes: move bytes } }
+}
+
+/// To read over so many bytes that nobody asked for costs less than another read, on any disk.
+priv const PASSED_OVER: u64 = 16_384
+/// A stretch takes no more sections once it is this long, so that several threads can share them.
+priv const LONG_ENOUGH: u64 = 262_144
+
+/// Some of a list's sections, from the first up to the last, which is not one of them, and the bytes of the file that hold them.
+@derive(Copy)
+pub struct FileStretch {
+    pub first: u64
+    pub last: u64
+    pub from: u64
+    pub until: u64
+}
+
+/// Cuts sections that stand in the order of the file into stretches for one read each.
+pub fn stretches_of(sections: [Extent]) -> Vec<FileStretch> {
+    let out: Vec<FileStretch> = []
+    for at in 0..sections.len() {
+        let (from, until, last) = (sections[at].offset, sections[at].end(), out.len())
+        if last > 0 && from <= out[last - 1].until.saturating_add(PASSED_OVER) && out[last - 1].until - out[last - 1].from < LONG_ENOUGH {
+            out[last - 1].last = at + 1
+            out[last - 1].until = std.num.max(out[last - 1].until, until)
+        } else { out.push(FileStretch { first: at, last: at + 1, from, until }) }
+    }
+    out
+}

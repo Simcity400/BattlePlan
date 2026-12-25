@@ -1,3 +1,30 @@
+Unit G1, round state-later: what the state follows of pull requests #2113, #2138 and #2141, and what NS3, NS9, A1, A5 and A7 asked of it.
+Below it stands the record of G1 itself (719ba0ef0f), which still holds for all that this round did not touch
+commit     1d094f0535 on blood/G1-later, with t3/rewrite-repo-in-blood-1 at 790ddc7ccb merged last. After it: this file, G1.toml, and in App.light
+           one `.clone()` less, of a value that copies itself
+reference  crates/ of 236b92d96d with blood/parity/G1/reference as crates/parity-g1. Nothing else in it was changed. The first record had the
+           older pin; the four files of app-state that differ between them are app.rs, details.rs, library.rs and snapshot.rs
+compiler   PATCHED=1; the judged program with FRESH=1 and --final
+
+COMPARED   1,024,490 answers on seven new seeds, 0 differ: documents 12,487, listed 222,360, events 67,231, app 162,412 (40,603 steps of 280
+           scripts), pure 560,000
+FOUND ON THE WAY, repaired
+    leaving a campaign where it was left before tried a failed write of the notes again (the scripts; Rust doesn't, now a unit test too)
+    NS9's change_with, written for an older Persisted, would have taken a change for written that came while another write was on its way, and
+    lost it (by reading; the wrong value `lost-write` is the same mistake, and the comparison finds it)
+    the way from a folder down to a file behind a bare `\\?\C:` (one of 8,000 made-up paths; no folder of a user looks so)
+WRONG VALUES  fifteen in one program (g1-work/switches3.py). Found by the comparison: a waiting window that takes the keyboard (with the scripts of
+    e56077b656, not with those of 1d094f0535), one that isn't found at another hour, two looks at once, a late file over what was named since,
+    names that three share, pins of another campaign, the notice about another folder, a failed write tried again, a renamed file not looked
+    at, a lost write, a failed folder not read again, a way down from any folder, paths equal whose parts have another rank. Found by the unit
+    tests alone: a waiting window that keeps the clock, a late file waited for twice, `usize` in a refusal
+TESTS      python tools/blood.py test pkg/settings pkg/game/json: 124 passed; the same with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic
+           check of the whole tree: ok
+NOT COMPARED
+    App.light and Persisted.change_with by themselves (unit tests; every note of the scripts goes through the second)
+    `leave_out_at`, arrays of 4 and 6 and `usize`: unit tests with serde's words worked out from its source, until NS3's comparison
+    `disk` and `--tables` were not run again: neither pkg/settings/files nor the old pages were touched
+
 Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood; read.blood was changed as well
 commit     719ba0ef0f on blood/G1, with t3/rewrite-repo-in-blood-1 at b0f72f2d42 merged last. After it: this file and G1.toml only
 reference  crates/ of this branch, asked by blood/parity/G1/reference, a crate of its own (G1.toml says how). Nothing in crates/ was changed

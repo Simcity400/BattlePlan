@@ -21,8 +21,9 @@
 ///   round, and end when the collector goes: the readers once no capture runs any more, the writers once the recording is finished.
 /// - A job that traps answers 0. The rest of its round is left, the asker hears `false` or `.None`, and the core has ended the recording by
 ///   then, with the words of the trap. The gate opens as after any other capture that failed.
-/// - The readers have the priority of whoever asks. While somebody waits at the gate, or the game is held, they run above normal, and never
-///   below it: what they do the game waits for. Windows' answer decides whether there are any (`can_be_raised` in gate.c): where a thread can't be
+/// - The readers have the priority of whoever asks: always a step above the game, for they only work while the gate is shut or an update waits,
+///   so what they do the game waits for. Nobody changes it from hour to hour: under Proton each change goes through another program, and with
+///   seven threads they held the game up for 0.6 to 1 ms an hour. Windows' answer decides whether there are any (`can_be_raised` in gate.c): where a thread can't be
 ///   raised, the thread that reads does all of it alone, and waits for nobody's turn.
 /// - Beside the game the crew leaves a core free, the one that the game's thread runs on, and once somebody waits it takes all of them. While an hour is told it rests: its width is 0, nobody wakes it, and the thread that
 ///   tells does all of it alone. An update that has to wait for what is told widens it again.

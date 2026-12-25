@@ -1,0 +1,16 @@
+{
+ "about": "There is one map: it moves into the pop-out and into a tile, and every other place says where it is and offers one button",
+ "from": ["acceptance.rs the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"app": {"Go": "Map"}}], 2, {"draw": true}, {"app": {"PopOut": "Open"}}, 3, {"snapshot": "popped"}, {"draw": false}, {"app": {"Go": "Analytics"}}, {"app": {"Pages": "AddPage"}}, 1, {"app": {"Pages": "Back"}}, 1, [{"app": {"Pages": "Edit"}}, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Add": {"kind": "map", "view": "default"}}}}, {"app": {"Pages": "Back"}}, {"app": {"Pages": "Done"}}, {"app": {"Pages": {"Save": "Update"}}}, 3], {"snapshot": "tiled"}, {"a11y-click": "Bring Map Back"}, 3, {"snapshot": "back"}, [{"app": {"Pages": "Edit"}}, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Add": {"kind": "map", "view": "default"}}}}, {"app": {"Pages": "Back"}}, {"app": {"Pages": "Done"}}, {"app": {"Pages": {"Save": "Update"}}}, 3], {"snapshot": "two"}, {"app": {"PopOut": "Open"}}, 3, "popout-lost", 3, {"press": "Notices"}, 2, {"snapshot": "lost"}], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "popped.app.popout.state == 'open' and popped.map.place == 'PopOut' and popped.map.popoutDrawn > 0",
+    "all(on(seen, 'In The Pop-Out Window') and on(seen, 'Bring Map Back') for seen in (popped, tiled))",
+    "tiled.map.place == 'PopOut'",
+    "back.app.popout.state == 'closed' and back.map.place.startswith('Widget')",
+    "on(two, 'In Another Tile') and on(two, 'Show Map Here')",
+    "lost.app.popout.state == 'failed' and lost.map.place.startswith('Widget') and on(lost, 'Pop-Out Map Stopped')",
+    "it.map.opened == popped.map.opened and it.resources.readers == 1 and it.resources.readersOpened == 1"]}
+ ]
+}

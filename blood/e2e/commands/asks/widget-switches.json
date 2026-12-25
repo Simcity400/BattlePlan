@@ -1,0 +1,13 @@
+{
+ "about": "A widget gets its own title back, and a reply that doesn't wait says so",
+ "from": ["agent_cli.rs headless_widget_switches_restore_the_title_and_skip_settling"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)"]],
+  [["app", "show", "analytics"], "number = it.page.widgets[0].n"],
+  [["app", "widget", "$(number)"], "own = it.title"],
+  [["app", "widget", "$(number)", "--title", "Custom title"], "it.title == 'Custom title'"],
+  [["app", "widget", "$(number)", "--no-title", "--no-settle"], "it.title == own and it.settled is False"]
+ ]
+}

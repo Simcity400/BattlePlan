@@ -1,0 +1,321 @@
+/// What a country brings to a battle: its designs, task forces, planes, admirals and everything that makes them better.
+namespace naval.setup
+
+@derive(Eq, game.json.Serde)
+pub struct Nation {
+    pub tag: str
+    @game.json.Serde(default: true) pub technologies: std.BTreeSet<str>
+    @game.json.Serde(default: true) pub doctrine: Doctrine
+    @game.json.Serde(default: true, leave_out: true) pub other_doctrines: Vec<Doctrine>
+    @game.json.Serde(default: true) pub ideas: std.BTreeSet<str>
+    /// The bonuses of each spirit that is no idea of the game's files, and the user's own under `OWN_BONUSES`.
+    @game.json.Serde(default: true) pub bonuses: std.BTreeMap<str, std.BTreeMap<str, i64>>
+    /// The country that a spirit is aimed at.
+    @game.json.Serde(default: true, leave_out: true) pub targets: std.BTreeMap<str, str>
+    @game.json.Serde(default: true) pub designs: Vec<Design>
+    @game.json.Serde(default: true) pub forces: Vec<TaskForce>
+    @game.json.Serde(default: true) pub planes: Vec<AirGroup>
+    @game.json.Serde(default: true, leave_out: true) pub headquarters: Vec<Headquarters>
+    @game.json.Serde(default: true, leave_out: true) pub convoys: Vec<Convoys>
+}
+pub const OWN_BONUSES: str = "own_bonuses"
+
+/// The groups of convoys that hold any, in their order.
+pub fn Nation.merchants(nation: Nation) -> Vec<Convoys> {
+    let out: Vec<Convoys> = []
+    for group in nation.convoys { if group.count > 0 { out.push(group) } }
+    out
+}
+/// Whether a spirit is active, as an idea or by its bonuses.
+pub fn Nation.holds(nation: Nation, spirit: str) -> bool { nation.ideas.contains(spirit) || nation.bonuses.contains(spirit) }
+/// `wanted`, or with the first number from 2 on that no design of the country has.
+pub fn Nation.unused_name(nation: Nation, wanted: str) -> str {
+    // One design has the name itself, so the others leave one of these numbers free.
+    let taken: Vec<bool> = Vec.filled(nation.designs.len() + 2, false)
+    let is_free = true
+    for design in nation.designs {
+        if design.name == wanted { is_free = false }
+        let number = number_behind(design.name, wanted)
+        if number < taken.len() { taken[number] = true }
+    }
+    if is_free { return wanted.clone() }
+    let number: u64 = 2
+    while taken[number] { number += 1 }
+    "$wanted $number"
+}
+/// The 3 of `Bismarck 3`, or 0 for a name that is not made like that.
+priv fn number_behind(name: str, wanted: str) -> u64 {
+    if name.len() < wanted.len() + 2 || !name.starts_with(wanted) || name.byte(wanted.len()) != ' ' { return 0 }
+    let first = name.byte(wanted.len() + 1)
+    // `03` and `+3` are names of their own.
+    if first < '1' || first > '9' { return 0 }
+    std.num.parse_u64(name[wanted.len() + 1..]) ?? 0
+}
+
+/// The names of the ships of a group. Each is made when it is asked for: a code can ask for billions of ships, and nothing here takes
+/// room for them.
+pub struct ShipNames { pub count: u32, priv nation: view Nation, priv force: u64, priv group: u64, priv first: u32 }
+/// A group that is not there has no ships. Behind 32 bits the numbers begin anew, as in the Rust app.
+@overflow(wrap)
+pub fn Nation.ship_names(nation: Nation, force: u64, group: u64) -> ShipNames from { nation } {
+    if force >= nation.forces.len() || group >= nation.forces[force].ships.len() { return ShipNames { count: 0, nation, force, group, first: 1 } }
+    let design = nation.forces[force].ships[group].design
+    let first: u32 = 1
+    for i in 0..force { for ships in nation.forces[i].ships { if ships.design == design { first += ships.count } } }
+    for i in 0..group { if nation.forces[force].ships[i].design == design { first += nation.forces[force].ships[i].count } }
+    ShipNames { count: nation.forces[force].ships[group].count, nation, force, group, first }
+}
+/// The name of the ship at a place of the group: its own, or the design's with a number that goes on through all groups of the design
+/// before it.
+pub fn ShipNames.name(names: ShipNames, at: u32) -> str requires at < names.count {
+    let nation: view Nation = names.nation
+    let group: view Group = nation.forces[names.force].ships[names.group]
+    let place = at.to_u64()
+    if place < group.names.len() && !game.text.trim(group.names[place]).is_empty() { return group.names[place].clone() }
+    let design = if group.design < nation.designs.len() { nation.designs[group.design].name.clone() } else { "" }
+    "$design ${names.first.wrapping_add(at)}"
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Design {
+    pub name: str
+    pub hull: str
+    /// The module in each slot.
+    @game.json.Serde(default: true) pub modules: std.BTreeMap<str, str>
+    @game.json.Serde(default: true) pub upgrades: std.BTreeMap<str, u8>
+    @game.json.Serde(default: true) pub maker: Option<Maker>
+    /// The type of ship it was recorded as.
+    @game.json.Serde(default: true, leave_out: true) pub built_as: Option<str>
+    /// How far recorded stats are from those worked out.
+    @game.json.Serde(default: true, leave_out: true) pub apart: std.BTreeMap<str, i64>
+    /// Recorded stats by the game's numbers. Neither saved nor in a code.
+    @game.json.Serde(skip: true) pub drawn: Vec<(u32, i64)>
+}
+@derive(Eq, game.json.Serde)
+pub struct Maker { pub organisation: str, @game.json.Serde(default: true) pub traits: std.BTreeSet<str> }
+/// The maker without a copy; `if design.maker is .Some(maker)` makes one.
+pub fn Design.made_by(design: Design) -> Option<view Maker> from { design } { if design.maker is .Some(maker) { .Some(maker) } else { .None } }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Mission { Patrol, StrikeForce, ConvoyRaiding, ConvoyEscort, NoMission }
+pub const Mission.ALL: [Mission; 5] = [.Patrol, .StrikeForce, .ConvoyRaiding, .ConvoyEscort, .NoMission]
+pub fn Mission.name(mission: Mission) -> str {
+    match mission {
+        .Patrol => "Patrol"
+        .StrikeForce => "Strike Force"
+        .ConvoyRaiding => "Convoy Raiding"
+        .ConvoyEscort => "Convoy Escort"
+        .NoMission => "No Mission"
+    }
+}
+
+/// How much a task force risks, in the order of the game's rules.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Boldness { DoNotEngage, Low, @game.json.Serde(default: true) Medium, High, AlwaysEngage }
+pub const Boldness.ALL: [Boldness; 5] = [.DoNotEngage, .Low, .Medium, .High, .AlwaysEngage]
+pub fn Boldness.name(risk: Boldness) -> str {
+    match risk {
+        .DoNotEngage => "Do Not Engage"
+        .Low => "Low"
+        .Medium => "Medium"
+        .High => "High"
+        .AlwaysEngage => "Always Engage"
+    }
+}
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum RepairPriority { Never, @game.json.Serde(default: true) Low, Medium, High }
+pub const RepairPriority.ALL: [RepairPriority; 4] = [.Never, .Low, .Medium, .High]
+/// What `{:?}` prints in Rust, which the page shows.
+pub fn RepairPriority.name(level: RepairPriority) -> str {
+    match level {
+        .Never => "Never"
+        .Low => "Low"
+        .Medium => "Medium"
+        .High => "High"
+    }
+}
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: TaskForce.usual)
+pub struct TaskForce {
+    pub name: str
+    @game.json.Serde(default: true) pub mission: Mission
+    @game.json.Serde(default: true) pub risk: Boldness
+    /// What carrier planes do, from all defence (0) to all attack (4).
+    @game.json.Serde(default: true) pub stance: u8
+    @game.json.Serde(default: true) pub fuel: i64
+    @game.json.Serde(default: true) pub supply: i64
+    /// Hours until it is there.
+    @game.json.Serde(default: true) pub arrives: i32
+    @game.json.Serde(default: true, leave_out: true) pub lines_up: Option<u32>
+    @game.json.Serde(default: true) pub repair: RepairPriority
+    @game.json.Serde(default: true) pub efficiency: i64
+    /// Its own admiral. Without one the side's commands it.
+    @game.json.Serde(default: true, leave_out: true) pub admiral: Option<Commander>
+    @game.json.Serde(default: true, leave_out: true) pub leaving: bool
+    @game.json.Serde(default: true, leave_out: true) pub ordered_out: Option<u32>
+    /// The recorded task force that it was part of.
+    @game.json.Serde(default: true, leave_out: true) pub identity: Option<u64>
+    pub ships: Vec<Group>
+}
+/// What a task force has that says nothing else. Rust has no `default()` for it: name and ships are never left out.
+pub fn TaskForce.usual() -> TaskForce {
+    TaskForce {
+        name: "", mission: .Patrol, risk: .Medium, stance: 2, fuel: SCALE, supply: SCALE, arrives: 0, lines_up: .None, repair: .Low, efficiency: SCALE, admiral: .None
+        leaving: false, ordered_out: .None, identity: .None, ships: []
+    }
+}
+/// The admiral without a copy; `if force.admiral is .Some(admiral)` makes one.
+pub fn TaskForce.own_admiral(force: TaskForce) -> Option<view Commander> from { force } { if force.admiral is .Some(admiral) { .Some(admiral) } else { .None } }
+
+/// The experience of a trained crew.
+pub const TRAINED: i64 = 20_000
+/// Ships of one design in the same state.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Group.usual)
+pub struct Group {
+    /// The place of the design in its country.
+    pub design: u64
+    pub count: u32
+    @game.json.Serde(default: true) pub strength: i64
+    @game.json.Serde(default: true) pub organisation: i64
+    @game.json.Serde(default: true, leave_out_at: "100000") pub crew: i64
+    @game.json.Serde(default: true) pub experience: i64
+    /// Names of their own, for the first ships.
+    @game.json.Serde(default: true) pub names: Vec<str>
+    /// Hits on each part.
+    @game.json.Serde(default: true) pub damage: std.BTreeMap<str, u32>
+    /// The first ship is the pride of the fleet.
+    @game.json.Serde(default: true) pub pride: bool
+    @game.json.Serde(default: true, leave_out: true) pub medals: std.BTreeSet<str>
+    @game.json.Serde(default: true, leave_out: true) pub medal_bonuses: std.BTreeMap<str, i64>
+    /// Recorded damage. Neither saved nor in a code.
+    @game.json.Serde(skip: true) pub harm: Option<Harm>
+}
+/// Undamaged ships without names.
+pub fn Group.fresh(design: u64, count: u32, experience: i64) -> Group {
+    Group { design, count, strength: SCALE, organisation: SCALE, crew: SCALE, experience, names: [], damage: std.BTreeMap.new(), pride: false, medals: std.BTreeSet.new(), medal_bonuses: std.BTreeMap.new(), harm: .None }
+}
+fn Group.usual() -> Group { Group.fresh(0, 0, TRAINED) }
+/// Removes a design with its ships. The groups of later designs follow.
+fn Nation.remove_design(mut nation: Nation, at: u64) {
+    if at >= nation.designs.len() { return }
+    let _ = nation.designs.try_remove(at)
+    for force in mut nation.forces { force.remove_design(at) }
+}
+priv fn TaskForce.remove_design(mut force: TaskForce, at: u64) {
+    force.ships.retain { group => group.design != at }
+    for group in mut force.ships { if group.design > at { group.design -= 1 } }
+}
+/// What a recording says about a damaged ship: what is left of its attacks, and the stats that each broken part takes.
+@derive(Eq)
+pub struct Harm { pub attack: [i64; 5], pub parts: Vec<(u32, std.BTreeMap<str, i64>)> }
+
+@derive(Eq, game.json.Serde)
+pub struct Commander {
+    @game.json.Serde(default: true) pub token: Option<str>
+    pub name: str
+    @game.json.Serde(default: true) pub portrait: Option<str>
+    @game.json.Serde(default: true) pub level: i32
+    @game.json.Serde(default: true) pub experience: i64
+    @game.json.Serde(default: true, leave_out_at: "0") pub fleet_ships: u32
+    @game.json.Serde(default: true, leave_out_at: "0") pub fleet_task_forces: u32
+    /// Hours until the bonuses count.
+    @game.json.Serde(default: true, leave_out_at: "0") pub rests: u32
+    pub attack: i32
+    pub defence: i32
+    pub maneuvering: i32
+    pub coordination: i32
+    @game.json.Serde(default: true) pub traits: Vec<str>
+}
+/// Nobody.
+pub fn Commander.usual() -> Commander { game.json.Serde.blank<Commander>() }
+/// The name, or `Unnamed Admiral` for one of whom anything else is known. None for nobody.
+pub fn Commander.title(commander: Commander) -> Option<view str> from { commander } {
+    if !commander.name.is_empty() { return .Some(commander.name) }
+    if commander == Commander.usual() { .None } else { .Some("Unnamed Admiral") }
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Doctrine {
+    @game.json.Serde(default: true) pub grand: Option<str>
+    @game.json.Serde(default: true) pub tracks: std.BTreeMap<str, Track>
+}
+pub fn Doctrine.usual() -> Doctrine { game.json.Serde.blank<Doctrine>() }
+@derive(Eq, game.json.Serde)
+pub struct Track { pub subdoctrine: str, pub rewards: u8 }
+
+/// Planes of one kind that fly together.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: AirGroup.usual)
+pub struct AirGroup {
+    pub name: str
+    @game.json.Serde(default: true, leave_out: true) pub identity: Option<u64>
+    pub planes: i32
+    pub fighter: bool
+    pub carrier: bool
+    @game.json.Serde(default: true) pub patrol: bool
+    @game.json.Serde(default: true) pub surface_detection: i64
+    @game.json.Serde(default: true) pub submarine_detection: i64
+    @game.json.Serde(default: true) pub equipment: Option<str>
+    /// The name of the carrier.
+    @game.json.Serde(default: true, leave_out: true) pub aboard: Option<str>
+    pub strike_attack: i64
+    pub strike_targeting: i64
+    pub air_attack: i64
+    pub air_defence: i64
+    pub agility: i64
+    pub speed: i64
+    @game.json.Serde(default: true) pub night_penalty: i64
+    /// The share that enemy fighters let through.
+    @game.json.Serde(default: true, leave_out_at: "100000") pub getting_through: i64
+    @game.json.Serde(default: true, leave_out: true) pub intercepted: Vec<Interception>
+    @game.json.Serde(default: true, leave_out: true) pub away: bool
+    /// The same share in the hour in which it joins.
+    @game.json.Serde(default: true, leave_out: true) pub let_in: Option<i64>
+    @game.json.Serde(default: true, leave_out: true) pub joins: Option<i32>
+    @game.json.Serde(default: true, leave_out: true) pub leaves: Option<i32>
+    /// Hours without a flight, each from the first to the last.
+    @game.json.Serde(default: true, leave_out: true) pub idle: Vec<[i32; 2]>
+    @game.json.Serde(default: true, leave_out: true) pub ace: Option<str>
+    @game.json.Serde(default: true, leave_out: true) pub unhelped: std.BTreeMap<str, i64>
+    @game.json.Serde(default: true, leave_out: true) pub helped: std.BTreeMap<str, i64>
+    /// Wings with the same number are one row of the battle window.
+    @game.json.Serde(default: true, leave_out: true) pub flight: Option<u32>
+    /// Neither saved nor in a code.
+    @game.json.Serde(skip: true) pub flown: Option<[i64; 3]>
+}
+/// A wing without planes. Rust has no `default()` for it.
+pub fn AirGroup.usual() -> AirGroup {
+    AirGroup {
+        name: "", identity: .None, planes: 0, fighter: false, carrier: false, patrol: false, surface_detection: 0, submarine_detection: 0, equipment: .None, aboard: .None
+        strike_attack: 0, strike_targeting: 0, air_attack: 0, air_defence: 0, agility: 0, speed: 0, night_penalty: 0, getting_through: SCALE, intercepted: [], away: false
+        let_in: .None, joins: .None, leaves: .None, idle: [], ace: .None, unhelped: std.BTreeMap.new(), helped: std.BTreeMap.new(), flight: .None, flown: .None
+    }
+}
+/// Enemy fighters that met the wing in an hour.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Interception { pub hour: i32, pub disruption: i64, pub attack: i64, pub defence: i64, pub night: i64, pub weather: i64, pub places: i32, pub free: i32 }
+
+/// The skills of the admiral of a naval headquarters.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Headquarters { pub attack: i32, pub defence: i32, pub maneuvering: i32, pub coordination: i32 }
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct Convoys {
+    pub count: u32
+    /// Hours until they are there.
+    @game.json.Serde(default: true) pub arrives: u32
+    @game.json.Serde(default: true, leave_out: true) pub cargo: Cargo
+}
+@derive(Copy, Eq, game.json.Serde)
+pub enum Cargo { Trade, Troops, Invasion }
+pub const Cargo.ALL: [Cargo; 3] = [.Trade, .Troops, .Invasion]
+pub fn Cargo.name(cargo: Cargo) -> str {
+    match cargo {
+        .Trade => "Trade Goods"
+        .Troops => "Troops"
+        .Invasion => "A Naval Invasion"
+    }
+}

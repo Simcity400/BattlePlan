@@ -1,0 +1,26 @@
+{
+ "about": "A session without a window opens, seeks, lists, shoots and cleans up after itself",
+ "from": ["agent_cli.rs a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself"],
+ "recordings": {"campaign": "two-days"},
+ "session": "test-1",
+ "drawn": true,
+ "steps": [
+  [["session", "start", "test-1", "--size", "960x600", "--idle", "5"], "folder = it.folder", "native(folder).startswith(native(run + '/agent'))"],
+  [["app", "open", "$(campaign)", "--hour", "30"], "it.playhead.hour == 30"],
+  [["app", "playback", "--seek", "20", "--state"], "it.playhead.hour == 20 and it.state.kind == 'headless'"],
+  [["app", "show", "analytics"]],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='World Tension')"],
+  [["app", "wait", "--shown", "World Tension", "--timeout", "0"], "fails timeout"],
+  [["app", "wait", "--shown", "Scoreboard", "--timeout", "0"]],
+  [["app", "ui", "--limit", "500"], "all(node.ref.startswith('e') for node in it.nodes)", "place = one(it.nodes, name='Scoreboard').box"],
+  [["app", "shot", "--max-edge", "480"], "native(it.path).startswith(native(folder)) and exists(it.path) and it.size[0] <= 480"],
+  [["app", "scroll", "at:$(round(place[2] + 4, 1)),$(round(place[1] + 8, 1))", "--by", "-6"]],
+  [["app", "ui", "--all", "--limit", "0"], "one(it.nodes, name='Scoreboard').box[3] < place[3] - 100"],
+  [["app", "state", "--session", "tset-1"], "fails session.unknown", "exit == 4"],
+  {"each": [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--session", "tset-1", "--limit", "0"], ["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--session", "tset-1", "--format", "csv"]], "so": ["fails session.unknown", "exit == 4"]},
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--session", "window", "--data", "$(run)"], "fails window.notOpen"],
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--session", "test-1", "--limit", "0"], "reply.session == 'test-1'"],
+  [["session", "list"], "has(it.sessions, id='test-1', state='running') and not has(it.sessions, id='tset-1')"],
+  [["session", "stop", "test-1"], "it.stopped == ['test-1']", "not exists(folder)"]
+ ]
+}

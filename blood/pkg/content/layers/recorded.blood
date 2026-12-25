@@ -24,7 +24,7 @@ pub struct Identity { pub exe_hash: [u8; 32], pub vanilla_hash: [u8; 32], pub dl
 priv const NATIVE_UNPROVEN: str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording"
 
 /// Why a pack is not this recording's.
-priv fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
+pub fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
     if pack.exe_hash != identity.exe_hash || pack.vanilla_hash != identity.vanilla_hash { return .Some("the recording's facts belong to another game build or base game") }
     let dlc: u64 = 0
     let mods: u64 = 0

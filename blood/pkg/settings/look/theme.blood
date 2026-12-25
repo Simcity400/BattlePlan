@@ -188,5 +188,6 @@ pub enum Icon { Named(str), Image(str) }
 @derive(Eq, game.json.Serde)
 pub struct IconStyle { pub colour: Option<str>, pub icon: Option<Icon> }
 pub const MAP_ICON: str = "map"
+pub const SIMULATOR_ICON: str = "simulator"
 pub const ANALYTICS_ICON: str = "analytics"
 pub const LIBRARY_ICON: str = "library"

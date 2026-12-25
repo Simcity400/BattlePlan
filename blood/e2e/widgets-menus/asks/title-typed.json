@@ -1,0 +1,11 @@
+{
+ "about": "A title that is typed over several frames is taken whole",
+ "from": ["acceptance.rs a_title_typed_in_the_popover_over_several_frames_takes"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Settings"]}}}, 2, {"press": "Title"}, 2, {"text": "My "}, 3, {"text": "armies"}, 3, {"key": "Enter"}, 2],
+   "so": [
+    "entry(it, 1).title == 'My armies'"]}
+ ]
+}

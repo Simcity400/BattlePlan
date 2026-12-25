@@ -50,9 +50,11 @@ static BOOL WINAPI look_and_flush(HANDLE process, const void *at, SIZE_T size) {
     moving += heartbeat != before;
     return FlushInstructionCache(process, at, size);
 }
-static DWORD WINAPI timed_stop(HANDLE thread) { if (!first_stop) first_stop = now(); return SuspendThread(thread); }
+static int stopped;
+static DWORD WINAPI timed_stop(HANDLE thread) { if (!stopped++) first_stop = now(); return SuspendThread(thread); }
 static DWORD WINAPI timed_start(HANDLE thread) {
     DWORD result = ResumeThread(thread);
+    stopped--;
     longest_stop = max(longest_stop, now() - first_stop);
     return result;
 }
@@ -121,7 +123,7 @@ void publish_under_load(Dll &dll) {
         for (; swaps < cycles * 2 || swaps % 2 || (!seen_all() && milliseconds(now() - begin) < patience); swaps++) {
             bool publish = swaps % 2 == 0;
             Outcome outcome;
-            do { first_stop = 0; outcome = family.swap(publish); busy += outcome == Busy; } while (outcome == Busy);
+            do { outcome = family.swap(publish); busy += outcome == Busy; } while (outcome == Busy);
             done += outcome == Done;
             if (!publish) back &= originals.back();
         }
@@ -164,7 +166,7 @@ struct ImportLog {
             for (; names_at->u1.AddressOfData; names_at++, slots++) {
                 MEMORY_BASIC_INFORMATION where;
                 VirtualQuery((void *)slots->u1.Function, &where, sizeof where);
-                if (!(where.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE))) continue;
+                if (!(where.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) continue;
                 wrap(thunks, &slots->u1.Function, (const char *)((IMAGE_IMPORT_BY_NAME *)(base + names_at->u1.AddressOfData))->Name);
             }
         }
@@ -187,9 +189,10 @@ struct ImportLog {
     }
     std::set<std::string> while_stopped() const {
         uint64_t first = cursor, last = 0;
+        bool stands = false;
         for (uint64_t i = 0; i < cursor; i++) {
-            if (!strcmp(names[calls[i]], "SuspendThread") && first == cursor) first = i;
-            if (!strcmp(names[calls[i]], "ResumeThread")) last = i;
+            if (!strcmp(names[calls[i]], "SuspendThread")) { if (!stands) first = i; stands = true; }
+            if (!strcmp(names[calls[i]], "ResumeThread")) { last = i; stands = false; }
         }
         std::set<std::string> found;
         for (uint64_t i = first; i <= last && i < cursor; i++) found.insert(names[calls[i]]);
@@ -200,18 +203,24 @@ struct ImportLog {
 static void name_calls_while_stopped(Dll &dll) {
     static const std::set<std::string> harmless = {"SuspendThread", "ResumeThread", "GetThreadContext", "GetThreadPriority", "SetThreadPriority", "WaitForSingleObject", "NtGetNextThread",
         "GetThreadId", "GetCurrentThreadId", "CloseHandle", "VirtualQuery", "ReadProcessMemory", "FlushInstructionCache", "GetLastError", "memset",
-        "NtQueryInformationThread", "QueryThreadCycleTime", "SetEvent"};
+        "NtQueryInformationThread", "QueryThreadCycleTime", "QueryPerformanceCounter", "SetEvent"};
     Family family(dll);
     for (auto &site : sites) family.add(site, dll.address("hooks_keep_lightly"), 0);
     static ImportLog &log = *new ImportLog(dll.module);
+    std::atomic<bool> stop{false};
+    std::thread somebody([&] { while (!stop) YieldProcessor(); });
     bool ok = true;
     std::string list;
     for (bool publish : {true, false}) {
         log.cursor = 0;
-        ok &= family.swap(publish) == Done;
+        Outcome outcome = family.swap(publish);
+        if (outcome != Done) printf("INFO outcome %u, Windows error %x, %llu calls\n", outcome, family.windows_error, log.cursor);
+        ok &= outcome == Done;
         for (auto &name : log.while_stopped()) { ok &= harmless.count(name) == 1; if (list.find(name) == std::string::npos) list += " " + name; }
     }
-    check(ok && !list.empty(), "between the first stop and the last start the DLL calls only%s", list.c_str());
+    check(ok && !list.empty(), "between the first stop and the last start the DLL calls only%s (%zu of its imports are watched)", list.c_str(), log.names.size());
+    stop = true;
+    somebody.join();
     family.close();
 }
 

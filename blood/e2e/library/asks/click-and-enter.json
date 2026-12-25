@@ -1,0 +1,10 @@
+{
+ "about": "The library opens a recording by a click and by Enter, lists anew when its search is entered, and keeps what was typed while the graphics device is made anew",
+ "from": ["acceptance.rs the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus"],
+ "recordings": {"alpha": "campaign-alpha", "bravo": "campaign-bravo"},
+ "steps": [
+  {"copy": ["$(alpha)", "$(run)/library/alpha.battleplan"]},
+  {"copy": ["$(bravo)", "$(run)/library/bravo.battleplan"]},
+  {"play": [{"app": {"Go": "Map"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"snapshot": "listed"}, {"press": "alpha"}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"snapshot": "clicked"}, {"press": "Archive"}, {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"text": "br"}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "device-lost", {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"text": "av"}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"key": {"name": "Enter"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, "settle", {"frames": {"count": 2, "dt": 0.016666666666666666}}], "with": ["--library", "$(run)/library"], "so": ["len(listed.app.library.entries) == 2", "clicked.app.campaigns[0].path.endswith('alpha.battleplan')", "it.library.lists > listed.library.lists", "any(campaign.path.endswith('bravo.battleplan') for campaign in it.app.campaigns)", "it.frames.deviceLosses == 1"]}
+ ]
+}

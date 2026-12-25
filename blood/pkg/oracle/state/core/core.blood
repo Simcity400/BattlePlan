@@ -1,0 +1,233 @@
+/// Countries, provinces, states, players and the counters that show when the save was written.
+///
+/// In all folders of `oracle.state` a check makes its own groups (`Report.attempt`) under the names that the Rust app gives them, and asks
+/// for the countries, words and content it needs in the order of that app, which decides which refusal is shown. So it is called bare,
+/// refuses nothing itself, and what it is given as a `Result` may be a refusal.
+namespace oracle.state.core
+
+/// Group "boundary counters": the game's own counters at the compared hour against the save's. Sets the witness and the verdict.
+pub fn compare_boundary_counters(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt("boundary counters") { mut report => try compare_counters(captured, save.counters, mut report) }
+}
+
+/// Groups "countries", "provinces", "states". Belongs into the group "map country context", which asks for `captured.countries()` first.
+pub fn compare_map(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) {
+    // The states count their provinces, so both groups ask for the rows.
+    let provinces: Result<Vec<record.tables.domains.world.ProvinceRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt("countries") { mut report => try compare_countries(captured, save, equipment, mut report) }
+    let _ = report.attempt("provinces") { mut report => try compare_provinces(captured, save, membership, provinces, mut report) }
+    let _ = report.attempt("states") { mut report => try compare_states(captured, save, membership, provinces, mut report) }
+}
+
+/// Group "players", in "map country context" too, behind the theatres of the factions.
+pub fn compare_players(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("players") { mut report => try compare_roster(captured, save, mut report) } }
+
+/// Group ProvinceNames.
+pub fn compare_province_names(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt_table(.ProvinceNames) { mut report => try compare_names(captured, save, mut report) } }
+
+/// Group StateFlags.
+pub fn compare_state_flags(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt_table(.StateFlags) { mut report => try compare_flags(captured, save, mut report) } }
+
+/// Group "movement States": the infrastructure that railways count with.
+pub fn compare_railway_infrastructure(captured: oracle.Captured, save: content.save.Save, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    let _ = report.attempt("movement States") { mut report => try compare_infrastructure(captured, save, buildings, defines, mut report) }
+}
+
+priv fn compare_names(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.ProvinceNameRow> = captured.frame.complete()?
+    if !report.refresh_is_current(.ProvinceNames, captured.frame.hour) {
+        report.limitation(record.tables.STAGGER_LIMITATION, "ProvinceNames")
+        return
+    }
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        if row.province == 0 || row.name.is_empty() || !seen.insert(row.province) { fail oracle.invalid("ProvinceNames has a null, empty or duplicate sparse row") }
+        report.scalar_checks += 1
+        let name = report.saved_text({ => "province ${row.province}.name override" }, row.name).to_vec()
+        let saved: Option<Vec<u8>> = if save.provinces.get_view(row.province) is .Some(own) { own.name.clone() } else { .None }
+        if saved is .Some(expected) {
+            report.equal({ => "province ${row.province}.name override" }, name, expected)
+        } else { report.difference("province ${row.province}.name override", "present", "absent") }
+    }
+    save.provinces.for_each { id, own => if own.name.is_some() && !seen.contains(id) { report.difference("province $id.name override", "absent", "present") } }
+    report.compared("ProvinceNames", rows.len())
+    report.limitation("province overrides retain literal engine bytes (possibly localization keys), not resolved display strings", "ProvinceNames.name")
+}
+
+priv fn compare_infrastructure(captured: oracle.Captured, save: content.save.Save, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let types = oracle.required("verified building templates", buildings)?
+    let known = oracle.required("verified movement defines", defines)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let rows: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
+    // The building is the same for every state; the Rust app looks it up for each. Nothing until the first state asks.
+    let found: Option<Infrastructure> = .None
+    for row in rows {
+        let .Some(kept) = report.recorded(row.railway_infrastructure, "States.railway_infrastructure", { => infrastructure_label(row.id) }) else { continue }
+        let .Some(value) = kept else {
+            report.difference(infrastructure_label(row.id), "unavailable", "required healthy/MAX fraction")
+            continue
+        }
+        if found is .None { found = .Some(infrastructure_of(tokens, types)?) }
+        let .Some(infrastructure) = found else { continue }
+        let expected: i64 = 0
+        if save.construction.state_buildings.get_view((row.id, infrastructure.name.clone())) is .Some(saved) {
+            let .Some(at) = infrastructure.token else { fail oracle.invalid("saved infrastructure has no selected content template") }
+            let template = types.by_token(at) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+            let .Some(kind) = template else { fail oracle.invalid("saved infrastructure has no selected content template") }
+            let maximum = oracle.told_by_content(try kind.base_maximum(known))?
+            expected = if maximum == 0 { std.u32.MAX.to_i64() } else { saved.healthy_level.to_i64() * 100_000 / maximum.to_i64() }
+        }
+        report.scalar_checks += 1
+        if value != expected { report.difference(infrastructure_label(row.id), value, expected) }
+    }
+    report.compared("States.railway_infrastructure", rows.len())
+    report.limitation("saved infrastructure health and matching content certify the healthy/MAX value; they do not serialize building-status lookup indices, pointers, or the disabled null-template object identity", "States.railway_infrastructure lookup identity")
+}
+priv fn infrastructure_label(state: u32) -> str { "state $state.railway_infrastructure" }
+/// The word for the building, and the same as text when the content knows a building of that name.
+priv struct Infrastructure { name: Vec<u8>, token: Option<str> }
+priv fn infrastructure_of(tokens: oracle.Tokens, types: content.names.buildings.Buildings) -> Infrastructure fails { record.Invalid } {
+    let own = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
+    let .Some(name) = tokens.fixed(own) else { fail oracle.invalid(own.mismatch()) }
+    let token = std.text.from_utf8_slice(name.view_of()) catch { std.Malformed { .. } => fail oracle.invalid("infrastructure token is not UTF-8") }
+    let template = types.by_token(token) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+    Infrastructure { name: name.to_owned(), token: if template.is_some() { .Some(token) } else { .None } }
+}
+
+priv fn compare_flags(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.StateFlagRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].state == 0 || (at > 0 && rows[at - 1].state == rows[at].state) { fail oracle.invalid("StateFlags has a null or duplicate state id") } }
+    save.states.for_each { id, state =>
+        let .Some(expected) = state.demilitarized else { fail oracle.invalid("save state $id lacks its demilitarized boolean") }
+        let at = rows.view_of().partition_point({ row => row.state < id })
+        if at == rows.len() || rows[at].state != id { report.difference("state flag $id", "absent", "present") } else {
+            report.equal({ => "state $id.demilitarized" }, rows[at].demilitarized != 0, expected)
+            let .Some(border) = state.is_border_conflict else { fail oracle.invalid("save state $id lacks its is_border_conflict boolean") }
+            if report.recorded(rows[at].border_conflict_active, "StateFlags.border_conflict_active", { => "state $id.is_border_conflict" }) is .Some(active) { report.equal({ => "state $id.is_border_conflict" }, active != 0, border) }
+        }
+    }
+    for row in rows { if !save.states.contains(row.state) { report.difference("state flag ${row.state}", "present", "absent") } }
+    report.limitation(
+        "The save booleans certify zero/nonzero flag values, not unusual nonzero byte magnitudes. The border-combat tree is rebuilt at load and its runtime membership/order is not compared; saved side state/tag references do not yet prove that invariant",
+        "StateFlags.border_conflict_countries"
+    )
+    report.compared("StateFlags", rows.len())
+    report.limitation("demilitarized compares exactly as the serialized boolean; the recording retains the native byte but a yes/no save cannot distinguish different nonzero byte values", "StateFlags.demilitarized native byte")
+}
+
+priv fn compare_roster(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let live: Vec<record.tables.domains.world.PlayerRow> = captured.frame.complete()?
+    let ids: std.BTreeSet<i32> = std.BTreeSet.new()
+    for player in live {
+        if player.id == -1 || !ids.insert(player.id) { fail oracle.invalid("invalid or duplicate native player id") }
+        let _ = countries.tag(player.country)?
+    }
+    live.sort_by { a, b => a.id.cmp(b.id) }
+    let saved: std.BTreeMap<i32, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..save.players.len() {
+        let player: view content.save.Player = save.players[at]
+        if player.country.view_of() != b"---" && !save.countries.contains(player.country) { fail oracle.invalid("saved player has unknown country tag") }
+        let own = saved.remove(player.id) ?? []
+        own.push(at)
+        saved.insert(player.id, own)
+    }
+    let is_collapsed = !save.players.is_empty() && save.players.len() < live.len()
+    for player in live {
+        let label = "player ${player.id}"
+        let entries = saved.remove(player.id) ?? []
+        if entries.len() != 1 {
+            if entries.is_empty() && is_collapsed {
+                report.limitation("the save keeps one entry per platform account, which is not recorded; a live player without a saved entry may share its account with another", label)
+            } else { report.difference("$label.saved entries", 1u64, entries.len()) }
+            continue
+        }
+        let expected: view content.save.Player = save.players[entries[0]]
+        report.players += 1
+        let tag: Vec<u8> = if countries.tag(player.country)? is .Some(own) { own.to_owned() } else { b"---".to_vec() }
+        if tag != expected.country { report.difference("$label.country", std.text.from_utf8_lossy(tag), std.text.from_utf8_lossy(expected.country)) }
+        if (player.flags & 1 != 0) != expected.country_leader { report.difference("$label.country_leader", player.flags & 1, expected.country_leader) }
+    }
+    saved.for_each { id, entries => report.limitation("saved header retains players absent from the current live roster; saved-only entries do not prove missing live players", "player $id: ${entries.len()} header entries") }
+    compare_controllers(captured, save, countries, mut report)?
+    report.limitation("saved player header is refreshed by upserts keyed on the platform account and is not an independent complete live-roster census", "Players")
+    report.limitation("save carries the platform account, signed id, resolved country and leader bit only; the account is not recorded, and display name, upper flag bits and raw country alias bits have no independent save representation", "Players")
+    report.limitation("native signed controller counts are not serialized and are not universally equal to saved player entry counts", "HumanControllers")
+}
+/// Whether every country of the save has its count of players, and no other.
+priv fn compare_controllers(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.HumanControllerRow> = captured.frame.complete()?
+    let recorded: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows { if !recorded.insert(countries.required_tag(row.country)?.to_owned()) { fail oracle.invalid("duplicate resolved human-controller country") } }
+    report.record_country_emissions(save)
+    let expected: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    save.countries.for_each { tag, _ => if report.is_canonical(tag) { let _ = expected.insert(tag.clone()) } }
+    if recorded.to_vec_cloned() != expected.to_vec_cloned() { report.difference("human controller canonical country coverage", recorded, expected) }
+}
+
+/// A counter of the game as the recording and the save have it.
+priv struct Counter { name: str, recorded: Option<i64>, saved: i64 }
+priv fn counter(name: str, recorded: Option<i32>, saved: i32) -> Counter { Counter { name: name.clone(), recorded: if recorded is .Some(own) { .Some(own.to_i64()) } else { .None }, saved: saved.to_i64() } }
+/// `{:+}`: a number with its sign.
+priv fn signed(number: i64) -> str { if number < 0 { "$number" } else { "+$number" } }
+priv fn compare_counters(captured: oracle.Captured, saved: content.save.AllocationCounters, mut report: oracle.Report) fails { record.Invalid } {
+    let clocks: Vec<record.tables.domains.world.ClockRow> = captured.frame.complete()?
+    if clocks.len() != 1 { fail oracle.invalid("clock table must contain one clock") }
+    let clock = clocks[0]
+    let counters = [
+        Counter { name: "debug_current_ref_id", recorded: if clock.debug_current_ref_id is .Some(own) { .Some(own.to_i64()) } else { .None }, saved: saved.debug_current_ref_id.to_i64() }
+        counter("unit", clock.unit, saved.unit)
+        counter("order_index", clock.order_index, saved.order_index)
+        counter("front_index", clock.front_index, saved.front_index)
+        counter("theatre_index", clock.theatre_index, saved.theatre_index)
+        counter("theater_group_index", clock.theater_group_index, saved.theater_group_index)
+        counter("military_deployment_line_index", clock.military_deployment_line_index, saved.military_deployment_line_index)
+        counter("military_deployment_conveyor_index", clock.military_deployment_conveyor_index, saved.military_deployment_conveyor_index)
+        counter("equipment_variant_index", clock.equipment_variant_index, saved.equipment_variant_index)
+        counter("country_leader_index", clock.country_leader_index, saved.country_leader_index)
+        counter("navy_id", clock.navy_id, saved.navy_id)
+        counter("land_combat_id", clock.land_combat_id, saved.land_combat_id)
+        counter("multiplayer_random_count", clock.multiplayer_random_count, saved.multiplayer_random_count)
+    ]
+    let unreadable: u64 = 0
+    let advanced: Vec<str> = []
+    let regressed: Vec<str> = []
+    for own in counters {
+        let .Some(recorded) = own.recorded else {
+            unreadable += 1
+            report.boundary_witness.push("${own.name}: recorded unavailable, save ${own.saved}")
+            continue
+        }
+        let gap = own.saved - recorded
+        report.boundary_witness.push("${own.name}: recorded $recorded, save ${own.saved}, gap ${signed(gap)}")
+        if gap > 0 { advanced.push("${own.name} ${signed(gap)}") } else if gap < 0 { regressed.push("${own.name} ${signed(gap)}") }
+    }
+    report.compared("boundary counter witnesses (printed, never a difference)", counters.len() - unreadable)
+    report.boundary_verdict = .Some(if unreadable == counters.len() {
+        "no counter was recorded at the sampled tick, so the boundary is not measured; this comparison establishes nothing about when the save was written"
+    } else if advanced.is_empty() && regressed.is_empty() {
+        "all ${counters.len() - unreadable} recorded counters equal the save header; this does not prove that the save matches the compared frame: writes after the save and untracked allocations remain possible"
+    } else { moved_verdict(advanced, regressed, mut report) })
+    if unreadable != 0 && unreadable != counters.len() {
+        report.limitation("the collector could not read some allocation counters at the sampled tick, so the boundary witness covers only the counters it did read", "$unreadable of ${counters.len()} counters")
+    }
+    report.limitation(
+        "the recording does not mark which frames a refresh settled; the compared frame is taken to be one, read after the save as the next hourly update is entered, as the smoke arranges. A frame read straight after its hour's update precedes the commands run before the save, so its counters may be lower than the save's",
+        "boundary counters"
+    )
+    report.limitation("the boundary witness compares tracked engine counters between the sampled tick and the save; it never waives a difference, and equality does not exclude same-hour writes or untracked allocations", "boundary counters")
+}
+/// What it means that counters moved. One that is higher in the save makes the comparison incomplete.
+priv fn moved_verdict(advanced: Vec<str>, regressed: Vec<str>, mut report: oracle.Report) -> str {
+    let verdict = if regressed.is_empty() { "no counter moved in the direction a frame read after the save allows" } else {
+        "engine work ran after the save and before the compared frame was read: ${regressed.len()} counter(s) moved (${std.text.join(regressed, ", ")})"
+    }
+    if advanced.is_empty() { return verdict }
+    let higher = "${advanced.len()} counter(s) are higher in the save than in the compared frame (${std.text.join(advanced, ", ")})"
+    let warning = "$higher, so its differences are not certified; take the save at a sampled hour: pause, recorder refresh, step one hour, save, then run until the recorder has sampled that hour before detaching"
+    report.incomplete("boundary", warning)
+    report.save_after_frame = .Some(warning)
+    "$verdict; $higher, which a monotonic counter cannot do without a reload, a 32-bit wrap or a frame read before the save (one no refresh settled), so neither direction is treated as a difference"
+}
+
+test "signs are written as rust writes them" { assert signed(5) == "+5" && signed(0) == "+0" && signed(-7) == "-7" }

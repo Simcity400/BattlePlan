@@ -1,0 +1,506 @@
+/// Every setting of the game that a naval battle asks for (`common/defines`).
+namespace simulator.battle
+
+/// How a setting is written: a number, a list of numbers, or a whole number, which is held without the 100,000.
+@derive(Copy, Eq)
+pub enum Kind { Fixed, List, Whole }
+
+/// A setting as the files have it; one value in the list for all but `.List`.
+pub fn authored(defines: content.defines_values.Defines, section: str, key: str, kind: Kind) -> Vec<i64> fails { content.Failure } {
+    match kind {
+        .Fixed => [defines.fixed5(section, key)?]
+        .List => defines.fixed5_array(section, key)?
+        .Whole => [defines.int32(section, key)?.to_i64()]
+    }
+}
+
+/// How well planes withstand the fighters that meet them: for attack, defence and speed what each is worth and the most it can be.
+@derive(Copy, Eq)
+pub struct Resisting { pub worth: [i64; 3], pub most: [i64; 3] }
+/// `fixed` gives a setting of `NAir`:
+///
+///     Resisting.read({ key => defines.fixed5("NAir", key)? })?
+pub fn Resisting.read(fixed: str -> i64 fails E) -> Resisting fails E {
+    let worth = [fixed("DISRUPTION_DEFENCE_ATTACK_FACTOR")?, fixed("DISRUPTION_DEFENCE_DEFENCE_FACTOR")?, fixed("DISRUPTION_DEFENCE_SPEED_FACTOR")?]
+    let most = [fixed("AIR_WING_MAX_STATS_ATTACK")?, fixed("AIR_WING_MAX_STATS_DEFENCE")?, fixed("AIR_WING_MAX_STATS_SPEED")?]
+    Resisting { worth, most }
+}
+
+/// How convoys of one kind are found.
+@derive(Copy, Eq)
+pub struct Sought { pub chance: i64, pub base_effect: i64, pub speed_effect: i64, pub speed_base: i64, pub speed: i64 }
+
+/// Looking for each other, before the battle.
+@derive(Eq)
+pub struct Hunting {
+    pub base: i64, pub from_radar: i64, pub from_navy: i64, pub from_air: i64, pub from_decryption: i64
+    pub navy_detection: i64, pub air_detection: i64, pub control_bonus: i64, pub visibility: i64, pub repair_visibility: i64
+    pub search_base: i64, pub search_radar: i64, pub search_air: i64
+    pub speed_base: i64, pub surface: i64, pub submarine: i64, pub evasion: i64, pub catching_up: i64, pub falling_behind: i64, pub coordination: i64
+    pub least_progress: i64, pub naval_speed: i64
+    pub submarine_chance: i64, pub submarine_base_effect: i64, pub submarine_base_power: i64, pub submarine_speed_effect: i64
+    /// In the order of `Cargo`.
+    pub cargo: [Sought; 3]
+    pub convoy_count_power: i64, pub convoys_found: i64, pub convoys_found_luck: i64, pub route_size: i64
+    pub spread_base: i64, pub efficiency_spread: i64, pub efficiency_delay: i64, pub low_organisation_delay: i64, pub coordination_delay: i64
+    pub control_threshold: i64, pub escort_positioning: i64, pub escort_positioning_ratio: i64
+    /// Nothing in a battle asks for these two, but they stand in the list of settings that the page shows.
+    pub least_intel: i64, pub full_intel: i64
+    pub air_wing_size: i32, pub join_hours: i32
+    /// In the order of `AirMission`, at least 18.
+    pub air_missions: Vec<i64>
+    /// In the order of `Mission`, at least 5.
+    pub mission_spreads: Vec<i64>
+    /// In the order of `RepairPriority`, at least 1; the last counts for those behind it.
+    pub least_repair: Vec<i64>
+}
+
+/// Submarines found by planes. The weights are for agility, attack, targeting and speed.
+@derive(Copy, Eq)
+pub struct AirSearch { pub external: i64, pub sortie: i64, pub weights: [i64; 4], pub planes: i64, pub slope: i64, pub most: i64, pub decay: i64, pub factor: i64 }
+
+/// What crews learn. `most` is above 0.
+@derive(Eq)
+pub struct Learning { pub hourly: i64, pub scale: i64, pub guns: i64, pub carriers: i64, pub convoys: i64, pub most: i64, pub levels: Vec<i64>, pub base_level: i64 }
+
+/// What admirals learn, and how many task forces one can lead without loss.
+@derive(Eq)
+pub struct Commanding { pub from_ships: i64, pub hourly: i64, pub gain: i64, pub task_forces: i64, pub picks: i32, pub weights: Vec<i64> }
+
+/// What sailing costs. `away` and `near` are in the order of `Mission`, at least 5.
+@derive(Eq)
+pub struct Sailing { pub recovery: i64, pub control_recovery: i64, pub away: Vec<i64>, pub near: Vec<i64>, pub least_organisation: i64, pub control_rescue: i64, pub rescued_strength: i64 }
+
+/// How much help from support ships a ship needs: a share of what she counts for in a sea region.
+@derive(Copy, Eq)
+pub struct SupportNeed { pub share: i64, pub power: game.values.naval_supremacy.ShipPower }
+
+@derive(Copy, Eq)
+pub struct Attrition { pub moving: i64, pub organisation: i64, pub strength_chance: i64, pub strength: i64 }
+
+@derive(Copy, Eq)
+pub struct Mines {
+    pub balance: i64, pub critical_chance: i64, pub critical_scale: i64, pub strength: i64, pub organisation: i64, pub sweeping: i64, pub pride_chance: i64
+    pub pride_critical: i64
+}
+
+/// Lists by weapon are for heavy guns, torpedoes and light guns, at least 3. Those by risk are in the order of `Risk`, at least 5.
+@derive(Eq)
+pub struct Rules {
+    pub base_hit_chance: i64, pub minimum_hit_chance: i64, pub minimum_profile_factor: i64, pub low_organisation_hit_penalty: i64, pub low_manpower_hit_penalty: i64
+    pub gun_profiles: Vec<i64>
+    pub gun_cooldowns: Vec<i64>
+    /// Above 0, or guns would never stop firing.
+    pub minimum_cooldown: i64
+    pub base_critical_chance: i64, pub critical_damage: i64, pub torpedo_critical_chance: i64, pub torpedo_critical_damage: i64, pub critical_part_chance: i64
+    pub armour_damage_reduction: i64
+    /// The next two have at least as many values as this.
+    pub piercing_thresholds: Vec<i64>
+    pub piercing_damage: Vec<i64>
+    pub piercing_critical: Vec<i64>
+    pub damage_randomness: i64, pub damage_to_strength: i64, pub damage_to_organisation: i64, pub positioning_damage_penalty: i64
+    pub depth_charge_damage: i64, pub depth_charge_hit_chance: i64, pub depth_charge_profile: i64
+    pub experience_loss: i64, pub crew_loss: i64, pub crew_floor: i64
+    pub stealth_base: i64, pub reveal_detection: i64, pub reveal_torpedo_firing: i64, pub reveal_positioning_penalty: i64, pub hide_hours: i32, pub revealed_hours: i32
+    /// For low, medium and high risk.
+    pub retreat_strength: [i64; 3]
+    pub capital_retreat_factor: i64, pub retreat_decision_chance: i64
+    pub initial_hours: i32, pub carriers_open_fire: i32, pub capitals_open_fire: i32, pub all_open_fire: i32
+    pub no_fuel_attack: i64, pub no_fuel_torpedo: i64, pub no_fuel_speed: i64
+    pub profile_factor: i64, pub profile_speed_factor: i64, pub profile_speed_base: i64, pub convoy_profile: i64
+    pub base_escape_speed: i64, pub speed_to_escape: i64, pub escape_per_day: i64, pub escape_from_duration: i64, pub escape_submarine: i64
+    pub escape_hidden_submarine: i64
+    pub base_positioning: i64, pub detection_to_positioning: i64, pub most_detection_positioning: i64, pub larger_fleet_penalty: i64
+    pub most_larger_fleet_penalty: i64, pub larger_fleet_from: i32, pub carrier_air_penalty: i64, pub most_carrier_air_penalty: i64
+    pub late_join_penalty: i64, pub late_join_decay: i64, pub most_late_join_penalty: i64
+    pub screening_positioning_penalty: i64, pub screens_per_capital: i64, pub screens_per_convoy: i64, pub capitals_per_carrier: i64, pub capitals_per_convoy: i64
+    pub submarine_search_factor: i64, pub fleet_anti_air: i64
+    pub risk_values: Vec<i64>
+    pub submarine_escape_ratios: Vec<i64>
+    pub risk_in_battle: i64
+    pub odds_light_on_light: i64, pub odds_light_on_heavy: i64, pub odds_heavy_on_light: i64, pub odds_heavy_on_heavy: i64, pub odds_torpedo_on_light: i64
+    pub odds_torpedo_on_heavy: i64
+    pub convoy_spillover: i64, pub shortest_battle: i32, pub shortest_wait: i32, pub minimum_speed: i64
+    pub stance_ratios: Vec<i64>
+    pub stance_from: i32, pub base_sortie: i64, pub uncrowded_planes: i32, pub crowded_sky_penalty: i64
+    pub anti_air_targeting: i64, pub anti_air_chance: i64, pub anti_air_amount: i64, pub anti_air_power: i64, pub anti_air_multiplier: i64
+    /// Below 0 no strike against guns can be reckoned: `Unfought`.
+    pub most_anti_air_reduction: i64
+    pub piercing_critical_bonus: i64, pub air_part_chance: i64, pub air_strength_score: i64, pub air_low_anti_air_score: i64
+    pub carrier_defenders: i64, pub planes_on_one: i64, pub carrier_air_damage: i64, pub agility_reduction: i64, pub speed_increase: i64, pub most_agility_gap: i64
+    pub most_speed_gap: i64, pub top_speed_bonus: i64
+    pub resisting: Resisting
+    pub half_dark: i64, pub top_speed: i64
+    pub strike_amount: i64, pub strike_strength: i64, pub strike_organisation: i64, pub carrier_strike: i64, pub strike_agility: i64, pub full_carrier_planes: i64
+    pub air_delay: i32, pub joining_planes: i64, pub joining_planes_daily: i64, pub least_joining_planes: i32
+    pub ace_wing: i64, pub most_ace_effect: i64
+    /// The chance by itself, and for each ten planes.
+    pub ace_earned: [i64; 2]
+    pub ace_dies: [i64; 2]
+    pub deck_planes: i64
+    /// For submarines, screens, capitals, carriers and convoys: what counts under full cover, and what counts without.
+    pub air_targets: [[i64; 2]; 5]
+    /// For capitals, screens, carriers, support ships, convoys and submarines.
+    pub silhouettes: [i64; 6]
+    pub screen_silhouette_reduction: i64
+    pub hunting: Hunting
+    pub mines: Mines
+    pub air_search: AirSearch
+    pub learning: Learning
+    pub command: Commanding
+    pub attrition: Attrition
+    pub sailing: Sailing
+    pub support: SupportNeed
+}
+
+/// The first value of a setting.
+priv fn one(ask: (str, str, Kind) -> Vec<i64> fails E, section: str, key: str, kind: Kind) -> i64 fails { content.Failure, E } {
+    let values = ask(section, key, kind)?
+    if values.is_empty() { fail content.Failure.invalid("$section.$key holds no value") }
+    values[0]
+}
+priv fn small(ask: (str, str, Kind) -> Vec<i64> fails E, section: str, key: str) -> i32 fails { content.Failure, E } {
+    let value = one(ask, section, key, .Whole)?
+    if value.to_i32().to_i64() != value { fail content.Failure.invalid("out of range integral type conversion attempted") }
+    value.to_i32()
+}
+priv fn navy(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> i64 fails { content.Failure, E } { one(ask, "NNavy", key, .Fixed)? }
+priv fn navy_list(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> Vec<i64> fails { content.Failure, E } { ask("NNavy", key, .List)? }
+priv fn navy_whole(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> i32 fails { content.Failure, E } { small(ask, "NNavy", key)? }
+priv fn air(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> i64 fails { content.Failure, E } { one(ask, "NAir", key, .Fixed)? }
+priv fn air_whole(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> i32 fails { content.Failure, E } { small(ask, "NAir", key)? }
+priv fn military(ask: (str, str, Kind) -> Vec<i64> fails E, key: str) -> i64 fails { content.Failure, E } { one(ask, "NMilitary", key, .Fixed)? }
+
+pub fn Rules.read(defines: content.defines_values.Defines) -> Rules fails { content.Failure } {
+    Rules.read_with({ section, key, kind => authored(defines, section, key, kind)? })?
+}
+/// The same out of anything that knows the settings, for those the player has changed. `ask` hears them always in the same order,
+/// that of the pull request, in which the page lists them; `NAir.AIR_WING_MAX_STATS_SPEED` and
+/// `NNavy.UNIT_TRANSFER_DETECTION_CHANCE_BASE` come twice there and here. Lists that are too short and a cooldown or an experience
+/// that is not above 0 are refused by name.
+///
+///     let asked: Vec<str> = []
+///     let rules = Rules.read_with({ section, key, kind =>
+///         asked.push(key.clone())
+///         authored(defines, section, key, kind)?
+///     })?
+pub fn Rules.read_with(ask: (str, str, Kind) -> Vec<i64> fails E) -> Rules fails { content.Failure, E } {
+    // The order of these lines is the order in which `ask` hears them.
+    let rules = Rules {
+        base_hit_chance: navy(ask, "COMBAT_BASE_HIT_CHANCE")?
+        minimum_hit_chance: navy(ask, "COMBAT_MIN_HIT_CHANCE")?
+        minimum_profile_factor: navy(ask, "MIN_HIT_PROFILE_MULT")?
+        low_organisation_hit_penalty: navy(ask, "COMBAT_LOW_ORG_HIT_CHANCE_PENALTY")?
+        low_manpower_hit_penalty: navy(ask, "COMBAT_LOW_MANPOWER_HIT_CHANCE_PENALTY")?
+        gun_profiles: navy_list(ask, "GUN_HIT_PROFILES")?
+        gun_cooldowns: navy_list(ask, "BASE_GUN_COOLDOWNS")?
+        minimum_cooldown: navy(ask, "MIN_GUN_COOLDOWN")?
+        base_critical_chance: navy(ask, "COMBAT_BASE_CRITICAL_CHANCE")?
+        critical_damage: navy(ask, "COMBAT_CRITICAL_DAMAGE_MULT")?
+        torpedo_critical_chance: navy(ask, "COMBAT_TORPEDO_CRITICAL_CHANCE")?
+        torpedo_critical_damage: navy(ask, "COMBAT_TORPEDO_CRITICAL_DAMAGE_MULT")?
+        critical_part_chance: navy(ask, "CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT")?
+        armour_damage_reduction: navy(ask, "COMBAT_ARMOR_PIERCING_DAMAGE_REDUCTION")?
+        piercing_thresholds: navy_list(ask, "NAVY_PIERCING_THRESHOLDS")?
+        piercing_damage: navy_list(ask, "NAVY_PIERCING_THRESHOLD_DAMAGE_VALUES")?
+        piercing_critical: navy_list(ask, "NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES")?
+        damage_randomness: navy(ask, "COMBAT_DAMAGE_RANDOMNESS")?
+        damage_to_strength: navy(ask, "COMBAT_DAMAGE_TO_STR_FACTOR")?
+        damage_to_organisation: navy(ask, "COMBAT_DAMAGE_TO_ORG_FACTOR")?
+        positioning_damage_penalty: navy(ask, "DAMAGE_PENALTY_ON_MINIMUM_POSITIONING")?
+        depth_charge_damage: navy(ask, "DEPTH_CHARGES_DAMAGE_MULT")?
+        depth_charge_hit_chance: navy(ask, "DEPTH_CHARGES_HIT_CHANCE_MULT")?
+        depth_charge_profile: navy(ask, "DEPTH_CHARGES_HIT_PROFILE")?
+        experience_loss: navy(ask, "EXPERIENCE_LOSS_FACTOR")?
+        crew_loss: navy(ask, "MANPOWER_LOSS_RATIO_ON_STR_LOSS")?
+        crew_floor: navy(ask, "MIN_MANPOWER_RATIO_TO_DROP")?
+        stealth_base: navy(ask, "SUBMARINE_BASE_STEALTH_VALUE")?
+        reveal_detection: navy(ask, "SUBMARINE_REVEAL_DETECTION_MULTIPLIER")?
+        reveal_torpedo_firing: navy(ask, "SUBMARINE_REVEAL_TORPEDO_FIRING_DETECTION_MULTIPLIER")?
+        reveal_positioning_penalty: navy(ask, "SUBMARINE_REVEAL_ON_MINIMUM_POSITIONING")?
+        hide_hours: navy_whole(ask, "SUBMARINE_HIDE_TIMEOUT")?
+        revealed_hours: navy_whole(ask, "SUBMARINE_REVEALED_TIMEOUT")?
+        retreat_strength: [navy(ask, "REPAIR_AND_RETURN_PRIO_LOW_COMBAT")?, navy(ask, "REPAIR_AND_RETURN_PRIO_MEDIUM_COMBAT")?, navy(ask, "REPAIR_AND_RETURN_PRIO_HIGH_COMBAT")?]
+        capital_retreat_factor: navy(ask, "CAPITAL_SHIP_COMBAT_RETREAT_MULT")?
+        retreat_decision_chance: navy(ask, "COMBAT_RETREAT_DECISION_CHANCE")?
+        initial_hours: navy_whole(ask, "COMBAT_INITIAL_DURATION")?
+        carriers_open_fire: navy_whole(ask, "CARRIER_ONLY_COMBAT_ACTIVATE_TIME")?
+        capitals_open_fire: navy_whole(ask, "CAPITAL_ONLY_COMBAT_ACTIVATE_TIME")?
+        all_open_fire: navy_whole(ask, "ALL_SHIPS_ACTIVATE_TIME")?
+        no_fuel_attack: navy(ask, "OUT_OF_FUEL_ATTACK_FACTOR")?
+        no_fuel_torpedo: navy(ask, "OUT_OF_FUEL_TORPEDO_FACTOR")?
+        no_fuel_speed: navy(ask, "OUT_OF_FUEL_SPEED_FACTOR")?
+        profile_factor: navy(ask, "HIT_PROFILE_MULT")?
+        profile_speed_factor: navy(ask, "HIT_PROFILE_SPEED_FACTOR")?
+        profile_speed_base: navy(ask, "HIT_PROFILE_SPEED_BASE")?
+        convoy_profile: navy(ask, "CONVOY_HIT_PROFILE")?
+        base_escape_speed: navy(ask, "BASE_ESCAPE_SPEED")?
+        speed_to_escape: navy(ask, "SPEED_TO_ESCAPE_SPEED")?
+        escape_per_day: navy(ask, "ESCAPE_SPEED_PER_COMBAT_DAY")?
+        escape_from_duration: navy(ask, "MAX_ESCAPE_SPEED_FROM_COMBAT_DURATION")?
+        escape_submarine: navy(ask, "ESCAPE_SPEED_SUB_BASE")?
+        escape_hidden_submarine: navy(ask, "ESCAPE_SPEED_HIDDEN_SUB")?
+        base_positioning: navy(ask, "BASE_POSITIONING")?
+        detection_to_positioning: navy(ask, "RELATIVE_SURFACE_DETECTION_TO_POSITIONING_FACTOR")?
+        most_detection_positioning: navy(ask, "MAX_POSITIONING_BONUS_FROM_SURFACE_DETECTION")?
+        larger_fleet_penalty: navy(ask, "HIGHER_SHIP_RATIO_POSITIONING_PENALTY_FACTOR")?
+        most_larger_fleet_penalty: navy(ask, "MAX_POSITIONING_PENALTY_FROM_HIGHER_SHIP_RATIO")?
+        larger_fleet_from: navy_whole(ask, "MIN_SHIPS_FOR_HIGHER_SHIP_RATIO_PENALTY")?
+        carrier_air_penalty: navy(ask, "HIGHER_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR")?
+        most_carrier_air_penalty: navy(ask, "MAX_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR")?
+        late_join_penalty: navy(ask, "POSITIONING_PENALTY_FOR_SHIPS_JOINED_COMBAT_AFTER_IT_STARTS")?
+        late_join_decay: navy(ask, "POSITIONING_PENALTY_HOURLY_DECAY_FOR_NEWLY_JOINED_SHIPS")?
+        most_late_join_penalty: navy(ask, "MAX_POSITIONING_PENALTY_FOR_NEWLY_JOINED_SHIPS")?
+        screening_positioning_penalty: navy(ask, "SCREENING_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING")?
+        screens_per_capital: navy(ask, "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS")?
+        screens_per_convoy: navy(ask, "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS")?
+        capitals_per_carrier: navy(ask, "CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CARRIERS")?
+        capitals_per_convoy: navy(ask, "CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS")?
+        submarine_search_factor: navy(ask, "NAVAL_COMBAT_SUB_DETECTION_FACTOR")?
+        fleet_anti_air: navy(ask, "SHIP_TO_FLEET_ANTI_AIR_RATIO")?
+        risk_values: navy_list(ask, "AGGRESSION_SETTINGS_VALUES")?
+        submarine_escape_ratios: navy_list(ask, "SUBMARINE_ESCAPE_RATIOS")?
+        risk_in_battle: navy(ask, "AGGRESION_MULTIPLIER_FOR_COMBAT")?
+        odds_light_on_light: navy(ask, "AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_LIGHT_SHIPS")?
+        odds_light_on_heavy: navy(ask, "AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_HEAVY_SHIPS")?
+        odds_heavy_on_light: navy(ask, "AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_LIGHT_SHIPS")?
+        odds_heavy_on_heavy: navy(ask, "AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_HEAVY_SHIPS")?
+        odds_torpedo_on_light: navy(ask, "AGGRESSION_TORPEDO_EFFICIENCY_ON_LIGHT_SHIPS")?
+        odds_torpedo_on_heavy: navy(ask, "AGGRESSION_TORPEDO_EFFICIENCY_ON_HEAVY_SHIPS")?
+        convoy_spillover: navy(ask, "CONVOY_SINKING_SPILLOVER")?
+        shortest_battle: navy_whole(ask, "COMBAT_MIN_DURATION")?
+        shortest_wait: small(ask, "NMilitary", "COMBAT_MINIMUM_TIME")?
+        minimum_speed: navy(ask, "MINIMUM_SHIP_SPEED")?
+        stance_ratios: navy_list(ask, "CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO")?
+        stance_from: navy_whole(ask, "SELECTED_SORTIE_INITIAL_TIME")?
+        base_sortie: navy(ask, "BASE_CARRIER_SORTIE_EFFICIENCY")?
+        uncrowded_planes: navy_whole(ask, "NAVAL_COMBAT_PLANE_MIN_STACKING_PENALTY")?
+        crowded_sky_penalty: navy(ask, "NAVAL_COMBAT_PLANE_STACKING_PENALTY_EFFECT")?
+        anti_air_targeting: navy(ask, "ANTI_AIR_TARGETING")?
+        anti_air_chance: navy(ask, "ANTI_AIR_TARGETTING_TO_CHANCE")?
+        anti_air_amount: navy(ask, "ANTI_AIR_ATTACK_TO_AMOUNT")?
+        anti_air_power: navy(ask, "ANTI_AIR_POW_ON_INCOMING_AIR_DAMAGE")?
+        anti_air_multiplier: navy(ask, "ANTI_AIR_MULT_ON_INCOMING_AIR_DAMAGE")?
+        most_anti_air_reduction: navy(ask, "MAX_ANTI_AIR_REDUCTION_EFFECT_ON_INCOMING_AIR_DAMAGE")?
+        piercing_critical_bonus: navy(ask, "COMBAT_ARMOR_PIERCING_CRITICAL_BONUS")?
+        air_part_chance: navy(ask, "CHANCE_TO_DAMAGE_PART_ON_CRITICAL_HIT_FROM_AIR")?
+        air_strength_score: navy(ask, "NAVAL_COMBAT_AIR_STRENGTH_TARGET_SCORE")?
+        air_low_anti_air_score: navy(ask, "NAVAL_COMBAT_AIR_LOW_AA_TARGET_SCORE")?
+        carrier_defenders: air(ask, "CARRIER_PERCENTAGE_DEFEND")?
+        planes_on_one: air(ask, "COMBAT_MULTIPLANE_CAP")?
+        carrier_air_damage: air(ask, "CARRIER_COMBAT_DAMAGE_STATS_MULTIPLIER")?
+        agility_reduction: air(ask, "COMBAT_BETTER_AGILITY_DAMAGE_REDUCTION")?
+        speed_increase: air(ask, "COMBAT_BETTER_SPEED_DAMAGE_INCREASE")?
+        most_agility_gap: air(ask, "BIGGEST_AGILITY_FACTOR_DIFF")?
+        most_speed_gap: air(ask, "BIGGEST_SPEED_FACTOR_DIFF")?
+        top_speed_bonus: air(ask, "TOP_SPEED_DAMAGE_BONUS_FACTOR")?
+        top_speed: air(ask, "AIR_WING_MAX_STATS_SPEED")?
+        resisting: Resisting.read({ key => air(ask, key)? })?
+        half_dark: air(ask, "DAY_NIGHT_COVERAGE_FACTOR")?
+        strike_amount: air(ask, "NAVAL_STRIKE_TARGETTING_TO_AMOUNT")?
+        strike_strength: air(ask, "NAVAL_STRIKE_DAMAGE_TO_STR")?
+        strike_organisation: air(ask, "NAVAL_STRIKE_DAMAGE_TO_ORG")?
+        carrier_strike: air(ask, "NAVAL_STRIKE_CARRIER_MULTIPLIER")?
+        strike_agility: air(ask, "AIR_AGILITY_TO_NAVAL_STRIKE_AGILITY")?
+        full_carrier_planes: air(ask, "CARRIER_PLANES_AMOUNT_FOR_POSITIONING")?
+        air_delay: air_whole(ask, "HOURS_DELAY_AFTER_EACH_COMBAT")?
+        joining_planes: air(ask, "NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO")?
+        joining_planes_daily: air(ask, "NAVAL_COMBAT_EXTERNAL_PLANES_JOIN_RATIO_PER_DAY")?
+        least_joining_planes: air_whole(ask, "NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP")?
+        ace_wing: air(ask, "ACE_WING_SIZE")?
+        most_ace_effect: air(ask, "ACE_WING_SIZE_MAX_BONUS")?
+        ace_earned: [air(ask, "ACE_EARN_CHANCE_BASE")?, air(ask, "ACE_EARN_CHANCE_PLANES_MULT")?]
+        ace_dies: [air(ask, "ACE_DEATH_CHANCE_BASE")?, air(ask, "ACE_DEATH_CHANCE_PLANES_MULT")?]
+        deck_planes: air_whole(ask, "CARRIER_SIZE_STAT_INCREMENT")?.to_i64()
+        silhouettes: [
+            navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_CAPITAL")?.to_i64(), navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_SCREEN")?.to_i64(),
+            navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_CARRIER")?.to_i64(), navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_SUPPORT")?.to_i64(),
+            navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_CONVOY")?.to_i64(), navy_whole(ask, "SHIP_SILHOUETTE_VALUE_PLANES_SUBMARINE")?.to_i64(),
+        ]
+        screen_silhouette_reduction: navy(ask, "SCREEN_CAP_REDUCTION_FACTOR")?
+        hunting: Hunting.read(ask)?
+        air_search: AirSearch {
+            external: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_EXTERNAL_FACTOR")?
+            sortie: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_INTERNAL_EFFICIENCY_FACTOR")?
+            weights: [
+                navy(ask, "NAVAL_COMBAT_AIR_AGILITY_TO_SUB_DETECTION")?, navy(ask, "NAVAL_COMBAT_AIR_STRIKE_ATTACK_TO_SUB_DETECTION")?,
+                navy(ask, "NAVAL_COMBAT_AIR_STRIKE_TARGETING_TO_SUB_DETECTION")?, navy(ask, "NAVAL_COMBAT_AIR_MAX_SPEED_TO_SUB_DETECTION")?,
+            ]
+            planes: navy(ask, "NAVAL_COMBAT_AIR_PLANE_COUNT_TO_SUB_DETECTION")?
+            slope: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_SLOPE")?
+            most: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_MAX")?
+            decay: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_DECAY_RATE")?
+            factor: navy(ask, "NAVAL_COMBAT_AIR_SUB_DETECTION_FACTOR")?
+        }
+        learning: Learning {
+            hourly: navy(ask, "UNIT_EXPERIENCE_PER_COMBAT_HOUR")?
+            scale: navy(ask, "UNIT_EXPERIENCE_SCALE")?
+            guns: navy(ask, "EXPERIENCE_FACTOR_NON_CARRIER_GAIN")?
+            carriers: navy(ask, "EXPERIENCE_FACTOR_CARRIER_GAIN")?
+            convoys: navy(ask, "EXPERIENCE_FACTOR_CONVOY_ATTACK")?
+            most: navy(ask, "NAVY_MAX_XP")?
+            levels: ask("NMilitary", "UNIT_EXP_LEVELS", .List)?
+            base_level: small(ask, "NMilitary", "ARMY_EXP_BASE_LEVEL")?.to_i64()
+        }
+        command: Commanding {
+            from_ships: navy(ask, "LEADER_EXPERIENCE_SCALE")?
+            hourly: military(ask, "BASE_LEADER_TRAIT_GAIN_XP")?
+            gain: navy(ask, "XP_GAIN_FACTOR")?
+            task_forces: navy_whole(ask, "ADMIRAL_TASKFORCE_CAP")?.to_i64()
+            picks: small(ask, "NMilitary", "COMMANDER_LEVEL_UP_STAT_COUNT")?
+            weights: ask("NMilitary", "NAVY_LEADER_LEVEL_UP_STAT_WEIGHTS", .List)?
+        }
+        attrition: Attrition {
+            moving: navy(ask, "ATTRITION_WHILE_MOVING_FACTOR")?
+            organisation: navy(ask, "ATTRITION_DAMAGE_ORG")?
+            strength_chance: navy(ask, "ATTRITION_STR_DAMAGE_CHANCE")?
+            strength: navy(ask, "ATTRITION_DAMAGE_STR")?
+        }
+        support: SupportNeed {
+            share: navy(ask, "SHIP_SUPPORT_NEED_FACTOR")?
+            power: game.values.naval_supremacy.ShipPower {
+                range_neutral: navy(ask, "DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL")?
+                speed_neutral: navy(ask, "DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL")?
+                carrier_size: navy(ask, "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?
+                heavy_gun_attack: navy(ask, "DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK")?
+            }
+        }
+        sailing: Sailing {
+            recovery: military(ask, "SHIP_MORALE_TO_ORG_REGAIN_BASE")?
+            control_recovery: navy(ask, "NAVAL_DOMINANCE_ORG_RECOVERY")?
+            away: navy_list(ask, "ORG_COST_WHILE_MOVING")?
+            near: navy_list(ask, "ORG_COST_WHILE_MOVING_IN_MISSION_ZONE")?
+            least_organisation: navy(ask, "MIN_ORG_ON_MANUAL_MOVE")?
+            control_rescue: navy(ask, "NAVAL_DOMINANCE_SHIP_RECOVERY_CHANCE")?
+            rescued_strength: navy(ask, "SUPPORT_SHIP_RECOVERY_BASE_STRENGTH_FACTOR")?
+        }
+        mines: Mines {
+            balance: navy(ask, "ACCIDENTS_CHANCE_BALANCE_FACTOR")?
+            critical_chance: navy(ask, "NAVAL_MINES_ACCIDENT_CRITICAL_HIT_CHANCES")?
+            critical_scale: navy(ask, "NAVAL_MINES_ACCIDENT_CRITICAL_HIT_DAMAGE_SCALE")?
+            strength: navy(ask, "NAVAL_MINES_ACCIDENT_STRENGTH_LOSS")?
+            organisation: navy(ask, "NAVAL_MINES_ACCIDENT_ORG_LOSS_FACTOR")?
+            sweeping: navy(ask, "NAVAL_MINES_SWEEPERS_REDUCTION_ON_PENALTY_EFFECT")?
+            pride_chance: navy(ask, "NAVAL_ACCIDENT_CHANCE_REDUCTION_ON_POTF")?
+            pride_critical: navy(ask, "NAVAL_ACCIDENT_CRITICAL_HIT_CHANCE_REDUCTION_POTF")?
+        }
+        air_targets: [
+            [navy(ask, "NAVAL_COMBAT_AIR_SUB_TARGET_BASE")?, navy(ask, "NAVAL_COMBAT_AIR_SUB_TARGET_SCALE")?],
+            [navy(ask, "NAVAL_COMBAT_AIR_SCREEN_TARGET_BASE")?, navy(ask, "NAVAL_COMBAT_AIR_SCREEN_TARGET_SCALE")?],
+            [navy(ask, "NAVAL_COMBAT_AIR_CAPITAL_TARGET_BASE")?, navy(ask, "NAVAL_COMBAT_AIR_CAPITAL_TARGET_SCALE")?],
+            [navy(ask, "NAVAL_COMBAT_AIR_CARRIER_TARGET_BASE")?, navy(ask, "NAVAL_COMBAT_AIR_CARRIER_TARGET_SCALE")?],
+            [navy(ask, "NAVAL_COMBAT_AIR_CONVOY_TARGET_BASE")?, navy(ask, "NAVAL_COMBAT_AIR_CONVOY_TARGET_SCALE")?],
+        ]
+    }
+    let tiers = rules.piercing_thresholds.len()
+    for (name, holds, needs) in [
+        ("GUN_HIT_PROFILES", rules.gun_profiles.len(), 3u64),
+        ("BASE_GUN_COOLDOWNS", rules.gun_cooldowns.len(), 3),
+        ("NAVY_PIERCING_THRESHOLD_DAMAGE_VALUES", rules.piercing_damage.len(), tiers),
+        ("NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES", rules.piercing_critical.len(), tiers),
+        ("AGGRESSION_SETTINGS_VALUES", rules.risk_values.len(), 5),
+        ("SUBMARINE_ESCAPE_RATIOS", rules.submarine_escape_ratios.len(), 5),
+        ("AIR_MISSION_SPOTTING_FACTORS", rules.hunting.air_missions.len(), 18),
+        ("MISSION_SPREADS", rules.hunting.mission_spreads.len(), 5),
+        ("ORG_COST_WHILE_MOVING", rules.sailing.away.len(), 5),
+        ("ORG_COST_WHILE_MOVING_IN_MISSION_ZONE", rules.sailing.near.len(), 5),
+        ("MIN_REPAIR_FOR_JOINING_COMBATS", rules.hunting.least_repair.len(), 1),
+    ] {
+        if holds < needs { fail content.Failure.invalid("NNavy.$name holds $holds values, needs $needs") }
+    }
+    if rules.minimum_cooldown <= 0 { fail content.Failure.invalid("NNavy.MIN_GUN_COOLDOWN must be above 0, or guns would never stop firing") }
+    if rules.learning.most <= 0 { fail content.Failure.invalid("NNavy.NAVY_MAX_XP must be above 0") }
+    rules
+}
+
+priv fn Hunting.read(ask: (str, str, Kind) -> Vec<i64> fails E) -> Hunting fails { content.Failure, E } {
+    Hunting {
+        base: navy(ask, "BASE_SPOTTING")?
+        from_radar: navy(ask, "BASE_SPOTTING_FROM_RADAR")?
+        from_navy: navy(ask, "BASE_SPOTTING_FROM_NAVY")?
+        from_air: navy(ask, "BASE_SPOTTING_FROM_AIR")?
+        from_decryption: navy(ask, "BASE_SPOTTING_FROM_DECRYPTION")?
+        navy_detection: navy(ask, "NAVY_SPOTTER_DETECTION_FACTOR")?
+        air_detection: navy(ask, "AIR_SPOTTER_DETECTION_FACTOR")?
+        control_bonus: navy(ask, "NAVAL_DOMINANCE_SPOTTING_BONUS")?
+        visibility: navy(ask, "VISIBILITY_MULTIPLIER_FOR_SPOTTING")?
+        repair_visibility: navy(ask, "NAVY_VISIBILITY_BONUS_ON_RETURN_FOR_REPAIR")?
+        search_base: navy(ask, "DETECTION_CHANCE_MULT_BASE")?
+        search_radar: navy(ask, "DETECTION_CHANCE_MULT_RADAR_BONUS")?
+        search_air: navy(ask, "DETECTION_CHANCE_MULT_AIR_SUPERIORITY_BONUS")?
+        speed_base: navy(ask, "BASE_SPOTTING_SPEED")?
+        surface: navy(ask, "SPOTTING_MULTIPLIER_FOR_SURFACE")?
+        submarine: navy(ask, "SPOTTING_MULTIPLIER_FOR_SUB")?
+        evasion: navy(ask, "SPOTTING_ENEMY_SPOTTING_MULTIPLIER_FOR_RUNNING_AWAY")?
+        catching_up: navy(ask, "SPOTTING_SPEED_MULT_FOR_CATCHING_UP")?
+        falling_behind: navy(ask, "SPOTTING_SPEED_MULT_FOR_RUNNING_AWAY")?
+        coordination: navy(ask, "COORDINATION_EFFECT_ON_PATROL_SPOTTING")?
+        least_progress: navy(ask, "MIN_SPOTTING_PROGRESS")?
+        naval_speed: navy(ask, "NAVAL_SPEED_MODIFIER")?
+        submarine_chance: navy(ask, "SUB_DETECTION_CHANCE_BASE")?
+        submarine_base_effect: navy(ask, "SUB_DETECTION_CHANCE_BASE_SPOTTING_EFFECT")?
+        submarine_base_power: navy(ask, "SUB_DETECTION_CHANCE_BASE_SPOTTING_POW_EFFECT")?
+        submarine_speed_effect: navy(ask, "SUB_DETECTION_CHANCE_SPOTTING_SPEED_EFFECT")?
+        cargo: [
+            Sought {
+                chance: navy(ask, "CONVOY_DETECTION_CHANCE_BASE")?
+                base_effect: navy(ask, "BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?
+                speed_effect: navy(ask, "SPOTTING_SPEED_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?
+                speed_base: navy(ask, "BASE_CONVOY_SPOTTING_SPEED")?
+                speed: navy(ask, "CONVOY_SPOTTING_SPEED_MULT")?
+            },
+            Sought {
+                chance: navy(ask, "UNIT_TRANSFER_DETECTION_CHANCE_BASE")?
+                base_effect: navy(ask, "BASE_SPOTTING_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING")?
+                speed_effect: navy(ask, "SPOTTING_SPEED_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING")?
+                speed_base: navy(ask, "BASE_UNIT_TRANSFER_SPOTTING_SPEED")?
+                speed: navy(ask, "UNIT_TRANSFER_SPOTTING_SPEED_MULT")?
+            },
+            Sought {
+                chance: navy(ask, "UNIT_TRANSFER_DETECTION_CHANCE_BASE")?
+                base_effect: navy(ask, "BASE_SPOTTING_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING")?
+                speed_effect: navy(ask, "SPOTTING_SPEED_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING")?
+                speed_base: navy(ask, "BASE_NAVAL_INVASION_SPOTTING_SPEED")?
+                speed: navy(ask, "NAVAL_INVASION_SPOTTING_SPEED_MULT")?
+            }
+        ]
+        convoy_count_power: navy(ask, "SPOTTING_MOD_FOR_CONVOY_COUNT")?
+        convoys_found: navy(ask, "COMBAT_DETECTED_CONVOYS_FROM_SURFACE_DETECTION_STAT")?
+        convoys_found_luck: navy(ask, "CONVOY_ATTACK_BASE_FACTOR")?
+        route_size: navy(ask, "CONVOY_ROUTE_SIZE_CONVOY_SCALE")?
+        spread_base: navy(ask, "MISSION_DEFAULT_SPREAD_BASE")?
+        efficiency_spread: navy(ask, "EFFICIENCY_TO_JOIN_COMBAT_RATIO_PENALTY")?
+        efficiency_delay: navy(ask, "EFFICIENCY_TO_TIME_TO_JOIN_COMBAT_PENALTY")?
+        low_organisation_delay: navy(ask, "LOW_ORG_FACTOR_ON_JOIN_COMBAT_DURATION")?
+        coordination_delay: navy(ask, "COORDINATION_EFFECT_ON_TIME_TO_JOIN_COMBAT")?
+        control_threshold: navy(ask, "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")?
+        escort_positioning: navy(ask, "DOMINANCE_EFFECT_ON_POSITIONING_FOR_CONVOY_ESCORT")?
+        escort_positioning_ratio: navy(ask, "DOMINANCE_EFFECT_ON_POSITIONING_FOR_CONVOY_ESCORT_MAX_RATIO")?
+        least_intel: one(ask, "NIntel", "NAVY_INTEL_BASE_SPOTTING_BONUS_MIN_INTEL_FOR_BONUS", .Fixed)?
+        full_intel: one(ask, "NIntel", "NAVY_INTEL_BASE_SPOTTING_BONUS_MAX_INTEL_FOR_BONUS", .Fixed)?
+        air_wing_size: navy_whole(ask, "AIR_SPOTTER_NORMALIZED_AIRWING_SIZE")?
+        join_hours: navy_whole(ask, "BASE_JOIN_COMBAT_HOURS")?
+        air_missions: navy_list(ask, "AIR_MISSION_SPOTTING_FACTORS")?
+        mission_spreads: navy_list(ask, "MISSION_SPREADS")?
+        least_repair: navy_list(ask, "MIN_REPAIR_FOR_JOINING_COMBATS")?
+    }
+}
+
+/// How much of an admiral is left with so many task forces: all of him up to the limit, nothing at twice the limit.
+@overflow(wrap)
+pub fn Rules.attended(rules: Rules, task_forces: i64) -> i64 {
+    let most = rules.command.task_forces
+    if most > 0 && task_forces > most { SCALE - low(ratio((task_forces - most) * SCALE, most * SCALE), SCALE) } else { SCALE }
+}
+/// The level of a crew with this experience, as a share of the most there can be.
+pub fn Rules.crew_level(rules: Rules, experience: i64) -> i64 {
+    let level: i64 = 0
+    for needed in rules.learning.levels {
+        if needed > experience { break }
+        level += 1
+    }
+    level
+}
+/// Every how many hours the planes over a region strike, at least 1.
+@overflow(wrap)
+pub fn Rules.strike_period(rules: Rules) -> i32 { std.num.max(rules.air_delay * 2, 1) }

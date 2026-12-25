@@ -7,12 +7,22 @@ struct Walked {
     cells: u64
     /// Steps into another run, hours that were not recorded, and columns that the history left to the file.
     joins: u64
+    /// Steps into another chapter of the same run.
+    chapters: u64
     gaps: u64
     differs: u64
     ticking: u64
     /// Tables that say of two hours that nothing changed between them.
     still: u64
     wrong: Vec<str>
+}
+
+/// How often a walk and the layers cut a run into chapters (`History.cut_weight`): far more often than the map does, but in a long campaign, which has
+/// chapters by the map's own rule, only twice as often. The history that the layers are held to is cut like the map's.
+fn cuts_for(on: record.file.Recording) -> i64 {
+    let hours: i64 = 0
+    for run in on.runs { hours += run.directory.through.to_i64() - run.directory.first.to_i64() + 1 }
+    if hours > 20_000 { 2 } else { 16 }
 }
 
 /// The columns of one table.
@@ -47,7 +57,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let both = map.hour.Wanted.nothing()
     both.add_all(wanted)
     both.add_all(near)
-    let history = in_two_parts(on, wanted, both)
+    let history = in_two_parts(on, wanted, both, cuts_for(on))
     let ground = map.hour.Near.nothing()
     ground.fill(on, near)
     let pair = map.hour.Pair.of(history, both)
@@ -55,16 +65,17 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let singles: Vec<Single> = []
     for table in both.tables { singles.push(Single { table: table.table, chosen: pair.shown.choose(map.hour.Wanted { tables: [table.clone()] }) }) }
     let random = Random { state: seed }
-    let met = Walked { steps: 0, cells: 0, joins: 0, gaps: 0, differs: 0, ticking: 0, still: 0, wrong: [] }
+    let met = Walked { steps: 0, cells: 0, joins: 0, chapters: 0, gaps: 0, differs: 0, ticking: 0, still: 0, wrong: [] }
     check_first(path, on, history, both, mut unpacker, mut met)?
     let out = std.bytes.Bytes.new()
     for branch in histories.branches([]) {
         let line = histories.line(branch.id, []) catch { refused => fail Failed { message: refused.text() } }
         if line.stretches.is_empty() { continue }
         let (first, last) = (line.stretches[0].first, line.through())
-        // The ends of every run and the hours beside them come first, then a drag with small and large steps.
+        // The ends of every run and of its chapters and the hours beside them come first, then a drag with small and large steps.
         let hours: Vec<i32> = []
         for stretch in line.stretches { for hour in [stretch.first - 1, stretch.first, stretch.first + 1, stretch.last, stretch.last + 1] { hours.push(hour) } }
+        for start in history.chapter_starts() { if line.place(start.hour) is .At(there) && there.run == start.run { hours.push(start.hour) } }
         let hour = first + random.below((last - first).to_u64() + 1).to_i32()
         for i in 0..steps {
             let reach: u64 = if i % 4 == 0 { (last - first).to_u64() + 1 } else if i % 4 == 1 { 400 } else { 25 }
@@ -76,7 +87,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
         // Each of them with the hour before and back again, as a hand on the timeline does it: the view has shown the last one already.
         for there in hours { for hour in [there, there - 1, there] { step_to(on, history, ground, line, hour, chosen, singles, both, mut pair, mut differs, mut met) } }
     }
-    out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.still} times a table without a change; ${met.wrong.len()} wrong\n")
+    out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.chapters} into another of ${history.chapter_starts().len()} chapters, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.still} times a table without a change; ${met.wrong.len()} wrong\n")
     for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }
     if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
     out
@@ -122,8 +133,10 @@ priv fn check_early(on: record.file.Recording, early: map.hour.HourColumns, know
         let (why, should) = (if one is .Err(refused) { refused.why.clone() } else { "" }, if other is .Err(refused) { refused.why.clone() } else { "" })
         if why != should { met.wrong.push("$what: a table says '$why' and not '$should'") }
         let (.Ok(a), .Ok(b)) = (one, other) else { continue }
-        let is_same = a.count == b.count
-        for row in 0..std.num.min(a.count, b.count) { if a.key(row) != b.key(row) || a.born(row) != b.born(row) { is_same = false } }
+        // Of the rows that are not there one of them may hold more.
+        let (here, there): (Vec<u64>, Vec<u64>) = ([row for row in 0..a.count if a.holds(row)], [row for row in 0..b.count if b.holds(row)])
+        let is_same = here.len() == there.len()
+        for at in 0..std.num.min(here.len(), there.len()) { if a.key(here[at]) != b.key(there[at]) || a.born(here[at]) != b.born(there[at]) { is_same = false } }
         if !is_same { met.wrong.push("$what: ${name_of(table.table)} has other rows") }
         if table.table is .Recorded(id) && record.tables.Table.of(id) is .Some(named) {
             let (read, should_be) = (try early.look(known).last_read(named), try right.look(whole).last_read(named))
@@ -154,7 +167,7 @@ priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.
     met.steps += 1
     for wrong in move pair.shown.differences(history, on, chosen, mut met.cells) { met.wrong.push(wrong) }
     let .Some(old) = before else { return }
-    if old.at.run != now.at.run { met.joins += 1 }
+    if old.at.run != now.at.run { met.joins += 1 } else if history.chapter_starts().any({ start => start.run == now.at.run && std.num.min(old.at.hour, now.at.hour) < start.hour && start.hour <= std.num.max(old.at.hour, now.at.hour) }) { met.chapters += 1 }
     for one in singles {
         // By these a layer knows that it need not be built.
         let (first, second) = (pair.spare.look(history).last_change(one.chosen), pair.shown.look(history).last_change(one.chosen))
@@ -242,5 +255,5 @@ priv fn state_name(state: record.file.State) -> str {
 priv fn coded_text(cells: map.hour.Numbers, row: u64) -> str {
     let .Some(coded) = cells.coded() else { return "not coded" }
     if row >= coded.codes.len() { return "no row" }
-    "code ${coded.codes[row]} of era ${coded.era} in run ${coded.run} with ${coded.codes.len()} rows and ${coded.book.len()} codes"
+    "code ${coded.codes[row]} of era ${coded.era} in chapter ${coded.chapter} with ${coded.codes.len()} rows and ${coded.book.len()} codes"
 }

@@ -1,0 +1,15 @@
+{
+ "about": "The editor of a theme has room for every opacity and lines its colours up",
+ "from": ["acceptance.rs the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Theme": {"Begin": {"base": null, "draft": {"id": "theme-9", "name": "Nine", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "half": "Dark"}}}}, {"app": {"Go": "Analytics"}}, {"until": {"label": "Inspect", "frames": 120}}, 2, {"press": "Advanced"}, 20, "settle", 4],
+   "so": [
+    "placed = lambda fits: [part.bounds for part in it.accessibility if part.label and part.bounds and fits(part.label)]",
+    "swatches = placed(lambda label: label.startswith('Choose A Colour'))",
+    "len(swatches) > 5 and all(abs(place[0] - swatches[0][0]) < 0.6 for place in swatches)",
+    "hexes = placed(lambda label: label.endswith(' HEX'))",
+    "opacities = placed(lambda label: label.endswith(' Opacity'))",
+    "len(opacities) > 0 and all(size(place)[0] > size(hexes[1])[0] * 0.4 for place in opacities)"]}
+ ]
+}

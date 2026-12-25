@@ -1,5 +1,6 @@
 /// The command `cost`: the ticks of the processor and how often memory was taken for placing the figures, moving them on, making the draws
-/// of all cameras, and recording them, as reference/cost.rs counts it.
+/// of all cameras, and recording them, as reference/cost.rs counts it. Before that `open`: the shaders and pipelines of all models, once, which the
+/// Rust app makes within its first picture.
 namespace parity_m9
 
 fn ticks() -> u64 needs { sys.process.Native, std.sys.Clock } {
@@ -19,17 +20,27 @@ priv fn Stops.stop(mut stops: Stops) needs { sys.process.Native, std.sys.Clock }
     stops.begin()
 }
 
+/// The bytes that the heap has from the system when it has given back what nobody uses. Only where `M9_HELD` asks: Wine cannot tell.
+priv fn held() -> u64 needs { sys.heap.Native, std.sys.Env } {
+    if std.sys.Env.var("M9_HELD") is .None { return 0 }
+    sys.heap.return_freed()
+    sys.heap.committed() ?? 0
+}
+
 fn costs(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, mut ring: wgpu.Ring, mut input: Input, mut out: Vec<str>) needs { All } fails { Broken } {
     let samples = input.words(input.u().to_u64())
     let (begun, clock) = (ticks(), std.sys.Clock.now())
     for turn in 0..input.u() {
+        let before = held()
         let (start, taken) = (ticks(), std.perf.heap_allocs())
         let unsaid: Vec<str> = []
         let scene = Scene.read(bench, mut input, false, mut unsaid)?
         out.push("load $turn ${ticks() - start} ${std.perf.heap_allocs() - taken}")
+        let read = held()
         scene.applies = false
         let done = try cost_of(bench, mut card, passes, around, samples[scene.quality], mut scene, mut ring, mut input, turn, mut out)
         if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+        out.push("held $turn $before $read ${held()}")
     }
     out.push("rate ${ticks() - begun} ${std.sys.Clock.now() - clock}")
 }
@@ -39,10 +50,12 @@ priv fn cost_of(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around:
     let kinds: Vec<Drawn> = []
     for at in 0..scene.kinds.len() {
         let drawn = Drawn { kind: kind_of(scene.kinds[at].label), ways: map.models.Ways.new(kind_of(scene.kinds[at].label)) }
-        let took = join(bench, mut card, mut scene, at, .Some(8), mut drawn.art)?
+        let took = join(bench, mut card, mut scene, at, .Some(8), 8, mut drawn.art)?
         out.push("join $turn ${scene.libraries[at].models.len()} ${took[0]} ${took[1]} ${took[2]}")
         let every = [model.to_u32() for model in 0..scene.libraries[at].models.len()]
+        let (start, taken, clock) = (ticks(), std.perf.heap_allocs(), std.sys.Clock.now())
         view_.models.open(opening_of(bench, card, passes, samples), around.relief, scene.libraries[at], drawn.art, mut drawn.ways, every)
+        out.push("open $turn ${scene.libraries[at].models.len()} ${ticks() - start} ${std.perf.heap_allocs() - taken} ${std.sys.Clock.now() - clock}")
         kinds.push(move drawn)
     }
     let looks = [map.models.Looks {} for _ in kinds]

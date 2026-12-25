@@ -1,0 +1,516 @@
+/// Reads what a recording has that the history of it lacks, beside the pictures that are drawn from the history.
+namespace map.hour
+
+/// What `History.take` takes in between two pictures.
+pub struct Followed {
+    /// The history it was made for, and the stamp that this will have.
+    made_for: u64
+    lanes: u64
+    stamp: u64
+    runs: Vec<RunNews>
+    chapters: Vec<ChapterNews>
+    rows: Vec<RowsNews>
+    unheld: Vec<Unheld>
+    /// How many epochs and keys were read for it, and how many joints were checked.
+    pub epochs: u64
+    pub keys: u64
+    pub joints: u64
+}
+
+struct RunNews {
+    /// The place of the run in the history, if it is there.
+    before: Option<u64>
+    /// Whether anything in it is new. If not, the rest is empty.
+    is_new: bool
+    /// How it is now. Its chapters are the first `stay` ones of before, and then the new ones from `new.0` to `new.1`.
+    now: RunHistory
+    stay: u64
+    new: (u64, u64)
+}
+
+/// A chapter that is new or has got more hours.
+struct ChapterNews {
+    now: Chapter
+    /// The chapter of the history that it goes on from, with the same rows and behind them those that came since.
+    before: Option<u64>
+    /// For each lane how many eras of that one stay. They come before the new ones.
+    stay: Vec<u64>
+    /// Whether somebody has all of it already, so that nothing of it is read.
+    is_whole: bool = false
+}
+
+/// Where a chapter comes from when the news are taken in.
+@derive(Copy)
+enum ChapterFrom {
+    Old(u64)
+    New(u64)
+}
+
+/// What is read of a file before its epochs, one piece on each thread: the keys of a table, or the notes of a run. In a long run these
+/// take longer than all keys.
+priv enum Early {
+    Notes(u64)
+    /// The keys that a table has in the runs from one place up to another.
+    Keys { table: u64, from: u64, to: u64 }
+}
+
+priv enum EarlyRead {
+    Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
+    Keys(RowsNews)
+}
+
+/// The place in the history of a run that is where it was, or none when it has to be read.
+priv fn History.same_run(history: History, place: record.file.RunRef) -> Option<u64> {
+    let before = history.run_place(place.run)
+    if before is .Some(held) && history.runs[held].is_planned && history.runs[held].place is .Some(known) && known == place { before } else { .None }
+}
+
+/// Reads what `on` has that the history lacks: the runs that lie elsewhere in the file than before, and of them the keys, epochs and
+/// chapters that do. Of a run that goes on the last chapter gets more hours, and others may follow it. Everything else is as it was, and
+/// stays. `on` should hold its epochs.
+pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
+    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], chapters: [], rows: [], unheld: [], epochs: 0, keys: 0, joints: 0 }
+    let early: Vec<Early> = []
+    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None { early.push(.Notes(at)) } }
+    for at in 0..history.rows.tables.len() { early.push(.Keys { table: at, from: 0, to: on.runs.len() }) }
+    let notes: Vec<Option<Result<Option<record.hour.ReadMarks>, record.file.Refused>>> = [.None for _ in on.runs]
+    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, piece) }
+    for one in move early_read {
+        match move one {
+            .Notes(at, read) => { notes[at] = .Some(read) }
+            .Keys(rows) => {
+                news.keys += rows.read
+                news.rows.push(rows)
+            }
+        }
+    }
+    for at in 0..on.runs.len() {
+        let place = on.container.runs[at].clone()
+        let before = history.run_place(place.run)
+        let read = std.mem.replace(mut notes[at], .None)
+        let is_regained = news.regains(history, place.run)
+        if read is .None && !is_regained {
+            news.runs.push(RunNews { before, is_new: false, now: RunHistory.nothing(), stay: 0, new: (0, 0) })
+            continue
+        }
+        // A run that begins at another hour is another run. Chapters that began while nobody knew the keys may lack rows, so that run is read anew too.
+        if is_regained || (before is .Some(held) && history.runs[held].first != place.first) { before = .None }
+        let own = if move read is .Some(told) { told } else { notes_of(on, at) }
+        let now = history.begin_run(on, on.runs[at], place, own, mut news.unheld)
+        now.is_planned = true
+        news.runs.push(RunNews { before, is_new: true, now, stay: 0, new: (0, 0) })
+    }
+    // With other runs the eras get other numbers. No two states of any recording have the same digest.
+    if news.runs.len() != history.runs.len() || news.runs.any({ one => one.is_new }) { news.stamp = stamped(stamped(history.stamp, on.container.digest.0), on.container.digest.1) }
+    news.plan(history, on)
+    news.epochs = history.read_lanes(on, history.rows, mut news)
+    for at in 0..news.chapters.len() { if news.chapters[at].before is .None { news.chapters[at].now.mark() } }
+    news
+}
+
+/// Whether keys of the run that could not be read before are known now.
+priv fn Followed.regains(news: Followed, history: History, run: u32) -> bool {
+    for at in 0..news.rows.len() { if history.rows.tables[at].is_refused(run) && news.rows[at].runs.any({ one => one.run == run && one.now.refused is .None }) { return true } }
+    false
+}
+
+/// Finds the chapters of the runs that are new or go on, and their rows.
+priv fn Followed.plan(mut news: Followed, history: History, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    let asked: Vec<PlanAsked> = []
+    for run in 0..news.runs.len() {
+        if !news.runs[run].is_new { continue }
+        let one = PlanAsked { run, first: news.runs[run].now.first, after: news.runs[run].now.first, weight: history.cut_weight }
+        if news.runs[run].before is .Some(held) && history.runs[held].is_planned {
+            let (from, to) = history.runs[held].chapters
+            one.first = history.chapters[to - 1].first
+            one.after = history.runs[held].through
+            news.runs[run].stay = to - 1 - from
+        }
+        asked.push(one)
+    }
+    let next: u64 = 0
+    for plan in move plans_of(on, history.every, asked) {
+        let one = asked[next]
+        next += 1
+        let RunPlan { firsts, rows } = move plan
+        let begins = news.chapters.len()
+        let (number, through) = (news.runs[one.run].now.run, news.runs[one.run].now.through)
+        for at in 0..firsts.len() {
+            let chapter = history.begin_chapter(one.run, firsts[at], if at + 1 < firsts.len() { firsts[at + 1] - 1 } else { through })
+            chapter.id = stamped(stamped(news.stamp, number.to_u64()), firsts[at].to_u32().to_u64())
+            news.chapters.push(ChapterNews { now: chapter, before: .None, stay: Vec.filled(history.lanes.len(), 0u64) })
+        }
+        news.runs[one.run].new = (begins, news.chapters.len())
+        if news.runs[one.run].before is .Some(held) && history.runs[held].is_planned {
+            let last = history.runs[held].chapters.1 - 1
+            news.chapters[begins].before = .Some(last)
+            news.chapters[begins].now.id = history.chapters[last].id
+        }
+        let table: u64 = 0
+        for by_chapter in move rows {
+            let at = begins
+            for own in move by_chapter {
+                let count = news.rows[table].count_in(history.rows.tables[table], number)
+                let every = if news.chapters[at].before is .Some(last) { history.rows.tables[table].grown(last, number, move own, count) } else { own }
+                news.rows[table].add_chapter(history.rows.tables[table], number, move every)
+                at += 1
+            }
+            table += 1
+        }
+    }
+}
+
+/// Where the eras of a piece belong that has to be read.
+@derive(Copy)
+priv struct Use { lane: u64, chapter: u64 }
+
+/// The lane of a run: what epochs it has there.
+@derive(Copy)
+priv struct LaneOfRun { run: u64, lane: u64 }
+
+/// The rows of each table in each of the new chapters, which all columns of the table share.
+priv struct RowLists {
+    lists: Vec<Vec<u32>>
+    /// By table and chapter: its place among the lists, or none where all rows of the run are meant.
+    places: Vec<Option<u32>>
+    chapters: u64
+}
+
+priv fn RowLists.add(mut lists: RowLists, move rows: Option<Vec<u32>>) {
+    if move rows is .Some(own) {
+        lists.places.push(.Some(lists.lists.len().to_u32()))
+        lists.lists.push(own)
+    } else { lists.places.push(.None) }
+}
+
+priv fn RowLists.of(lists: RowLists, table: u64, chapter: u64) -> Option<u32> { lists.places[table * lists.chapters + chapter] }
+
+/// Reads the lanes over the new chapters, whose rows are those of `rows` and of the news. Answers how many epochs that took.
+priv fn History.read_lanes(history: History, on: record.file.Recording, rows: MapRows, mut news: Followed) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let lists = RowLists { lists: [], places: [], chapters: news.chapters.len() }
+    for table in history.tables {
+        let at = rows.tables.find_index({ held => held.table == table }) ?? rows.tables.len()
+        for chapter in 0..news.chapters.len() { lists.add(if at < news.rows.len() && chapter < news.rows[at].listed.len() { news.rows[at].listed[chapter].clone() } else { .None }) }
+    }
+    let asked: Vec<LaneOfRun> = []
+    for run in 0..news.runs.len() {
+        if !news.runs[run].is_new { continue }
+        for lane in 0..history.lanes.len() { if news.runs[run].now.tables[history.lanes[lane].table].source == .Held && record.looks.Look.of(history.lanes[lane].column) is .None { asked.push(LaneOfRun { run, lane }) } }
+    }
+    let lanes: view Vec<Lane> = history.lanes
+    let found = std.tasks.par_map_dynamic(asked, 16) { one => epochs_of(on, on.runs[one.run], lanes[one.lane].column) }
+    let (uses, wanted): (Vec<Vec<Use>>, Vec<record.held.Wanted>) = ([], [])
+    let next: u64 = 0
+    for epochs in move found {
+        let LaneOfRun { run, lane } = asked[next]
+        next += 1
+        match move epochs {
+            .Err(why) => news.give_up(history, run, history.lanes[lane].table, why)
+            .Ok(places) => news.name_pieces(history, on.runs[run], run, lane, lists, places, mut uses, mut wanted)
+        }
+    }
+    let at: u64 = 0
+    for eras in move record.held.eras_in(on, wanted, lists.lists) {
+        let own = uses[at].view_of()
+        at += 1
+        match move eras {
+            // The table is read from the file.
+            .Err(why) => {
+                let run = news.chapters[own[0].chapter].now.run
+                news.give_up(history, run, history.lanes[own[0].lane].table, why.text())
+            }
+            .Ok(made) => for era in move made { news.put_era(own, move era) }
+        }
+    }
+    for run in 0..news.runs.len() { if news.runs[run].is_new { news.take_looks(history, on, run, lists) } }
+    news.check_joints(history)
+    wanted.len()
+}
+
+/// Names what has to be read of a lane's epochs. In a chapter that goes on, the epochs that lie where they did stay as they are.
+priv fn Followed.name_pieces(mut news: Followed, history: History, run: record.file.Run, number: u64, lane: u64, lists: RowLists, places: Vec<record.file.EpochPlace>, mut uses: Vec<Vec<Use>>, mut wanted: Vec<record.held.Wanted>) {
+    let (from, to) = news.runs[number].new
+    if from == to || places.is_empty() { return }
+    news.runs[number].now.lacking[lane] = false
+    let firsts: Vec<i32> = [news.chapters[at].now.first for at in from..to]
+    let through = news.chapters[to - 1].now.through
+    let rows = rows_of(run, history.lanes[lane].column.table)
+    // As long as every epoch so far is the one that is held.
+    let still_same = news.chapters[from].before is .Some(_)
+    for at in 0..places.len() {
+        let entry = places[at].entry
+        if entry.last < firsts[0] { continue }
+        let (own, pieces): (Vec<Use>, Vec<record.held.Piece>) = ([], [])
+        for (chapter, piece) in pieces_of(entry, if at + 1 < places.len() { .Some(places[at + 1].entry.first) } else { .None }, firsts, through) {
+            if news.chapters[from + chapter].is_whole { continue }
+            if chapter == 0 && still_same {
+                let known = if news.chapters[from].before is .Some(old) { eras_from(history.chapters[old].lanes[lane], news.chapters[from].stay[lane], record.held.Origin.of(places[at])) } else { 0u64 }
+                if known > 0 {
+                    news.chapters[from].stay[lane] += known
+                    continue
+                }
+                still_same = false
+            }
+            own.push(Use { lane, chapter: from + chapter })
+            pieces.push(record.held.Piece { list: lists.of(history.lanes[lane].table, from + chapter), ..piece })
+        }
+        if pieces.is_empty() { continue }
+        uses.push(own)
+        wanted.push(record.held.Wanted { place: places[at].clone(), rows, share: history.lanes[lane].share, pieces })
+    }
+}
+
+/// How many eras from number `at` on were made of this epoch.
+priv fn eras_from(eras: [record.held.Era], at: u64, origin: record.held.Origin) -> u64 {
+    let count: u64 = 0
+    while at + count < eras.len() && eras[at + count].origin == origin { count += 1 }
+    count
+}
+
+/// Puts an era into the chapter that holds its hours.
+priv fn Followed.put_era(mut news: Followed, uses: [Use], move era: record.held.Era) {
+    for use_ in uses {
+        if era.first > news.chapters[use_.chapter].now.through { continue }
+        news.chapters[use_.chapter].now.lanes[use_.lane].push(era)
+        return
+    }
+}
+
+/// Holds the looks of a run like its columns. Of a run that goes on those of its new chapters are worked out.
+priv fn Followed.take_looks(mut news: Followed, history: History, on: record.file.Recording, run: u64, lists: RowLists) needs { record.file.Reading, std.tasks.Tasks } {
+    if !history.lanes.any({ lane => record.looks.Look.of(lane.column) is .Some(_) }) { return }
+    let .Some(rules) = history.looks else { return }
+    let (from, to) = news.runs[run].new
+    if from == to { return }
+    let (firsts, through): (Vec<i32>, i32) = ([news.chapters[at].now.first for at in from..to], news.chapters[to - 1].now.through)
+    let begins: u64 = 0
+    while begins < firsts.len() && news.chapters[from + begins].is_whole { begins += 1 }
+    if begins == firsts.len() { return }
+    let unpacker = on.container.unpacker()
+    let told = try record.looks.of_run_from(on, run, firsts[begins], rules, record.write.Stop.new(), mut unpacker)
+    unpacker.close()
+    // Nobody asks this one to stop.
+    let .Ok(looks) = move told else { return }
+    let press = record.held.Press.new()
+    for lane in 0..history.lanes.len() {
+        let .Some(look) = record.looks.Look.of(history.lanes[lane].column) else { continue }
+        if news.runs[run].now.tables[history.lanes[lane].table].source != .Held { continue }
+        // Without it the look counts as not recorded, and the table is none the worse for that.
+        if looks.unread(look).len() > 0 {
+            news.unheld.push(Unheld { run: looks.run, table: look.name(), why: looks.unread(look)[0].why.clone() })
+            continue
+        }
+        news.runs[run].now.lacking[lane] = false
+        let trace = looks.trace(look)
+        let origin = record.held.Origin { first: trace.first, last: trace.last, changes: trace.changes().len().to_u32(), section: record.file.SectionRef { extent: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None } }
+        let (own, pieces): (Vec<Use>, Vec<record.held.Piece>) = ([], [])
+        for (chapter, piece) in pieces_of(record.file.EpochEntry.new(trace.first, trace.last, true, 0, 0), .None, firsts, through) {
+            if news.chapters[from + chapter].is_whole { continue }
+            own.push(Use { lane, chapter: from + chapter })
+            pieces.push(record.held.Piece { list: lists.of(history.lanes[lane].table, from + chapter), ..piece })
+        }
+        for era in move press.pieces(trace, origin, history.lanes[lane].share, pieces, lists.lists) { news.put_era(own, move era) }
+    }
+}
+
+priv fn History.read_early(history: History, on: record.file.Recording, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
+    match piece {
+        .Notes(at) => .Notes(at, notes_of(on, at))
+        .Keys { table, from, to } => .Keys(history.rows.tables[table].follow(on, on.runs.view_of()[from..to]))
+    }
+}
+
+/// The recorder's notes of the run at this place.
+fn notes_of(on: record.file.Recording, at: u64) -> Result<Option<record.hour.ReadMarks>, record.file.Refused> needs { record.file.Reading } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    try on.read_marks(on.runs[at], mut unpacker)
+}
+
+/// Brings a history that was filled beside an earlier state of this one up to its state now, so that it can join. Only the chapters that this one has
+/// got or changed since are read. Changes nothing when the recording has another state by now than this history: then that has to `follow` first.
+pub fn History.renew(history: History, on: record.file.Recording, mut beside: History) needs { record.file.Reading, std.tasks.Tasks } { history.fill_beside(on, mut beside) }
+
+/// Fills the lanes of `other` over the chapters that this history has, with their rows.
+fn History.fill_beside(history: History, on: record.file.Recording, mut other: History) needs { record.file.Reading, std.tasks.Tasks } {
+    if on.runs.len() != history.runs.len() { return }
+    for at in 0..on.runs.len() { if history.runs[at].place != .Some(on.container.runs[at].clone()) { return } }
+    let (old_runs, old_chapters, lost) = (std.mem.replace(mut other.runs, []), std.mem.replace(mut other.chapters, []), std.mem.replace(mut other.unheld, []))
+    let news = Followed { made_for: other.stamp, lanes: other.lanes.len(), stamp: history.stamp, runs: [], chapters: [], rows: [], unheld: [], epochs: 0, keys: 0, joints: 0 }
+    for at in 0..on.runs.len() {
+        let now = other.begin_run(on, on.runs[at], on.container.runs[at].clone(), .Ok(.None), mut news.unheld)
+        now.is_planned = true
+        // What could not be held before is not there now either.
+        for was in old_runs { if was.run == now.run { for table in 0..was.tables.len() { if was.tables[table].source == .File { now.tables[table].source = .File } } } }
+        for one in lost { if one.run == now.run && !news.unheld.any({ held => held.run == one.run && held.table == one.table }) { news.unheld.push(one.clone()) } }
+        news.runs.push(RunNews { before: .None, is_new: true, now, stay: 0, new: history.runs[at].chapters })
+    }
+    for held in history.chapters {
+        let chapter = other.begin_chapter(held.run, held.first, held.through)
+        chapter.id = held.id
+        let is_whole = old_chapters.any({ was => was.id == held.id && was.through == held.through })
+        news.chapters.push(ChapterNews { now: chapter, before: .None, stay: Vec.filled(other.lanes.len(), 0u64), is_whole })
+    }
+    // Tables that this history does not know have all of their rows in every chapter.
+    for table in other.rows.tables {
+        let keys = table.follow(on, on.runs)
+        for held in history.chapters { keys.add_chapter(table, history.runs[held.run].run, .None) }
+        news.rows.push(keys)
+    }
+    let order: Vec<ChapterFrom> = [ChapterFrom.New(at) for at in 0..history.chapters.len()]
+    other.rows.take(std.mem.replace(mut news.rows, []), order)
+    // The rows of all tables that `other` has columns of, as its lanes are to hold them.
+    let known = MapRows { tables: [] }
+    for table in other.tables {
+        let listed = RowsNews.nothing()
+        if history.rows.tables.find_index({ held => held.table == table }) is .Some(place) {
+            for at in 0..history.chapters.len() { listed.listed.push(history.rows.tables[place].listed(at, history.runs[history.chapters[at].run].run)) }
+        }
+        known.tables.push(RowsOfTable.nothing(table))
+        news.rows.push(listed)
+    }
+    let _ = other.read_lanes(on, known, mut news)
+    let Followed { stamp, runs, chapters, unheld, .. } = move news
+    for one in move runs {
+        let RunNews { now, new, .. } = move one
+        now.chapters = new
+        other.runs.push(now)
+    }
+    for one in move chapters {
+        let ChapterNews { now, is_whole, .. } = move one
+        if is_whole && old_chapters.find_index({ was => was.id == now.id }) is .Some(at) {
+            now.lanes = std.mem.replace(mut old_chapters[at].lanes, [])
+            // `take_looks` passes over a run whose chapters are all whole, so nobody has said yet that it has these.
+            for lane in 0..now.lanes.len() { if !now.lanes[lane].is_empty() { other.runs[now.run].lacking[lane] = false } }
+        }
+        now.mark()
+        other.measure(now)
+        other.chapters.push(now)
+    }
+    other.unheld = unheld
+    other.stamp = stamp
+}
+
+/// Notes how many rows the lanes have in a chapter.
+priv fn History.measure(mut history: History, chapter: Chapter) {
+    for lane in 0..chapter.lanes.len() { for era in chapter.lanes[lane] { if !era.is_by_row() { history.lanes[lane].rows = std.num.max(history.lanes[lane].rows, era.rows.to_u64()) } } }
+}
+
+/// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. When there was something new, a view has
+/// to show its hour again behind it (`Pair.go`): until then it refuses every table. Says no, and changes nothing, when the history got
+/// more columns or grew after `followed` was read.
+pub fn History.take(mut history: History, move followed: Followed) -> bool {
+    if followed.made_for != history.stamp || followed.lanes != history.lanes.len() { return false }
+    let Followed { stamp, runs, chapters, rows, unheld, .. } = move followed
+    let old = std.mem.replace(mut history.runs, [])
+    let before = std.mem.replace(mut history.chapters, [])
+    let lost = std.mem.replace(mut history.unheld, [])
+    let order: Vec<ChapterFrom> = []
+    for news in move runs {
+        let RunNews { before: held, is_new, now: run, stay, new } = move news
+        let was = if held is .Some(at) { std.mem.replace(mut old[at], RunHistory.nothing()) } else { RunHistory.nothing() }
+        let begins = order.len()
+        let kept = if is_new { stay } else { was.chapters.1 - was.chapters.0 }
+        for at in 0..kept { order.push(.Old(was.chapters.0 + at)) }
+        for at in new.0..new.1 { order.push(.New(at)) }
+        if !is_new { for one in lost { if one.run == was.run { history.unheld.push(one.clone()) } } }
+        let own = if is_new { run } else { was }
+        own.chapters = (begins, order.len())
+        history.runs.push(own)
+    }
+    for from in order {
+        match from {
+            .Old(at) => history.chapters.push(std.mem.replace(mut before[at], Chapter.nothing()))
+            .New(at) => {
+                let ChapterNews { now, before: goes_on, stay } = std.mem.replace(mut chapters[at], ChapterNews { now: Chapter.nothing(), before: .None, stay: [] })
+                if goes_on is .Some(place) { now.go_on_from(std.mem.replace(mut before[place], Chapter.nothing()), stay) }
+                history.measure(now)
+                history.chapters.push(now)
+            }
+        }
+    }
+    for run in 0..history.runs.len() { for at in history.runs[run].chapters.0..history.runs[run].chapters.1 { history.chapters[at].run = run } }
+    history.unheld.append_move(unheld)
+    history.rows.take(rows, order)
+    history.stamp = stamp
+    true
+}
+
+fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, is_planned: false, chapters: (0, 0), lacking: [], tables: [], rules: [], notes: .Ok(.None) } }
+
+/// Puts the eras that stay before the new ones.
+fn Chapter.go_on_from(mut chapter: Chapter, move was: Chapter, stay: [u64]) {
+    let Chapter { lanes: before, .. } = move was
+    for lane in 0..before.len() {
+        let more = std.mem.replace(mut chapter.lanes[lane], std.mem.replace(mut before[lane], []))
+        chapter.lanes[lane].truncate(stay[lane])
+        chapter.lanes[lane].append_move(more)
+    }
+    chapter.mark()
+}
+
+/// Every epoch of a column that a run has, in the order of the file, or why its list cannot be read. A column that the run does
+/// not declare has none, and there may be hours that no epoch holds.
+priv fn epochs_of(on: record.file.Recording, run: record.file.Run, column: record.file.Column) -> Result<Vec<record.file.EpochPlace>, str> needs { record.file.Reading } {
+    let .Some(table) = run.directory.table(column.table) else { return .Ok([]) }
+    let .Some(held) = table.column(column.field) else { return .Ok([]) }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let places = try on.container.every_epoch(held, mut unpacker)
+    match move places {
+        .Ok(all) => .Ok(all)
+        .Err(why) => .Err(why.text())
+    }
+}
+
+/// How many rows a table of the run has had.
+priv fn rows_of(run: record.file.Run, table: record.file.TableId) -> u64 { if run.directory.table(table) is .Some(held) { held.rows() } else { 0 } }
+
+/// Leaves a table of a run to the file.
+fn Followed.give_up(mut news: Followed, history: History, run: u64, table: u64, why: str) {
+    if news.runs[run].now.tables[table].source == .File { return }
+    news.runs[run].now.tables[table].source = .File
+    news.unheld.push(Unheld { run: news.runs[run].now.run, table: name_of(history.tables[table]), why: why.clone() })
+}
+
+/// An era that is new, and the one before it: also a new one, or the last of those that stay.
+@derive(Copy)
+priv struct Joint {
+    chapter: u64
+    lane: u64
+    after: u64
+}
+
+/// The history checks itself: where an epoch ends in the hour in which the next one opens, the changes replayed to that hour must
+/// lead to the full state that the file has there. Joints between eras that stay were checked when those were new. Where a chapter begins in that
+/// hour, only the epoch that opens in it is held, and nothing is left to check.
+priv fn Followed.check_joints(mut news: Followed, history: History) needs { std.tasks.Tasks } {
+    let joints: Vec<Joint> = []
+    for chapter in 0..news.chapters.len() {
+        for lane in 0..news.chapters[chapter].now.lanes.len() {
+            let from: u64 = if news.chapters[chapter].stay[lane] > 0 { 0 } else { 1 }
+            for after in from..news.chapters[chapter].now.lanes[lane].len() { joints.push(Joint { chapter, lane, after }) }
+        }
+    }
+    news.joints = joints.len()
+    let chapters: view Vec<ChapterNews> = news.chapters
+    let agree = std.tasks.par_map_dynamic(joints, 8) { joint => chapters[joint.chapter].agrees(history, joint) }
+    for i in 0..joints.len() {
+        let .Some(hour) = agree[i] else { continue }
+        let run = news.chapters[joints[i].chapter].now.run
+        news.give_up(history, run, history.lanes[joints[i].lane].table, "its changes do not lead to the state that the file has at hour $hour")
+    }
+}
+
+/// The hour of the joint when the two eras do not agree.
+priv fn ChapterNews.agrees(news: ChapterNews, history: History, joint: Joint) -> Option<i32> {
+    let eras = news.now.lanes[joint.lane].view_of()
+    let joined = if joint.after > 0 {
+        record.held.joins(eras[joint.after - 1], eras[joint.after])
+    } else {
+        let .Some(before) = news.before else { return .None }
+        let lanes = history.chapters[before].lanes.view_of()
+        record.held.joins(lanes[joint.lane][news.stay[joint.lane] - 1], eras[0])
+    }
+    if joined { .None } else { .Some(eras[joint.after].first) }
+}

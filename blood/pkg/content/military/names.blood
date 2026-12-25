@@ -33,6 +33,7 @@ priv fn definition_field(kind: Kind, words: content.script.Vocabulary, field: co
         "ai_will_do" => return .Object(Node.Mtth)
         "effect" => return .Object(Node.Effect)
         "modifier" => return .Object(Node.Modifier(.Modifier))
+        "equipment_bonus" => return .Object(Node.Modifier(.EquipmentBonuses))
         _ => ()
     }
     if kind == .Grand {
@@ -61,6 +62,7 @@ priv fn benefit_field(own: str, words: content.script.Vocabulary, field: content
     if word == own || word == "enable_tactic" { return .One }
     if word == "effect" { return .Object(Node.Effect) }
     if word == "modifier" { return .Object(Node.Modifier(.Modifier)) }
+    if word == "equipment_bonus" { return .Object(Node.Modifier(.EquipmentBonuses)) }
     other_field(words, field, registry, names, mut undecided)
 }
 /// A change to units or a modifier.

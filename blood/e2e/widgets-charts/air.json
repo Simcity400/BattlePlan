@@ -1,0 +1,18 @@
+{
+ "about": "The charts and timelines about air, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "air-kills-losses lines", "--no-settle"],
+  ["app", "page", "air-kills-losses lines", "--add", "air-kills-losses/lines", "--timeout", "120"],
+  {"keep": "air-kills-losses-lines-tile"},
+  ["app", "widget", "Air Kills & Losses", "--expand", "--timeout", "120"],
+  {"keep": "air-kills-losses-lines-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "air-kills-losses-lines-later"},
+  ["app", "widget", "Air Kills & Losses", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

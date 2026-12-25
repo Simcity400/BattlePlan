@@ -1,0 +1,28 @@
+{
+ "about": "Nothing is written over a recording or into the game, the Paradox folder or the library: not by another name of the file, not through a link, not with other letters, and not into a folder that was chosen while the job waited",
+ "from": ["acceptance.rs output_aliases_preserve_the_open_recording_and_protected_folders", "acceptance.rs pending_exports_respect_saved_and_newly_selected_protected_folders"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": ["before = raw(campaign)"]},
+  {"link": ["$(run)/alias.json", "$(campaign)"]},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "$(native(run + '/alias.json'))"}], "ends": 1,
+   "so": [
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in said and raw(campaign) == before"]},
+  {"folder": "$(run)/user"},
+  {"folder": "$(run)/library"},
+  {"link": ["$(native(run + '/through'))", "$(native(run + '/user'))"]},
+  {"play": [[1, {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/through/new/out.json"}}}}}, 1, "settle", 2, {"snapshot": "through_link"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/library/Copy.BATTLEPLAN"}}}}}, 1, "settle", 2, {"snapshot": "upper"}, {"app": {"Files": "Dismiss"}}, 1]], "with": ["--game", "$(run)/game", "--user", "$(run)/user", "--library", "$(run)/library"],
+   "so": [
+    "all('BattlePlan never writes over a recording, the game install or the Paradox user folder' in seen.fileFailure for seen in (through_link, upper))",
+    "listing(run + '/user') == [] and listing(run + '/library') == []"]},
+  {"fresh": "waiting"},
+  {"folder": "$(run)/saved-game"},
+  {"folder": "$(run)/session-game"},
+  {"folder": "$(run)/picked"},
+  {"check": ["saved = changed(defaults.settings, 'folders.game', native(run + '/saved-game'))"]},
+  {"play": [1, {"app": {"Settings": "$(saved)"}}, 1, "settle", 1, {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/saved-game/out.json"}}}}}, 1, "settle", 2, {"snapshot": "into_saved"}, {"app": {"Files": "Dismiss"}}, 1, [{"app": {"Go": "Map"}}], 1, {"press": "Settings"}, 2, "hold-files", {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/picked/out.json"}}}}}, 1, {"fill": ["Paradox User Folder", "$(native(run + '/picked'))"]}, 1, "release-files", 1, "settle", 2], "with": ["--game", "$(run)/session-game", "--user", "$(run)/session-user"],
+   "so": [
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in into_saved.fileFailure and 'BattlePlan never writes over a recording, the game install or the Paradox user folder' in it.fileFailure",
+    "listing(run + '/saved-game') == [] and listing(run + '/picked') == []"]}
+ ]
+}

@@ -1,0 +1,33 @@
+{
+ "about": "Every dataset of recordings that released builds wrote in formats 6 and 7, of one that was still being written, of one that was joined and of one with damaged sections: at its first, a middle and its last hour each answers what the Rust program answers, or is refused in the same words. A recording whose session starts twice is refused by name, as in the Rust app. The Rust suite only reads files that it wrote itself",
+ "from": [],
+ "recordings": {"six": "fixture6", "seven": "main7", "lowest": "lowest6", "joined": "joined7", "unfinished": "open8", "loads": "loads8", "damaged": "damaged-fixture8"},
+ "steps": [
+  {"check": [
+    "answer_of = lambda reply_: bare({'result': reply_.result, 'error': reply_.error, 'warnings': [each for each in reply_.warnings or [] if each.code != 'recording.refreshed']}, 'build')",
+    "answers = {}",
+    "reads = []"]},
+  {"check": [
+    "refused_ = 0",
+    "files = {'six': six, 'seven': seven, 'lowest': lowest, 'joined': joined, 'unfinished': unfinished, 'damaged': damaged}"]},
+  [["recording", "info", "$(loads)"], "fails recording.unreadable", "found('session has multiple process-start branches', error.message)"],
+  [["data", "datasets"], "datasets = it.datasets"],
+  {"serve": "mcp", "words": ["--groups", "data"]},
+  {"for": "given", "in": ["six", "seven", "lowest", "joined", "unfinished", "damaged"], "do": [
+    {"check": [
+      "file = files[given]"]},
+    [["recording", "info", "$(file)"], "span_ = it.span", "middle_ = (span_.first.hour + span_.last.hour) // 2"],
+    {"for": "read", "in": "$([[offered, {}] for offered in datasets])", "do": [
+      {"for": "span", "in": "$([{'hour': hour} for hour in (span_.first.hour, middle_, span_.last.hour)] if read[0].kind in ('log', 'history') else [{'from': span_.first.hour, 'to': span_.last.hour, 'every': max(1, (span_.last.hour - span_.first.hour) // 3)}])", "do": [
+        {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': file, 'dataset': read[0].name, 'limit': 0, **span, **({'param': read[1]} if read[1] else {})})"}}},
+        {"answer": "mcp",
+         "so": [
+          "told.ok is True or told.error.code in ('data.notRecorded', 'data.unreadable', 'data.notUpToDate', 'facts.notGiven')",
+          "answers = {**answers, f\"{given} {read[0].name} {compact(span)}\": answer_of(told)}",
+          "refused_ = refused_ + (told.ok is not True)"]}]}]}]},
+  {"close": "mcp"},
+  {"check": [
+    "refused_ < len(answers)"]},
+  {"kept": "every-dataset-of-old-ones", "is": "$(answers)", "digest": true}
+ ]
+}

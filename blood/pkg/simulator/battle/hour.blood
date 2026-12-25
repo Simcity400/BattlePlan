@@ -1,0 +1,339 @@
+/// An hour of the battle: who joins, the attacker's round and the other's, what crews and admirals learn, what the sea costs.
+/// Phases change in the middle of a round, and whoever acts later sees them changed.
+namespace simulator.battle
+
+/// The longest battle there is.
+const LONGEST_BATTLE: i32 = 24 * 60
+
+/// One hour. Answers whether the battle goes on.
+fn hour(trial: Trial, mut battle: Battle) -> bool fails { Unfought } {
+    dawns(trial, mut battle)
+    clashes(trial, mut battle)?
+    ends(trial, mut battle)
+}
+/// Who comes, who turns away by order, and how both sides stand before the first shot of the hour.
+fn dawns(trial: Trial, mut battle: Battle) {
+    if battle.hours > 0 { joins(trial, mut battle) }
+    obeys(trial, mut battle)
+    let (hours, darkness) = (battle.hours, battle.darkness_now(trial))
+    battle.sky.look(trial, hours, darkness)
+    survey(trial, mut battle)
+}
+/// The attacker's round, the other's, and what all have learned from it.
+fn clashes(trial: Trial, mut battle: Battle) fails { Unfought } {
+    let attacker = battle.attacker
+    round(trial, mut battle, attacker)?
+    round(trial, mut battle, 1 - attacker)?
+    learns(trial, mut battle)
+}
+/// What the hour has cost at sea, and whether there is another.
+@overflow(wrap)
+fn ends(trial: Trial, mut battle: Battle) -> bool {
+    passes(trial, mut battle)
+    battle.hours += 1
+    if battle.hours < LONGEST_BATTLE && stands(trial, battle, 0) && stands(trial, battle, 1) { return true }
+    founders(trial, mut battle, 0)
+    founders(trial, mut battle, 1)
+    false
+}
+
+/// Ships arrive. Those that come after the beginning cost their side positioning for a while.
+@overflow(wrap)
+fn joins(trial: Trial, mut battle: Battle) {
+    for at in 0..battle.arrivals.len() {
+        let arrival = battle.arrivals[at]
+        if arrival.hour != battle.hours { continue }
+        battle.arrivals[at].ships = Span { start: 0, end: 0 }
+        if battle.hours > 0 {
+            let joining: i64 = 0
+            for place in arrival.ships.start..arrival.ships.end { if trial.ships[battle.comers[place].ship].role != .Convoy { joining += 1 } }
+            let late = battle.sides[arrival.side].late_arrivals + joining * trial.rules.late_join_penalty
+            battle.sides[arrival.side].late_arrivals = low(late, trial.rules.most_late_join_penalty)
+        }
+        for place in arrival.ships.start..arrival.ships.end {
+            let comer = battle.comers[place]
+            let phase: Phase = if battle.members[comer.ship].strength <= 0 { .Sunk } else if comer.wait > 0 { .Arriving(comer.wait) } else { .Waiting }
+            turns(trial, mut battle, comer.ship, phase)
+        }
+    }
+}
+
+/// Orders to turn away, for a whole side or for one ship.
+priv fn obeys(trial: Trial, mut battle: Battle) {
+    for side in 0u64..2 {
+        if trial.sides[side].disengages.contains(battle.hours) {
+            for who in trial.first[side]..trial.first[side + 1] {
+                let phase = battle.members[who].phase
+                if phase is .Waiting | .Engaged { turns(trial, mut battle, who, .Escaping) }
+                if phase is .Arriving(_) { turns(trial, mut battle, who, .Escaped) }
+            }
+        }
+        if !trial.sides[side].has_orders { continue }
+        for who in trial.first[side]..trial.first[side + 1] {
+            if trial.ships[who].ordered_out == .Some(battle.hours) && (battle.members[who].phase is .Arriving(_) | .Waiting | .Engaged) { turns(trial, mut battle, who, .Escaping) }
+        }
+    }
+}
+
+/// What a side can see of the other, and how well armed that is against submarines.
+@overflow(wrap)
+priv fn sighting(trial: Trial, battle: Battle, side: u64) -> Seen {
+    let seen = Seen.default()
+    let own_scene = scene(trial, battle, side)
+    let hunted = trial.sides[1 - side].has_submarines
+    for who in trial.first[side]..trial.first[side + 1] {
+        let phase = battle.members[who].phase
+        if !phase.fighting() { continue }
+        let role = trial.ships[who].role
+        if hunted && role != .Convoy && depth_charges(trial, battle, who, own_scene) > 0 { seen.hunters += 1 }
+        if role == .Submarine && battle.members[who].revealed == 0 { continue }
+        if !(phase is .Escaping) { seen.engaged += 1 }
+        match role {
+            .Capital => { seen.capitals += 1 }
+            .Screen => { seen.screens += 1 }
+            .Carrier | .Support | .Convoy => { seen.rear += 1 }
+            .Submarine => {}
+        }
+    }
+    seen
+}
+
+/// The round of one side: it looks for submarines, then ship after ship acts, then planes strike.
+@overflow(wrap)
+priv fn round(trial: Trial, mut battle: Battle, side: u64) fails { Unfought } {
+    let rules = trial.rules
+    let foe = 1 - side
+    let own_scene = scene(trial, battle, side)
+    let seen = sighting(trial, battle, foe)
+    let odds = battle.sides[side].might.odds(battle.sides[foe].might, rules)
+    battle.sides[side].odds = odds
+    let (total, searchers): (i64, i64) = (0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        if trial.ships[who].role == .Convoy || !battle.members[who].phase.fighting() { continue }
+        let found = battle.worths[who].submarine_detection + scaled(aboard(trial, battle, who), battle.stats[who].carrier_submarine_detection)
+        if found > 0 {
+            total += found
+            searchers += 1
+        }
+    }
+    let average = if searchers > 0 { ratio(total, searchers * SCALE) } else { 0 }
+    if rules.submarine_search_factor > 0 { average = scaled(rules.submarine_search_factor, average) }
+    let from_the_air = submarine_search(trial, mut battle, side)
+    battle.sides[side].search = average + from_the_air
+    for who in trial.first[side]..trial.first[side + 1] { acts(trial, mut battle, who, seen, own_scene) }
+    if battle.hours == 0 && side != battle.attacker && trial.sides[side].has_submarines && only_submarines(trial, battle, side) {
+        for who in trial.first[side]..trial.first[side + 1] { if trial.ships[who].role == .Submarine { shows(trial, mut battle, who, rules.revealed_hours) } }
+    }
+    if strikes(trial, mut battle, side)? { return }
+    gives_up_on_submarines(trial, mut battle, side, own_scene)
+}
+/// Whether all warships that fight are submarines, also when none does.
+priv fn only_submarines(trial: Trial, battle: Battle, side: u64) -> bool {
+    for who in trial.first[side]..trial.first[side + 1] {
+        let role = trial.ships[who].role
+        if role != .Submarine && role != .Convoy && battle.members[who].phase.fighting() { return false }
+    }
+    true
+}
+
+/// Whoever can't harm submarines turns away from an enemy that has nothing else left.
+priv fn gives_up_on_submarines(trial: Trial, mut battle: Battle, side: u64, scene: Scene) {
+    let theirs = battle.sides[1 - side].counts
+    if theirs.fighting == 0 || theirs.fighting != theirs.fighting_submarines { return }
+    if theirs.engaged_seen == 0 && battle.sides[side].counts.engaged_seen > 0 { return }
+    for who in trial.first[side]..trial.first[side + 1] {
+        if !(battle.members[who].phase is .Away | .Sunk) && depth_charges(trial, battle, who, scene) > 0 { return }
+    }
+    for who in trial.first[side]..trial.first[side + 1] {
+        if !(battle.members[who].phase is .Away | .Escaping | .Escaped | .Sunk) { turns(trial, mut battle, who, .Escaping) }
+    }
+}
+
+@overflow(wrap)
+priv fn acts(trial: Trial, mut battle: Battle, who: u64, seen: Seen, scene: Scene) {
+    let ship = trial.ships[who]
+    let phase = battle.members[who].phase
+    if phase is .Away | .Escaped | .Sunk { return }
+    hides(trial, mut battle, who)
+    let convoy = ship.role == .Convoy
+    match phase {
+        .Waiting => {
+            if opens_fire(trial, battle, who) { turns(trial, mut battle, who, if convoy { .Escaping } else { .Engaged }) }
+        }
+        .Engaged => {
+            battle.members[who].escape = 0
+            if battle.hours >= trial.rules.shortest_battle && breaks_off(trial, mut battle, who, seen) { turns(trial, mut battle, who, .Escaping) }
+            else if ship.offensive { fires(trial, mut battle, who, seen, scene) }
+        }
+        .Escaping => {
+            if opens_fire(trial, battle, who) { fires(trial, mut battle, who, seen, scene) }
+            let gained = ratio(escape(trial, battle, who).total, 24 * SCALE)
+            battle.members[who].escape += gained
+            if battle.members[who].escape >= SCALE { turns(trial, mut battle, who, .Escaped) }
+        }
+        .Arriving(hours) => {
+            if ship.risk == .DoNotEngage && !convoy { turns(trial, mut battle, who, .Escaped) }
+            else if hours >= 2 { battle.members[who].phase = .Arriving(hours - 1) }
+            else { turns(trial, mut battle, who, .Waiting) }
+        }
+        .Away | .Escaped | .Sunk => {}
+    }
+}
+
+/// Carriers fire first, then capitals, then all; where nobody has carriers the others needn't wait for them.
+@overflow(wrap)
+priv fn opens_fire(trial: Trial, battle: Battle, who: u64) -> bool {
+    let rules = trial.rules
+    if rules.all_open_fire < battle.hours { return true }
+    let (capitals, all) = (rules.capitals_open_fire, rules.all_open_fire)
+    if battle.sides[0].counts.carriers_seen + battle.sides[1].counts.carriers_seen == 0 {
+        all += rules.carriers_open_fire - rules.capitals_open_fire
+        capitals = rules.carriers_open_fire
+        if battle.sides[0].counts.capitals_seen + battle.sides[1].counts.capitals_seen == 0 { all = rules.carriers_open_fire }
+    }
+    let from = match trial.ships[who].role {
+        .Carrier | .Support => rules.carriers_open_fire
+        .Capital | .Submarine => capitals
+        .Screen | .Convoy => all
+    }
+    battle.hours > from
+}
+
+/// Whether a ship turns away.
+@overflow(wrap)
+priv fn breaks_off(trial: Trial, mut battle: Battle, who: u64, seen: Seen) -> bool {
+    let ship = trial.ships[who]
+    let convoy = ship.role == .Convoy
+    let submarine = ship.role == .Submarine
+    if submarine && ship.convoy_raider && battle.sides[ship.side].counts.submarines <= rounded(seen.hunters * ship.escape_ratio) { return true }
+    if strength_ratio(battle.members[who]) < ship.floor {
+        let leaves = decides(trial, mut battle, who)
+        if leaves { return true }
+    }
+    if convoy { return seen.engaged > 0 && !(battle.sides[ship.side].counts.escorts > 0 && ship.armed) }
+    if ship.risk != .DoNotEngage {
+        if submarine && seen.hunters == 0 { return false }
+        if ship.risk == .AlwaysEngage || ship.bold.saturating_mul(battle.sides[ship.side].odds) >= SCALE * SCALE { return false }
+    }
+    decides(trial, mut battle, who)
+}
+@overflow(wrap)
+priv fn decides(trial: Trial, mut battle: Battle, who: u64) -> bool {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let convoy = ship.role == .Convoy
+    let chance = scaled((if convoy { 0 } else { valued(trial, battle, who, .RetreatChance) }) + SCALE, rules.retreat_decision_chance)
+    if rules.initial_hours < battle.hours { chance = scaled((if convoy { 0 } else { valued(trial, battle, who, .LaterRetreatChance) }) + SCALE, chance) }
+    // The other side's commander counts here even while he rests.
+    let commander = battle.sides[1 - ship.side].commander
+    let held_back = if commander == NOBODY { 0 } else { battle.sides[1 - ship.side].officers[commander].effect.of(.EnemyRetreatChance) }
+    chance = within(scaled(held_back + SCALE, chance), 0, SCALE)
+    let rolled = battle.dice.roll()
+    rolled <= chance
+}
+
+/// How fast a ship gets away.
+@overflow(wrap)
+fn escape(trial: Trial, battle: Battle, who: u64) -> Escape {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let lasted = ratio(scaled(battle.hours.to_i64() * SCALE, rules.escape_per_day), 24 * SCALE)
+    let duration = low(lasted, rules.escape_from_duration)
+    let speed = rules.base_escape_speed + duration
+    let own_knots = ship.full.speed
+    if ship.role == .Convoy { speed += valued(trial, battle, who, .ConvoyRetreatSpeed) }
+    else {
+        own_knots = knots(trial, battle, who)
+        if ship.role == .Submarine { speed += valued(trial, battle, who, .SubmarineRetreatSpeed) }
+        else {
+            speed += valued(trial, battle, who, .RetreatSpeed)
+            if rules.initial_hours < battle.hours { speed += valued(trial, battle, who, .LaterRetreatSpeed) }
+        }
+    }
+    let ship_speed = scaled(own_knots, rules.speed_to_escape) / 100
+    let unseen = if ship.role != .Submarine { 0 } else if battle.members[who].revealed == 0 { rules.escape_hidden_submarine } else { rules.escape_submarine }
+    Escape { base: rules.base_escape_speed, duration, ship_speed, unseen, total: high(speed + ship_speed + unseen, 0) }
+}
+
+/// An hour at sea: what it costs in organisation, for those that fight, then for those that are still on their way.
+priv fn passes(trial: Trial, mut battle: Battle) {
+    for side in 0u64..2 {
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            if ship.role == .Convoy || (battle.members[who].phase is .Away | .Escaped | .Sunk) { continue }
+            let ordered_out = if ship.ordered_out is .Some(hour) { hour <= battle.hours } else { false }
+            sails(trial, mut battle, who, if ordered_out { ship.course.ordered_out } else { ship.course.fighting })
+            let _ = wears(trial, mut battle, who)
+        }
+    }
+    for at in 0..battle.arrivals.len() {
+        let arrival = battle.arrivals[at]
+        if arrival.journey == .Seen { continue }
+        for place in arrival.ships.start..arrival.ships.end {
+            let who = battle.comers[place].ship
+            let ship = trial.ships[who]
+            if ship.role != .Convoy { sails(trial, mut battle, who, if arrival.journey == .Coming { ship.course.coming } else { ship.course.hunting }) }
+        }
+    }
+}
+@overflow(wrap)
+fn sails(trial: Trial, mut battle: Battle, who: u64, cost: i64) {
+    let most = battle.members[who].maximum_organisation
+    let gained = if battle.members[who].phase is .Engaged { 0 } else { battle.worths[who].rested }
+    let organisation = battle.members[who].organisation + gained
+    let spare = high(organisation - scaled(most, trial.rules.sailing.least_organisation), 0)
+    battle.members[who].organisation = within(organisation - low(cost, spare), 0, most)
+}
+/// What attrition takes from a ship in an hour; it rolls whenever there is any, and answers whether there was.
+@overflow(wrap)
+fn wears(trial: Trial, mut battle: Battle, who: u64) -> bool {
+    if battle.worths[who].attrition <= 0 { return false }
+    let rules = trial.rules.attrition
+    let attrition = scaled(battle.worths[who].attrition, rules.moving)
+    let lost = scaled(scaled(attrition, rules.organisation), battle.members[who].maximum_organisation)
+    battle.members[who].organisation = high(battle.members[who].organisation - lost, 0)
+    let rolled = battle.dice.roll()
+    if rolled < scaled(attrition, rules.strength_chance) {
+        let harm = scaled(scaled(attrition, rules.strength), battle.members[who].maximum_strength)
+        battle.members[who].strength = high(battle.members[who].strength - harm, 1)
+        weighs(trial, mut battle, who)
+    }
+    true
+}
+
+/// Whether a side still has somebody who fights, or who may yet come.
+fn stands(trial: Trial, battle: Battle, side: u64) -> bool {
+    for who in trial.first[side]..trial.first[side + 1] {
+        if battle.members[who].strength <= 0 { continue }
+        if battle.members[who].phase.fighting() { return true }
+        if battle.members[who].phase is .Arriving(_) && battle.hours < trial.rules.shortest_wait { return true }
+    }
+    false
+}
+
+/// When the battle is over, damaged convoys may still go down.
+@overflow(wrap)
+priv fn founders(trial: Trial, mut battle: Battle, side: u64) {
+    let (count, held): (i64, i64) = (0, 0)
+    for who in trial.first[side]..trial.first[side + 1] {
+        if !is_afloat_convoy(trial, battle, who) { continue }
+        count += 1
+        held += strength_ratio(battle.members[who])
+    }
+    if count == 0 { return }
+    let harmed = SCALE - ratio(held, count * SCALE)
+    if harmed <= 0 { return }
+    let chance = scaled(harmed, trial.rules.convoy_spillover)
+    let rolled = battle.dice.roll()
+    if rolled >= chance { return }
+    let losses = high(chance / SCALE, 1)
+    let who = trial.first[side + 1]
+    while who > trial.first[side] {
+        who -= 1
+        if !is_afloat_convoy(trial, battle, who) || strength_ratio(battle.members[who]) >= SCALE { continue }
+        sinks(trial, mut battle, who, .Damage, NOBODY)
+        losses -= 1
+        if losses < 1 { return }
+    }
+}
+priv fn is_afloat_convoy(trial: Trial, battle: Battle, who: u64) -> bool { trial.ships[who].role == .Convoy && !(battle.members[who].phase is .Away | .Escaped | .Sunk) }

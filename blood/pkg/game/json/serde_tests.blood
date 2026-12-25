@@ -87,3 +87,22 @@ test "a text is laid out over lines as serde does it" {
     let nothing: Vec<u8> = []
     assert to_pretty(nothing) == "[]"
 }
+@derive(Eq, game.json.Serde)
+struct Counted { @game.json.Serde(usize: true) at: u64, @game.json.Serde(usize: true) among: Option<u64>, @game.json.Serde(usize: true) lost: Vec<(u64, i32)>, plain: u64 }
+@derive(Eq, game.json.Serde)
+enum Chosen { @game.json.Serde(usize: true) One(u64), Two(u64) }
+test "a refusal calls Rust's usize by its name" {
+    let text = "{\"at\":1,\"among\":null,\"lost\":[[2,-3]],\"plain\":4}"
+    assert told<Counted>(text) == text
+    assert told<Counted>("{\"at\":-1}") == "invalid value: integer `-1`, expected usize at line 1 column 8" && told_of_value<Counted>("{\"at\":\"x\"}") == "invalid type: string \"x\", expected usize"
+    assert told<Counted>("{\"among\":true}") == "invalid type: boolean `true`, expected usize at line 1 column 13" && told<Counted>("{\"lost\":[[1,true]]}") == "invalid type: boolean `true`, expected i32 at line 1 column 16"
+    assert told<Counted>("{\"lost\":[[true,1]]}") == "invalid type: boolean `true`, expected usize at line 1 column 14" && told<Counted>("{\"plain\":true}") == "invalid type: boolean `true`, expected u64 at line 1 column 13"
+    assert told<Chosen>("{\"One\":1.5}") == "invalid type: floating point `1.5`, expected usize at line 1 column 10" && told<Chosen>("{\"Two\":1.5}") == "invalid type: floating point `1.5`, expected u64 at line 1 column 10"
+}
+@derive(Eq, game.json.Serde)
+struct Sized { @game.json.Serde(default: true, leave_out_at: "100000") scale: i64, pair: [str; 2], four: [i32; 4], six: [u8; 6] }
+test "arrays, and a field that is left out at its usual value" {
+    let text = "{\"scale\":5,\"pair\":[\"a\",\"b\"],\"four\":[1,-2,3,4],\"six\":[1,2,3,4,5,6]}"
+    assert told<Sized>(text) == text && told<Sized>(text.replace("5,\"pair", "100000,\"pair")) == text.replace("\"scale\":5,", "")
+    assert told<[i32; 4]>("[1,2,3]") == "invalid length 3, expected an array of length 4 at line 1 column 7" && told<[u8; 6]>("[1,2,3,4,5,6,7]") == "trailing characters at line 1 column 14" && told<[str; 2]>("7") == "invalid type: integer `7`, expected an array of length 2 at line 1 column 1"
+}

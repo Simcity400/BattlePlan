@@ -1,0 +1,245 @@
+/// Land combats: what they cost, how they ended, and the men in the divisions.
+namespace oracle.rest.land
+
+/// Two groups, "DivisionLandInputs" and "LandCombatProgress casualties". `document` is the save as it was read, not yet taken apart.
+pub fn compare_units(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) {
+    let _ = report.attempt_table(.DivisionLandInputs) { mut report => try compare_divisions(captured, document, mut report) }
+    let _ = report.attempt("LandCombatProgress casualties") { mut report => try compare_losses(captured, document, mut report) }
+}
+/// Three groups that walk the recording: "LandCombatResults", "LandCombatEdges" and "LandDivisionDamage".
+pub fn compare_history(past: oracle.Past, captured: oracle.Captured, document: content.save.countries.SaveDocument, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.LandCombatResults) { mut report => try compare_results(past, captured, document, mut report) }
+    let _ = report.attempt_table(.LandCombatEdges) { mut report => try compare_edges(past, captured, save, mut report) }
+    let _ = report.attempt_table(.LandDivisionDamage) { mut report => try compare_damage(past, captured, mut report) }
+}
+
+impl oracle.Debug for record.tables.base.LandEquipmentLoss { fn debug(value: Self, mut out: str) { out.push("LandEquipmentLoss { variant: ${value.variant}, amount_raw: ${value.amount_raw} }") } }
+impl oracle.Debug for Fought {
+    fn debug(value: Self, mut out: str) { out.push("History { hour: ${value.hour}, province: ${value.province}, attacker: ${oracle.debugged(value.attacker)}, defender: ${oracle.debugged(value.defender)}, kind: ${value.kind} }") }
+}
+
+priv fn compare_losses(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = read_losses(document.items())?
+    // The key is the combat, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.LandCombatProgressRow> = captured.frame.complete()?
+    for row in rows {
+        let .Some(expected) = saved.get_view(row.combat) else {
+            report.difference("LandCombatProgress losses ${row.combat}", "present", "absent")
+            continue
+        }
+        let men: [Option<i32>; 2] = [
+            report.recorded_copy(row.attacker_manpower_loss, "LandCombatProgress.attacker_manpower_loss", { => "${row.combat}" })
+            report.recorded_copy(row.defender_manpower_loss, "LandCombatProgress.defender_manpower_loss", { => "${row.combat}" })
+        ]
+        let pools: [Option<Vec<record.tables.base.LandEquipmentLoss>>; 2] = [
+            report.recorded_copy(row.attacker_equipment_losses, "LandCombatProgress.attacker_equipment_losses", { => "${row.combat}" })
+            report.recorded_copy(row.defender_equipment_losses, "LandCombatProgress.defender_equipment_losses", { => "${row.combat}" })
+        ]
+        for side in 0..2u64 {
+            let label = "combat ${row.combat} side $side"
+            if men[side] is .Some(lost) {
+                report.equal({ => "$label manpower_lost" }, std.num.max(lost, 0), expected[side].manpower)
+                if lost < 0 { report.limitation("the game omits nonpositive manpower; the save cannot certify its negative magnitude", label.clone()) }
+            }
+            let .Some(pool) = oracle.there(pools[side]) else { continue }
+            if expected[side].allow_zero is .Some(allows) {
+                let written: Vec<record.tables.base.LandEquipmentLoss> = [entry.clone() for entry in pool.view_of() if allows || entry.amount_raw != 0]
+                report.equal({ => "$label equipment_lost" }, written, expected[side].equipment)
+            } else { report.limitation("the game gates equipment_lost on archetype allocations, not variant entries; an omitted wrapper cannot certify an empty variant pool", label) }
+        }
+    }
+    let seen = oracle.numbers_of(rows.len(), { at => rows[at].combat })
+    saved.for_each { id, _ => if !seen.contains(id) { report.difference("LandCombatProgress losses $id", "absent", "present") } }
+    report.compared("LandCombatProgress casualties", rows.len())
+    report.limitation(
+        "the game certifies counters of combats live at the save hour through LandCombatProgress; ended history omits casualty pools, so a later save cannot certify LandCombatResults terminal amounts or flush/deletion coverage",
+        "terminal losses require matched final combat-window evidence and hook tests"
+    )
+}
+
+priv fn compare_divisions(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) fails { record.Invalid } {
+    let items = oracle.country_items(document, captured)?
+    let saved = read_divisions(items.view_of())?
+    let countries = captured.countries()?
+    // The key is the division, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.DivisionLandInputsRow> = captured.frame.complete()?
+    for row in rows {
+        let .Some(expected) = saved.get_view(row.division) else {
+            report.difference("DivisionLandInputs ${row.division}", "present", "absent")
+            continue
+        }
+        let men: Vec<(Option<Vec<u8>>, i32)> = []
+        for entry in row.manpower {
+            if entry.amount <= 0 { continue }
+            let tag: Option<Vec<u8>> = .None
+            if entry.country != 0 {
+                let .Some(country) = countries.of_number(entry.country) else { fail oracle.invalid("unknown division manpower country reference") }
+                if country.id == entry.country { tag = .Some(country.tag.clone()) }
+            }
+            if tag.is_none() {
+                report.limitation(
+                    "the game saves the raw tag string; an alias/null contributor's spelling is not captured by Countries or CountryLinks. Amount and position are still compared",
+                    "division ${row.division} positive contributor ${men.len()} raw country ${entry.country}"
+                )
+            }
+            men.push((tag, entry.amount))
+        }
+        report.equal({ => "division ${row.division} manpower" }, men, comparable(expected.view_of(), men))
+    }
+    let seen = oracle.numbers_of(rows.len(), { at => rows[at].division })
+    let written: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.for_each { id, _ => let _ = written.insert(id) }
+    if seen.to_vec_cloned() != written.to_vec_cloned() { report.difference("DivisionLandInputs census", seen, written) }
+    report.compared("DivisionLandInputs", rows.len())
+    report.limitation("the manpower writer omits nonpositive contributors; their values and positions cannot be certified", "DivisionLandInputs.manpower")
+    report.limitation("The unit writer does not serialize naval-transfer membership; that hourly operand is unverified", "DivisionLandInputs.naval_transfer")
+}
+/// The saved men without a tag where the recording can't tell it.
+priv fn comparable(saved: [(Vec<u8>, i32)], recorded: [(Option<Vec<u8>>, i32)]) -> Vec<(Option<Vec<u8>>, i32)> {
+    let men: Vec<(Option<Vec<u8>>, i32)> = Vec.with_capacity(saved.len())
+    for at in 0..saved.len() {
+        let tag: Option<Vec<u8>> = if at < recorded.len() && recorded[at].0.is_none() { .None } else { .Some(saved[at].0.clone()) }
+        men.push((tag, saved[at].1))
+    }
+    men
+}
+
+/// How many hours the game keeps a combat that is over.
+priv const RETENTION_HOURS: i64 = 168
+/// What the recording has of combats that are over: the combats, between which hours nothing was missed, and how many divisions were lost.
+priv struct Watched { results: Vec<Fought>, spans: Vec<(i32, i32)>, destroyed: u64 }
+priv fn compare_results(past: oracle.Past, captured: oracle.Captured, document: content.save.countries.SaveDocument, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let saved = read_history(document.items())?
+    let hour = captured.frame.hour
+    let watched = Watched { results: [], spans: [], destroyed: 0 }
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, std.i32.MIN, hour, [], [.LandCombatResults, .DestroyedDivisions, .LandEventCoverage]) { frame =>
+        let seen = try watched.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    let compared = compare_certified(watched.results, watched.spans, saved, hour, mut report)?
+    let retained: u64 = 0
+    for at in 0..watched.spans.len() {
+        let (from, to) = watched.spans[at]
+        if to.to_i64() >= hour.to_i64() - RETENTION_HOURS && from < hour { retained += 1 }
+        if at > 0 && watched.spans[at - 1].1 < from { report.limitation("no certified land event observations across this recording gap", "hours ${watched.spans[at - 1].1}..$from") }
+    }
+    report.compared("LandCombatResults", compared)
+    report.compared("LandEventCoverage", retained)
+    report.limitation("The combat-history writer saves location, attacker, defender, end_date and type, but no winner, commander, full country sets, start date, duration or raw outcome inputs", "LandCombatResults")
+    report.limitation(
+        "the game writes UNIT_KILL_HISTORY on the dying army, gated by unit-death processing; it deletes that army. No corresponding surviving killer-unit entry is proved; this event has no certified save comparator",
+        "DestroyedDivisions: ${watched.destroyed} observed events, unverified"
+    )
+}
+/// The one row that says from when to when the events of this hour were watched.
+fn coverage_of(frame: record.derive.Frame) -> record.tables.domains.land.LandEventCoverageRow fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.LandEventCoverageRow> = frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("land event coverage must have one row") }
+    rows[0]
+}
+priv fn Watched.observe(mut watched: Watched, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    let coverage = coverage_of(frame)?
+    if !coverage.complete {
+        report.limitation("land events before attachment, across loads/gaps/recovery or failed observation are unknown", "hours ${coverage.from_hour}..${coverage.to_hour} epoch ${coverage.epoch}")
+        return
+    }
+    if coverage.to_hour != frame.hour || coverage.from_hour >= coverage.to_hour { fail oracle.invalid("land event coverage bounds invalid") }
+    watched.spans.push((coverage.from_hour, coverage.to_hour))
+    let results: Vec<record.tables.domains.land.LandCombatResultsRow> = frame.complete()?
+    for result in results {
+        if result.end_hour < coverage.from_hour || result.end_hour > coverage.to_hour { fail oracle.invalid("land event outside its observed interval") }
+        watched.results.push(Fought { hour: result.end_hour, province: result.province, attacker: result.history_tags[0].clone(), defender: result.history_tags[1].clone(), kind: 1 })
+    }
+    frame.check_complete(.DestroyedDivisions)?
+    if frame.table(.DestroyedDivisions) is .Some(held) { watched.destroyed += held.len() }
+}
+
+/// Whether nothing was missed from `first` to `last`.
+priv fn is_watched(spans: [(i32, i32)], first: i32, last: i32) -> bool { spans.any({ span => span.0 <= first && last <= span.1 }) }
+/// Whether every combat that ended in `hour` was seen: the hours on both sides of it were watched.
+priv fn is_certified(spans: [(i32, i32)], hour: i32, until: i32) -> bool { is_watched(spans, hour.saturating_sub(1), hour) && (hour == until || is_watched(spans, hour, hour.saturating_add(1))) }
+priv fn count_one(mut counts: std.BTreeMap<Fought, u64>, fought: Fought) {
+    let known = counts.remove(fought) ?? 0
+    counts.insert(fought.clone(), known + 1)
+}
+/// The combats of the hours that were watched on both sides, with how often each comes, for the comparison and for the report.
+priv fn certified_of(counts: std.BTreeMap<Fought, u64>, spans: [(i32, i32)], until: i32) -> (std.BTreeMap<Fought, u64>, Vec<(Fought, u64)>) {
+    let certain: std.BTreeMap<Fought, u64> = std.BTreeMap.new()
+    let list: Vec<(Fought, u64)> = []
+    counts.for_each { fought, count =>
+        if is_certified(spans, fought.hour, until) {
+            certain.insert(fought.clone(), count)
+            list.push((fought.clone(), count))
+        }
+    }
+    (certain, list)
+}
+/// Answers how many recorded combats the save should still have.
+priv fn compare_certified(results: [Fought], spans: [(i32, i32)], saved: [Fought], until: i32, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    for at in 0..spans.len() { if spans[at].0 >= spans[at].1 || (at > 0 && spans[at - 1].1 > spans[at].0) { fail oracle.invalid("land event coverage overlaps or is invalid") } }
+    if results.any({ fought => !is_watched(spans, fought.hour, fought.hour) }) { fail oracle.invalid("land event outside certified history span") }
+    let oldest = until.to_i64() - RETENTION_HOURS
+    let outside: u64 = 0
+    for fought in results { if fought.hour.to_i64() < oldest { outside += 1 } }
+    if outside != 0 {
+        report.limitation(
+            "combat history retention: the game prunes results older than H_u - 168 (engine literal 0xA8); the save cannot certify these recorded results",
+            "$outside results before hour $oldest; last manager update H_u=$until"
+        )
+    }
+    if results.any({ fought => fought.hour > until }) { fail oracle.invalid("land result after last manager update") }
+    let (expected, recorded): (std.BTreeMap<Fought, u64>, std.BTreeMap<Fought, u64>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    for fought in saved { if fought.kind == 1 && fought.hour.to_i64() >= oldest && fought.hour <= until { count_one(mut expected, fought) } }
+    let count: u64 = 0
+    for fought in results {
+        if fought.hour.to_i64() < oldest { continue }
+        count_one(mut recorded, fought)
+        count += 1
+    }
+    let (actual, actual_list) = certified_of(recorded, spans, until)
+    let (written, written_list) = certified_of(expected, spans, until)
+    if actual_list != written_list { report.difference("LandCombatResults saved history multiset", actual, written) }
+    recorded.for_each { fought, own =>
+        let held = expected.get_cloned(fought) ?? 0
+        if !is_certified(spans, fought.hour, until) && held < own { report.difference("LandCombatResults recorded result missing from the saved history at hour ${fought.hour}", own, held) }
+    }
+    let unseen: u64 = 0
+    expected.for_each { fought, own =>
+        let known = recorded.get_cloned(fought) ?? 0
+        if !is_certified(spans, fought.hour, until) && known < own { unseen += own - known }
+    }
+    if unseen != 0 {
+        report.limitation(
+            "a land result stamped with an hour whose drains are not complete on both sides of its read is only partly observed: every recorded one must be in the save, but a saved one there may never have been observed",
+            "$unseen saved results"
+        )
+    }
+    count
+}
+
+priv fn ended(hour: i32) -> Fought { Fought { hour, province: 5, attacker: b"GER".to_vec(), defender: b"POL".to_vec(), kind: 1 } }
+test "a combat at the edge of the watched hours may be missing here, never there" {
+    let report = oracle.Report.new(.None)
+    // Hours 10 to 12 were watched; what ended in hour 10 may also have come before the recorder looked.
+    assert compare_certified([ended(11)], [(10, 11), (11, 12)], [ended(10), ended(11)], 12, mut report)? == 1
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    let missing = oracle.Report.new(.None)
+    assert compare_certified([ended(10), ended(11)], [(10, 11), (11, 12)], [], 12, mut missing)? == 2
+    assert missing.differences.len() == 2
+    assert missing.differences[0] == "LandCombatResults saved history multiset: replay {History { hour: 11, province: 5, attacker: [71, 69, 82], defender: [80, 79, 76], kind: 1 }: 1}, save {}"
+    assert missing.differences[1] == "LandCombatResults recorded result missing from the saved history at hour 10: replay 1, save 0"
+}
+test "results outside the watched hours are refused, and old ones are forgotten" {
+    let report = oracle.Report.new(.None)
+    assert (try compare_certified([ended(13)], [(10, 11), (11, 12)], [], 12, mut report)) is .Err(outside) && outside.why == "land event outside certified history span"
+    assert (try compare_certified([], [(10, 12), (11, 13)], [], 13, mut report)) is .Err(overlap) && overlap.why == "land event coverage overlaps or is invalid"
+    assert compare_certified([ended(11)], [(10, 200)], [], 200, mut report)? == 0 && report.limitations.len() == 1
+}
+test "men whose country can't be told are compared by their number" {
+    let men = comparable([(b"GER".to_vec(), 5), (b"POL".to_vec(), 7)], [(.None, 5)])
+    assert oracle.debugged(men) == "[(None, 5), (Some([80, 79, 76]), 7)]"
+}

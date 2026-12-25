@@ -1,0 +1,186 @@
+/// What the counters on the map are made from: who stands in a province, who was sent abroad, and the portraits.
+namespace oracle.rest.counters
+
+/// Five groups, each under the name of its table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.CountryCounterInputs) { mut report => try compare_expeditionaries(captured, save.counter_inputs, mut report) }
+    let _ = report.attempt_table(.SentVolunteers) { mut report => try compare_volunteers(captured, save.counter_inputs, mut report) }
+    let _ = report.attempt_table(.ProvinceUnitOrder) { mut report => try compare_provinces(captured, save, mut report) }
+    let _ = report.attempt_table(.CharacterPortraits) { mut report => try compare_characters(captured, save.characters, mut report) }
+    let _ = report.attempt_table(.LeaderPortraits) { mut report => try compare_leaders(captured, save, mut report) }
+}
+
+priv fn compare_expeditionaries(captured: oracle.Captured, saved: content.save.counter_inputs.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let label = "CountryCounterInputs ${oracle.shown(tag)} sent expeditionaries"
+        let actual: view Option<Vec<u64>> = row.sent_expeditionaries.require(label)?
+        let expected: Option<Vec<u64>> = .Some(if saved.sent_expeditionaries.get_view(tag) is .Some(units) { units.to_owned() } else { [] })
+        report.check({ => label.clone() }, oracle.there(actual), oracle.there(expected))
+    }
+    report.compared("CountryCounterInputs.sent_expeditionaries", rows.len())
+}
+
+priv fn compare_volunteers(captured: oracle.Captured, saved: content.save.counter_inputs.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.SentVolunteerRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    let sent: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let units = sent.remove(tag) ?? []
+        if units.len() != row.ordinal.to_u64() { fail oracle.invalid("SentVolunteers ordinals are not contiguous") }
+        units.push(row.division)
+        sent.insert(tag.to_owned(), units)
+    }
+    compare_sent(sent, saved.sent_volunteers, mut report)
+    report.compared("SentVolunteers", rows.len())
+}
+/// Every country that is on either side.
+priv fn compare_sent(actual: std.BTreeMap<Vec<u8>, Vec<u64>>, expected: std.BTreeMap<Vec<u8>, Vec<u64>>, mut report: oracle.Report) {
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    actual.for_each { tag, _ => let _ = tags.insert(tag.clone()) }
+    expected.for_each { tag, _ => let _ = tags.insert(tag.clone()) }
+    tags.for_each { tag => report.check({ => "SentVolunteers ${oracle.text_of(tag)} order" }, actual.get_cloned(tag) ?? [], expected.get_cloned(tag) ?? []) }
+}
+
+/// Who stands in a province: divisions, task forces and railway guns, each once in the whole world.
+priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> = captured.frame.complete()?
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    report.check_set("ProvinceUnitOrder province census", oracle.numbers_of(rows.len(), { at => rows[at].province.to_u64() }), oracle.numbers_of(provinces.len(), { at => provinces[at].id.to_u64() }))
+    let nobody: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (divisions, guns): (std.BTreeSet<u64>, std.BTreeSet<u64>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    save.divisions.for_each { id, division => if division.province.is_some() { let _ = divisions.insert(id) } }
+    save.railway_guns.for_each { id, gun => if gun.province.is_some() { let _ = guns.insert(id) } }
+    // The Rust app goes through all task forces again for each province.
+    let forces: std.BTreeSet<u64> = std.BTreeSet.new()
+    let forces_in: std.BTreeMap<u32, std.BTreeSet<u64>> = std.BTreeMap.new()
+    save.task_forces.for_each { id, force =>
+        if force.province is .Some(province) {
+            let _ = forces.insert(id)
+            let own = forces_in.remove(province) ?? std.BTreeSet.new()
+            let _ = own.insert(id)
+            forces_in.insert(province, own)
+        }
+    }
+    let seen = Seen { divisions: std.BTreeSet.new(), forces: std.BTreeSet.new(), guns: std.BTreeSet.new() }
+    for row in rows {
+        for id in row.mixed { seen.compare_occupant(row.province, id, save, mut report)? }
+        let naval = oracle.numbers_of(row.naval.len(), { at => row.naval[at] })
+        let label = "ProvinceUnitOrder ${row.province} naval membership"
+        if forces_in.get_view(row.province) is .Some(own) { report.check_set(label, naval, own) } else { report.check_set(label, naval, nobody) }
+        if naval.len() != row.naval.len() { fail oracle.invalid("duplicate naval province occupant") }
+    }
+    report.check_set("ProvinceUnitOrder located division census", seen.divisions, divisions)
+    report.check_set("ProvinceUnitOrder located task-force census", seen.forces, forces)
+    report.check_set("ProvinceUnitOrder located railway-gun census", seen.guns, guns)
+    report.compared("ProvinceUnitOrder", rows.len())
+    report.limitation(
+        "The province writer omits occupant arrays; the unit writer saves location but no province insertion ordinal. Country unit serialization order is not an independent witness of the current province order. Membership/location are checked; mixed/naval ordinals remain unverified",
+        "ProvinceUnitOrder order"
+    )
+}
+priv struct Seen { divisions: std.BTreeSet<u64>, forces: std.BTreeSet<u64>, guns: std.BTreeSet<u64> }
+priv fn Seen.compare_occupant(mut seen: Seen, province: u32, id: u64, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    if save.divisions.get_view(id) is .Some(division) {
+        if !seen.divisions.insert(id) { fail oracle.invalid("division repeated in province mixed roster") }
+        report.check({ => "ProvinceUnitOrder $id division location" }, Option.Some(province), division.province)
+    } else if save.task_forces.get_view(id) is .Some(force) {
+        if !seen.forces.insert(id) { fail oracle.invalid("task force repeated in province mixed roster") }
+        report.check({ => "ProvinceUnitOrder $id task location" }, Option.Some(province), force.province)
+    } else if save.railway_guns.get_view(id) is .Some(gun) {
+        if !seen.guns.insert(id) { fail oracle.invalid("railway gun repeated in province mixed roster") }
+        report.check({ => "ProvinceUnitOrder $id railway gun location" }, Option.Some(province), gun.province)
+    } else { report.difference("ProvinceUnitOrder $id mixed occupant", "present", "no saved division, task force or railway gun") }
+}
+
+/// How the save writes the role and the size of a portrait.
+priv const ROLES: [str; 6] = ["civilian", "army", "navy", "air", "operative", "scientist"]
+priv const SIZES: [str; 2] = ["small", "large"]
+/// The kind in the handle of a character.
+priv const CHARACTER: u32 = 73
+impl oracle.Debug for content.save.characters.Portrait {
+    fn debug(value: Self, mut out: str) { out.push("Portrait { category: ${oracle.debugged(value.category)}, size: ${oracle.debugged(value.size)}, identity: ${oracle.debugged(value.identity)} }") }
+}
+priv fn compare_characters(captured: oracle.Captured, saved: content.save.characters.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CharacterPortraitRow> = captured.frame.complete()?
+    let .Some(manager) = oracle.there(saved.manager) else { fail oracle.invalid("save lacks character manager") }
+    let expected: std.BTreeSet<u64> = std.BTreeSet.new()
+    manager.characters.for_each { id, _ => let _ = expected.insert(id >> 32) }
+    report.check_set("CharacterPortraits character census", oracle.numbers_of(rows.len(), { at => rows[at].character.to_u64() }), expected)
+    for row in rows {
+        let .Some(character) = manager.characters.get_view(oracle.handle(CHARACTER, row.character)) else { continue }
+        let .Some(portraits) = oracle.there(character.portraits) else { fail oracle.invalid("character save lacks portrait holder") }
+        let projected: Vec<content.save.characters.Portrait> = Vec.with_capacity(row.portraits.len())
+        for portrait in row.portraits { projected.push(written(portrait)?) }
+        report.check({ => "CharacterPortraits ${row.character} ordered identities" }, projected.view_of(), portraits.view_of())
+    }
+    report.compared("CharacterPortraits", rows.len())
+    report.limitation(
+        "The portrait writers serialize category, size and the identity string for kinds0/1; the set byte and kind distinction are not serialized. Text identity comparison ends at embedded NUL; trailing resource/cache pointers are not part of the contract",
+        "CharacterPortraits descriptor"
+    )
+}
+/// A portrait as the save has it.
+priv fn written(portrait: record.tables.domains.presentation.CharacterPortrait) -> content.save.characters.Portrait fails { record.Invalid } {
+    if portrait.category.to_u64() >= ROLES.len() { fail oracle.invalid("portrait category outside serializer mapping") }
+    if portrait.size.to_u64() >= SIZES.len() { fail oracle.invalid("portrait size outside serializer mapping") }
+    if portrait.kind > 1 { fail oracle.invalid("portrait kind has no serialized scalar") }
+    content.save.characters.Portrait { category: std.bytes.of_str(ROLES[portrait.category.to_u64()]), size: std.bytes.of_str(SIZES[portrait.size.to_u64()]), identity: content.parser.c_string(portrait.identity).to_vec() }
+}
+
+/// Whether `actual` are the leaders of the headquarters of this hour. `label` names the table they come from. Who: also
+/// `oracle.rest.pass_inputs`.
+pub fn compare_hq_leaders(captured: oracle.Captured, save: content.save.Save, label: str, actual: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    let recorded: std.BTreeSet<u64> = std.BTreeSet.new()
+    for group in groups { if group.hq_provider != 0 && group.leader != 0 { let _ = recorded.insert(group.leader) } }
+    report.check_set("$label HQ census", actual, recorded)
+    let .Some(countries) = oracle.there(save.naval_history.theatre_countries) else { fail oracle.invalid("save lacks theatre countries for HQ portrait scope") }
+    let leaders: std.BTreeSet<u64> = std.BTreeSet.new()
+    countries.for_each { _, country =>
+        for theatre in country.land {
+            for group in theatre.definitions { if (group.leader_unit ?? 0) != 0 && (group.leader ?? 0) != 0 { let _ = leaders.insert(group.leader ?? 0) } }
+        }
+    }
+    leaders.for_each { leader => report.check({ => "$label $leader saved HQ leader" }, actual.contains(leader), true) }
+}
+priv fn compare_leaders(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.LeaderPortraitRow> = captured.frame.complete()?
+    compare_hq_leaders(captured, save, "LeaderPortraits", oracle.numbers_of(rows.len(), { at => rows[at].leader }), mut report)?
+    for row in rows {
+        let .Some(saved) = save.characters.portraits.get_view(row.leader) else {
+            report.limitation("HQ leader has no serialized portrait wrapper", "LeaderPortraits ${row.leader}")
+            continue
+        }
+        report.check({ => "LeaderPortraits ${row.leader} string0" }, content.parser.c_string(row.portrait_c0), saved[0].view_of())
+        report.check({ => "LeaderPortraits ${row.leader} string1" }, content.parser.c_string(row.portrait_e0), saved[1].view_of())
+        report.check({ => "LeaderPortraits ${row.leader} string2" }, content.parser.c_string(row.portrait_100), saved[2].view_of())
+    }
+    report.compared("LeaderPortraits", rows.len())
+    report.limitation(
+        "the unit-leader writer omits empty portrait_path/picture/gfx; comparison uses their proven empty-string default and text bytes through NUL. Only current HQ leaders are captured; all saved HQ leaders are required. Unsaved HQ leaders and raw character references cannot be verified by these strings",
+        "LeaderPortraits"
+    )
+}
+
+test "a portrait is written as the save has it" {
+    let portrait = record.tables.domains.presentation.CharacterPortrait { category: 1, size: 0, is_set: 1, kind: 1, identity: b"GFX_a\x00b".to_vec() }
+    let saved = written(portrait)?
+    assert oracle.debugged(saved) == "Portrait { category: [97, 114, 109, 121], size: [115, 109, 97, 108, 108], identity: [71, 70, 88, 95, 97] }"
+    assert (try written(record.tables.domains.presentation.CharacterPortrait { category: 6, ..portrait.clone() })) is .Err(role) && role.why == "portrait category outside serializer mapping"
+    assert (try written(record.tables.domains.presentation.CharacterPortrait { size: 2, ..portrait.clone() })) is .Err(size) && size.why == "portrait size outside serializer mapping"
+    assert (try written(record.tables.domains.presentation.CharacterPortrait { kind: 2, ..portrait })) is .Err(kind) && kind.why == "portrait kind has no serialized scalar"
+}
+test "volunteers are held against each other for every country of either side" {
+    let (actual, expected): (std.BTreeMap<Vec<u8>, Vec<u64>>, std.BTreeMap<Vec<u8>, Vec<u64>>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    actual.insert(b"GER".to_vec(), [5, 7])
+    actual.insert(b"ITA".to_vec(), [])
+    expected.insert(b"GER".to_vec(), [7, 5])
+    expected.insert(b"SOV".to_vec(), [])
+    let report = oracle.Report.new(.None)
+    compare_sent(actual, expected, mut report)
+    assert report.scalar_checks == 3 && report.differences == ["SentVolunteers GER order: replay [5, 7], save [7, 5]"]
+}

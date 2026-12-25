@@ -1,49 +1,38 @@
 Unit Z4: pkg/collector (core, hook, world; politics and capture only as small stand-ins), apps/collector, the test game
-commit       06cd3f1d7d on blood/Z4 (the DLLs' own code; after it a merge that doesn't touch it, one count in standin.py, Z4.toml and this file)
+commit       84475459f1 on blood/Z4 (the DLLs' own code; after it only this file and controls or counts of the test)
 reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
-compiler     our patched one (stage three, 6e0d934b), on Boat, for every DLL below; the DLLs run on Windows. check of the whole tree with the
-             patched one on the last merge, with the pinned one on the merge before
-state        B1 and B2 have passed in the game (25 December, 03:47, on 94ae9a00f7: 43 checks). What changed since has run in the test's game
-             only, and has had no independent review
+compiler     our patched one, on Boat, for every DLL below; the DLLs run on Windows. check of the whole tree with the patched and the pinned one
+state        B1 and B2 have passed in the game (25 December, 03:47, on 94ae9a00f7: 43 checks). The core of 06cd3f1d7d was measured there at 11:27.
+             What changed since then, the gate above all, has run in the test's game only and has had no independent review
 
-python blood/parity/Z4/run.py, with HOI4_EXE, RUST_CLI and Z4_TRACES
-scenarios: 416 runs, 5764 PASS, 0 FAIL, 0 NOT RUN, in 2672 s           104 scenarios as built, for an old processor, with freed memory
-                                                                       overwritten, and with guard pages, one at a time
-hooks: 400 PASS, 0 FAIL, 0 NOT RUN                                     and 5 mistakes, one in each file of pkg/collector/hook, all found
-ship: 12 of 12 checks                                                  no export and no place that fails on purpose, 0 AVX instructions
-                                                                       but those that keep the game's registers; loaded into a program
-                                                                       that isn't the game it withholds all sites by name and leaves
-sites: 8 of 8 hooks have their place in hoi4.exe 1.20.2.1; of all functions in the table 1,021 can be hooked at their entry, 3 can't
-eng_day and eng_paused: hour, campaign, 439 capitals and who plays which country in the memory of a real game are those that today's app
-recorded, every read (1,771 and 3,522) at a place where today's collector read the same
+python blood/parity/Z4/run.py, with HOI4_EXE, RUST_CLI and Z4_TRACES. This computer was overfull, so not everything ran in all four variants:
+as built                 111 scenarios (106 in one run: 1533 PASS, 1 FAIL in slow-writer, a fault of the scenario, right 6 of 6 times since)
+the other variants       35 about the gate, the reader, loads and traps, and 5 heavy ones, three each: 1777 PASS and 2 FAIL in unreadable, a fault of the scenario, right 17 of 17 times since
+that fill the processor  still-batches, still-full, still-limited, still-reading, still-reading-limited: 100 PASS, 0 FAIL; still-gate below
+                                                                       once each, as built: one minute at a time was the rule of the day
+hooks: not repeated, pkg/collector/hook hasn't changed since 06cd3f1d7d
+ship: each finished DLL of the game's folder went through the same checks (below)
+sites: 8 of 8 hooks have their place in hoi4.exe 1.20.2.1; the traces eng_day and eng_paused say what today's app recorded, as before
 
-controls: 89 of 115 fail as they must, 0 don't                         36 of them on 38020d4083, 70 on 06cd3f1d7d, some on both, and 3 beside them; the round
-                                                                       over all was ended after 70 lines (long runs were called off).
-             Not repeated in this round: asks-every-thread, asks-for-the-world-first, counts-no-exceptions, counts-out-early,
-             counts-the-backlog-as-lost, forgets-who-sleeps-inside, forgets-who-slept, hides-an-unread-world, leaves-the-counter-asked,
-             leaves-the-hour-under-way, looks-at-every-stack, looks-without-raising, names-no-hour, names-the-last-hour, never-asks-again,
-             praises-an-empty-recording, sees-a-batch-that-went, takes-a-shared-page-for-open, takes-any-dll, takes-any-game,
-             takes-damage-for-a-cut, takes-everyone-for-asleep, takes-open-for-closed, tells-no-witness, trusts-an-old-look, waits-for-its-turn.
-             They failed as they must in the rounds before it
-The reviewer's own scenarios (review.cpp) with the new DLL: r-late-out, r-late-then-busy, r-hour, r-hour-late, r-many, r-twenty, r-quick,
-r-storm, r-calls under three times the load: all pass. r-hammer with its 60 rounds didn't end in 200 s; 8 rounds pass, two times each with
-the old and the new DLL, as slow with one as with the other
+controls: 33 of 126 played on this round's core, all fail as they must; each of the 126 finds its place in the sources
+             played: a-load-takes-what-was-read, counts-from-the-first-try, counts-loads-as-hours, forgets-who-waits, gives-writers-no-time, holds-the-game-until-told, keeps-handle, keeps-the-gate-shut, keeps-the-reader-fast, knows-of-no-reading, leaves-before-it-is-told, leaves-it-to-the-first, looks-again-and-again, lowers-before-it-opens, lowers-the-reader, misses-the-loaded-world, no-look-at-writers, opens-another-gate, opens-whatever-is-shut, raises-the-game, raises-whoever-shuts-it, reads-halfway, shuts-it-while-told, sleeps-among-the-others, takes-one-gate-for-another, takes-one-wait-for-another, takes-too-early, trusts-one-reading, waits-by-address, waits-for-a-batch, waits-for-ever, wants-every-family, writes-over-an-hour
+             The others failed as they must in the rounds before
 
-the game run: 23 of 23 checks of game.py that need no game
-the stand-in: 31 checks PASS; 16 of 16 controls                          all nine steps, and what must stop them; also today's own recorder
-                                                                       and the DLL of the build below that only looks. In the first round one
-                                                                       check failed because it expected 8 handovers to the computer and the
-                                                                       script makes 9; the count is right now and that case ran again
+the game run: 25 of 25 checks of game.py that need no game; with one Windows job for all games, as it was, they end with "Access is denied"
+pace.py check: 13 of 13
+the stand-in: 14 of 14 checks of the cases that this round touched (measured, everything, real with the DLLs below, missing)
 
-THE GATE ON A COMPUTER WITH THREE TIMES MORE TO DO THAN IT CAN, runs of 30 s (still-gate)
-one who always has a processor waited at the longest   94ae9a00f7: 233, 315, 337 ms, more than 20 ms 5 to 12 times a run
-                                                       now: 7, 11, 9 ms; in the four variants 3, 14, 11 and 41 ms, more than 20 ms once in
-                                                       those seven runs
-the longest wait with the way back to a processor      94ae9a00f7: 233, 326, 358 ms      now: 168, 233, 340 ms
+THE GATE ON A COMPUTER WITH THREE TIMES MORE TO DO THAN IT CAN, runs of 30 s (still-gate): how long one who always has a processor waited at the longest
+06cd3f1d7d and the morning's core, 9 runs    1.0, 2.4, 3.0, 3.3, 13.3, 18.0, 22.3, 23.8, 165.6 ms
+the game's thread not raised, 27 runs        2.9 to 56.5 ms in 24 of them; 234.3, 247.3 and 712.2 ms in one each
+and waiting by events, 1 run                 61.6 ms, above 20 ms once in 1,954 calls (played once: one minute at a time)
+still-steps is the proof: with the wait by address the others stay asleep when a thread is stopped behind step 197 of its way to sleep; with events
+at none of 300 steps
+still-batches: the batches were proven in 1 of 4 attaches, now in 4 of 4. crowded: 2 of 10 plays wrong before, 0 of 20 after
 WHAT A HOOKED CALL COSTS, before and now in turn, five rounds, on a full computer; the ratio of the middles
 an event 64.7 and 60.5 ns, 0.94; a marked row 33.8 and 29.1 ns, 0.86; a change with an event 89.1 and 90.6 ns, 1.02; a batch 3.7 and 3.9 ns, 1.05.
 With four threads at once: 356 and 362 ns, 1.02; 27.2 and 29.8 ns, 1.10; 440 and 446 ns, 1.01; 11.2 and 12.9 ns, 1.15. The rounds of both overlap.
-An hour costs three system calls more, for the thread that shuts the gate. Today's collector runs in nothing but the game, so there is no
+An hour costs the thread that plays the hours two system calls, to shut an event and to wake the reader. Today's collector runs in nothing but the game, so there is no
 ratio to Rust for these; the bytes of its taps and its way of stopping the threads are compared (hooks)
 
 HOW LONG THE GAME STANDS STILL while hooks are placed, on a computer whose processor was full all the time
@@ -56,16 +45,30 @@ the same job, three times more to do, two threads that never sleep, 3 tries in t
 the same with the processor 55 % busy: 0.41 and 1.2 ms. Never timed on an idle computer
 today's collector in the real game, by its own count in two runs of Z6: 9.5 and 16.6 ms, all its families in one stop
 
-THE DLLS FOR THE NEXT GAME RUN, built from 06cd3f1d7d into L:/battleplan-blood/captures/z4/fourth, for any processor, each finished file looked
+THE DLLS FOR THE NEXT GAME RUNS, built from 84475459f1 into L:/battleplan-blood/captures/z4/fifth, for any processor, each finished file looked
 over (AVX, exports, loaded into a program that isn't the game)
-few         32989bea7d5e30143e2f935eeb232c811cd4bfe67eea063b5ef98b441f502bc7
-ship        6413ddaf7c7cb7e211d287ac5b5a53b23efc37e0086925e4c6ce6eb43e7a6510
-rehearsal   76bb6c94b6e216ad1d02661506fbc0f251f79cf159c591a6bd57ea02e870992e
+few         80df6711bcb4b191835642903055423be05016d524f59513d16ae3875ac68bde
+ship        f22dc4db160d3c144f7028d0af58e9a69828b4cde9585ad9ce57ef139031cee5
+rehearsal   a6eb74cb829c1b53c9d8b0490311e1ccde148da4f9d825f33ddaadcc664e00a8
 
 TESTS
-blood test pkg/collector on Windows: executed=11 passed=11, also with --guard and with BLOOD_RT_SCRUB=1. Slots, hooks and the DLL are
-for Windows only, so Linux checks and lints them and can't run them.
-tools/blood/pieces_test.py: 8 pass; tools/check_comments_test.py: 12 pass; tools/blood_test.py: 27 pass
+blood test pkg/collector on Boat: executed=64 passed=64 (K1's among them)
+tools/blood/pieces_test.py, tools/check_comments_test.py, tools/blood_test.py: not touched
+
+FOUND IN THE ROUND OF 25 DECEMBER, 09:00 TO THE AFTERNOON, AND REPAIRED
+- Nobody but the reading keeps the game waiting any more: the gate opens before anything is told (tell-writes, tell-load, tell-next, tell-held,
+  held-load, tell-stop, trap-tell, trap-tell-held; holds-the-game-until-told, a-load-takes-what-was-read, shuts-it-while-told, waits-for-a-batch,
+  writes-over-an-hour, opens-whatever-is-shut, leaves-before-it-is-told).
+- The wait by address: one thread that lost its processor on its way to sleep kept all others at the open gate asleep (still-steps; waits-by-address).
+- The look for calls under way kept threads in their batch, so every capture held the game (still-batches; looks-again-and-again).
+- A stop could leave the game's thread at the highest priority. Since that afternoon nobody raises it at all (still-closing, still-lost, held;
+  raises-whoever-shuts-it, raises-the-game, sleeps-among-the-others, leaves-it-to-the-first).
+- The patience for calls under way and the one for somebody in the way were one (still-call-then-inside; takes-one-wait-for-another).
+- Families that the recorder doesn't want were placed all the same (files; wants-every-family). A hook that doesn't wait at the gate can ask whether
+  somebody reads, and gets the number of that closing (images; knows-of-no-reading).
+- game.py: a Windows job refuses the next program for a while after its programs were ended; each game has a job of its own, and a stop names its step
+  (stand-in: missing). tools/game-clock.ps1: a clock that was just ending hid why a launch had failed.
+- pace.py noticed the end of a stretch up to two hours of the game late on a full computer (stand-in: measured).
 
 FOUND BY THE REVIEWS, AND REPAIRED (each with a scenario, a control or a case of the stand-in)
 - An hour that ended while a world was asked for was recorded twice, with 2^64-1 lost hours (double-world).

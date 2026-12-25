@@ -1,0 +1,14 @@
+{
+ "about": "What Faction Strength counts of the factories is switched in its settings, side by side, and is kept",
+ "from": ["acceptance.rs faction_strength_factory_count_switches_in_place_and_keeps_the_choice"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["faction-strength/race"]}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Configure Faction Strength"}, 3, {"press": "Built"}, 3, "settle"],
+   "so": [
+    "left = box(it, 'Available', 'RadioButton')",
+    "right = box(it, 'Built', 'RadioButton')",
+    "left[1] == right[1] and left[2] <= right[0]",
+    "read_json(config + '/pages.json').document.pages[0].layouts[0].placements[0].options['count'] == {'Choice': 'built'}"]}
+ ]
+}

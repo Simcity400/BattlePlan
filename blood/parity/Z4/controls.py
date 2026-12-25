@@ -240,8 +240,8 @@ CONTROLS = {
         ("hook/publication.blood", "            if Stand.may_change() == 0 { return .TooLong }\n", "            let _ = Stand.may_change()\n")]),
     "keeps-them-raised": ("still-full", "each thread has its own priority again", "whoever was raised to answer stays raised", [
         ("native/stand.c", "        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);\n", "")]),
-    "stops-again-at-once": ("busy-family", "the game loses no more than a hundredth of its time", "a try that failed is made again after a millisecond", [
-        ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1)", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1)")]),
+    "stops-again-at-once": ("busy-family", "the game runs a hundred times as long as it stood", "a try that failed is made again after a millisecond", [
+        ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1,", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1,")]),
     "looks-at-every-stack": ("still-asleep", "who sleeps needn't say where he stands", "who sleeps has to say where he stands before the hooks count", [
         ("unseen.blood", "    if sleeps_elsewhere(thread, w, crowd) { return", "    if sleeps_elsewhere(thread, w, crowd) && w.ours.begin == 0 { return")]),
     "forgets-who-sleeps-inside": ("straggler", "its half-done change was never read", "a sleeping thread is in no hooked function, whatever its stack says", [
@@ -260,6 +260,38 @@ CONTROLS = {
         ("native/files.c", "__declspec(thread) i64 core_attempted_hour = NO_HOUR;", "i64 core_attempted_hour = NO_HOUR;"),
         ("native/ledger.c", "        core_attempted_hour = NO_HOUR;\n", ""),
         ("native/gate.c", "        core_attempted_hour = NO_HOUR;\n", "")]),
+    "trusts-the-flush": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a flush that does nothing is taken for one that works", [
+        ("native/gate.c", "        is_felt = times == FLUSHES;\n", "        is_felt = 1 + 0 * times;\n")]),
+    "writers-dont-fence": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer finishes his stores only when he comes back from the gate", [
+        ("native/shells.c", "    if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic", "    if (depth == 0 && inside == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic")]),
+    "fences-too-late": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer looks at the gate first and finishes his stores then", [
+        ("native/shells.c", "    tell_inside(t, depth, deeper);\n    while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {", "    u32 shut = depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire);\n    atomic_signal_fence(memory_order_seq_cst);\n    tell_inside(t, depth, deeper);\n    for (; shut; shut = atomic_load_explicit(&core_gate, memory_order_acquire)) {")]),
+    "takes-the-answer-the-wrong-way": ("cold-unfelt", "the collector has found that out", "a flush that is felt is taken for one that isn't, and the other way round", [
+        ("native/gate.c", "    if (flush_is_felt()) atomic_store(&core_fences, 0);\n", "    if (!flush_is_felt()) atomic_store(&core_fences, 0);\n")]),
+    "says-nothing-of-the-fence": ("cold-unfelt", "the collector has found that out", "the status says always that no writer finishes his own stores", [
+        ("status.blood", "writers_fence: gate.fences != 0\n", "writers_fence: gate.fences > 1\n")]),
+    "counts-no-cores": ("cores", "the crew knows how many cores there are", "the crew is started before anybody has read the cores", [
+        ("native/cores.c", "    core_cores_read();\n    *processors = 0;\n", "    *processors = 0;\n")]),
+    "asks-the-longest": ("still-untold", "one who doesn't answer for long is not waited for", "whoever is silent for seconds counts for all of them", [
+        ("hook/publication.blood", "std.num.min(one, most)", "one")]),
+    "looks-too-seldom": ("still-comes-and-goes", "somebody who comes and goes is not taken for one who stays", "the game runs a hundred times as long as it stood, however few looks fit into five seconds then", [
+        ("hookup.blood", "longest_for_somebody(p) / TRIES", "longest_for_somebody(p)")]),
+    "forgets-a-late-stop": ("still-together", "get twice the time after each stop that was too short", "a stop that was too short isn't followed by a longer one", [
+        ("native/stand.c", "if (atomic_load(&untold)) hooks_need(", "if (atomic_load(&untold) && !hooks_is_late()) hooks_need(")]),
+    "gives-the-silent-more-time": ("still-untold", "one who doesn't answer for long is not waited for", "a stop is followed by a longer one though only one thread kept silent", [
+        ("native/stand.c", "waited_for_one(second.QuadPart) ? 0 : ", "waited_for_one(second.QuadPart) == 2 ? 0 : ")]),
+    "learns-anew-each-time": ("still-together", "what the stops of the beginning have shown still holds at the end", "each change of hooks begins with the short time again", [
+        ("native/stand.c", "{ stood = (Stood){0}; }", "{ stood = (Stood){0}; needed = 0; }")]),
+    "lets-them-wait-at-the-end": ("still-late-out", "somebody waits for the end", "after a stop that took too long the game runs a hundred times as long, though somebody waits for the end", [
+        ("hookup.blood", "priv const LONGEST_PAUSE_MS: u64 = 1000", "priv const LONGEST_PAUSE_MS: u64 = 5000")]),
+    "never-strikes-ours-off": ("still-namesake", "it is a thread of the game all the same", "a thread of ours that has ended stays on the list of those that needn't stop, and a thread of the game has its number", [
+        ("native/stand.c", "if (atomic_load(&ours[i]) == GetCurrentThreadId()) atomic_store(&ours[i], 0); }", "if (atomic_load(&ours[i]) == 1) atomic_store(&ours[i], 0); }")]),
+    "looks-past-our-own": ("still-ours-inside", "as long as it stands in the DLL that stays", "the look whether anybody is in the DLL leaves our own threads out", [
+        ("hook/publication.blood", "(round.purpose != .Look && Stand.is_ours(id) != 0)", "Stand.is_ours(id) != 0")]),
+    "comes-back-without-a-fence": ("still-fences", "each time he has finished his own stores before he looks at the gate", "a writer that comes back from the gate looks at it before his stores are through", [
+        ("native/shells.c", "        core_wait_at_gate();\n        tell_inside(t, depth, deeper);\n", "        core_wait_at_gate();\n        tell_inside(t, 1, deeper);\n")]),
+    "stops-only-for-two-ticks": ("still-untold", "all hooks are placed", "where nobody tells who sleeps a stop gets no more time than elsewhere", [
+        ("native/stand.c", "atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual;", "usual;")]),
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
         ("native/files.c", "        if (!at && core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "holds-the-game-until-told": ("tell-writes", "the gate is open", "the gate opens only when the hour is told", [

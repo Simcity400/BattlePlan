@@ -346,6 +346,35 @@ test "doctrines: folders, tracks, milestones and rewards" {
         assert reward.mastery == 10_000_000 && content.politics.said(reward.tactics) == "second_tactic" && content.politics.script(reward.benefits.effects) == "give_points=1"
     }
 }
+/// The bonuses as a short text, `!` behind those that count at once.
+priv fn helped(bonuses: [content.script.modifiers.EquipmentBonus]) -> str {
+    let parts: Vec<str> = []
+    for bonus in bonuses {
+        let mark = if bonus.instant { "!" } else { "" }
+        let values = std.text.join(["${one.name}=${one.value}" for one in bonus.values], " ")
+        parts.push("${bonus.equipment}$mark($values)")
+    }
+    std.text.join(parts, " ")
+}
+test "a doctrine, its milestones and its rewards help single pieces of equipment, a track helps none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [
+            ("common/doctrines/folders/a.txt", FOLDERS), ("common/doctrines/tracks/a.txt", "made_track = { name = TRACK equipment_bonus = { made_tank = { made_speed = 1 } } }")
+            ("common/doctrines/grand_doctrines/a.txt", "made_grand = { folder = Land_Folder equipment_bonus = { Made_Tank = { made_speed = 0.1 instant = yes } armor = { made_armor = 0.2 } } made_mod = 1 milestones = { { required_progress = 1 equipment_bonus = { made_gun = { made_speed = -0.5 } } } } }")
+            ("common/doctrines/subdoctrines/a.txt", "made_sub = { equipment_bonus = { made_tank = { made_speed = 0.3 } } equipment_bonus = { made_tank = { made_speed = 0.4 } } rewards = { made_reward = { equipment_bonus = { made_tank = { nothing = 1 } } } } }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let database = content.military.doctrines.read(mount.layers(), names_with_units()?, content.names.equipment.Database.new())?
+        let grand = content.politics.seen(database.tactic_sources.grand.get_view(content.parser.Token.c_str("made_grand")))?
+        assert helped(grand.benefits.equipment) == "Made_Tank!(made_speed=10000) armor(made_armor=20000)" && content.politics.amounts(grand.benefits.modifiers) == "made_mod=100000"
+        assert helped(grand.milestone_benefits[0].1.equipment) == "made_gun(made_speed=-50000)"
+        let sub = content.politics.seen(database.tactic_sources.sub.get_view(content.parser.Token.c_str("made_sub")))?
+        assert helped(sub.benefits.equipment) == "made_tank(made_speed=30000) made_tank(made_speed=40000)" && helped(sub.rewards[0].benefits.equipment) == "made_tank(nothing=100000)"
+        assert !std.text.join(database.notes, " ").contains("equipment_bonus")
+    }
+}
 
 priv const TANKS: str = "equipments = { made_tank = { is_archetype = yes type = armor } made_tank_1 = { archetype = made_tank } made_tank_2 = { archetype = made_tank } made_tank_3 = { archetype = made_tank } }"
 priv const TECHNOLOGIES: str = r#"technologies = {
@@ -490,12 +519,12 @@ test "a technology with one child has the child's name" {
 
 priv const FIELDS: [(str, str, str, str, str); 24] = [
     ("folders", "common/doctrines/folders", "own = {", "}", "value: sound ledger ledger_gfx tab_gfx color_frame trigger: allowed other: name nothing")
-    ("doctrines", "common/doctrines/tracks", "own = {", "}", "value: icon progress_type background icon_frame background_offset trigger: active block: mastery Made_Crew other: name nothing")
+    ("doctrines", "common/doctrines/tracks", "own = {", "}", "value: icon progress_type background icon_frame background_offset trigger: active block: mastery Made_Crew other: name equipment_bonus nothing")
     ("doctrines", "common/doctrines/tracks", "own = { mastery = {", "} }", "value: multiplier other: categories equipment sub_units nothing")
-    ("doctrines", "common/doctrines/grand_doctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic folder max_track_rows max_track_columns made_mod trigger: visible available block: ai_will_do effect modifier Made_Crew other: description milestones tracks")
-    ("doctrines", "common/doctrines/grand_doctrines", "own = { milestones = { {", "} } }", "value: required_progress enable_tactic made_mod block: effect modifier Made_Crew")
-    ("doctrines", "common/doctrines/subdoctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic reward_gfx allow_in_multiple_tracks trigger: visible available block: ai_will_do effect modifier mastery rewards other: description track xor")
-    ("doctrines", "common/doctrines/subdoctrines", "own = { rewards = { made_reward = {", "} } }", "value: mastery enable_tactic block: effect modifier")
+    ("doctrines", "common/doctrines/grand_doctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic folder max_track_rows max_track_columns made_mod trigger: visible available block: ai_will_do effect modifier equipment_bonus Made_Crew other: description milestones tracks")
+    ("doctrines", "common/doctrines/grand_doctrines", "own = { milestones = { {", "} } }", "value: required_progress enable_tactic made_mod block: effect modifier equipment_bonus Made_Crew")
+    ("doctrines", "common/doctrines/subdoctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic reward_gfx allow_in_multiple_tracks trigger: visible available block: ai_will_do effect modifier equipment_bonus mastery rewards other: description track xor")
+    ("doctrines", "common/doctrines/subdoctrines", "own = { rewards = { made_reward = {", "} } }", "value: mastery enable_tactic block: effect modifier equipment_bonus")
     ("organisations", "common/military_industrial_organization/organizations", "own = {", "}", "value: name background icon include research_bonus task_capacity xp_research_type trigger: allowed available visible effect: on_design_team_assigned_to_tech on_design_team_assigned_to_variant on_industrial_manufacturer_assigned on_tech_research_cancelled on_tech_research_completed on_industrial_manufacturer_unassigned block: trait add_trait override_trait initial_trait tree_header_text ai_will_do list: remove_trait delete_included_values other: equipment_type research_categories nothing")
     ("organisations", "common/military_industrial_organization/organizations", "own = { trait = { token = t", "} }", "value: name icon relative_position_id trigger: available visible effect: on_complete block: parent equipment_bonus production_bonus organization_modifier ai_will_do list: any_parent all_parents mutually_exclusive delete_included_values other: special_trait_background position limit_to_equipment_type nothing")
     ("templates", "common/military_industrial_organization/organizations", "own = {", "}", "value: include name trigger: visible block: initial_trait list: delete_included_values other: nothing")

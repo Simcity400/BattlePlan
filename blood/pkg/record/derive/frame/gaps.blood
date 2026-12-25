@@ -6,11 +6,14 @@ namespace record.derive
 pub fn Held.gaps(held: Held) -> Vec<(str, u64)> {
     let described = held.table.columns()
     let gaps: Vec<(str, u64)> = []
+    let reach: u64 = 0
+    for place in held.places { reach = std.num.max(reach, place.to_u64() + 1) }
     for column in 0..held.columns.len() {
         if held.mask >> column & 1 == 0 { continue }
         let plane: view record.file.Plane = held.columns[column]
         // The supply of a division is the only value whose lack is written down, as one without bytes.
         let is_written = held.table == .DivisionStatus && described[column].name == "supply"
+        if !is_written && plane.len() >= reach && !lacks_any(plane.states) { continue }
         let count: u64 = 0
         for place in held.places {
             let row = place.to_u64()
@@ -19,4 +22,12 @@ pub fn Held.gaps(held: Held) -> Vec<(str, u64)> {
         if count > 0 { gaps.push((described[column].name.clone(), count)) }
     }
     gaps
+}
+
+/// Whether one of the cells holds neither a value nor a reason why there is none. It looks at all of them, because without a way out
+/// the compiler takes many at once.
+priv fn lacks_any(states: [record.file.State]) -> bool {
+    let lacks: u8 = 0
+    for state in states { lacks |= if state.carries() { 0u8 } else { 1u8 } }
+    lacks != 0
 }

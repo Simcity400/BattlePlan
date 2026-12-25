@@ -23,8 +23,8 @@ pub fn mutate_sections(path: str, seed: u64, rounds: u64) -> std.bytes.Bytes nee
         for _ in 0..rounds {
             if extent.codec == .Lz4 || extent.codec == .Zstd {
                 let damaged = mutations.damage(stored)
-                mutations.count((try unpacker.unpack(extent.codec, damaged.clone(), extent.raw)) is .Ok(_))
-                mutations.count((try own.unpack(extent.codec, move damaged, extent.raw)) is .Ok(_))
+                mutations.count((try unpacker.unpack(extent.codec, damaged, extent.raw)) is .Ok(_))
+                mutations.count((try own.unpack(extent.codec, damaged, extent.raw)) is .Ok(_))
             }
             let damaged = mutations.damage(raw)
             mutations.count((try record.file.read_alone(damaged, container.coding())) is .Ok(_))

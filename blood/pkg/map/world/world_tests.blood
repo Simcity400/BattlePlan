@@ -91,6 +91,23 @@ test "a cutoff that nobody can read bounds nothing, and of two rules the higher 
     }
 }
 
+test "the looks take the signs of supply from the visual mods, all or none, and the rules of a battle from the recording" {
+    provide { lua.Native } {
+        let battle = "NMilitary = { BASE_CHANCE_TO_AVOID_HIT = 90, CHANCE_TO_AVOID_HIT_AT_NO_DEF = 60.5, LAND_COMBAT_ORG_DICE_SIZE = 4 }"
+        let signs = "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.25, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = 0.5, SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.75"
+        let recorded = rules_of("NDefines = { NGraphics = { $signs }, $battle }")?
+        let own = record.looks.Rules { supply_very_low: 25_000, supply_low: 50_000, supply_show: 75_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_050_000, organisation_die: 4 }
+        assert GraphicsRules { shown: .None, recorded }.look_rules() == .Ok(own)
+        // The visual mod's battles do not count, nor do its signs when one of them is no number.
+        let shown = rules_of("NDefines = { NGraphics = { SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.1, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = 0.2, SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.3 }, NMilitary = { LAND_COMBAT_ORG_DICE_SIZE = 9 } }")?
+        assert GraphicsRules { shown: .Some(shown), recorded }.look_rules() == .Ok(record.looks.Rules { supply_very_low: 10_000, supply_low: 20_000, supply_show: 30_000, ..own })
+        let torn = rules_of("NDefines = { NGraphics = { SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD = 0.1, SUPPLY_UNIT_COUNTER_LOW_THRESHOLD = \"none\", SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD = 0.3 } }")?
+        assert GraphicsRules { shown: .Some(torn), recorded }.look_rules() == .Ok(own)
+        let lacking = rules_of("NDefines = { NGraphics = { $signs } }")?
+        assert GraphicsRules { shown: .None, recorded: lacking }.look_rules() is .Err(why) && why.contains("BASE_CHANCE_TO_AVOID_HIT")
+    }
+}
+
 test "without a way for units the map says so" {
     let found = Found { no_movement: .Some("NDefines.NNavy.X is not a number") }
     assert found.movement_note() == .Some("Unit movement is unavailable for this content: NDefines.NNavy.X is not a number. Moving units stand at their province, and no route point or ETA is drawn.")

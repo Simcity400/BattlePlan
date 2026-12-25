@@ -1,0 +1,10 @@
+# table	a word of its line or of a row	why ours may differ
+DivisionPanelSources	reason: ours x Rust x68656c64	in the first hour today's app leaves out what designs give a division, until its own hook has vouched for the design (panel_sources.rs:1478); ours reads it at once
+AirTransferInputs	only Rust	in the first hour today's app can't say yet who is on the way to a base (air/transfers.rs) and tells each wing without its place; ours has read the lists, and nobody is on the way
+ShipModels	air_capacity_kind: ours 1 Rust none	in the first hour today's app leaves the kind of a carrier's aircraft out until its hook has vouched (ship-models/air_capacity.rs)
+StateResourceInputs	recruitment_factor	in the first hour today's app leaves the recruits out until its hook has vouched (raid_state_inputs.rs:292)
+OrdersGroupCounterInputs	template_context: ours x0100 Rust x00	in the first hour of an army today's app leaves its headquarters out until its hook has vouched (group_counters.rs)
+EquipmentAvailability	country convoy pool	bugs-found.md 23: today's app compares a country's number with its address and refuses every pool; it stops there, so the trace has nothing more to compare
+ResearchTechnologies	progress_raw	bugs-found.md 51, seen here: from midnight on today's app carries yesterday's progress of the countries whose turn it is; the trace has today's, which the app itself has read by then for another table
+DesignOrganisationLiveness	certificate unavailable	at one hour today's app gives the table up because its hooks vouch for nothing; ours reads on, and the rows are those of the app's next hour
+ConstructionLineOutput	completion	not proved: the trace hasn't got what the game's function answered (its hook marks no way back), so ours takes it that the building isn't finished

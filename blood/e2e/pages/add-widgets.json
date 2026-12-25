@@ -1,0 +1,23 @@
+{
+ "about": "The dialog that adds widgets: as a list, as a gallery in two and three columns, searched, with nothing found",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "Adding", "--no-settle"],
+  ["app", "page", "Adding", "--timeout", "120"],
+  ["app", "click", "Edit Layout"],
+  ["app", "click", "Add Widget"],
+  {"keep": "list"},
+  ["app", "settings", "--set", "catalogue.look=Gallery"],
+  {"keep": "gallery-two"},
+  ["app", "settings", "--set", "catalogue.columns=Three"],
+  {"keep": "gallery-three"},
+  ["app", "click", "Search"],
+  ["app", "type", "fuel"],
+  {"keep": "searched"},
+  ["app", "type", "zzzz"],
+  {"keep": "nothing-found"}
+ ]
+}

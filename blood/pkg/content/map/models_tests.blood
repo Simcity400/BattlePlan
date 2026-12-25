@@ -154,6 +154,18 @@ test "entities: what a clone takes over, and the model that is shown in the end"
         assert material.diffuse == "other.dds" && material.shader == .Some("Made") && definition.material("hull", part).diffuse == "body_d.dds"
     }
 }
+test "a state whose text is cut within a letter is told, and what it does at a hit or a miss is not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-models")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // The game keeps 255 bytes, so the last letter loses its second one.
+        let long = ""
+        for _ in 0..254 { long.push("a") }
+        let roster = roster_of(folder.path(), "entity = { name = cut state = { name = idle animation = \"${long}é\" } } entity = { name = gun state = { name = fire animation = shot game_data = { hitmiss_effect = { time = 0.5 type = hit } } } }")?
+        assert roster.logged.contains("cut in gfx/entities/a.asset: state \"idle\" is unsupported: state animation native 255-byte text is not UTF-8")
+        assert roster.has_entity("gun") && !std.text.join(roster.logged, " ").contains("gun in gfx/entities/a.asset: state")
+    }
+}
 /// The movement of several with one name is the last whose file is one, and these files are no facts that the piece's key would name.
 test "models from an earlier opening are made anew when a file of a movement comes" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {

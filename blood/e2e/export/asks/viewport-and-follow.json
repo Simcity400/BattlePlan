@@ -1,0 +1,27 @@
+{
+ "about": "A map picture whose crop is drawn on a view of its own size, a film that follows the land or the front of a named country, and what these refuse: a country that nobody follows, one that isn't there, a view that is no size. No Rust test gives --viewport or --country",
+ "from": [],
+ "folders": {"world": "map-world"},
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  {"for": "view", "in": [["whole", []], ["small", ["--viewport", "640x360"]], ["wide", ["--viewport", "1280x360"]]], "do": [
+    [["render", "$(world)/map.battleplan", "--target", "map", "--hour", "24", "--camera", "32,32,120", "--crop", "0.25,0.25,0.5,0.5", "--size", "640x360", "--out", "$(run)/$(view[0]).png", "--data", "$(run)/profile", "$*(view[1])"],
+      "it.size == [640, 360] and size_of(it.path) == [640, 360]"]]},
+  {"check": [
+    "not picture(run + '/small.png') == picture(run + '/wide.png')"]},
+  {"for": "follow", "in": ["territory", "front"], "do": [
+    [["export", "$(world)/map.battleplan", "--target", "map", "--from", "20", "--to", "26", "--follow", "$(follow)", "--country", "ZZB", "--fps", "10", "--size", "320x180", "--out", "$(run)/$(follow).gif", "--data", "$(run)/profile"],
+      "it.format == 'gif' and it.frames == len(film(it.path)) and it.size == [320, 180]"]]},
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "20", "--to", "26", "--fps", "10", "--out", "$(run)/nobody.gif", "--data", "$(run)/profile", "--follow", "territory", "--country", "ZZB", "--framing", "20:32,32,120"],
+    "fails options.invalid",
+    "not exists(run + '/nobody.gif')"],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "20", "--to", "26", "--fps", "10", "--out", "$(run)/nobody.gif", "--data", "$(run)/profile", "--follow", "territory", "--country", "QQQ"],
+    "fails *",
+    "not exists(run + '/nobody.gif')"],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "20", "--to", "26", "--follow", "territory", "--fps", "10", "--out", "$(run)/nobody.gif", "--data", "$(run)/profile"], "fails options.invalid"],
+  [["render", "$(world)/map.battleplan", "--target", "map", "--hour", "24", "--viewport", "wide", "--out", "$(run)/nobody.png", "--data", "$(run)/profile"], "fails *", "error['class'] == 'usage'"]
+ ]
+}

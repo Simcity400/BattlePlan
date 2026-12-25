@@ -5,9 +5,10 @@ the map, and the pictures they make on the card.
     python blood/apps/parity/M9/compare.py --rust OUT/m9.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK [--dump] KIND ..
 
 KIND is WHAT:STACK, or WHAT=SOME:STACK for a part of it. WHAT is `models`, `poses` or `every`, both in one start (SOME is
-PART/PARTS), `crowds`, `pictures` or `wall`
-(SOME is the scenes, 3,15), `table` or `ways`. STACK is a user folder below --stacks; `spoilt` and `odd` are the plain game with a visual
-mod that is made here. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
+PART/PARTS, or PART/PARTS/NAME for one entity), `recorded` (PART/PARTS too: what ours reads of the recording's own entities below a visual mod,
+beside the Rust app's reading of the plain game), `crowds`, `pictures`, `glass` or `wall`
+(SOME is the scenes, 3,15), `table` or `ways`. STACK is a user folder below --stacks; `spoilt`, `odd` and `tinted` are the plain game with a
+visual mod that is made here, `few` with a mod of another kind. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
 are given. The cases of crowds and pictures are drawn from a share of the stack's models, kept as facts-STACK.txt. `--dump` keeps the pictures that differ and says how far."""
 import argparse
 import collections
@@ -118,7 +119,7 @@ def main():
         out.unlink(missing_ok=True)
         cache = args.work / f"cache-{side}"
         cache.mkdir(exist_ok=True)
-        code = run(getattr(args, side), [what, args.game.as_posix(), user.as_posix(), cache, out, *more], env, f"{what}:{stack}")
+        code = run(getattr(args, side), ["pictures" if what == "glass" else what, args.game.as_posix(), user.as_posix(), cache, out, *more], env, f"{what}:{stack}")
         return out if code == 0 and out.is_file() else None
 
     bad = lines = count = drew = 0
@@ -129,8 +130,11 @@ def main():
         user = args.stacks / stack
         if stack in mods.MADE:
             user = mods.make(args.work, args.stacks, args.game, stack)
-            env["M9_VISUAL"] = "mod/look.mod"
-        if what in ("models", "poses", "every"):
+            if stack in mods.VISUAL:
+                env["M9_VISUAL"] = "mod/look.mod"
+        plain = dict(env)
+        plain.pop("M9_VISUAL", None)
+        if what in ("models", "poses", "every", "recorded"):
             first = second = (some or "0/1").split("/")
         else:
             made = {"ways": cases.ways, "table": cases.table}.get(what)
@@ -147,20 +151,28 @@ def main():
             case = args.work / f"{what}-{hashlib.sha256(data).hexdigest()[:8]}.cases"
             case.write_bytes(data)
             first = [case]
-            if what in ("pictures", "wall"):
+            if what in ("pictures", "glass", "wall"):
                 first.append(args.work / f"{what}-{some.replace(',', '-')}-{stack}-{case.stem[-8:]}.given")
             second = list(first)
             if args.dump:
                 for side, list_ in (("rust", first), ("blood", second)):
                     (args.work / f"dump-{side}").mkdir(exist_ok=True)
                     list_.append(args.work / f"dump-{side}")
-        files = [answer(what, some, stack, user, list_, side) for side, list_ in (("rust", first), ("blood", second))]
+        if what == "recorded":
+            env, shown = plain, env
+            files = [answer("models", some, "vanilla", args.stacks / "vanilla", first, "rust")]
+            env = shown
+            files.append(answer(what, some, stack, user, second, "blood"))
+        else:
+            files = [answer(what, some, stack, user, list_, side) for side, list_ in (("rust", first), ("blood", second))]
         if None in files:
             bad += 1
             print(f"{kind}: no answer")
             continue
         texts = [file.read_text(encoding="utf-8", errors="replace") for file in files]
         left, right = map(groups, texts)
+        if what == "recorded":
+            left.pop(" said", None)
         near = 0 if os.name == "nt" else without_bounds(left, right)
         wrong = [key for key in dict.fromkeys([*left, *right]) if left.get(key) != right.get(key)]
         for key in wrong[:40]:

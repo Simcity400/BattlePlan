@@ -99,6 +99,8 @@ pub linear struct Basis {
     effects: Vec<Result<shade.Effect, str>>
     pub camera: map.base.MapDefines
     pub limits: map.layers.run.Limits
+    /// The settings that the looks of the map (`record.looks`) are for, or why nobody can tell the looks.
+    pub look_rules: Result<record.looks.Rules, str>
     pub settings: GameSettings
     /// What a person should hear about the files.
     pub warnings: Vec<str>

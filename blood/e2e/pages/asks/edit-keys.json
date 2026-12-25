@@ -1,0 +1,23 @@
+{
+ "about": "A widget is moved by arrows and made larger with Shift, and every step and every refusal is said",
+ "from": ["acceptance.rs a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and_each_refusal"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}],
+   "so": [
+    "number = [each.placement for each in it.dashboard.widgets if cell(it, each.placement).x > 0][0]",
+    "title = widget(it, number).name",
+    "probe = it"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 2, {"press": "Move or Resize “$(title)”"}, 2, {"key": "ArrowLeft"}, 2, {"snapshot": "left"}, {"key": "shift+ArrowDown"}, 2, {"snapshot": "taller"}, {"key": "Home"}, 2, {"key": "Home"}, 2, {"snapshot": "edge"}],
+   "so": [
+    "said_by = lambda seen: [part.label for part in seen.accessibility if part.role == 'Status']",
+    "place = lambda seen: cell(seen, number)",
+    "place(left).x < place(probe).x",
+    "f'Moved to {place(left).x} across, row {place(left).y + 1}' in said_by(left)",
+    "place(taller).h == place(left).h + 1",
+    "f'Now {place(taller).w} wide by {place(taller).h} rows' in said_by(taller)",
+    "place(edge).x == 0",
+    "f'“{title}” is at the left edge' in said_by(edge)"]}
+ ]
+}

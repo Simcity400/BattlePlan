@@ -1,0 +1,15 @@
+{
+ "about": "The menu of the time offers every mode, keeps open where a date is to be chosen, keeps a span of dates, and refuses one that is outside or the wrong way round",
+ "from": ["acceptance.rs the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Time"]}}}, 2, {"snapshot": "live"}, {"press": "Up To A Date"}, [2, "settle", 2], {"snapshot": "pinned"}, {"press": "Date Range"}, [2, "settle", 2], {"snapshot": "spanned"}, {"app": {"Frames": {"Set": [1, {"Time": {"Range": {"from": 4, "to": 24}}}]}}}, [2, "settle", 2], {"snapshot": "span_set"}, {"press": "Whole Campaign"}, [2, "settle", 2], {"snapshot": "whole"}, {"app": {"Frames": {"Open": [1, "Time"]}}}, 2, {"press": "From Campaign Start"}, [2, "settle", 2], {"snapshot": "back"}, {"app": {"Frames": {"Set": [1, {"Time": {"Pin": 9999}}]}}}, [2, "settle", 2], {"snapshot": "outside"}, {"app": {"Frames": {"Set": [1, {"Time": {"Range": {"from": 4, "to": 24}}}]}}}, [2, "settle", 2], {"app": {"Frames": {"Set": [1, {"Time": {"Range": {"from": 30, "to": 10}}}]}}}, [2, "settle", 2]],
+   "so": [
+    "live.popover == 1 and words(live)[words(live).index('Live'):] == ['Live', 'From Campaign Start', 'Last Year', 'Last 3 Months', 'Last Month', 'Fixed', 'Whole Campaign', 'Up To A Date', 'Date Range']",
+    "pinned.popover == 1 and on(pinned, 'Pin To Now') and spanned.popover == 1 and all(any(text.startswith(start) for text in words(spanned)) for start in ('From:', 'To:'))",
+    "widget(span_set, 1).body == 'picture' and whole.popover is None and back.popover is None",
+    "widget(outside, 1).body == 'not-recorded' and widget(outside, 1).reason == 'The pinned moment is not in this campaign'",
+    "read_json(config + '/pages.json').document.pages[0].layouts[0].placements[0].time == {'Range': {'from': 4, 'to': 24}} and widget(it, 1).body == 'picture'"]}
+ ]
+}

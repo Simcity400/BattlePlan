@@ -48,6 +48,7 @@ MISTAKES = [
     ("political_status/political_status.blood", "    touch(.PoliticalStatus, status, false, true)", "status, false", "status.wrapping_add(8), false", "Popularities/every"),
     ("political_status/political_status.blood", "    collector.observe.changes.touch_row(STRUCTURE, engine.memory", "Country.ID.offset", "Country.ID.offset + 4", "PoliticsStructure@758f50"),
     ("strikes/strikes.blood", "    call.kept[0] = 0", "= 0", "= call.kept[0]", "unasked-strike"),
+    ("strikes/strikes.blood", "        3 => .Building(", "controller: low(words[2])", "controller: high(words[2])", "strike-building"),
     ("occupation/hooks.def", "MARKS(occupation, ", "USES(relation_changes), ", "", "unnamed-Occupation"),
     ("divisions/hooks.def", "MARKS(unit_histories, ", ", USES(equipment_destruction)", "", "unnamed-UnitHistories"),
     ("territory/hooks.def", "MARKS(provinces, ", ", USES(building_changes)", "", "unnamed-Provinces"),
@@ -76,7 +77,8 @@ def judge(rust, ours):
         for text, name, how, rule in compare.judge(a[2], b[2], ahead):
             if not rule:
                 kind = name.split()[-1]
-                for key in (kind, f"{kind}/{how}", *(f"{kind}@{site}" for site in calls if len(calls) == 1)):
+                row = text.split()[4] if kind == "strike" and len(text.split()) > 4 else ""
+                for key in (kind, f"{kind}/{how}", f"{kind}-{row}", *(f"{kind}@{site}" for site in calls if len(calls) == 1)):
                     told[key] += 1
                     first.setdefault(key, f"{a[0]} {a[1]}: {text.splitlines()[0][:150]}")
     missing = 0

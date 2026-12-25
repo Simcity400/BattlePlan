@@ -10,8 +10,11 @@ use app_state::compare::Alignment;
 use app_state::export::{Crop, ExportConfig, ExportEvent, Exporting, Sheet};
 use app_state::frame::FramesEvent;
 use app_state::keys::Action;
+use app_state::library::{Entry, LibraryEffect, LibraryEvent, Shelf};
 use app_state::layout::{Catalogue, Change, GridMetrics, PagesDocument, Reads, Room, Share};
+use app_state::document::SaveEvent;
 use app_state::machine::Machine;
+use app_state::app::AppEffect;
 use app_state::map::{MapEvent, MapSurface, Place, ViewerChange};
 use app_state::map_settings::MapChange;
 use app_state::pages::{PagesEvent, SaveAs};
@@ -83,6 +86,8 @@ fn listed(size: &str) -> (usize, usize) {
     match size { "small" => (10, 1), "large" => (1000, 3), _ => (100, 3) }
 }
 
+const RECORDINGS: &str = "C:/Users/x/Documents/BattlePlan/Recordings";
+
 fn listed_path(at: usize) -> PathBuf {
     format!("C:/Users/x/Documents/BattlePlan/Recordings/Folder {}/Campaign {at}.battleplan", at % 9).into()
 }
@@ -99,7 +104,7 @@ fn notes_with_pins(count: usize) -> CampaignNotes {
 pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let none = json!({ "game": null, "user": null, "recordings": null });
     let (count, _) = listed(size);
-    let folder = json!({ "game": null, "user": null, "recordings": "C:/Users/x/Documents/BattlePlan/Recordings" });
+    let folder = json!({ "game": null, "user": null, "recordings": RECORDINGS });
     let entries: Vec<Value> = (0..count).map(|at| json!({ "id": listed_id(at), "path": listed_path(at), "name": format!("Campaign Of The Year {at}"), "unread": null })).collect();
     let notes = crate::documents::written(&notes_with_pins(count));
     let start = json!({ "settings": crate::documents::written(&Settings::default()), "pages": pages(catalogue, size), "notes": notes, "updates_off": null, "content_ready": false, "launch": null, "session": folder, "set_aside": none, "grid": { "row": 24.0, "gap": 12.0, "least": 260.0 }, "channel": null });
@@ -110,14 +115,14 @@ pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let id = "a65471ca-a1de-4239-976c-b1ea62fd4460";
     let path = |at: usize| format!("C:/Users/x/Documents/Recordings/Campaign{at}.battleplan");
     let recording = |at: usize| json!({ "id": format!("{id}{at}"), "origin": id, "revision": "1720599f00000000000000000000000000000000000000000000000000000000", "path": path(at), "name": "Campaign", "branches": branches, "notices": [], "map_levels": { "Read": [2.0, 0.5, 0.2, 0.1, 0.0] } });
-    let mut events = vec![json!({ "Library": { "Listed": { "token": 1, "entries": entries } } }), json!({ "Go": "Analytics" }), json!({ "Width": 1920 }), json!({ "Room": [1920, 1080] })];
+    let mut events = vec![json!({ "Go": "Analytics" }), json!({ "Width": 1920 }), json!({ "Room": [1920, 1080] })];
     for at in 0..if size == "large" { 3 } else { 1 } {
         events.extend([json!({ "Load": path(at) }), json!({ "Campaign": [at, { "Opened": { "token": 1, "recording": recording(at) } }] })]);
     }
     events.extend([
         json!({ "Header": [0, { "Pick": { "tag": "GER", "slot": 1 } }] }), json!({ "Header": [0, { "Resolved": { "token": 1, "holder": "GER" } }] }), json!({ "Playback": { "ScrubBegin": 99.0 } }),
     ]);
-    let lines: Vec<String> = std::iter::once(start.to_string()).chain(events.iter().map(|event| format!("Event {event}"))).collect();
+    let lines: Vec<String> = [start.to_string(), format!("Listed {}", json!([1, [entries, []]]))].into_iter().chain(events.iter().map(|event| format!("Event {event}"))).collect();
     lines.join("\n") + "\n"
 }
 
@@ -175,16 +180,19 @@ fn list(size: &str) {
     let paths: Vec<PathBuf> = (0..count).map(listed_path).collect();
     let names: Vec<String> = (0..count).map(|at| format!("Campaign Of The Year {at}")).collect();
     let open: Vec<(Role, &str, Option<&Path>)> = (0..opened).map(|at| (Role(at as u16), names[at * 20].as_str(), Some(paths[at * 20].as_path()))).collect();
+    let entries: Vec<Entry> = (0..count).map(|at| Entry { id: listed_id(at), path: paths[at].clone(), name: names[at].clone(), unread: None }).collect();
+    let shelf = Shelf::new(entries.clone(), Path::new(RECORDINGS));
     for (name, query) in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
-        measure(name, 10, |_| {
-            let listed: Vec<(&str, &Path)> = names.iter().zip(&paths).map(|(name, path)| (name.as_str(), path.as_path())).collect();
-            black_box(app_state::library::find(query, &open, &listed, true)).library.len() as u64
-        });
+        measure(name, 10, |_| black_box(app_state::library::find(query, &open, &shelf, None, true)).library.len() as u64);
     }
-    measure("list: the next frame, nothing changed", 10, |_| {
-        let listed: Vec<(&str, &Path)> = names.iter().zip(&paths).map(|(name, path)| (name.as_str(), path.as_path())).collect();
-        black_box(app_state::library::find("year 39", &open, &listed, true)).library.len() as u64
-    });
+    let alike: Vec<Entry> = (0..count).map(|at| Entry { path: format!("{RECORDINGS}/Folder {at}/Campaign.battleplan").into(), name: "Campaign".to_owned(), ..entries[at].clone() }).collect();
+    let twins = Shelf::new(alike.clone(), Path::new(RECORDINGS));
+    let held: Vec<(Role, &str, Option<&Path>)> = (0..opened).map(|at| (Role(at as u16), "Campaign", Some(alike[at * 20].path.as_path()))).collect();
+    measure("list: files of one name", 10, |_| black_box(app_state::library::find("", &held, &twins, None, true)).library.len() as u64);
+    let asked = PathBuf::from(format!("c:\\users\\x\\Documents\\BattlePlan\\Recordings\\Folder {}\\Campaign.battleplan", count - 1));
+    measure("list: is it one of files of one name", 10, |_| alike.iter().filter(|entry| black_box(entry.path == asked)).count() as u64);
+    measure("beside the frames: the rows of a listing", 2, |_| black_box(Shelf::new(entries.clone(), Path::new(RECORDINGS))).len() as u64);
+    measure("beside the frames: the rows, files of one name", 2, |_| black_box(Shelf::new(alike.clone(), Path::new(RECORDINGS))).len() as u64);
     let notes = notes_with_pins(count);
     let text = crate::documents::written(&notes);
     measure("open: read the campaign notes", 10, |_| u64::from(matches!(black_box(crate::documents::restored::<CampaignNotes>(text.as_bytes())), app_state::notice::Restored::Read(_))));
@@ -211,6 +219,22 @@ fn laid(app: &App) -> u64 {
 fn others(app: &mut App) {
     let step = |app: &mut App, event: Value| u64::from(app.step(AppEvent::from_json(event).unwrap()).applied());
     measure("step: pin a recording", 10, |at| u64::from(app.step(AppEvent::Note(NoteEdit::Pin(listed_id(7), listed_path(7), at % 2 == 0))).applied()));
+    measure("step: pin a recording, and it is written", 10, |at| {
+        let outcome = app.step(AppEvent::Note(NoteEdit::Pin(listed_id(7), listed_path(7), at % 2 == 0)));
+        let applied = u64::from(outcome.applied());
+        let token = app.notes().awaiting().first().copied();
+        applied + u64::from(token.is_some_and(|token| app.step(AppEvent::NotesWrite(SaveEvent::Written(token))).applied()))
+    });
+    measure("step: a file is named and looked at", 10, |_| {
+        let mut found = 0;
+        for effect in app.step(AppEvent::Library(LibraryEvent::Moved([listed_path(7)].into()))).effects() {
+            let AppEffect::Library(LibraryEffect::Look { token, shelf, .. }) = effect else { continue };
+            found += shelf.len() as u64;
+            found += u64::from(app.step(AppEvent::Library(LibraryEvent::Looked { token, shelf, reading: Default::default() })).applied());
+        }
+        found
+    });
+    measure("step: a copy for a trial", 5, |_| black_box(app.clone()).library().entries().len() as u64);
     let second = app.pages().document().pages[1].id.clone();
     let first = app.pages().shown().clone();
     measure("step: show another page", 10, |at| {
@@ -302,7 +326,7 @@ pub fn tell(folder: &std::path::Path, size: &str) {
         app.pages().catalogue().views.iter().flat_map(|entry| &entry.options).filter(|option| black_box(app_state::widget_defaults::bound(option)).is_some()).count() as u64
     });
     measure("ask: the bar", 100, |_| bar(app));
-    measure("ask: which recordings are pinned", 10, |_| app.library().entries().iter().filter(|entry| black_box(app.notes().value().pinned(&entry.id, &entry.path))).count() as u64);
+    measure("ask: which recordings are pinned", 10, |_| app.library().shelf().map_or(0, |shelf| black_box(shelf.pinned(app.notes().value())).len()) as u64);
     measure("ask: a page in a narrow window", 20, |_| black_box(app.pages().fitted(Room::new(700.0, METRICS))).len() as u64);
     measure("ask: snapshot", 10, |_| black_box(app.snapshot()).pages.len() as u64);
     others(held);

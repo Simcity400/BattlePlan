@@ -1,0 +1,20 @@
+{
+ "about": "Every request carries its version, and an older client is told which one to speak",
+ "from": ["agent_contract.rs every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak"],
+ "steps": [
+  {"serve": "mcp"},
+  {"tell": "mcp", "message": {"id": 1, "method": "server/discover", "params": {}}},
+  {"answer": "mcp", "so": ["it.result.supportedVersions == ['2026-07-28']", "bool(it.result.instructions) and it.result.capabilities.tools is not None", "it.result.resultType == 'complete' and it.result.ttlMs is not None and bool(it.result.cacheScope)", "it.result._meta['io.modelcontextprotocol/serverInfo'].name == 'battleplan'"]},
+  {"tell": "mcp", "message": {"id": 2, "method": "tools/list", "params": {}}},
+  {"answer": "mcp", "so": ["it.result.resultType == 'complete' and it.result.ttlMs is not None and bool(it.result.cacheScope)", "it.result._meta['io.modelcontextprotocol/serverInfo'].name == 'battleplan'"]},
+  {"tell": "mcp", "message": {"id": 3, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01", "io.modelcontextprotocol/clientCapabilities": {}}}}, "bare": true},
+  {"answer": "mcp", "so": ["it.id == 3 and it.error.code == -32022 and it.error.data == {'supported': ['2026-07-28'], 'requested': '1900-01-01'}", "'2026-07-28' in it.error.message"]},
+  {"tell": "mcp", "message": {"id": 4, "method": "initialize", "params": {"protocolVersion": "1900-01-01", "capabilities": {}, "clientInfo": {"name": "old", "version": "0"}, "_meta": {}}}, "bare": true},
+  {"answer": "mcp", "so": ["it.id == 4 and it.error.code == -32022 and it.error.data == {'supported': ['2026-07-28'], 'requested': '1900-01-01'}", "'2026-07-28' in it.error.message"]},
+  {"tell": "mcp", "message": {"id": 5, "method": "tools/list", "params": {"_meta": {}}}, "bare": true},
+  {"answer": "mcp", "so": ["it.id == 5 and it.error.code == -32602"]},
+  {"tell": "mcp", "message": {"id": 6, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}}, "bare": true},
+  {"answer": "mcp", "so": ["it.id == 6 and it.error.code == -32602"]},
+  {"close": "mcp"}
+ ]
+}

@@ -1,0 +1,142 @@
+/// Units and their formations: divisions, fleets and wings, the combats and orders they are in, and the templates that divisions are made of.
+namespace oracle.rest.military
+
+/// The tables of divisions that several groups ask for, made once.
+pub struct Kept {
+    priv movements: Result<Vec<record.tables.domains.land.DivisionMovementRow>, record.Invalid>
+    priv panels: Result<Vec<record.tables.domains.land.DivisionPanelStatsRow>, record.Invalid>
+}
+pub fn Kept.of(captured: oracle.Captured) -> Kept { Kept { movements: try captured.frame.complete(), panels: try captured.frame.complete() } }
+fn Kept.movements(kept: Kept) -> [record.tables.domains.land.DivisionMovementRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.movements)?.view_of() }
+fn Kept.panels(kept: Kept) -> [record.tables.domains.land.DivisionPanelStatsRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.panels)?.view_of() }
+
+/// The group "divisions".
+pub fn compare_divisions(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) {
+    let _ = report.attempt("divisions") { mut report => try compare_roster(captured, save, membership, mut report) }
+}
+/// Five groups: "naval units", "naval combats", "naval combat sources", "air wings" and "army orders".
+pub fn compare_units(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) {
+    let _ = report.attempt("naval units") { mut report => try compare_naval_units(captured, save, membership, mut report) }
+    let _ = report.attempt("naval combats") { mut report => try compare_naval_combats(captured, save, membership, mut report) }
+    let _ = report.attempt("naval combat sources") { mut report => try compare_sources(captured, save, mut report) }
+    let _ = report.attempt("air wings") { mut report => try compare_wings(captured, save, mut report) }
+    let _ = report.attempt("army orders") { mut report => try compare_orders(captured, save, mut report) }
+}
+/// Two groups: "land combats" and "BattleSounds".
+pub fn compare_battles(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) {
+    let _ = report.attempt("land combats") { mut report => try compare_land_combats(captured, save, membership, mut report) }
+    let _ = report.attempt_table(.BattleSounds) { mut report => try check_sounds(captured, membership, mut report) }
+}
+/// The group "DivisionMovement".
+pub fn compare_movement(save: content.save.Save, kept: Kept, mut report: oracle.Report) { let _ = report.attempt_table(.DivisionMovement) { mut report => try compare_movements(save, kept, mut report) } }
+/// The group "AirWings transport inputs". `transport` is the category of equipment that flies troops.
+pub fn compare_transports(captured: oracle.Captured, save: content.save.Save, sub_units: Result<content.script.sub_units.SubUnits, str>, transport: Result<Option<u64>, str>, mut report: oracle.Report) {
+    let _ = report.attempt("AirWings transport inputs") { mut report => try compare_transport_inputs(captured, save, sub_units, transport, mut report) }
+}
+/// Seven groups: DivisionPanelStats, DivisionStatus and the five tables that a division's speed is worked out from.
+pub fn compare_status(captured: oracle.Captured, save: content.save.Save, kept: Kept, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    let _ = report.attempt_table(.DivisionPanelStats) { mut report => try check_panels(save, kept, mut report) }
+    let _ = report.attempt_table(.DivisionStatus) { mut report => try compare_statuses(captured, save, kept, defines, mut report) }
+    check_operands(captured, mut report)
+}
+/// Five groups, each under the name of its table. `stats` are the names of the game's stats of equipment by their numbers.
+pub fn compare_templates(captured: oracle.Captured, save: content.save.Save, stats: Result<Vec<str>, str>, mut report: oracle.Report) {
+    let daily: Result<Vec<record.tables.base.DivisionTemplateRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.CountryTemplateState) { mut report => try compare_states(captured, save, mut report) }
+    let _ = report.attempt_table(.CountryUnitBonuses) { mut report => try compare_bonuses(captured, save, stats, mut report) }
+    let _ = report.attempt_table(.SubunitDesigns) { mut report => try check_designs(captured, save, mut report) }
+    let _ = report.attempt_table(.DivisionTemplates) { mut report => try compare_names(captured, save, daily, mut report) }
+    let _ = report.attempt_table(.DivisionTemplateIcons) { mut report => try compare_icons(captured, save, daily, mut report) }
+}
+
+/// A handle as the labels show it: its kind and its number.
+fn handle_text(id: u64) -> str { "type=${id.to_u32()} id=${id >> 32}" }
+/// Holds the country behind a number of the recording against a tag of the save.
+fn compare_tag(label: () -> str, actual: Option<view Vec<u8>>, saved: Option<view Vec<u8>>, mut report: oracle.Report) { if actual != saved { report.difference(label(), oracle.tag_text(actual), oracle.tag_text(saved)) } }
+/// The tag as the save writes it, also for nobody.
+fn written_tag(number: u32, countries: oracle.Countries) -> Vec<u8> fails { record.Invalid } { if countries.tag(number)? is .Some(tag) { tag.to_owned() } else { b"---".to_vec() } }
+
+priv fn compare_land_combats(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let known = oracle.required("known map membership", membership)?
+    // The key is the combat, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.LandCombatRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate full land combat handle") }
+    save.land_combats.for_each { id, expected =>
+        let label = "land combat ${handle_text(id)}"
+        if expected.province == 0 || !known.contains_province(expected.province) { fail oracle.invalid("saved land combat location is absent from verified map") }
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) { compare_land_combat(label, rows[at], expected, save, mut report) } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.land_combats.contains(row.id) { report.difference("land combat ${handle_text(row.id)}", "present", "absent") } }
+    report.limitation("land combat comparison covers recorded locations, native day/duration, ordered side participants and their unit classes; reduced saved combat details cannot certify intervening combat events", "LandCombats")
+}
+priv fn compare_land_combat(label: str, actual: record.tables.domains.land.LandCombatRow, expected: content.save.units.LandCombat, save: content.save.Save, mut report: oracle.Report) {
+    report.land_combats += 1
+    report.equal({ => "$label.province" }, actual.province, expected.province)
+    report.equal({ => "$label.day" }, actual.day, expected.day)
+    report.equal({ => "$label.duration" }, actual.duration, expected.duration)
+    report.equal({ => "$label.attackers" }, actual.attackers, expected.attackers)
+    report.equal({ => "$label.defenders" }, actual.defenders, expected.defenders)
+    compare_classes({ => "$label.attacker_classes" }, actual.attacker_classes.view_of(), expected.attackers.view_of(), { unit => class_of(unit, save) }, mut report)
+    compare_classes({ => "$label.defender_classes" }, actual.defender_classes.view_of(), expected.defenders.view_of(), { unit => class_of(unit, save) }, mut report)
+}
+/// What kinds of units fight on a side. One that the save doesn't have can be of any kind.
+priv fn compare_classes(label: () -> str, classes: [u32], members: [u64], class_of: (u64) -> Option<u32>, mut report: oracle.Report) {
+    let expected: Vec<Option<u32>> = [class_of(unit) for unit in members]
+    let is_same = classes.len() == expected.len()
+    if is_same { for at in 0..classes.len() { if expected[at] is .Some(class) && class != classes[at] { is_same = false } } }
+    if !is_same { report.difference(label(), classes, expected) }
+}
+priv fn class_of(unit: u64, save: content.save.Save) -> Option<u32> {
+    if save.divisions.contains(unit) { return .Some(0) }
+    if save.task_forces.contains(unit) { return .Some(1) }
+    if save.railway_guns.contains(unit) { .Some(13) } else { .None }
+}
+
+/// The battles that sound. A save has none of them.
+priv fn check_sounds(captured: oracle.Captured, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let known = oracle.required("known map membership", membership)?
+    let rows: Vec<record.tables.domains.presentation.BattleSoundRow> = captured.frame.complete()?
+    for place in 0..rows.len() {
+        let label = "battle sound ${rows[place].ordinal}"
+        if rows[place].ordinal.to_u64() != place { report.difference(label, rows[place].ordinal, "list place $place") }
+        for province in rows[place].provinces { if !known.contains_province(province) { report.difference("$label.provinces", province, "a province of the verified map") } }
+    }
+    report.compared("BattleSounds", rows.len())
+    report.limitation("Saves hold no battle-sound list: the battle ambience's battles, their circles, members and sounding flags are the recording client's runtime sound state (a merge keeps the battle sounding for that client); compare them against paused memory at the sampled hour", "BattleSounds")
+}
+
+/// The orders of armies, each known by its group and its number there.
+priv fn compare_orders(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.ArmyOrderRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    let left: std.BTreeMap<(u64, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if rows[at].owner_group == 0 { fail oracle.invalid("null or duplicate scoped army order identity") }
+        left.insert((rows[at].owner_group, rows[at].instance), at)
+    }
+    save.army_orders.for_each { key, expected =>
+        let label = "army order group=${key.0} instance=${key.1}"
+        if left.remove(key) is .Some(at) { compare_order(label, rows[at], expected, countries, mut report)? } else { report.difference(label, "absent", "present") }
+    }
+    left.for_each { key, _ => report.difference("army order group=${key.0} instance=${key.1}", "present", "absent") }
+}
+priv fn compare_order(label: str, actual: record.tables.domains.land.ArmyOrderRow, expected: content.save.units.ArmyOrder, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.army_orders += 1
+    let country = countries.required_tag(actual.country)?
+    compare_tag({ => "$label.country" }, .Some(country), oracle.present(expected.country), mut report)
+    report.equal({ => "$label.type" }, actual.order_type, expected.order_type)
+    report.equal({ => "$label.can_execute" }, actual.active, expected.active)
+    report.equal({ => "$label.invasion_source" }, actual.paradrop_target, expected.paradrop_target)
+    report.equal({ => "$label.path" }, actual.path, expected.path)
+    report.equal({ => "$label.states" }, actual.target_states, expected.target_states)
+}
+
+test "a handle is shown as kind and number" { assert handle_text(5 << 32 | 51) == "type=51 id=5" }
+test "a unit that the save lacks can be of any kind" {
+    let report = oracle.Report.new(.None)
+    compare_classes({ => "x" }, [0, 13], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
+    assert report.differences.is_empty()
+    compare_classes({ => "x" }, [0], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
+    compare_classes({ => "x" }, [1, 13], [5, 6], { unit => if unit == 5 { .Some(0) } else { .None } }, mut report)
+    assert report.differences == ["x: replay [0], save [Some(0), None]", "x: replay [1, 13], save [Some(0), None]"]
+}

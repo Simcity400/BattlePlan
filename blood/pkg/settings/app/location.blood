@@ -6,4 +6,4 @@ pub enum MapPage { Graphics, Layers, Sound, VisualMods }
 @derive(Copy, Eq, Hash, game.json.Serde)
 pub enum Section { Folders, Appearance, Map(MapPage), Widgets, KeyBindings, About }
 @derive(Copy, Eq, game.json.Serde)
-pub enum Location { Map, Analytics, Settings(Section) }
+pub enum Location { Map, Analytics, Simulator, Settings(Section) }
