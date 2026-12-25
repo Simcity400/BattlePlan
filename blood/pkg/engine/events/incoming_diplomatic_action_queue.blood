@@ -58,16 +58,16 @@ pub fn IncomingDiplomaticActionQueue.walk(game_state: u64, mut output: Vec<Incom
 priv fn read_offer(action: u64, country: u32, ordinal: u32) -> IncomingDiplomaticActionQueueRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let head: [u8; 32] = [0; 32]
     fill(action, mut head, "incoming diplomatic action identity unreadable")?
-    if held(head, IncomingDiplomaticAction.TABLE) != site(INCOMING_ACTION_TABLE_RVA, "module address overflow")? { return refused("incoming diplomatic action vtable mismatch")? }
-    let handle = held(head, IncomingDiplomaticAction.REFERENCE)
+    if engine.memory.held(head, IncomingDiplomaticAction.TABLE) != site(INCOMING_ACTION_TABLE_RVA, "module address overflow")? { return refused("incoming diplomatic action vtable mismatch")? }
+    let handle = engine.memory.held(head, IncomingDiplomaticAction.REFERENCE)
     if handle.to_u32() != INCOMING_ACTION_KIND { return refused("incoming diplomatic action reference type mismatch")? }
-    let body = object<DiplomaticActionBody>(held(head, IncomingDiplomaticAction.BODY))
+    let body = object<DiplomaticActionBody>(engine.memory.held(head, IncomingDiplomaticAction.BODY))
     if body.address == 0 { return refused("queued incoming diplomatic action has a null body")? }
     IncomingDiplomaticActionQueueRow {
         country
         ordinal
         handle
-        status: held(head, IncomingDiplomaticAction.STATUS)
+        status: engine.memory.held(head, IncomingDiplomaticAction.STATUS)
         action_type: body.expect(DiplomaticActionBody.ACTION_TYPE, NO_ACTION_FIELD)?
         actor: body.expect(DiplomaticActionBody.ACTOR, NO_ACTION_FIELD)?
         original_actor: body.expect(DiplomaticActionBody.ORIGINAL_ACTOR, NO_ACTION_FIELD)?

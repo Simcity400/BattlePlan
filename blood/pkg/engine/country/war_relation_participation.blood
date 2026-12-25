@@ -13,7 +13,7 @@ pub const WarRelationParticipation.LEDGER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x
 /// Ten scores of 64 bits stand from here on, in the order of the fields of `Scores`.
 priv const FIRST_SCORE: u64 = 0x10
 priv const SCORES: u64 = 10
-/// The game's sorted set of provinces: the address of its head node, then how many there are.
+/// The game's sorted set of provinces.
 priv const CAPTURED_PROVINCES: u64 = 0x60
 
 @derive(Eq)
@@ -29,9 +29,8 @@ pub fn WarRelationParticipation.read_into(ledger: u64, mut output: WarRelationPa
     output.scores.first = std.bytes.load_u32_le(bytes, 8)
     output.scores.second = std.bytes.load_u32_le(bytes, 12)
     for i in 0..SCORES { set_score(mut output.scores, i, std.bytes.load_u64_le(bytes, FIRST_SCORE + i * 8).to_i64()) }
-    let set: [u8; 16] = [0; 16]
-    if !engine.memory.read_bytes(ledger.wrapping_add(CAPTURED_PROVINCES), mut set) { return refused("war captured-province header unreadable")? }
-    read_province_set(std.bytes.load_u64_le(set, 0), std.bytes.load_u64_le(set, 8), mut output.captured_provinces)?
+    let .Some(set) = engine.memory.Tree.read(ledger.wrapping_add(CAPTURED_PROVINCES)) else { return refused("war captured-province header unreadable")? }
+    read_province_set(set, mut output.captured_provinces)?
 }
 priv fn set_score(mut scores: game.values.war_participation.Scores, index: u64, value: i64) {
     match index {
@@ -60,59 +59,55 @@ pub fn WarRelationParticipation.read_changed_scores(ledger: u64, changed: u16, m
     output = scores
 }
 
-/// A node of the set: links to three others, then whether it is the head, then the province.
+/// A node of the set and its province.
 @derive(Copy)
-priv struct ProvinceNode { left: u64, parent: u64, right: u64, is_head: bool, province: i32 }
-priv fn province_node(address: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv struct ProvinceNode { links: engine.memory.TreeLinks, province: i32 }
+priv const PROVINCE_NODE_BYTES: u64 = engine.memory.TreeNode.SMALL_PAYLOAD.offset + 4
+priv fn province_node(set: engine.memory.Tree, address: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
     if address == 0 { return refused("war captured-province tree has a null link")? }
-    let bytes: [u8; 32] = [0; 32]
-    if !engine.memory.read_bytes(address, mut bytes) { return refused("war captured-province tree node unreadable")? }
-    ProvinceNode {
-        left: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.LEFT.offset)
-        parent: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.PARENT.offset)
-        right: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.RIGHT.offset)
-        is_head: bytes[engine.memory.TreeNode.NIL.offset] != 0
-        province: std.bytes.load_u32_le(bytes, 0x1c).to_i32()
-    }
+    let bytes: [u8; 40] = [0; 40]
+    if !engine.memory.read_bytes(address, mut bytes[..PROVINCE_NODE_BYTES]) { return refused("war captured-province tree node unreadable")? }
+    ProvinceNode { links: set.links(address, bytes), province: std.bytes.load_u32_le(bytes, engine.memory.TreeNode.SMALL_PAYLOAD.offset).to_i32() }
 }
 /// Each step takes one from the budget, so that a set whose links run in a circle ends as well.
-priv fn next_node(address: u64, mut budget: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn next_node(set: engine.memory.Tree, address: u64, mut budget: u64) -> ProvinceNode needs { engine.memory.Game } fails { engine.memory.Refused } {
     if budget == 0 { return refused("war captured-province tree cycle")? }
     budget -= 1
-    province_node(address)?
+    province_node(set, address)?
 }
-/// The provinces of a set of `size`, in rising order.
-priv fn read_province_set(head: u64, size: u64, mut output: Vec<i32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let sentinel = province_node(head)?
-    if !sentinel.is_head { return refused("war captured-province tree sentinel invalid")? }
+/// The provinces of a set, in rising order.
+priv fn read_province_set(set: engine.memory.Tree, mut output: Vec<i32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (head, size) = (set.head, set.count)
+    let sentinel = province_node(set, head)?
+    if sentinel.links.mark == 0 { return refused("war captured-province tree sentinel invalid")? }
     output.clear()
     if size > (std.u64.MAX - 16) / 8 { return refused("war captured-province tree size overflow")? }
     let budget = size * 8 + 16
-    let current = sentinel.left
+    let current = sentinel.links.left
     while current != head {
         if output.len() == size { return refused("war captured-province tree has excess nodes")? }
-        let node = next_node(current, mut budget)?
-        if node.is_head { return refused("war captured-province tree foreign sentinel")? }
+        let node = next_node(set, current, mut budget)?
+        if node.links.mark != 0 { return refused("war captured-province tree foreign sentinel")? }
         if !output.is_empty() && output[output.len() - 1] >= node.province { return refused("war captured-province tree key order invalid")? }
         output.push(node.province)
-        let below = next_node(node.right, mut budget)?
-        if !below.is_head {
-            current = node.right
+        let below = next_node(set, node.links.right, mut budget)?
+        if below.links.mark == 0 {
+            current = node.links.right
             loop {
-                let left = below.left
-                below = next_node(left, mut budget)?
-                if below.is_head { break }
+                let left = below.links.left
+                below = next_node(set, left, mut budget)?
+                if below.links.mark != 0 { break }
                 current = left
             }
             continue
         }
         let from = current
-        current = node.parent
+        current = node.links.parent
         loop {
-            let above = next_node(current, mut budget)?
-            if above.is_head || above.right != from { break }
+            let above = next_node(set, current, mut budget)?
+            if above.links.mark != 0 || above.links.right != from { break }
             from = current
-            current = above.parent
+            current = above.links.parent
         }
     }
     if output.len() != size { return refused("war captured-province tree has missing nodes")? }

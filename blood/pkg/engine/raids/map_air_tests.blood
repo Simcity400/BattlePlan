@@ -202,23 +202,10 @@ test "a ship that is gone has no deck, and that is no refusal" {
 
 priv const LAND: u64 = 0x1000
 priv const PLACE: u64 = 0x2000
-priv const BUCKETS: u64 = 0x3000
-priv const ENDS: u64 = 0x4000
 priv const NODE_A: u64 = 0x5000
 priv const NODE_B: u64 = 0x5100
 priv const HELD_AREA: u64 = 0x6000
 priv const HELD_ENTRIES: u64 = 0x7000
-priv fn chain(mut made: engine.naval.Made, size: u64, first: u64, last: u64) {
-    let map = LAND + 0x4d8
-    made.u64(map + 0x08, ENDS)
-    made.u64(map + 0x10, size)
-    made.u64(map + 0x18, BUCKETS)
-    made.u64(map + 0x30, 7)
-    made.u64(map + 0x38, 8)
-    let bucket = BUCKETS + (area_hash(PLACE) & 7) * 16
-    made.u64(bucket, last)
-    made.u64(bucket + 8, first)
-}
 priv fn made_area(mut made: engine.naval.Made, at: u64) {
     made.object(at, 0x100, engine.world.StrategicRegion.VTABLE_RVA)
     made.u64(at + 8, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
@@ -229,18 +216,12 @@ priv fn unheld() -> engine.naval.Made {
     let made = engine.naval.Made.new()
     made.object(LAND, 0x600, engine.country.Country.VTABLE_RVA)
     made_area(mut made, PLACE)
-    made.zeros(BUCKETS, 0x80)
-    made.u64(ENDS, ENDS)
-    made.u64(ENDS + 8, ENDS)
-    chain(mut made, 0, ENDS, ENDS)
+    put_regions(mut made, [])
     made
 }
 priv fn held(raw: i64) -> engine.naval.Made {
     let made = unheld()
-    made.u64(ENDS, NODE_A)
-    made.u64(ENDS + 8, NODE_A)
-    chain(mut made, 1, NODE_A, NODE_A)
-    for (i, word) in [(0u64, ENDS), (1, ENDS), (2, PLACE), (3, HELD_AREA)] { made.u64(NODE_A + i * 8, word) }
+    put_regions(mut made, [(PLACE, HELD_AREA)])
     made.object(HELD_AREA, 0x100, AREA_MODIFIER_TABLE)
     made.modifiers(HELD_AREA + 0x50, HELD_ENTRIES, [(SORTIE_KEY, raw)])
     made
@@ -270,31 +251,25 @@ test "ground crews over a region are there or not, whatever else is" {
     assert found.bonus == NOTHING
     assert read_held(unheld(), PLACE)?.is_none()
 }
-test "a region is found behind others of the same hash" {
+test "every region of the map is met with its number" {
     let made = held(123)
     let other = PLACE + 0x100
-    while area_hash(other) & 7 != area_hash(PLACE) & 7 { other += 8 }
     made_area(mut made, other)
     assert read_held(made, other)?.is_none()
-    made.u64(ENDS, NODE_B)
-    chain(mut made, 2, NODE_A, NODE_B)
-    made.u64(NODE_A + 8, NODE_B)
-    for (i, word) in [(0u64, NODE_A), (1, ENDS), (2, other), (3, HELD_AREA)] { made.u64(NODE_B + i * 8, word) }
+    put_regions(mut made, [(PLACE, HELD_AREA), (other, HELD_AREA)])
     let .Some(found) = read_held(made, other)? else { assert false; return }
     assert found.bonus.raw == 123
+    assert regions_of(made)? == [PLACE, other]
+}
+priv fn regions_of(made: engine.naval.Made) -> Vec<u64> fails { engine.memory.Refused } {
     let keys: Vec<u64> = []
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
-        MapAirCountryRegionModifier.country_map(LAND)?.visit { key, id, _ =>
-            assert id == 5
+        MapAirCountryRegionModifier.country_map(LAND)?.visit { key, id, area =>
+            assert id == 5 && area.object() == HELD_AREA
             keys.push(key)
         }?
     }
-    assert keys == [PLACE, other]
-    made.u64(NODE_B + 0x10, PLACE)
-    assert engine.naval.why(try read_held(made, PLACE)) == "air modifier region key duplicated"
-    made.u64(NODE_B + 0x10, other)
-    made.u64(NODE_B + 8, NODE_B)
-    assert engine.naval.why(try read_held(made, PLACE)) == "air modifier bucket node invalid"
+    keys
 }
 test "what cannot be read is never nothing" {
     let made = held(789)

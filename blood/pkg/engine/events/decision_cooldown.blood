@@ -14,5 +14,5 @@ fn DecisionCooldown.read(address: u64) -> (u64, i32) needs { engine.memory.Game 
     let bytes: [u8; 20] = [0; 20]
     fill(address, mut bytes, "decision cooldown unreadable")?
     if std.bytes.load_u64_le(bytes, 0) != table { return refused("decision cooldown vtable mismatch")? }
-    (held(bytes, DecisionCooldown.DEFINITION), held(bytes, DecisionCooldown.DAYS))
+    (engine.memory.held(bytes, DecisionCooldown.DEFINITION), engine.memory.held(bytes, DecisionCooldown.DAYS))
 }

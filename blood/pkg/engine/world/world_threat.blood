@@ -10,6 +10,9 @@ pub const WorldThreat.SOURCES: engine.memory.Field<WorldThreat, engine.memory.Li
 pub const WorldThreat.COUNTRY_AGGREGATES: engine.memory.Field<WorldThreat, engine.memory.List> = engine.memory.Field { offset: 0x28 }
 pub const WorldThreat.AGGREGATE_STRIDE: u64 = 0x8
 
+priv const WorldThreat.TABLE: engine.memory.Field<WorldThreat, u64> = engine.memory.Field { offset: 0 }
+priv const WORLD_THREAT_HEAD: engine.memory.Part = WorldThreat.TABLE.through(WorldThreat.COUNTRY_AGGREGATES.span(engine.memory.List.STRIDE))
+
 @derive(Copy, Eq)
 pub struct AggregateRow { pub country_slot: u32, pub total_raw: i64 }
 
@@ -25,8 +28,9 @@ pub struct WorldThreatReader { priv row: ManagerRow, priv sources: engine.memory
 pub fn WorldThreatReader.new(game_state: u64) -> WorldThreatReader needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = target(engine.memory.Object<GameState> { address: game_state }.read(GameState.WORLD_THREAT), "world threat pointer unreadable or null")?
     let expected = site(WorldThreat.VTABLE_RVA, "world threat module address overflow")?
-    let head: [u8; 0x40] = [0; 0x40]
-    if !engine.memory.read_bytes(pointer, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
+    let head: [u8; 128] = [0; 128]
+    let threat: engine.memory.Object<WorldThreat> = engine.memory.Object { address: pointer }
+    if !threat.fill(WORLD_THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
     if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "world threat vtable mismatch" } }
     let sources = some(engine.memory.List.from_header(head[WorldThreat.SOURCES.offset..], 8), "world threat source array invalid")?
     let aggregates = some(engine.memory.List.from_header(head[WorldThreat.COUNTRY_AGGREGATES.offset..], WorldThreat.AGGREGATE_STRIDE), "world threat aggregate array invalid")?

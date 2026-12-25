@@ -130,7 +130,7 @@ pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemb
         let node = object<FactionUpgradeNode>(nodes + slot * FactionUpgradeNode.STRIDE)
         let distance = node.expect(FactionUpgradeNode.DISTANCE, ACCOUNT_FIELD)?
         if distance == 0 { continue }
-        if distance == 0xff { return refused("faction upgrade selection ended before its count")? }
+        if distance == engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE { return refused("faction upgrade selection ended before its count")? }
         let group = node.expect(FactionUpgradeNode.GROUP, ACCOUNT_FIELD)?
         let definition = object<FactionUpgradeDefinition>(node.expect(FactionUpgradeNode.DEFINITION, ACCOUNT_FIELD)?)
         let mismatch = "faction member upgrade definition vtable mismatch"

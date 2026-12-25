@@ -21,9 +21,7 @@ pub fn Made.put_list(mut made: Made, address: u64, data: u64, count: u32) {
 }
 /// A text of up to 15 bytes.
 pub fn Made.put_text(mut made: Made, address: u64, text: [u8]) {
-    made.put(address, text)
-    made.put_64(address + 16, text.len())
-    made.put_64(address + 24, 15)
+    made.put(address, engine.memory.made_text(address, 0, text))
 }
 /// More bytes at the end, at a multiple of 16.
 pub fn Made.alloc(mut made: Made, length: u64) -> u64 {

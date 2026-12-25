@@ -1,0 +1,98 @@
+/// Made-up texts and maps as the native Linux game builds them, with the names of `library_tests.blood`, and what holds only
+/// for that game.
+namespace engine.memory
+
+/// Where a short text lies in its header.
+priv const SHORT_AT: u64 = 16
+
+/// The header of a text at the address `at`. A short one lies in it when `heap` is 0. The bytes of any other lie at `heap`,
+/// where the caller puts them with a zero behind them.
+pub fn made_text(at: u64, heap: u64, text: [u8]) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    put_word(mut header, Text.DATA.offset, if heap == 0 { at + SHORT_AT } else { heap })
+    put_word(mut header, Text.LENGTH.offset, text.len())
+    if heap == 0 { sys.bytes.copy(mut header[SHORT_AT..SHORT_AT + text.len()], text) } else { put_word(mut header, Text.CAPACITY.offset, std.num.max(text.len(), 31)) }
+    header
+}
+
+/// Where the map of `put_map` lies in its image, and its head node.
+priv const MAP: u64 = 0x40
+priv const HEAD: u64 = MAP
+/// What a side without a node holds.
+priv const NO_NODE: u64 = 0
+/// Builds a map of `count` nodes in an image that begins at the address 0. The links are for the caller to put.
+priv fn put_map(mut bytes: Vec<u8>, count: u64) { bytes.put_u64_le(MAP + 32, count) }
+
+test "a text of the native game is short when it points at itself" {
+    let bytes = Vec.zeroed_u8(0x20)
+    put_text(mut bytes, 0x1000, 0, b"fifteen letters", 0)
+    let header = header_of(bytes)
+    let .Some(place) = TextPlace.of(0x1000, header) else { fail Refused { why: "no text" } }
+    assert place == TextPlace { source: 0x1010, length: 15, is_inline: true } && place.held(header) == b"fifteen letters\0"
+    // Its bytes can be read where it points, so nobody has to know that it is a short one.
+    assert heap_span(header) == .Some(Part { from: 0x1010, length: 16 })
+    // The same bytes anywhere else are a long text, whose capacity they are.
+    assert TextPlace.of(0x2000, header) == .Some(TextPlace { source: 0x1010, length: 15, is_inline: false })
+    bytes.put_u64_le(Text.LENGTH.offset, 16)
+    assert TextPlace.of(0x1000, header_of(bytes)).is_none()
+    bytes.put_u64_le(0, 0x5000)
+    bytes.put_u64_le(Text.CAPACITY.offset, 15)
+    assert TextPlace.of(0x1000, header_of(bytes)).is_none() && heap_span(header_of(bytes)).is_none()
+    bytes.put_u64_le(Text.CAPACITY.offset, 16)
+    assert TextPlace.of(0x1000, header_of(bytes)) == .Some(TextPlace { source: 0x5000, length: 16, is_inline: false })
+    assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 17 })
+}
+
+test "a map of the native game holds its head, and a side without a node leads there" {
+    let bytes = five_nodes()
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
+        assert tree == Tree { head: MAP, count: 5 }
+        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, mark: 1 })
+        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, mark: 0 })
+        assert tree.link(0x500, TreeNode.RIGHT) == .Some(HEAD) && tree.link(0x9000, TreeNode.LEFT).is_none()
+    }
+    // A parent of 0 is broken, for only a side may be missing.
+    bytes.put_u64_le(0x300 + TreeNode.PARENT.offset, 0)
+    assert walked(bytes, 5) is .Err(.NullLink)
+    assert nodes_of(bytes).1 == BROKEN_LINK
+    // An empty map has no root.
+    let empty = Vec.zeroed_u8(0x100)
+    empty.put_u64_le(HEAD + TreeNode.LEFT.offset, HEAD)
+    empty.put_u64_le(HEAD + TreeNode.RIGHT.offset, HEAD)
+    let none: Vec<u64> = []
+    assert nodes_of(empty) == (none, "") && walked(empty, 0).is_ok()
+    // Memory that never was a map has no first node either.
+    empty.put_u64_le(HEAD + TreeNode.LEFT.offset, 0)
+    assert nodes_of(empty).1 == BROKEN_LINK && walked(empty, 0) is .Err(.ExcessNodes)
+}
+
+test "a chain of the native game holds its head" {
+    let bytes = Vec.zeroed_u8(0x28)
+    bytes.put_u64_le(0x10, 0x5000)
+    bytes.put_u64_le(0x18, 0x6000)
+    bytes.put_u64_le(0x20, 2)
+    provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
+        assert Chain.read(0x1010) == .Some(Chain { head: 0x1010, count: 2 }) && Chain.read(0x1018).is_none()
+    }
+}
+
+/// Where the head link of a chain at `list` lies, which is the chain itself.
+pub fn made_head(list: u64, _apart: u64) -> u64 { list }
+/// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
+pub fn made_chain(list: u64, _apart: u64, count: u64) -> [(u64, u64); 1] { [(made_chain_count(list), count)] }
+pub fn made_chain_count(list: u64) -> u64 { list + 16 }
+
+/// The words of a hash map at `map` and of the links between its nodes, each with its address. What a node holds is for the
+/// caller to write, from `HashedMap.PAYLOAD` on.
+pub fn made_hashed(map: u64, _apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
+    let words: Vec<(u64, u64)> = [(made_hashed_count(map), nodes.len())]
+    let before = map + 16
+    for node in nodes {
+        words.push((before, node))
+        before = node
+    }
+    words.push((before, 0))
+    words
+}
+pub fn made_hashed_count(map: u64) -> u64 { map + 24 }

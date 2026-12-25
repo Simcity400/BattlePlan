@@ -15,8 +15,14 @@ pub struct CountryOperationTokenManagerRow { pub owner: u32, pub target: u32, pu
 /// The game's table by the hash of a country. A place says how far its entry stands from where it belongs, plus one.
 @derive(Copy)
 priv struct OperationTokenMap {}
+priv const OperationTokenMap.DATA: engine.memory.Field<OperationTokenMap, u64> = engine.memory.Field { offset: 0x08 }
+priv const OperationTokenMap.COUNT: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x10 }
+priv const OperationTokenMap.MASK: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x14 }
+priv const OperationTokenMap.OVERFLOW: engine.memory.Field<OperationTokenMap, u8> = engine.memory.Field { offset: 0x18 }
 priv const EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x312b8c0 }
 priv const TOKEN_STRIDE: u64 = 0x28
+/// An entry begins like `engine.memory.HashBucket`, and has the list of tokens in the place of its value.
+priv const TOKENS_AT: u64 = engine.memory.HashBucket.VALUE.offset
 /// What was read and checked of such a table.
 @derive(Copy)
 priv struct TokenTable { data: u64, count: u32, slots: u64, mask: u32, overflow: u8 }
@@ -24,10 +30,10 @@ priv struct TokenTable { data: u64, count: u32, slots: u64, mask: u32, overflow:
 priv fn token_table(address: u64) -> TokenTable needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 25] = [0; 25]
     fill(address, mut header, "operation token map header unreadable")?
-    let data = std.bytes.load_u64_le(header, 0x08)
-    let count = std.bytes.load_u32_le(header, 0x10)
-    let mask = std.bytes.load_u32_le(header, 0x14)
-    let overflow = header[0x18]
+    let data = engine.memory.held(header, OperationTokenMap.DATA)
+    let count = engine.memory.held(header, OperationTokenMap.COUNT)
+    let mask = engine.memory.held(header, OperationTokenMap.MASK)
+    let overflow = engine.memory.held(header, OperationTokenMap.OVERFLOW)
     if count.to_i32() < 0 { return refused("operation token map count or stride invalid")? }
     if mask == 0 && overflow == 0 {
         if count != 0 || data != need(exe.sites.at(EMPTY_STORAGE_RVA), "operation token empty storage address overflow")? { return refused("operation token static map has live entries")? }
@@ -82,9 +88,9 @@ priv fn push_tokens(countries: engine.country.CountryReader, owner: u32, map: To
         let distance = entry[4]
         if distance == 0 { continue }
         if distance == 255 { return refused("operation token map sentinel inside census")? }
-        let target = std.bytes.load_u32_le(entry, 0x08)
-        let own = engine.memory.List { data: std.bytes.load_u64_le(entry, 0x10), count: std.bytes.load_u32_le(entry, 0x1c) }
-        let capacity = std.bytes.load_u32_le(entry, 0x18)
+        let target = std.bytes.load_u32_le(entry, engine.memory.HashBucket.KEY.offset)
+        let own = engine.memory.List { data: std.bytes.load_u64_le(entry, TOKENS_AT), count: std.bytes.load_u32_le(entry, TOKENS_AT + engine.memory.List.COUNT.offset) }
+        let capacity = std.bytes.load_u32_le(entry, TOKENS_AT + engine.memory.List.CAPACITY.offset)
         if own.count > capacity || capacity > 0x7fff_ffff || (own.count != 0 && own.data == 0) { return refused("operation token vector unreadable or invalid")? }
         if own.count.to_u64() * 4 > std.u64.MAX - own.data { return refused("operation token vector address overflow")? }
         let home = (std.bytes.load_u32_le(entry, 0) & map.mask).to_u64()

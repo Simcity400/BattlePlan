@@ -140,8 +140,12 @@ priv fn ocean_terrain() -> u64 needs { engine.memory.Game } fails { engine.memor
 /// What a leader adds for one kind of ship, sorted by the kind, and what he adds for all others.
 @derive(Copy)
 priv struct LeaderClasses { list: engine.memory.Field<engine.parts.NavyLeader, engine.memory.List>, stride: u64, others: u64 }
-priv const LEADER_MODIFIERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x148 }, stride: 0xd0, others: 0x188 }
-priv const LEADER_ADJUSTERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x130 }, stride: 0x38, others: 0x160 }
+priv const CLASS_MODIFIERS_STRIDE: u64 = 0xd0
+priv const OTHER_MODIFIERS: u64 = 0x188
+priv const CLASS_ADJUSTER_STRIDE: u64 = 0x38
+priv const OTHER_ADJUSTER: u64 = 0x160
+priv const LEADER_MODIFIERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x148 }, stride: CLASS_MODIFIERS_STRIDE, others: OTHER_MODIFIERS }
+priv const LEADER_ADJUSTERS: LeaderClasses = LeaderClasses { list: engine.memory.Field { offset: 0x130 }, stride: CLASS_ADJUSTER_STRIDE, others: OTHER_ADJUSTER }
 @derive(Copy)
 priv struct LeaderClass {}
 priv const LeaderClass.SUBUNIT: engine.memory.Field<LeaderClass, i32> = engine.memory.Field { offset: 0x8 }
