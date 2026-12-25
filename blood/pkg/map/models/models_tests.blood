@@ -21,9 +21,9 @@ test "an air scenario speaks to one side, and to one plane when it names it" {
 }
 
 test "a movement needs a frame rate that a clock can run by" {
-    // One of no frames in a second stands at its first, as in the Rust app.
+    // One of no frames in a second is read, but gives no pose while it plays: `Movement.frame` refuses it, as the Rust app does.
     for fps in [0.0f32, 24.0f32] { assert (try runs_by_a_clock(fps)) is .Ok(_) }
-    for fps in [-24.0f32, std.f32.NAN, std.f32.INFINITY] { assert (try runs_by_a_clock(fps)) is .Err(_) }
+    for fps in [-24.0f32, -0.0f32, std.f32.NAN, std.f32.INFINITY] { assert (try runs_by_a_clock(fps)) is .Err(_) }
 }
 
 priv fn bare_table() -> Table {

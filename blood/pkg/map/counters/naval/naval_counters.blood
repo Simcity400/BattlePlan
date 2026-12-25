@@ -68,7 +68,7 @@ fn NavalCounters.spotting_rules(parts: NavalCounters) -> view SpottingRules from
 
 /// A visual mod may move the icons. One whose numbers cannot be read moves nothing, and that is told.
 priv fn offsets_shown(basis: map.world.Basis, mut notes: Vec<str>) -> [[f32; 3]; 2] fails { content.Failure } {
-    let shown = try place_offsets(basis.rules_for(basis.layers()))
+    let shown = try place_offsets(basis.rules_for(basis.layers().presentation()))
     if shown is .Ok(own) { return own }
     let recorded = place_offsets(basis.rules)?
     if shown is .Err(failure) { notes.push("graphics defines for the counters (${failure.why})") }

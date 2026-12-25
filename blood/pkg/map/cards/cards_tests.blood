@@ -3,6 +3,25 @@ namespace map.cards
 
 priv fn english(pairs: [(str, str)]) -> content.texts.localisation.Localisation fails { content.Failure } { content.texts.localisation.Localisation.from_pairs("english", pairs)? }
 
+test "every card asks for columns that its tables have" {
+    let units: Vec<map.base.Unit> = [.Division(1), .RailwayGun(2), .TaskForce(3)]
+    let modes: Vec<ModeCard> = [
+        .Location { category: false }, .Location { category: true }, .StrategicAir, .StrategicNavy, .SeaRegion, .Region, .Nothing, .Manpower, .Infrastructure, .Diplomacy, .Ideology, .Operatives, .Occupation, .OccupationMarker, .Resources
+        .Scripted("a mode"), .Unbuilt("a reason")
+    ]
+    let asks: Vec<Ask> = [
+        .Land(LandAsk { control: .Normal, is_gun: false, ours: true, coarse: false, hidden: false, members: [1], authored: .None }), .Force(ForceAsk { control: .Normal, ours: true, coarse: false, hidden: false, members: [3], authored: .None })
+        .Port(PortAsk { control: .Normal, members: [3], country: 1, visibility: 255, enemy: .None, orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, authored: .None })
+        .NavalBase { province: 1, fleet: true }, .FactionTheatre { faction: 1, ordinal: 0 }, .Location(1), .Mines(1), .Accidents(1), .Occupation { state: 1, token: "a modifier" }
+    ]
+    for kind in 0..3i32 { asks.push(.AirBase { province: 1, kind, wings: [1] }) }
+    for mode in modes { asks.push(.Province { province: 1, card: mode.clone(), routes: [], units: units.clone(), wings: [1] }) }
+    // `gathered` stops at a column that its table does not have.
+    let tables: u64 = 0
+    for ask in asks { tables += record.derive.gathered(ask.reads()).len() }
+    assert tables > asks.len()
+}
+
 test "the card that each map mode has" {
     assert ModeCard.of(.Stock(.Default), true) == .Some(ModeCard.SeaRegion) && ModeCard.of(.Stock(.Default), false) == .Some(ModeCard.Location { category: false }) && ModeCard.of(.Stock(.States), false) == .Some(ModeCard.Location { category: true })
     assert ModeCard.of(.Stock(.States), true) == .Some(ModeCard.Region) && ModeCard.of(.Stock(.StrategicAir), true) == .Some(ModeCard.StrategicAir) && ModeCard.of(.Stock(.StrategicNavy), false) == .Some(ModeCard.StrategicNavy)

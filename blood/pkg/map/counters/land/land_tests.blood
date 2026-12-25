@@ -334,7 +334,9 @@ test "the parts of a counter as the game's file has them" {
     let .Some(land) = layouts.of(false) else { assert false }
     assert land.size == [40.0f32, 20.0f32] && land.hq_shift == 9.0f32 && land.takes_pointer && land.child(.Plate).at == [1.0f32, 2.0f32] && land.child(.Plate).sprite == b"GFX_plate"
     // The order of the elements decides what lies above what; the row of abilities has a place in it.
-    assert land.child(.Plate).rank == 0 && land.child(.Flag).rank == 1 && land.count.rank == 2 && land.child(.BarOrg).rank == 3 && land.child(.BarOrg).frame_or(0) == 1 && land.child(.Flag).frame_or(4) == 4
+    assert land.child(.Plate).rank == 0 && land.child(.Flag).rank == 1 && land.count.rank == 2 && land.child(.BarOrg).rank == 3 && land.child(.BarOrg).frame_or(0) == 1 && land.child(.Plate).frame_or(4) == 4
+    // An icon that names no frame has the first one, as the game makes it.
+    assert land.child(.Flag).frame_or(4) == 0
     assert layouts.abilities is .Some(row) && row.rank == 4 && row.at == [10.0f32, -5.0f32] && row.slot == [10.0f32, 10.0f32]
     assert land.count.font == .Some("small") && land.count.max_width == 18.0f32
     // What the file lacks is told, stands at the corner and lies above the rest.
