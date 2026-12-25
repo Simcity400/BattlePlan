@@ -27,7 +27,7 @@ pub fn Held.gaps(held: Held) -> Vec<(str, u64)> {
 /// Whether one of the cells holds neither a value nor a reason why there is none. It looks at all of them, because without a way out
 /// the compiler takes many at once.
 priv fn lacks_any(states: [record.file.State]) -> bool {
-    let lacks = false
-    for state in states { lacks = lacks | !(state == .Value | state == .Missing) }
-    lacks
+    let lacks: u8 = 0
+    for state in states { lacks |= if state.carries() { 0u8 } else { 1u8 } }
+    lacks != 0
 }
