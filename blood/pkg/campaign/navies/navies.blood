@@ -36,26 +36,45 @@ pub struct Listed { pub recorded: naval.setup.Recorded, pub battles: Vec<BattleK
 /// what the game's results say of sunk ships; then makes a name for each force and each battle. Some milliseconds (a guess), more with the
 /// number of battles.
 pub fn listed(on: campaign.open.Campaign, line: u64, hour: i32) -> Listed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (first, changed) = listed_once(on, line, hour, true)
+    if !changed { return first }
+    let opened = try reopen(on, line, true)
+    match move opened {
+        .Ok(Fresh { campaign, line: fresh_line }) => {
+            defer campaign.close()
+            listed_once(campaign, fresh_line, hour, false).0
+        }
+        .Err(_) => listed_once(on, line, hour, false).0
+    }
+}
+priv fn listed_once(on: campaign.open.Campaign, line: u64, hour: i32, retry: bool) -> (Listed, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let (fleet_notes, battle_notes) = (Notes.none(), Notes.none())
+    let changed = false
     let read = try fleets(on, line, hour, mut fleet_notes)
     let lines: Vec<naval.setup.FleetLine> = []
     match move read {
         .Ok(found) => lines = move found
-        .Err(why) => fleet_notes.add(why.why)
+        .Err(why) => {
+            if retry && why.why == CHANGED { changed = true }
+            fleet_notes.add(why.why)
+        }
     }
     let seen = seen_battles(on, line)
     note_battles(on, line, mut battle_notes)
-    let told = try battle_lines(on, line, seen, mut battle_notes)
+    let told = try battle_lines(on, line, seen, mut battle_notes, retry)
     let (battles, keys): (Vec<naval.setup.BattleLine>, Vec<BattleKey>) = ([], [])
     match move told {
-        .Ok(found) => {
+        .Ok((found, kept_keys)) => {
             battles = move found
-            keys = [own.key for own in seen]
+            keys = move kept_keys
         }
-        .Err(why) => battle_notes.add(why.why)
+        .Err(why) => {
+            if retry && why.why == CHANGED { changed = true }
+            battle_notes.add(why.why)
+        }
     }
     let branch: u64 = if line < on.lines.len() { on.lines[line].branch.id } else { 0 }
-    Listed { recorded: naval.setup.Recorded { branch, hour, fleets: lines, battles, fleet_gaps: fleet_notes.told.clone(), battle_gaps: battle_notes.told.clone() }, battles: keys }
+    (Listed { recorded: naval.setup.Recorded { branch, hour, fleets: lines, battles, fleet_gaps: fleet_notes.told.clone(), battle_gaps: battle_notes.told.clone() }, battles: keys }, changed)
 }
 
 /// The keys alone, in the same order: by the first hour, then the last, then the number of the battle. For `simulator setup "battle N"`.
@@ -183,25 +202,60 @@ fn sea_name(province: Option<u32>) -> str needs { facts.kit.Content } {
         .Err(_) => "Sea zone $own"
     }
 }
-/// The lines of battles, in the order in which they are given.
-priv fn battle_lines(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], mut notes: Notes) -> Vec<naval.setup.BattleLine> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
-    if seen.is_empty() { return [] }
+/// Whether a table that the directory says was recorded at an hour could not be read from disk.
+priv fn is_damaged_at(on: campaign.open.Campaign, place: record.file.RunHour, table: facts.kit.Table, stood: facts.kit.TableAt) -> bool {
+    if has_rows(stood) { return false }
+    let .Some(run) = on.recording.run(place.run) else { return false }
+    let .Some(dir) = run.directory.table(.Recorded(table.id)) else { return false }
+    tells(dir.standing_at(place.hour))
+}
+/// The lines of battles whose last hour could be read, in the order in which they are given.
+fn battle_lines(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], mut notes: Notes, retry: bool) -> (Vec<naval.setup.BattleLine>, Vec<BattleKey>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    if seen.is_empty() { return ([], []) }
     // Hour after hour, so that tables are only read where they changed.
     let order: Vec<u64> = [at for at in 0..seen.len()]
     order.sort_by_key { at => seen[at].end }
     let sides: Vec<[Vec<str>; 2]> = [[[], []] for _ in seen]
+    let kept: Vec<bool> = [true for _ in seen]
     let wanted = facts.kit.wanted([COUNTRY_SLOT, COUNTRY_TAG])
     let tables = facts.kit.Tables.none()
     for at in order {
-        bring(on, mut tables, wanted, placed(on, line, seen[at].end)?)?
+        let place = match (try placed(on, line, seen[at].end)) {
+            .Ok(found) => found
+            .Err(why) => {
+                kept[at] = false
+                notes.add(why.why)
+                continue
+            }
+        }
+        let brought = try bring(on, mut tables, wanted, place)
+        if brought is .Err(why) {
+            if retry && why.why == CHANGED { fail why }
+            kept[at] = false
+            notes.add(why.why)
+            continue
+        }
+        if is_damaged_at(on, place, facts.kit.COUNTRIES, tables.at(facts.kit.COUNTRIES)) {
+            kept[at] = false
+            notes.add("This hour could not be read: countries table is damaged.")
+            continue
+        }
         let .Some(found) = battles_in(on.found[seen[at].run]) else { continue }
         sides[at] = [tags_in(tables, found.sides[seen[at].sight.sides[0].to_u64()].slots), tags_in(tables, found.sides[seen[at].sight.sides[1].to_u64()].slots)]
     }
-    let sunk = sunk_by_results(on, line, seen)?
+    let sunk: Vec<[u32; 2]> = match (try sunk_by_results(on, line, seen)) {
+        .Ok(found) => move found
+        .Err(why) => {
+            if retry && why.why == CHANGED { fail why }
+            notes.add(why.why)
+            [[0, 0] for _ in seen]
+        }
+    }
     let results: Map<u64, Results> = Map.new()
     let names: Map<u32, str> = Map.new()
-    let lines: Vec<naval.setup.BattleLine> = []
+    let (lines, keys): (Vec<naval.setup.BattleLine>, Vec<BattleKey>) = ([], [])
     for at in 0..seen.len() {
+        if !kept[at] { continue }
         let own: view SeenBattle = seen[at]
         let province = own.sight.province ?? 0
         if !names.contains(province) { names.insert(province, sea_name(.Some(province))) }
@@ -212,8 +266,9 @@ priv fn battle_lines(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], 
             start_hour: own.key.first_hour, end_hour: own.end, area: names.get_cloned(province) ?? "", sides: sides[at].clone(), ships: counts.ships
             sunk: [std.num.max(counts.sunk[0], sunk[at][0]), std.num.max(counts.sunk[1], sunk[at][1])], convoys: counts.convoys
         })
+        keys.push(own.key)
     }
-    lines
+    (lines, keys)
 }
 /// The tags of the countries in some slots, each once.
 priv fn tags_in(tables: facts.kit.Tables, slots: [u32]) -> Vec<str> {

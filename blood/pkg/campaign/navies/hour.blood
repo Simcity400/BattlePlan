@@ -53,6 +53,24 @@ fn bring(on: campaign.open.Campaign, mut tables: facts.kit.Tables, wanted: [fact
     tables.bring(on.recording, on.kept, wanted, at) catch { _ => fail NotTaken { why: CHANGED } }
 }
 
+linear struct Fresh { campaign: campaign.open.Campaign, line: u64 }
+/// Reopens a rewritten recording at its latest save on the same branch, keeping the user's join choices.
+fn reopen(on: campaign.open.Campaign, line: u64, needs_battles: bool) -> Fresh needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    if line >= on.lines.len() { fail NotTaken { why: NOT_REACHED } }
+    let branch = on.lines[line].branch.id
+    let fresh = if on.records() is .Some(_) {
+        campaign.open.Campaign.start_again(on.known(), record.write.Stop.new()) catch { _ => fail NotTaken { why: CHANGED } }
+    } else {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        campaign.open.Campaign.open(on.recording.container.path, [], mut unpacker) catch { _ => fail NotTaken { why: CHANGED } }
+    }
+    errdefer fresh.close()
+    if needs_battles { fresh.prepare(needed()) catch { _ => fail NotTaken { why: CHANGED } } }
+    let .Some(fresh_line) = fresh.line_of(branch) else { fail NotTaken { why: CHANGED } }
+    Fresh { campaign: move fresh, line: fresh_line }
+}
+
 fn keyed(high: u64, low: u64) -> record.file.Key { record.file.Key { high, low } }
 /// The key of row `number` below an object of 64 bits, such as a wing or a design.
 fn below(id: u64, number: u32) -> record.file.Key { keyed(id >> 32, (id << 32) | number.to_u64()) }

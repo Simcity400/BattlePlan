@@ -150,14 +150,23 @@ fn bonuses(held: Held, own: simulator.loadout.Content, slot: u32, hired: [Hired]
 struct Variables { held: Vec<Part> }
 fn Variables.unread() -> Variables { Variables { held: [] } }
 /// The countries that a country's spirits are aimed at, by the variables that name them.
-fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, spirits: std.BTreeSet<str>, mut variables: Variables) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, spirits: std.BTreeSet<str>, mut variables: Variables, retry: bool) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let wanted: std.BTreeSet<str> = std.BTreeSet.new()
     spirits.for_each { spirit => if own.aimed_by_variable.get_view(std.text.ascii_lower_str(spirit)) is .Some(names) { names.for_each { name => let _ = wanted.insert(name.clone()) } } }
     let found: std.BTreeMap<str, str> = std.BTreeMap.new()
     if wanted.is_empty() { return found }
-    if variables.held.is_empty() { variables.held.push(Part.read(on, variable_fields(), placed(on, held.line, held.hour)?)?) }
+    if variables.held.is_empty() {
+        let read: Result<Part, NotTaken> = match (try placed(on, held.line, held.hour)) {
+            .Ok(at) => try Part.read(on, variable_fields(), at)
+            .Err(why) => .Err(why)
+        }
+        match move read {
+            .Ok(part) => variables.held.push(move part)
+            .Err(why) => if retry && why.why == CHANGED { fail why }
+        }
+    }
     for name in wanted.to_vec_cloned() {
-        let tag = aimed_at(held, variables.held[0].tables, name) ?? ""
+        let tag = if !variables.held.is_empty() { aimed_at(held, variables.held[0].tables, name) ?? "" } else { "" }
         found.insert(name.clone(), tag)
     }
     found

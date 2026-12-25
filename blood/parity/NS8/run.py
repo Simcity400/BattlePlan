@@ -2,7 +2,7 @@
 
     python run.py rust-listed OUT [plain|uk8|long8 ..]
     python run.py compare PROGRAM OUT [plain|uk8|long8 ..] [--final WHY]
-    python run.py time PROGRAM OUT [--rounds 3]
+    python run.py time PROGRAM OUT [plain|long8|uk8 ..] [--rounds 3]
 """
 import argparse
 import json
@@ -103,6 +103,9 @@ def compare_cmd(args):
         if name == "plain":
             jobs.append(f"{base} side {flags} --cache cache-plain-side --forces 11 --out ours-plain-side.json")
             fetch.append("ours-plain-side.json")
+            jobs.append(f"{base} rewritten {flags} --before {NAVY}/recordings/guns.battleplan --cache cache-plain-rewritten --out ours-plain-rewritten.jsonl")
+            fetch.append("ours-plain-rewritten.jsonl")
+            data.append(f"{NAVY}/recordings/guns.battleplan")
 
     code = 0
     for i in range(0, len(jobs), 8):
@@ -133,30 +136,55 @@ def compare_cmd(args):
         else:
             print(f"recorded: missing part files for {name}")
             bad = 1
+
+        if name == "plain":
+            rewritten = out / "ours-plain-rewritten.jsonl"
+            if rewritten.is_file():
+                ours_rw = dict(cmp_mod.load_jsonl(rewritten))
+                rust_rw = dict(cmp_mod.load_jsonl(f"{NAVY}/setups/recorded.plain.jsonl"))
+                diffs = cmp_mod.diff_json(ours_rw.get("battle-0-first"), rust_rw.get("battle-0-first"))
+                print(f"rewritten: battle-0-first diffs={len(diffs)}")
+                if diffs:
+                    for p, a, b in diffs[:10]:
+                        print(f"  {p}: ours={a!r} vs rust={b!r}")
+                    bad = 1
+            else:
+                print("rewritten: missing ours-plain-rewritten.jsonl")
+                bad = 1
     return bad
 
 
 def time_cmd(args):
     program = Path(args.program)
     out = Path(args.out)
-    game, user, rec, mod, warm_cache = LABS["uk8"]
+    names = args.names or ["uk8"]
     rounds = args.rounds
-    steps = [
-        f"cp -r {warm_cache} cache-rust && chmod -R u+w cache-rust",
-        f"./{program.name} listed --recording {rec} --game {game} --user {user} --cache cache-ours --out /dev/null",
-    ]
-    for r in range(rounds):
-        steps.append(
-            f'wine {PROGRAMS}/navy-shipped.exe setups recorded --part 9999/10000 --game {game} --user {user} --cache cache-rust --own cache-rust/own --recording {rec} --out rust.{r}.jsonl 2> rust.{r}.err'
-        )
-        steps.append(
-            f"./{program.name} time-list --rounds 1 --recording {rec} --game {game} --user {user} --cache cache-ours > ours.{r}.txt 2> ours.{r}.err"
-        )
-        steps.append("uptime")
+    steps = []
+    data = [PROGRAMS]
+    caches = []
+    for name in names:
+        game, user, rec, mod, warm_cache = LABS[name]
+        data.extend([game, user, rec])
+        if mod:
+            data.append(mod)
+        if warm_cache:
+            data.append(warm_cache)
+            steps.append(f"cp -r {warm_cache} cache-rust-{name} && chmod -R u+w cache-rust-{name}")
+        else:
+            steps.append(f"mkdir -p cache-rust-{name}/own")
+        caches.append(f"cache-ours-{name}")
+        steps.append(f"./{program.name} listed --recording {rec} --game {game} --user {user} --cache cache-ours-{name} --out /dev/null")
+        for r in range(rounds):
+            steps.append(
+                f'wine {PROGRAMS}/navy-shipped.exe setups recorded --part 9999/10000 --game {game} --user {user} --cache cache-rust-{name} --own cache-rust-{name}/own --recording {rec} --out rust.{name}.{r}.jsonl 2> rust.{name}.{r}.err'
+            )
+            steps.append(
+                f"./{program.name} time-list --rounds 2 --recording {rec} --game {game} --user {user} --cache cache-ours-{name} > ours.{name}.{r}.txt 2> ours.{name}.{r}.err"
+            )
+            steps.append("uptime")
     steps.append("grep -H . rust.*.err ours.*.err ours.*.txt")
     cmd = " && ".join(steps)
-    data = [PROGRAMS, game, user, rec, mod, warm_cache]
-    return boat_call([cmd], ["rust.*.err", "ours.*.err", "ours.*.txt"], out, send=[program], data=data, cache=["cache-ours"], minutes=10)
+    return boat_call([cmd], ["rust.*.err", "ours.*.err", "ours.*.txt"], out, send=[program], data=data, cache=caches, minutes=10)
 
 
 def main(argv):
@@ -177,6 +205,7 @@ def main(argv):
     p3 = sub.add_parser("time")
     p3.add_argument("program")
     p3.add_argument("out")
+    p3.add_argument("names", nargs="*")
     p3.add_argument("--rounds", type=int, default=3)
 
     args = p.parse_args(argv)

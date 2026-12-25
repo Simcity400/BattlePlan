@@ -18,7 +18,35 @@ pub struct NotTaken { pub why: str }
 /// One reading of forty tables at the hour, and the earlier hours of single cells where a finished technology or the traits of a designer
 /// are no longer told. Some tens of milliseconds (a guess).
 pub fn side(on: campaign.open.Campaign, line: u64, hour: i32, forces: [u64], own: simulator.loadout.Content) -> naval.setup.Side needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
-    let held = Held.read(on, line, hour, [side_fields(), country_fields()])?
+    let first = try Held.read(on, line, hour, [side_fields(), country_fields()])
+    match move first {
+        .Ok(held) => {
+            let built = try side_from_held(on, held, forces, own, true)
+            match move built {
+                .Ok(found) => found
+                .Err(why) => {
+                    if why.why != CHANGED { fail why }
+                    match move (try reopen(on, line, false)) {
+                        .Ok(Fresh { campaign, line: fresh_line }) => {
+                            defer campaign.close()
+                            let again = Held.read(campaign, fresh_line, hour, [side_fields(), country_fields()])?
+                            side_from_held(campaign, again, forces, own, false)?
+                        }
+                        .Err(_) => side_from_held(on, held, forces, own, false)?
+                    }
+                }
+            }
+        }
+        .Err(why) => {
+            if why.why != CHANGED { fail why }
+            let Fresh { campaign, line: fresh_line } = reopen(on, line, false)?
+            defer campaign.close()
+            let again = Held.read(campaign, fresh_line, hour, [side_fields(), country_fields()])?
+            side_from_held(campaign, again, forces, own, false)?
+        }
+    }
+}
+priv fn side_from_held(on: campaign.open.Campaign, held: Held, forces: [u64], own: simulator.loadout.Content, retry: bool) -> naval.setup.Side needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let notes = Notes.none()
     let wanted: Set<u64> = Set.new()
     let leader: Option<u64> = .None
@@ -37,10 +65,10 @@ pub fn side(on: campaign.open.Campaign, line: u64, hour: i32, forces: [u64], own
         if !wanted.contains(at.number(SHIP_FORCE).to_u64()) { continue }
         if Afloat.of(held, at, mut notes) is .Some(ship) { ships.push(ship) }
     }
-    let course = Course.nothing(hour)
+    let course = Course.nothing(held.hour)
     let battle = Battle { side: 0, countries: [], convoys: std.BTreeMap.new(), area: .None, told: course, met: .None, sources: .None, joined: [] }
     let admiral = commander(held, own, leader, course.rests, mut notes)
-    let countries = nations(on, held, own, ships, battle, leader, mut notes)?
+    let countries = nations(on, held, own, ships, battle, leader, mut notes, retry)?
     let admirals = roster(held, slots_of(ships), mut notes)
     naval.setup.Side { nations: countries, commander: admiral, admirals, gaps: notes.told.clone(), ..naval.setup.Side.usual() }
 }
@@ -78,7 +106,38 @@ pub struct Fought {
 /// hours in which something joined it reads what `side` reads. So it grows with the length of the battle and with the hours in which something
 /// came: tens of milliseconds for a short one, some tenths of a second for one of weeks (guesses).
 pub fn battle(on: campaign.open.Campaign, line: u64, key: BattleKey, hour: i32, own: simulator.loadout.Content, centres: Centres) -> Fought needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } fails { NotTaken } {
-    let held = Held.read(on, line, hour, [side_fields(), country_fields(), battle_fields()])?
+    let first = try Held.read(on, line, hour, [side_fields(), country_fields(), battle_fields()])
+    match move first {
+        .Ok(held) => {
+            let built = try battle_from_held(on, held, key, own, centres, true)
+            match move built {
+                .Ok(found) => found
+                .Err(why) => {
+                    if why.why != CHANGED { fail why }
+                    match move (try reopen(on, line, false)) {
+                        .Ok(Fresh { campaign, line: fresh_line }) => {
+                            defer campaign.close()
+                            match move (try Held.read(campaign, fresh_line, hour, [side_fields(), country_fields(), battle_fields()])) {
+                                .Ok(again) => battle_from_held(campaign, again, key, own, centres, false)?
+                                .Err(_) => battle_from_held(on, held, key, own, centres, false)?
+                            }
+                        }
+                        .Err(_) => battle_from_held(on, held, key, own, centres, false)?
+                    }
+                }
+            }
+        }
+        .Err(why) => {
+            if why.why != CHANGED { fail why }
+            let Fresh { campaign, line: fresh_line } = reopen(on, line, false)?
+            defer campaign.close()
+            let again = Held.read(campaign, fresh_line, hour, [side_fields(), country_fields(), battle_fields()])?
+            battle_from_held(campaign, again, key, own, centres, false)?
+        }
+    }
+}
+priv fn battle_from_held(on: campaign.open.Campaign, held: Held, key: BattleKey, own: simulator.loadout.Content, centres: Centres, retry: bool) -> Fought needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } fails { NotTaken } {
+    let (line, hour) = (held.line, held.hour)
     let going = held.row(facts.kit.NAVAL_BATTLES, 0, key.combat)
     let is_this = if going is .Some(row) { row.number(BATTLE_BEGAN) == key.first_hour.to_i64() } else { false }
     let combat: Option<RowAt> = if is_this { held.row(facts.kit.NAVAL_COMBATS, 0, key.combat) } else { .None }
@@ -87,36 +146,67 @@ pub fn battle(on: campaign.open.Campaign, line: u64, key: BattleKey, hour: i32, 
     // What concerns both sides, told with the first.
     let notes = Notes.none()
     let around = conditions(held, own, centres, key.combat, province, mut notes)
-    let course = Course.follow(on, line, key.combat, hour, around.area, around.weather)?
-    if course.several { notes.add(SEVERAL_KINDS) }
-    around.weather_changes = course.weather.clone()
+    let (course, has_course) = match move (try Course.follow(on, line, key.combat, hour, around.area, around.weather)) {
+        .Ok(found) => (move found, true)
+        .Err(why) => {
+            if retry && why.why == CHANGED { fail why }
+            note_no_course(mut notes, why.why)
+            (Course.nothing(hour), false)
+        }
+    }
     let sources = Sources.nothing()
     sources.add(held.at(facts.kit.NAVAL_COMBAT_SHIPS), key.combat)
-    add_later(on, line, key.combat, course.joined, mut sources)?
-    let many = crowd(own)
-    course.told(sources.submarines, many)
-    let joined = hours_joined(on, held, course, mut notes)?
+    if has_course {
+        if course.several { notes.add(SEVERAL_KINDS) }
+        around.weather_changes = course.weather.clone()
+        if (try add_later(on, line, key.combat, course.joined, mut sources)) is .Err(why) {
+            if retry && why.why == CHANGED { fail why }
+            notes.add("Ships that joined this battle later are left out. ${why.why}")
+        }
+        let many = crowd(own)
+        course.told(sources.submarines, many)
+    }
+    let joined = hours_joined(on, held, course, mut notes, retry)?
 
     let read: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = if held.row(facts.kit.NAVAL_COMBAT_DETAILS, 0, key.combat) is .Some(row) { row.decoded(DETAILS_SIDES) } else { .None }
     let present: Vec<Member> = []
     let members: view facts.kit.TableAt = held.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
     for row in members_of(members, key.combat) { present.push(Member.of(members, row, 0, held.at(facts.kit.NAVAL_COMBAT_SHIPS))) }
-    if around.area is .Some(area) && attacker_of(held, present) is .Some(slot) && dominance(held, own, area, slot) is .Some(part) { around.dominance = part } else {
-        notes.add("The recording does not hold who controls this sea, so nobody does.")
-    }
     let crews: Vec<Crewed> = []
     for at in 0u64..2 {
         let (leader, countries): (u64, Vec<u32>) = if read is .Some(sides) { (sides[at].commander, sides[at].summary.countries.clone()) } else { (0, []) }
         crews.push(muster(held, joined, sources, present, course.later, at, read is .Some(_), leader, countries))
     }
-    let met = fighters_met(on, held, course, around.area, joined, crews)?
-    let first = crews[0].fight(on, held, own, 0, course, around.area, met, sources, joined)?
-    let second = crews[1].fight(on, held, own, 1, course, around.area, met, sources, joined)?
+    let met_list: Vec<Met> = []
+    if !has_course {
+        note_no_fighters(mut notes)
+    } else {
+        match move (try fighters_met(on, held, course, around.area, joined, crews)) {
+            .Ok(found) => met_list.push(move found)
+            .Err(why) => {
+                if retry && why.why == CHANGED { fail why }
+                note_no_fighters(mut notes)
+            }
+        }
+    }
+    if around.area is .Some(area) && attacker_of(held, present) is .Some(slot) && dominance(held, own, area, slot) is .Some(part) { around.dominance = part } else {
+        notes.add("The recording does not hold who controls this sea, so nobody does.")
+    }
+    let met_view: Option<view Met> = if met_list.is_empty() { .None } else { .Some(met_list[0]) }
+    let first = crews[0].fight(on, held, own, 0, course, around.area, met_view, sources, joined, retry)?
+    let second = crews[1].fight(on, held, own, 1, course, around.area, met_view, sources, joined, retry)?
     let gaps = notes.told.clone()
     for gap in first.gaps { gaps.push(gap.clone()) }
     first.gaps = gaps
     let bonuses = [sources.bonuses(held, 0), sources.bonuses(held, 1)]
     Fought { setup: naval.setup.Setup { name: sea_name(.Some(province)), sides: [first, second], conditions: around, edits: [] }, bonuses }
+}
+fn note_no_course(mut notes: Notes, why: str) {
+    notes.add("Ships that joined this battle later are left out. $why")
+    notes.add("The recording does not hold every order given during this battle, so task forces stay until the game's own rules make them flee, and no planes come from land.")
+}
+fn note_no_fighters(mut notes: Notes) {
+    notes.add("The recording does not hold how much of each strike enemy fighters stopped, so every strike gets through.")
 }
 /// The slot of the country that leads the attack, which is that of the first of its ships.
 priv fn attacker_of(held: Held, present: [Member]) -> Option<u32> {
@@ -133,7 +223,7 @@ priv fn add_later(on: campaign.open.Campaign, line: u64, combat: u64, hours: [i3
     }
 }
 /// The tables of every later hour in which ships or planes came, each made from those of the one before.
-priv fn hours_joined(on: campaign.open.Campaign, held: Held, course: Course, mut notes: Notes) -> Vec<Joined> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+priv fn hours_joined(on: campaign.open.Campaign, held: Held, course: Course, mut notes: Notes, retry: bool) -> Vec<Joined> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let hours: std.BTreeSet<i32> = std.BTreeSet.new()
     for member in course.later { if member.ship != 0 && member.joins > 0 { let _ = hours.insert(member.joins) } }
     for side in 0u64..2 { course.raids[side].for_each { _, joins => if joins > 0 { let _ = hours.insert(joins) } } }
@@ -147,11 +237,11 @@ priv fn hours_joined(on: campaign.open.Campaign, held: Held, course: Course, mut
                 // Planes that are in the air stand in no list of what a wing has any more.
                 let next = move later
                 let before = try next.borrow(on, hour - 1, wing_fields())
-                if before is .Err(why) && why.why == CHANGED { fail why }
+                if before is .Err(why) && retry && why.why == CHANGED { fail why }
                 joined.push(Joined { joins, held: move next })
             }
             .Err(why) => {
-                if why.why == CHANGED { fail why }
+                if retry && why.why == CHANGED { fail why }
                 notes.add("Some ships and planes that joined later are as they were at this hour. ${why.why}")
             }
         }
@@ -215,11 +305,11 @@ priv fn add_convoy(mut convoys: std.BTreeMap<u32, std.BTreeMap<u32, u32>>, slot:
     groups.insert(arrives, count + 1)
     convoys.insert(slot, move groups)
 }
-priv fn Crewed.fight(crew: Crewed, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, side: u64, course: Course, area: Option<u32>, met: Met, sources: Sources, joined: [Joined]) -> naval.setup.Side needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+priv fn Crewed.fight(crew: Crewed, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, side: u64, course: Course, area: Option<u32>, met: Option<view Met>, sources: Sources, joined: [Joined], retry: bool) -> naval.setup.Side needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let notes = Notes { told: crew.notes.told.clone() }
-    let battle = Battle { side, countries: crew.countries.clone(), convoys: crew.convoys.clone(), area, told: course, met: .Some(met), sources: .Some(sources), joined }
+    let battle = Battle { side, countries: crew.countries.clone(), convoys: crew.convoys.clone(), area, told: course, met, sources: .Some(sources), joined }
     let admiral = commander(held, own, crew.leader, course.rests, mut notes)
     let admirals = roster(held, slots_of(crew.ships), mut notes)
-    let countries = nations(on, held, own, crew.ships, battle, crew.leader, mut notes)?
+    let countries = nations(on, held, own, crew.ships, battle, crew.leader, mut notes, retry)?
     naval.setup.Side { nations: countries, commander: admiral, admirals, disengages: course.disengages[side].clone(), gaps: notes.told.clone(), ..naval.setup.Side.usual() }
 }

@@ -53,10 +53,11 @@ def normalize_path(path):
 
 def load_jsonl(path):
     items = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            obj = json.loads(line)
-            items.append((obj["name"], obj["setup"]))
+    for part in str(path).split(","):
+        for line in Path(part).read_text(encoding="utf-8-sig").splitlines():
+            if line.strip():
+                obj = json.loads(line)
+                items.append((obj["name"], obj["setup"]))
     return items
 
 

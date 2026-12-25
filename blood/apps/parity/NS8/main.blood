@@ -3,7 +3,7 @@ namespace parity_ns8
 
 struct Failed { why: str }
 
-const USAGE: str = "listed|recorded|side|time-list --recording FILE --game DIR --user DIR --cache DIR [--hour H] [--part K/N] [--only A,B] [--forces ID,ID] [--rounds N] [--out FILE]"
+const USAGE: str = "listed|recorded|side|time-list|rewritten --recording FILE --game DIR --user DIR --cache DIR [--hour H] [--part K/N] [--only A,B] [--forces ID,ID] [--rounds N] [--before FILE] [--out FILE]"
 
 struct Asked { words: Vec<str>, named: std.BTreeMap<str, str> }
 priv fn Asked.read(from: Vec<str>) -> Asked fails { Failed } {
@@ -25,6 +25,11 @@ priv fn whole(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch
 priv fn signed(text: str) -> i32 fails { Failed } { std.num.parse_i32(text) catch { _ => fail Failed { why: "$text is no hour" } } }
 priv fn save(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
     std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+priv fn overwrite(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let again = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => fail Failed { why: "cannot truncate $path" } }
+    defer std.sys.Fs.close_quiet(move again)
+    std.sys.Fs.write_all(again, bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot overwrite $path" } }
 }
 priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } {
     std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail Failed { why: "cannot write stdout" } }
@@ -198,6 +203,45 @@ priv fn run(words: Vec<str>) needs { campaign.content.Reading, record.file.Readi
         }
         std.sys.Stdio.eprintln("$count setups read\n$refused")
         if asked.get("out") is .Some(dest) { save(dest, out)? } else { std.sys.Stdio.write_out(out) catch { _ => () } }
+        return
+    }
+
+    if command == "rewritten" {
+        let before = asked.needs("before")?
+        let before_bytes = std.sys.Fs.read(before) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $before" } }
+        let after_bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" } }
+        let work = "rewritten-work.battleplan"
+        std.sys.Fs.write(work, before_bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $work" } }
+        let stale = opened_campaign(work)?
+        defer stale.close()
+        let .Some(sline) = stale.main_line() else { fail Failed { why: "$work holds no history" } }
+        provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            stale.prepare(campaign.navies.needed()) catch { why => fail Failed { why: why.text() } }
+        }
+        let first_list = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.listed(stale, sline, last_hour)
+        }
+        let key = first_list.battles[0]
+        let start = first_list.recorded.battles[0].start_hour
+        // Overwrite the open file in place with another valid recording of the same branch.
+        overwrite(work, after_bytes)?
+        let fought = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.battle(stale, sline, key, start, loadout, centres) catch { campaign.navies.NotTaken { why } => fail Failed { why } }
+        }
+        let campaign.navies.Fought { setup, bonuses } = move fought
+        simulator.lab.settle(loadout, mut setup, bonuses)
+        let after_list = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.listed(stale, sline, last_hour)
+        }
+        if !after_list.recorded.fleet_gaps.is_empty() || !after_list.recorded.battle_gaps.is_empty() {
+            fail Failed { why: "listed after rewrite had gaps" }
+        }
+        let after_side = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.side(stale, sline, last_hour, [11], loadout) catch { campaign.navies.NotTaken { why } => fail Failed { why } }
+        }
+        if after_side.nations.is_empty() { fail Failed { why: "side after rewrite was empty" } }
+        let text = game.json.to_text(BattleRecord { name: "battle-0-first", setup })
+        if asked.get("out") is .Some(dest) { save(dest, "$text\n")? } else { say(text)? }
         return
     }
 

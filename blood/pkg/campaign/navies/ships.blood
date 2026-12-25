@@ -166,7 +166,7 @@ priv struct Sailing { force: u64, joins: i32, lines_up: Option<u32>, ships: Vec<
 
 /// The countries of a side with all that they bring: those that the battle names first, then as their ships, convoys and planes come up.
 /// `leader`: the admiral of the side.
-fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, leader: Option<u64>, mut notes: Notes) -> Vec<naval.setup.Nation> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, leader: Option<u64>, mut notes: Notes, retry: bool) -> Vec<naval.setup.Nation> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     let wings = flown(on, held, own, ships, battle, mut notes)
     let slots: Vec<u32> = []
     for slot in battle.countries { add_slot(mut slots, slot) }
@@ -188,7 +188,7 @@ fn nations(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Conten
         let hired = advisors(held, slot)
         let spirits = ideas(held, slot, hired, mut notes)
         let researched = technologies(on, held, slot, names, mut notes)
-        let aims = targets(on, held, own, spirits, mut variables)?
+        let aims = targets(on, held, own, spirits, mut variables, retry)?
         let given = bonuses(held, own, slot, hired, mut notes)
         let nation = naval.setup.Nation {
             tag, technologies: researched, doctrine, other_doctrines, ideas: spirits, bonuses: given, targets: aims, designs: [], forces: [], planes: wings.get_cloned(slot) ?? []
