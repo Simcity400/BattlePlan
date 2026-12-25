@@ -550,7 +550,6 @@ priv fn frame_stamp(given: Given, state: State, rect: draw.marks.Rect, cx: widge
     d.stamp()
 }
 priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, frame: draw.marks.Stamp, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let st = cx.styles.heat_lanes
     let own = given.now
     let old = Old {}
     let last = earlier
