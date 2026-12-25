@@ -102,9 +102,9 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
     if !given.pages.is_empty() {
         // The app's reply holds what began in the hour, so nothing else is named: a long log has ten thousand rows. The first hour that a line
         // shows of a run brings what the run saw in the hour of the load, which it read again.
-        let from = hour
-        for stretch in own.lines[line].stretches { if stretch.first == hour { from = std.num.min(from, stretch.read_from) } }
-        let begun: Vec<facts.kit.PageRow> = [row for row in given.pages[0].page.rows if row.born >= from]
+        let load: Option<(u32, i32)> = .None
+        for stretch in own.lines[line].stretches { if stretch.first == hour { load = .Some((stretch.run, stretch.read_from)) } }
+        let begun: Vec<facts.kit.PageRow> = [row for row in given.pages[0].page.rows if row.born == hour || (load is .Some(own_run) && row.run == own_run.0 && row.born >= own_run.1)]
         given.pages[0].page.rows = begun
         let rows: Vec<u32> = []
         for own_row in given.pages[0].page.rows { for place in own_row.first..own_row.first + own_row.count { rows.push(place) } }
