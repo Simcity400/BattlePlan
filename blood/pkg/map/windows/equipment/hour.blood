@@ -267,9 +267,12 @@ fn Site.experience(site: Site) -> i64 fails { content.Refused } {
 struct Costs { site: Site, equipment: [Option<u32>; 2] }
 impl SaveFacts for Costs {
     fn module_rules(own: Costs) -> content.names.equipment.design.ModuleXpRules fails { content.Refused } {
+        if own.site.given.content.defines is .Err(why) { fail refused("the mod stack's defines (${why.to_owned()})") }
         match own.site.given.files.module_costs { .Ok(rules) => rules.clone(), .Err(why) => fail refused("the mod stack's NProduction EQUIPMENT_MODULE_ADD, _REPLACE, _CONVERT and _REMOVE_XP_COST ($why)") }
     }
     fn upgrade_rules(own: Costs) -> content.names.equipment.design.UpgradeXpRules fails { content.Refused } {
+        // The app reads both price lists before it works out either cost.
+        let _ = own.module_rules()?
         match own.site.given.files.upgrade_costs { .Ok(rules) => rules.clone(), .Err(why) => fail refused("the mod stack's NMilitary LAND, NAVAL and AIR_EQUIPMENT_BASE_COST and _RAMP_COST and NProduction LICENSE_EQUIPMENT_UPGRADE_XP_FACTOR ($why)") }
     }
     fn modifier(own: Costs, name: str) -> i64 fails { content.Refused } { own.site.modifier(name, false)? }

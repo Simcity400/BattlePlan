@@ -27,7 +27,6 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
     let saved: Option<Edit> = if view_.saved_edit is .Some(_) { .Some(Edit.read(view_.saved_edit)?) } else { .None }
     let with_teams = needs_teams(asked, saved ?? Edit.default())
     let is_scripted = with_teams || asked.role is .Some(_) || !asked.fit.is_empty() || asked.tried is .Some(_)
-    let database = given.database()?
     if window.hour.is_empty() || window.number != design || window.hour_at != given.hour {
         window.hour = [Hour.read(given, design)?]
         window.number = design
@@ -36,7 +35,7 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
         window.kept = Kept.nothing()
         window.plain = []
     }
-    let site = Site { given, hour: window.hour[0], database }
+    let site = Site { given, hour: window.hour[0], database: given.database()? }
     if window.recorded.is_empty() {
         site.name_ideas(source, mut window.kept)
         window.recorded = [site.recorded(mut window.kept)]

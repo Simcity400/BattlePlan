@@ -746,7 +746,7 @@ priv fn Site.newer_modules(site: Site, design: Design) -> Option<str> fails { co
         }
     }
     let edit = design.edit.clone()
-    let equipment: view content.names.equipment.Equipment = site.database.equipment[site.hour.at]
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
     design.modules.fit().for_each { slot, current =>
         if better.get_cloned(std.text.ascii_lower_str(current)) is .Some(name) && slot_rule(equipment, slot) is .Some(rule) && site.database.module_design(name) is .Some(module) && is_allowed(rule, module.category) { edit = edit.fitting(slot, .Some(name), design.recorded.get_cloned(slot)) }
     }
