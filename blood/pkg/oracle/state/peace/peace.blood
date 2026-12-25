@@ -266,7 +266,9 @@ priv fn outcome_of(rows: [record.tables.domains.wars.PeaceSettlementRow], now: i
     for row in rows {
         check_available(row)?
         if (row.conference ?? 0) == 0 { fail oracle.invalid("peace settlement identity unavailable") }
-        if previous is .Some(sequence) && row.sequence <= sequence { fail oracle.invalid("peace settlement sequence is not strictly increasing") }
+        if previous is .Some(sequence) {
+            if row.sequence <= sequence { fail oracle.invalid("peace settlement sequence is not strictly increasing") }
+        }
         previous = .Some(row.sequence)
         let .Some(hour) = row.hour else { fail oracle.invalid("peace settlement hour unavailable") }
         if hour > now || hour < earliest { fail oracle.invalid("settlement publication is outside the recorded busy-drain span") }

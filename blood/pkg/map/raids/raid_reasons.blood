@@ -1,0 +1,399 @@
+/// Why a raid cannot be launched, line by line (crates/viewer-raids/src/map/raids/tooltips/{diagnostic,trigger,requirements}.rs).
+namespace map.raids
+
+/// Tells the triggers of raids in the game's words.
+@derive(Copy)
+priv struct RaidTeller { own: RaidDesk, plain: script.texts.Teller }
+/// What changes meanwhile: the scopes that the description goes into, the innermost last.
+priv struct RaidTelling { speaker: script.texts.Expander, notes: script.triggers.Notes, graph: script.triggers.EventScopes, stack: Vec<u64> }
+
+impl script.triggers.Host<RaidTelling> for RaidTeller {
+    fn country_name(host: Self, mut s: RaidTelling, country: u32) -> str fails { content.Refused } { host.plain.texts.country_name(mut s.speaker, country, false)? }
+    fn country_tag(host: Self, mut s: RaidTelling, country: u32) -> str fails { content.Refused } { host.plain.texts.country_tag(mut s.speaker, country)? }
+    fn state_name(host: Self, mut _s: RaidTelling, state: u32) -> str fails { content.Refused } { host.own.state_name(state)? }
+    fn leader_name(host: Self, mut _s: RaidTelling, reference: u64) -> str fails { content.Refused } { host.own.leader_name(reference)? }
+    fn marked_name(host: Self, mut s: RaidTelling, country: u32) -> str fails { content.Refused } { host.plain.texts.country_marked_name(mut s.speaker, country)? }
+    fn viewing_tag(host: Self, mut s: RaidTelling) -> str fails { content.Refused } { host.plain.texts.country_tag(mut s.speaker, host.plain.texts.country)? }
+    fn expand(host: Self, mut s: RaidTelling, mut e: script.triggers.Evaluator, _given: script.triggers.Given, text: str, _scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+        let at = s.stack[s.stack.len() - 1]
+        host.plain.texts.expand_in_session(mut s.speaker, mut e, text, s.graph, at)?
+    }
+    fn enter_scope(_host: Self, mut s: RaidTelling, parsed: content.script.scopes.Scope, entered: script.triggers.Scopes) {
+        let caller = s.stack[s.stack.len() - 1]
+        let next = s.graph.step(caller, parsed, entered.this) catch { _ => caller }
+        s.stack.push(next)
+    }
+    fn leave_scope(_host: Self, mut s: RaidTelling) { if s.stack.len() > 1 { let _ = s.stack.try_pop() } }
+    fn project_name(host: Self, mut s: RaidTelling, name: str, country: u32) -> str fails { content.Refused } {
+        let world: view script.triggers.World = host.own.hour.given.world
+        let token = world.token_of(mut s.notes, name) catch { failure => fail refused(failure.message) }
+        host.own.hour.whole(.Projects)?
+        // A project that the country never began has no name here, as in the app.
+        let is_begun = false
+        if token is .Some(own) { for row in world.rows.projects { if row.definition_id == own && world.slot(mut s.notes, row.owner) == .Some(country) { is_begun = true } } }
+        if !is_begun { return "" }
+        let pen = RaidPen { e: script.triggers.Evaluator.new(), voice: map.cards.Voice.new() }
+        host.own.project_name(mut pen, name, country)?
+    }
+    fn terrain_name(host: Self, mut s: RaidTelling, operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { script.triggers.Host.terrain_name(host.plain, mut s.speaker, operand)? }
+}
+
+fn RaidDesk.leader_name(own: RaidDesk, reference: u64) -> str fails { content.Refused } {
+    own.hour.whole(.UnitLeaders)?
+    let rows = own.hour.given.world.rows.unit_leaders.view_of()
+    let hexed = script.triggers.hexed(reference)
+    let at = map.cards.present(rows.find_index({ row => row.id.to_u64() << 32 | row.reference_type.to_u64() == reference }), "unit leader $hexed is absent from UnitLeaders")?
+    if rows[at].inherited_text_a.is_empty() { fail refused("unit leader $hexed has no recorded name") }
+    own.plain(std.text.from_utf8_slice(rows[at].inherited_text_a) catch { std.Malformed { .. } => fail refused("unit leader $hexed's name is not UTF-8") })?
+}
+
+/// An answer, or everything that would have to be known.
+fn decided(told: script.triggers.Eval) -> bool fails { content.Refused } { match told { .True => true, .False => false, .Unknown(_) => fail refused(std.text.join(reasons_of(told), "; ")) } }
+
+/// Asks a block of triggers and, where it says no, tells it line by line under the name of whose it is.
+priv fn RaidDesk.condition(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, items: [content.parser.Item], scopes: script.triggers.Scopes, name: str) -> script.triggers.Eval {
+    let told = pen.e.evaluate(own.hour.given, items, scopes)
+    if told is .Unknown(_) { add_lost(mut lines, name, std.text.join(reasons_of(told), "; ")) }
+    if told is .False {
+        add(mut lines, "raid_tooltip_trigger_title", try own.condition_title(scopes.root))
+        own.tell(mut pen, mut lines, items, scopes, name)
+    }
+    told
+}
+priv fn RaidDesk.condition_title(own: RaidDesk, root: script.triggers.Scope) -> str fails { content.Refused } {
+    let .Country(slot) = root else { fail refused("raid trigger ROOT is not country") }
+    let name = own.desk.country_name(slot)?
+    own.say("raid_tooltip_trigger_title", [("TITLE", .Text(name))])?
+}
+priv fn RaidDesk.tell(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, items: [content.parser.Item], scopes: script.triggers.Scopes, name: str) {
+    let read = try own.desk.spoken()
+    let .Ok(texts) = read else {
+        if read is .Err(refusal) { add_lost(mut lines, name, refusal.why) }
+        return
+    }
+    let telling = RaidTelling { speaker: std.mem.replace(mut pen.voice.speaker, script.texts.Expander.new()), notes: script.triggers.Notes.new(), graph: graph_of(scopes), stack: [0] }
+    let teller = RaidTeller { own, plain: script.texts.Teller { texts } }
+    let e = script.triggers.Evaluator.new()
+    let told = e.describe_lines(own.hour.given, items, teller, mut telling, own.desk.texts(), scopes, 0, 1)
+    let RaidTelling { speaker, .. } = move telling
+    pen.voice.speaker = move speaker
+    for line in told { lines.push(TipLine { name: "$name: ${line.key}", text: line.text.clone() }) }
+}
+
+/// The source of a raid for its conditions: the country that it starts from, or why nobody knows. None where nobody asks for one.
+enum AskedSource { Nobody, From(Option<u32>), Lost(str) }
+
+/// Everything that the scripts say about a raid, in the order of the game.
+fn RaidDesk.conditions(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope, scopes: script.triggers.Scopes, is_launch: bool, source: AskedSource) -> script.triggers.Eval {
+    let owner = if scopes.root is .Country(slot) { slot } else { own.ours }
+    let told = own.condition(mut pen, mut lines, kind.visible, script.triggers.Scopes.of(.Country(owner)), "raid visible")
+    let open = own.hour.category_unlocks(mut pen.e, owner, kind)
+    told = told.and(open)
+    let used = own.hour.used_up(mut pen.e, owner, kind)
+    if used is .True { add(mut lines, "tooltip_raid_already_launched", try own.plain("tooltip_raid_already_launched")) }
+    if used is .Unknown(_) { add_lost(mut lines, "tooltip_raid_already_launched", std.text.join(reasons_of(used), "; ")) }
+    told = told.and(used.negate())
+    let shows = own.condition(mut pen, mut lines, kind.show_target, scopes, "raid show_target")
+    told = told.and(shows)
+    match (try own.cooldown_days(mut pen, owner, kind, scope)) {
+        .Ok(.Some(days)) => {
+            add(mut lines, "tooltip_raid_on_cooldown", try own.say("tooltip_raid_on_cooldown", [("DAYS", .Int32(days))]))
+            told = .False
+        }
+        .Ok(.None) => ()
+        .Err(refusal) => {
+            add_lost(mut lines, "tooltip_raid_on_cooldown", refusal.why)
+            let next = unknown(mut pen.e, refusal.why)
+            told = told.and(next)
+        }
+    }
+    let allows = own.condition(mut pen, mut lines, kind.available, scopes, "raid available")
+    told = told.and(allows)
+    if is_launch {
+        let next = own.condition(mut pen, mut lines, kind.launchable, scopes, "raid launchable")
+        told = told.and(next)
+    }
+    if source is .Nobody { return told }
+    if (try pen.e.has_children(own.hour.given, kind.launchable_from)) is .Ok(false) { return told }
+    match source {
+        .From(.Some(country)) => {
+            let next = own.condition(mut pen, mut lines, kind.launchable_from, script.triggers.Scopes { root: .Country(country), this: .Country(country), ..scopes }, "raid launchable_from")
+            told.and(next)
+        }
+        .Lost(why) => own.lost_source(mut pen, mut lines, told, why)
+        _ => own.lost_source(mut pen, mut lines, told, "raid source country is null")
+    }
+}
+priv fn RaidDesk.lost_source(_own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, move told: script.triggers.Eval, why: str) -> script.triggers.Eval {
+    add_lost(mut lines, "raid launchable_from", why)
+    let next = unknown(mut pen.e, why)
+    told.and(next)
+}
+/// For how many days the country has to wait before it raids the target like that again.
+priv fn RaidDesk.cooldown_days(own: RaidDesk, mut pen: RaidPen, owner: u32, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> Option<i32> fails { content.Refused } {
+    own.desk.whole(.RaidCooldowns)?
+    let token = own.hour.given.world.token_of(mut pen.e.notes, kind.name) catch { failure => fail refused(failure.message) }
+    let .Some(wanted) = token else { return .None }
+    let rows: Vec<record.tables.domains.projects.RaidCooldownRow> = map.cards.told(try own.desk.frame().of_first(owner))?
+    if rows.find_index({ row => row.raid_type == wanted && same_target(row.scope(), scope) }) is .Some(at) { .Some(rows[at].days) } else { .None }
+}
+
+/// What a kind of raid needs in the order in which the game lists it.
+priv fn RaidDesk.equipment_order(own: RaidDesk, mut pen: RaidPen, kind: content.raids.RaidType, is_additional: bool) -> Vec<(str, i32)> fails { content.Refused } {
+    let amounts: std.BTreeMap<str, i32> = std.BTreeMap.new()
+    for need in (if is_additional { kind.additional_equipment.view_of() } else { kind.essential_equipment.view_of() }) { amounts.insert(need.0.clone(), need.1) }
+    if amounts.is_empty() { return [] }
+    let token = own.hour.given.world.token_of(mut pen.e.notes, kind.name) catch { failure => fail refused(failure.message) }
+    let held = own.operands(game.values.raids.operands.definition_key(map.cards.present(token, "raid type token absent")?))?
+    let family = if is_additional { game.values.raids.operands.ADDITIONAL_ORDER } else { game.values.raids.operands.ESSENTIAL_ORDER }
+    let listed: Vec<(u32, i64)> = []
+    for row in held.rows { if row.kind == family { listed.push((row.key, row.raw)) } }
+    if listed.is_empty() || listed[0].0 != 0 { fail refused("raid equipment map order witness absent") }
+    if listed[0].1 != amounts.len().to_i64() || listed.len() != amounts.len() + 1 { fail refused("raid equipment map differs from content") }
+    let out: Vec<(str, i32)> = []
+    for at in 1..listed.len() {
+        let told = own.hour.given.world.token(mut pen.e.notes, listed[at].0) catch { failure => fail refused(failure.message) }
+        let literal = map.cards.present(told, "raid equipment token absent")?
+        let name = std.text.from_utf8_slice(literal) catch { std.Malformed { .. } => fail refused("a raid equipment token is not UTF-8") }
+        let amount = map.cards.present(amounts.remove(name), "raid equipment map token differs from content")?
+        out.push((name.clone(), amount))
+    }
+    out
+}
+/// The name of an equipment in the wording of the viewing country.
+priv fn RaidDesk.equipment_name(own: RaidDesk, key: str) -> str fails { content.Refused } {
+    let tag = own.tag_of(own.ours, "viewer country naming operands absent")?
+    map.base.country_localised(own.desk.texts(), .Ok(tag), key)?
+}
+/// What the game calls the bombs of a kind of raid.
+priv fn RaidDesk.bomb_name(own: RaidDesk, mut pen: RaidPen, is_thermonuclear: bool) -> str fails { content.Refused } {
+    let bomb: game.values.fixed_tokens.FixedToken = if is_thermonuclear { .ThermonuclearBomb } else { .NuclearBomb }
+    let told = own.hour.given.world.token(mut pen.e.notes, bomb.id()) catch { failure => fail refused(failure.message) }
+    let literal = map.cards.present(told, "nuke name token absent")?
+    map.cards.ruled(try bomb.verify(literal))?
+    own.plain(std.text.from_utf8_slice(literal) catch { std.Malformed { .. } => fail refused("nuke token is not UTF8") })?
+}
+/// Whose stock is looked at.
+enum Stock { OfCountry(view LaunchHour), OfRaid(view record.tables.domains.projects.RaidEquipmentRow) }
+priv fn RaidDesk.have(own: RaidDesk, mut pen: RaidPen, stock: Stock, name: str) -> i32 fails { content.Refused } {
+    match stock {
+        .OfCountry(facts) => facts.stock_of(mut pen.e, name)?
+        .OfRaid(pool) => {
+            let token = own.hour.given.world.token_of(mut pen.e.notes, name) catch { failure => fail refused(failure.message) }
+            let wanted = map.cards.present(token, "raid pool equipment token absent")?
+            let amount: i64 = if pool.archetype_tokens.find_index({ held => held == wanted }) is .Some(at) { pool.archetype_amounts[at] } else { 0 }
+            if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+            let .Some(definition) = own.hour.equipment.named(name) else { fail refused("raid equipment $name is not in the content") }
+            let whole = (amount / 100_000).to_i32()
+            if own.hour.equipment.category(definition) & CONVOYS != 0 { std.num.max(whole, -1) } else { whole }
+        }
+    }
+}
+/// The equipment and the bombs that are missing. True when nothing is.
+priv fn RaidDesk.shortages(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, kind: content.raids.RaidType, is_additional: bool, header: Option<str>, nukes: Result<i32, str>, stock: Stock) -> bool {
+    let missing: Vec<TipLine> = []
+    let bomb = worded(try own.bomb_name(mut pen, kind.thermonuclear))
+    let is_met = own.is_enough(mut missing, "tooltip_raid_missing_equipment_entry: nukes", bomb, if is_additional { kind.additional_nukes } else { kind.nukes }, nukes)
+    match (try own.equipment_order(mut pen, kind, is_additional)) {
+        .Ok(order) => for need in order {
+            let name = worded(try own.equipment_name(need.0))
+            let have = worded(try own.have(mut pen, stock, need.0))
+            if !own.is_enough(mut missing, "tooltip_raid_missing_equipment_entry: ${need.0}", name, need.1, have) { is_met = false }
+        }
+        .Err(refusal) => {
+            is_met = false
+            add_lost(mut missing, "tooltip_raid_missing_equipment_entry", refusal.why)
+        }
+    }
+    if !is_met && header is .Some(key) { add(mut lines, key, try own.plain(key)) }
+    for line in move missing { lines.push(move line) }
+    is_met
+}
+@overflow(wrap)
+priv fn RaidDesk.is_enough(own: RaidDesk, mut lines: Vec<TipLine>, label: str, name: Result<str, str>, required: i32, have: Result<i32, str>) -> bool {
+    match have {
+        .Err(why) => {
+            add_lost(mut lines, label, why)
+            false
+        }
+        .Ok(there) => {
+            if there >= required { return true }
+            add(mut lines, label, try own.missing_text(name, required - there))
+            false
+        }
+    }
+}
+priv fn RaidDesk.missing_text(own: RaidDesk, name: Result<str, str>, amount: i32) -> str fails { content.Refused } {
+    let own_name = map.cards.lent(name)?.to_owned()
+    own.say("tooltip_raid_missing_equipment_entry", [("EQUIPMENT", .Text(own_name)), ("AMOUNT", .Int32(amount))])?
+}
+
+/// What a kind of raid asks of its unit.
+priv fn RaidDesk.unit_needs(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, kind: content.raids.RaidType) {
+    for block in kind.unit_requirements {
+        for need in block.equipment { if !need.types.is_empty() { add(mut lines, "raid_unit_requirements_equipment_header", try own.equipment_need(need)) } }
+        for need in block.battalions { add(mut lines, "raid_unit_requirements_battalion", try own.battalion_need(mut pen, need)) }
+    }
+}
+priv fn RaidDesk.equipment_need(own: RaidDesk, need: content.raids.EquipmentRequirement) -> str fails { content.Refused } {
+    let texts = own.desk.texts()
+    let name = ""
+    if texts.get("none") is .Some(_) { name = own.plain("none")? } else {
+        if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+        let names: Vec<Vec<u8>> = [std.bytes.of_str(one) for one in need.types]
+        let (seen, path): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+        name = own.group_name(map.cards.lent(own.hour.raids.groups)?, names, mut seen, mut path)?
+    }
+    let limit = map.base.value_limit(texts, need.min, need.max)?
+    let out = own.say("raid_unit_requirements_equipment_header", [("EQUIPMENT", .Text(name)), ("AMOUNT", .Text(limit))])?
+    let groups = ""
+    for alternatives in need.modules {
+        if own.hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+        let modules: Vec<str> = []
+        for module in alternatives {
+            let .Some(found) = own.hour.equipment.module(module) else { continue }
+            let spelled = std.text.from_utf8_slice(found) catch { std.Malformed { .. } => fail refused("equipment module name is not UTF-8") }
+            let shown = own.equipment_name(spelled)?
+            modules.push(own.say("raid_unit_requirements_module", [("NAME", .Text(shown))])?)
+        }
+        let list = std.text.join(modules, " ${own.plain("OR")?} ")
+        groups = map.base.with_newlines("$groups${own.say("raid_unit_requirements_module_group", [("LIST", .Text(list))])?}", 1)
+    }
+    if !groups.is_empty() { out = "${map.base.with_newlines("${map.base.with_newlines(out, 1)}${own.plain("raid_unit_requirements_module_header")?}", 1)}$groups" }
+    map.base.with_newlines(out, 2)
+}
+/// The names of a group's members, or the group's own name if it has one.
+priv fn RaidDesk.group_name(own: RaidDesk, groups: content.names.equipment.groups.Groups, names: [Vec<u8>], mut seen: Vec<Vec<u8>>, mut path: Vec<Vec<u8>>) -> str fails { content.Refused } {
+    let out: Vec<str> = []
+    for name in names {
+        if groups.group(name)? is .Some(inner) {
+            if path.any({ outer => content.parser.same_word(outer, inner.name) }) { fail refused("equipment group ${std.text.from_utf8_lossy(inner.name)} contains itself; recursive expansion has no guard") }
+            let key = std.text.from_utf8_slice(inner.key()) catch { std.Malformed { .. } => fail refused("equipment group key is not UTF-8") }
+            if own.desk.texts().get(key) is .Some(_) {
+                groups.expand_into(inner.members, mut seen)?
+                out.push(own.plain(key)?)
+            } else {
+                path.push(inner.name.clone())
+                out.push(own.group_name(groups, inner.members, mut seen, mut path)?)
+                let _ = path.try_pop()
+            }
+            continue
+        }
+        if seen.any({ known => content.parser.same_word(known, name) }) { continue }
+        seen.push(name.clone())
+        out.push(own.plain(std.text.from_utf8_slice(name) catch { std.Malformed { .. } => fail refused("equipment group member is not UTF-8") })?)
+    }
+    std.text.join(out, ", ")
+}
+priv fn RaidDesk.battalion_need(own: RaidDesk, mut pen: RaidPen, need: content.raids.BattalionRequirement) -> str fails { content.Refused } {
+    let token = own.hour.given.world.token_of(mut pen.e.notes, need.name) catch { failure => fail refused(failure.message) }
+    let held = own.operands(0)?
+    let kind = game.values.raids.operands.SUBUNIT_ACTIVE
+    // A kind of battalion that the recording does not name has the row of all others.
+    let own_row = held.one(kind, token ?? 0)
+    let active = map.cards.present(if own_row is .Some(_) { own_row } else { held.one(kind, 0) }, "global subunit definition witness absent")?
+    if active == 0 { return "" }
+    let limit = map.base.value_limit(own.desk.texts(), need.min, need.max)?
+    if limit.is_empty() { return "" }
+    let name = own.equipment_name(need.name)?
+    map.base.with_newlines(own.say("raid_unit_requirements_battalion", [("NAME", .Text(name)), ("LIMIT", .Text(limit))])?, 1)
+}
+
+/// Why an offer cannot be launched.
+fn RaidDesk.denial(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, mut launcher: Launcher, mut ways: LaunchRoom, kind: u32, scope: record.tables.domains.projects.RaidScope, scopes: Result<script.triggers.Scopes, str>) -> Vec<TipLine> needs { std.tasks.Tasks } {
+    let lines: Vec<TipLine> = []
+    let raid: view content.raids.RaidType = own.types()[kind.to_u64()]
+    match (try decided(given.facts.command_power(mut pen.e, raid))) {
+        .Ok(true) => ()
+        .Ok(false) => add(mut lines, "raid_insufficient_command_power", try own.say("raid_insufficient_command_power", [("COST", .Fixed5(raid.command_power_raw))]))
+        .Err(refusal) => add_lost(mut lines, "raid_insufficient_command_power", refusal.why)
+    }
+    let _ = own.shortages(mut pen, mut lines, raid, false, .Some("tooltip_raid_missing_equipment_header"), worded(try given.facts.nuke_count(raid)), .OfCountry(given.facts))
+    match scopes {
+        .Ok(own_scopes) => { let _ = own.conditions(mut pen, mut lines, raid, scope, own_scopes, false, .Nobody) }
+        .Err(why) => add_lost(mut lines, "raid preparation triggers", why)
+    }
+    let place = launcher.prepare(given.facts, mut pen.e, mut ways, kind)
+    match (try decided(launcher.ready[place].units)) {
+        .Ok(false) => {
+            add(mut lines, "tooltip_raid_no_valid_unit", try own.plain("tooltip_raid_no_valid_unit"))
+            own.unit_needs(mut pen, mut lines, raid)
+        }
+        .Ok(true) => {
+            let reached = launcher.feasible(given, mut pen.e, mut ways, kind, scope)
+            match (try decided(reached)) {
+                .Ok(true) => ()
+                .Ok(false) => add(mut lines, "tooltip_raid_cannot_reach", try own.plain("tooltip_raid_cannot_reach"))
+                .Err(refusal) => add_lost(mut lines, "tooltip_raid_cannot_reach", refusal.why)
+            }
+        }
+        .Err(refusal) => add_lost(mut lines, "tooltip_raid_no_valid_unit", refusal.why)
+    }
+    lines
+}
+
+/// From where a raid starts, in words.
+priv fn RaidDesk.source_text(own: RaidDesk, mut pen: RaidPen, raid: record.tables.domains.projects.RaidRow) -> str fails { content.Refused } {
+    let kind: Option<u32> = if raid.source_kind_present != 0 { raid.source_kind } else { .None }
+    let is_ship = kind == .Some(game.values.raids.source.KIND_CARRIER) || kind == .Some(game.values.raids.source.KIND_SUBMARINE)
+    let location = ""
+    if is_ship { location = own.names_of(raid)?.source(own)? } else {
+        let province = if kind == .Some(game.values.raids.source.KIND_BUILDING) { own.hour.start_of(mut pen.e, raid)?.province } else { raid.source_province }
+        let .Some(row) = own.hour.province_row(province) else { fail refused("source province absent") }
+        location = own.state_name(row.state)?
+    }
+    let what = ""
+    if kind is .Some(number) {
+        what = match number {
+            0 | 3 | 4 => match own.names_of(raid)?.value(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_AIR_BASE_KIND)? { 0 => own.plain("air_base")?, 1 => own.plain("rocket_site")?, 2 => own.plain("mega_gun_emplacement")?, _ => "" }
+            1 => own.plain("rocket_site")?
+            2 => own.plain("naval_base")?
+            5 => own.plain(own.hour.name_of_building(mut pen.e, raid.source_building_type)?)?
+            _ => ""
+        }
+    }
+    own.say("raid_source_desc", [("WHAT", .Text(what)), ("LOCATION", .Text(location))])?
+}
+priv fn RaidDesk.waiting_text(own: RaidDesk, mut pen: RaidPen, raid: record.tables.domains.projects.RaidRow) -> str fails { content.Refused } {
+    let unit = own.names_of(raid)?.description(own)?
+    let source = own.source_text(mut pen, raid)?
+    own.say("raid_unit_not_yet_at_source", [("UNIT", .Text(unit)), ("SOURCE", .Text(source))])?
+}
+/// Why a raid of the viewing country has not started, and whether it could.
+fn RaidDesk.reasons_of_raid(own: RaidDesk, mut pen: RaidPen, mut lines: Vec<TipLine>, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType) -> bool fails { content.Refused } {
+    let start = try own.hour.start_of(mut pen.e, raid)
+    let is_there: Result<bool, str> = .Err("")
+    match start { .Ok(from_) => { is_there = worded_row(try own.hour.is_unit_at(raid, from_.province)) }, .Err(refusal) => { is_there = .Err(refusal.why.clone()) } }
+    match is_there {
+        .Ok(true) => ()
+        .Ok(false) => add(mut lines, "raid_unit_not_yet_at_source", try own.waiting_text(mut pen, raid))
+        .Err(why) => add_lost(mut lines, "raid_unit_not_yet_at_source", why)
+    }
+    match (try own.hour.pool_of_raid(raid)) {
+        .Ok(pool) => {
+            let is_met = own.shortages(mut pen, mut lines, kind, false, .Some("tooltip_raid_waiting_for_equipment"), .Ok(pool.nukes), .OfRaid(pool))
+            // The header stands once above both.
+            let _ = own.shortages(mut pen, mut lines, kind, true, if is_met { .Some("tooltip_raid_waiting_for_equipment") } else { .None }, .Ok(pool.nukes), .OfRaid(pool))
+        }
+        .Err(refusal) => add_lost(mut lines, "tooltip_raid_waiting_for_equipment", refusal.why)
+    }
+    let scopes = own.scopes_for(mut pen, scope, raid.parent_slot) catch {
+        refusal => {
+            add_lost(mut lines, "raid trigger scope", refusal.why)
+            fail refusal
+        }
+    }
+    let source: AskedSource = .Nobody
+    if raid.phase == PREPARED {
+        source = match start { .Ok(from_) => match from_.country { .Ok(country) => .From(country), .Err(why) => .Lost(why.clone()) }, .Err(refusal) => .Lost(refusal.why.clone()) }
+    }
+    decided(own.conditions(mut pen, mut lines, kind, scope, scopes, raid.phase == PREPARED, source))?
+}
+/// Whom the conditions of a raid of this country are asked about.
+fn RaidDesk.scopes_for(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, owner: u32) -> script.triggers.Scopes fails { content.Refused } {
+    let target = own.hour.target_country(mut pen.e, scope)?
+    script.triggers.Scopes {
+        r#from: if target is .Some(slot) { .Some(.Country(slot)) } else { .None }, target_state: own.state_of(scope)?, target_province: own.hour.province_of(scope)
+        target_leader: if scope.leader_reference != 0 { .Some(scope.leader_reference) } else { .None }, ..script.triggers.Scopes.of(.Country(owner))
+    }
+}

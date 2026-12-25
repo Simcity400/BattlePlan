@@ -1,15 +1,20 @@
-/// The looks that ask nothing but their own row: the supply crate, attrition, and the countries of a naval battle.
+/// The looks that ask nothing but their own row: the supply crate, attrition, the countries of a naval battle, and whether a railway was read.
 namespace record.looks
 
 priv const CRATE_INPUTS: Vec<Input> = [input(.DivisionStatus, "supply_ratio_exact", .Crate { exact: true }), input(.DivisionStatus, "supply_ratio", .Crate { exact: false })]
 priv const ATTRITION_INPUTS: Vec<Input> = [input(.DivisionStatus, "attrition_value", .Numbers), input(.DivisionStatus, "attrition_threshold", .Numbers)]
 priv const COUNTRIES_INPUTS: Vec<Input> = [input(.NavalCombatDetails, "sides", .Countries)]
 
+priv const RAIL_INPUTS: Vec<Input> = [input(.RailCooldowns, "selection_hour", .ThisHour)]
+
 /// How many rows one thread takes at a time.
 const ROWS_AT_ONCE: u64 = 64
 
 /// How many rows a table of the run has had.
 fn rows_of(on: record.file.Recording, run: u64, table: record.tables.Table) -> u64 { if on.runs[run].directory.table(.Recorded(table.id())) is .Some(held) { held.rows() } else { 0 } }
+
+/// What the rows of a look hold over some hours, and for which of these it is refused.
+struct LookRows { rows: Vec<RowLook>, unread: Vec<Unread> }
 
 struct Told { trace: record.file.Trace, unread: Vec<Unread> }
 
@@ -29,11 +34,10 @@ fn told(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32,
 @derive(Copy)
 struct Span { first: i32, from: i32, to: i32 }
 
-fn plain_look(on: record.file.Recording, run: u64, first: i32, look: Look, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let directory: view record.file.RunDirectory = on.runs[run].directory
-    let inputs = Inputs.find(on, run, first, match look { .Crate => CRATE_INPUTS, .Attrition => ATTRITION_INPUTS, _ => COUNTRIES_INPUTS })
+fn plain_look(on: record.file.Recording, run: u64, first: i32, through: i32, look: Look, rules: Rules, stop: record.write.Stop) -> LookRows needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let inputs = Inputs.find(on, run, first, through, match look { .Crate => CRATE_INPUTS, .Attrition => ATTRITION_INPUTS, .RailRead => RAIL_INPUTS, _ => COUNTRIES_INPUTS })
     let rows: Vec<RowLook> = [RowLook.nothing() for _ in 0..rows_of(on, run, look.table())]
-    for (from, to) in inputs.spans(first, directory.through) {
+    for (from, to) in inputs.spans(first, through) {
         let held = inputs.read(on.container, rules, from, to, stop)?
         let span = Span { first, from, to }
         std.tasks.par_for_chunks_mut(mut rows, ROWS_AT_ONCE) { index, mut part =>
@@ -42,18 +46,19 @@ fn plain_look(on: record.file.Recording, run: u64, first: i32, look: Look, rules
                 match look {
                     .Crate => part[i].follow_crate(held, row, span)
                     .Attrition => part[i].follow_attrition(held, row, span)
+                    .RailRead => part[i].follow_cells(held[0], row, span)
                     _ => part[i].follow_lists(held[0], row, span)
                 }
             }
         }
     }
-    told(rows, if look == .Countries { .Bytes } else { .Number }, first, directory.through, inputs.unread.clone())
+    LookRows { rows, unread: inputs.unread.clone() }
 }
 
-/// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.
+/// The recorded crate for a ratio: 0 is the lowest supply, 3 means no crate.
 fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
 
-/// `supply_frame_interval` of the same file, for a ratio that lies between two amounts.
+/// The same for a ratio that lies between two amounts.
 fn crate_between(bounds: [i64; 2], rules: Rules) -> i64 {
     let first = crate_at(bounds[0], rules)
     for threshold in [rules.supply_very_low, rules.supply_low, rules.supply_show] {
@@ -138,6 +143,76 @@ priv fn RowLook.follow_attrition(mut look: RowLook, held: [Held], row: u32, span
         if hour > span.to || hour == std.i32.MAX { return }
         value.go(held[0], hour)
         threshold.go(held[1], hour)
+    }
+}
+
+/// The cells as they are held.
+priv fn RowLook.follow_cells(mut look: RowLook, held: Held, row: u32, span: Span) {
+    let pen = held.pen(row, span.from)
+    let hour = span.from
+    loop {
+        look.put(span.first, hour, pen.cell)
+        hour = pen.next
+        if hour > span.to || hour == std.i32.MAX { return }
+        pen.go(held, hour)
+    }
+}
+
+/// Hears a column of hours and keeps for each row whether it names the hour in which it stands there. A row that nothing is told of keeps its number, and
+/// so it is the hour's no longer.
+struct HourHeard { trace: record.file.Trace, now: Vec<RowHour> }
+@derive(Copy)
+priv struct RowHour {
+    /// Whether the trace says so last, and up to which hour it is right.
+    is_read: bool
+    is_there: bool
+    until: i32
+}
+
+fn HourHeard.over(first: i32, last: i32) -> HourHeard { HourHeard { trace: record.file.Trace.over(first, last), now: [] } }
+
+priv fn HourHeard.reach(mut heard: HourHeard, row: u64) { while heard.now.len() <= row { heard.now.push(RowHour { is_read: false, is_there: false, until: 0 }) } }
+
+/// Tells before a change in `hour` that the number has grown old, if hours lie between.
+priv fn HourHeard.settle(mut heard: HourHeard, row: u64, hour: i32) {
+    if !heard.now[row].is_read || heard.now[row].until >= hour - 1 { return }
+    heard.trace.number(row, heard.now[row].until + 1, 0)
+    heard.now[row].is_read = false
+}
+
+/// The last hours of the epoch, once everything was told.
+fn HourHeard.end(mut heard: HourHeard) {
+    let behind = heard.trace.last + 1
+    for row in 0..heard.now.len() { heard.settle(row, behind) }
+}
+
+impl record.file.Watcher for HourHeard {
+    fn hears(watcher: HourHeard) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: HourHeard, plane: record.file.Plane, hour: i32) {
+        let start = plane.clone()
+        watcher.now.clear()
+        for row in 0..plane.len() {
+            let is_there = plane.states[row] == .Value && plane.kind == .Number
+            let is_read = is_there && plane.numbers[row] == hour.to_i64()
+            if is_there { start.put_number(row, if is_read { 1 } else { 0 }) }
+            watcher.now.push(RowHour { is_read, is_there, until: hour })
+        }
+        watcher.trace.opened(start, hour)
+    }
+    fn number(mut watcher: HourHeard, row: u64, hour: i32, number: i64) {
+        watcher.reach(row)
+        watcher.settle(row, hour)
+        let is_read = number == hour.to_i64()
+        if !watcher.now[row].is_there || watcher.now[row].is_read != is_read { watcher.trace.number(row, hour, if is_read { 1 } else { 0 }) }
+        watcher.now[row] = RowHour { is_read, is_there: true, until: hour }
+    }
+    // The column holds numbers, and `lay_out` refuses one that doesn't.
+    fn bytes(mut watcher: HourHeard, row: u64, hour: i32, value: [u8]) { watcher.trace.bytes(row, hour, value) }
+    fn emptied(mut watcher: HourHeard, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        watcher.reach(row)
+        watcher.settle(row, hour)
+        watcher.trace.emptied(row, hour, state, reason)
+        watcher.now[row] = RowHour { is_read: false, is_there: false, until: hour }
     }
 }
 

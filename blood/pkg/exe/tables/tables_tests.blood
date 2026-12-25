@@ -89,3 +89,15 @@ test "a file that is no executable leaves the variables and names the image" {
         assert tables.withheld().len() == 9 && tables.fixed_words() is .Unknown
     }
 }
+
+test "warnings_for names another game build before the installed build's own warnings" {
+    let installed = Tables { version: exe.Part.of("Postern v1.20.2.1.abcd"), ..Tables.without(exe.build.CURRENT_BUILD.identity(), "synthetic") }
+    let same = exe.build.Recorded { version: "1.20.2.1", identity: exe.build.CURRENT_BUILD.identity() }
+    let other = exe.build.Recorded { version: "1.19.5.0", identity: exe.build.PINNED_BUILD.identity() }
+    let same_warnings = installed.warnings_for(same)
+    let other_warnings = installed.warnings_for(other)
+    assert same_warnings.len() == installed.warnings().len()
+    assert other_warnings.len() == installed.warnings().len() + 1
+    assert other_warnings[0].starts_with("This recording was made with game 1.19.5.0 (")
+    assert other_warnings[0].contains("but the installed game is Postern v1.20.2.1.abcd (")
+}

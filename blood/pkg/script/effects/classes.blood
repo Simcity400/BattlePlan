@@ -1,0 +1,185 @@
+/// Which of the game's classes an effect belongs to. A class is known by the address of its table of functions in the program that the content
+/// is read with; `content.script.effect_keys` finds it by the effect's key.
+namespace script.effects
+
+/// A block that names a scope, such as `GER = { .. }`.
+const CONTEXT: u64 = exe.effects.CONTEXT
+/// An effect that the game's files define.
+const SCRIPTED: u64 = exe.effects.SCRIPTED
+/// `if` with everything that follows it.
+const CONDITIONAL: u64 = exe.effects.CONDITIONAL
+/// `effect_tooltip`: says what stands inside and does nothing.
+const TOOLTIP_GROUP: u64 = 0x142a31e48
+/// `hidden_effect`: does what stands inside and says nothing.
+const HIDDEN_GROUP: u64 = 0x142a31d78
+/// `random_list`.
+const WEIGHTED_CHOICES: u64 = exe.effects.WEIGHTED_CHOICES
+/// `random`.
+const CHANCE_BRANCH: u64 = exe.effects.CHANCE_BRANCH
+/// `meta_effect`.
+const EXPAND_TEXT: u64 = exe.effects.EXPAND_TEXT
+/// `for_each_scope_loop`.
+const LOOP_SCOPES: u64 = exe.effects.LOOP_SCOPES
+/// `custom_override_tooltip`.
+const OVERRIDE_TEXT: u64 = exe.effects.OVERRIDE_TEXT
+/// `random_scope_in_array`.
+const ARRAY_MEMBER: u64 = exe.effects.ARRAY_MEMBER
+/// `every_collection_element`.
+const COLLECTION_MEMBERS: u64 = exe.effects.COLLECTION_MEMBERS
+/// `character_list_tooltip`.
+const CHARACTER_ROSTER: u64 = exe.effects.CHARACTER_ROSTER
+/// `set_politics`.
+const GOVERNMENT_DETAIL: u64 = exe.effects.GOVERNMENT_DETAIL
+/// Loops and callbacks whose insides the game does not say either.
+const SILENT_INSIDE: [u64; 6] = [exe.effects.EMPTY_OVERRIDE, exe.effects.EMPTY_COUNTED_LOOP, exe.effects.EMPTY_CONDITIONAL_LOOP, 0x1427e4808, 0x1427fc050, 0x1427fbf80]
+
+/// What an effect is.
+@derive(Copy, Eq)
+struct Kind {
+    /// 0: the game knows no such effect.
+    class: u64
+    /// Whether the game puts it as far to the right as the block it stands in.
+    indents: bool
+}
+
+/// The class of an effect.
+fn Telling.kind(telling: Telling, mut w: Work, item: content.parser.Item) -> Kind fails { content.Refused } {
+    let class = telling.class_of(mut w, item)?
+    Kind { class, indents: class != CONTEXT && !has_own_description(item) }
+}
+fn Telling.class_of(telling: Telling, mut w: Work, item: content.parser.Item) -> u64 fails { content.Refused } {
+    let words = telling.texts.given.words
+    if item.keyword() is .Some(keyword) && content.script.effect_keys.native_class(words, keyword)? is .Some(class) { return class.vtable }
+    if telling.is_context(mut w, item)? { return telling.registered_class(CONTEXT)? }
+    if telling.lent.products.names.scripted_effects.contains(content.parser.lower(content.parser.c_string(key_bytes(item)))) { return telling.registered_class(SCRIPTED)? }
+    0
+}
+/// The same number, if the program that the content is read with has the class.
+priv fn Telling.registered_class(telling: Telling, class: u64) -> u64 fails { content.Refused } {
+    let registry = telling.texts.given.words.registry()?
+    if registry.effect_class_name(class) is .None { fail refused("the recorded effect registry has no class ${exe.build.hexadecimal(class)}") }
+    class
+}
+/// Whether the item is a block that names a scope.
+fn Telling.is_context(telling: Telling, mut w: Work, item: content.parser.Item) -> bool fails { content.Refused } {
+    if item.value.items() is .None { return false }
+    let name = key_of(item)
+    if content.script.effect_keys.registered(telling.texts.given.words, name)? is .Some(_) { return false }
+    !(telling.parsed(mut w, name, item.key_quoted) is .Unknown(_))
+}
+/// The scope that a word names, as the hour's countries and the content's characters read it.
+fn Telling.parsed(telling: Telling, mut w: Work, text: str, quoted: bool) -> content.script.scopes.Scope {
+    let unsure: Vec<script.triggers.Failure> = []
+    w.e.parse_scope(telling.texts.given, text, quoted, mut unsure)
+}
+/// `country_event` with a text of its own, which the game puts at the very left.
+priv fn has_own_description(item: content.parser.Item) -> bool { item.keyword_is("country_event") && text_field(children(item) ?? [], "desc") is .Some(text) && !text.is_empty() }
+
+/// Whether the game adds an effect for the item to the block it stands in.
+fn Telling.adds_child(telling: Telling, item: content.parser.Item) -> bool { content.script.effect_keys.adds_child(telling.texts.given.words, item, telling.lent.products.names) ?? true }
+
+/// The effects that stand inside an effect.
+enum Inside {
+    /// Every one of its fields.
+    All
+    Nothing
+    /// Only some of them.
+    Chosen(Vec<content.parser.Item>)
+}
+/// Copies nothing where every field is an effect, as in most blocks.
+fn Telling.inside(telling: Telling, item: content.parser.Item) -> Inside fails { content.Refused } {
+    let words = telling.texts.given.words
+    let branch = item.keyword_is("else") || item.keyword_is("else_if")
+    let found: Option<u32> = if branch { .Some(words.fixed(.ConditionalEffect)?) } else if item.keyword() is .Some(keyword) { words.effect(keyword)? } else { .None }
+    let .Some(token) = found else { return .All }
+    if words.effect_class(content.script.effect_keys.class_token(words, token)?)? is .Some(readers) {
+        if readers.0 == content.script.effect_keys.READ_SCRIPT && readers.1 == content.script.effect_keys.READ_EFFECT { return .All }
+        if readers.0 == content.script.effect_keys.READ_VALUE { return .Nothing }
+    }
+    let chosen = content.script.effect_keys.description_fields(words, item)?
+    if chosen.is_empty() { .Nothing } else { .Chosen(chosen) }
+}
+/// The same, with what can't be told refused under the effect's name.
+fn Telling.inside_or_refused(telling: Telling, mut w: Work, item: content.parser.Item) -> Inside {
+    telling.inside(item) catch { content.Refused { why } => {
+        telling.refuse(mut w, key_of(item), why)
+        .Nothing
+    } }
+}
+/// The effects inside, for as long as `chosen` lasts.
+fn Inside.items(inside: Inside, item: content.parser.Item) -> Option<[content.parser.Item]> from { inside, item } {
+    if inside is .Chosen(chosen) { return .Some(chosen.view_of()) }
+    if inside is .All { children(item) } else { .None }
+}
+
+/// Whom `every_..` and `random_..` go through.
+@derive(Copy, Eq)
+enum Roster {
+    Countries { other: bool, enemy: bool, possible: bool }
+    States
+    CountryStates { owned: bool, controlled: bool }
+    Leaders { army: bool, navy: bool, operative: bool, global: bool }
+    Faction { allied: bool }
+    Subjects, Characters
+    Scientists { active: bool }
+    PartyLeaders, Neighbours, OriginalTags, CountryNeighbours, OccupiedCountries, CountryDivisions, StateDivisions, IndustrialOrganisations
+}
+@derive(Copy, Eq)
+struct Going { roster: Roster, random: bool }
+fn Going.of(class: u64) -> Option<Going> {
+    let (roster, random): (Roster, bool) = match class {
+        exe.effects.LIST_COUNTRY => (.Countries { other: false, enemy: false, possible: false }, false)
+        exe.effects.SELECT_COUNTRY => (.Countries { other: false, enemy: false, possible: false }, true)
+        exe.effects.LIST_OTHER_COUNTRY => (.Countries { other: true, enemy: false, possible: false }, false)
+        0x1427ea480 => (.Countries { other: true, enemy: false, possible: false }, true)
+        exe.effects.LIST_ENEMY_COUNTRY => (.Countries { other: false, enemy: true, possible: false }, false)
+        0x1427ebe88 => (.Countries { other: false, enemy: true, possible: false }, true)
+        0x1427ea370 => (.Countries { other: false, enemy: false, possible: true }, false)
+        exe.effects.ALL_STATES => (.States, false)
+        exe.effects.PICK_STATE => (.States, true)
+        0x1428468b8 => (.Faction { allied: false }, false)
+        exe.effects.LIST_ALLIED_COUNTRY => (.Faction { allied: true }, false)
+        0x1427fb470 => (.Faction { allied: true }, true)
+        exe.effects.LIST_SUBJECT_COUNTRY => (.Subjects, false)
+        exe.effects.SELECT_SUBJECT_COUNTRY => (.Subjects, true)
+        exe.effects.LIST_CHARACTER => (.Characters, false)
+        0x1427beaf0 => (.Characters, true)
+        exe.effects.PARTY_LEADER => (.PartyLeaders, true)
+        0x14283d0c0 => (.Scientists { active: false }, false)
+        exe.effects.SELECT_SCIENTIST => (.Scientists { active: false }, true)
+        exe.effects.SELECT_ACTIVE_SCIENTIST => (.Scientists { active: true }, true)
+        exe.effects.LIST_ACTIVE_SCIENTIST => (.Scientists { active: true }, false)
+        exe.effects.LIST_NEIGHBOR_STATE => (.Neighbours, false)
+        exe.effects.SELECT_NEIGHBOR_STATE => (.Neighbours, true)
+        exe.effects.LIST_COUNTRY_WITH_ORIGINAL_TAG => (.OriginalTags, false)
+        0x1427ec4e8 => (.OriginalTags, true)
+        exe.effects.LIST_OWNED_STATE => (.CountryStates { owned: true, controlled: false }, false)
+        exe.effects.PICK_OWNED_STATE => (.CountryStates { owned: true, controlled: false }, true)
+        exe.effects.SELECT_OWNED_CONTROLLED_STATE => (.CountryStates { owned: true, controlled: true }, true)
+        exe.effects.LIST_CONTROLLED_STATE => (.CountryStates { owned: false, controlled: true }, false)
+        exe.effects.PICK_CONTROLLED_STATE => (.CountryStates { owned: false, controlled: true }, true)
+        exe.effects.LIST_CORE_STATE => (.CountryStates { owned: false, controlled: false }, false)
+        exe.effects.PICK_CORE_STATE => (.CountryStates { owned: false, controlled: false }, true)
+        exe.effects.LIST_NEIGHBOR_COUNTRY => (.CountryNeighbours, false)
+        0x1427ebc68 => (.CountryNeighbours, true)
+        0x1427ec3d8 => (.OccupiedCountries, false)
+        0x1427ec2c8 => (.OccupiedCountries, true)
+        exe.effects.LIST_ARMY_LEADER => (.Leaders { army: true, navy: false, operative: false, global: false }, false)
+        exe.effects.SELECT_ARMY_LEADER => (.Leaders { army: true, navy: false, operative: false, global: false }, true)
+        exe.effects.LIST_NAVY_LEADER => (.Leaders { army: false, navy: true, operative: false, global: false }, false)
+        exe.effects.SELECT_NAVY_LEADER => (.Leaders { army: false, navy: true, operative: false, global: false }, true)
+        exe.effects.LIST_UNIT_LEADER => (.Leaders { army: true, navy: true, operative: false, global: false }, false)
+        exe.effects.SELECT_UNIT_LEADER => (.Leaders { army: true, navy: true, operative: false, global: false }, true)
+        exe.effects.LIST_GLOBAL_ARMY => (.Leaders { army: true, navy: false, operative: false, global: true }, false)
+        exe.effects.LIST_OPERATIVE => (.Leaders { army: false, navy: false, operative: true, global: false }, false)
+        exe.effects.SELECT_OPERATIVE => (.Leaders { army: false, navy: false, operative: true, global: false }, true)
+        0x14282ace0 => (.CountryDivisions, false)
+        0x14282abf0 => (.CountryDivisions, true)
+        exe.effects.LIST_STATE_DIVISION => (.StateDivisions, false)
+        0x14282afd0 => (.StateDivisions, true)
+        exe.effects.LIST_ORGANISATION => (.IndustrialOrganisations, false)
+        exe.effects.SELECT_ORGANISATION => (.IndustrialOrganisations, true)
+        _ => return .None
+    }
+    .Some(Going { roster, random })
+}

@@ -1,13 +1,311 @@
-/// The cards that a pointer brings up. Unit M18 writes it.
+/// The cards that a pointer brings up over the map, and what the windows of regions and states ask of the same rules. Unit M18 writes it.
+///
+/// No card is made in a frame. A thread beside the pictures has a `CardRoom` and makes one when the pointer comes to rest on something, or when the
+/// hour under it is another one:
+///
+/// ```blood
+/// let room = CardRoom.new()
+/// let given = CardGiven { on, kept, line, moment, world, viewer, vision, facts, rules, scripts, rosters, style }
+/// let card = room.make(given, .Province { province, card: .Location { category: false }, routes: [], units: [], wings: [] })
+/// // The same card stands in every hour of `card.held`, as long as the ask, the viewer, the fog and the style are the same.
+/// ```
 namespace map.cards
 
-/// What it holds of the game's files, and on the card.
-pub struct Cards {}
+/// What the cards need of the game's files besides the basis: numbers of the rules, the weather's settings, names of divisions and abilities. It holds nothing on the card.
+/// A part that cannot be read costs only the lines that need it.
+pub struct Cards {
+    day_night: Result<record.tables.base.day_night.Defines, str>
+    /// How temperatures are worked out, and what the game calls them.
+    temperatures: Result<record.tables.domains.weather.temperature.Plan, str>
+    temperature_ranges: Result<content.weather.TemperatureRanges, str>
+    navy: NavyDefines
+    detection: Result<map.reads.air.DetectionDefines, str>
+    range: Result<map.reads.air.RangeDefines, str>
+    fuel: FuelDefines
+    /// For how many hours the game keeps what happened in the air.
+    air_log_timeout: Result<i32, str>
+    /// The names of the modifiers that the game's program numbers itself.
+    modifier_names: record.derive.modifiers.ModifierNames
+    units: Result<content.script.sub_units.SubUnits, str>
+    unit_keys: Result<content.tables.table_access.TokenKeys, str>
+    count_limits: Result<CountLimits, str>
+    template_limits: Result<map.base.sight.TemplateDefines, str>
+    division_names: Result<content.texts.division_names.Database, str>
+    abilities: Result<content.units.abilities.AbilitySprites, str>
+    attrition: Result<map.reads.counters.AttritionContent, str>
+    border: map.base.sight.BorderContent
+    occupation: Result<OccupationDefines, str>
+    resources: Result<map.base.sight.ResourceContent, str>
+    sea_terrain: map.base.sight.SeaTerrain
+    naval_counts: Result<map.reads.counters.CountDefines, str>
+    /// How bold ships are, by the rule that they have.
+    aggression: Vec<i64>
+    labels: map.base.RecordedLabels
+    /// Whether the files say what mines do.
+    mine_modifier: Result<bool, str>
+    supply_grace: Result<i32, str>
+    /// How far a leader may be from the front.
+    staff_reach: Result<i32, str>
+    staff_scaling: Result<Vec<i64>, str>
+    no_staff_scaling: Result<i64, str>
+    dig_in_factor: Result<i64, str>
+    /// From which opinion on a country counts as good, and below which as bad.
+    opinions: Result<[i32; 2], str>
+    network_target: Result<i64, str>
+}
+priv fn worded<T>(move read: Result<T, content.Failure>) -> Result<T, str> { read.map_err({ move failure => failure.why }) }
 
-pub fn Cards.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+priv fn ranges_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.weather.TemperatureRanges needs { content.Reading } fails { content.Failure } {
+    content.weather.temperature_ranges(layers, { inner, wanted => try content.politics.static_modifiers.read_identifiers(inner, names, wanted) })?
+}
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Cards.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Cards.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Cards.read(given.basis, mut notes) }
+fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { content.Reading } {
+    let layers = basis.layers()
+    let defines: view content.defines_values.Defines = basis.rules
+    let names: view content.script.key_names.KeyNames = basis.names.names
+    let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    basis.states.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) }
+    let graph = worded(try content.map.province_graph.ProvinceGraph.read(layers, names))
+    let (temperatures, neighbors): (Result<record.tables.domains.weather.temperature.Plan, str>, Result<std.BTreeMap<u32, Vec<u32>>, str>) = match graph {
+        .Err(why) => (.Err(why.clone()), .Err(why.clone()))
+        .Ok((ways, geometry)) => (worded(try temperature_plan(layers, ways, geometry)), worded(try ways.neighbor_states(members)))
+    }
+    // In the order of the app: units, the names of temperatures, resources, the temperatures themselves.
+    let units: Result<content.script.sub_units.SubUnits, str> = if there_in(names.sub_units) is .Some(own) { .Ok(own.to_owned()) } else { .Err("the recorded sub-units are not loaded") }
+    let count_limits = worded(try CountLimits.read(defines))
+    let unread = unread_of(units)
+    if unread is .None { unread = unread_of(count_limits) }
+    if unread is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") } else if good_in(units) is .Some(own) { for note in own.warnings() { notes.push(note.clone()) } }
+    let ranges = worded(try ranges_of(layers, names))
+    if good_in(ranges) is .Some(own) { for note in own.notes { notes.push(note.clone()) } }
+    let resources = worded(try resource_content(layers, defines, mut notes))
+    if resources is .Err(why) { notes.push("The resources map mode's province hover is not built: $why.") }
+    if temperatures is .Err(why) { notes.push("Province temperatures cannot be derived from the recorded content ($why); recordings that store only their inputs show none.") }
+    Cards {
+        day_night: worded(try day_night_defines(defines)), temperatures: move temperatures, temperature_ranges: move ranges, navy: NavyDefines.read(defines)
+        detection: worded(try map.reads.air.DetectionDefines.read(defines)), range: worded(try range_defines(defines)), fuel: FuelDefines.read(defines), air_log_timeout: whole_define(defines, "NGame", "AIR_LOG_TIMEOUT_HOURS")
+        modifier_names: record.derive.modifiers.ModifierNames { held: if layers.words().keywords is .Ok(tables) { .Some(tables.modifier_names.clone()) } else { .None } }
+        unit_keys: unit_keys_of(units), units: move units, count_limits: move count_limits, template_limits: worded(try map.base.sight.TemplateDefines.of(defines))
+        division_names: worded(try division_names(layers, names)), abilities: worded(try content.units.abilities.read(layers, names)), attrition: worded(try map.reads.counters.AttritionContent.read(defines, basis.terrain))
+        border: map.base.sight.BorderContent { members, neighbors: move neighbors, defines: worded(try map.base.sight.BorderDefines.of(defines)) }
+        occupation: worded(try OccupationDefines.read(defines)), resources: move resources, sea_terrain: map.base.sight.SeaTerrain.of(basis.terrain, basis.regions), naval_counts: worded(try map.reads.counters.CountDefines.read(defines))
+        aggression: (try defines.fixed5_array("NNavy", "AGGRESSION_SETTINGS_VALUES")).ok() ?? [], labels: map.base.RecordedLabels.prepare(basis.language, basis.texts.language, layers)
+        mine_modifier: worded(try has_modifier(layers, names, MINE_MODIFIER)), supply_grace: whole_define(defines, "NMilitary", "SUPPLY_GRACE"), staff_reach: whole_define(defines, "NMilitary", "COMMS_MAX_DISTANCE")
+        staff_scaling: worded(try defines.fixed5_array("NMilitary", "ABILITY_COMMS_SCALING")), no_staff_scaling: fixed_define(defines, "NMilitary", "ABILITY_NO_HQ_SCALING"), dig_in_factor: fixed_define(defines, "NMilitary", "DIG_IN_FACTOR")
+        opinions: worded(try opinion_limits(defines)), network_target: fixed_define(defines, "NOperatives", "INTEL_NETWORK_BASE_STRENGTH_TARGET_COUNTERINTELLIGENCE_OFFSET")
+    }
+}
+priv fn unread_of<T>(answer: Result<T, str>) -> Option<str> { if answer is .Err(why) { .Some(why.clone()) } else { .None } }
+priv fn temperature_plan(layers: content.layers.Layers, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry) -> record.tables.domains.weather.temperature.Plan needs { content.Reading } fails { content.Failure } {
+    record.tables.domains.weather.temperature.Plan.new(content.weather.temperature.read_with(layers, graph, geometry)?)
+}
+priv fn resource_content(layers: content.layers.Layers, defines: content.defines_values.Defines, mut notes: Vec<str>) -> map.base.sight.ResourceContent needs { content.Reading } fails { content.Failure } {
+    let (resources, warnings) = content.names.resources.read(layers)?
+    let own = map.base.sight.ResourceContent.of(resources, defines)?
+    for warning in warnings { notes.push(warning.text.clone()) }
+    own
+}
+priv fn division_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.texts.division_names.Database needs { content.Reading } fails { content.Failure } {
+    let (database, _) = content.texts.division_names.read(layers, names)?
+    database
+}
+priv fn has_modifier(layers: content.layers.Layers, names: content.script.key_names.KeyNames, name: str) -> bool needs { content.Reading } fails { content.Failure } {
+    let found = content.politics.static_modifiers.read_identifiers(layers, names, [name.clone()])?
+    found.identifiers.len() == 1 && found.identifiers[0] is .Ok(.Some(_))
+}
+priv fn unit_keys_of(units: Result<content.script.sub_units.SubUnits, str>) -> Result<content.tables.table_access.TokenKeys, str> {
+    let .Ok(own) = units else { return .Err(unread_of(units) ?? "") }
+    let words: Vec<str> = []
+    for name in own.registered() { if (try std.text.from_utf8_slice(name)) is .Ok(word) { words.push(word.clone()) } }
+    .Ok(content.tables.table_access.TokenKeys.new(words))
+}
+priv fn opinion_limits(defines: content.defines_values.Defines) -> [i32; 2] fails { content.Failure } { [defines.int32("NDiplomacy", "VERY_GOOD_OPINION")?, defines.int32("NDiplomacy", "VERY_BAD_OPINION")?] }
 
-/// Gives back what it holds on the card.
-pub fn Cards.release(part: Cards) needs { wgpu.Gpu } { sys.missing() }
+/// It draws nothing: M12's `draw_tooltip` shows the text.
+pub fn Cards.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+pub fn Cards.release(_part: Cards) needs { wgpu.Gpu } {}
+
+/// The resources of the game with their numbers, for the window of a state.
+pub fn Cards.resources(part: Cards) -> view map.base.sight.ResourceContent from { part } fails { content.Refused } { lent(part.resources)? }
+
+/// What a card is made from. It holds only views: copy it freely.
+@derive(Copy)
+pub struct CardGiven {
+    pub on: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub line: view record.hour.Line
+    pub moment: map.hour.Moment
+    pub world: map.world.World
+    /// Who looks, and what he sees at the hour, both from the layers.
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    /// What scripts and their texts need of the files, read once for the campaign, and the rules that the game's program knows, which `Facts.read` was given.
+    pub facts: view script.triggers.Facts
+    pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    pub scripts: view script.texts.Content
+    pub rosters: view AirRosters
+    pub style: CardStyle
+}
+
+/// A finished card.
+@derive(Eq)
+pub struct Card {
+    pub tip: map.base.Tooltip
+    /// The hours in which it stays as it is: one, where the text tells the time or how long something takes.
+    pub held: record.hour.Held
+}
+
+/// What stays from card to card, for one thread and one recording: the rows of the last hour, the world of the scripts, the temperatures as far as they are worked out, and what texts are put
+/// together in. A second card of the same hour reads only the columns that the first one did not.
+pub struct CardRoom {
+    at: Option<record.file.RunHour>
+    frame: record.derive.Frame
+    links: record.derive.Links
+    /// The columns that `frame` has.
+    read: Vec<record.derive.Wanted>
+    /// What the recorder noted of the run about when it read its tables.
+    marks: script.triggers.Marks
+    scripts: ScriptHour
+    voice: Voice
+    names: CountryWords
+    temperatures: Temperatures
+}
+pub fn CardRoom.new() -> CardRoom {
+    CardRoom { at: .None, frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), read: [], marks: script.triggers.Marks.nothing(), scripts: ScriptHour.new(), voice: Voice.new(), names: CountryWords.new(), temperatures: Temperatures.new() }
+}
+
+/// Which columns of a table are not there yet, together with those that are: a table is read whole again when one is missing. Nothing when all are there.
+fn missing_of(held: [record.derive.Wanted], wanted: [record.derive.Wanted]) -> Vec<record.derive.Wanted> {
+    let out: Vec<record.derive.Wanted> = []
+    for own in wanted {
+        let before: u64 = 0
+        for one in held { if one.table == own.table { before = one.mask } }
+        if own.mask & ~before != 0 || !held.any({ one => one.table == own.table }) { out.push(record.derive.Wanted { table: own.table, mask: before | own.mask }) }
+    }
+    out
+}
+/// Brings the rows to the hour, with at least these columns. The answer says in which hours nothing in the asked columns changes.
+fn CardRoom.fill(mut room: CardRoom, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
+    let at = moment.at
+    if room.at != .Some(at) {
+        room.frame = record.derive.Frame.empty(at.hour)
+        room.read = []
+        room.names = CountryWords.new()
+        room.at = .Some(at)
+    }
+    let wanted = record.derive.gathered(reads)
+    let missing = missing_of(room.read, wanted)
+    let wishes = [own.wish() for own in missing]
+    let held = record.hour.Held.EVER
+    let tables = record.hour.read(on, kept, wishes, [at])
+    let next: u64 = 0
+    for planes in move tables {
+        held = held.and(planes.held)
+        let own = missing[next]
+        next += 1
+        room.frame.put(record.derive.held_of(on, kept, own, move planes))
+        if room.read.find_index({ one => one.table == own.table }) is .Some(place) { room.read[place].mask = own.mask } else { room.read.push(own) }
+        if own.table == .NavalSupremacy { room.note_read(on, kept, moment, own.table) }
+        if own.table == .CountryLinks { room.links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([]) }
+    }
+    // Columns that an earlier card of the hour read were not looked at again, so nobody knows here how long they stay.
+    if missing.len() < wanted.len() { record.hour.Held.at(at.hour) } else { held }
+}
+/// Notes when the table was read last: the game works out who rules the seas once a day, and rows of another day do not count.
+priv fn CardRoom.note_read(mut room: CardRoom, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, table: record.tables.Table) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(moment.at.run) else { return }
+    if (try room.marks.take(on, run)) is .Err(_) { return }
+    record.derive.note_sampled(on, kept, mut room.frame, table, moment.at, room.marks.read, moment.read_from)
+}
+
+/// Makes a card. It never fails: what cannot be told stands in `tip.refused`, each line with its reason.
+///
+/// It reads the asked columns from the file, so it takes milliseconds and memory: for a thread beside the pictures. 0 in a frame.
+pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let held = room.fill(given.on, given.kept, given.moment, ask.reads())
+    if ask.wants_scripts() { room.scripts.tune(given) }
+    let tip = room.written(given, ask)
+    // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
+    while room.scripts.catch_up(mut room.voice, given) { tip = room.written(given, ask) }
+    Card { tip, held: if ask.outlives_hour() { held } else { record.hour.Held.at(given.moment.at.hour) } }
+}
+/// The rows, the rules and the texts of the room's hour, or why there are no cards at all.
+fn CardRoom.desk(room: CardRoom, given: CardGiven) -> Desk from { room, given } fails { content.Refused } {
+    Desk { given, rows: RowsGiven { world: given.world, frame: room.frame, links: room.links }, cards: cards_of(given.world)?, scripts: room.scripts }
+}
+priv fn CardRoom.written(mut room: CardRoom, given: CardGiven, ask: Ask) -> map.base.Tooltip {
+    // What changes while a card is written leaves the room for that time: the desk looks at the rest.
+    let voice = std.mem.replace(mut room.voice, Voice.new())
+    let names = std.mem.replace(mut room.names, CountryWords.new())
+    let temperatures = std.mem.replace(mut room.temperatures, Temperatures.new())
+    let tip = card_text(room, given, ask, mut voice, mut names, mut temperatures)
+    room.voice = move voice
+    room.names = move names
+    room.temperatures = move temperatures
+    tip
+}
+priv fn card_text(room: CardRoom, given: CardGiven, ask: Ask, mut voice: Voice, mut names: CountryWords, mut temperatures: Temperatures) -> map.base.Tooltip {
+    let ready = try room.desk(given)
+    let .Ok(desk) = ready else {
+        let out = map.base.Tooltip.default()
+        out.refuse("hover card", why_of(ready) ?? "")
+        return out
+    }
+    if !ask.wants_ways() { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    let land = ways_of(given.world) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    let scripts = desk.triggers()
+    let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, land) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    written_with(desk, ask, .Some(moves), mut voice, mut names, mut temperatures)
+}
+priv fn written_with(desk: Desk, ask: Ask, moves: Option<view map.reads.moves.Moves>, mut voice: Voice, mut names: CountryWords, mut temperatures: Temperatures) -> map.base.Tooltip {
+    match ask {
+        .Land(own) => land_card(desk, own, moves, mut voice)
+        .Force(own) => force_card(desk, own)
+        .Port(own) => port_card(desk, own)
+        .AirBase { province, kind, wings } => desk.base_card(province, kind, wings)
+        .NavalBase { province, fleet } => desk.harbour_card(province, fleet)
+        .FactionTheatre { faction, ordinal } => desk.theatre_card(faction, ordinal)
+        .Location(province) => desk.location_card(province)
+        .Mines(area) => desk.mine_card(area, false, mut voice, mut names)
+        .Accidents(area) => desk.accident_card(area)
+        .Occupation { state, token } => desk.occupation_card(state, token, mut voice)
+        .Province { province, card, routes, units, wings } => {
+            if routes.is_empty() { return province_card(desk, province, card, units, wings, moves, mut voice, mut names, mut temperatures) }
+            let text = desk.route_text(routes)
+            // Routes stand in the place of a card that is not of a region: then nobody writes it.
+            if !card.is_of_region() && text.told { return under_routes(text, false, map.base.Tooltip.default()) }
+            under_routes(text, card.is_of_region(), province_card(desk, province, card, units, wings, moves, mut voice, mut names, mut temperatures))
+        }
+    }
+}
+
+/// The card of a province in the terrain mode: M21's text `below`, with the trade routes above it or in its place (Rust: `under_routes`). `reads` names the columns that `below`
+/// asks of the rows it is given; they are read together with those of the routes.
+///
+/// ```blood
+/// room.terrain(given, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, given.vision, province) })
+/// ```
+pub fn CardRoom.terrain(mut room: CardRoom, given: CardGiven, is_sea: bool, routes: [map.units.TradeLine], reads: [record.derive.Reads], below: RowsGiven -> map.base.Tooltip) -> Card needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let asked = Ask.Province { province: 0, card: .Nothing, routes: routes.to_vec(), units: [], wings: [] }.reads()
+    join_reads(mut asked, reads)
+    let _ = room.fill(given.on, given.kept, given.moment, asked)
+    let tip = below(RowsGiven { world: given.world, frame: room.frame, links: room.links })
+    if !routes.is_empty() {
+        let ready = try room.desk(given)
+        match ready { .Ok(desk) => tip = under_routes(desk.route_text(routes), is_sea, tip), .Err(refusal) => tip.refuse("hover card", refusal.why) }
+    }
+    Card { tip, held: record.hour.Held.at(given.moment.at.hour) }
+}
+
+/// What many cards could not tell, and how often, for the report of the map (Rust: `count_refusals` over the counters in view). One world and one set of rows serve them all.
+pub fn CardRoom.refusals(mut room: CardRoom, given: CardGiven, asks: [Ask]) -> std.BTreeMap<str, u64> needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    // All columns at once, so that no table is read twice.
+    let reads: Vec<record.derive.Reads> = []
+    for ask in asks { join_reads(mut reads, ask.reads()) }
+    let _ = room.fill(given.on, given.kept, given.moment, reads)
+    let all = map.base.Tooltip.default()
+    for ask in asks { take_refusals(mut all, room.make(given, ask).tip) }
+    all.refused
+}

@@ -1,0 +1,42 @@
+/// How the recorder starts the native game and records it. Nothing of it runs: it stands here so that the compiler refuses a signature that can't be
+/// used as it is meant.
+namespace publish.games
+
+/// One session after the other in the same game. How many ended as they should.
+priv fn recorded(mut started: Started, sessions: [str]) -> u64 needs { Starting } fails { publish.Failed } {
+    match started.word(.None) {
+        .Some(.Stands) => ()
+        .Some(.Refused { why }) => fail publish.Failed { why: why.clone() }
+        _ => return 0
+    }
+    let over: u64 = 0
+    for session in sessions {
+        started.begin(session)?
+        // Somebody wants the end: the event's file first, then the word.
+        let detach = Event.open(game.text.join_path(session, "bin/detach"))?
+        let asked = try detach.set()
+        detach.close()
+        asked?
+        started.look()
+        if !(started.word(.Some(180_000_000_000)) is .Some(.Over)) { return over }
+        over += 1
+    }
+    over
+}
+priv fn started_and_recorded(folder: str, user: str, library: str, sessions: [str]) -> u64 needs { Starting } fails { publish.Failed } {
+    let started = Start.of(folder, user, false, std.sys.Env.var("LD_LIBRARY_PATH") ?? "").run(library)?
+    let done = try recorded(mut started, sessions)
+    started.close()
+    done?
+}
+
+test "the calls around a started game compile" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, Native, sys.files.Native } {
+            let start = Start.of("/games/hoi4", "/home/a/hoi4", true, "/lib/own")
+            assert start.args.len() == 2 && start.set.len() == 3 && start.folder == "/games/hoi4" && start.program == "/games/hoi4/hoi4"
+            assert started_and_recorded("/games/hoi4", "/home/a/hoi4", "/opt/battleplan/$LIBRARY", ["/home/a/recordings/sessions/1"])? == 1
+        }
+    }
+}

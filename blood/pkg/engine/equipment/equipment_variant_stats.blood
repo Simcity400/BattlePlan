@@ -132,33 +132,39 @@ priv const TYPE_MULTIPLY_MULTIPLIERS: engine.memory.Moved<EquipmentType, engine.
 priv const TYPE_RELIABILITY_BONUSES: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x408 }
 priv const TYPE_RELIABILITY_BONUS_COUNT: engine.memory.Moved<EquipmentType, i32> = engine.memory.Moved { original: 0x414 }
 
-priv const STAT_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.behind([
-    engine.memory.Part { from: 0x270, length: 32 }
-    engine.memory.Part { from: 0x2f0, length: 8 }
-    engine.memory.Part { from: 0x308, length: 8 }
-    engine.memory.Part { from: 0x318, length: 24 }
-    engine.memory.Part { from: 0x368, length: 8 }
-    engine.memory.Part { from: 0x7c, length: 4 }
-    engine.memory.Part { from: 0xc4, length: 4 }
-    engine.memory.Part { from: 0xdc, length: 4 }
-    engine.memory.Part { from: 0xf4, length: 4 }
-    engine.memory.Part { from: 0x4a4, length: 4 }
-    engine.memory.Part { from: 0x3d0, length: 8 }
-    engine.memory.Part { from: 0x3f0, length: 8 }
-    engine.memory.Part { from: 0x408, length: 8 }
-    engine.memory.Part { from: 0x18, length: 4 }
-    engine.memory.Part { from: 0, length: 16 }
-], 0x2f0)
-priv const TYPE_STAT_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.behind([
-    engine.memory.Part { from: 0, length: 8 }
-    engine.memory.Part { from: 0x2b8, length: 32 }
-    engine.memory.Part { from: 0x338, length: 8 }
-    engine.memory.Part { from: 0x350, length: 8 }
-    engine.memory.Part { from: 0x360, length: 24 }
-    engine.memory.Part { from: 0x3b0, length: 8 }
-    engine.memory.Part { from: 0x414, length: 4 }
-    engine.memory.Part { from: 0x8, length: 4 }
-], 0x338)
+/// `count` stats of a block that begins at `base`, from the one with the number `first` on. The top speed was number 62 before
+/// Postern 1.20.2 put another one in front of it.
+priv fn stats(base: u64, first: u64, count: u64) -> engine.memory.EitherPart {
+    let part = engine.memory.Part { from: base + first * 8, length: count * 8 }
+    if first >= 62 { part.moved() } else { part.kept() }
+}
+priv const STAT_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.ordered([
+    stats(EquipmentVariant.STATS.offset, 46, 4)
+    stats(EquipmentVariant.STATS.offset, 62, 1)
+    stats(EquipmentVariant.STATS.offset, 65, 1)
+    stats(EquipmentVariant.STATS.offset, 67, 3)
+    stats(EquipmentVariant.STATS.offset, 77, 1)
+    UPGRADES_COUNT.part().kept()
+    MODULES_COUNT.part().kept()
+    BONUS_SOURCES_COUNT.part().kept()
+    NAMED_BONUSES_COUNT.part().kept()
+    ORGANISATION_BONUSES_COUNT.part().moved()
+    BUILD_COST.part().moved()
+    EquipmentVariant.DEFINITION.part().moved()
+    EquipmentVariant.CLASSIFIER_FLAGS.part().moved()
+    EquipmentVariant.EQUIPMENT_TOKEN.part().kept()
+    engine.memory.Part { from: 0, length: 16 }.kept()
+])
+priv const TYPE_STAT_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.ordered([
+    engine.memory.Part { from: 0, length: 8 }.kept()
+    stats(EquipmentType.STATS_BASE.offset, 46, 4)
+    stats(EquipmentType.STATS_BASE.offset, 62, 1)
+    stats(EquipmentType.STATS_BASE.offset, 65, 1)
+    stats(EquipmentType.STATS_BASE.offset, 67, 3)
+    stats(EquipmentType.STATS_BASE.offset, 77, 1)
+    TYPE_RELIABILITY_BONUS_COUNT.part().moved()
+    EquipmentType.TOKEN.part().kept()
+])
 
 /// `value` times `factor` percent of a thousand and one whole, cut towards zero.
 priv fn grown(value: i64, factor: i64) -> Option<i64> {

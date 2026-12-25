@@ -1,0 +1,411 @@
+/// Which model a unit shows, a ship, a plane.
+///
+/// `Choices` is the memory of the layer that asks: it lies in the layer's result and stays from hour to hour. An answer in it stands under
+/// everything that it was made of (the values of the rows, not their numbers), so it is right for every hour in which those are the same,
+/// forwards and backwards, and never has to be let go. That is all that is left of Rust's `KeptChoices`, `KeptModels`, `Told`, the rosters'
+/// worker and the two workers of the units layer: an hour in which nothing changed for a stack costs the comparison of its inputs.
+///
+/// `holds` answers for a pool of the equipment's pictures whether its conditions hold, as `Content.lookup_with_limits` (C5) asks: the pool's
+/// number and its items, in a scope of nobody. It is asked at most once an hour for a pool, and only for pools that come into question.
+namespace map.units
+
+/// The columns that the model of a land unit is chosen by. Rust reads these, and it reads most of them whole.
+pub const LAND_CHOICE_READS: [record.derive.Reads; 23] = [
+    record.derive.Reads { table: .Clock, columns: "hour speed" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "representative representative_local subunits country foreign_country model_category model_entity excluded_variants model_unreadable" }
+    record.derive.Reads { table: .DivisionModelInputs, columns: "model_number camouflage" }
+    record.derive.Reads { table: .DivisionStatus, columns: "camouflage acclimatization acclimatization_maximum model_number exercising" }
+    record.derive.Reads { table: .DivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .NewDivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name classifier_flags display_name variant_name explicit_entity" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "level" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "variant" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag name_tag graphical_culture original_tag original_tag_reference" }
+    record.derive.Reads { table: .CountryLocalSubunits, columns: "requirements" }
+    record.derive.Reads { table: .Politics, columns: "capital original_capital" }
+    record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }
+    record.derive.Reads { table: .Factions, columns: "" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction ordinal" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .Provinces, columns: "state" }
+    record.derive.Reads { table: .States, columns: "continent" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "snow permanent_snow" }
+    record.derive.Reads { table: .WeatherRegions, columns: "max_snow" }
+]
+
+/// The same for the hulls of ships. The Rust app finds the last eleven tables only while it runs (`discovering`).
+pub const HULL_CHOICE_READS: [record.derive.Reads; 18] = [
+    record.derive.Reads { table: .ShipModels, columns: "variant hull_sprite fallback_sprite model_number formation_flags counter" }
+    record.derive.Reads { table: .Ships, columns: "task_force class_id" }
+    record.derive.Reads { table: .TaskForces, columns: "province logical_owner roster_owner expeditionary_owner" }
+    record.derive.Reads { table: .Clock, columns: "hour speed" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name classifier_flags display_name variant_name explicit_entity" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "level" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "variant" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag name_tag graphical_culture original_tag original_tag_reference" }
+    record.derive.Reads { table: .CountryLocalSubunits, columns: "requirements" }
+    record.derive.Reads { table: .Politics, columns: "capital original_capital" }
+    record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }
+    record.derive.Reads { table: .Factions, columns: "" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction ordinal" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .States, columns: "continent" }
+]
+
+/// The same for planes, of wings and of raids.
+pub const PLANE_CHOICE_READS: [record.derive.Reads; 13] = [
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name classifier_flags display_name variant_name explicit_entity" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "level" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "variant" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag name_tag graphical_culture original_tag original_tag_reference" }
+    record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .Politics, columns: "capital original_capital" }
+    record.derive.Reads { table: .Factions, columns: "" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction ordinal" }
+    record.derive.Reads { table: .States, columns: "continent" }
+]
+
+/// The hour's tables, as far as they are there. The layer names their columns: one of the three lists above. A table that is missing costs
+/// only the answers that need it, in the app's words.
+pub struct ChoiceTables {
+    hour: map.hour.Hour
+    viewer: view map.reads.Viewer
+    basis: view map.world.Basis
+    /// Of which still map the files are.
+    world: u64
+    /// The tables that every stack on land asks. None where the layer did not name them or the hour does not have them. `inputs` stands for
+    /// `status` in recordings that never had one, and only there: where a status is missing at one hour nobody knows it.
+    templates: Option<map.hour.TableAt>
+    daily: Option<map.hour.TableAt>
+    fresh: Option<map.hour.TableAt>
+    status: Option<map.hour.TableAt>
+    inputs: Option<map.hour.TableAt>
+    /// Whether nothing is missing in `daily` and `fresh`.
+    is_daily_whole: bool
+    is_fresh_whole: bool
+}
+/// Looks up tables and reads no row: under 2 us.
+pub fn ChoiceTables.of(hour: map.hour.Hour, viewer: map.reads.Viewer, world: map.world.World) -> ChoiceTables from { hour, viewer, world } fails { map.hour.Withheld } {
+    for table in [record.tables.Table.CountryLinks, .Countries] { let _ = hour.whole(table)? }
+    let (daily, fresh) = (table_or_none(hour, .DivisionEquipment), table_or_none(hour, .NewDivisionEquipment))
+    ChoiceTables {
+        hour, viewer, basis: world.basis(), world: world.version(), templates: table_or_none(hour, .DivisionTemplateIcons), daily, fresh, status: table_or_none(hour, .DivisionStatus)
+        inputs: if (try hour.seen(.DivisionStatus)) is .Ok(.NotRecorded { .. }) { table_or_none(hour, .DivisionModelInputs) } else { .None }
+        is_daily_whole: is_whole(hour, .DivisionEquipment), is_fresh_whole: is_whole(hour, .NewDivisionEquipment)
+    }
+}
+priv fn table_or_none(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } { match (try rows_there(hour, table)) { .Ok(found) => found, .Err(_) => .None } }
+priv fn is_whole(hour: map.hour.Hour, table: record.tables.Table) -> bool { if (try hour.seen(table)) is .Ok(.Complete) { true } else { false } }
+
+/// What is known of a question about a model.
+@derive(Copy, Eq)
+enum Answer {
+    Model { entity: EntityId, level: Level }
+    /// The game has none.
+    Nothing
+    /// Nobody can tell: the place of the reason.
+    Refused(u32)
+}
+/// The answer in one number, for a key.
+fn Answer.code(answer: Answer) -> u64 { match answer { .Model { entity, level } => 1u64 << 40 | std.arena.Ordinal.index(level) << 32 | entity.at.to_u64(), .Nothing => 0, .Refused(reason) => 2u64 << 40 | reason.to_u64() } }
+/// An answer with the pools that were asked for it, each with the version that its answer had.
+struct KeptAnswer { answer: Answer, asked: Vec<(u32, u32)> }
+
+/// Everything that the model of a unit with chosen equipment is made of, by places in `HourFacts`.
+@derive(Copy, Eq, Hash)
+struct GraphicKey { design: u32, unit: u32, sprite: u32, category: u64, first: u32, country: u32, look: u32, place: u32, maker: u32, lineup: u32 }
+/// The same of a model that goes by a kind of unit and a number alone.
+@derive(Copy, Eq, Hash)
+struct PlainKey { look: u32, unit: u32, number: i32 }
+@derive(Copy, Eq, Hash)
+struct PlaneKey { design: u32, country: u32, look: u32, place: u32, designer: u64, dlc: u32 }
+
+pub struct Choices {
+    /// The still map whose files the answers are of.
+    priv world: u64
+    priv is_empty: bool
+    facts: HourFacts
+    pools: PoolMemory
+    priv graphics: Map<GraphicKey, u32>
+    priv plains: Map<PlainKey, Answer>
+    hulls: Map<HullKey, Answer>
+    priv planes: Map<PlaneKey, u32>
+    priv fallbacks: Map<Vec<u32>, u32>
+    priv answers: Vec<KeptAnswer>
+    priv reasons: Vec<str>
+    priv reason_places: Map<str, u32>
+    /// The pictures of hulls that ships named.
+    priv sprites: Vec<str>
+    priv parts: Vec<DivisionPart>
+    priv placed: Vec<u32>
+}
+pub fn Choices.new() -> Choices {
+    Choices { world: 0, is_empty: true, facts: HourFacts.new(), pools: PoolMemory.new(), graphics: Map.new(), plains: Map.new(), hulls: Map.new(), planes: Map.new(), fallbacks: Map.new(), answers: [], reasons: [], reason_places: Map.new(), sprites: [], parts: [], placed: [] }
+}
+
+/// Begins an hour. It compares what all answers share with what the last ones were made of, and lets go of what was read from cells that
+/// changed since. Under 20 us.
+pub fn Choices.begin(mut choices: Choices, tables: ChoiceTables, figures: Figures) fails { map.hour.Withheld } {
+    // Other files mean other models.
+    if choices.is_empty || choices.world != tables.world {
+        choices = Choices.new()
+        choices.world = tables.world
+        choices.is_empty = false
+    }
+    if figures.rules() is .None { return }
+    choices.pools.tick += 1
+    choices.pools.log.clear()
+    choices.facts.begin(tables)
+}
+
+/// What the model of a stack is chosen by (Rust: `SelectionKey`).
+@derive(Copy, Eq, Hash)
+pub struct StackKey {
+    /// Whether it is shipped.
+    pub transport: bool
+    pub template: u64
+    /// The oldest of its divisions that is seen.
+    pub oldest: u64
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+}
+
+/// The answer for a stack (Rust: `StackModel`).
+@derive(Copy, Eq)
+pub enum Choice {
+    Chosen { entity: EntityId, level: Level }
+    UnknownIdentity
+    Untemplated
+    /// Why there is none: `Choices.reason`.
+    Withheld(u32)
+}
+
+/// The model of a stack in `province`, camouflage included. Ask only for stacks in view. Known: 1 us; new: 20 to 100 us, as the game looks
+/// through equipment, pools and names. Limit for all stacks of a picture together: 0.3 ms.
+pub fn Choices.land(mut choices: Choices, tables: ChoiceTables, figures: Figures, province: u32, key: StackKey, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice {
+    let .Some(rules) = figures.rules() else { return choices.withhold(figures.off ?? "") }
+    let chosen = if key.transport { choices.shipped(tables, figures, rules, key) } else { choices.standing(tables, figures, rules, key, holds) }
+    if chosen == .UnknownIdentity && !choices.facts.broken.is_empty() {
+        let why = choices.facts.broken.clone()
+        return choices.withhold(why)
+    }
+    let .Chosen { entity, level } = chosen else { return chosen }
+    if key.transport { return chosen }
+    match choices.camouflage(tables, rules, province, key.oldest) {
+        .Ok(suffix) => {
+            if suffix.is_empty() { return chosen }
+            .Chosen { entity: figures.entity("${figures.name(entity)}_$suffix") ?? entity, level }
+        }
+        .Err(why) => choices.withhold(why)
+    }
+}
+
+/// The place of a reason. Every reason is kept once, however often it comes.
+fn Choices.reason_place(mut choices: Choices, why: str) -> u32 {
+    if choices.reason_places.get_cloned(why) is .Some(known) { return known }
+    let place = choices.reasons.len().to_u32()
+    choices.reasons.push(why.clone())
+    choices.reason_places.insert(why.clone(), place)
+    place
+}
+priv fn Choices.withhold(mut choices: Choices, why: str) -> Choice { .Withheld(choices.reason_place(why)) }
+/// The words of a reason.
+pub fn Choices.reason(choices: Choices, reason: u32) -> view str from { choices } { choices.reasons[reason.to_u64()] }
+
+const PLACEHOLDER: str = "test_object_entity"
+priv const TRANSPORT: str = "transport"
+priv const INFANTRY: str = "infantry"
+/// Kinds of units that are asked for by their names.
+priv const TRANSPORT_UNIT: u32 = 0xffff_fffe
+priv const INFANTRY_UNIT: u32 = 0xffff_fffd
+/// No number of a model.
+priv const NO_NUMBER: i32 = std.i32.MIN
+
+priv fn Choices.placeholder(mut choices: Choices, figures: Figures) -> Choice {
+    if figures.entity(PLACEHOLDER) is .Some(entity) { return .Chosen { entity, level: .Placeholder } }
+    choices.withhold("$PLACEHOLDER is not registered")
+}
+
+/// The first of the names that a country gives a kind of unit which the files declare (Rust: `resolve_prefixes`).
+priv fn first_declared(figures: Figures, cosmetic: str, tag: Option<str>, culture: Option<str>, key: str, sprite: Option<str>, or_placeholder: bool) -> Answer {
+    if tag is .Some(own) && culture is .Some(look) {
+        for (level, name) in model_names(.Some(cosmetic.clone()), .Some(own.clone()), .Some(look.clone()), key, sprite) { if figures.entity(name) is .Some(entity) { return .Model { entity, level } } }
+        if or_placeholder && figures.entity(PLACEHOLDER) is .Some(entity) { return .Model { entity, level: .Placeholder } }
+        return .Nothing
+    }
+    if figures.entity("${cosmetic}_${key}_entity") is .Some(entity) { return .Model { entity, level: .Cosmetic } }
+    let .Some(own) = tag else { return .Nothing }
+    if figures.entity(entity_name(own, key)) is .Some(entity) { .Model { entity, level: .Tag } } else { .Nothing }
+}
+
+/// The ship that a stack goes by: that of the country which sent it.
+priv fn Choices.shipped(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, key: StackKey) -> Choice {
+    let _ = rules
+    let look = choices.facts.look(tables, if key.expeditionary_owner.to_i32() > 0 { key.expeditionary_owner } else { key.roster_owner })
+    let .Some(country) = choices.facts.country(look) else { return .UnknownIdentity }
+    let asked = PlainKey { look, unit: TRANSPORT_UNIT, number: NO_NUMBER }
+    let known = choices.plains.get_cloned(asked)
+    let is_told = country.original_tag.is_some() && country.original_graphical_culture.is_some()
+    let answer = known ?? first_declared(figures, country.cosmetic, country.original_tag, country.original_graphical_culture, TRANSPORT, .None, true)
+    if known is .None { choices.plains.insert(asked, answer) }
+    match answer {
+        .Model { entity, level } => .Chosen { entity, level }
+        .Nothing | .Refused(_) => if is_told { choices.withhold("$PLACEHOLDER is not registered") } else { .UnknownIdentity }
+    }
+}
+
+/// The model of a stack on land without its camouflage (Rust: `Selector.land`).
+priv fn Choices.standing(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, key: StackKey, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice {
+    let at = choices.facts.shape(tables, rules, key.template)
+    if at == NOBODY {
+        // Without the table itself the hour has no template at all. A layer that forgot to name it hears so.
+        if tables.templates is .None { if (try rows_there(tables.hour, .DivisionTemplateIcons)) is .Err(refused) { return choices.withhold(refused.why) } }
+        return .Untemplated
+    }
+    if choices.facts.shapes.values[at.to_u64()].is_unreadable { return choices.withhold("template model inputs were unreadable this hour") }
+    if !choices.facts.shapes.values[at.to_u64()].saved.is_empty() {
+        let .Some(saved) = utf8_or_none(choices.facts.shapes.values[at.to_u64()].saved) else { return choices.withhold("template model entity is not UTF-8") }
+        if figures.entity(saved) is .Some(entity) { return .Chosen { entity, level: .Template } }
+    }
+    let read = choices.read_parts(tables, key.oldest)
+    if !read.is_empty() { return choices.withhold(read) }
+    let fault = choices.facts.shapes.values[at.to_u64()].fault.clone()
+    if !fault.is_empty() { return choices.withhold(fault) }
+    let unknown = choices.place_parts(tables, rules, at)
+    if !unknown.is_empty() { return choices.withhold(unknown) }
+    let pair = choices.facts.shapes.values[at.to_u64()].pair(rules, choices.facts.designs.values, choices.parts, choices.placed)
+    if pair is .Some(shown) { return choices.paired(tables, figures, rules, key, shown, holds) }
+    if choices.facts.shapes.values[at.to_u64()].may_fall_back(rules) {
+        let answer = choices.fall_back(tables, figures, rules, at, holds)
+        match answer {
+            .Model { entity, level } => return .Chosen { entity, level }
+            .Refused(reason) => return .Withheld(reason)
+            .Nothing => ()
+        }
+    }
+    if choices.facts.shapes.values[at.to_u64()].representative.is_empty() { return choices.placeholder(figures) }
+    let unit = choices.facts.shapes.values[at.to_u64()].representative[0].unit
+    choices.numbered(tables, figures, rules, key.oldest, key.roster_owner, unit)
+}
+
+priv const PART_DESIGN: map.hour.NumberColumn = map.hour.number(.DivisionEquipment, "variant_handle")
+priv const PART_AMOUNT: map.hour.NumberColumn = map.hour.number(.DivisionEquipment, "amount_raw")
+priv const FRESH_DESIGN: map.hour.NumberColumn = map.hour.number(.NewDivisionEquipment, "variant_handle")
+priv const FRESH_AMOUNT: map.hour.NumberColumn = map.hour.number(.NewDivisionEquipment, "amount_raw")
+
+/// Reads the equipment of a division into `parts`. Answers why nobody knows it, or nothing.
+priv fn Choices.read_parts(mut choices: Choices, tables: ChoiceTables, division: u64) -> str {
+    choices.parts.clear()
+    if !tables.is_daily_whole { return "division equipment is not a complete census" }
+    // What was counted for a new division holds until the daily count.
+    if tables.fresh is .Some(fresh) { if (try put_parts(fresh, FRESH_DESIGN, FRESH_AMOUNT, division, mut choices.parts)) is .Err(refused) { return refused.why.clone() } }
+    if choices.parts.is_empty() && tables.daily is .Some(daily) { if (try put_parts(daily, PART_DESIGN, PART_AMOUNT, division, mut choices.parts)) is .Err(refused) { return refused.why.clone() } }
+    if choices.parts.is_empty() && !tables.is_fresh_whole { NOT_YET } else { "" }
+}
+priv const NOT_YET: str = "division equipment unknown until the next daily refresh"
+priv fn put_parts(table: map.hour.TableAt, designs: map.hour.NumberColumn, amounts: map.hour.NumberColumn, division: u64, mut out: Vec<DivisionPart>) fails { map.hour.Withheld } {
+    let .Some(rows) = table.rows() else { return }
+    let (own, many) = (table.numbers(designs)?, table.numbers(amounts)?)
+    let place = map.reads.first_place(rows, record.file.Key { high: division >> 32, low: division << 32 })
+    while place < rows.len() {
+        let row = rows.by_key(place)
+        let key = rows.key(row)
+        if map.reads.upper_unit(key) != division { return }
+        place += 1
+        if table.holds(row) { out.push(DivisionPart { ordinal: key.low.to_u32(), design: (own.value(row) ?? 0).to_u64(), amount: many.value(row) ?? 0 }) }
+    }
+}
+/// Finds the design of each part. Answers why one is unknown, or nothing. A template without a representative shows no equipment.
+priv fn Choices.place_parts(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, shape: u32) -> str {
+    choices.placed.clear()
+    if choices.facts.shapes.values[shape.to_u64()].representative.is_empty() { return "" }
+    for at in 0..choices.parts.len() {
+        let design = choices.parts[at].design
+        let place = choices.facts.design(tables, rules, design)
+        if place == NOBODY { return "missing equipment variant $design" }
+        let arm = design_arm(choices.facts.designs.values, place)
+        if arm == NOBODY { return choices.facts.designs.values[place.to_u64()].fault.clone() }
+        if rules.arms[arm.to_u64()].archetype == NOBODY { return rules.arms[arm.to_u64()].fault.clone() }
+        choices.placed.push(place)
+    }
+    ""
+}
+
+/// The model of a stack with the equipment that stands for it.
+priv fn Choices.paired(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, key: StackKey, shown: ShownPair, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice {
+    let (saved, country) = choices.saved_and_country(shown.design, rules.units.units()[shown.unit.to_u64()].category, key.roster_owner)
+    if !saved.is_empty() {
+        let .Some(name) = utf8_or_none(saved) else { return choices.withhold("variant model entity is not UTF-8") }
+        if figures.entity(name) is .Some(entity) { return .Chosen { entity, level: .Variant } }
+    }
+    let answer = choices.graphic(tables, figures, rules, GraphicAsked { design: shown.design, unit: shown.unit, sprite: NOBODY, category: rules.units.units()[shown.unit.to_u64()].category, first: shown.first, country }, holds)
+    match answer {
+        .Model { entity, level } => .Chosen { entity, level }
+        .Refused(reason) => .Withheld(reason)
+        .Nothing => choices.numbered(tables, figures, rules, key.oldest, country, shown.unit)
+    }
+}
+/// The model that a design was saved with, and whose model a unit shows with it.
+fn Choices.saved_and_country(choices: Choices, design: u32, category: u64, fallback: u32) -> (Vec<u8>, u32) { (choices.facts.designs.values[design.to_u64()].saved.clone(), design_country(choices.facts.designs.values[design.to_u64()], category, fallback)) }
+
+priv const MODEL_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "model_number")
+priv const INPUT_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionModelInputs, "model_number")
+/// The model by the name of a kind of unit and the number that the division has.
+priv fn Choices.numbered(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, division: u64, country: u32, unit: u32) -> Choice {
+    let look = choices.facts.look(tables, country)
+    if choices.facts.country(look) is .None { return .UnknownIdentity }
+    let (found, number) = number_of(tables, division)
+    if !found { return choices.withhold("division model number status is unavailable") }
+    let .Some(told) = number else { return choices.withhold("division model number is unavailable this hour") }
+    let asked = PlainKey { look, unit, number: told.to_i8().to_i32() }
+    let known = choices.plains.get_cloned(asked)
+    let .Some(own) = choices.facts.country(look) else { return .UnknownIdentity }
+    let has_culture = own.graphical_culture.is_some()
+    let answer = known ?? numbered_model(figures, own, rules.units.units()[unit.to_u64()].key, rules.units.units()[unit.to_u64()].sprite, asked.number)
+    if known is .None { choices.plains.insert(asked, answer) }
+    match answer {
+        .Model { entity, level } => .Chosen { entity, level }
+        .Nothing | .Refused(_) => if has_culture { choices.placeholder(figures) } else { .UnknownIdentity }
+    }
+}
+/// Whether the division has a status, and the number in it.
+priv fn number_of(tables: ChoiceTables, division: u64) -> (bool, Option<i64>) {
+    if tables.status is .Some(own) { return number_in(own, MODEL_NUMBER, division) }
+    if tables.inputs is .Some(own) { return number_in(own, INPUT_NUMBER, division) }
+    (false, .None)
+}
+priv fn number_in(table: map.hour.TableAt, column: map.hour.NumberColumn, division: u64) -> (bool, Option<i64>) {
+    let .Some(row) = table.find(number_key(division)) else { return (false, .None) }
+    let cells = try table.numbers(column)
+    if cells is .Ok(numbers) { (true, numbers.value(row)) } else { (true, .None) }
+}
+priv fn numbered_model(figures: Figures, country: record.derive.names.ModelCountry, key: str, sprite: str, number: i32) -> Answer {
+    let first = first_declared(figures, country.cosmetic, .Some(country.tag.clone()), country.graphical_culture, "${key}_$number", .None, false)
+    if first is .Model { .. } { return first }
+    first_declared(figures, country.cosmetic, .Some(country.tag.clone()), country.graphical_culture, key, .Some(sprite.clone()), true)
+}
+
+/// The foot soldier of a country, by its slot, for who walks over the map (M23). Once, when somebody begins to walk.
+pub fn Choices.infantry(mut choices: Choices, tables: ChoiceTables, figures: Figures, viewer: u32) -> EntityId fails { content.Refused } {
+    let .Some(rules) = figures.rules() else { fail content.Refused { why: (figures.off ?? "").clone() } }
+    let look = choices.facts.look_at(tables, viewer)
+    let .Some(country) = choices.facts.country(look) else { fail content.Refused { why: "the viewing country (slot $viewer) has no recorded tag or appearance this hour" } }
+    let sprite: Option<str> = if rules.units.subunit(INFANTRY) is .Some(unit) { .Some(unit.sprite.clone()) } else { .None }
+    match first_declared(figures, country.cosmetic, .Some(country.tag.clone()), country.graphical_culture, INFANTRY, sprite, true) {
+        .Model { entity, .. } => entity
+        .Nothing | .Refused(_) => {
+            if country.graphical_culture is .None { fail content.Refused { why: "${country.tag}'s graphical culture is unreadable this hour" } }
+            fail content.Refused { why: "no $INFANTRY entity resolves for ${country.tag} and $PLACEHOLDER is not registered" }
+        }
+    }
+}

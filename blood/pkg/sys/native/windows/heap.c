@@ -88,6 +88,20 @@ void sys_heap_give(void *block) {
     else HeapFree(GetProcessHeap(), 0, (void *)from);
 }
 
+// Whoever puts or takes a block meanwhile finds none kept: only the exchange of the two is under the lock.
+void sys_heap_return_kept(void) {
+    AcquireSRWLockExclusive(&lock);
+    Pages gone[2] = {kept[0], kept[1]};
+    kept[0] = kept[1] = (Pages){0};
+    ReleaseSRWLockExclusive(&lock);
+    release(gone[0]);
+    release(gone[1]);
+    // Windows' heap hands freed pages back less and less often the longer a program makes and frees many blocks by turns: after some
+    // forty openings of a large recording it kept all of them, and HeapCompact changed nothing about it. Only this asks for them.
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION all = {.Version = HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION};
+    HeapSetInformation(GetProcessHeap(), HeapOptimizeResources, &all, sizeof all);
+}
+
 typedef struct Summary { DWORD cb; SIZE_T allocated, committed, reserved, most; } Summary;
 typedef BOOL(WINAPI *Summarise)(HANDLE, DWORD, Summary *);
 uint64_t sys_heap_committed(void) {

@@ -58,6 +58,10 @@ pub struct TextureMemoryActions {
     pub actions: Vec<TextureInitAction> = []
     /// Surfaces thrown away and not used since. There are few at any time.
     pub discards: Vec<SurfaceDiscard> = []
+    /// The commands may run again, when textures are not what they are now: every action counts. Then `groups` has the bind groups
+    /// whose actions are there already.
+    pub keeps_all: bool = false
+    pub groups: IndexSet = IndexSet {}
 }
 
 /// Adds an action on a texture whose contents were `status` when it was last submitted.
@@ -65,7 +69,7 @@ pub struct TextureMemoryActions {
 /// The surfaces thrown away earlier in this command buffer that it needs go to `clears`: they must be cleared right
 /// now. `depth_slices` are those of a 3D texture that it uses, or `None` for all.
 pub fn TextureMemoryActions.register(mut m: TextureMemoryActions, mut clears: Vec<SurfaceDiscard>, status: TextureInitTracker, action: TextureInitAction, is_3d: bool, depth_slices: Option<bgpu_hal.IndexRange>) {
-    if status.check_action(action) is .Some(a) { m.actions.push(a) }
+    if m.keeps_all { m.actions.push(action) } else if status.check_action(action) is .Some(a) { m.actions.push(a) }
     if m.discards.is_empty() { return }
     let slices = if is_3d { depth_slices ?? bgpu_hal.IndexRange { start: 0, end: 0xFFFF_FFFF } } else { action.range.layers }
     let kept: u64 = 0

@@ -73,7 +73,7 @@ priv fn named_by_missions(captured: oracle.Captured, kept: Kept, countries: orac
         let .Some(at) = wing_at(wings, mission.wing) else { fail oracle.invalid("registered air mission lacks its AirWings row") }
         if witnessed.get_cloned(wings[at].air_base) is .Some(base) { named.bases.insert(wings[at].air_base, base) }
         let number = if wings[at].country_override > 0 { wings[at].country_override.to_u32() } else { wings[at].owner }
-        let .Some(country) = countries.of_number(number) else { fail oracle.invalid("registered air wing country is not a linked country") }
+        let .Some(country) = countries.by_number(number) else { fail oracle.invalid("registered air wing country is not a linked country") }
         let .Some(area) = wings[at].mission_region else { fail oracle.invalid("registered air mission has no region") }
         let _ = named.areas.insert(area)
         if number.to_i32() > 0 {

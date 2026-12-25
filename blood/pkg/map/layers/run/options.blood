@@ -10,7 +10,7 @@ pub enum Country {
     Slot { slot: u32, tag: str }
 }
 
-/// The parts that lie over the ground (crates/viewer-layer-core/src/scene_content.rs).
+/// The parts that lie over the ground.
 @derive(Eq)
 pub struct Overlay {
     pub pins: bool
@@ -53,6 +53,10 @@ pub struct MapOptions {
     /// Whether somebody looks at the list of what the map does not show. Then everything is read that has a line in it.
     pub report: bool = false
 }
+
+/// Whether raids are shown at all: their icons, or their arrows with what flies along them.
+pub fn MapOptions.shows_raids(options: MapOptions) -> bool { raids_in(options.graphics) }
+fn raids_in(graphics: content.settings.map_display.MapGraphics) -> bool { graphics.counter(graphics.raid_icons) || graphics.plan(.Raid) }
 
 /// What a layer can ask of the options, one question for each part.
 @derive(Copy, Eq, std.arena.Ordinal)

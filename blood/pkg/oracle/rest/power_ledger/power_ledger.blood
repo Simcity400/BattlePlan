@@ -21,7 +21,7 @@ priv fn compare_coverage(hour: i32, read: Result<Vec<record.tables.domains.polit
     let rows = record.derive.kept(read)?.view_of()
     let covered: std.BTreeSet<u32> = std.BTreeSet.new()
     for row in rows {
-        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("politics coverage country unresolved") }
+        let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("politics coverage country unresolved") }
         if !covered.insert(country.canonical_slot) { fail oracle.invalid("politics coverage duplicates a live country") }
         if row.through_hour != hour { fail oracle.invalid("politics coverage has stale interval endpoint") }
         if row.streams == 0 { report.limitation("politics interval has no certified observation baseline (attach, branch, identity change or loss)", oracle.text_of(country.tag)) }

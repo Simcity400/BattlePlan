@@ -112,7 +112,7 @@ priv fn compare_parties(read: Result<Vec<record.tables.domains.politics.Politica
 priv fn compare_party(row: record.tables.domains.politics.PoliticalPartyRow, token: Vec<u8>, politics: content.save.governance.Politics, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let is_ruling = oracle.there(politics.ruling_party) is .Some(ruling) && ruling.view_of() == token.view_of()
     report.equal({ => "$label.is_ruling" }, row.is_ruling, if is_ruling { 1 } else { 0 })
-    let .Some(owner) = countries.of_number(row.country) else { fail oracle.invalid("political party owner absent from countries") }
+    let .Some(owner) = countries.by_number(row.country) else { fail oracle.invalid("political party owner absent from countries") }
     report.equal({ => "$label.tag" }, row.tag, owner.id)
     let default: Option<bool> = .None
     let named = politics.names.get_view(token)

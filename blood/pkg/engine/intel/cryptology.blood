@@ -11,6 +11,11 @@ priv const DecryptionState.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37ea0 }
 priv const DecryptionState.STRIDE: u64 = 0x38
 /// The bytes of it that are read.
 priv const DecryptionState.HEAD: u64 = 32
+priv const DecryptionState.TARGET_COUNTRY: engine.memory.Field<DecryptionState, u32> = engine.memory.Field { offset: 0x08 }
+priv const DecryptionState.BONUS_DAYS: engine.memory.Field<DecryptionState, i32> = engine.memory.Field { offset: 0x0c }
+priv const DecryptionState.BONUS_ACTIVE: engine.memory.Field<DecryptionState, u8> = engine.memory.Field { offset: 0x10 }
+priv const DecryptionState.DECRYPTING: engine.memory.Field<DecryptionState, u8> = engine.memory.Field { offset: 0x12 }
+priv const DecryptionState.AMOUNT: engine.memory.Field<DecryptionState, i64> = engine.memory.Field { offset: 0x18 }
 
 @derive(Copy, Eq)
 pub struct CryptologyRow {
@@ -63,17 +68,17 @@ priv fn push_states(countries: engine.country.CountryReader, owner: u32, states:
             let from = i * DecryptionState.STRIDE
             if !is_whole { fill(at.wrapping_add(from), mut bytes[from..from + DecryptionState.HEAD], "cryptology state unreadable")? }
             if std.bytes.load_u64_le(bytes, from) != table { return refused("cryptology state vtable mismatch")? }
-            let target_country = std.bytes.load_u32_le(bytes, from + 0x08)
+            let target_country = engine.memory.held(bytes[from..], DecryptionState.TARGET_COUNTRY)
             let slot = countries.resolve(target_country)?.canonical_slot
             if seen.insert(slot, { => targets.contains(slot) }) { return refused("duplicate cryptology target")? }
             targets.push(slot)
             output.push(CryptologyRow {
                 owner_country: owner
                 target_country
-                amount_raw: std.bytes.load_u64_le(bytes, from + 0x18).to_i64()
-                bonus_days: std.bytes.load_u32_le(bytes, from + 0x0c).to_i32()
-                bonus_active: bytes[from + 0x10]
-                decrypting: bytes[from + 0x12]
+                amount_raw: engine.memory.held(bytes[from..], DecryptionState.AMOUNT)
+                bonus_days: engine.memory.held(bytes[from..], DecryptionState.BONUS_DAYS)
+                bonus_active: engine.memory.held(bytes[from..], DecryptionState.BONUS_ACTIVE)
+                decrypting: engine.memory.held(bytes[from..], DecryptionState.DECRYPTING)
                 ordinal: first + i.to_u32()
             })
         }

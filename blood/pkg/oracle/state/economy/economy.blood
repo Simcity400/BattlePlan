@@ -129,7 +129,7 @@ priv fn compare_experience_gains(captured: oracle.Captured, countries: oracle.Co
     let rows: Vec<record.tables.domains.politics.CountryExperienceGainRow> = captured.frame.complete()?
     let seen: std.BTreeSet<u32> = std.BTreeSet.new()
     for row in rows {
-        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("experience gain country is unresolved") }
+        let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("experience gain country is unresolved") }
         if !seen.insert(country.canonical_slot) { fail oracle.invalid("experience gain country has more than one native instance") }
     }
     let expected: std.BTreeSet<u32> = std.BTreeSet.new()

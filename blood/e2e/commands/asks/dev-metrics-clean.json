@@ -1,0 +1,12 @@
+{
+ "about": "dev metrics answers in a good state (exit 0, empty failures map, matching branch and hour counts) on a recording whose capture-counted tables are all Complete or NotRecorded",
+ "from": [],
+ "recordings": {"clean": "clean-metrics"},
+ "steps": [
+  [["dev", "metrics", "$(clean)", "1", "0", "24"],
+    "exit == 0",
+    "m = parsed(out.splitlines()[0])",
+    "m.branch == 1 and m.hours == 25 and m.observed_first == 0 and m.observed_last == 24",
+    "m.failures == {}"]
+ ]
+}

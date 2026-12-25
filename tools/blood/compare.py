@@ -82,8 +82,10 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
 import agree
 import blood
+import inputs
 import reference
 from build_state import write_json
+from e2e import command_line, git
 from started import Programs
 from tickets import Refused
 
@@ -104,8 +106,6 @@ KINDS = {
     "replies": "JSON of the command line",
 }
 HOURS = ROOT / "blood" / "parity" / "hours"
-PROFILE = ROOT / "blood" / "e2e" / "profile.json"
-APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 LONGEST = 180
 AGREED = re.compile(r"(the lead, )?20\d\d-\d\d-\d\d(,.*)?")
 ENTRY = {"case", "line", "at", "side", "file", "lines", "shown", "reason", "agreed", "approved"}
@@ -163,14 +163,14 @@ class Unit:
         def place(found):
             what, _, name = found[1].partition(":")
             if what == "recording":
-                return str(reference.recording(name))
+                return str(inputs.recording(name))
             if what == "hours":
                 path = HOURS / f"{name}.txt"
                 if not path.is_file():
                     raise Refused(f"blood/parity/hours has no {name}.txt")
                 return str(path)
             if what in ("game", "user"):
-                return str(reference.stack(name)[what])
+                return str(inputs.stack(name)[what])
             if what == "answer":
                 return str(self.rust(name))
             if what == "cache":
@@ -201,7 +201,7 @@ class Unit:
 
     def place(self, name):
         """Where the Rust side's answer to a case is kept, or will be."""
-        return reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.key(name)}"
+        return inputs.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.key(name)}"
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
@@ -240,9 +240,9 @@ class Unit:
         answer(reference.program(words[0]), [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
         for what, held in [*re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)), *([("game", self.cases[name]["stack"])] if "stack" in self.cases[name] else [])]:
             if what == "recording":
-                reference.recording(held)
+                inputs.recording(held)
             elif what in ("game", "user"):
-                reference.sure(held)
+                inputs.sure(held)
 
     def again(self, name):
         """The Rust side's answer made once more, against the kept one."""
@@ -257,8 +257,8 @@ class Unit:
 
 def amount(folder):
     """How much an answer holds and which bytes. What was read before is known by size and time, so this costs little again."""
-    held = reference.hashes(folder)
-    return {"files": len(held), "bytes": sum(size for size, _ in reference.listed(folder).values()), "holds": reference.digest(held)}
+    held = inputs.hashes(folder)
+    return {"files": len(held), "bytes": sum(size for size, _ in inputs.listed(folder).values()), "holds": inputs.digest(held)}
 
 
 def maker(kept):
@@ -289,18 +289,6 @@ def ran(program, words, environment, case, who):
             raise Refused(f"{who} had not ended after {minutes} minutes and was stopped") from None
 
 
-def profile(data, stack):
-    """Writes the settings a program of the app starts with below its `--data` folder. They name the content, because a session
-    of the app looks up what this computer's user has as soon as one of the two folders is missing, whatever is set later.
-    PROFILE is what a session writes by itself."""
-    folder = data / APP_FOLDER
-    folder.mkdir(parents=True)
-    settings = json.loads(PROFILE.read_text(encoding="utf-8"))
-    settings["document"]["folders"] = {"game": str(stack["game"])}
-    (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-    (folder / "folders.json").write_text(json.dumps({"version": 1, "recordings": None, "user": str(stack["user"])}), encoding="utf-8")
-
-
 def reply(program, words, folder, who, case):
     """What the command line says on both streams, byte for byte, and how it ends. A refusal is an answer, silence is none. Two
     right runs differ in the folders they work in and in the second that ends the app's own build, `0.1.1+1766600000`: these are
@@ -308,14 +296,14 @@ def reply(program, words, folder, who, case):
     game's version."""
     (folder / "answer").mkdir()
     if "stack" in case:
-        profile(folder / "data", reference.stack(case["stack"]))
-    environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent)}
+        inputs.profile(folder / "data", inputs.stack(case["stack"]))
+    environment = {**inputs.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent)}
     done = ran(program, [*words, "--data", str(folder / "data")], environment, case, who)
     if not done.stdout:
         raise Refused(f"{who} ended with {done.returncode} and gave no reply: {done.stderr.decode('utf-8', 'replace')[-1500:]}")
-    built = {b"%d" % (file.stat().st_mtime_ns // 10 ** 9) for file in (program, program.with_name(f"battleplan{reference.EXE}")) if file.is_file()}
+    built = {b"%d" % (file.stat().st_mtime_ns // 10 ** 9) for file in (program, program.with_name(f"battleplan{inputs.EXE}")) if file.is_file()}
     for name, said in (("reply.json", done.stdout), ("beside.txt", done.stderr)):
-        for place, stand_in in ((folder, b"(run)"), (reference.home(), b"(reference)")):
+        for place, stand_in in ((folder, b"(run)"), (inputs.home(), b"(reference)")):
             for written in (json.dumps(str(place), ensure_ascii=False)[1:-1], str(place), place.as_posix()):
                 said = said.replace(written.encode(), stand_in)
         for second in built:
@@ -329,7 +317,7 @@ def captured(program, words, folder, who, case):
     copy in scene.rgba16f, and each pass's buffers, textures, bindings and shaders below inputs/."""
     (folder / "answer").mkdir()
     out = folder / "answer"
-    environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "WGPU_BACKEND": "vulkan",
+    environment = {**inputs.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "WGPU_BACKEND": "vulkan",
                    "WGPU_CAPTURE_PASSES": case["passes"], "WGPU_CAPTURE": str(out / "inputs"), "BATTLEPLAN_MAP_SCENE_RGBA16F": str(out / "scene.rgba16f")}
     done = ran(program, [*words, "--out", str(out / "picture.png")], environment, case, who)
     if done.returncode or not (out / "inputs").is_dir():
@@ -347,20 +335,12 @@ def answer(program, words, folder, who, case=None):
     if kind == "passes" and program.stem == "viewer":
         return captured(program, words, folder, who, case)
     apart = ["--data", str(folder / "data")] if program.stem == "battleplan-cli" else []
-    done = ran(program, [*words, *apart, "--out", str(folder / "answer")], reference.private(folder / "private"), case, who)
+    done = ran(program, [*words, *apart, "--out", str(folder / "answer")], inputs.private(folder / "private"), case, who)
     if done.returncode:
         said = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
         raise Refused(f"{who} ended with {done.returncode}: {said[-1500:]}")
     if not (folder / "answer").is_dir():
         raise Refused(f"{who} wrote no answer")
-
-
-def command_line():
-    """Builds our app and its command line from blood/ as it stands now, and gives the latter's path. Whoever judges them calls
-    this and never takes what lies there: that may be from before the last change."""
-    if blood.build(["battleplan"]) or blood.build(["cli"]):
-        raise Refused("our command line does not build")
-    return blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
 
 
 def ours(unit, kind):
@@ -371,7 +351,7 @@ def ours(unit, kind):
     if not manifest.is_file():
         raise Refused(f"blood/apps/parity/{unit.name} is not written yet")
     package = re.search(r'name:\s*"([^"]+)"', manifest.read_text(encoding="utf-8"))[1]
-    program = blood.TREE / "build" / "parity" / f"{unit.name}{reference.EXE}"
+    program = blood.TREE / "build" / "parity" / f"{unit.name}{inputs.EXE}"
     program.parent.mkdir(parents=True, exist_ok=True)
     if blood.build([f"{package}.main", "--final", "-o", str(program)]):
         raise Refused(f"blood/apps/parity/{unit.name} does not build")
@@ -430,10 +410,6 @@ def undecided():
                     print(f"{path.name}: {why}: {agree.cut(json.dumps({name: held for name, held in entry.items() if name != 'reason'}, ensure_ascii=False))}")
     print(f"{waiting} allowed differences without a yes of the lead, {incomplete} that lack a part of the form")
     return 1 if waiting or incomplete else 0
-
-
-def git(*words):
-    return subprocess.run(["git", *words], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def main(argv):

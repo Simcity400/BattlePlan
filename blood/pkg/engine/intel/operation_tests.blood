@@ -90,8 +90,8 @@ test "a description may be of any length, and a fault in it withholds the table"
     let heap = made.world.made.alloc(40_001)
     made.world.made.put(heap, long)
     made.world.made.put_64(header, heap)
-    made.world.made.put_64(header + 16, 40_000)
-    made.world.made.put_64(header + 24, 40_000)
+    made.world.made.put_64(header + engine.memory.Text.LENGTH.offset, 40_000)
+    made.world.made.put_64(header + engine.memory.Text.CAPACITY.offset, 40_000)
     let found = underway(made.world.made)
     assert found.walk.outcome == .Rows(1)
     assert found.text == long
@@ -101,7 +101,7 @@ test "a description may be of any length, and a fault in it withholds the table"
     let open = made.world.made.clone()
     open.put_8(heap + 40_000, 1)
     assert underway(open).walk.outcome == .Unavailable("operation effect description terminator unreadable or invalid")
-    let endless = made.world.made.with_64(header + 16, 1u64 << 63).with_64(header + 24, 1u64 << 63)
+    let endless = made.world.made.with_64(header + engine.memory.Text.LENGTH.offset, 1u64 << 63).with_64(header + engine.memory.Text.CAPACITY.offset, 1u64 << 63)
     assert underway(endless).walk.outcome == .Unavailable("operation effect description exceeds native string maximum")
 }
 
@@ -192,15 +192,16 @@ priv fn token_world() -> Tokens {
         world.made.put_64(world.object(slot) + engine.country.Country.OPERATION_TOKEN_MANAGER.offset, manager)
         world.made.put_table(manager, CountryOperationTokenManager.VTABLE_RVA)
         world.made.put_64(manager + CountryOperationTokenManager.COUNTRY.offset, world.object(slot))
-        world.made.put_64(manager + 0x28 + 8, 0x312b8c0)
+        world.made.put_64(manager + TARGETS.offset + OperationTokenMap.DATA.offset, 0x312b8c0)
         managers.push(manager)
     }
     let data = world.made.alloc(9 * 0x28)
     let tokens = world.made.alloc(130 * 4)
-    world.made.put_64(managers[0] + 0x30, data)
-    world.made.put_32(managers[0] + 0x38, 2)
-    world.made.put_32(managers[0] + 0x3c, 3)
-    world.made.put_8(managers[0] + 0x40, 4)
+    let map = managers[0] + TARGETS.offset
+    world.made.put_64(map + OperationTokenMap.DATA.offset, data)
+    world.made.put_32(map + OperationTokenMap.COUNT.offset, 2)
+    world.made.put_32(map + OperationTokenMap.MASK.offset, 3)
+    world.made.put_8(map + OperationTokenMap.OVERFLOW.offset, 4)
     world.made.put_8(data + 8 * 0x28 + 4, 255)
     let entry = data + 0x28
     world.made.put_32(entry, 1)
@@ -230,18 +231,18 @@ test "tokens keep their order and repetitions, and nobody is a target too" {
 
 test "the empty table is the game's own, and nothing else is empty" {
     let made = token_world()
-    let map = made.managers[0] + 0x28
-    let empty = made.world.made.with_64(map + 8, 0x312b8c0)
-    empty.put(map + 0x10, Vec.zeroed_u8(9))
+    let map = made.managers[0] + TARGETS.offset
+    let empty = made.world.made.with_64(map + OperationTokenMap.DATA.offset, 0x312b8c0)
+    empty.put(map + OperationTokenMap.COUNT.offset, Vec.zeroed_u8(9))
     assert won_in(empty)?.rows.is_empty()
-    assert (try won_in(empty.with_64(map + 8, 0))) is .Err(_)
+    assert (try won_in(empty.with_64(map + OperationTokenMap.DATA.offset, 0))) is .Err(_)
 }
 
 test "a table of tokens that does not add up is refused" {
     let made = token_world()
-    let map = made.managers[0] + 0x28
+    let map = made.managers[0] + TARGETS.offset
     let entry = made.data + 0x28
-    for (address, value) in [(map + 0x10, std.u32.MAX), (map + 0x10, 1), (map + 0x14, 5), (entry + 0x1c, std.u32.MAX)] { assert (try won_in(made.world.made.with_32(address, value))) is .Err(_) }
+    for (address, value) in [(map + OperationTokenMap.COUNT.offset, std.u32.MAX), (map + OperationTokenMap.COUNT.offset, 1), (map + OperationTokenMap.MASK.offset, 5), (entry + 0x1c, std.u32.MAX)] { assert (try won_in(made.world.made.with_32(address, value))) is .Err(_) }
     for (address, value) in [(entry + 4, 255u8), (entry + 4, 2), (made.data + 8 * 0x28 + 4, 0)] {
         let changed = made.world.made.clone()
         changed.put_8(address, value)

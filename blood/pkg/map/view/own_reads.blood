@@ -1,0 +1,93 @@
+/// The columns that a view reads for itself, beside those of its layers: stripes, the ways of chosen units, lines and rings of planes, and texts that
+/// rise in hours which playing passes over. Whoever looks at the report is told of planes in every mode (`HourShown.flights_untold`).
+namespace map.view
+
+/// What decides about them. Most pictures of a drag ask for the same as the one before.
+@derive(Eq)
+struct OwnFor {
+    mode: map.modes.MapMode
+    has_units: bool
+    /// Whether lines of planes are made: for the air mode, or in any other for the report alone.
+    makes_flights: bool
+    has_wings: bool
+    /// Whether fleets or task forces are chosen, which colour their seas.
+    has_fleets: bool
+    /// Whether a pointer rests on an air base, or on task forces.
+    points_at_base: bool
+    points_at_forces: bool
+}
+
+fn OwnFor.of(options: map.layers.run.MapOptions, marked: Marked) -> OwnFor {
+    let is_air = options.mode.is(.StrategicAir)
+    let makes_flights = is_air || options.report
+    OwnFor {
+        mode: options.mode.clone(), has_units: !marked.units.is_empty(), makes_flights, has_wings: makes_flights && !marked.wings.is_empty()
+        has_fleets: options.mode.is(.StrategicNavy) && (!marked.fleets.is_empty() || marked.units.any({ unit => unit is .TaskForce(_) }))
+        points_at_base: is_air && marked.pointed_base is .Some(_), points_at_forces: is_air && !marked.pointed_forces.is_empty()
+    }
+}
+
+/// Whether missions and transfers are read for the report alone: `View.told` works them out then, for no picture did.
+fn OwnFor.hides_flights(own: OwnFor) -> bool { own.makes_flights && !own.mode.is(.StrategicAir) }
+
+/// Whether these options and marks ask for the same, without a copy of the mode's name.
+priv fn OwnFor.is_for(own: OwnFor, options: map.layers.run.MapOptions, marked: Marked) -> bool {
+    if own.mode != options.mode || own.has_units == marked.units.is_empty() { return false }
+    own == OwnFor.of(options, marked)
+}
+
+/// How fast the game's clock runs: figures glide by it.
+priv const CLOCK_SPEED: map.hour.NumberColumn = map.hour.number(.Clock, "speed")
+
+/// The columns for these options and what is marked. `version` counts up from the one that is given.
+pub fn OwnReads.of(options: map.layers.run.MapOptions, marked: Marked, version: u64) -> OwnReads { OwnFor.of(options, marked).reads(version) }
+
+fn OwnFor.reads(own: OwnFor, version: u64) -> OwnReads {
+    let out = OwnReads { version, ..OwnReads.nothing() }
+    let is_air = own.mode.is(.StrategicAir)
+    // Stripes lie on the ground, so they go with the first half of a picture.
+    map.modes.Stripes.wants(own.mode, (is_air && own.has_wings) || own.has_fleets, mut out.front)
+    out.beside.number(CLOCK_SPEED)
+    map.names.events_wanted(mut out.beside)
+    if own.has_units { for column in map.cards.way_columns() { out.beside.add(column) } }
+    if own.makes_flights {
+        for table in MISSION_TABLES { out.beside.rows(table) }
+        if own.has_wings { for table in TRANSFER_TABLES { out.beside.rows(table) } }
+    }
+    if is_air {
+        if own.has_wings || own.points_at_base || own.points_at_forces {
+            out.beside.add_reads(map.aircraft.RING_READS)
+            out.beside.rows(.AirBaseRegistrations)
+        }
+        if own.points_at_forces { out.beside.add_reads(map.aircraft.CARRIER_READS) }
+    }
+    out
+}
+
+/// What `AirOrders.read` looks at, and what `AirTransfers.read` does besides.
+priv const MISSION_TABLES: [record.tables.Table; 7] = [.AirWings, .AirRegionalMissions, .AirBases, .AirReferenceWitnesses, .CountryLinks, .Ships, .TaskForces]
+priv const TRANSFER_TABLES: [record.tables.Table; 2] = [.AirTransferInputs, .RaidAirSites]
+
+/// The columns of a view, made again only when something else is asked for.
+struct OwnHeld { asked: Vec<OwnFor> = [], reads: OwnReads }
+fn OwnHeld.nothing() -> OwnHeld { OwnHeld { reads: OwnReads.nothing() } }
+
+/// Whether they are others than before.
+fn OwnHeld.follow(mut held: OwnHeld, options: map.layers.run.MapOptions, marked: Marked) -> bool {
+    if held.asked.len() == 1 && held.asked[0].is_for(options, marked) { return false }
+    let now = OwnFor.of(options, marked)
+    held.reads = now.reads(held.reads.version + 1)
+    held.asked.clear()
+    held.asked.push(now)
+    true
+}
+
+/// How fast the game's clock ran at an hour, where that is recorded. Nothing glides without it.
+fn clock_speed(hour: map.hour.Hour) -> Option<i32> {
+    let read = try hour.whole(.Clock)
+    let .Ok(clock) = read else { return .None }
+    let column = try clock.numbers(CLOCK_SPEED)
+    let .Ok(speeds) = column else { return .None }
+    for row in 0..clock.count { if clock.holds(row) { return if speeds.value(row) is .Some(speed) { .Some(speed.to_i32()) } else { .None } } }
+    .None
+}

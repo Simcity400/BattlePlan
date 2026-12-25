@@ -1,0 +1,133 @@
+/// The helper beside a recording, where something goes wrong around it.
+namespace recorder.session
+
+/// A session of 400 hours and 60 more on a second branch, whose collector has let go, with the note of what it was told.
+priv fn a_left_session(root: str) -> publish.session.Places needs { publish.Outside } fails { publish.Failed } {
+    let places = publish.session.Places { session: path_in(root, "sessions/1"), recordings: path_in(root, "recordings") }
+    let first = publish.made.FIRST
+    let segment = publish.made.a_segment(1, [
+        publish.made.Stretch { branch: 1, first, count: 400, load: 0, players: 1 }
+        publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }
+    ]) catch { record.Invalid { why } | record.frame.Refused { why } => fail failed(why) }
+    publish.made.write_journal(path_in(places.session, publish.made.CAMPAIGN), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+    let start = std.bytes.Bytes.new()
+    publish.made.a_session(1).put(mut start) catch { invalid => fail failed(invalid.why) }
+    let told = game.json.object([("session_id", game.json.of_u64(1)), ("session_start", game.json.list([game.json.of_u64(byte.to_u64()) for byte in start.view_of()])), ("replay_dir", game.json.of_text(places.recordings))])
+    std.sys.Fs.make_dir_all(path_in(places.session, "bin")) catch { refused => fail refused_at(places.session, refused) }
+    std.sys.Fs.make_dir_all(places.recordings) catch { refused => fail refused_at(places.recordings, refused) }
+    std.sys.Fs.write(path_in(places.session, CONFIGURATION), std.bytes.of_str(sys.json.text(told))) catch { refused => fail refused_at(places.session, refused) }
+    let witness: Vec<u8> = Vec.zeroed_u8(record.witness.BYTES)
+    record.witness.prepare_into(1, publish.made.a_session(1).process_start_time, mut witness)
+    std.sys.Fs.write(path_in(places.session, record.witness.FILE_NAME), witness) catch { refused => fail refused_at(places.session, refused) }
+    places
+}
+/// Everything is saved: the game has ended, and nobody asked for anything.
+priv fn an_end() -> FinishOrder {
+    let terminal = Terminal { session: 1, drain_complete: .Some(true), issues: [], warnings: [], witness: .None, recovery_allowed: true, capture_failed: false }
+    FinishOrder {
+        decisions: [], admitted: .None, ending: .None, was_read_at_stop: false, read_at_stop: .None, current: .None, saves_by_itself: .None, terminal, requested_detach: true, process_exited: true
+        nothing_recorded_is_ok: false, is_refusal_noted: false, is_refusal_read: false
+    }
+}
+/// What a helper says that gets these orders one behind the other.
+priv fn answers_to(orders: [Order]) -> Vec<News> needs { Helping } fails { publish.Failed } {
+    let inbox = Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new() }
+    for order in orders { let _ = inbox.lines.send(order_line(order)) }
+    std.sync.Channel.close(inbox.lines)
+    let printed = provide { std.sys.Stdio.Capture } {
+        serve(inbox)
+        std.sys.Stdio.Capture.stdout_text() ?? ""
+    }
+    let Inbox { lines, .. } = move inbox
+    lines.release()
+    let news: Vec<News> = []
+    for line in game.text.lines(printed) { if news_in(line.to_owned()) is .Some(own) { news.push(own.clone()) } }
+    news
+}
+
+test "a helper that can't gather the installation saves every hour, and the findings come after the end is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("ungathered")?.keep()
+        let places = a_left_session(root)?
+        let gone = Installation { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache", why: .None }
+        let write = WriteOrder {
+            root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gone.clone(), saves: .None
+            now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [] }
+        }
+        // The last order is only there so that the line isn't at its end while the session is finished.
+        let news = answers_to([.Gather(GatherOrder { program: "$root/game/hoi4.exe", running: "$root/game/hoi4.exe", installation: gone, recorder_version: "1" }), .Write(write), .Rest, .Finish(an_end()), .Decided])?
+        let is_told = news.len() > 0 && news[0] is .Ungathered(_)
+        let recordings: Vec<str> = []
+        let wrong = "nothing was finished"
+        for own in news {
+            if own is .Finished(ended) {
+                wrong = ended.failed.clone() ?? ""
+                recordings = ended.recordings.clone()
+            }
+            if own is .Failed(why) { wrong = why.clone() }
+        }
+        assert wrong == ""
+        assert is_told && recordings.len() == 1
+        let path = recordings[0].clone()
+        assert publish.made.count_right_hours(path)? == 460 && lacks_findings(path)?
+        let saved = record.session.Newest.of(path)?
+        assert saved.saved == .Some(saved.revision)
+        // Whoever had ended here would have lost nothing.
+        let stop = record.write.Stop.new()
+        assert add_findings(path, stop) is .Treated(_) && add_findings(path, stop) == .Already && !lacks_findings(path)?
+        let after = record.session.Newest.of(path)?
+        assert after.saved == .Some(after.revision) && after.revision.number == saved.revision.number + 1 && publish.made.count_right_hours(path)? == 460
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+priv fn lacks_findings(path: str) -> bool needs { Helping } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    on.runs.any({ run => !facts.all.lacking(on, run).is_empty() })
+}
+
+/// Says 300 KB into its log, more than any pipe holds, before it does what the collector would do.
+priv const TALKS: str = r#"
+for i in {1..4000}; do echo "line $i of a log in which nothing stands that anybody has to know, but it is long"; done
+: > "$1.ready"
+cat > /dev/null
+"#
+test "a helper that has much to say is heard while the collector gets ready" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let root = std.r#test.TempDir.with_prefix("talks")?.keep()
+        let places = a_left_session(root)?
+        let (control, told) = (Control.new(), Mutex.new<Vec<str>>([]))
+        let printed = provide { Owner.Example(control, told), std.sys.Stdio.Capture } {
+            let waited = try wait_beside(root, places, control)
+            let printed = std.sys.Stdio.Capture.stdout_text() ?? ""
+            if waited is .Err(refused) { refused.why.clone() } else { printed }
+        }
+        control.close()
+        let _ = Mutex.into_inner(move told)
+        std.sys.Fs.remove_tree(root)?
+        assert printed.contains("line 4000 of a log")
+    }
+}
+priv fn wait_beside(root: str, places: publish.session.Places, control: Control) needs { System, Owner } fails { publish.Failed } {
+    let process = publish.games.Process.open(std.sys.Process.pid(), .Look)?
+    defer process.close()
+    let target = ProcessOf.of(process)
+    let (demands, folders) = (Demands.usual(), sys.process.Folders.under("$root/config", "$root/local"))
+    let made = Recording { root: root.clone(), target: places.recordings.clone(), user: "$root/user", loads: .All, version: "1" }
+    let recorder = Recorder { itself: target, version: "1", library: "", library_hash: [0u8; 32] }
+    let around = Around { process, probe: .None, made, demands, folders, control, recorder, target }
+    let session = Session { folder: places.session.clone(), configured: configured(places.session)? }
+    let events = Events.create(event_files(places.session))?
+    defer events.close()
+    let helper = Helper.run("/bin/bash", ["-c", TALKS.clone(), "talks", event_files(places.session)])?
+    let crew = Crew.of(move helper, GatherOrder { program: "", running: "", installation: Installation { game_dir: "", user_dir: "", cache_dir: "", why: .None }, recorder_version: "1" })
+    let done = try {
+        let course = Course.begin(around, places)?
+        await_ready(around, session, events, mut course, mut crew)?
+    }
+    crew.close()
+    done?
+}

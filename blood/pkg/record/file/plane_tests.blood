@@ -69,3 +69,19 @@ test "a plane that another one is put behind holds only in the hours of both" {
     first.append(second)?
     assert first.len() == 3 && first.numbers == [7i64, 8, 9] && first.since == 7 && first.until == 12
 }
+
+test "a long plane that gets later rows takes a quarter more room and keeps its cells" {
+    for kind in [ColumnKind.Number, .Bytes] {
+        let plane = Plane.with_capacity(kind, 40_000)
+        for row in 0..40_000u64 { plane.push(.Absent) }
+        plane.put_number(39_999, 7)
+        plane.put_number(40_100, -3)
+        assert plane.len() == 40_101 && plane.numbers[39_999] == 7 && plane.numbers[40_100] == -3
+        assert plane.state(39_999) == .Value && plane.state(40_000) == .Absent && plane.numbers[40_050] == 0
+        assert plane.numbers.cap() == 50_000 && plane.states.cap() >= 50_000 && plane.states.cap() < 50_064
+        assert plane.spans.len() == (if kind == .Bytes { 40_101 } else { 0 }) && plane.spans.cap() == (if kind == .Bytes { 50_000 } else { 0 })
+        // One step far past the end.
+        plane.put_number(90_000, 1)
+        assert plane.len() == 90_001 && plane.numbers.cap() == 90_001 && plane.numbers[39_999] == 7
+    }
+}

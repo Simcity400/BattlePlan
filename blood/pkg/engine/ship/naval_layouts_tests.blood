@@ -51,9 +51,7 @@ priv fn at_battle(shift: u64) -> MadeGame {
 
     made.put_u64(FLOTILLA, TaskForce.VTABLE_RVA.at)
     made.put_u32(FLOTILLA + engine.army.Unit.ROSTER_OWNER.offset, 1)
-    made.put_u64(FLOTILLA + TaskForce.DOCTRINES.offset, FLOTILLA + 0xc00)
-    for offset in [0u64, 8, 16] { made.put_u64(FLOTILLA + 0xc00 + offset, FLOTILLA + 0xc00) }
-    made.put_u8(FLOTILLA + 0xc00 + engine.memory.TreeNode.NIL.offset, 1)
+    for (at, word) in engine.memory.made_row(FLOTILLA + TaskForce.DOCTRINES.offset, FLOTILLA + 0xc00, []) { made.put_u64(at, word) }
     made.put_list(LEDGER + engine.world.GameState.COUNTRIES.offset, LEDGER + 0xe00, 2)
     made.put_u64(LEDGER + 0xe08, REALM)
     made.put_list(LEDGER + engine.world.GameState.COUNTRY_LINKS.offset, LEDGER + 0xe20, 2)

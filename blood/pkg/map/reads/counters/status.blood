@@ -54,31 +54,24 @@ pub fn bar_step(fill: f32, length: f32) -> i64 {
 /// How many pixels of a bar are filled: always an even number.
 pub fn bar_pixels(fill: f32, length: f32) -> f32 { std.num.clamp(2 * bar_step(fill, length) + 2, 0, length.to_i64() + 1).to_f32() }
 
-/// The supply that a counter shows. Another's is known only within bounds.
-@derive(Copy, Eq)
-pub enum SupplyRatio { Exact(i64), Interval([i64; 2]), Missing }
-pub fn SupplyRatio.of_bounds(bounds: [i64; 2]) -> SupplyRatio { if bounds[0] == bounds[1] { .Exact(bounds[0]) } else { .Interval(bounds) } }
-
 @derive(Copy, Eq)
 pub enum SupplyFrame { Hidden, Frame(u32), Uncertain }
 
 /// The frame of the supply sign, unless there is enough.
 pub fn supply_frame(ratio: i64, limits: SupplyThresholds) -> Option<u32> { if ratio < limits.very_low { .Some(2) } else if ratio < limits.low { .Some(1) } else if ratio < limits.show { .Some(0) } else { .None } }
-pub fn supply_frame_for(ratio: SupplyRatio, limits: SupplyThresholds) -> SupplyFrame {
-    let (low, high): (i64, i64) = match ratio {
-        .Exact(own) => (own, own)
-        .Interval(bounds) => (bounds[0], bounds[1])
-        .Missing => return .Uncertain
-    }
-    let first = supply_frame(low, limits)
-    for limit in [limits.very_low, limits.low, limits.show] { if low < limit && limit <= high && supply_frame(limit, limits) != first { return .Uncertain } }
-    if first is .Some(frame) { .Frame(frame) } else { .Hidden }
+pub fn supply_shown(ratio: i64, limits: SupplyThresholds) -> SupplyFrame { if supply_frame(ratio, limits) is .Some(frame) { .Frame(frame) } else { .Hidden } }
+
+/// The same out of `record.looks.Look.Crate`, or none for a division whose supply nobody recorded.
+pub fn supply_frame_of(crate_: Option<i64>) -> Option<SupplyFrame> {
+    let .Some(own) = crate_ else { return .None }
+    .Some(if own == record.looks.UNDECIDED { .Uncertain } else if own >= 0 && own < 3 { .Frame((2 - own).to_u32()) } else { .Hidden })
 }
 
 /// What the signs of a counter ask of a member of its stack.
 @derive(Copy, Eq)
 pub struct Member {
-    pub supply_ratio: SupplyRatio
+    /// None: its supply was not recorded.
+    pub supply: Option<SupplyFrame>
     pub naval_transfer: Option<bool>
     pub entrenchment: i64
     pub entrenchment_cap: i64
@@ -89,7 +82,7 @@ pub struct Member {
     pub has_order: Option<bool>
     pub invalid_orders: u8
 }
-pub fn Member.plain() -> Member { Member { supply_ratio: .Exact(0), naval_transfer: .Some(false), entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: false, own: false, has_order: .None, invalid_orders: 0 } }
+pub fn Member.plain() -> Member { Member { supply: .Some(.Hidden), naval_transfer: .Some(false), entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: false, own: false, has_order: .None, invalid_orders: 0 } }
 
 @derive(Copy, Eq)
 pub struct Glyphs {
@@ -116,13 +109,13 @@ pub fn stack_supply_frame(members: [Member], limits: SupplyThresholds) -> Supply
     for at in 0..members.len() {
         let member = members[members.len() - 1 - at]
         if member.naval_transfer == .Some(true) { continue }
-        if !agree(mut decided, supply_frame_for(member.supply_ratio, limits)) { return .Uncertain }
+        if !agree(mut decided, member.supply ?? .Uncertain) { return .Uncertain }
         if member.naval_transfer == .Some(false) {
             certain = true
             break
         }
     }
-    if !certain && !agree(mut decided, supply_frame_for(.Exact(WHOLE), limits)) { return .Uncertain }
+    if !certain && !agree(mut decided, supply_shown(WHOLE, limits)) { return .Uncertain }
     decided ?? .Hidden
 }
 

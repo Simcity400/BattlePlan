@@ -19,6 +19,10 @@ priv const COUNTRY_TERMS: u64 = C + 0x5b8
 priv const LISTED_HITS: u64 = S + 0x918
 priv const REGISTRY_AT: u64 = 0x14000
 
+/// The map of a task force's doctrines with these nodes.
+priv fn put_doctrines(mut made: MadeGame, task: u64, nodes: [u64]) {
+    for (at, word) in engine.memory.made_row(task + TaskForce.DOCTRINES.offset, DOCTRINES, nodes) { made.put_u64(at, word) }
+}
 /// A ship of a country whose modifiers count.
 priv fn at_sea() -> MadeGame {
     let made = MadeGame.new(0x42000)
@@ -35,9 +39,7 @@ priv fn at_sea() -> MadeGame {
     made.put_u64(C, engine.country.Country.VTABLE_RVA.at)
     made.put_u32(C + engine.country.Country.ID.offset, 1)
     made.put_u64(S + Ship.EXPERIENCE_OBJECT.original, MEDALS)
-    made.put_u64(T + TaskForce.DOCTRINES.offset, DOCTRINES)
-    made.put_u64(DOCTRINES, DOCTRINES)
-    made.put_u8(DOCTRINES + 0x19, 1)
+    put_doctrines(mut made, T, [])
     made.put_program(engine.world.ModifierDefinition.TABLE_RVA, DEFINITION_TABLE)
     made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, 0)
     made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0)
@@ -200,7 +202,7 @@ test "organisation: what the task force has in common is kept, and every ship is
     let task: u64 = 0x22000
     made.put_u64(task, TaskForce.VTABLE_RVA.at)
     made.put_u32(task + engine.army.Unit.ROSTER_OWNER.offset, 1)
-    made.put_u64(task + TaskForce.DOCTRINES.offset, DOCTRINES)
+    put_doctrines(mut made, task, [])
     made.put_u64(S + Ship.TASK_FORCE.original, task)
     let elsewhere = most(made)
     assert elsewhere.is_ok() && elsewhere != current && most_with(made, mut memo) == elsewhere && memo.support == .Some((task, NOTHING))
@@ -231,8 +233,14 @@ test "organisation: of several broken sources the one that the game's sum needs 
     let made = supported()
     made.put_u32(T + TaskForce.INFLUENCES.offset + 12, 5)
     assert is_refused(most(made), NO_ORGANISATION_LIST)
-    made.put_u64(T + TaskForce.DOCTRINES.offset, 0)
-    assert is_refused(most(made), "ship organisation doctrine head invalid")
+    let doctrines = T + TaskForce.DOCTRINES.offset
+    made.put_u64(doctrines + engine.memory.Tree.COUNT_AT, 1)
+    assert is_refused(most(made), "ship organisation doctrine size mismatch")
+    // The native game has the head in the task force, so it is never missing there.
+    if engine.memory.made_head(doctrines, DOCTRINES) != doctrines {
+        made.put_u64(doctrines, 0)
+        assert is_refused(most(made), "ship organisation doctrine head invalid")
+    }
     made.put_u64(S + Ship.EXPERIENCE_OBJECT.original, 0)
     assert is_refused(most(made), ORGANISATION.withheld)
     made.put_u64(T, 1)
@@ -352,8 +360,9 @@ test "organisation: sources that cannot be read and trees that run in a circle r
         assert most(made).is_err()
     }
     let made = at_sea()
-    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, 1)
-    for (at, value) in [(DOCTRINES, 0x8100u64), (0x8100, 0x8100), (0x8110, 0x8100), (0x8130, 0x8200)] { made.put_u64(at, value) }
+    put_doctrines(mut made, T, [0x8100])
+    for side in [engine.memory.TreeNode.LEFT, engine.memory.TreeNode.RIGHT] { made.put_u64(0x8100 + side.offset, 0x8100) }
+    made.put_u64(0x8100 + DOCTRINE_MODIFIER.offset, 0x8200)
     assert is_refused(most(made), "ship organisation doctrine traversal bound exceeded")
 }
 
@@ -376,18 +385,14 @@ test "organisation: a tree of doctrines may be long, but not longer or shorter t
     let count: u64 = 4097
     let first: u64 = 0x50000
     made.grow(first + count * 0x40)
-    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, count)
-    made.put_u64(DOCTRINES, first)
+    let nodes = [first + i * 0x40 for i in 0..count]
+    put_doctrines(mut made, T, nodes)
     for i in 0..count {
-        let at = first + i * 0x40
-        made.put_u64(at, DOCTRINES)
-        made.put_u64(at + 8, if i == 0 { DOCTRINES } else { at - 0x40 })
-        made.put_u64(at + 0x10, if i + 1 == count { DOCTRINES } else { at + 0x40 })
-        made.put_u32(at + 0x20, i.to_u32())
-        made.put_u64(at + 0x30, 0x7800)
+        made.put_u32(nodes[i] + DOCTRINE_SELECTOR.offset, i.to_u32())
+        made.put_u64(nodes[i] + DOCTRINE_MODIFIER.offset, 0x7800)
     }
     assert most(made).is_ok()
-    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, count - 1)
+    made.put_u64(T + TaskForce.DOCTRINES.offset + engine.memory.Tree.COUNT_AT, count - 1)
     assert is_refused(most(made), "ship organisation doctrine size mismatch")
 }
 

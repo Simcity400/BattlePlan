@@ -1,0 +1,775 @@
+/// The card of a province, by what the map mode asks of it (Rust: `province_tooltips` with `mode_lines`, `weather`, `border`, `resources`, `operatives` and `air_region`).
+namespace map.cards
+
+/// The columns of the ordinary card, besides those of units, clocks, names and the losses in the air.
+const PLACE_READS: [record.derive.Reads; 17] = [
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }, record.derive.Reads { table: .StateFlags, columns: "*" }, record.derive.Reads { table: .WeatherProvinces, columns: "*" }
+    record.derive.Reads { table: .WeatherRegions, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }, record.derive.Reads { table: .ProvinceBuildings, columns: "*" }, record.derive.Reads { table: .RaidFacilities, columns: "*" }
+    record.derive.Reads { table: .NavalBases, columns: "*" }, record.derive.Reads { table: .ProvinceUnitOrder, columns: "*" }, record.derive.Reads { table: .Divisions, columns: "*" }
+    record.derive.Reads { table: .AirRegionCombat, columns: "*" }, record.derive.Reads { table: .NavalRegionAccess, columns: "*" }
+]
+/// Of the cards of the map modes, by what they tell.
+const POLITICAL_READS: [record.derive.Reads; 10] = [
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }, record.derive.Reads { table: .FactionMembers, columns: "*" }, record.derive.Reads { table: .RelationOpinions, columns: "*" }
+    record.derive.Reads { table: .Politics, columns: "*" }, record.derive.Reads { table: .PoliticalParties, columns: "*" }, record.derive.Reads { table: .IntelNetworks, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }
+]
+
+/// A province and what of it all lines ask.
+@derive(Copy)
+struct Place { desk: Desk, id: u32, row: view record.tables.domains.world.ProvinceRow }
+
+/// The card of a province. `selected` are the units and wings that somebody chose; `moves` and the voice are there for whoever needs them.
+fn province_card(desk: Desk, id: u32, card: ModeCard, units: [map.base.Unit], wings: [u64], moves: Option<view map.reads.moves.Moves>, mut voice: Voice, mut names: CountryWords, mut temperatures: Temperatures) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let found = try desk.row<record.tables.domains.world.ProvinceRow>(id.to_u64(), "Provinces lacks $id")
+    if why_of(found) is .Some(why) {
+        out.refuse("province location", why)
+        return out
+    }
+    let .Ok(row) = found else { return out }
+    if why_of(try desk.whole(.CountryLinks)) is .Some(why) {
+        out.refuse("province country references", why)
+        return out
+    }
+    let place = Place { desk, id, row }
+    if card is .Location { category } {
+        place.location_lines(category, mut names, mut temperatures, mut out)
+        let composition = try place.standing_units()
+        put_line(mut out, "unit composition", 1, composition)
+        if !out.title.is_empty() {
+            let header = try desk.say("PROV_TOOLTIP_LOCATION_HEADER", [])
+            match header { .Ok(text) => out.title = "$text${out.title}", .Err(refusal) => out.refuse("province pin header", refusal.why) }
+        }
+        place.air_losses(mut out)
+        let chosen = selection_text(place, units, moves)
+        append_selection(desk, mut out, chosen)
+        place.click_line(mut out)
+        return out
+    }
+    place.mode_card(card, wings, mut voice, mut names, mut out)
+    out
+}
+
+/// The flag and the definite name of a country. A tag that is not of three letters has no flag.
+fn Desk.marked(desk: Desk, mut names: CountryWords, slot: u32) -> str fails { content.Refused } {
+    let absent = "country naming operands absent"
+    let tag = names.tag(desk.frame(), desk.texts(), slot, absent)?
+    let letters: u64 = 0
+    for _ in tag.chars() { letters += 1 }
+    if letters != 3 { fail refused("country slot $slot flag tag is not three codepoints") }
+    names.marked(desk.frame(), desk.texts(), slot, absent)?
+}
+priv fn Place.marked(place: Place, mut names: CountryWords, raw: u32) -> str fails { content.Refused } { place.desk.marked(mut names, place.desk.province_slot(raw)?)? }
+
+// Where it is
+
+priv fn Place.location_lines(place: Place, category: bool, mut names: CountryWords, mut temperatures: Temperatures, mut out: map.base.Tooltip) {
+    let (desk, row) = (place.desk, place.row)
+    if row.state == 0 { return }
+    put_line(mut out, "terrain/state", 0, try place.terrain_line())
+    let owner = try place.marked(mut names, row.owner)
+    put_line(mut out, "owner", 1, try named_line(desk, owner, "PROV_TOOLTIP_LOCATION_OWNER", "NAME"))
+    let holder = try place.holder(mut names)
+    put_line(mut out, "controller", 1, holder)
+    if category { put_line(mut out, "state category", 1, try place.category_line()) }
+    let flags = try desk.row<record.tables.domains.politics.StateFlagRow>(row.state.to_u64(), "state flags absent")
+    put_line(mut out, "demilitarized zone", 1, try demilitarized_line(desk, flags))
+    put_line(mut out, "impassable", 1, try place.impassable_line())
+    let weather = try place.weather_line(mut temperatures)
+    put_line(mut out, "weather", 1, weather)
+    put_line(mut out, "local time/night", 1, try place.time_line())
+    if desk.seen().province_byte(place.id) is .Some(byte) {
+        if byte > LEAST_SEEN { place.building_lines(mut out) }
+    } else { out.refuse("province building visibility", "province fog byte unavailable") }
+    put_line(mut out, "border war", 0, try place.border_text(flags))
+    if row.victory_points > 0 { put_line(mut out, "victory points", 1, try desk.say("PROVINCE_VP_TOOLTIP", [("VALUE", .Int32(row.victory_points))])) }
+}
+/// Buildings are told from this brightness of the fog on.
+priv const LEAST_SEEN: u8 = 49
+priv fn named_line(desk: Desk, name: Result<str, content.Refused>, key: str, argument: str) -> str fails { content.Refused } {
+    if name is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = name else { return "" }
+    desk.say(key, [(argument.clone(), .Text(own.clone()))])?
+}
+priv fn Place.terrain_line(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    let index = present(movement_of(desk.given.world)?.map.terrain(place.id), "province terrain absent")?.index
+    let kinds = desk.basis().terrain.categories.view_of()
+    if index < 1 || index.to_u64() > kinds.len() { fail refused("province terrain absent") }
+    let terrain = desk.say_bytes(kinds[index.to_u64() - 1].name, "province terrain is not UTF-8")?
+    desk.say("PROV_TOOLTIP_LOCATION_STATE", [("TERRAIN", .Text(terrain)), ("NAME", .Text(desk.named_state(place.row.state)?))])?
+}
+/// Who holds the province, if that is not its owner.
+priv fn Place.holder(place: Place, mut names: CountryWords) -> str fails { content.Refused } {
+    let (owner, holder) = (place.row.owner, place.row.controller)
+    if owner == holder || (owner != 0 && holder != 0 && place.desk.province_slot(owner)? == place.desk.province_slot(holder)?) { return "" }
+    let name = place.marked(mut names, holder)?
+    place.desk.say("PROV_TOOLTIP_LOCATION_CONTROLLER", [("COUNTRY", .Text(name))])?
+}
+priv fn Place.category_line(place: Place) -> str fails { content.Refused } {
+    let token = 0u32
+    match place.desk.state_row(place.row.state)?.category {
+        .Value(.Some(own)) => token = own
+        .Value(.None) => fail refused("the state's category read was refused")
+        .NotRecorded => fail refused("the state's live category is not recorded")
+    }
+    let name = place.desk.say(token_word(place.desk.frame(), token)?, [])?
+    place.desk.say("PROVINCE_STATE_CATERGORY_TOOLTIP", [("CATEGORY", .Text(name))])?
+}
+priv fn demilitarized_line(desk: Desk, flags: Result<record.tables.domains.politics.StateFlagRow, content.Refused>) -> str fails { content.Refused } {
+    if flags is .Err(refusal) { fail refused(refusal.why) }
+    if flags is .Ok(own) && own.demilitarized != 0 { desk.say("DEMILITARIZED_ZONE", [])? } else { "" }
+}
+priv fn Place.impassable_line(place: Place) -> str fails { content.Refused } {
+    let .Some(own) = place.desk.basis().states.get(place.row.state) else { fail refused("state content absent") }
+    if own.impassable { place.desk.say("PROVINCE_STATE_IMPASSABLE", [])? } else { "" }
+}
+priv const WEATHER_WORDS: [str; 6] = ["weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_mud"]
+priv fn Place.weather_line(place: Place, mut temperatures: Temperatures) -> str fails { content.Refused } {
+    let desk = place.desk
+    let own = desk.row<record.tables.domains.weather.WeatherProvinceRow>(place.id.to_u64(), "province weather absent")?
+    let area = present(ways_of(desk.given.world)?.areas.get_cloned(place.id), "province strategic region absent")?
+    let sky = desk.row<record.tables.domains.weather.WeatherRegionRow>(area.to_u64(), "region weather absent")?
+    let ranges = lent(desk.cards.temperature_ranges)?
+    let temperature = temperatures.at(desk.rows, desk.given.moment.at.run, place.id)?
+    let mud = value_of(own.raw_mud, "WeatherProvinces.raw_mud")?
+    let flags: [u8; 6] = [sky.light_rain, sky.heavy_rain, sky.snow, sky.blizzard, sky.sandstorm, mud]
+    let parts = ""
+    for at in 0..6u64 { if flags[at] != 0 { parts = "$parts${desk.say("PROV_TOOLTIP_WEATHER_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(desk.say(WEATHER_WORDS[at], [])?))])?} " } }
+    for at in 0..ranges.ranges.len() {
+        let range: view content.weather.TemperatureRange = ranges.ranges[at]
+        if temperature < range.lower || temperature >= range.upper { continue }
+        let name = if range.modifier is .Some(key) { desk.say(key, [])? } else { "" }
+        parts = "$parts${desk.say("PROV_TOOLTIP_TEMPERATURE_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(name))])?} "
+        break
+    }
+    if parts.is_empty() { parts = "\u{11}Y${desk.say("weather_none", [])?} \u{11}!" }
+    let degrees = desk.say("PROV_TOOLTIP_TEMPERATURE", [("TEXT", .Text(parts.clone())), ("TEMP", .Fixed5(temperature))])?
+    "${desk.say("PROVINCE_WEATHER_HEADER", [])?} $parts$degrees"
+}
+priv fn Place.time_line(place: Place) -> str fails { content.Refused } {
+    let clock = place.desk.rows.clock(place.id, "province weather absent")?
+    place.desk.say("PROV_TOOLTIP_LOCAL_TIME", [("TIME", .Text("${clock.hour}:00")), ("FRAME", .Int32(clock.icon_frame))])?
+}
+
+// What is built there
+
+priv const GUN_EMPLACEMENT: str = "Gun emplacement"
+priv const SPECIAL_FACILITY: str = "Special facility"
+priv fn Place.building_lines(place: Place, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let parts = try desk.given.world.buildings()
+    match parts {
+        .Err(map.hour.Withheld { why }) => out.refuse("province air bases", why)
+        .Ok(buildings) => {
+            let sites = buildings.sites(place.row.state, place.id)
+            let keys: [str; 3] = ["PROVINCE_AIRBASE_TOOLTIP", "PROVINCE_ROCKET_TOOLTIP", GUN_EMPLACEMENT]
+            for kind in 0..3u64 { if sites[kind] { put_line(mut out, keys[kind], 1, try place.site_line(kind.to_i32(), keys[kind])) } }
+        }
+    }
+    put_line(mut out, "special facility", 1, try place.facility_line())
+    put_line(mut out, "naval base", 1, try place.port_line())
+}
+priv fn Place.site_line(place: Place, kind: i32, key: str) -> str fails { content.Refused } {
+    let capacity: Option<i32> = .None
+    for base in place.desk.all<record.tables.domains.air.AirBaseRow>()? {
+        if base.state != .Some(place.row.state) || base.kind != kind { continue }
+        if capacity is .Some(_) { fail refused("multiple state/kind air bases for ${place.row.state}/$kind") }
+        capacity = .Some(base.capacity)
+    }
+    let .Some(own) = capacity else { return "" }
+    if kind == 2 { key.clone() } else { place.desk.say(key, [("CAPACITY", .Int32(own))])? }
+}
+/// Whether we have a facility for special projects there.
+priv fn Place.facility_line(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    desk.whole(.LexicalTokens)?
+    let rows = [row.clone() for row in told(try desk.frame().between_in<record.tables.domains.economy.BuildingRow>(.ProvinceBuildings, record.derive.pair_key(place.id, 0), record.derive.pair_key(place.id, 0xffff_ffff)))? if row.active]
+    rows.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    let stands = false
+    for row in rows {
+        let word = token_word(desk.frame(), row.building_type)?
+        let kind = building_of(desk.rows, row.building_type, "building $word has no content template")?
+        if !kind.specialization.is_empty() {
+            stands = true
+            break
+        }
+    }
+    if !stands { return "" }
+    for own in desk.all<record.tables.domains.projects.RaidFacilityRow>()? { if own.country == desk.ours() && own.province == place.id { return SPECIAL_FACILITY } }
+    ""
+}
+priv fn Place.port_line(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    let found = desk.maybe<record.tables.domains.presentation.NavalBaseRow>(place.id.to_u64())?
+    let .Some(base) = found else { return "" }
+    let owner = desk.province_slot(base.country)?
+    if desk.seen().fog { let _ = desk.shares(owner)? }
+    if present(desk.seen().naval_port_detail(owner), "naval port detail unavailable")? < 1 { return desk.say("PROVINCE_PORT_TOOLTIP", [])? }
+    desk.say("PROVINCE_PORT_TOOLTIP_LEVEL", [("LEVEL", .Int32(base.level))])?
+}
+
+/// How a border conflict stands in the state.
+priv fn Place.border_text(place: Place, flags: Result<record.tables.domains.politics.StateFlagRow, content.Refused>) -> str fails { content.Refused } {
+    if flags is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(flag) = flags else { return "" }
+    if value_of(flag.border_conflict_active, "StateFlags.border_conflict_active")? == 0 { return "" }
+    let desk = place.desk
+    desk.whole(.States)?
+    let viewer = desk.raw_country(desk.ours(), "border viewing country absent")?
+    let holder = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "border state absent")?.controller
+    let involved = told(try map.base.sight.is_same_country(desk.links(), holder, viewer))?
+    if !involved {
+        let countries = value_of(flag.border_conflict_countries, "StateFlags.border_conflict_countries")?
+        for pair in countries { for raw in pair { if !involved { involved = told(try map.base.sight.is_same_country(desk.links(), raw.to_u32(), viewer))? } } }
+    }
+    if !involved { return "    ${desk.say("BORDER_WAR_NOT_OURS", [])?}" }
+    let victory = lent(desk.cards.border.defines)?.victory
+    let power = told(try map.base.sight.border_power(desk.cards.border, desk.frame(), viewer, desk.links(), place.row.state))?
+    let parts: [(str, i64, bool); 5] = [
+        ("BORDER_WAR_POWER", power[0], false), ("BORDER_WAR_POWER_ENEMY", power[1], true), ("BORDER_WAR_POWER_RATIO", ONE.wrapping_sub(map.base.sight.enemy_ratio(power)), false)
+        ("BORDER_WAR_WIN", victory, false), ("BORDER_WAR_LOSS", ONE.wrapping_sub(victory), true)
+    ]
+    let block = ""
+    for (key, value, last) in parts { block = "$block${desk.say(key, [("VAL", .Fixed5(value))])?}\n${if last { "\n" } else { "" }}" }
+    "    ${desk.say("BORDER_WAR_HEADER", [])?}${moved_in("$block${desk.say("BORDER_WAR_HINT", [])?}\n", 2)}"
+}
+
+/// What the units in the province consist of.
+priv fn Place.standing_units(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    let _ = lent(desk.cards.units)?
+    let order = desk.row<record.tables.domains.presentation.ProvinceUnitOrderRow>(place.id.to_u64(), "ProvinceUnitOrder province ${place.id} is absent")?
+    desk.whole(.Divisions)?
+    let land: Vec<u64> = []
+    for unit in order.mixed { if desk.is_there(false, unit)? { land.push(unit) } }
+    let text = desk.composition(desk.muster(land)?)?
+    if text.is_empty() { "" } else { "\u{11}Y$text\u{11}! \n" }
+}
+priv fn Place.click_line(place: Place, mut out: map.base.Tooltip) {
+    let .Some(ground) = place.desk.basis().provinces.definitions.get_view(place.id) else {
+        out.refuse("click footer", "the province has no class in the content")
+        return
+    }
+    if ground.kind != .Land { return }
+    let text = try place.desk.say("PROVINCE_CLICK_VIEW", [])
+    match text { .Ok(own) => out.body = "${map.base.with_newlines(out.body, 1)}$own", .Err(refusal) => out.refuse("click footer", refusal.why) }
+}
+
+// Losses in the air over the region
+
+/// The names of what planes hit and were hit by, with the number that the game has for each.
+priv const AIR_CAUSES: [(u32, str); 9] = [(0, "TO_BUILDINGS"), (1, "TO_SHIPS"), (2, "TO_DIVISIONS"), (3, "DISRUPTED_PLANES"), (4, "FROM_PLANES"), (5, "FROM_AA"), (6, "TO_LOGISTICS"), (7, "TO_RAILWAY_GUNS"), (10, "FROM_TRAINS")]
+priv fn Place.air_losses(place: Place, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let own = try place.air_row()
+    if why_of(own) is .Some(why) {
+        out.refuse("province air region statistics", why)
+        return
+    }
+    let .Ok(.Some((row, pass, timeout))) = own else { return }
+    let kept = record.derive.air.Retained.through(row, pass, timeout)
+    for enemy in [false, true] {
+        let answer = try record.derive.air.grids(kept, desk.frame().hour, enemy)
+        match answer {
+            .Err(refusal) => out.refuse("province air region statistics", refusal.why)
+            .Ok(grids) => {
+                if grids.air.is_empty() && grids.ground.is_empty() { continue }
+                put_line(mut out, "air region statistics header", 0, try desk.first_words(if enemy { "AIR_VIEW_SHOW_ENEMY_MISSIONS" } else { "AIR_VIEW_SHOW_OUR_MISSIONS" }))
+                for item in grids.air { put_line(mut out, "air region statistics line", 1, try desk.loss_line(item)) }
+                for item in grids.ground { put_line(mut out, "air region statistics line", 1, try desk.loss_line(item)) }
+            }
+        }
+    }
+}
+/// Our row of the region, when the game last went through it, and how long it keeps what happened.
+priv fn Place.air_row(place: Place) -> Option<(record.tables.domains.air.AirRegionCombatRow, Option<i32>, i32)> fails { content.Refused } {
+    let desk = place.desk
+    desk.whole(.AirRegionCombat)?
+    let .Some(area) = ways_of(desk.given.world)?.areas.get_cloned(place.id) else { return .None }
+    let ours = desk.ours()
+    for raw in desk.links().raws_of(ours) {
+        let row = told(try desk.frame().find<record.tables.domains.air.AirRegionCombatRow>(record.derive.pair_key(raw, area)))?
+        let .Some(own) = row else { continue }
+        let timeout = lent(desk.cards.air_log_timeout)?.to_owned()
+        let pass = told(try desk.given.rosters.visiting_pass(desk.given.moment.at, ours))?
+        return .Some((own, pass, timeout))
+    }
+    .None
+}
+priv fn Desk.first_words(desk: Desk, key: str) -> str fails { content.Refused } { first_line(desk.say(key, [])?) }
+priv fn Desk.loss_line(desk: Desk, item: record.derive.air.GridItem) -> str fails { content.Refused } {
+    let name = ""
+    for (cause, own) in AIR_CAUSES { if cause == item.cause { name = own.clone() } }
+    if name.is_empty() { fail refused("no strategic air view tooltip for damage cause ${item.cause}") }
+    let ours = item.ours()
+    let label = desk.first_words("AIR_VIEW_DAMAGE_${name}_BY_${if ours { "US" } else { "ENEMY" }}")?
+    let text = match item.cause {
+        0 | 1 | 2 | 6 | 7 => game.values.fixed5.fixed5_to_string(item.amount, 2)
+        3 => desk.say("AIRWING_DISRUPTED_VAL", [("VAL", .Fixed5(item.amount))])?
+        _ => "${content.tables.fixed_round(item.amount).to_i32()}"
+    }
+    "$label: \u{11}${if ours { "G" } else { "R" }}$text\u{11}!"
+}
+
+// The other map modes
+
+priv fn Place.mode_card(place: Place, card: ModeCard, wings: [u64], mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    match card {
+        .StrategicAir => {
+            place.air_region_lines(wings, mut voice, mut names, mut out)
+            return
+        }
+        .StrategicNavy => {
+            place.sea_region_lines(mut voice, mut names, mut out)
+            return
+        }
+        .SeaRegion => {
+            place.dominance_lines(mut names, mut out)
+            return
+        }
+        .Infrastructure => {
+            put_line(mut out, "infrastructure", 0, try place.infrastructure_line())
+            return
+        }
+        .Unbuilt(why) => {
+            out.refuse("map mode hover", why)
+            return
+        }
+        _ => ()
+    }
+    if place.row.state == 0 { return }
+    match card {
+        .Manpower => put_line(mut out, "population", 0, try place.population_line())
+        .Diplomacy => put_line(mut out, "diplomacy", 0, try place.diplomacy_line())
+        .Ideology => put_line(mut out, "ideology", 0, try place.ideology_line())
+        .Operatives => {
+            let text = try place.network_text(mut voice, mut names)
+            put_line(mut out, "intel network", 0, text)
+        }
+        .Occupation => desk.occupied_lines(place.row.state, false, mut out)
+        .OccupationMarker => desk.occupied_lines(place.row.state, true, mut out)
+        .Resources => place.resource_lines(mut out)
+        .Scripted(name) => {
+            let title = try voice.mode_text(desk, "${name}_tooltip", place.row.state)
+            put_line(mut out, "scripted mode", 0, title)
+            let body = try voice.mode_text(desk, "${name}_tooltip_delayed", place.row.state)
+            match body { .Ok(text) => out.body = text.clone(), .Err(refusal) => out.refuse("scripted mode delayed", refusal.why) }
+        }
+        _ => ()
+    }
+}
+/// The text of a mode that a mod's scripts declare, told by the viewing country about the state.
+fn Voice.mode_text(mut voice: Voice, desk: Desk, key: str, state: u32) -> str fails { content.Refused } {
+    let text = desk.say(key, [])?
+    if !text.contains("[") { return text }
+    let viewer = script.triggers.EventScope.of(.Country(desk.ours()))
+    viewer.r#from = .Scope(1)
+    let place = script.triggers.EventScope.of(.State(state))
+    place.r#from = .Scope(0)
+    voice.expand(desk, text, script.triggers.EventScopes.new([viewer, place])) catch { content.Refused { why } => fail refused("$key: $why") }
+}
+
+/// How far the infrastructure around the province is built. M6's `Modes.infrastructure_level` answers the same from the columns of a picture, which a card does not have.
+priv fn Place.infrastructure_line(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
+    let .Some(kind) = types.infrastructure()? else { fail refused("no building type declares infrastructure = yes") }
+    let level = 0i32
+    if place.row.state != 0 {
+        let state = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "the province's state was not captured")?
+        let read = value_of(state.infrastructure, "States.infrastructure")?
+        let built = present(read, "the infrastructure limit snapshot was not captured")?
+        let name = token_word(desk.frame(), built.building_type)?
+        if !content.parser.same_word(name, kind.name) { fail refused("infrastructure snapshot names $name, expected ${kind.name}") }
+        level = built.level
+    }
+    desk.say("MAPMODE_TOOLTIP_INFRASTRUCTURE", [("INF", .Int32(level))])?
+}
+priv fn Place.population_line(place: Place) -> str fails { content.Refused } {
+    let .Value(own) = place.desk.state_row(place.row.state)?.population else { fail refused("the state's population is not recorded") }
+    place.desk.say("MAPMODE_TOOLTIP_MANPOWER", [("MP", .Int32(own))])?
+}
+
+/// How the state's owner stands to the viewing country.
+priv fn Place.diplomacy_line(place: Place) -> str fails { content.Refused } {
+    let (desk, ours) = (place.desk, place.desk.ours())
+    let state = desk.state_row(place.row.state)?
+    let slot = desk.province_slot(state.owner)?
+    let words = CountryWord.read(desk.frame(), desk.texts(), slot)
+    let .Some(tag) = words.tag else { fail refused("country naming operands absent") }
+    let owner = lent(words.plain)?.to_owned()
+    let head = "${desk.named_state(place.row.state)?} ( $owner ) - ( $FLAG${lent(tag)?} )\n\n"
+    let raws = desk.links().raws_of(ours)
+    if raws.is_empty() { fail refused("viewing country $ours has no CountryLinks row") }
+    let viewer = desk.country_name(ours)?
+    let arguments: [(str, content.texts.localisation.Argument); 2] = [("COUNTRY", .Text(owner.clone())), ("FROM", .Text(viewer))]
+    if slot == ours { return "$head\u{11}H$owner\u{11}!" }
+    let wars = told(try record.derive.wars.Owners.read(desk.frame()))?
+    let mine = told(try wars.owner(desk.frame(), raws[0]))?
+    if told(try wars.at_war(mine, state.owner))? { return "$head${desk.say("MAPMODE_ENEMY", arguments)?}" }
+    if desk.are_allied(ours, slot)? { return "$head${desk.say("MAPMODE_FACTION", arguments)?}" }
+    let opinion = 0i32
+    for row in desk.all<record.tables.domains.politics.RelationOpinionRow>()? {
+        if desk.links().slot(row.owner_country) == .Some(slot) && desk.links().slot(row.target_country) == .Some(ours) {
+            opinion = row.opinion
+            break
+        }
+    }
+    let limits = lent(desk.cards.opinions)?.to_owned()
+    if opinion > limits[0] { return "$head${desk.say("MAPMODE_GOOD_OPINION", arguments)?}" }
+    if opinion < limits[1] { return "$head${desk.say("MAPMODE_BAD_OPINION", arguments)?}" }
+    head
+}
+priv fn Desk.are_allied(desk: Desk, a: u32, b: u32) -> bool fails { content.Refused } {
+    let (first, second): (Option<u64>, Option<u64>) = (.None, .None)
+    for row in desk.all<record.tables.domains.world.FactionMemberRow>()? {
+        let slot = desk.links().slot(row.country)
+        if first is .None && slot == .Some(a) { first = .Some(row.faction) }
+        if second is .None && slot == .Some(b) { second = .Some(row.faction) }
+    }
+    first is .Some(_) && first == second
+}
+priv fn Place.ideology_line(place: Place) -> str fails { content.Refused } {
+    let desk = place.desk
+    let state = desk.state_row(place.row.state)?
+    if state.owner == 0 { return "" }
+    let slot = desk.province_slot(state.owner)?
+    let ruling: Option<u32> = .None
+    for row in desk.all<record.tables.domains.politics.PoliticsRow>()? {
+        if desk.links().slot(row.country) != .Some(slot) { continue }
+        ruling = row.ruling_party
+        break
+    }
+    let .Some(party) = ruling else { return "" }
+    for row in desk.all<record.tables.domains.politics.PoliticalPartyRow>()? { if row.id == party && desk.links().slot(row.country) == .Some(slot) { return desk.say_bytes(row.token, "the ruling party's ideology is not UTF-8")? } }
+    fail refused("the owner's ruling party has no PoliticalParties row")
+}
+
+// Networks of agents
+
+/// The strongest network that a state can have, and what its strength begins with.
+priv const FULL_STRENGTH: i64 = 100 * ONE
+/// Each line of the text moved in by two blanks, empty ones not.
+priv fn set_off(text: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.split("\n") { lines.push(if line.is_empty() { "" } else { "  $line" }) }
+    std.text.join(lines, "\n")
+}
+priv fn highlighted(text: str) -> str { "\u{11}H$text\u{11}!" }
+priv fn Place.network_text(place: Place, mut voice: Voice, mut names: CountryWords) -> str fails { content.Refused } {
+    let (desk, ours) = (place.desk, place.desk.ours())
+    let holder = desk.state_row(place.row.state)?.controller
+    if holder == 0 { return "" }
+    desk.whole(.IntelNetworks)?
+    let slot = desk.province_slot(holder)?
+    let found: Option<record.tables.domains.intelligence.IntelNetworkRow> = .None
+    for row in desk.all<record.tables.domains.intelligence.IntelNetworkRow>()? {
+        if row.state_id != place.row.state.to_i32() || desk.province_slot(row.owner_country)? != ours || desk.province_slot(row.target_country)? != slot { continue }
+        found = .Some(row.clone())
+        break
+    }
+    let flag = "$FLAG${names.tag(desk.frame(), desk.texts(), slot, "country naming operands absent")?}"
+    let arguments: [(str, content.texts.localisation.Argument); 2] = [("STATE", .Text(desk.named_state(place.row.state)?)), ("FLAG", .Text(flag))]
+    let .Some(net) = found else { return desk.say("NO_INTEL_NETWORK_IN_STATE", arguments)? }
+    if net.local_strength_raw <= 0 { return desk.say("NO_INTEL_NETWORK_IN_STATE", arguments)? }
+    let text = desk.say("INTEL_NETWORK_IN_STATE", arguments)?
+    if net.subnetwork_quiet != 0 { return "${map.base.with_newlines(text, 2)}${desk.say("QUIET_INTEL_NETWORK_IN_STATE_DESC", [])?}" }
+    text = "${map.base.with_newlines(text, 1)}${highlighted(desk.say("INTEL_NETWORK_STRENGTH", [("STRENGTH", .Fixed5(net.local_strength_raw))])?)}\n${highlighted(desk.say("INTEL_NETWORK_DAILY_GROWTH", [("GROWTH", .Fixed5(net.gain_raw))])?)}"
+    let growth = desk.network_growth(net)?
+    if !growth.is_empty() { text = "$text\n${set_off(growth)}" }
+    if net.subnetwork_selector >= 0 && net.strength_target_raw is .Some(target) {
+        let cap = bounded(target, 0, FULL_STRENGTH)
+        let value = "\u{11}${if cap < FULL_STRENGTH { "R" } else { "Y" }}${game.values.fixed5.fixed5_to_string(cap, 0)}%\u{11}!"
+        text = "$text\n${highlighted(desk.say("INTEL_NETWORK_STRENGTH_CAP", [("CAP", .Text(value))])?)}\n${set_off(desk.network_cap(net)?)}"
+    }
+    let strength = net.local_strength_raw
+    let scale = if map.reads.air.is_finite(strength) { strength.wrapping_mul(ONE) / FULL_STRENGTH } else { NO_QUOTIENT }
+    for bonus in [true, false] {
+        let country = desk.marked(mut names, if bonus { ours } else { slot })?
+        text = "${map.base.with_newlines(text, 2)}${desk.say("EFFECTS_FOR_COUNTRY", [("COUNTRY", .Text(country))])?}\n"
+        let effects = voice.static_modifiers(desk, if bonus { "intel_network_state_level_bonus" } else { "intel_network_state_level_penalty" }, "  ", scale)?
+        text = "$text$effects"
+    }
+    text
+}
+priv fn Desk.network_growth(desk: Desk, net: record.tables.domains.intelligence.IntelNetworkRow) -> str fails { content.Refused } {
+    let gain = net.gain_raw
+    let known = net.subnetwork_selector >= 0
+    let .Some(factor) = net.gain_factor_raw else { return desk.say("INTEL_NETWORK_STRENGTH_GROWTH_OUT_OF_RANGE", [("VALUE", .Fixed5(gain))])? }
+    if !known { return desk.say("INTEL_NETWORK_STRENGTH_GROWTH_OUT_OF_RANGE", [("VALUE", .Fixed5(gain))])? }
+    if gain < 0 { return desk.say("INTEL_NETWORK_STRENGTH_GROWTH_OVER_CAP", [("VALUE", .Fixed5(gain))])? }
+    if gain == 0 { return "\u{11}${if net.local_strength_raw == FULL_STRENGTH { "Y" } else { "R" }}${desk.say("INTEL_NETWORK_STRENGTH_GROWTH_AT_CAP", [])?}\u{11}!" }
+    let text = ""
+    if net.gain_from_operatives_raw != 0 { text = desk.say("INTEL_NETWORK_STRENGTH_GROWTH_FROM_OPERATIVE", [("VALUE", .Fixed5(net.gain_from_operatives_raw))])? }
+    if net.gain_from_adjacency_raw != 0 { text = "$text\n${desk.say("INTEL_NETWORK_STRENGTH_GROWTH_FROM_ADJACENCY", [("VALUE", .Fixed5(net.gain_from_adjacency_raw))])?}" }
+    if factor != ONE { text = "$text\n${desk.say("INTEL_NETWORK_STRENGTH_GROWTH_ENEMY_FACTOR", [("VALUE", .Fixed5(factor.wrapping_sub(ONE)))])?}" }
+    text
+}
+priv fn Desk.network_cap(desk: Desk, net: record.tables.domains.intelligence.IntelNetworkRow) -> str fails { content.Refused } {
+    let base = lent(desk.cards.network_target)?.to_owned()
+    let text = "${desk.say("STAT_BASE_VALUE", [])?}\u{11}Y${game.values.fixed5.fixed5_to_string(base, 0)}\u{11}!"
+    let parts: [(str, Option<i64>); 2] = [("INTEL_NETWORK_STRENGTH_CAP_FROM_OPERATIVE", net.target_from_operatives_raw), ("INTEL_NETWORK_STRENGTH_CAP_FROM_COUNTER_INTELLIGENCE", net.target_from_counterintelligence_raw)]
+    for (key, part) in parts {
+        let value = present(part, "subnetwork target parts absent")?
+        if value != 0 { text = "$text\n${desk.say(key, [("VALUE", .Fixed5(value))])?}" }
+    }
+    text
+}
+
+// Resources
+
+priv const MODIFIERS_UNRECORDED: str = "the explanation of local_resources_factor lists each of its non-zero sources, even when they cancel, and the recording holds only the effective factor"
+priv const TEMPORARY_UNRECORDED: str = "the explanation of the state's temporary resources lists each of their sources, and the recording holds only the effective amount"
+priv fn Place.resource_lines(place: Place, mut out: map.base.Tooltip) { if why_of(try place.resource_parts(mut out)) is .Some(why) { out.refuse("resources map mode hover", why) } }
+priv fn Place.resource_parts(place: Place, mut out: map.base.Tooltip) fails { content.Refused } {
+    let (desk, state) = (place.desk, place.row.state)
+    let known = lent(desk.cards.resources)?
+    let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
+    let words = told(try map.base.sight.ResourceWords.read(desk.frame(), desk.given.moment.at.run, types))?
+    let hour = map.base.sight.ResourceHour.read(desk.frame(), desk.given.moment.at.run, known, words) catch { record.Invalid { why } => fail content.Refused { why } }
+    let holder = told(try hour.holder_slot(state))?
+    let is_held = false
+    for row in told(try desk.frame().of_first<record.tables.domains.economy.ResourceOriginRow>(state))? { if row.list == 0 && desk.links().slot(row.country) == .Some(holder) { is_held = true } }
+    if !is_held { return }
+    for at in 0..hour.definitions.len() {
+        let read = try hour.amounts(state, at)
+        match read {
+            .Err(refusal) => out.refuse("province resource produced", refusal.why)
+            .Ok(amounts) => {
+                if !(hour.is_listed(state, at) || amounts.delivered > 0) || (amounts.nominal == 0 && amounts.delivered == 0) { continue }
+                place.resource_line(hour, at, amounts, mut out)
+            }
+        }
+    }
+}
+priv fn Place.resource_line(place: Place, hour: map.base.sight.ResourceHour, at: u64, amounts: map.base.sight.ResourceAmounts, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    put_line(mut out, "resource produced", 0, try place.produced_line(hour, at, amounts))
+    let grants = amounts.sum.grants
+    if grants > 0 { put_line(mut out, "resource buildings", 0, try desk.say("TRADEVIEW_RES_PRODUCED_BY_BUILDING_DETAILS", [("NUM", .Int32((grants / ONE).to_i32()))])) }
+    put_line(mut out, "resource route", 0, try place.delivery_line(hour, amounts))
+    out.refuse("province resource modifiers", MODIFIERS_UNRECORDED)
+    if amounts.damaged > 0 { put_line(mut out, "infrastructure damage", 0, try desk.say("INFASTRUCTURE_DAMAGE", [("VALUE", .Fixed5(0i64.wrapping_sub(amounts.sum.damage)))])) }
+    if hour.temporary_amount(place.row.state, at) is .Some(own) && own != 0 { out.refuse("province temporary resources", TEMPORARY_UNRECORDED) }
+}
+priv fn Place.origin(place: Place, hour: map.base.sight.ResourceHour, amounts: map.base.sight.ResourceAmounts) -> record.tables.domains.economy.ResourceOriginRow fails { content.Refused } {
+    present(told(try hour.origin_row(place.row.state, amounts.origin))?, "state ${place.row.state}'s resource origin is absent")?
+}
+priv fn Place.produced_line(place: Place, hour: map.base.sight.ResourceHour, at: u64, amounts: map.base.sight.ResourceAmounts) -> str fails { content.Refused } {
+    let desk = place.desk
+    let origin = place.origin(hour, amounts)?
+    let short = amounts.delivered < amounts.nominal && origin.efficiency < ONE
+    let penalty = false
+    if short {
+        let kind = told(try hour.route_kind(amounts.origin, place.row.state))?
+        penalty = kind != 0 && kind != 3
+    }
+    let holder = ""
+    let name = desk.say(hour.definitions[at].name_key(), [])?
+    let where_ = desk.named_state(place.row.state)?
+    if amounts.holder is .Some(raw) { holder = desk.say("TRADEVIEW_RES_PRODUCED_RIGHTHOLDER", [("COUNTRY", .Text(desk.country_name(desk.province_slot(raw)?)?))])? }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("NUM", .Int32(content.tables.fixed_round(amounts.delivered).to_i32())), ("TYPE", .Text(name)), ("LOC", .Text(where_)), ("ORIGINCONTROLLER", .Text(holder))]
+    if short { arguments.push(("MAX", .Int32(content.tables.fixed_round(amounts.nominal).to_i32()))) }
+    if penalty { arguments.push(("PEN", .Fixed5(origin.efficiency))) }
+    desk.say(if !short { "TRADEVIEW_RES_PRODUCED_DETAILS_LINE" } else if penalty { "TRADEVIEW_RES_PRODUCED_DETAILS_LINE_PENALTY" } else { "TRADEVIEW_RES_PRODUCED_DETAILS_LINE_LOCKED" }, arguments)?
+}
+priv fn Place.delivery_line(place: Place, hour: map.base.sight.ResourceHour, amounts: map.base.sight.ResourceAmounts) -> str fails { content.Refused } {
+    let desk = place.desk
+    let origin = place.origin(hour, amounts)?
+    let kind = told(try hour.route_kind(amounts.origin, place.row.state))?
+    let way = match kind {
+        0 | 3 => desk.say("TRADE_ROUTE_DELIVERY_TYPE_LOCKED", [])?
+        1 => ""
+        2 => desk.say("TRADE_ROUTE_DELIVERY_TYPE_SEA", [("VAL", .Int32((amounts.delivered / ONE).to_i32())), ("CON", .Int32(origin.convoys_assigned)), ("TOT", .Int32(origin.convoys_required))])?
+        _ => fail refused("route kind $kind is not one the game draws")
+    }
+    desk.say("TRADEVIEW_RES_PRODUCED_DETAILS_LINE_ROUTE", [("DEL", .Text(way))])?
+}
+
+// Strategic regions
+
+priv fn Place.area(place: Place) -> Option<u32> {
+    let ways = ways_of(place.desk.given.world) catch { _ => return .None }
+    ways.areas.get_cloned(place.id)
+}
+
+priv fn Place.air_region_lines(place: Place, wings: [u64], mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let .Some(area) = place.area() else { return }
+    put_line(mut out, "regional Air detection", 0, try detection_text(desk, area))
+    if !wings.is_empty() { put_line(mut out, "selected Air regional assignment", 0, try assignment_text(desk.rows, area, wings)) }
+    desk.merge_section(mut out, desk.mine_card(area, true, mut voice, mut names))
+}
+priv fn detection_text(desk: Desk, area: u32) -> str fails { content.Refused } {
+    let regional = RegionalDetection.read(desk.rows, area, { province => desk.rows.updated_clock(province) })?
+    let (_, text) = regional.of_country(desk.ours())?
+    text
+}
+
+/// The mines of a region, and who swept or hit them.
+fn Desk.mine_card(desk: Desk, area: u32, with_neutral: bool, mut voice: Voice, mut names: CountryWords) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    if why_of(try desk.whole(.CountryLinks)) is .Some(why) {
+        out.refuse("regional mines", why)
+        return out
+    }
+    let field = MineField { given: desk.rows, viewer: desk.ours(), area }
+    let answer = try field.summary(mut names, with_neutral, desk.cards.mine_modifier, { scale => why_text(try voice.static_modifiers(desk, MINE_MODIFIER, "  ", scale)) })
+    match answer {
+        .Err(refusal) => out.refuse("regional mines", refusal.why)
+        .Ok(own) => {
+            out.title = own.text.clone()
+            if own.penalty_refused is .Some(why) { out.refuse("regional mine penalties", why) }
+        }
+    }
+    out
+}
+/// What the mines of a density do to ships, as the game's files call it.
+const MINE_MODIFIER: str = "naval_mines_effect"
+
+/// A line between two parts of a card.
+priv fn Desk.separate(desk: Desk, mut out: map.base.Tooltip) {
+    if out.title.is_empty() { return }
+    if !ends_line(out.title) { out.title = "${out.title}\n" }
+    let line = try desk.say("SEPARATION_LINE", [])
+    match line { .Ok(text) => out.title = "${out.title}$text", .Err(refusal) => out.refuse("regional section separator", refusal.why) }
+}
+/// Whether the text ends with a line end, whatever blanks stand behind it.
+fn ends_line(text: str) -> bool {
+    let bytes: [u8] = text
+    let last = bytes.len()
+    while last > 0 && bytes[last - 1] == 32 { last -= 1 }
+    last > 0 && bytes[last - 1] == 10
+}
+priv fn Desk.put_section(desk: Desk, mut out: map.base.Tooltip, name: str, value: Result<str, content.Refused>) {
+    match value {
+        .Err(refusal) => out.refuse(name, refusal.why)
+        .Ok(text) => if !text.is_empty() {
+            desk.separate(mut out)
+            out.title = "${out.title}$text"
+        }
+    }
+}
+priv fn Desk.merge_section(desk: Desk, mut out: map.base.Tooltip, below: map.base.Tooltip) {
+    if !below.title.is_empty() {
+        desk.separate(mut out)
+        out.title = "${out.title}${below.title}"
+    }
+    take_refusals(mut out, below)
+}
+priv fn why_text(move value: Result<str, content.Refused>) -> Result<str, str> { value.map_err({ move refusal => refusal.why }) }
+
+/// What patrols, strike forces and raiders give to the dominance of a region.
+fn Desk.dominance_sources(desk: Desk, area: u32) -> Result<map.reads.counters.DominanceSources, str> {
+    let ways = map.counters.naval.SeaWays.new()
+    let given = map.counters.naval.CardGiven { frame: desk.frame(), links: desk.links(), world: desk.given.world, viewer: desk.given.viewer, vision: desk.given.vision, scripts: desk.triggers() }
+    (try map.counters.naval.dominance_of(given, area, mut ways)).map_err({ move refusal => refusal.why })
+}
+priv fn Place.dominance_lines(place: Place, mut names: CountryWords, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let .Some(area) = place.area() else {
+        out.refuse("region dominance", "the province has no strategic region")
+        return
+    }
+    let answer = try sea_parts(desk, area, mut names)
+    match answer {
+        .Err(refusal) => out.refuse("region dominance", refusal.why)
+        .Ok(parts) => {
+            out.title = "${out.title}${parts.current}"
+            out.body = "${out.body}${map.base.with_newlines(parts.ratios, 2)}"
+        }
+    }
+}
+priv fn sea_parts(desk: Desk, area: u32, mut names: CountryWords) -> DominanceParts fails { content.Refused } {
+    let naval = told(try record.derive.naval.NavalWorld.read(desk.frame(), desk.links()))?
+    let sources = desk.dominance_sources(area)
+    dominance_parts(desk.rows, naval, desk.ours(), area, sources, { _, slot => why_text(try names.marked(desk.frame(), desk.texts(), slot, "dominance country naming operands are unavailable")) })?
+}
+
+priv const ACCESS_WORDS: [str; 2] = ["AVOID", "BLOCKED"]
+/// Whether our ships avoid the region, or may not enter it.
+priv fn Desk.access_text(desk: Desk, area: u32) -> str fails { content.Refused } {
+    desk.whole(.NavalRegionAccess)?
+    let mode: Option<u8> = .None
+    for raw in desk.links().raws_of(desk.ours()) {
+        let row = told(try desk.frame().find<record.tables.domains.weather.NavalRegionAccessRow>(record.derive.pair_key(raw, area)))?
+        if mode is .None && row is .Some(own) { mode = .Some(own.mode) }
+    }
+    let level = mode ?? 0
+    if level < 1 || level > 2 { return "" }
+    let word = ACCESS_WORDS[level.to_u64() - 1].clone()
+    let text = desk.say("NAVAL_REGION_ACCESS_LEVEL", [("LVL", .Text(desk.say("NAVAL_REGION_ACCESS_$word", [])?))])?
+    "${map.base.with_newlines(text, 1)}${desk.say("NAVAL_REGION_ACCESS_${word}_DESC", [])?}"
+}
+priv fn Desk.value_text(desk: Desk, key: str, argument: str, value: Result<i64, str>) -> str fails { content.Refused } { "${desk.say(key, [(argument.clone(), .Fixed5(lent(value)?.to_owned()))])?}\n" }
+
+/// All of a sea region: mines, access, terrain, who dominates it and what that brings.
+priv fn Place.sea_region_lines(place: Place, mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let .Some(area) = place.area() else { return }
+    desk.merge_section(mut out, desk.mine_card(area, true, mut voice, mut names))
+    let access = try desk.access_text(area)
+    match access {
+        .Err(refusal) => out.refuse("naval region access", refusal.why)
+        .Ok(text) => if !text.is_empty() {
+            desk.separate(mut out)
+            out.title = "${map.base.with_newlines(out.title, 1)}$text"
+        }
+    }
+    let known = try desk.rows.area(area, "strategic region content is unavailable")
+    if why_of(known) is .Some(why) {
+        out.refuse("naval regional statistics", why)
+        return
+    }
+    let .Ok(own) = known else { return }
+    if !own.provinces.any({ id => desk.is_sea(id) }) { return }
+    let sea = try desk.rows.sea(own)
+    if why_of(sea) is .Some(why) {
+        out.refuse("naval regional terrain", why)
+        return
+    }
+    let .Ok(terrain) = sea else { return }
+    desk.put_section(mut out, "naval regional terrain", try desk.terrain_name(terrain.name))
+    let navy: view NavyDefines = desk.cards.navy
+    let least = terrain.minimum_seazone_dominance
+    if least > 0 { out.line(false, 0, "naval minimum dominance", why_text(try desk.minimum_line(least))) }
+    let read = try desk.sea_state(area)
+    if why_of(read) is .Some(why) {
+        out.refuse("naval regional dominance", why)
+        return
+    }
+    let .Ok(state) = read else { return }
+    desk.put_section(mut out, "naval regional control", with_line_end(try desk.say(match state.held.control { 1 => "NAVAL_DOMINANCE_FRIENDLY_CONTROLLED", 2 => "NAVAL_DOMINANCE_ENEMY_CONTROLLED", _ => "NAVAL_DOMINANCE_CONTESTED" }, [])))
+    let mine = try own_row(state.held.snapshot.rows, desk.links(), desk.ours())
+    if why_of(mine) is .Some(why) {
+        out.refuse("naval regional dominance", why)
+        return
+    }
+    let .Ok(row) = mine else { return }
+    out.line(false, 1, "naval current dominance", why_text(try desk.current_line(state.held, row)))
+    out.line(false, 1, "naval building source explanation", why_text(try building_text(desk.rows, desk.ours(), area, row)))
+    out.line(false, 1, "naval regional source explanation", why_text(try source_text(desk.texts(), state.sources)))
+    out.title = "${out.title}\n"
+    desk.put_section(mut out, "naval convoy reduction", try desk.value_text("CONVOY_DOMINANCE_COST_REDUCTION_EXPLANATION", "REDUCTION", navy.convoy))
+    if state.held.control != 1 { return }
+    out.line(false, 1, "naval dominance benefits", why_text(with_line_end(try desk.say("NAVAL_DOMINANCE_BENEFITS", []))))
+    out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("SPOTTING_CHANCE_FOR_NAVAL_DOMINANCE", "VAL", navy.spotting)))
+    out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("ORG_RECOVERY_FOR_NAVAL_DOMINANCE", "VAL", navy.recovery)))
+    out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("SHIP_RECOVERY_CHANCE_FOR_NAVAL_DOMINANCE", "VAL", navy.ship_recovery)))
+    out.title = "${out.title}\n"
+}
+priv struct SeaState { held: RegionDominance, sources: Result<map.reads.counters.DominanceSources, str> }
+priv fn Desk.sea_state(desk: Desk, area: u32) -> SeaState fails { content.Refused } {
+    let naval = told(try record.derive.naval.NavalWorld.read(desk.frame(), desk.links()))?
+    SeaState { held: region_dominance(desk.rows, naval, desk.ours(), area)?, sources: desk.dominance_sources(area) }
+}
+priv fn Desk.is_sea(desk: Desk, province: u32) -> bool { if desk.basis().provinces.definitions.get_view(province) is .Some(own) { own.kind == .Sea } else { false } }
+priv fn Desk.terrain_name(desk: Desk, name: [u8]) -> str fails { content.Refused } { "\u{11}H${desk.say_key(name)?}\u{11}!\n" }
+priv fn Desk.minimum_line(desk: Desk, least: i64) -> str fails { content.Refused } { "${desk.say("MINIMUM_SEAZONE_DOMINANCE_NEEDED", [("VALUE", .Fixed5(minimum_text(least, lent(desk.cards.navy.ratio)?.to_owned())))])?}\n" }
+priv fn Desk.current_line(desk: Desk, held: RegionDominance, row: record.tables.domains.weather.NavalSupremacyRow) -> str fails { content.Refused } { current_text(row, told(try held.snapshot.share())?, desk.cards.navy, desk.texts())? }

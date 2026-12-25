@@ -1,0 +1,173 @@
+/// What the game's files say of which model a unit shows: kinds of units and of equipment, the pools of models, and camouflage.
+///
+/// Everything here is made of numbers where Rust has names: a piece of equipment is its place in the equipment of the files, a kind of unit
+/// its place among the kinds of units. So a choice compares numbers and makes no text until it has to look for a name.
+namespace map.units
+
+/// The number of a thing that there is not.
+const NOBODY: u32 = 0xffff_ffff
+
+/// A piece of equipment, as far as the choice of a model asks.
+struct Arm {
+    name: str
+    archetype: u32
+    family: u32
+    /// What it is, with its modules, one bit each.
+    category: u64
+    priority: i32
+    visual_level: i32
+    depth: i32
+    sprite: str
+    /// Whether it can be built from modules at all. Whether it is depends on the DLC of the campaign.
+    has_slots: bool
+    /// Names of designs, for the labels of the designer.
+    derived_name: Vec<u8>
+    variant_name: Vec<u8>
+    /// The first kind of unit that needs it, if it is an archetype.
+    user: u32
+    /// Why it has no model, or nothing.
+    fault: str
+}
+
+struct ModelRules {
+    units: script.texts.sub_units.Content
+    arms: Vec<Arm>
+    /// By unit the archetypes that it needs and how many of each.
+    needs: Vec<Vec<(u32, i64)>>
+    pools: content.graphics.equipment_graphics.Content
+    continents: content.graphics.equipment_graphics.context.Content
+    camouflage: CamouflageRules
+    /// The tags of the countries that the game makes up in a campaign, or why nobody knows them.
+    made_up: Result<std.BTreeSet<str>, str>
+    /// By province the name of its terrain.
+    terrain: std.BTreeMap<u32, str>
+}
+
+/// Reads all of it. Without any of it no unit has a model, as in the Rust app.
+fn ModelRules.load(layers: content.layers.Layers, basis: map.world.Basis, rules: content.defines_values.Defines, mut notes: Vec<str>) -> ModelRules needs { content.Reading } fails { content.Failure } {
+    let units = script.texts.sub_units.Content.read(layers, basis.names.equipment)?
+    if !units.dropped.is_empty() { notes.push("Sub-unit equipment needs the engine drops: ${std.text.join(units.dropped, "; ")}") }
+    let names = content.graphics.equipment_graphics.Names.read(layers, basis.files, mut notes)?
+    let pools = content.graphics.equipment_graphics.Content.load(layers, names, .Some(basis.names.names))?
+    let continents = content.graphics.equipment_graphics.context.Content.load(layers, basis.files, basis.provinces.definitions, rules, basis.names.names)?
+    let camouflage = CamouflageRules.load(layers, rules)?
+    let (arms, needs) = (arms_of(units), needs_of(units))
+    for unit in 0..needs.len() { for need in needs[unit] {
+        let at = need.0.to_u64()
+        if need.1 > 0 && arms[at].user == NOBODY && units.equipment.equipment[at].is_archetype { arms[at].user = unit.to_u32() }
+    } }
+    ModelRules { units, arms, needs, pools, continents, camouflage, made_up: made_up_tags(layers), terrain: terrain_names(layers, basis.files)? }
+}
+
+priv fn made_up_tags(layers: content.layers.Layers) -> Result<std.BTreeSet<str>, str> needs { content.Reading } {
+    match (try content.names.country_tags.read_definitions(layers)) {
+        .Ok(tags) => {
+            let found: std.BTreeSet<str> = std.BTreeSet.new()
+            tags.for_each { name, tag => if tag.dynamic { let _ = found.insert(name.clone()) } }
+            .Ok(found)
+        }
+        .Err(failure) => .Err("common/country_tags: ${failure.why}")
+    }
+}
+
+priv fn terrain_names(layers: content.layers.Layers, files: content.script.terrain.DefaultMap) -> std.BTreeMap<u32, str> needs { content.Reading } fails { content.Failure } {
+    let names: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for row in content.map.definition_rows(layers.read(files.file("definitions")?)?)? {
+        let name = std.text.from_utf8_slice(row.terrain) catch { std.Malformed { .. } => fail content.Failure.invalid("province ${row.id}'s terrain name is not UTF-8") }
+        names.insert(row.id.to_u32(), name)
+    }
+    names
+}
+
+priv fn arms_of(units: script.texts.sub_units.Content) -> Vec<Arm> {
+    let database: view content.names.equipment.Database = units.equipment
+    let arms: Vec<Arm> = Vec.with_capacity(database.equipment.len())
+    for at in 0..database.equipment.len() {
+        let own: view content.names.equipment.Equipment = database.equipment[at]
+        let arm = Arm {
+            name: "", archetype: NOBODY, family: own.family.to_u32(), category: database.category(own), priority: own.model_priority, visual_level: own.visual_level, depth: own.depth
+            sprite: "", has_slots: !own.module_slots.is_empty(), derived_name: own.derived_variant_name.clone(), variant_name: own.variant_name.clone(), user: NOBODY, fault: ""
+        }
+        if own.archetype is .Some(archetype) { arm.archetype = archetype.to_u32() }
+        match (try units.name(at)) {
+            .Ok(name) => {
+                match (try units.equipment_model(name)) { .Ok(model) => { arm.sprite = model.model.clone() }, .Err(failure) => { arm.fault = failure.why.clone() } }
+                arm.name = name.clone()
+            }
+            .Err(failure) => { arm.fault = failure.why.clone() }
+        }
+        arms.push(arm)
+    }
+    arms
+}
+
+/// Needs that no equipment has were dropped by the reader.
+priv fn needs_of(units: script.texts.sub_units.Content) -> Vec<Vec<(u32, i64)>> {
+    let all: Vec<Vec<(u32, i64)>> = []
+    for unit in units.units() {
+        let own: Vec<(u32, i64)> = []
+        for need in unit.requirements { if units.equipment.get(need.0) is .Some(at) { own.push((at.to_u32(), need.1)) } }
+        all.push(own)
+    }
+    all
+}
+
+/// Whether designs of the equipment are built from modules, with the categories that the campaign's DLC build so.
+fn Arm.is_modular(arm: Arm, modular: u64) -> bool { arm.has_slots && arm.category & modular != 0 }
+
+/// What troops wear for snow or sand, and when it shows.
+struct CamouflageRules {
+    keys: content.tables.table_access.TokenKeys
+    names: Vec<str>
+    kinds: Vec<CamouflageKind>
+    /// How far they have grown used to it, and how much of their state must look so.
+    show_at: i64
+    show_in_state: i64
+}
+struct CamouflageKind {
+    /// Snow, or the name of a terrain. The first that holds names the model.
+    change: Vec<str>
+    forbid: Vec<str>
+}
+
+priv const CAMOUFLAGE_FILE: str = "common/acclimatation.txt"
+
+fn CamouflageRules.load(layers: content.layers.Layers, rules: content.defines_values.Defines) -> CamouflageRules needs { content.Reading } fails { content.Failure } {
+    for path in layers.listed(CAMOUFLAGE_FILE, "")? {
+        if !content.parser.same_word(path, CAMOUFLAGE_FILE) { continue }
+        return CamouflageRules.parse(layers.read(path)?, rules.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_AT")?, rules.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_WHEN_IN_STATE")?)?
+    }
+    fail content.Failure.invalid("missing matching common/acclimatation.txt")
+}
+
+fn CamouflageRules.parse(bytes: [u8], show_at: i64, show_in_state: i64) -> CamouflageRules fails { content.Failure } {
+    let (names, kinds): (Vec<str>, Vec<CamouflageKind>) = ([], [])
+    let document = content.parser.parse(bytes)?
+    for item in document.items {
+        let .Some(key) = item.key else { fail content.Failure.invalid("invalid authored acclimatization category") }
+        let .Some(fields) = item.value.items() else { fail content.Failure.invalid("invalid authored acclimatization category") }
+        let name = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail content.Failure.invalid("non-UTF-8 acclimatization category") }
+        let kind = CamouflageKind { change: [], forbid: [] }
+        for field in fields {
+            if field.has_key("change_camo_when") { conditions_of(field, mut kind.change)? } else if field.has_key("forbid_camo_when") { conditions_of(field, mut kind.forbid)? }
+        }
+        if names.contains(name) { fail content.Failure.invalid("duplicate acclimatization category $name") }
+        names.push(name)
+        kinds.push(kind)
+    }
+    CamouflageRules { keys: content.tables.table_access.TokenKeys.new(names), names, kinds, show_at, show_in_state }
+}
+priv fn conditions_of(field: content.parser.Item, mut out: Vec<str>) fails { content.Failure } {
+    let .Some(entries) = field.value.items() else { fail content.Failure.invalid("acclimatization camouflage condition is not a list") }
+    for entry in entries {
+        if entry.key is .Some(_) { fail content.Failure.invalid("invalid acclimatization camouflage condition") }
+        let .Some(condition) = entry.value.scalar_str() else { fail content.Failure.invalid("invalid acclimatization camouflage condition") }
+        out.push(condition)
+    }
+}
+
+/// The place of the category that a word of the recording means.
+fn CamouflageRules.kind(rules: CamouflageRules, word: str) -> u64 fails { content.Refused } {
+    let .Some(key) = rules.keys.resolve(word)? else { fail content.Refused { why: "missing authored acclimatization category $word" } }
+    rules.names.find_index({ own => own == key }) ?? { fail content.Refused { why: "missing authored acclimatization category $word" } }
+}

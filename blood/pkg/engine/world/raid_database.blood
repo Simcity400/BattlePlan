@@ -17,30 +17,32 @@ pub const RaidDatabase.NODE_AMOUNT: engine.memory.Field<RaidDatabase, i32> = eng
 /// Calls `visit` with each node of a map of equipment, in the order of its keys. `counted` hears before how many
 /// nodes there are.
 pub fn RaidDatabase.equipment_map(at: u64, unreadable: str, counted: (u64) -> () fails E, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let head = node_link(at, 0, unreadable)?
-    let count = if at == 0 { refused(unreadable)? } else { some(engine.memory.read<u64>(at.wrapping_add(8)), unreadable)? }
-    if node_nil(head, unreadable)? != 1 { fail engine.memory.Refused { why: "raid equipment order sentinel invalid" } }
-    let node = node_link(head, engine.memory.TreeNode.LEFT.offset, unreadable)?
+    if at == 0 { return refused(unreadable)? }
+    let head = some(engine.memory.Tree.head_at(at), unreadable)?
+    let count = some(engine.memory.read<u64>(at.wrapping_add(engine.memory.Tree.COUNT_AT)), unreadable)?
+    let tree = engine.memory.Tree { head, count }
+    if node_nil(tree, head, unreadable)? != 1 { fail engine.memory.Refused { why: "raid equipment order sentinel invalid" } }
+    let node = node_link(tree, head, engine.memory.TreeNode.LEFT, unreadable)?
     counted(count)?
     for _ in 0..count {
-        if node == head || node_nil(node, unreadable)? != 0 { fail engine.memory.Refused { why: "raid equipment order ended early" } }
+        if node == head || node_nil(tree, node, unreadable)? != 0 { fail engine.memory.Refused { why: "raid equipment order ended early" } }
         visit(node)?
-        let right = node_link(node, engine.memory.TreeNode.RIGHT.offset, unreadable)?
+        let right = node_link(tree, node, engine.memory.TreeNode.RIGHT, unreadable)?
         let steps: u64 = 0
-        if node_nil(right, unreadable)? == 0 {
+        if node_nil(tree, right, unreadable)? == 0 {
             node = right
             loop {
-                let left = node_link(node, engine.memory.TreeNode.LEFT.offset, unreadable)?
-                if node_nil(left, unreadable)? != 0 { break }
+                let left = node_link(tree, node, engine.memory.TreeNode.LEFT, unreadable)?
+                if node_nil(tree, left, unreadable)? != 0 { break }
                 node = left
                 steps += 1
                 if steps > count { fail engine.memory.Refused { why: "raid equipment order cycle" } }
             }
         } else {
-            let parent = node_link(node, engine.memory.TreeNode.PARENT.offset, unreadable)?
-            while node_nil(parent, unreadable)? == 0 && node == node_link(parent, engine.memory.TreeNode.RIGHT.offset, unreadable)? {
+            let parent = node_link(tree, node, engine.memory.TreeNode.PARENT, unreadable)?
+            while node_nil(tree, parent, unreadable)? == 0 && node == node_link(tree, parent, engine.memory.TreeNode.RIGHT, unreadable)? {
                 node = parent
-                parent = node_link(node, engine.memory.TreeNode.PARENT.offset, unreadable)?
+                parent = node_link(tree, node, engine.memory.TreeNode.PARENT, unreadable)?
                 steps += 1
                 if steps > count { fail engine.memory.Refused { why: "raid equipment order parent cycle" } }
             }
@@ -49,11 +51,11 @@ pub fn RaidDatabase.equipment_map(at: u64, unreadable: str, counted: (u64) -> ()
     }
     if node != head { fail engine.memory.Refused { why: "raid equipment order exceeds stored count" } }
 }
-priv fn node_link(node: u64, offset: u64, unreadable: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn node_link(tree: engine.memory.Tree, node: u64, which: engine.memory.Field<engine.memory.TreeNode, engine.memory.Object<engine.memory.TreeNode>>, unreadable: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if node == 0 { return refused(unreadable)? }
-    some(engine.memory.read<u64>(node.wrapping_add(offset)), unreadable)?
+    some(tree.link(node, which), unreadable)?
 }
-priv fn node_nil(node: u64, unreadable: str) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn node_nil(tree: engine.memory.Tree, node: u64, unreadable: str) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if node == 0 { return refused(unreadable)? }
-    some(engine.memory.read<u8>(node.wrapping_add(engine.memory.TreeNode.NIL.offset)), unreadable)?
+    some(tree.mark(node), unreadable)?
 }

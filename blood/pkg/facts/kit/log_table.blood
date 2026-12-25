@@ -1,0 +1,38 @@
+/// The table of a log while a sweep goes through a run: the rows that are at hand, of which it shows those of one hour (`TableAt.came`).
+namespace facts.kit
+
+pub fn TableAt.log(wanted: Wanted) -> TableAt {
+    let planes: Vec<record.file.Plane> = [record.file.Plane.with_capacity(field.kind(), 0) for field in wanted.fields]
+    TableAt { came: .Some((0, 0)), ..TableAt.with(wanted, .Complete, [], record.file.Plane.with_capacity(.Number, 0), move planes) }
+}
+/// Shows the rows from one place to the one before another.
+pub fn TableAt.show(mut table: TableAt, came: (u32, u32)) { table.came = .Some(came) }
+/// Puts the rows of a block behind the others, with the hours in which they came. A column that the run does not declare has no cell
+/// recorded. False when one is of another kind than the app knows: then nothing of the table is to be believed.
+pub fn TableAt.take_rows(mut table: TableAt, directory: record.file.RunDirectory, move rows: record.file.LogRows, mut born: Vec<i32>) -> bool {
+    let .Some(declared) = directory.table(.Recorded(table.table)) else { return false }
+    let count = rows.keys.len()
+    for at in 0..table.fields.len() {
+        let field = table.fields[at]
+        let place = declared.columns.find_index({ column => column.field == .Value(field.column) })
+        let taken = if place is .Some(own) && own < rows.columns.len() {
+            if rows.columns[own].kind != field.kind() { return false }
+            try table.planes[at].append(rows.columns[own])
+        } else { try table.planes[at].append(record.file.Plane.unrecorded(field.kind(), count)) }
+        if taken is .Err(_) { return false }
+    }
+    table.keys.append_copy(rows.keys)
+    born.append_copy(rows.born)
+    true
+}
+/// Lets go of the first rows.
+pub fn TableAt.let_go(mut table: TableAt, count: u64) {
+    if count == 0 { return }
+    let left = table.keys.len() - count
+    table.keys = table.keys.slice(count, table.keys.len())
+    for plane in mut table.planes {
+        let kept = record.file.Plane.with_capacity(plane.kind, left)
+        for row in 0..left { kept.push_cell(plane, count + row) catch { _ => assert false } }
+        plane = move kept
+    }
+}

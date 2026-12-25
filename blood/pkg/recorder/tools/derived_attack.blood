@@ -1,0 +1,78 @@
+/// Whether the attack of a division on each kind of terrain is its own value and the terrain's together, and whether the values that the
+/// recording keeps of it are those that the game answered.
+namespace recorder.tools
+
+struct AttackCheck {
+    rows: u64 = 0
+    terrain_equal: u64 = 0
+    scalar_equal: u64 = 0
+    mismatches: u64 = 0
+    underivable: u64 = 0
+    unavailable_hours: u64 = 0
+    listed: Vec<str>
+}
+fn AttackCheck.new() -> AttackCheck { AttackCheck { listed: [] } }
+
+priv fn AttackCheck.differs(mut check: AttackCheck, branch: u64, hour: i32, division: u64, what: str) {
+    check.mismatches += 1
+    if check.listed.len() < LISTED { check.listed.push("branch $branch hour $hour division ${record.derive.hex(division)}: $what") }
+}
+
+/// `terrains` is what each kind of terrain takes from an attack, the kind 1 first.
+fn AttackCheck.observe(mut check: AttackCheck, branch: u64, hour: i32, status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>, terrains: Result<Vec<i64>, str>) {
+    let .Ok(rows) = status else {
+        check.unavailable_hours += 1
+        return
+    }
+    for row in rows {
+        let .Value(own) = row.attack else { continue }
+        let .Some(witness) = own.value else { continue }
+        check.rows += 1
+        let .Ok(taken) = terrains else {
+            check.underivable += 1
+            continue
+        }
+        let .Value(.Some(stats)) = row.attack_stats else {
+            check.underivable += 1
+            continue
+        }
+        if witness.terrain is .Some(kinds) { check.compare_terrains(branch, hour, row.division, kinds, stats.terrain, taken) } else { check.underivable += 1 }
+        let weather: Option<i64> = if row.weather_factor is .Value(factor) { factor } else { .None }
+        let scalars: [(str, Option<i64>, Option<i64>); 7] = [
+            ("river", .Some(stats.river[0]), witness.stats.river[0])
+            ("river second", .Some(stats.river[1]), witness.stats.river[1])
+            ("fort", .Some(stats.fort[0]), witness.stats.fort[0])
+            ("fort second", .Some(stats.fort[1]), witness.stats.fort[1])
+            ("snow", .Some(stats.snow), witness.stats.snow)
+            ("night", .Some(stats.night), witness.stats.night)
+            ("acclimatization", weather, witness.acclimatization)
+        ]
+        for (name, recorded, witnessed) in scalars {
+            if recorded.is_none() && witnessed.is_none() { check.underivable += 1 } else if recorded == witnessed { check.scalar_equal += 1 } else {
+                check.differs(branch, hour, row.division, "$name: recorded ${shown_number(recorded)}, witnessed ${shown_number(witnessed)}")
+            }
+        }
+    }
+}
+priv fn AttackCheck.compare_terrains(mut check: AttackCheck, branch: u64, hour: i32, division: u64, kinds: [record.tables.base.AttackTerrain], own: [i64], taken: [i64]) {
+    for kind in kinds {
+        let .Some(witnessed) = kind.attack else {
+            check.underivable += 1
+            continue
+        }
+        if kind.terrain < 1 || kind.terrain.to_u64() > own.len() || kind.terrain.to_u64() > taken.len() {
+            check.underivable += 1
+            continue
+        }
+        let at = kind.terrain.to_u64() - 1
+        let worked_out = own[at].wrapping_add(taken[at])
+        if worked_out == witnessed { check.terrain_equal += 1 } else { check.differs(branch, hour, division, "terrain ${kind.terrain}: derived $worked_out, witnessed $witnessed") }
+    }
+}
+fn AttackCheck.shortfall(check: AttackCheck) -> Shortfall { Shortfall { differing: check.mismatches, incomplete: check.underivable + check.unavailable_hours } }
+fn AttackCheck.lines(check: AttackCheck, terrains: Result<Vec<i64>, str>) -> Vec<str> {
+    if terrains is .Err(why) { return ["attack operands: content terrains unavailable ($why)"] }
+    let lines: Vec<str> = ["attack operands: ${check.rows} witnessed rows; terrain values equal ${check.terrain_equal}, scalars equal ${check.scalar_equal}, differing ${check.mismatches}, underivable terrains ${check.underivable}"]
+    for line in check.listed { lines.push("  mismatch: $line") }
+    lines
+}

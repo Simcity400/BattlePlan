@@ -319,18 +319,24 @@ class Tool(Shared):
         packages = self.tree / "pkg"
         sites, air = packages / "exe" / "linux" / "sites.tsv", packages / "collector" / "air"
         head = "KEY\tKIND\tNATIVE\tFROM\n"
-        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tlayout\t0x300\tc\n0x20\tclass\t5CUnit+2\td\n"
+        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tclass\t5CUnit+2\td\n"
         self.write(sites, head + good)
-        self.write(air / "hooks.def", "FAMILY(air, \"air\", OPTIONAL)\nHOOK(wings, air, NO_MARKS, WRITES, NEITHER, 0x40, u64, 1, (u64))\nTAP(bases, air, NO_MARKS, LOOKS, NEITHER, 0x30)\n")
-        self.write(air / "linux.def", "AT(wings, 0x500, SAME)\nAT(bases, 0x600, rcx=rdi)\nEND(wings, 0x540, rax)\nJUMP(wings, 0x540, AFTER, 0x5)\n"
-                                      "JUMP(bases, 0x600, PADDING, 0x700)\n")
+        self.write(air / "hooks.def", "FAMILY(air, \"air\", OPTIONAL)\nHOOK(wings, air, NO_MARKS, WRITES, AFTER, 0x40, u64, 1, (u64))\nTAP(bases, air, NO_MARKS, LOOKS, NOTICE, 0x30)\n"
+                                      "HOOK(costs, air, NO_MARKS, WRITES, BEFORE, 0x50, u64, 3, (u64, u64, u32))\nTAP(ships, air, NO_MARKS, LOOKS, NOTICE, 0x60)\n")
+        self.write(air / "linux.def", "AT(wings, 0x500, [rbx+0x8]+0x10)\nAT(bases, 0x600, rcx=rdi)\nEND(wings, 0x540, rax)\nJUMP(wings, 0x540, AFTER, 0x5)\n"
+                                      "JUMP(bases, 0x600, PADDING, 0x700)\nAT(costs, 0x800, RESULT_IN_RAX)\nNONE(ships, bases)\n")
         blood.join.join(packages)
         joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
-        for line in ("SITES: [(u32, Kind, u32); 3]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n",
-                     'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 3]",
-                     "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false }\n"
-                     "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false }\n"
-                     "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true }\n"):
+        for line in ("SITES: [(u32, Kind, u32); 2]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n",
+                     'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 4]",
+                     "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false, is_entered: false, is_tap: true, only: .Always, first: 0, givens: 2 }\n"
+                     "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, is_tap: false, only: .Always, first: 2, givens: 1 }\n"
+                     "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true, is_entered: false, is_tap: false, only: .Always, first: 3, givens: 1 }\n"
+                     "    Line { site: 0x50, place: 0x800, way: .Here, jump: 0x800, is_end: false, is_entered: true, is_tap: false, only: .Always, first: 4, givens: 4 }\n",
+                     # The answer in RAX is argument 1 by its address, and what was second here is third on Windows.
+                     "    Given { into: .Argument(2), is_short: true,", "    Term { kind: .Copy, first: 17, times: 1, second: 255, seconds: 0, number: 0 }\n",
+                     "    Term { kind: .Load, first: 11, times: 1, second: 255, seconds: 0, number: 8 }\n    Term { kind: .Sum, first: 64, times: 1, second: 255, seconds: 0, number: 16 }\n",
+                     "SPOKEN_FOR: [(u32, u32); 1] = [\n    (0x60, 0x30)\n]", "TAKEN: [(u32, u32, i64, u32); 0] = []"):
             self.assertIn(line, joined)
         for at, wrong in ((2, "0x10\tgate\t0x100\ta\n"), (2, "0x10\tinside\t0x100\n"), (3, "0x20\tdata\t0x1\ta\n0x10\tdata\t0x1\ta\n"),
                           (3, "0x10\tdata\t0x1\ta\n0x10\tdata\t0x2\ta\n"), (2, "0x10\tclass\t5CUnit+x\ta\n")):
@@ -342,10 +348,28 @@ class Tool(Shared):
             blood.join.join(packages)
         self.write(sites, head)
         for at, wrong in ((1, "AT(fleets, 0x500, SAME)\n"), (1, "END(wings, 0x500, rax)\n"), (1, "JUMP(wings, 0x500, AFTER, 0x5)\n"),
-                          (2, "AT(wings, 0x500, SAME)\nAT(wings, 0x500, SAME)\n"), (2, "AT(wings, 0x5, SAME)\nJUMP(wings, 0x5, AFTER, 0x6)\n"), (1, "wings\n")):
+                          (2, "AT(wings, 0x500, SAME)\nAT(wings, 0x500, SAME)\n"), (2, "AT(wings, 0x5, SAME)\nJUMP(wings, 0x5, AFTER, 0x6)\n"), (1, "wings\n"),
+                          (1, "AT(wings, 0x500, rdi*3)\n"), (1, "AT(wings, 0x500, [rdi)\n"), (1, "AT(wings, 0x500, rdi+rsi+rdx)\n"), (1, "AT(wings, 0x500, rdi, rsi)\n"),
+                          (1, "AT(wings, 0x500, RESULT_FIRST)\n"), (2, "AT(wings, 0x500, SAME)\nEND(wings, 0x540, rax)\n"), (1, "AT(bases, 0x600, rdi)\n"),
+                          (1, "NONE(bases, wings)\n"), (1, "NOTE(costs, TAKES(1, 0x10, 8))\n")):
             self.write(air / "linux.def", wrong)
             with self.assertRaisesRegex(blood.Refused, f"collector/air/linux.def:{at}: "):
                 blood.join.join(packages)
+        self.write(air / "linux.def", "AT(wings, 0x500, rdi)\n")
+        with self.assertRaisesRegex(blood.Refused, "no END says when the function around 0x500 is over"):
+            blood.join.join(packages)
+
+    def test_keys_that_run_together_and_data_in_a_block_keep_their_places(self):
+        packages = self.tree / "pkg"
+        sites, head = packages / "exe" / "linux" / "sites.tsv", "KEY\tKIND\tNATIVE\tFROM\n"
+        self.write(sites, head + "0x10\tfunction\t0x100\ta\n0x10\tfunction\t0x200\ta\n0x20\tmerged\t0x10\tb\n0x30\tdata\t0x300+0x38\tc\n")
+        blood.join.join(packages)
+        joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
+        for line in ("    (0x10, .Function, 0x200)\n    (0x30, .Data, 0x338)\n", "MERGED: [(u32, u32); 1] = [\n    (0x20, 0x10)\n]", "BLOCKS: [(u32, u32); 1] = [\n    (0x338, 0x300)\n]"):
+            self.assertIn(line, joined)
+        self.write(sites, head + "0x20\tmerged\t0x10\tb\n")
+        with self.assertRaisesRegex(blood.Refused, "exe/linux/sites.tsv:2: the key 0x10"):
+            blood.join.join(packages)
 
     def test_a_library_with_a_workspace_of_its_own_is_compiled_in_its_folder(self):
         installed = blood.install(self.pin())

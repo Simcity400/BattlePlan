@@ -65,7 +65,8 @@ pub fn moves_of(compiled: shade.Compiled, own: Option<[u32; 2]>, styles: Option<
         }
         if times.is_empty() { continue }
         let channel: Option<shade.Word> = .None
-        if styles is .Some(register) { if std.slice.any(compiled.half(stage).facts.textures, { texture => texture.binding == pixel_slot(register) }) { channel = .Some(shade.Word { binding: pixel_slot(register), offset: 2 }) } }
+        let half = compiled.half(stage)
+        if styles is .Some(register) { if std.slice.any(half.facts.textures, { texture => texture.binding == pixel_slot(register) }) { channel = .Some(shade.Word { binding: pixel_slot(register), offset: 2 }) } }
         let moving = if stage == .Pixel { pixel } else { Motion.Coverage }
         let zeros: Vec<shade.Word> = []
         if follows(compiled, stage, times, zeros, channel) { with_fog = with_fog.or(moving) }

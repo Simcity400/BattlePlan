@@ -1,0 +1,352 @@
+/// The labels of capitals and towns as one view paints them, among the other icons of the interface.
+namespace map.names
+
+/// What the icons of this folder are painted with in one picture.
+@derive(Copy)
+pub struct IconsGiven {
+    /// Texts, pictures and flags, the size of the picture in pixels of the interface, and the clock of the pictures.
+    pub now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>
+    pub camera: map.base.Camera
+    /// The size of the picture in pixels of the screen.
+    pub size: [u32; 2]
+    /// What the map mode shows.
+    pub shows: map.modes.Visibility
+}
+
+/// The labels of a view. It remembers which names were shown: of two that nearly touch the one stays that was there.
+///
+/// Where the labels stand and which names have room is worked out again only when the camera, the labels, the mode or the province under the
+/// pointer are others. Make a new one for another recording.
+pub struct LabelsShown {
+    towns: map.gui.sprites.PoolView<u32>
+    capitals: map.gui.sprites.PoolView<u32>
+    town_owners: Vec<map.gui.sprites.Owner<u32>>
+    capital_owners: Vec<map.gui.sprites.Owner<u32>>
+    /// The provinces whose names the last picture showed, rising.
+    named: Vec<u32>
+    /// What is wrong in this picture, each with its count.
+    refused: std.BTreeMap<str, u64>
+    /// Whose names nobody can say, by the reason; and by which places and names that was found.
+    unnamed: Vec<(str, Vec<u32>)>
+    refused_names: Vec<(u32, u32)>
+    told_names: Vec<(u32, u32)>
+    told_version: u64
+    /// Rising by province.
+    placed: Vec<PlacedLabel>
+    made_for: Option<PlacedFor>
+    /// Whether the names rest on this picture alone, not on what was shown before.
+    is_alone: bool
+    drawing: Vec<LabelDrawing>
+    crowd: Crowd
+    pen: map.gui.files.Walk
+}
+
+/// A label that may be painted, with all that does not change while nothing moves.
+@derive(Copy)
+struct PlacedLabel {
+    province: u32
+    /// The place of its name among those of the hour.
+    name: u32
+    capital: bool
+    frame: i32
+    priority: i8
+    world: [f32; 3]
+    screen: [f32; 2]
+    depth: f32
+    /// The distances from which on the mark and the name are not shown.
+    cutoffs: [f32; 2]
+    /// Whether it has a name that is shown at this distance, and whether that name has room.
+    named: bool
+    shown: bool
+    /// Whether its name was shown in the picture before.
+    before: bool
+}
+
+/// What the places rest on.
+@derive(Copy, Eq)
+priv struct PlacedFor { camera: map.base.Camera, size: [u32; 2], viewport: [i32; 2], shows: map.modes.Visibility, labels: u64, pointed: Option<u32>, stamp: u64, ready: [bool; 2] }
+
+@derive(Copy)
+priv struct LabelDrawing { depth: f32, capital: bool, province: u32, label: u32, at: u32 }
+
+/// What the game's file says of the window of a label.
+@derive(Copy)
+priv struct LabelForm {
+    size: [i32; 2]
+    text_at: [i32; 2]
+    widest: f32
+    font: map.gui.files.FontId
+    /// The sides of the mark. None while its picture is not loaded.
+    mark: Option<[f32; 4]>
+}
+
+/// Which point of its window stands at the place of a label.
+priv const LABEL_ALIGNMENT: u8 = 0x0a
+const ICON: str = "icon"
+const TEXT: str = "text"
+/// How far outside of the picture a label still counts for the names in it: no name is longer.
+priv const BESIDE: f32 = 512.0f32
+
+pub fn LabelsShown.new() -> LabelsShown {
+    LabelsShown {
+        towns: map.gui.sprites.PoolView.new(), capitals: map.gui.sprites.PoolView.new(), town_owners: [], capital_owners: [], named: [], refused: std.BTreeMap.new(), unnamed: [], refused_names: [], told_names: [], told_version: 0
+        placed: [], made_for: .None, is_alone: false, drawing: [], crowd: Crowd.new(), pen: map.gui.files.Walk.new()
+    }
+}
+
+/// Paints the labels that the camera sees, between the icons of agents and the counters of units. Call it between `batch.begin` and
+/// `batch.done`, for each picture whose sprites are not only pushed along with the camera:
+///
+///     labels_shown.paint(labels, world.ground_icons()?, given, pointed, jumped, { province => .. }, mut walk, mut batch)
+///
+/// `pointed` is the province under the pointer, whose name comes before all others. With `jumped` (a drag, a seek, a single picture) nothing
+/// counts as shown before, so the picture is that of the hour alone. `is_in_view` says whether the camera sees a province: the label of such a
+/// one keeps its window beside the picture too. A label with the same mark and name keeps its window, and with the same labels at the same
+/// places nothing is laid out.
+pub fn LabelsShown.paint(mut shown: LabelsShown, labels: Labels, icons: GroundIcons, given: IconsGiven, pointed: Option<u32>, jumped: bool, is_in_view: (u32) -> bool, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } {
+    let now = given.now
+    let town_plan = map.gui.sprites.Plan { name: map.gui.files.VICTORY_POINT_WINDOW, kind: .Label, alignment: LABEL_ALIGNMENT }
+    let capital_plan = map.gui.sprites.Plan { name: map.gui.files.CAPITAL_WINDOW, kind: .Capital, alignment: LABEL_ALIGNMENT }
+    shown.towns.prepare(now, town_plan, { mut instance, window => without_text(mut instance, window) }, mut walk)
+    shown.capitals.prepare(now, capital_plan, { mut instance, window => without_text(mut instance, window) }, mut walk)
+    let ready = [shown.towns.window() is .Some(_), shown.capitals.window() is .Some(_)]
+    let made_for = PlacedFor { camera: given.camera, size: given.size, viewport: now.viewport, shows: given.shows, labels: labels.version, pointed, stamp: now.stamp, ready }
+    let stands = shown.made_for is .Some(before) && before == made_for && (!jumped || shown.is_alone)
+    if !stands {
+        if jumped { shown.named.clear() }
+        shown.is_alone = shown.named.is_empty()
+        shown.place(labels, icons, given)
+        shown.choose_names(labels, now, pointed)
+        shown.list_owners(labels, is_in_view)
+        shown.made_for = .Some(made_for)
+    }
+    shown.refused.clear()
+    let pen = std.mem.replace(mut shown.pen, map.gui.files.Walk.new())
+    {
+        let placed: view Vec<PlacedLabel> = shown.placed
+        shown.towns.present(now, town_plan, shown.town_owners, { owner, _, mut instance, window => write_label(placed, labels, owner, now.given, mut instance, window, mut pen) }, mut walk, mut shown.refused)
+        shown.capitals.present(now, capital_plan, shown.capital_owners, { owner, _, mut instance, window => write_label(placed, labels, owner, now.given, mut instance, window, mut pen) }, mut walk, mut shown.refused)
+    }
+    shown.pen = pen
+    shown.draw(now, mut batch)
+}
+
+/// A window without a name: what all others are made of.
+priv fn without_text(mut instance: map.gui.files.Instance, window: map.gui.files.Window) {
+    if window.find(window.root(), .TextBox, TEXT) is .Some(text) {
+        instance.hide(window, text)
+        instance.set_hide_flag(window, text, true)
+    }
+}
+
+/// Finds the labels that are near enough, and where they stand.
+priv fn LabelsShown.place(mut shown: LabelsShown, labels: Labels, icons: GroundIcons, given: IconsGiven) needs { sys.maths.C } {
+    shown.placed.clear()
+    shown.refused_names.clear()
+    let matrix = given.camera.view_projection(given.size)
+    let extent = given.now.viewport
+    let rules: view LabelRules = icons.labels
+    let priorities = [icons.priorities.of(given.shows.priorities, .VictoryPoints), icons.priorities.of(given.shows.priorities, .Capital)]
+    let next: u64 = 0
+    for place in labels.places {
+        if !place.capital && (place.victory_points <= 0 || !given.shows.province_icons) { continue }
+        let .Some(world) = rules.on_land(place.province) else { continue }
+        let cutoffs = rules.cutoffs(place.capital, place.victory_points)
+        let distance = given.camera.icon_distance(world)
+        if distance >= cutoffs[0] { continue }
+        let .Some(at) = given.camera.project_map_icon_with(matrix, world, extent) else { continue }
+        let named = false
+        if given.shows.label_text && !(distance >= cutoffs[1]) {
+            match labels.name(place) {
+                .Text(text) => { named = !text.is_empty() }
+                .Nothing => {}
+                .Refused(_) => shown.refused_names.push((place.name, place.province))
+            }
+        }
+        if at.position[0] < -BESIDE || at.position[1] < -BESIDE || at.position[0] > extent[0].to_f32() + BESIDE || at.position[1] > extent[1].to_f32() + BESIDE { continue }
+        while next < shown.named.len() && shown.named[next] < place.province { next += 1 }
+        shown.placed.push(PlacedLabel {
+            province: place.province, name: place.name, capital: place.capital, frame: rules.frame(place.capital, place.victory_points, place.side), priority: priorities[if place.capital { 1u64 } else { 0u64 }]
+            world, screen: at.position, depth: at.depth, cutoffs, named, shown: named, before: next < shown.named.len() && shown.named[next] == place.province
+        })
+    }
+    shown.tell_unnamed(labels)
+}
+
+/// Sorts the names that nobody can say by the reason, when they are others than before.
+priv fn LabelsShown.tell_unnamed(mut shown: LabelsShown, labels: Labels) {
+    if shown.told_version == labels.version && shown.told_names == shown.refused_names { return }
+    if shown.refused_names.is_empty() && shown.unnamed.is_empty() { return }
+    shown.told_version = labels.version
+    std.mem.swap(mut shown.told_names, mut shown.refused_names)
+    shown.unnamed.clear()
+    for (name, province) in shown.told_names {
+        let why: str = match labels.names[name.to_u64()] { .Refused(own) => own.clone(), _ => continue }
+        if std.slice.find_index(shown.unnamed, { own => own.0 == why }) is .Some(at) { shown.unnamed[at].1.push(province) } else { shown.unnamed.push((why, [province])) }
+    }
+    shown.unnamed.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+/// Takes the names away that others leave no room for, and notes which are shown.
+priv fn LabelsShown.choose_names(mut shown: LabelsShown, labels: Labels, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, pointed: Option<u32>) {
+    let forms = [form_of(now, shown.towns.window()), form_of(now, shown.capitals.window())]
+    shown.crowd.begin(now.viewport)
+    for label in shown.placed {
+        let (dot, name): (Option<[f32; 4]>, Option<[f32; 4]>) = (.None, .None)
+        if forms[if label.capital { 1u64 } else { 0u64 }] is .Some(form) {
+            let at = map.gui.sprites.window_point(label.screen, form.size, LABEL_ALIGNMENT)
+            let origin = [at[0].to_f32(), at[1].to_f32()]
+            if form.mark is .Some(mark) { dot = .Some([origin[0] + mark[0], origin[1] + mark[1], origin[0] + mark[2], origin[1] + mark[3]]) }
+            if label.named && words_of(labels, label.name) is .Some(text) { name = name_box(now.given.pictures.art.font(form.font), text, [origin[0] + form.text_at[0].to_f32(), origin[1] + form.text_at[1].to_f32()], form.widest) }
+        }
+        shown.crowd.add(Crowding { name, dot, before: label.before, is_pointed: pointed == .Some(label.province), priority: label.priority, shape: (label.frame - 1) / FRAMES_A_SHAPE.to_i32(), province: label.province })
+    }
+    shown.crowd.settle()
+    shown.named.clear()
+    for at in 0..shown.placed.len() {
+        let is_shown = shown.placed[at].named && shown.crowd.has_room(at)
+        shown.placed[at].shown = is_shown
+        if is_shown { shown.named.push(shown.placed[at].province) }
+    }
+}
+
+/// None if the window lacks its icon or its text, or the font is not loaded: then nothing is in the way of anything.
+priv fn form_of(now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, held: Option<view map.gui.files.Window>) -> Option<LabelForm> {
+    let .Some(window) = held else { return .None }
+    let art = now.given.pictures.art
+    let frame = try window.frame(window.root(), now.viewport)
+    let .Ok(own) = frame else { return .None }
+    let .Some(text_spot) = window.find(window.root(), .TextBox, TEXT) else { return .None }
+    let .Some(text) = window.element(text_spot).text_box() else { return .None }
+    let .Some(font) = art.find_font(text.font) else { return .None }
+    let .Some(icon_spot) = window.find(window.root(), .Icon, ICON) else { return .None }
+    let .Some(icon) = window.element(icon_spot).icon() else { return .None }
+    let mark: Option<[f32; 4]> = .None
+    if art.find(icon.sprite) is .Some(id) && art.sprite(id) is .Some(sprite) {
+        let frames = std.num.max(sprite.frames, 1)
+        let (width, height) = if sprite.vertical { (sprite.texture[0], sprite.texture[1] / frames) } else { (sprite.texture[0] / frames, sprite.texture[1]) }
+        mark = .Some([icon.position[0], icon.position[1], icon.position[0] + width.to_f32() * icon.scale, icon.position[1] + height.to_f32() * icon.scale])
+    }
+    .Some(LabelForm { size: own.size, text_at: text.position, widest: text.max_width.to_f32(), font, mark })
+}
+
+/// The box around the letters of a name. None if none of them can be seen.
+fn name_box(font: map.gui.files.Font, text: str, at: [f32; 2], widest: f32) -> Option<[f32; 4]> {
+    let advance: i32 = 0
+    let (top, bottom, is_seen): (i32, i32, bool) = (0, 0, false)
+    for letter in text.chars() {
+        let .Some(glyph) = font.own(letter) else { continue }
+        advance += glyph.advance
+        if glyph.height <= 0 { continue }
+        let low = glyph.yoffset + glyph.height
+        if !is_seen {
+            top = glyph.yoffset
+            bottom = low
+            is_seen = true
+            continue
+        }
+        top = std.num.min(top, glyph.yoffset)
+        bottom = std.num.max(bottom, low)
+    }
+    if !is_seen { return .None }
+    .Some([at[0], at[1] + top.to_f32(), at[0] + advance.to_f32().min(widest), at[1] + bottom.to_f32()])
+}
+
+priv fn LabelsShown.list_owners(mut shown: LabelsShown, labels: Labels, is_in_view: (u32) -> bool) {
+    shown.town_owners.clear()
+    shown.capital_owners.clear()
+    for label in shown.placed {
+        // Names of one province replace each other, so the text itself tells them apart.
+        let version = label.frame.to_u64()
+        if label.shown && words_of(labels, label.name) is .Some(text) {
+            let bytes: [u8] = text
+            version = std.hash.xxh64(bytes, version)
+        }
+        let own = map.gui.sprites.Owner { id: label.province, screen: label.screen, dirty: is_in_view(label.province), version: .Some(version) }
+        if label.capital { shown.capital_owners.push(own) } else { shown.town_owners.push(own) }
+    }
+}
+priv fn words_of(labels: Labels, name: u32) -> Option<view str> from { labels } { match labels.names[name.to_u64()] { .Text(text) => .Some(text), _ => .None } }
+
+/// The place of a province's label. Everyone who asks has one.
+priv fn label_of(placed: Vec<PlacedLabel>, province: u32) -> u64 { std.slice.partition_point(placed, { own => own.province < province }) }
+
+priv fn write_label(placed: Vec<PlacedLabel>, labels: Labels, province: u32, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut instance: map.gui.files.Instance, window: map.gui.files.Window, mut pen: map.gui.files.Walk) -> Option<str> {
+    let .Some(icon) = window.find(window.root(), .Icon, ICON) else { return .Some("no icon named $ICON") }
+    let .Some(text) = window.find(window.root(), .TextBox, TEXT) else { return .Some("no text box named $TEXT") }
+    let label = placed[label_of(placed, province)]
+    instance.set_frame(window, icon, label.frame)
+    if label.shown && words_of(labels, label.name) is .Some(held) {
+        // A window changes while the text is put into it, so it gets one of its own.
+        let words = held.to_owned()
+        instance.set_text(given, window, text, words, mut pen)
+        instance.set_hide_flag(window, text, false)
+        instance.show(window, text)
+    } else {
+        instance.hide(window, text)
+        instance.set_hide_flag(window, text, true)
+    }
+    .None
+}
+
+/// Paints the windows: the farthest first, of two at the same depth the town before the capital.
+priv fn LabelsShown.draw(mut shown: LabelsShown, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    shown.drawing.clear()
+    for at in 0..shown.towns.drawn.len() { shown.drawing.push(drawing_of(shown.placed, shown.towns.drawn[at].owner, at)) }
+    for at in 0..shown.capitals.drawn.len() { shown.drawing.push(drawing_of(shown.placed, shown.capitals.drawn[at].owner, at)) }
+    shown.drawing.sort_unstable_by { a, b => game.number.total_cmp_f32(b.depth, a.depth).then(a.capital.cmp(b.capital)).then(a.province.cmp(b.province)) }
+    let texts = [part_of(shown.towns.window(), TEXT), part_of(shown.capitals.window(), TEXT)]
+    let art = now.given.pictures.art
+    for ordinal in 0..shown.drawing.len() {
+        let own = shown.drawing[ordinal]
+        let label = shown.placed[own.label.to_u64()]
+        batch.at_layer(map.gui.sprites.layer(label.priority, ordinal.to_u32(), 0))
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: label.world, cutoff: label.cutoffs[0], family: .Labels }))
+        if texts[if own.capital { 1u64 } else { 0u64 }] is .Some(spot) { batch.at_part_anchor(spot, map.gui.sprites.IconAnchor { world: label.world, cutoff: label.cutoffs[1], family: .Labels }) }
+        let at = own.at.to_u64()
+        if own.capital {
+            let window = shown.capitals.drawn[at]
+            let painted = try shown.capitals.paint(window, art, mut batch)
+            if painted is .Err(lacking) { map.gui.sprites.count_lacking(mut shown.refused, map.gui.files.CAPITAL_WINDOW, now.given.interface, lacking) }
+        } else {
+            let window = shown.towns.drawn[at]
+            let painted = try shown.towns.paint(window, art, mut batch)
+            if painted is .Err(lacking) { map.gui.sprites.count_lacking(mut shown.refused, map.gui.files.VICTORY_POINT_WINDOW, now.given.interface, lacking) }
+        }
+    }
+    batch.at_anchor(.None)
+}
+priv fn drawing_of(placed: Vec<PlacedLabel>, province: u32, at: u64) -> LabelDrawing {
+    let place = label_of(placed, province)
+    LabelDrawing { depth: placed[place].depth, capital: placed[place].capital, province, label: place.to_u32(), at: at.to_u32() }
+}
+/// Where the text box of a name lies in a window.
+fn part_of(held: Option<view map.gui.files.Window>, name: str) -> Option<map.gui.files.Spot> { if held is .Some(window) { window.find(window.root(), .TextBox, name) } else { .None } }
+
+/// Whether the next picture shows something else although nobody changes anything.
+pub fn LabelsShown.is_running(shown: LabelsShown) -> bool { shown.towns.is_running() || shown.capitals.is_running() }
+
+/// The windows that no icon got yet: a picture that has to be whole is made again.
+pub fn LabelsShown.retries(shown: LabelsShown) -> Vec<map.gui.files.Retry> {
+    let out: Vec<map.gui.files.Retry> = []
+    if shown.towns.retry() is .Some(own) { out.push(own) }
+    if shown.capitals.retry() is .Some(own) { out.push(own) }
+    out
+}
+
+/// What the list of limitations says about the labels of the last picture.
+pub fn LabelsShown.warnings(shown: LabelsShown) -> Vec<str> {
+    let out: Vec<str> = []
+    for (why, provinces) in shown.unnamed { out.push("${provinces.len()} victory-point names are not drawn: $why; provinces ${listed(provinces)}") }
+    shown.refused.for_each { why, count => out.push("Map labels: $count $why") }
+    out
+}
+/// Numbers with a comma between them.
+fn listed(numbers: Vec<u32>) -> str {
+    let out = ""
+    for at in 0..numbers.len() {
+        if at > 0 { out.push(", ") }
+        out.push("${numbers[at]}")
+    }
+    out
+}

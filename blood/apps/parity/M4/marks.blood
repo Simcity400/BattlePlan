@@ -11,7 +11,8 @@ fn battle_marks(basis: map.world.Basis, on: record.file.Recording, hours: Vec<re
         let .Some(run) = on.run(at.run) else { fail Broken { why: "there is no run ${at.run}" } }
         let last = std.num.min(at.hour + STEPS - 1, run.directory.through)
         let followed = map.reads.BattleMarks.none()
-        if map.reads.marks_of_run(on, at.run, at.hour, last, at.hour % 2 == 0, at.hour % 3 == 0, { => true }) is .Some(marks) { followed.take(marks) }
+        let fold = record.derive.engaged.MarksFold.at(at.run, at.hour, at.hour % 2 == 0, at.hour % 3 == 0)
+        followed.take(map.reads.MarksNews.of(fold.follow(on, last, at.hour, { => true })))
         for hour in at.hour..last + 1 {
             stage.show(on, record.file.RunHour { run: at.run, hour })
             let (frame, _) = record.derive.read_frame(on, kept, record.derive.engaged.READS, record.file.RunHour { run: at.run, hour })

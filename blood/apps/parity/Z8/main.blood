@@ -5,6 +5,7 @@
 ///     2001  opens the recording and reads the columns at hour number INPUT
 ///     2002  reads the columns at the next hour of the list, in a recording that is open
 ///     2003  unpacks picture number INPUT
+///     2004  is 2001, and gives freed memory back behind the clock, as the app does when an opening has settled: for what a program holds and has at most
 ///     2010  is 2002 as a page asks it: the columns are kept beforehand (`Kept.keep`) and the planes of the hour before are brought to the next one
 ///           (`read_again`); the Rust side does as in 2002, whose cache holds them
 ///     2011  is 2002 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
@@ -31,7 +32,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory } { serve(args)? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory, sys.heap.Native } { serve(args)? }
         0u8
     } catch {
         Failed { why } => {
@@ -41,7 +42,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
     }
 }
 
-priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock } fails { Failed } {
+priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock, sys.heap.Native } fails { Failed } {
     let asked = Asked.of(args[0], args[1], args[2])?
     let pictures: Vec<Vec<u8>> = []
     for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }
@@ -60,7 +61,7 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
     }
 }
 
-priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
+priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, sys.heap.Native } fails { Failed } {
     for at in 0..turn.rounds {
         match turn.operation {
             1004 => say_everything(at)
@@ -69,6 +70,10 @@ priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.
                 pace.stop()
             }
             2001 => open_and_read(asked, asked.hours[turn.input.to_u64() % asked.hours.len()])?
+            2004 => {
+                open_and_read(asked, asked.hours[turn.input.to_u64() % asked.hours.len()])?
+                sys.heap.return_freed()
+            }
             2003 => unpack(pictures[turn.input.to_u64() % pictures.len()])?
             other => fail Failed { why: "there is no operation $other" }
         }

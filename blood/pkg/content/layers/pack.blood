@@ -72,7 +72,7 @@ priv fn Input.take(mut input: Input, count: u64) -> Vec<u8> fails { content.Fail
     input.at += count
     input.bytes[from..from + count].to_vec()
 }
-priv fn Input.u8(mut input: Input) -> u8 fails { content.Failure } { input.take(1)?[0] }
+priv fn Input.u8(mut input: Input) -> u8 fails { content.Failure } { let one = input.take(1)?; one[0] }
 priv fn Input.u32(mut input: Input) -> u32 fails { content.Failure } { std.bytes.load_u32_le(input.take(4)?, 0) }
 priv fn Input.u64(mut input: Input) -> u64 fails { content.Failure } { std.bytes.load_u64_le(input.take(8)?, 0) }
 priv fn Input.digest(mut input: Input) -> [u8; 32] fails { content.Failure } {

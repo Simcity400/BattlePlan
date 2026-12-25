@@ -1,0 +1,19 @@
+namespace facts.all
+
+test "a page asks each question once, and every widget knows where its own stand" {
+    let reach = facts.kit.Reach { trailing: .Some(168), across: 400 }
+    let first = Questions { rows: [Question { dataset: .Score }, Question { dataset: .Fuel }], lines: [LinesQuestion { dataset: .Score, reach }], spans: [SpansQuestion { dataset: .Fuel }] }
+    // The same rows at another hour, of other countries or with other lists are another question.
+    let second = Questions {
+        rows: [Question { dataset: .Fuel }, Question { dataset: .Fuel, hour: .Some(5) }, Question { dataset: .Fuel, which: facts.kit.Which.countries([3]) }, Question { dataset: .Fuel, lists: [[1]] }, Question { dataset: .Score }]
+        lines: [LinesQuestion { dataset: .Score, reach: facts.kit.Reach { across: 300, ..reach } }, LinesQuestion { dataset: .Score, reach }]
+        pages: [PageQuestion { dataset: .Fuel, ask: facts.kit.PageAsk { limit: 20 } }]
+        spans: [SpansQuestion { dataset: .Fuel, hour: .Some(5) }, SpansQuestion { dataset: .Fuel }]
+    }
+    let (all, places) = joined([first, Questions {}, second])
+    assert all.rows.len() == 5 && all.lines.len() == 2 && all.pages.len() == 1 && all.spans.len() == 2
+    assert places.len() == 3 && places[1].rows.is_empty()
+    assert places[0].rows == [0u64, 1] && places[2].rows == [1u64, 2, 3, 4, 0]
+    assert places[0].lines == [0u64] && places[2].lines == [1u64, 0] && places[2].pages == [0u64] && places[2].spans == [1u64, 0]
+    assert all.datasets() == [Dataset.Score, Dataset.Fuel]
+}

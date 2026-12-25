@@ -1,0 +1,186 @@
+/// How many wings the country that looks may send to each host of its volunteers (air_volunteers.rs).
+namespace map.counters.naval
+
+@derive(Copy, Eq)
+struct VolunteerRules { average: i32, bases: i64, ratio: i64 }
+
+fn VolunteerRules.read(rules: content.defines_values.Defines) -> VolunteerRules fails { content.Failure } {
+    VolunteerRules { average: rules.int32("NAir", "AIR_WING_AVERAGE_SIZE")?, bases: rules.fixed5("NCountry", "AIR_VOLUNTEER_BASES_CAPACITY_LIMIT")?, ratio: rules.fixed5("NCountry", "AIR_VOLUNTEER_PLANES_RATIO")? }
+}
+
+/// From here on the game's product of a ratio and a count is one fixed number.
+priv const PRODUCT_LIMIT: i64 = 0x36f9_bfb2
+priv const SATURATED: i64 = 0x53e2_d620_fb40
+
+/// As the game reckons, with its own cuts and overflows. `room` is what the host's bases hold, `planes` how many we have in all, `country` and
+/// `relation` are the modifiers of our country and of what we are to the host.
+fn VolunteerRules.allowance(rules: VolunteerRules, room: i32, planes: i32, country: i64, relation: i64) -> i32 fails { record.Invalid } {
+    if rules.average == 0 || rules.average == -1 && (room == std.i32.MIN || planes == std.i32.MIN) { fail record.Invalid { why: "Air volunteer average wing size makes native division invalid" } }
+    let modifiers = (country / 100_000).to_i32().wrapping_add((relation / 100_000).to_i32())
+    let bases = ((room / rules.average).to_i64().wrapping_mul(100_000).wrapping_mul(rules.bases) / 10_000_000_000).to_i32()
+    let whole = (planes / rules.average).to_i64()
+    let ratio = (rules.ratio / 100_000).to_i32().to_i64()
+    let guard = ratio.wrapping_mul(whole)
+    let is_same_sign = (whole < 0) == (ratio < 0)
+    let raw = whole.wrapping_mul(100_000).wrapping_mul(rules.ratio) / 100_000
+    if is_same_sign && (guard < 0 || guard > PRODUCT_LIMIT) { raw = SATURATED } else if !is_same_sign && (guard < 0 - PRODUCT_LIMIT || guard > 0) { raw = 0 - SATURATED }
+    let wings = (raw.wrapping_add(if raw < 0 { -50_000i64 } else { 50_000i64 }) / 100_000).to_i32()
+    std.num.min(modifiers.wrapping_add(bases), modifiers.wrapping_add(wings))
+}
+
+/// What a host allows, once per slot.
+@derive(Copy)
+priv struct Host { slot: u32, position: u32, sent: i32, relation: record.rows.Recorded<Option<i64>> }
+
+/// What stays from hour to hour: what our country adds to the number, which rests on tables that hardly ever change.
+struct VolunteerRoom {
+    priv rows: Vec<u32>
+    priv hosts: Vec<Host>
+    priv capacity: Vec<(u32, i32)>
+    priv added_of: Option<(u64, u32, [map.hour.LastChange; 4])>
+    priv added: Result<i64, record.Invalid>
+}
+fn VolunteerRoom.nothing() -> VolunteerRoom { VolunteerRoom { rows: [], hosts: [], capacity: [], added_of: .None, added: .Ok(0) } }
+
+priv const HOST_COUNTRY: map.hour.NumberColumn = map.hour.number(.VolunteerHosts, "host")
+priv const HOST_DIVISIONS: map.hour.NumberColumn = map.hour.number(.VolunteerHosts, "deployed_divisions")
+priv const HOST_RELATION: map.hour.NumberColumn = map.hour.number(.VolunteerHosts, "air_capacity_modifier")
+priv const STOCKPILE: map.hour.NumberColumn = map.hour.number(.RaidCountryInputs, "volunteer_stockpile_planes")
+priv const HOST_SITE: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "base")
+priv const HOST_SITE_LIST: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "list")
+priv const AIR_MODIFIERS: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "air_modifiers")
+priv const FEATURE_MASK: map.hour.NumberColumn = map.hour.number(.SimulationFeatures, "dlc_mask")
+priv const SORTIE_RAW: map.hour.NumberColumn = map.hour.number(.AirSortieModifiers, "raw")
+
+fn VolunteerRoom.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [AIR_MODIFIERS.column]
+    for own in [HOST_COUNTRY, HOST_DIVISIONS, HOST_RELATION, STOCKPILE, HOST_SITE, HOST_SITE_LIST, FEATURE_MASK, SORTIE_RAW, WING_OWNER, WING_PLANES, SITE_CAPACITY] { columns.push(own.column) }
+    for place in 0..record.tables.Table.ModifierDefinitions.columns().len() { columns.push(record.file.Column { table: .Recorded(record.tables.Table.ModifierDefinitions.id()), field: .Value(place.to_u16()) }) }
+    columns
+}
+
+/// The hosts by slot. `bonds` are those of the hour. A fault that is about one host stands with it, any other one is that of all.
+fn VolunteerRoom.read(mut room: VolunteerRoom, hour: map.hour.Hour, ours: u32, bonds: Bonds, rules: Result<VolunteerRules, str>) -> Vec<WingAllowance> fails { map.hour.Withheld } {
+    let hosts = hour.whole(.VolunteerHosts)?
+    room.find_hosts(hosts, ours, bonds)?
+    let out: Vec<WingAllowance> = []
+    if room.hosts.is_empty() { return out }
+    let planes = try room.gather(hour, ours, bonds, rules)
+    for host in room.hosts {
+        let allowed: Result<i32, str> = .Ok(0)
+        match planes {
+            .Err(refused) => { allowed = .Err(refused.why.clone()) }
+            .Ok(own) => {
+                let told = try allowance_of(host, own, room.capacity, room.added, rules)
+                allowed = if told is .Err(refused) { .Err(refused.why.clone()) } else if told is .Ok(count) { .Ok(count) } else { .Ok(0) }
+            }
+        }
+        out.push(WingAllowance { host: host.slot, sent: host.sent, allowed })
+    }
+    out
+}
+
+/// Of several rows for one host the one that stands first in our list counts.
+priv fn VolunteerRoom.find_hosts(mut room: VolunteerRoom, hosts: map.hour.TableAt, ours: u32, bonds: Bonds) fails { map.hour.Withheld } {
+    room.hosts.clear()
+    let (countries, sent, relations) = (hosts.numbers(HOST_COUNTRY)?, hosts.numbers(HOST_DIVISIONS)?, hosts.numbers(HOST_RELATION)?)
+    for row in hosts.there(mut room.rows) {
+        let (at, key) = (row.to_u64(), hosts.key(row.to_u64()).low)
+        if bonds.links.slot((key >> 32).to_u32()) != .Some(ours) { continue }
+        let raw = cell(countries, at).to_u32()
+        let slot: u32 = 0
+        if raw != 0 {
+            let .Some(own) = bonds.links.slot(raw) else { fail map.hour.Withheld { why: "Air volunteer host country is unresolved" } }
+            slot = own
+        }
+        room.hosts.push(Host { slot, position: key.to_u32(), sent: cell(sent, at).to_i32(), relation: recorded_number(relations, at) })
+    }
+    room.hosts.sort_by { a, b => a.slot.cmp(b.slot).then(a.position.cmp(b.position)) }
+    let kept: u64 = 0
+    for at in 0..room.hosts.len() {
+        let own = room.hosts[at]
+        if kept > 0 && room.hosts[kept - 1].slot == own.slot { continue }
+        room.hosts[kept] = own
+        kept += 1
+    }
+    room.hosts.truncate(kept)
+}
+
+/// How many planes we have in all, and how many the bases of each host hold.
+priv fn VolunteerRoom.gather(mut room: VolunteerRoom, hour: map.hour.Hour, ours: u32, bonds: Bonds, rules: Result<VolunteerRules, str>) -> i32 fails { map.hour.Withheld } {
+    if rules is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    room.read_added(hour, ours)?
+    if room.added is .Err(refused) { fail map.hour.Withheld { why: refused.why.clone() } }
+    let inputs = hour.whole(.RaidCountryInputs)?
+    let planes: i32 = 0
+    let .Some(row) = inputs.find(key_of(ours.to_u64())) else { fail map.hour.Withheld { why: NO_STOCKPILE } }
+    match recorded_number(inputs.numbers(STOCKPILE)?, row) {
+        .NotRecorded => fail map.hour.Withheld { why: "Air volunteer stockpile not recorded" }
+        .Value(.None) => fail map.hour.Withheld { why: NO_STOCKPILE }
+        .Value(.Some(own)) => { planes = own.to_i32() }
+    }
+    let wings = hour.whole(.AirWings)?
+    let (owners, counts) = (wings.numbers(WING_OWNER)?, wings.numbers(WING_PLANES)?)
+    // Nearly all wings of a country have the same number for it, so it is looked up once for a run of them.
+    let last: Option<(u32, bool)> = .None
+    for row in wings.there(mut room.rows) {
+        let owner = cell(owners, row.to_u64()).to_u32()
+        let is_ours = if last is .Some(before) && before.0 == owner { before.1 } else { bonds.links.slot(owner) == .Some(ours) }
+        last = .Some((owner, is_ours))
+        if is_ours { planes = planes.wrapping_add(cell(counts, row.to_u64()).to_i32()) }
+    }
+    let (bases, sites) = (hour.whole(.AirBases)?, hour.whole(.RaidAirSites)?)
+    let (sizes, own_bases, lists) = (bases.numbers(SITE_CAPACITY)?, sites.numbers(HOST_SITE)?, sites.numbers(HOST_SITE_LIST)?)
+    room.capacity.clear()
+    for host in room.hosts { room.capacity.push((host.slot, 0i32)) }
+    for row in sites.there(mut room.rows) {
+        if cell(lists, row.to_u64()) != 0 { continue }
+        let slot = (sites.key(row.to_u64()).low >> 32).to_u32()
+        let at = std.slice.partition_point(room.capacity, { one => one.0 < slot })
+        if at == room.capacity.len() || room.capacity[at].0 != slot { continue }
+        let .Some(base) = bases.find(key_of(cell(own_bases, row.to_u64()).to_u64())) else { fail map.hour.Withheld { why: "Air volunteer host site is unresolved" } }
+        room.capacity[at].1 = room.capacity[at].1.wrapping_add(cell(sizes, base).to_i32())
+    }
+    planes
+}
+priv const NO_STOCKPILE: str = "Air volunteer uncapped stockpile aircraft total unavailable"
+
+/// What our country adds. It takes rows put together from their columns, which costs milliseconds: only when one of these tables changed.
+priv fn VolunteerRoom.read_added(mut room: VolunteerRoom, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    let made: Option<(u64, u32, [map.hour.LastChange; 4])> = .None
+    if complete(hour, .CountryLinks)? is .Some(a) && complete(hour, .CountryCounterInputs)? is .Some(b) && complete(hour, .ModifierDefinitions)? is .Some(c) && complete(hour, .SimulationFeatures)? is .Some(d) {
+        let definitions: Vec<record.file.Column> = []
+        for place in 0..record.tables.Table.ModifierDefinitions.columns().len() { definitions.push(record.file.Column { table: .Recorded(record.tables.Table.ModifierDefinitions.id()), field: .Value(place.to_u16()) }) }
+        let (linked, counted, defined, featured) = (a.last_change([LINK_SLOT.column])?, b.last_change([AIR_MODIFIERS.column])?, c.last_change(definitions)?, d.last_change([FEATURE_MASK.column])?)
+        if linked is .Some(one) && counted is .Some(two) && defined is .Some(three) && featured is .Some(four) { made = .Some((hour.recording(), ours, [one, two, three, four])) }
+    }
+    if made is .Some(_) && made == room.added_of { return }
+    room.added_of = made
+    let frame = map.reads.frame_of(hour, map.reads.air.DETECTION_READS)?
+    room.added = try added_in(frame, ours)
+}
+priv fn added_in(frame: record.derive.Frame, ours: u32) -> i64 fails { record.Invalid } { map.reads.air.Countries.read(frame)?.value(ours, .VolunteerCapacity)? }
+
+priv fn allowance_of(host: Host, planes: i32, capacity: [(u32, i32)], added: Result<i64, record.Invalid>, rules: Result<VolunteerRules, str>) -> i32 fails { record.Invalid } {
+    let relation: i64 = 0
+    match host.relation {
+        .NotRecorded => fail record.Invalid { why: "Air volunteer directed relation modifier not recorded" }
+        .Value(.None) => fail record.Invalid { why: "Air volunteer directed relation modifier unavailable" }
+        .Value(.Some(own)) => { relation = own }
+    }
+    let .Ok(own) = rules else { return 0 }
+    let at = std.slice.partition_point(capacity, { one => one.0 < host.slot })
+    own.allowance(capacity[at].1, planes, record.derive.settled(added)?, relation)?
+}
+
+/// What a base's icon says of our volunteers there: how many divisions are sent, and how many wings may come. Nothing for a country that is no
+/// host, or that allows none.
+fn Installations.wings_allowed(made: Installations, host: u32) -> Option<(i32, i32)> fails { map.hour.Withheld } {
+    if made.allowances is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let .Ok(hosts) = made.allowances else { return .None }
+    let .Some(at) = hosts.find_index({ one => one.host == host }) else { return .None }
+    match hosts[at].allowed {
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+        .Ok(count) => if count > 0 { .Some((hosts[at].sent, count)) } else { .None }
+    }
+}

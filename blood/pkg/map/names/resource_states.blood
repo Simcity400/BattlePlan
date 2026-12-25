@@ -1,0 +1,507 @@
+/// What each state gives of each resource, kept from hour to hour. The sums are those of `map.base.sight.ResourceHour`, which reads a whole
+/// hour in milliseconds; here only a state of which a cell changed is worked out again, straight from the map's columns.
+namespace map.names
+
+/// The rows of a table that belong to states, sorted by state and then by the other half of their key.
+struct StateRows {
+    last: Option<map.hour.LastChange>
+    rows: Vec<StateRow>
+    /// By state where its rows begin. Behind the last state stands the end.
+    starts: Vec<u32>
+    /// By state a number for all that its rows hold, whatever their order.
+    sums: Vec<u64>
+}
+@derive(Copy)
+struct StateRow { state: u32, other: u32, row: u32 }
+
+/// Lists that are filled anew for every table.
+struct StateRoom { there: Vec<u32>, rows: Vec<u32>, numbers: Vec<i64>, marks: Vec<u64> }
+
+/// No column holds this number.
+priv const NO_NUMBER: i64 = std.i64.MIN
+
+@overflow(wrap)
+fn mixed(sum: u64, number: u64) -> u64 {
+    // Turned first, so that the order of the two counts.
+    let own = ((sum << 23u64 | sum >> 41u64) ^ number) * 0x9e37_79b9_7f4a_7c15u64
+    own ^ own >> 32u64
+}
+
+fn StateRows.new() -> StateRows { StateRows { last: .None, rows: [], starts: [], sums: [] } }
+
+/// Reads them unless they are as before. With `is_alone` the key is the state itself. Rows whose other half is marked in `quiet` count for
+/// nothing.
+@overflow(wrap)
+priv fn StateRows.read(mut own: StateRows, table: map.hour.TableAt, columns: [record.file.Column], is_alone: bool, quiet: Vec<bool>, mut room: StateRoom) fails { map.hour.Withheld } {
+    let last = table.last_change(columns)?
+    if last is .Some(_) && last == own.last { return }
+    own.last = .None
+    own.rows.clear()
+    own.starts.clear()
+    own.sums.clear()
+    room.rows.clear()
+    room.marks.clear()
+    let is_rising = true
+    let before: u64 = 0
+    for row in table.there(mut room.there) {
+        let key = table.key(row.to_u64()).low
+        let state: u64 = if is_alone { key } else { key >> 32u64 }
+        let other: u64 = if is_alone { 0 } else { key & 0xffff_ffffu64 }
+        if state >= SMALL_NUMBERS || other < quiet.len() && quiet[other] { continue }
+        if key < before { is_rising = false }
+        before = key
+        own.rows.push(StateRow { state: state.to_u32(), other: other.to_u32(), row })
+        room.rows.push(row)
+        room.marks.push(mixed(other + 1, state))
+    }
+    for column in columns {
+        let numbers = table.cells(column)?.of_rows(room.rows, NO_NUMBER, mut room.numbers)
+        for at in 0..numbers.len() { room.marks[at] = mixed(room.marks[at], numbers[at].to_u64()) }
+    }
+    for at in 0..own.rows.len() {
+        let state = own.rows[at].state.to_u64()
+        while own.sums.len() <= state { own.sums.push(0) }
+        own.sums[state] = own.sums[state] + room.marks[at]
+    }
+    if !is_rising { own.rows.sort_unstable_by { a, b => a.state.cmp(b.state).then(a.other.cmp(b.other)) } }
+    for at in 0..own.rows.len() { while own.starts.len() <= own.rows[at].state.to_u64() { own.starts.push(at.to_u32()) } }
+    own.starts.push(own.rows.len().to_u32())
+    own.last = last
+}
+fn StateRows.of(own: StateRows, state: u32) -> [StateRow] from { own } {
+    let at = state.to_u64()
+    if at + 1 >= own.starts.len() { return own.rows.view_of()[0..0] }
+    own.rows.view_of()[own.starts[at].to_u64()..own.starts[at + 1].to_u64()]
+}
+priv fn StateRows.sum(own: StateRows, state: u32) -> u64 { if state.to_u64() < own.sums.len() { own.sums[state.to_u64()] } else { 0 } }
+/// The row of a state with this other half.
+priv fn StateRows.find(own: StateRows, state: u32, other: u32) -> Option<u64> {
+    for held in own.of(state) { if held.other == other { return .Some(held.row.to_u64()) } }
+    .None
+}
+
+/// All that is kept between two hours.
+struct ResourceStates {
+    words: Vec<map.base.sight.ResourceWords>
+    words_of: Option<map.hour.LastChange>
+    /// Why the number of infrastructure is not known to be that.
+    unproven: Option<str>
+    /// The recorded resources with their declarations, or why there are none; which the game has switched on; and which is oil.
+    definitions: Vec<map.base.sight.ResourceDefinition>
+    undefined: Option<str>
+    active: Vec<bool>
+    oil: Option<u64>
+    defined_of: Option<map.hour.LastChange>
+    /// Kinds of buildings, by number, that give nothing.
+    quiet: Vec<bool>
+    /// A number for all of the above.
+    shared: u64
+    links: record.derive.Links
+    links_of: Option<map.hour.LastChange>
+    links_sum: u64
+    /// By slot what is added to the oil of a country, and by which of its numbers that was said.
+    oil_factors: Vec<(u32, i64)>
+    oil_of: Option<map.hour.LastChange>
+    /// What a country's own rules add to buildings: sorted by slot, and by slot where they begin and a number for them.
+    overrides: Vec<content.tables.state_resources.Override>
+    override_starts: Vec<u32>
+    override_sums: Vec<u64>
+    overrides_of: Option<map.hour.LastChange>
+    origins: StateRows
+    rights: StateRows
+    temporary: StateRows
+    inputs: StateRows
+    stored: StateRows
+    base: StateRows
+    buildings: StateRows
+    states: StateRows
+    room: StateRoom
+    healthy: Vec<(u32, i16)>
+    none: Vec<bool>
+}
+
+fn ResourceStates.new() -> ResourceStates {
+    ResourceStates {
+        words: [], words_of: .None, unproven: .None, definitions: [], undefined: .None, active: [], oil: .None, defined_of: .None, quiet: [], shared: 0, links: record.derive.Links.of([]), links_of: .None, links_sum: 0
+        oil_factors: [], oil_of: .None, overrides: [], override_starts: [], override_sums: [], overrides_of: .None
+        origins: StateRows.new(), rights: StateRows.new(), temporary: StateRows.new(), inputs: StateRows.new(), stored: StateRows.new(), base: StateRows.new(), buildings: StateRows.new(), states: StateRows.new()
+        room: StateRoom { there: [], rows: [], numbers: [], marks: [] }, healthy: [], none: []
+    }
+}
+
+priv const LINK_SLOTS: [record.file.Column; 1] = [map.hour.column(.CountryLinks, "canonical_slot")]
+priv const LITERALS: [record.file.Column; 1] = [map.hour.column(.LexicalTokens, "literal")]
+priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+priv const DEFINED: [record.file.Column; 2] = [map.hour.column(.ResourceDefinitions, "token"), map.hour.column(.ResourceDefinitions, "active")]
+priv const OIL_FACTORS: [record.file.Column; 1] = [map.hour.column(.CountryOilFactors, "factor")]
+priv const OVERRIDES: [record.file.Column; 4] = [map.hour.column(.CountryBuildingResources, "building"), map.hour.column(.CountryBuildingResources, "count"), map.hour.column(.CountryBuildingResources, "resource"), map.hour.column(.CountryBuildingResources, "amount")]
+priv const ORIGINS: [record.file.Column; 4] = [map.hour.column(.ResourceOrigins, "list"), map.hour.column(.ResourceOrigins, "efficiency"), map.hour.column(.ResourceOrigins, "route_factor"), map.hour.column(.ResourceOrigins, "local_resources_factor")]
+priv const RIGHTS: [record.file.Column; 1] = [map.hour.column(.ResourceRights, "holder")]
+priv const TEMPORARY: [record.file.Column; 1] = [map.hour.column(.StateTemporaryResources, "amount")]
+priv const INPUTS: [record.file.Column; 5] = [
+    map.hour.column(.StateResourceInputs, "gate"), map.hour.column(.StateResourceInputs, "global_factor"), map.hour.column(.StateResourceInputs, "origin"), map.hour.column(.StateResourceInputs, "infrastructure_level"), map.hour.column(.StateResourceInputs, "infrastructure_modifier")
+]
+priv const STORED: [record.file.Column; 4] = [map.hour.column(.StateResources, "pool"), map.hour.column(.StateResources, "additive"), map.hour.column(.StateResources, "factor"), map.hour.column(.StateResources, "cost")]
+priv const BASE: [record.file.Column; 1] = [map.hour.column(.StateBaseResources, "amount")]
+priv const LEVELS: [record.file.Column; 2] = [map.hour.column(.StateBuildings, "level"), map.hour.column(.StateBuildings, "healthy_level")]
+priv const HOLDERS: [record.file.Column; 1] = [map.hour.column(.States, "controller")]
+priv const INFRASTRUCTURE: game.values.fixed_tokens.FixedToken = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
+
+/// The tables of the hour that have rows for states.
+struct ResourceTables { origins: map.hour.TableAt, buildings: map.hour.TableAt, states: map.hour.TableAt, rights: map.hour.TableAt, temporary: map.hour.TableAt, inputs: map.hour.TableAt, stored: map.hour.TableAt, base: map.hour.TableAt }
+
+/// Their cells, lent while the states are worked out.
+@derive(Copy)
+struct ResourceCells {
+    list: map.hour.Numbers
+    efficiency: map.hour.Numbers
+    route: map.hour.Numbers
+    local: map.hour.Numbers
+    right: map.hour.Numbers
+    temporary: map.hour.Numbers
+    gate: map.hour.Numbers
+    global: map.hour.Numbers
+    origin: map.hour.Numbers
+    infrastructure: map.hour.Numbers
+    modifier: map.hour.Numbers
+    pool: map.hour.Numbers
+    additive: map.hour.Numbers
+    factor: map.hour.Numbers
+    cost: map.hour.Numbers
+    base: map.hour.Numbers
+    level: map.hour.Numbers
+    healthy: map.hour.Numbers
+    holder: map.hour.Numbers
+}
+fn ResourceTables.cells(own: ResourceTables) -> ResourceCells from { own } fails { map.hour.Withheld } {
+    ResourceCells {
+        list: own.origins.cells(ORIGINS[0])?, efficiency: own.origins.cells(ORIGINS[1])?, route: own.origins.cells(ORIGINS[2])?, local: own.origins.cells(ORIGINS[3])?, right: own.rights.cells(RIGHTS[0])?, temporary: own.temporary.cells(TEMPORARY[0])?
+        gate: own.inputs.cells(INPUTS[0])?, global: own.inputs.cells(INPUTS[1])?, origin: own.inputs.cells(INPUTS[2])?, infrastructure: own.inputs.cells(INPUTS[3])?, modifier: own.inputs.cells(INPUTS[4])?
+        pool: own.stored.cells(STORED[0])?, additive: own.stored.cells(STORED[1])?, factor: own.stored.cells(STORED[2])?, cost: own.stored.cells(STORED[3])?, base: own.base.cells(BASE[0])?
+        level: own.buildings.cells(LEVELS[0])?, healthy: own.buildings.cells(LEVELS[1])?, holder: own.states.cells(HOLDERS[0])?
+    }
+}
+
+/// All tables of the hour that the icons need, or the first that is missing.
+fn ResourceTables.of(hour: map.hour.Hour) -> ResourceTables from { hour } fails { map.hour.Withheld } {
+    let origins = hour.whole(.ResourceOrigins)?
+    let _ = hour.whole(.CountryOilFactors)?
+    let buildings = hour.whole(.StateBuildings)?
+    let _ = hour.whole(.TradeRoutes)?
+    ResourceTables { origins, buildings, states: hour.whole(.States)?, rights: hour.whole(.ResourceRights)?, temporary: hour.whole(.StateTemporaryResources)?, inputs: hour.whole(.StateResourceInputs)?, stored: hour.whole(.StateResources)?, base: hour.whole(.StateBaseResources)? }
+}
+/// Brings all that is kept to the hour. Without any one of the tables, or with resources that the files do not know, no state has an icon.
+fn ResourceStates.read(mut own: ResourceStates, hour: map.hour.Hour, rules: ResourceRules) fails { map.hour.Withheld } {
+    own.read_links(hour.whole(.CountryLinks)?)?
+    let words = hour.whole(.LexicalTokens)?
+    let numbers = hour.whole(.ResourceDefinitions)?
+    let (words_of, defined_of) = (words.last_change(LITERALS)?, numbers.last_change(DEFINED)?)
+    let same_words = words_of is .Some(_) && words_of == own.words_of
+    if !same_words || !(defined_of is .Some(_) && defined_of == own.defined_of) {
+        own.words_of = .None
+        own.defined_of = .None
+        if !same_words { own.read_words(hour, words, rules)? }
+        own.define(words, numbers, rules.content)?
+        own.sum_up()
+        own.words_of = words_of
+        own.defined_of = defined_of
+    }
+    if own.undefined is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    let tables = ResourceTables.of(hour)?
+    let factors = hour.whole(.CountryOilFactors)?
+    if own.unproven is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    own.read_factors(factors)?
+    own.read_overrides(hour)?
+    own.origins.read(tables.origins, ORIGINS, false, own.none, mut own.room)?
+    own.rights.read(tables.rights, RIGHTS, false, own.none, mut own.room)?
+    own.temporary.read(tables.temporary, TEMPORARY, false, own.none, mut own.room)?
+    own.inputs.read(tables.inputs, INPUTS, true, own.none, mut own.room)?
+    own.stored.read(tables.stored, STORED, false, own.none, mut own.room)?
+    own.base.read(tables.base, BASE, false, own.none, mut own.room)?
+    own.buildings.read(tables.buildings, LEVELS, false, own.quiet, mut own.room)?
+    own.states.read(tables.states, HOLDERS, true, own.none, mut own.room)?
+}
+
+@overflow(wrap)
+priv fn ResourceStates.read_links(mut own: ResourceStates, links: map.hour.TableAt) fails { map.hour.Withheld } {
+    let last = links.last_change(LINK_SLOTS)?
+    if last is .Some(_) && last == own.links_of { return }
+    own.links_of = .None
+    let slots = links.cells(LINK_SLOTS[0])?
+    let pairs: Vec<(u32, u32)> = []
+    let sum: u64 = 0
+    for row in links.there(mut own.room.there) {
+        let .Some(slot) = slots.value(row.to_u64()) else { continue }
+        let raw = links.key(row.to_u64()).low
+        pairs.push((raw.to_u32(), slot.to_u32()))
+        sum = sum + mixed(raw + 1, slot.to_u64())
+    }
+    own.links = record.derive.Links.of(pairs)
+    own.links_sum = sum
+    // These go by slot.
+    own.oil_of = .None
+    own.overrides_of = .None
+    own.links_of = last
+}
+
+/// What the words of the recording say of the files' names. There are some seventy thousand of them, and they rarely change.
+priv fn ResourceStates.read_words(mut own: ResourceStates, hour: map.hour.Hour, words: map.hour.TableAt, rules: ResourceRules) fails { map.hour.Withheld } {
+    own.words.clear()
+    let frame = map.reads.frame_of(hour, map.base.sight.RESOURCE_WORD_READS)?
+    // The numbers of the words belong to a run. `last_change` names it too, so the words are read again when the run is another one.
+    let run = if hour.unnoted() is .Some(at) { at.run } else { 0 }
+    let read = try map.base.sight.ResourceWords.read(frame, run, rules.buildings)
+    match move read {
+        .Ok(made) => own.words.push(made)
+        .Err(record.Invalid { why }) => fail map.hour.Withheld { why: why.clone() }
+    }
+    own.unproven = .None
+    let bytes: Vec<u8> = []
+    let spelling: Option<[u8]> = if words.find(record.file.Key { high: 0, low: INFRASTRUCTURE.id().to_u64() }) is .Some(row) { words.bytes(LITERAL)?.value(row, mut bytes) } else { .None }
+    let .Some(told) = spelling else {
+        own.unproven = .Some(INFRASTRUCTURE.unproven())
+        return
+    }
+    let verified = try INFRASTRUCTURE.verify(told)
+    if verified is .Err(refused) { own.unproven = .Some(refused.why.clone()) }
+}
+
+/// Matches the recorded resources with the files' declarations.
+priv fn ResourceStates.define(mut own: ResourceStates, words: map.hour.TableAt, numbers: map.hour.TableAt, content_: map.base.sight.ResourceContent) fails { map.hour.Withheld } {
+    own.definitions.clear()
+    own.active.clear()
+    own.oil = .None
+    own.undefined = .None
+    let (tokens, switches) = (numbers.cells(DEFINED[0])?, numbers.cells(DEFINED[1])?)
+    let literals = words.bytes(LITERAL)?
+    let rows: Vec<(u32, u32, bool)> = []
+    for row in numbers.there(mut own.room.there) { if tokens.value(row.to_u64()) is .Some(token) { rows.push((numbers.key(row.to_u64()).low.to_u32(), token.to_u32(), (switches.value(row.to_u64()) ?? 0) != 0)) } }
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    let bytes: Vec<u8> = []
+    for (id, token, _) in rows {
+        let why = ""
+        if id == 0 || id.to_u64() > content_.resources.len() { why = "recorded resource $id has no declaration in the content's resource files" } else {
+            let declared: view content.names.resources.Resource = content_.resources[id.to_u64() - 1]
+            let spelling: Option<[u8]> = if words.find(record.file.Key { high: 0, low: token.to_u64() }) is .Some(row) { literals.value(row, mut bytes) } else { .None }
+            if spelling is .Some(told) {
+                if !content.parser.same_word(told, declared.token) { why = "recorded resource $id is ${std.text.from_utf8_lossy(told)}, but declaration $id of the content is ${declared.token}" }
+            } else { why = "recorded resource $id's token $token is not spelled" }
+            if why.is_empty() { own.definitions.push(map.base.sight.ResourceDefinition { index: id, token, name: declared.token.clone(), icon_frame: declared.icon_frame }) }
+        }
+        if !why.is_empty() {
+            own.definitions.clear()
+            own.undefined = .Some(why)
+            return
+        }
+    }
+    for at in 0..own.definitions.len() {
+        // The last row of a token counts.
+        let is_active = false
+        for (_, token, active) in rows { if token == own.definitions[at].token { is_active = active } }
+        own.active.push(is_active)
+        if own.oil is .None && content.parser.same_word(own.definitions[at].name, content_.oil) { own.oil = .Some(at) }
+    }
+}
+
+/// Finds the buildings that give nothing, and a number for all that counts for every state.
+priv fn ResourceStates.sum_up(mut own: ResourceStates) {
+    let sum: u64 = if own.oil is .Some(at) { at + 1 } else { 0 }
+    for at in 0..own.definitions.len() { sum = mixed(mixed(sum, own.definitions[at].index.to_u64()), own.definitions[at].token.to_u64() << 1u64 | (if own.active[at] { 1u64 } else { 0u64 })) }
+    let quiet: Vec<bool> = []
+    match own.words[0].grants {
+        .Ok(grants) => grants.for_each { building, list =>
+            sum = mixed(sum, building.to_u64())
+            match list {
+                .Ok(held) => {
+                    for given in held { sum = mixed(mixed(sum, given.0.to_u64()), given.1.to_u64()) }
+                    if held.is_empty() && building != INFRASTRUCTURE.id() && building.to_u64() < MOST_WORDS {
+                        while quiet.len() <= building.to_u64() { quiet.push(false) }
+                        quiet[building.to_u64()] = true
+                    }
+                }
+                .Err(why) => { sum = mixed(sum, std.hash.xxh64(std.bytes.of_str(why), 0)) }
+            }
+        }
+        .Err(refused) => { sum = mixed(sum, std.hash.xxh64(std.bytes.of_str(refused.why), 0)) }
+    }
+    own.quiet = quiet
+    own.buildings.last = .None
+    own.shared = sum
+}
+/// No recording has so many words.
+priv const MOST_WORDS: u64 = 16_777_216
+
+priv fn ResourceStates.read_factors(mut own: ResourceStates, factors: map.hour.TableAt) fails { map.hour.Withheld } {
+    let last = factors.last_change(OIL_FACTORS)?
+    if last is .Some(_) && last == own.oil_of { return }
+    own.oil_of = .None
+    own.oil_factors.clear()
+    let numbers = factors.cells(OIL_FACTORS[0])?
+    for row in factors.there(mut own.room.there) {
+        let raw = factors.key(row.to_u64()).low.to_u32()
+        let (.Some(slot), .Some(factor)) = (own.links.slot(raw), numbers.value(row.to_u64())) else { continue }
+        if slot.to_u64() >= SMALL_NUMBERS { continue }
+        while own.oil_factors.len() <= slot.to_u64() { own.oil_factors.push((0, 0)) }
+        // Of several numbers of a country the highest counts.
+        if raw >= own.oil_factors[slot.to_u64()].0 { own.oil_factors[slot.to_u64()] = (raw, factor) }
+    }
+    own.oil_of = last
+}
+
+/// Where this table is not recorded, no country adds anything.
+priv fn ResourceStates.read_overrides(mut own: ResourceStates, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let known = try hour.known(.CountryBuildingResources)
+    match known {
+        .Ok(table) => own.take_overrides(table)?
+        .Err(_) => {
+            own.overrides_of = .None
+            own.overrides.clear()
+            own.override_starts.clear()
+            own.override_sums.clear()
+        }
+    }
+}
+priv fn ResourceStates.take_overrides(mut own: ResourceStates, table: map.hour.TableAt) fails { map.hour.Withheld } {
+    let last = table.last_change(OVERRIDES)?
+    if last is .Some(_) && last == own.overrides_of { return }
+    own.overrides_of = .None
+    own.overrides.clear()
+    own.override_starts.clear()
+    own.override_sums.clear()
+    let (kinds, counts, resources, amounts) = (table.cells(OVERRIDES[0])?, table.cells(OVERRIDES[1])?, table.cells(OVERRIDES[2])?, table.cells(OVERRIDES[3])?)
+    let found: Vec<(u32, u32, content.tables.state_resources.Override)> = []
+    for row in table.there(mut own.room.there) {
+        let key = table.key(row.to_u64()).low
+        let raw = (key >> 32u64).to_u32()
+        let .Some(slot) = own.links.slot(raw) else { continue }
+        if slot.to_u64() >= SMALL_NUMBERS { continue }
+        let at = row.to_u64()
+        found.push((slot, raw, content.tables.state_resources.Override { ordinal: key.to_u32(), building: (kinds.value(at) ?? 0).to_u32(), count: (counts.value(at) ?? 0).to_u32(), resource: (resources.value(at) ?? 0).to_u32(), amount: amounts.value(at) ?? 0 }))
+    }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.2.ordinal.cmp(b.2.ordinal)).then(a.1.cmp(b.1)) }
+    for at in 0..found.len() {
+        let (slot, _, held) = found[at]
+        while own.override_starts.len() <= slot.to_u64() {
+            own.override_starts.push(at.to_u32())
+            own.override_sums.push(0)
+        }
+        own.overrides.push(held)
+        own.override_sums[slot.to_u64()] = mixed(mixed(mixed(own.override_sums[slot.to_u64()], held.building.to_u64() << 32u64 | held.count.to_u64()), held.resource.to_u64()), held.amount.to_u64())
+    }
+    own.override_starts.push(found.len().to_u32())
+    own.overrides_of = last
+}
+priv fn ResourceStates.overrides_for(own: ResourceStates, slot: u32) -> [content.tables.state_resources.Override] from { own } {
+    let at = slot.to_u64()
+    if at + 1 >= own.override_starts.len() { return own.overrides.view_of()[0..0] }
+    own.overrides.view_of()[own.override_starts[at].to_u64()..own.override_starts[at + 1].to_u64()]
+}
+
+/// A number for all that the icon of a state rests on. With the same one it shows the same.
+fn ResourceStates.signature(own: ResourceStates, cells: ResourceCells, state: StateRow) -> u64 {
+    let sum = mixed(own.shared, own.links_sum)
+    for part in [own.origins.sum(state.state), own.rights.sum(state.state), own.temporary.sum(state.state), own.inputs.sum(state.state), own.stored.sum(state.state), own.base.sum(state.state), own.buildings.sum(state.state), own.states.sum(state.state)] { sum = mixed(sum, part) }
+    let holder = own.links.slot((cells.holder.value(state.row.to_u64()) ?? 0).to_u32())
+    let .Some(slot) = holder else { return sum }
+    let at = slot.to_u64()
+    if at < own.oil_factors.len() { sum = mixed(sum, own.oil_factors[at].1.to_u64()) }
+    if at < own.override_sums.len() { sum = mixed(sum, own.override_sums[at]) }
+    sum
+}
+
+priv fn no_icon(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+priv fn ResourceStates.slot_of(own: ResourceStates, raw: u32) -> u32 fails { record.Invalid } {
+    let .Some(slot) = own.links.slot(raw) else { fail no_icon("CountryLinks lacks $raw") }
+    slot
+}
+
+/// The row of a country's way for the resources of a state.
+priv fn ResourceStates.origin(own: ResourceStates, cells: ResourceCells, state: u32, list: i64, slot: u32) -> Option<u64> {
+    for held in own.origins.of(state) { if cells.list.value(held.row.to_u64()) == .Some(list) && own.links.slot(held.other) == .Some(slot) { return .Some(held.row.to_u64()) } }
+    .None
+}
+
+/// What all buildings of a state give of a resource. `healthy` are those that may give something.
+priv fn ResourceStates.grants_of(own: ResourceStates, state: u32, definition: u64, holder: u32) -> i64 fails { record.Invalid } {
+    let grants = record.derive.kept(own.words[0].grants)?
+    let (token, is_active) = (own.definitions[definition].token, own.active[definition])
+    content.tables.state_resources.building_grants_from(own.healthy, own.overrides_for(holder), token) { building =>
+        let .Some(list) = grants.get_view(building) else { fail no_icon("state $state has a building type the content lacks") }
+        match list {
+            .Ok(held) => if is_active { content.tables.state_resources.grant_of(held, token) } else { .None }
+            .Err(why) => fail no_icon(why)
+        }
+    }?
+}
+
+/// Whether the map shows an icon over the state.
+priv fn ResourceStates.has_icon(own: ResourceStates, cells: ResourceCells, state: u32, holder: u32) -> bool fails { record.Invalid } {
+    for definition in own.definitions {
+        if own.base.find(state, definition.token) is .Some(_) { return true }
+        if own.stored.find(state, definition.token) is .Some(at) && ((cells.pool.value(at) ?? 0) > 0 || (cells.cost.value(at) ?? 0) != 0) { return true }
+    }
+    if own.definitions.is_empty() { return false }
+    let .Some(input) = own.inputs.find(state, 0) else { fail no_icon("state $state has no recorded resource inputs") }
+    if (cells.gate.value(input) ?? 0) != 0 { return true }
+    let slot = own.slot_of(holder)?
+    if own.origin(cells, state, 0, slot) is .None { return false }
+    for definition in 0..own.definitions.len() { if own.grants_of(state, definition, slot)? > 0 { return true } }
+    false
+}
+
+/// What the icon over a state shows, or nothing when it has none.
+fn ResourceStates.icon(mut own: ResourceStates, cells: ResourceCells, content_: map.base.sight.ResourceContent, at: StateRow) -> Option<map.base.sight.ResourceIcon> fails { record.Invalid } {
+    let state = at.state
+    own.healthy.clear()
+    for held in own.buildings.of(state) { own.healthy.push((held.other, (cells.healthy.value(held.row.to_u64()) ?? 0).to_i16())) }
+    let raw = (cells.holder.value(at.row.to_u64()) ?? 0).to_u32()
+    if !own.has_icon(cells, state, raw)? { return .None }
+    let slot = own.slot_of(raw)?
+    let .Some(first) = own.origin(cells, state, 0, slot) else { fail no_icon("state $state has resources but its controller holds no resource origin for it") }
+    let rows: Vec<map.base.sight.ResourceIconRow> = []
+    // The one country that gets all of it.
+    let all: Option<(u32, u32)> = .None
+    let is_all = true
+    for definition in 0..own.definitions.len() {
+        let (nominal, delivered, other) = own.amounts(cells, content_, state, definition, slot, first)?
+        if nominal <= 0 { continue }
+        let to: Option<(u32, u32)> = if other is .Some(country) { .Some((own.slot_of(country)?, country)) } else { .None }
+        if rows.is_empty() { all = to } else if to is .None || all is .None || to is .Some(own_to) && all is .Some(first_to) && own_to.0 != first_to.0 { is_all = false }
+        rows.push(map.base.sight.ResourceIconRow { definition, nominal, delivered, flag: other })
+    }
+    let flag: Option<u32> = if is_all && all is .Some(found) { .Some(found.1) } else { .None }
+    if flag is .Some(_) { for row in 0..rows.len() { rows[row].flag = .None } }
+    .Some(map.base.sight.ResourceIcon { rows, flag })
+}
+
+/// What a state would give of a resource, what arrives, and who has the right to it if that is not who holds the state. `own_origin` is the
+/// row of the holder's way.
+priv fn ResourceStates.amounts(own: ResourceStates, cells: ResourceCells, content_: map.base.sight.ResourceContent, state: u32, definition: u64, slot: u32, own_origin: u64) -> (i64, i64, Option<u32>) fails { record.Invalid } {
+    let found: view map.base.sight.ResourceDefinition = own.definitions[definition]
+    let (origin, other): (u64, Option<u32>) = (own_origin, .None)
+    if own.rights.find(state, found.index) is .Some(row) && cells.right.value(row) is .Some(right) {
+        let holder = right.to_u32()
+        let holder_slot = own.slot_of(holder)?
+        if holder_slot != slot {
+            let .Some(way) = own.origin(cells, state, 1, holder_slot) else { fail no_icon("state $state's ${found.name} rights holder $holder has no recorded origin for it") }
+            origin = way
+            other = .Some(holder)
+        }
+    }
+    let .Some(input) = own.inputs.find(state, 0) else { fail no_icon("state $state has no recorded resource inputs") }
+    let base: i64 = if own.base.find(state, found.token) is .Some(row) { cells.base.value(row) ?? 0 } else { 0 }
+    let stored: Option<[i64; 4]> = if own.stored.find(state, found.token) is .Some(row) { .Some([cells.pool.value(row) ?? 0, cells.additive.value(row) ?? 0, cells.factor.value(row) ?? 0, cells.cost.value(row) ?? 0]) } else { .None }
+    let operands = content.tables.state_resources.resource_operands(base, stored, (cells.gate.value(input) ?? 0) != 0, cells.global.value(input) ?? 0, .None, content_.bonuses, own.grants_of(state, definition, slot)?)
+    if (cells.origin.value(input) ?? 0) == 0 { fail no_icon("state $state's infrastructure level was not read: its resource inputs record no controller origin, which ResourceOrigins holds") }
+    let bonus = content_.bonuses[0]
+    let infrastructure: Option<(i32, i64)> = if cells.infrastructure.value(input) is .Some(level) { .Some((level.to_i32(), cells.modifier.value(input) ?? 0)) } else { .None }
+    let damaged: i64 = if own.buildings.find(state, INFRASTRUCTURE.id()) is .Some(row) { (cells.level.value(row) ?? 0) - (cells.healthy.value(row) ?? 0) } else { 0 }
+    let more: i64 = if own.oil == .Some(definition) && slot.to_u64() < own.oil_factors.len() { own.oil_factors[slot.to_u64()].1 } else { 0 }
+    let one = content.tables.state_resources.ONE
+    let sum = map.base.sight.ResourceSum {
+        full: content.tables.state_resources.base_amount(operands), grants: operands.grants, oil: one.wrapping_add(more), infrastructure: content.tables.state_resources.infrastructure_factor(infrastructure, bonus)
+        route: cells.route.value(origin) ?? 0, local: one.wrapping_add(cells.local.value(origin) ?? 0), cost: operands.cost, damage: damaged.wrapping_mul(bonus)
+        temporary: if own.temporary.find(state, found.token) is .Some(row) { cells.temporary.value(row) ?? 0 } else { 0 }, efficiency: cells.efficiency.value(origin) ?? 0
+    }
+    (sum.nominal(), sum.delivered(), other)
+}

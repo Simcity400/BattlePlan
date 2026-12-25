@@ -1,0 +1,211 @@
+/// What the recorder and its helper say to one another: one line of JSON each. The helper's lines begin with `MARK`, because whatever
+/// works in it may also write lines for the log to the same output; the recorder passes those on.
+namespace recorder.session
+
+priv const MARK: str = "\u{1}"
+
+/// Where the game, the user's folder of it and our cache are, or why nobody can say.
+@derive(Eq, std.Json)
+struct Installation { game_dir: str, user_dir: str, cache_dir: str, why: Option<str> }
+fn Installation.of(found: Result<content.layers.ResolveOptions, publish.Failed>) -> Installation {
+    match found {
+        .Ok(options) => Installation { game_dir: options.game_dir.clone(), user_dir: options.user_dir.clone(), cache_dir: options.cache_dir.clone(), why: .None }
+        .Err(refused) => Installation { game_dir: "", user_dir: "", cache_dir: "", why: .Some(refused.why.clone()) }
+    }
+}
+fn Installation.options(installation: Installation) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: installation.game_dir.clone(), user_dir: installation.user_dir.clone(), cache_dir: installation.cache_dir.clone() } }
+
+/// Mount the installation and hash what is new in it. `program` is the game's executable, and `running` leads to the one that runs.
+@derive(Eq, std.Json)
+struct GatherOrder { program: str, running: str, installation: Installation, recorder_version: str }
+/// Write the recordings of a session while the game runs, until `Rest`. `saves`: nothing where every campaign is saved at the end.
+@derive(Eq, std.Json)
+struct WriteOrder { root: str, session: str, recordings: str, settings: str, installation: Installation, saves: Option<bool>, now: Looked }
+/// How things stand for the recorder, every two seconds.
+@derive(Eq, std.Json)
+struct Looked {
+    /// The campaign in the game.
+    loaded: Option<str>
+    saves_by_itself: bool
+    wants_names: bool
+    /// Campaigns that the game has left since the last time.
+    left: Vec<CampaignLeft>
+}
+/// Left by the game. `is_admitted`: hours of this loading go into the recording.
+@derive(Eq, std.Json)
+struct CampaignLeft { campaign: str, load: i64, is_admitted: bool }
+
+/// How somebody asked for the end.
+@derive(Eq, std.Json)
+struct Ending { discard: bool, campaign: Option<str> }
+
+/// Everything that decides what becomes of a session whose collector writes no more.
+@derive(Eq, std.Json)
+struct FinishOrder {
+    decisions: Vec<Choice>
+    /// The campaigns of which a load was let in; nothing when everything is recorded.
+    admitted: Option<Vec<str>>
+    ending: Option<Ending>
+    /// Whether the campaign was looked up when the end was asked for, and which it was.
+    was_read_at_stop: bool
+    read_at_stop: Option<str>
+    /// The campaign in progress.
+    current: Option<str>
+    /// Whether campaigns are saved by themselves now; nothing where nobody is asked and all are.
+    saves_by_itself: Option<bool>
+    terminal: Terminal
+    requested_detach: bool
+    process_exited: bool
+    nothing_recorded_is_ok: bool
+    /// The collector noted that a recording can't be gone on with, and the recorder could read which.
+    is_refusal_noted: bool
+    is_refusal_read: bool
+}
+
+/// The collector didn't let go in time, and somebody had asked to discard: do as much as can be done.
+@derive(Eq, std.Json)
+struct HeldOrder { campaign: str, others_admitted: bool }
+
+@derive(Eq, std.Json)
+struct CampaignOrder { session: str, root: str, recordings: str, campaign: str, settings: str, installation: Installation }
+/// End a session whose recorder stopped. `restart` says why a new recording begins instead of this one.
+@derive(Eq, std.Json)
+struct EndOrder { root: str, session: str, settings: str, installation: Installation, process_exited: bool, collector_loaded: Option<bool>, restart: Option<str> }
+@derive(Eq, std.Json)
+struct NamesOrder { waiting: Vec<CampaignOf>, settings: str, installation: Installation }
+@derive(Eq, std.Json)
+struct CampaignOf { session: str, campaign: str }
+/// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now.
+@derive(Eq, std.Json)
+struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
+/// `is_whole`: the pass over a finished recording, and otherwise only its findings.
+@derive(Eq, std.Json)
+struct TreatOrder { path: str, installation: Installation, is_whole: bool }
+
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+enum Order {
+    Gather(GatherOrder)
+    Write(WriteOrder)
+    Look(Looked)
+    GameSaved(GameSaved)
+    SetAside(Vec<Choice>)
+    /// The game has ended, or the recording: nothing is held back for it any more.
+    Promote
+    /// No more hours are taken over until `Finish`.
+    Rest
+    /// The loads that were undecided are decided now, in the session's file.
+    Decided
+    /// The loads could not be decided, for this reason.
+    Undecidable(str)
+    DiscardHeld(HeldOrder)
+    Finish(FinishOrder)
+    Save(CampaignOrder)
+    Discard(CampaignOrder)
+    End(EndOrder)
+    Names(NamesOrder)
+    Flag(FlagOrder)
+    Treat(TreatOrder)
+    /// Break off what is being done, as soon as that is safe.
+    Stop
+}
+
+/// What was found in an installation, as the collector is told of it. `identity` is encoded and lacks the collector's hash.
+@derive(Eq, std.Json)
+struct GatheredNews {
+    /// Why no new session may begin with it. One that is there already goes on.
+    refusal: Option<str>
+    identity: Vec<u8>
+    lines: Vec<str>
+    order_notes: std.json.Value
+    expected_mounts: Vec<str>
+    mount_layers: std.json.Value
+    mod_descriptors: Vec<str>
+    scripted_maps: std.json.Value
+}
+/// Something by a campaign: its name or its file.
+@derive(Eq, std.Json)
+struct OfCampaign { campaign: str, text: str }
+@derive(Eq, std.Json)
+struct WaitingNews { campaign: str, hours: u64, first_hour: Option<i32>, last_hour: Option<i32>, is_saving: bool }
+/// What became of a campaign that was set aside: `failed` says why nothing did, `discarded` that its hours are gone, and else it is saved.
+@derive(Eq, std.Json)
+struct SettledNews { campaign: str, discarded: bool, recording: Option<str>, failed: Option<str> }
+@derive(Eq, std.Json)
+struct SetAsideNews { waiting: Option<Vec<WaitingNews>>, done: Vec<SettledNews> }
+@derive(Eq, std.Json)
+struct LoadNews { campaign: str, load: i64, recorded: bool }
+@derive(Eq, std.Json)
+struct OmissionNews { campaign: str, load: Option<i64>, hours: u64, refusal: Option<str> }
+
+/// How a session was finished. `completed` is its record, without what the recorder knows of the collector.
+@derive(Eq, std.Json)
+struct FinishedNews {
+    completed: std.json.Value
+    /// Why the recording is partial, if it is.
+    failed: Option<str>
+    recordings: Vec<str>
+    omitted: Vec<OmissionNews>
+    waiting: Vec<str>
+    unrenamed: Vec<str>
+    discarded: bool
+    /// The session holds nothing that is worth keeping, so the time its end took is of no interest.
+    is_plain: bool
+    failure_report: Option<str>
+    /// How long each phase took after the game's end, in seconds, by its name in the report.
+    phases: std.json.Value
+}
+@derive(Eq, std.Json)
+struct NameNews { name: Option<str>, retry: bool }
+/// Red, green, blue and opacity, one byte each, as text.
+@derive(Eq, std.Json)
+struct FlagNews { width: u32, height: u32, pixels: str }
+/// How a session that was abandoned was ended.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+enum EndNews { Settled, Busy, Refused(str) }
+
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+enum News {
+    /// The last order failed, in the words of the log.
+    Failed(str)
+    Gathered(GatheredNews)
+    /// The installation can't be gathered. Whatever comes next is still done.
+    Ungathered(str)
+    Names(Vec<OfCampaign>)
+    Recordings(Vec<OfCampaign>)
+    SetAside(SetAsideNews)
+    /// No more hours are taken over. With it come the choices that nobody carried out.
+    Rested(Vec<Choice>)
+    /// Loads that somebody has to decide about before the session can be finished.
+    Undecided(Vec<LoadNews>)
+    Saving
+    Finished(FinishedNews)
+    Done
+    Saved(SavedNews)
+    Ended(EndNews)
+    Named(Vec<NameNews>)
+    Flag(Option<FlagNews>)
+    Treated(recorder.after.Outcome)
+}
+@derive(Eq, std.Json)
+struct SavedNews { path: str, by_tag: Option<str> }
+
+fn order_line(order: Order) -> str { "${std.json.encode(order)}\n" }
+fn order_in(line: str) -> Option<Order> { (try std.json.decode<Order>(line)).ok() }
+fn news_line(news: News) -> str { "$MARK${std.json.encode(news)}\n" }
+/// Nothing for a line of the log.
+fn news_in(line: str) -> Option<News> {
+    if !line.starts_with(MARK) { return .None }
+    (try std.json.decode<News>("${line[MARK.len()..]}")).ok()
+}
+
+/// Takes the first line out of what has come, without its end. Nothing while no line is whole.
+fn take_line(mut came: std.bytes.Bytes) -> Option<str> {
+    let end = std.bytes.find_byte(came, 0, came.len(), '\n')
+    if end == came.len() { return .None }
+    let line = std.text.from_utf8_lossy(came.view_of()[..end])
+    came.consume(end + 1)
+    if line.ends_with("\r") { .Some("${line[..line.len() - 1]}") } else { .Some(line) }
+}

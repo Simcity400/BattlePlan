@@ -1,0 +1,254 @@
+/// The windows of ships: plates in the stacks at sea, ports, battles, their results and the icons of missions (naval_windows.rs: `present`).
+///
+/// All kinds of counters of ships are made of one window of the game's, and most stay as they are from picture to picture.
+namespace map.counters.naval
+
+/// Plates at sea, naval bases with the ships in them, battles, results and the icons of missions.
+pub struct SeaWindows {
+    navy: NavyKit
+    wings: WingKit
+    plates: SeaPlateWindows
+    ports: PortWindows
+    battles: BattleWindows
+    missions: MissionWindows
+    last: Option<f32>
+    extent: [i32; 2]
+}
+pub fn SeaWindows.new() -> SeaWindows { SeaWindows { navy: NavyKit.new(), wings: WingKit.new(), plates: SeaPlateWindows.new(), ports: PortWindows.new(), battles: BattleWindows.new(), missions: MissionWindows.new(), last: .None, extent: [0, 0] } }
+/// Forgets all windows: for another recording, or another size of the interface.
+pub fn SeaWindows.clear(mut windows: SeaWindows) {
+    windows.renew_kits()
+    windows.plates.clear()
+    windows.ports.clear()
+    windows.battles.clear()
+    windows.missions.clear()
+    windows.last = .None
+    windows.extent = [0, 0]
+}
+priv fn SeaWindows.renew_kits(mut windows: SeaWindows) {
+    // What was painted for an earlier window is never taken for a new one.
+    let (plates, wings) = (windows.navy.layouts, windows.wings.layouts)
+    windows.navy = NavyKit.new()
+    windows.navy.layouts = plates
+    windows.wings = WingKit.new()
+    windows.wings.layouts = wings
+}
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn SeaWindows.is_running(windows: SeaWindows) -> bool { windows.plates.is_running || windows.ports.is_running() || windows.battles.is_running() || windows.missions.is_running() }
+/// The kinds of windows that the game had too few of, so that icons still wait. They are there with the next pictures.
+pub fn SeaWindows.retries(windows: SeaWindows, mut out: Vec<map.gui.files.Retry>) {
+    if move windows.battles.view_.retry() is .Some(retry) { out.push(retry) }
+    if move windows.ports.view_.retry() is .Some(retry) { out.push(retry) }
+    if move windows.battles.results.retry() is .Some(retry) { out.push(retry) }
+    if move windows.missions.view_.retry() is .Some(retry) { out.push(retry) }
+}
+/// Whether the frame of a plate that the pointer has left still fades. Whoever fills `Picture.left` drops those that do not. A plate of ships keeps
+/// that time itself, in its window, so nobody has to remember it.
+pub fn SeaWindows.is_fading(windows: SeaWindows, unit: map.base.Unit) -> bool { false }
+
+pub fn SeaWindows.present(mut windows: SeaWindows, now: Picture, made: map.layers.counters.Made, plates: SeaPlates, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let tick = tick_of(mut windows.last, now.time)
+    canvas.pointed = .None
+    if windows.extent != now.extent() {
+        windows.extent = now.extent()
+        windows.renew_kits()
+        windows.plates.renew()
+        windows.ports.renew()
+        windows.battles.renew()
+        windows.missions.renew()
+    }
+    // Without the still part nobody knows where an icon stands. Whoever draws the picture says why it is not there.
+    let still = now.world.counters() catch { _ => return }
+    let land = now.world.land_counters() catch { _ => return }
+    let defines: view map.counters.land.CounterDefines = land.defines
+    let ask = NavyAsk.of(now, made, defines)
+    // First who has which window, for all kinds; then they are drawn, those of missions below all others.
+    windows.battles.show(ask, mut canvas)
+    windows.ports.show(now, made, still, defines, mut canvas)
+    windows.missions.show(ask, still, mut canvas)
+    // The app counts the plates at sea with the bases, before it draws the first port.
+    canvas.order.bases += plates.plates.len().to_u32()
+    windows.missions.draw(ask, mut windows.navy, tick, mut batch, mut canvas)
+    windows.battles.draw(ask, mut windows.navy, tick, mut batch, mut canvas)
+    windows.ports.draw(ask, mut windows.navy, mut windows.wings, tick, mut batch, mut canvas)
+    windows.plates.draw(ask, plates, mut windows.navy, mut windows.wings, tick, mut batch, mut canvas)
+}
+
+/// The counter that a task force leads, wherever its stack stands. It goes on as long as the recording has that force.
+priv struct SeaTile {
+    source: u64
+    tile: NavyTile
+    column: ColumnKey
+    /// Its place in the grid of the stack. The game finds it when a counter comes or goes, and not when two change places.
+    local: [i32; 2]
+    /// The number of the last picture that showed it.
+    seen: u64
+}
+
+/// The plates in the stacks at sea.
+struct SeaPlateWindows {
+    tiles: Vec<SeaTile>
+    by_source: Map<u64, u32>
+    /// The stacks of the last picture, and how many plates each had; and those of this one.
+    columns: Map<ColumnKey, u32>
+    shown: Map<ColumnKey, u32>
+    picture: u64
+    /// The version of the hour's forces by which windows were let go last.
+    kept_for: u64
+    pointed: Option<u64>
+    number: Option<u32>
+    is_running: bool
+}
+fn SeaPlateWindows.new() -> SeaPlateWindows { SeaPlateWindows { tiles: [], by_source: Map.new(), columns: Map.new(), shown: Map.new(), picture: 1, kept_for: 0, pointed: .None, number: .None, is_running: false } }
+fn SeaPlateWindows.clear(mut own: SeaPlateWindows) {
+    own.renew()
+    own.kept_for = 0
+    own.is_running = false
+}
+/// Another size of the interface needs other windows.
+fn SeaPlateWindows.renew(mut own: SeaPlateWindows) {
+    own.tiles.clear()
+    own.by_source.clear()
+    own.columns.clear()
+    own.shown.clear()
+    own.pointed = .None
+}
+
+/// Lets go of the windows whose task force is gone. As long as not all were recorded nobody knows which are, nor what those show that are missing.
+priv fn SeaPlateWindows.let_go(mut own: SeaPlateWindows, made: map.layers.counters.Made) {
+    let .Some(forces) = made.naval_forces else {
+        // The layer may count anew when it comes back.
+        own.kept_for = 0
+        return
+    }
+    if own.kept_for == made.versions[9] { return }
+    own.kept_for = made.versions[9]
+    own.doubt_unplaced(forces.refused)
+    own.doubt_unplaced(forces.port_refused)
+    if !forces.are_all_recorded {
+        for one in mut own.tiles { if !is_among(forces.recorded, one.source) { one.tile.doubt("its task force's row is absent from an incomplete TaskForces census") } }
+        return
+    }
+    let count = own.tiles.len()
+    own.tiles.retain({ tile => is_among(forces.recorded, tile.source) })
+    if own.tiles.len() == count { return }
+    own.by_source.clear()
+    for at in 0..own.tiles.len() { own.by_source.insert(own.tiles[at].source, at.to_u32()) }
+}
+
+/// The game goes on with the counter of a force that the hour cannot place. What it shows meanwhile nobody knows.
+priv fn SeaPlateWindows.doubt_unplaced(mut own: SeaPlateWindows, refused: [(str, Vec<u64>)]) {
+    for one in refused { for force in one.1 {
+        let known = own.by_source.get_cloned(force)
+        if known is .Some(at) { own.tiles[at.to_u64()].tile.doubt("its task force is not placed: ${one.0}") }
+    } }
+}
+
+fn SeaPlateWindows.draw(mut own: SeaPlateWindows, ask: NavyAsk, plates: SeaPlates, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    own.is_running = false
+    own.picture += 1
+    own.let_go(ask.made)
+    own.shown.clear()
+    for column in plates.columns { own.shown.insert(column.key, column.count) }
+    if !plates.plates.is_empty() {
+        if navy.prepare(ask.now, mut canvas.walk) {
+            own.find_pointed(ask.now, plates)
+            if own.pointed is .Some(_) && navy.spots.plate is .None {
+                // A mod's window without a plate is drawn as if no pointer were there.
+                canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} has no count_bg for the pointer's state", 1)
+                own.pointed = .None
+            }
+            for plate in plates.plates { if own.draw_plate(plate, plates, ask, mut navy, mut wings, tick, mut batch, mut canvas) { own.is_running = true } }
+        } else { canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: ${navy.failed ?? ""}", plates.plates.len()) }
+    }
+    std.mem.swap(mut own.columns, mut own.shown)
+    batch.at_anchor(.None)
+}
+
+/// Which counter lies under the pointer.
+priv fn SeaPlateWindows.find_pointed(mut own: SeaPlateWindows, now: Picture, plates: SeaPlates) {
+    own.pointed = .None
+    let .Some(pointed) = now.pointed else { return }
+    let .TaskForce(force) = pointed.unit else { return }
+    for plate in plates.plates {
+        let flotilla = plates.flotillas.at(plate.flotilla)
+        if flotilla.members.contains(force) {
+            own.pointed = .Some(flotilla.source)
+            return
+        }
+    }
+}
+
+/// The window of the counter that a task force leads.
+priv fn SeaPlateWindows.tile_of(mut own: SeaPlateWindows, source: u64, column: SeaColumn, local: [i32; 2], navy: NavyKit) -> u64 {
+    let known = own.by_source.get_cloned(source)
+    let was_shown: Option<u32> = own.columns.get_cloned(column.key)
+    let at = if known is .Some(held) { held.to_u64() } else { own.tiles.len() }
+    if known is .None {
+        own.by_source.insert(source, at.to_u32())
+        own.tiles.push(SeaTile { source, tile: navy.tile(false), column: column.key, local, seen: 0 })
+    }
+    let is_other = own.tiles[at].column != column.key
+    if known is .None || is_other || was_shown != .Some(column.count) { own.tiles[at].local = local }
+    // What comes into a stack is shown whole, and written after that.
+    if was_shown is .None || is_other || own.tiles[at].seen + 1 != own.picture {
+        let window: view map.gui.files.Window = navy.window[0]
+        own.tiles[at].tile.instance.gui_show(window, window.root())
+        own.tiles[at].tile.written = .None
+        own.tiles[at].tile.wings.made_of = .None
+    }
+    own.tiles[at].column = column.key
+    own.tiles[at].seen = own.picture
+    at
+}
+
+/// One plate. Answers whether something in it moves by itself.
+@overflow(wrap)
+priv fn SeaPlateWindows.draw_plate(mut own: SeaPlateWindows, plate: SeaPlate, plates: SeaPlates, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let flotilla = plates.flotillas.at(plate.flotilla)
+    let column = plates.columns[plate.column.to_u64()]
+    let at = own.tile_of(flotilla.source, column, plate.local, navy)
+    let ours = if ask.made.naval_forces is .Some(forces) { forces.ours } else { map.reads.NO_SLOT }
+    let is_air = now.options.mode.shows().priorities == .StrategicAir
+    navy.write(mut own.tiles[at].tile, flotilla, ask, mut canvas.walk)
+    navy.put_wings(mut wings, mut own.tiles[at].tile, flotilla, flotilla.wing_offer(is_air, ours), ask, mut canvas.walk)
+    let is_pointed = own.pointed == .Some(flotilla.source)
+    let is_down = now.pointed is .Some(pointed) && pointed.is_down
+    navy.point(mut own.tiles[at].tile, if is_pointed { .Some(is_down) } else { .None })
+    let runs = navy.settle_whole(mut wings, mut own.tiles[at].tile, ask, tick, mut canvas.walk)
+    if !own.tiles[at].tile.tell(mut canvas.notes) { return runs }
+    own.tiles[at].tile.tell_wings("At-sea", mut canvas.notes)
+    let lies = TilePlace { holder: column.holder, place: [column.grid[0] + own.tiles[at].local[0], column.grid[1] + own.tiles[at].local[1]], origin: column.screen, around: 0 }
+    // How long the plate takes to light up is the window's own time: `runs` has it, and the map rests again under a pointer that stands still.
+    let is_lit = false
+    if is_pointed {
+        let .Some(lit) = navy.hold_pointed(mut own.tiles[at].tile, lies, is_down, now, mut canvas.walk, mut canvas.notes) else { return runs }
+        is_lit = lit
+    } else { own.tiles[at].tile.hold(.None, lies) }
+    let layer = map.gui.sprites.hovered_layer(column.priority, column.is_hovered, plate.ordinal, 0)
+    if now.options.overlay.naval && now.shows_owner(flotilla.owner) {
+        let number = own.number ?? batch.new_view()
+        own.number = .Some(number)
+        batch.at_anchor(column.anchor)
+        batch.at_layer(layer)
+        if !own.tiles[at].tile.paint(map.gui.sprites.WindowKey { view_: number, id: flotilla.source }, column.screen, now, mut batch, mut canvas.notes) { return runs }
+        if is_lit && now.pointed is .Some(pointed) { canvas.pointed = .Some(pointed.unit) }
+    }
+    if !now.wants_hits { return runs }
+    navy.put_wing_hits(mut wings, own.tiles[at].tile, flotilla, lies, layer, .Columns, ask, mut canvas)
+    let (holder, size): (map.gui.files.Holder, [i32; 2]) = (column.holder, own.tiles[at].tile.held.size)
+    let corner = [column.screen[0].to_f32() + holder.origin[0] + holder.scale * lies.place[0].to_f32(), column.screen[1].to_f32() + holder.origin[1] + holder.scale * lies.place[1].to_f32()]
+    let hit = TileHit {
+        rect: [corner[0], corner[1], size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale], plate: navy.plate_rect(own.tiles[at].tile, column.screen, mut canvas.notes), layer, family: .Columns, is_ours: flotilla.plate == .Some(.Ours)
+    }
+    navy.put_hits(own.tiles[at].tile, flotilla, hit, column.screen, now, mut canvas)
+    runs
+}
+
+/// Tells the window whether the pointer lies on its plate: what it shows then, and how long that takes to fade, goes on in the window itself.
+fn NavyKit.point(kit: NavyKit, mut tile: NavyTile, is_down: Option<bool>) {
+    let .Some(plate) = kit.spots.plate else { return }
+    let state: Option<map.gui.files.Pointed> = if is_down is .Some(down) { .Some(map.gui.files.Pointed { path: kit.window[0].element(plate).known, down }) } else { .None }
+    tile.instance.point(state, [])
+}

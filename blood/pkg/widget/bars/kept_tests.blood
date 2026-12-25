@@ -83,3 +83,11 @@ test "every rule that rows are drawn by is asked before one is kept" {
     let later = Spec { form: .Race, caption: .Some(widget.family.named("x")), caption_right: .Some("x"), caption_flag: .Some(value.Art.of("b", "c")), empty: .Some(value.body.Empty { label: "x" }), warnings: ["x"], foot: [ranked_by(false, "x")], counted: .Some((1, 2)), total: .Some(widget.core.Total { figure: widget.family.counted(1), format: .Integer, unit: .None }), kept: .Some(widget.core.Kept { opened: ["x"], colours: [] }), drill: .Some(widget.core.Drillable { trail: [], parts: [], share: .Some("x"), held: [], moved: .None }) }
     assert is_drawn_alike(base, later) && renewed_spec(base.clone(), later, true) == later
 }
+priv fn reaching(turn: u64) -> Given {
+    let most: i64 = if turn == 1 { 50 } else { 100 }
+    let both: Vec<BarPart> = [part_named("p"), part_named("q")]
+    let spec = Spec { form: .Shares, label: "Ships", parts: both, counts: true }
+    let lost = BarRow { figure: unread_figure(), ..entry("b", 0) }
+    Given { now: Bars { hour: 1, spec: spec.clone(), rows: [BarRow { parts: counts([most / 2, most / 2]), ..entry("a", most) }, lost.clone()] }, next: .Some(Bars { hour: 2, spec, rows: [BarRow { parts: counts([50, 50]), ..entry("a", 100) }, lost] }), stamp: draw.marks.Stamp { bits: turn } }
+}
+test "the track of a row without a figure ends where the longest bar does" { provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } { assert_alike(4, { turn => reaching(turn) }) } }

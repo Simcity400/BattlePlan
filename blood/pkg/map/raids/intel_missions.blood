@@ -1,0 +1,384 @@
+/// What an operative achieves on his mission, for his card (crates/viewer-raids/src/map/intel_icons/missions.rs): his own part, what the others on the
+/// same mission leave of it, and where every number comes from.
+///
+/// Diplomacy and propaganda are reckoned in fifteen binary places as the game does it, the others in its fixed numbers.
+namespace map.raids
+
+/// The game's missions. `BUILD_NETWORK` and `ROOT_OUT` stand with the entries.
+const QUIET_NETWORK: u32 = 2
+const COUNTER_INTELLIGENCE: u32 = 3
+const BOOST_IDEOLOGY: u32 = 5
+const CONTROL_TRADE: u32 = 6
+const DIPLOMATIC_PRESSURE: u32 = 7
+const PROPAGANDA: u32 = 8
+/// 1.0 in fifteen binary places.
+priv const UNIT: i64 = 32768
+/// The game's number for an operative who is at work.
+priv const AT_WORK: u32 = 3
+
+/// The numbers of the rules behind missions.
+@derive(Copy)
+struct MissionRules { network: [i64; 3], ideology: [i64; 4], trade: [i64; 3], diplomacy: [i64; 3], propaganda: [i64; 4], coverage: [i64; 3] }
+fn MissionRules.read(defines: content.defines_values.Defines) -> MissionRules fails { content.Failure } {
+    MissionRules {
+        network: [defines.fixed5("NOperatives", "OPERATIVE_BASE_INTEL_NETWORK_GAIN")?, defines.fixed5("NOperatives", "OPERATIVE_MAX_INTEL_NETWORK_GAIN")?, defines.fixed5("NOperatives", "INTEL_NETWORK_OPERATIVE_GAIN_STACKING_FACTOR")?]
+        ideology: [
+            defines.fixed5("NOperatives", "OPERATIVE_BASE_BOOST_IDEOLOGY")?, defines.fixed5("NOperatives", "BOOST_IDEOLOGY_NATIONAL_COVERAGE_FACTOR")?, defines.fixed5("NOperatives", "BOOST_IDEOLOGY_DEFENSE_FACTOR")?
+            defines.fixed5("NOperatives", "BOOST_IDEOLOGY_DRIFT_STACKING_FACTOR")?
+        ]
+        trade: [defines.fixed5("NOperatives", "OPERATIVE_BASE_CONTROL_TRADE_DRIFT")?, defines.fixed5("NOperatives", "CONTROL_TRADE_STACKING_FACTOR")?, defines.fixed5("NOperatives", "CONTROL_TRADE_MAX_INFLUENCE")?]
+        diplomacy: [
+            defines.fixed5("NOperatives", "OPERATIVE_BASE_DIPLOMATIC_PRESSURE_AI_ACCEPTANCE_SCORE_DRIFT")?, defines.fixed5("NOperatives", "OPERATIVE_BASE_DIPLOMATIC_PRESSURE_TENSION_REQUIREMENTS_DRIFT")?
+            defines.fixed5("NOperatives", "DIPLOMATIC_PRESSURE_OPERATIVE_STACKING_FACTOR")?
+        ]
+        propaganda: [
+            defines.fixed5("NOperatives", "OPERATIVE_BASE_PROPAGANDA_POWER")?, defines.fixed5("NOperatives", "PROPAGANDA_SUB_NETWORK_STRENGTH_FACTOR")?, defines.fixed5("NOperatives", "PROPAGANDA_DEFENSE_FACTOR")?
+            defines.fixed5("NOperatives", "PROPAGANDA_OPERATIVE_STACKING_FACTOR")?
+        ]
+        coverage: [
+            defines.fixed5("NOperatives", "INTEL_NETWORK_NATIONAL_COVERAGE_CORE_STATES_WEIGHT")?, defines.fixed5("NOperatives", "INTEL_NETWORK_NATIONAL_COVERAGE_CONTROLLED_STATES_WEIGHT")?
+            defines.fixed5("NOperatives", "INTEL_NETWORK_NATIONAL_COVERAGE_OWNED_WORTH_WEIGHT")?
+        ]
+    }
+}
+
+/// A mission of an operative: the one that he is on, or the one that he will take up.
+@derive(Copy)
+priv struct Mission { row: view record.tables.domains.intelligence.OperativeMissionRow, variant: u32, target: u32, state: i32, is_pending: bool }
+priv fn Mission.of(row: record.tables.domains.intelligence.OperativeMissionRow, is_pending: bool) -> Mission from { row } fails { content.Refused } {
+    let variant = map.cards.present(if is_pending { row.pending_variant } else { row.variant }, "operative mission variant unavailable")?
+    let target = map.cards.present(if is_pending { row.pending_country } else { row.target_country }, "operative mission target unavailable")?
+    Mission { row, variant, target, state: (if is_pending { row.pending_state } else { row.target_state }) ?? 0, is_pending }
+}
+priv fn Mission.ideology(own: Mission) -> [u8] from { own } { if own.is_pending { own.row.pending_ideology.view_of() } else { own.row.ideology.view_of() } }
+priv fn Mission.effect(own: Mission, absent: str) -> view record.tables.domains.intelligence.OperativeEffect from { own } fails { content.Refused } { if own.is_pending { recorded_effect(own.row.pending_effect, absent)? } else { recorded_effect(own.row.active_effect, absent)? } }
+priv fn recorded_effect(held: record.rows.Recorded<Option<record.tables.domains.intelligence.OperativeEffect>>, absent: str) -> view record.tables.domains.intelligence.OperativeEffect from { held } fails { content.Refused } {
+    let .Some(told) = told_in(held) else { fail refused(absent) }
+    let .Some(own) = map.cards.there_in(told) else { fail refused(absent) }
+    own
+}
+/// A look at a field that older recordings lack.
+fn told_in<T>(held: record.rows.Recorded<T>) -> Option<view T> from { held } { match held { .Value(own) => .Some(own), .NotRecorded => .None } }
+priv const NO_MODIFIERS: str = "operative mission modifier operands were not captured"
+priv fn Mission.modifier(own: Mission, at: u64) -> i64 fails { content.Refused } {
+    let effect = own.effect(NO_MODIFIERS)?
+    if at >= effect.modifiers.len() { fail refused(NO_MODIFIERS) }
+    effect.modifiers[at].value
+}
+
+/// What an operative adds, and by what it was multiplied.
+@derive(Copy)
+struct Contribution { value: [i64; 2], defense: i64, coverage: i64, stacking: i64, is_binary: bool }
+priv fn Contribution.whole(is_binary: bool) -> Contribution {
+    let unit = if is_binary { UNIT } else { ONE }
+    Contribution { value: [0, 0], defense: unit, coverage: unit, stacking: unit, is_binary }
+}
+/// A product in fifteen binary places.
+@overflow(wrap)
+priv fn binary_times(a: i64, b: i64) -> i64 { a * b >> 15 }
+priv fn to_binary(value: i64) -> i64 { record.tables.base.fixed5_to_q15(value) }
+priv fn Contribution.told(own: Contribution, at: u64) -> i64 { if own.is_binary { record.tables.base.q15_to_fixed5(own.value[at]) } else { own.value[at] } }
+
+/// All that a card of a mission looks at more than once.
+priv struct MissionRows { words: IntelDesk, rules: MissionRules, missions: Vec<record.tables.domains.intelligence.OperativeMissionRow> }
+
+/// How much of the target's country the network covers that a mission works through. None: there is no network.
+priv fn MissionRows.coverage(rows: MissionRows, mut pen: RaidPen, mission: Mission) -> Option<i64> fails { content.Refused } {
+    let words = rows.words
+    let owner = map.cards.present(words.slot(mut pen, mission.row.owner_country), "network owner link unavailable")?
+    let target = map.cards.present(words.slot(mut pen, mission.target), "network target link unavailable")?
+    let networks: Vec<record.tables.domains.intelligence.IntelNetworkRow> = words.own.desk.all()?
+    let .Some(at) = networks.find_index({ row => row.state_id == mission.state && words.slot(mut pen, row.owner_country) == .Some(owner) && words.slot(mut pen, row.target_country) == .Some(target) }) else { return .None }
+    if networks[at].subnetwork_selector < 0 { return .None }
+    let part = networks[at].subnetwork_selector.to_u32()
+    // Of several rows of a kind the last counts.
+    let found: [Option<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow>; 3] = [.None, .None, .None]
+    for row in words.own.desk.all<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow>()? {
+        if row.kind < 8 || row.kind > 10 || row.subnetwork != part || words.slot(mut pen, row.owner) != .Some(owner) || words.slot(mut pen, row.target) != .Some(target) { continue }
+        found[(row.kind - 8).to_u64()] = .Some(row)
+    }
+    let (.Some(covered), .Some(total), .Some(sums)) = (found[0], found[1], found[2]) else { fail refused("subnetwork coverage operands unavailable") }
+    .Some(covered_share([covered.count_a, covered.count_b, covered.count_c], [total.count_a, total.count_b, total.count_c], [sums.first, sums.second], rows.rules.coverage))
+}
+/// The share of a country that a network covers. `counts` and `totals` are its cores, the states that the target holds, and what they are worth;
+/// `sums` how strong the network is in the held states and in the cores together.
+@overflow(wrap)
+fn covered_share(counts: [i32; 3], totals: [i32; 3], sums: [i64; 2], weights: [i64; 3]) -> i64 {
+    let controlled = quotient(sums[0], (counts[1] * 100).to_i64() * ONE)
+    let cores = quotient(sums[1], (counts[0] * 100).to_i64() * ONE)
+    let value: i64 = 0
+    for own in 0u64..3 {
+        let share = quotient(times(counts[own].to_i64() * ONE, weights[own]), totals[own].to_i64() * ONE)
+        value = value + times(share, if own == 0 { cores } else { controlled })
+    }
+    std.num.clamp(value, 0, ONE)
+}
+priv fn quotient(a: i64, b: i64) -> i64 { if b == 0 { 0 } else { share_of(a, b) ?? 0xffff_ffff } }
+
+/// What an operative would add alone.
+@overflow(wrap)
+priv fn MissionRows.alone(rows: MissionRows, mut pen: RaidPen, mission: Mission) -> Contribution fails { content.Refused } {
+    let (words, rules) = (rows.words, rows.rules)
+    let out = Contribution.whole(mission.variant == DIPLOMATIC_PRESSURE || mission.variant == PROPAGANDA)
+    let modifier = mission.modifier(0)?
+    match mission.variant {
+        1 => {
+            let scale = mission.effect("network gain multiplier unavailable")?.network_gain_scale
+            let gain = std.num.max(times(rules.network[0] * scale.to_i64() + modifier, ONE + mission.modifier(1)?), 0)
+            out.value[0] = if rules.network[1] < 0 { gain } else { std.num.min(gain, rules.network[1]) }
+        }
+        3 => {
+            let guards = words.counter()?
+            out.value[0] = times(guards.operative_base + modifier, ONE + guards.foreign_agent)
+        }
+        4 => {
+            let base = map.cards.lent(words.rules.root_out)?.to_owned()
+            out.value[0] = std.num.max(times(base[0], ONE + modifier), 0)
+        }
+        6 => { out.value[0] = std.num.max(times(rules.trade[0], ONE + modifier), 0) }
+        7 => for own in 0u64..2 { out.value[own] = std.num.max(binary_times(to_binary(ONE + modifier), to_binary(rules.diplomacy[own])), 0) }
+        5 | 8 => {
+            let target = map.cards.present(words.slot(mut pen, mission.target), "mission target country link unavailable")?
+            let defense: Option<i64> = .None
+            for row in words.own.desk.all<record.tables.domains.intelligence.IntelligenceAgencyRow>()? { if words.slot(mut pen, row.country) == .Some(target) { defense = .Some(row.defense_raw) } }
+            let guarded = map.cards.present(defense, "mission target agency defense unavailable")?
+            let covered = rows.coverage(mut pen, mission)?
+            if mission.variant == BOOST_IDEOLOGY {
+                let .Some(share) = covered else { return out }
+                out.coverage = times(share, rules.ideology[1])
+                let divisor = ONE + times(guarded, rules.ideology[2])
+                if divisor != 0 { out.defense = map.cards.present(share_of(ONE, divisor), "ideology defense factor overflow")? }
+                out.value[0] = std.num.max(times(times(times(rules.ideology[0], ONE + modifier), out.coverage), out.defense), 0)
+            } else {
+                out.coverage = binary_times(to_binary(covered ?? 0), to_binary(rules.propaganda[1]))
+                let divisor = UNIT + binary_times(to_binary(guarded), to_binary(rules.propaganda[2]))
+                if divisor != 0 { out.defense = 0x4000_0000 / divisor }
+                let base = binary_times(to_binary(ONE + modifier), to_binary(rules.propaganda[0]))
+                let both = std.num.max(binary_times(binary_times(out.coverage, out.defense), base), 0)
+                out.value = [both, both]
+            }
+        }
+        _ => fail refused("operative mission has no daily contribution")
+    }
+    out
+}
+
+/// Who else is on the same mission. Each further operative adds less.
+priv fn MissionRows.fellows(rows: MissionRows, mut pen: RaidPen, mission: Mission, owner: u32, target: u32) -> Vec<Mission> from { rows, mission } fails { content.Refused } {
+    let words = rows.words
+    let listed: Vec<u64> = []
+    if mission.variant == BUILD_NETWORK || mission.variant == ROOT_OUT {
+        let holder: Option<u32> = .None
+        if mission.variant == BUILD_NETWORK {
+            let .Some(state) = words.own.hour.state_row(mission.state.to_u32()) else { fail refused("network state controller unavailable") }
+            holder = .Some(map.cards.present(words.slot(mut pen, state.controller), "network state controller link unavailable")?)
+        }
+        for at in 0..rows.missions.len() {
+            let row: view record.tables.domains.intelligence.OperativeMissionRow = rows.missions[at]
+            if row.assignment != AT_WORK || row.variant != .Some(mission.variant) || row.target_state != .Some(mission.state) || words.slot(mut pen, row.owner_country) != .Some(owner) { continue }
+            if mission.variant == BUILD_NETWORK && words.slot(mut pen, map.cards.present(row.target_country, "network mission target unavailable")?) != holder { continue }
+            listed.push(at)
+        }
+    } else if words.strategic(mut pen, target)? is .Some(held) {
+        let list: u64 = match mission.variant { 3 => 0, 5 => 1, 8 => 2, 6 => 3, 7 => 4, _ => fail refused("mission roster variant unsupported") }
+        match held.mission_rosters {
+            .NotRecorded => fail refused("target's retained mission rosters were not recorded")
+            .Value(.None) => fail refused("target's retained mission rosters unavailable")
+            .Value(.Some(rosters)) => for id in rosters[list] {
+                if id == 0 { continue }
+                let last: Option<u64> = .None
+                for at in 0..rows.missions.len() { if rows.missions[at].id == id { last = .Some(at) } }
+                let at = map.cards.present(last, "retained mission roster references an operative absent from the acquired agency roster")?
+                if rows.missions[at].variant != .Some(mission.variant) { continue }
+                if words.slot(mut pen, map.cards.present(rows.missions[at].target_country, "retained mission target unavailable")?) == .Some(target) { listed.push(at) }
+            }
+        }
+    }
+    let out: Vec<Mission> = [mission]
+    for at in listed {
+        let other = Mission.of(rows.missions[at], false)?
+        if other.row.id == mission.row.id || out.any({ own => own.row.id == other.row.id }) { continue }
+        let counts_all = mission.variant == COUNTER_INTELLIGENCE || mission.variant == BOOST_IDEOLOGY
+        if !counts_all && words.slot(mut pen, other.row.owner_country) != .Some(owner) { continue }
+        if mission.variant == BOOST_IDEOLOGY && !content.parser.same_word(other.ideology(), mission.ideology()) { continue }
+        out.push(other)
+    }
+    out
+}
+priv fn MissionRows.stacking(rows: MissionRows, variant: u32) -> i64 fails { content.Refused } {
+    match variant {
+        1 => rows.rules.network[2]
+        3 => rows.words.counter()?.stacking
+        4 => {
+            let rule = map.cards.lent(rows.words.rules.root_out)?.to_owned()
+            rule[1]
+        }
+        5 => rows.rules.ideology[3]
+        6 => rows.rules.trade[1]
+        7 => rows.rules.diplomacy[2]
+        8 => rows.rules.propaganda[3]
+        _ => fail refused("mission stacking factor unavailable")
+    }
+}
+/// What an operative adds beside the others on the same mission.
+priv fn MissionRows.stacked(rows: MissionRows, mut pen: RaidPen, mission: Mission) -> Contribution fails { content.Refused } {
+    let is_binary = mission.variant == DIPLOMATIC_PRESSURE
+    if (is_binary || mission.variant == COUNTER_INTELLIGENCE || mission.variant == CONTROL_TRADE) && mission.effect("operative mission target state count unavailable")?.owned_states < 1 { return Contribution { stacking: 0, ..Contribution.whole(is_binary) } }
+    if mission.variant == BOOST_IDEOLOGY && rows.coverage(mut pen, mission)? is .None { return Contribution { value: [0, 0], defense: 0, coverage: 0, stacking: 0, is_binary: false } }
+    let owner = map.cards.present(rows.words.slot(mut pen, mission.row.owner_country), "operative owner country link unavailable")?
+    let target = map.cards.present(rows.words.slot(mut pen, mission.target), "mission target country link unavailable")?
+    let fellows = rows.fellows(mut pen, mission, owner, target)?
+    let factor = rows.stacking(mission.variant)?
+    let parts: Vec<(u64, Contribution)> = []
+    for own in fellows { parts.push((own.row.id, rows.alone(mut pen, own)?)) }
+    stack_up(parts, mission.row.id, factor)
+}
+/// The part of one operative among several: the best counts whole, each one behind him by one factor more.
+fn stack_up(parts: [(u64, Contribution)], own: u64, factor: i64) -> Contribution {
+    let order: Vec<(u64, Contribution)> = parts.to_vec()
+    let out = Contribution.whole(false)
+    for part in parts { if part.0 == own { out = part.1 } }
+    for channel in 0u64..(if out.is_binary { 2 } else { 1 }) {
+        order.sort_by { a, b => b.1.value[channel].cmp(a.1.value[channel]).then(b.0.to_u32().cmp(a.0.to_u32())).then((b.0 >> 32).cmp(a.0 >> 32)) }
+        let weight = if out.is_binary { UNIT } else { ONE }
+        for part in order {
+            if part.0 == own {
+                out.value[channel] = if out.is_binary { binary_times(part.1.value[channel], weight) } else { times(part.1.value[channel], weight) }
+                out.stacking = weight
+                break
+            }
+            weight = if out.is_binary { binary_times(weight, to_binary(factor)) } else { times(weight, factor) }
+        }
+    }
+    out
+}
+
+/// Where an operative's number comes from: what everybody has, and every modifier with its sources.
+priv fn MissionRows.sources(rows: MissionRows, mission: Mission, base: i64, precision: i32, is_negative: bool) -> str fails { content.Refused } {
+    let words = rows.words
+    let out = ""
+    if base != 0 {
+        let value = if is_negative { 0i64.wrapping_sub(base) } else { base }
+        let is_percent = mission.variant == ROOT_OUT || mission.variant == PROPAGANDA || (mission.variant == DIPLOMATIC_PRESSURE && is_negative)
+        let number = if is_percent { game.values.fixed5.fixed5_percent(value, if mission.variant == ROOT_OUT { 0 } else { precision }, true) } else { game.values.fixed5.fixed5_to_string(value, precision) }
+        out = "${words.own.plain("STAT_BASE_VALUE")?}${coloured(if value == 0 { "Y" } else if (value > 0) != is_negative { "G" } else { "R" }, number)}\n"
+    }
+    let effect = mission.effect("operative modifier sources were not captured")?
+    words.own.desk.whole(.ModifierDefinitions)?
+    for modifier in effect.modifiers {
+        let definition: record.tables.domains.politics.ModifierDefinitionRow = words.own.desk.row(modifier.key.to_u64(), "operative modifier definition unavailable")?
+        let .Some(trees) = map.cards.there_in(modifier.sources) else { fail refused("operative modifier source certificate unavailable") }
+        for at in 0u64..3 { if !trees[at].is_empty() { out = "$out${words.breakdown(definition, trees[at], "operative modifier")?}" } }
+    }
+    out
+}
+/// By what an operative's number was multiplied. Empty when by nothing.
+priv fn IntelDesk.scaled_text(words: IntelDesk, own: Contribution) -> str fails { content.Refused } {
+    let unit = if own.is_binary { UNIT } else { ONE }
+    let factors: [(str, i64); 3] = [("MODIFIER_TARGET_INTELLIGENCE_DEFENSE", own.defense), ("MODIFIER_OPERATIVE_STACKING_FACTOR", own.stacking), ("MODIFIER_NATIONAL_COVERAGE_FACTOR", own.coverage)]
+    let (changed, together) = (0u64, unit)
+    for factor in factors {
+        if factor.1 != unit { changed += 1 }
+        together = if own.is_binary { binary_times(together, factor.1) } else { times(together, factor.1) }
+    }
+    if changed == 0 { return "" }
+    let header = if changed == 1 { words.own.plain("MODIFIER_SCALED_BY")? } else { words.own.say("MODIFIER_SCALED_BY", [("VALUE", .Text(own.percent(together)))])? }
+    let out = coloured("H", header)
+    for factor in factors { if factor.1 != unit { out = "${map.base.with_newlines(out, 1)}${words.own.say(factor.0, [("VALUE", .Text(own.percent(factor.1)))])?}" } }
+    map.base.with_newlines(out, 1)
+}
+priv fn Contribution.percent(own: Contribution, value: i64) -> str { coloured("Y", game.values.fixed5.fixed5_percent(if own.is_binary { record.tables.base.q15_to_fixed5(value) } else { value }, 0, true)) }
+
+/// A paragraph of the card: a headline with a number, and below it where that comes from.
+priv fn IntelDesk.paragraph(words: IntelDesk, text: str, key: str, argument: str, value: i64, source: str) -> str fails { content.Refused } {
+    let head = coloured("H", words.own.say(key, [(argument.clone(), .Fixed5(value))])?)
+    "${map.base.with_newlines("${map.base.with_newlines(text, 2)}$head", 1)}$source"
+}
+
+/// What the operative does and what comes of it, a day at a time.
+fn IntelDesk.mission_text(words: IntelDesk, mut pen: RaidPen, row: record.tables.domains.intelligence.OperativeMissionRow) -> str fails { content.Refused } {
+    let mission = Mission.of(row, row.assignment != AT_WORK)?
+    let country = map.cards.present(words.slot(mut pen, mission.target), "mission target country link unavailable")?
+    let literal = map.cards.present(words.own.hour.given.world.tag(mut pen.e.notes, country), "mission target tag unavailable")?
+    let flag = "${map.cards.FLAG}${std.text.from_utf8_lossy(literal)}"
+    if mission.variant == QUIET_NETWORK { return words.headline(mut pen, mission, country, flag, [0, 0])? }
+    let rules = worded_file(try MissionRules.read(words.own.desk.basis().rules))
+    let rows = MissionRows { words, rules: map.cards.answered(rules)?, missions: words.own.desk.all()? }
+    let own = rows.stacked(mut pen, mission)?
+    let told: [i64; 2] = [own.told(0), own.told(1)]
+    let out = words.headline(mut pen, mission, country, flag, told)?
+    match mission.variant {
+        1 => {
+            let base = rows.rules.network[0].wrapping_mul(mission.effect("network gain multiplier unavailable")?.network_gain_scale.to_i64())
+            out = words.paragraph(out, "OPERATIVE_INTEL_NETWORK_GAIN", "GAIN", told[0], rows.sources(mission, base, 1, false)?)?
+        }
+        3 => {
+            let guards = words.counter()?
+            let source = rows.sources(mission, guards.operative_base, 2, false)?
+            if guards.foreign_agent != 0 { source = "$source${words.own.plain("MODIFIER_OPERATING_IN_FOREIGN_COUNTRY")?}${coloured("Y", game.values.fixed5.fixed5_percent(ONE.wrapping_add(guards.foreign_agent), 2, true))}\n" }
+            out = words.paragraph(out, "OPERATIVE_INTELLIGENCE_AGENCY_DEFENSE", "DEFENSE", told[0], source)?
+        }
+        4 => {
+            let base = map.cards.lent(words.rules.root_out)?.to_owned()
+            out = words.paragraph(out, "OPERATIVE_MISSION_ROOT_OUT_RESISTANCE_EFFORT", "VALUE", told[0], rows.sources(mission, base[0], 2, false)?)?
+        }
+        5 => { out = words.paragraph(out, "OPERATIVE_MISSION_PROPAGANDA_EFFORT", "VALUE", told[0], rows.sources(mission, rows.rules.ideology[0], 2, false)?)? }
+        6 => { out = "${map.base.with_newlines(out, 2)}${rows.sources(mission, rows.rules.trade[0], 2, false)?}" }
+        7 => {
+            let bases: [i64; 2] = [record.tables.base.q15_to_fixed5(to_binary(rows.rules.diplomacy[0])), record.tables.base.q15_to_fixed5(to_binary(rows.rules.diplomacy[1]))]
+            out = words.paragraph(out, "DIPLOMATIC_PRESSURE_OPINION_REQUIREMENTS_DRIFT", "DRIFT", told[0], rows.sources(mission, bases[0], 2, false)?)?
+            out = words.paragraph(out, "DIPLOMATIC_PRESSURE_TENSION_REQUIREMENTS_DRIFT", "DRIFT", told[1], rows.sources(mission, bases[1], 1, true)?)?
+        }
+        _ => {
+            let source = rows.sources(mission, record.tables.base.q15_to_fixed5(to_binary(rows.rules.propaganda[0])), 2, true)?
+            out = words.paragraph(out, "OPERATIVE_MISSION_PROPAGANDA_STABILITY_DRIFT", "DRIFT", told[0], source)?
+            out = words.paragraph(out, "OPERATIVE_MISSION_PROPAGANDA_WAR_SUPPORT_DRIFT", "DRIFT", told[1], source)?
+        }
+    }
+    out = "${map.base.with_newlines(out, if mission.variant == PROPAGANDA || mission.variant == DIPLOMATIC_PRESSURE { 2 } else { 1 })}${words.scaled_text(own)?}"
+    if mission.variant == CONTROL_TRADE { out = "${map.base.with_newlines(out, 2)}${words.trade_text(mut pen, mission, country, rows.rules.trade[2])?}" }
+    if mission.variant == ROOT_OUT {
+        out = map.base.with_newlines("${map.base.with_newlines(out, 2)}${words.own.plain("OPERATIVE_MISSION_ROOT_OUT_RESISTANCE_STATE_MODIFIER")?}", 1)
+        out = "$out${pen.voice.static_modifiers(words.own.desk, "root_out_resistance_mission_modifier", "  ", told[0])?}"
+    }
+    out
+}
+/// The first lines: the mission and the country or state that it is about.
+priv fn IntelDesk.headline(words: IntelDesk, mut pen: RaidPen, mission: Mission, country: u32, flag: str, value: [i64; 2]) -> str fails { content.Refused } {
+    let texts = words.own.desk.spoken()?
+    let definite = texts.country_name(mut pen.voice.speaker, country, true)?
+    match mission.variant {
+        1 | 2 => {
+            let state = words.own.state_name(map.cards.present(mission.state_number(), "mission target state unavailable")?)?
+            words.own.say(if mission.variant == BUILD_NETWORK { "OPERATIVE_MISSION_BUILD_INTEL_NETWORK_TT" } else { "OPERATIVE_MISSION_QUIET_INTEL_NETWORK_TT" }, [("STATE", .Text(state)), ("COUNTRY_DEF", .Text(definite)), ("FLAG", .Text(flag.clone()))])?
+        }
+        3 => words.own.plain("OPERATIVE_MISSION_COUNTER_INTELLIGENCE_TT")?
+        4 => {
+            let state = words.own.state_name(map.cards.present(mission.state_number(), "mission target state unavailable")?)?
+            let adjective = texts.country_adjective(mut pen.voice.speaker, country)?
+            words.own.say("OPERATIVE_MISSION_ROOT_OUT_RESISTANCE_TT", [("STATE", .Text(state)), ("COUNTRY_ADJ", .Text(adjective)), ("FLAG", .Text(flag.clone()))])?
+        }
+        6 => {
+            let adjective = texts.country_adjective(mut pen.voice.speaker, country)?
+            words.own.say("OPERATIVE_MISSION_CONTROL_TRADE_TT", [("COUNTRY_ADJ", .Text(adjective)), ("FLAG", .Text(flag.clone())), ("VALUE", .Fixed5(value[0]))])?
+        }
+        5 => {
+            let ideology = words.own.plain(std.text.from_utf8_slice(mission.ideology()) catch { std.Malformed { .. } => fail refused("mission ideology token is not UTF-8") })?
+            let name = texts.country_name(mut pen.voice.speaker, country, false)?
+            words.own.say("OPERATIVE_MISSION_BOOST_IDEOLOGY_TT", [("IDEOLOGY", .Text(ideology)), ("COUNTRY", .Text("$flag $name")), ("VALUE", .Fixed5(value[0]))])?
+        }
+        7 => words.own.say("OPERATIVE_MISSION_DIPLOMATIC_PRESSURE_TT", [("COUNTRY_DEF", .Text(definite)), ("FLAG", .Text(flag.clone()))])?
+        8 => words.own.say("OPERATIVE_MISSION_PROPAGANDA_TT", [("COUNTRY_DEF", .Text(definite)), ("FLAG", .Text(flag.clone())), ("STABILITY", .Fixed5(value[0])), ("WAR_SUPPORT", .Fixed5(value[1]))])?
+        _ => fail refused("unsupported operative mission tooltip")
+    }
+}
+priv fn Mission.state_number(own: Mission) -> Option<u32> { if own.state > 0 { .Some(own.state.to_u32()) } else { .None } }
+/// How far the influence on a country's trade has come.
+priv fn IntelDesk.trade_text(words: IntelDesk, mut pen: RaidPen, mission: Mission, country: u32, most: i64) -> str fails { content.Refused } {
+    let held = map.cards.present(words.strategic(mut pen, country)?, "control trade target strategic operative unavailable")?
+    let owner = map.cards.present(words.slot(mut pen, mission.row.owner_country), "control trade owner link unavailable")?
+    let current: i64 = 0
+    if held.trade_influence.find_index({ one => words.slot(mut pen, one.owner) == .Some(owner) }) is .Some(at) { current = held.trade_influence[at].value }
+    let effective = map.cards.present(mission.effect("current trade opinion was not captured")?.trade_opinion, "current trade opinion was not captured")?
+    words.own.say("OPERATIVE_MISSION_CONTROL_TRADE_PROGRESS", [("CURRENT", .Fixed5(current)), ("MAX", .Fixed5(most)), ("EFFECTIVE", .Fixed5(effective))])?
+}

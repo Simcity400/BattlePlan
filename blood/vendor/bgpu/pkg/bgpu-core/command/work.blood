@@ -52,6 +52,8 @@ struct CommandBuffer {
     error: Option<CommandEncoderError> = .None
     /// What to map once it is submitted.
     maps: Vec<DeferredMap> = []
+    /// It stands for a copy of a kept list, and has nothing of its own.
+    kept: Lent = Lent {}
 }
 
 fn State.new_work(mut s: State, encoder: u32, move label: str) -> Vec<Work> {
@@ -77,6 +79,8 @@ priv fn Work.clear(mut w: Work) {
     w.buffer_inits.clear()
     w.memory.actions.clear()
     w.memory.discards.clear()
+    w.memory.keeps_all = false
+    w.memory.groups.clear()
     w.query_writes.clear()
     w.resolves.clear()
     w.debug_depth = 0

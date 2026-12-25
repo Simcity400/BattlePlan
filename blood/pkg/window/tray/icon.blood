@@ -33,7 +33,7 @@ const SHOWS_TIP: u32 = 0x80
 
 /// Puts the icon up. The number that finds it again.
 pub fn open(move look: Look, move told: std.sync.Sink<window.Told>) -> u64 needs { window.System } fails { window.Failed } {
-    let at = window.win32.open_window(look.class, window.Callbacks.tray(), 0x80, 0x8000_0000, 0)
+    let at = window.win32.open_window(look.class, .Some(own_title()), window.Callbacks.tray(), 0x80, 0x8000_0000, 0)
     let icon = Icon {
         told: move told, window: at, icon: make_icon(look.icon), look: move look
         created: window.win32.Win32.message_named(window.win32.wide("TaskbarCreated"))
@@ -120,6 +120,16 @@ pub fn notify(number: u64, title: str, text: str) needs { window.win32.Win32 } f
     fill(mut shown.info, text)
     shown.info_flags = 3
     if window.win32.Win32.notify_icon(MODIFY, mut shown) == 0 { fail window.Failed { why: window.win32.error() } }
+}
+
+/// The title of the window behind the icon. It names this program and no other that runs, so that any thread finds the icon by it.
+priv fn own_title() -> str needs { window.win32.Win32 } { "The icon of program ${window.win32.Win32.process_id()}" }
+
+/// Where this program's icon lies. Nothing without an icon, and nothing while Windows shows it to nobody. From any thread, some tenths of a millisecond.
+pub fn icon_area() -> Option<window.Area> needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return .None }
+    let at = window.win32.Win32.find_window(.None, .Some(window.win32.wide(own_title())))
+    if at == 0 { .None } else { place_of(at) }
 }
 
 priv fn place_of(at: u64) -> Option<window.Area> needs { window.win32.Win32 } {

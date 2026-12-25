@@ -1,0 +1,334 @@
+/// Effects on generals, admirals and operatives, and on the divisions that they lead.
+namespace script.effects
+
+/// Who comes into being: a field marshal (0), a general (1), an admiral (2) or an operative (3).
+priv fn creation_key(category: i32) -> Option<str> {
+    match category {
+        0 => .Some("EFFECT_CREATE_FM_LEADER")
+        1 => .Some("EFFECT_CREATE_CC_LEADER")
+        2 => .Some("EFFECT_CREATE_NAVY_LEADER")
+        3 => .Some("EFFECT_CREATE_OPERATIVE_LEADER")
+        _ => .None
+    }
+}
+/// The first place on a list of the country's characters with this token. A place without a character has the token 0.
+priv fn Telling.listed_member(telling: Telling, mut w: Work, list: [record.tables.domains.intelligence.CountryCharacterRow], country: u32, token: i32) -> Option<u32> fails { content.Refused } {
+    telling.whole(mut w, .Characters)?
+    let people = telling.texts.rows().characters
+    let first: Option<(u32, Option<u32>)> = .None
+    for row in list {
+        let .Some(owner) = telling.slot(mut w, row.country) else { fail refused("country links lacks character roster country ${row.country}") }
+        if owner != country { continue }
+        let own: i32 = 0
+        if row.character is .Some(id) {
+            let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country character roster references missing character $id") }
+            own = people[at].name_token_id
+        }
+        if own != token { continue }
+        if first is .Some(known) && known.0 <= row.ordinal { continue }
+        first = .Some((row.ordinal, row.character))
+    }
+    if first is .Some(found) { found.1 } else { .None }
+}
+
+/// A character gets a command.
+fn Telling.add_command(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, category: i32) -> str fails { content.Refused } {
+    let .Some(who) = telling.character_target(mut w, copied_field(children(item) ?? [], "character"), scopes)? else { return "" }
+    telling.native(mut w, creation_key(category) ?? "", [("NAME", .Text(telling.character_name(who)?))], scopes, true)?
+}
+/// The older effects that make a commander out of nothing.
+fn Telling.create_commander(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, category: i32) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let name = ""
+    if field(fields, "name") is .Some(own) { name = own.value.read_str() catch { why => fail not_text(why) } }
+    if name.is_empty() {
+        let country = current_country(scopes)?
+        telling.whole(mut w, .CountryCharacters)?
+        let list = telling.texts.rows().country_characters
+        let id: i32 = if scalar_field(fields, "id") is .Some(value) { integer(value) } else { 0 }
+        let found = telling.listed_member(mut w, list, country, id)?
+        if found is .None { found = telling.unnamed_member(mut w, list, country)? }
+        if found is .Some(own) && telling.character_row(mut w, own)? is .Some(who) { name = telling.character_name(who)? }
+    }
+    telling.native(mut w, creation_key(category) ?? "", [("NAME", .Text(name))], scopes, true)?
+}
+/// The first of the country's characters whose token has nothing behind the country's tag.
+priv fn Telling.unnamed_member(telling: Telling, mut w: Work, list: [record.tables.domains.intelligence.CountryCharacterRow], country: u32) -> Option<u32> fails { content.Refused } {
+    let token = "${telling.tag(mut w, country)?}_"
+    let people = telling.texts.rows().characters
+    let first: Option<(u32, u32)> = .None
+    for row in list {
+        let .Some(owner) = telling.slot(mut w, row.country) else { fail refused("character roster country is not recorded") }
+        if owner != country { continue }
+        let .Some(id) = row.character else { continue }
+        let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country characters references missing character $id") }
+        if lossy(people[at].token) != token { continue }
+        if first is .Some(known) && known.0 <= row.ordinal { continue }
+        first = .Some((row.ordinal, id))
+    }
+    if first is .Some(found) { .Some(found.1) } else { .None }
+}
+fn Telling.create_operative(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.localised(mut w, text_field(children(item) ?? [], "name") ?? [], [], scopes, false)?
+    telling.native(mut w, "EFFECT_CREATE_OPERATIVE_LEADER", [("NAME", .Text(name))], scopes, true)?
+}
+/// `show_unit_leaders_tooltip`: a commander of the country by his token.
+fn Telling.show_commander(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(operand) = item.value.scalar() else { fail refused("unit leader tooltip token is not scalar") }
+    let country = current_country(scopes)?
+    let .Some(token) = telling.token_of(mut w, content.parser.c_string(operand))? else { return "" }
+    let rows = telling.texts.rows()
+    telling.whole(mut w, .CountryCharacters)?
+    let found = telling.listed_member(mut w, rows.country_characters, country, token.to_i32())?
+    if found is .None {
+        telling.whole(mut w, .CountryRetiredCharacters)?
+        found = telling.listed_member(mut w, rows.country_retired_characters, country, token.to_i32())?
+    }
+    let .Some(id) = found else { return "" }
+    let .Some(who) = telling.character_row(mut w, id)? else { return "" }
+    if who.token.is_empty() { return "" }
+    let .Some(commander) = telling.commander_of(mut w, id)? else { return "" }
+    let .Some(key) = creation_key(telling.category(commander)) else { return "" }
+    let name = telling.commander_name(mut w, commander)?
+    let text = telling.native(mut w, key, [("NAME", .Text(name))], scopes, false)?
+    newline(mut text)
+    text
+}
+/// A general becomes a field marshal, or a field marshal a general.
+fn Telling.change_rank(telling: Telling, mut w: Work, scopes: script.triggers.Scopes, promote: bool) -> str fails { content.Refused } {
+    let .Some(who) = telling.commander(mut w, scopes.this)? else { return "" }
+    if telling.category(who) != (if promote { 1 } else { 0 }) { return "" }
+    telling.native_line(mut w, if promote { "EFFECT_PROMOTE_LEADER" } else { "EFFECT_DEMOTE_LEADER" }, [], scopes, false)?
+}
+fn Telling.remove_commander(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let id: i32 = if item.value.scalar() is .Some(value) { integer(value) } else { 0 }
+    let found: Option<Commander> = .None
+    if id > 0 {
+        let .Some(who) = telling.character_row(mut w, id.to_u32())? else { return "" }
+        found = telling.commander_of(mut w, who.id)?
+    } else { found = telling.commander(mut w, scopes.this)? }
+    let .Some(who) = found else { return "" }
+    let key = match telling.category(who) {
+        0 => "EFFECT_REMOVE_FM_LEADER"
+        1 => "EFFECT_REMOVE_CC_LEADER"
+        2 => "EFFECT_REMOVE_NAVY_LEADER"
+        3 => {
+            let codename = telling.codename(mut w, who)?
+            let name = telling.commander_name(mut w, who)?
+            return telling.native(mut w, "EFFECT_REMOVE_OPERATIVE_LEADER", [("CODENAME", .Text(codename)), ("NAME", .Text(name))], scopes, false)?
+        }
+        _ => return ""
+    }
+    let name = telling.commander_name(mut w, who)?
+    telling.native(mut w, key, [("NAME", .Text(name))], scopes, false)?
+}
+fn Telling.remove_command(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let operand: Option<Vec<u8>> = if is_person(scopes.this) { .None } else { copied(scalar_or(item, "character")) }
+    let .Some(character) = telling.character_target(mut w, operand, scopes)? else { return "" }
+    let .Some(who) = telling.commander_of(mut w, character.id)? else { return "" }
+    let title = match telling.category(who) {
+        0 => telling.native(mut w, "fm_leader", [], scopes, false)?
+        1 => telling.native(mut w, "cc_leader", [], scopes, false)?
+        2 => telling.native(mut w, "navy_leader", [], scopes, false)?
+        3 => {
+            let skill = telling.texts.given.world.character_skill(mut w.e.notes, character.id) catch { why => fail told(why) }
+            let key = "operative_skill_$skill"
+            telling.localised(mut w, if telling.texts.localisation.get(key) is .Some(_) { key } else { "OPERATIVE" }, [], scopes, false)?
+        }
+        _ => ""
+    }
+    telling.native(mut w, "EFFECT_REMOVE_UNIT_LEADER_ROLE", [("NAME", .Text(telling.character_name(character)?)), ("TITLE", .Text(title))], scopes, true)?
+}
+fn is_person(scope: script.triggers.Scope) -> bool { scope is .Character(_) | .Leader(_) | .CountryLeader { .. } }
+fn Telling.division_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.character_target(mut w, copied_field(children(item) ?? [], "character"), scopes)? else { return "" }
+    telling.native(mut w, "EFFECT_ADD_RANDOM_UNIT_TRAIT", [("NAME", .Text(telling.character_name(who)?))], scopes, true)?
+}
+
+/// The division whose scope it is, if it exists. Nothing: it is none.
+fn Telling.division(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<u64> fails { content.Refused } {
+    let .Unit(reference) = scopes.this else { return .None }
+    if reference == 0 { return .None }
+    let _ = telling.texts.given.world.unit(mut w.e.notes, reference) catch { why => fail told(why) }
+    .Some(reference)
+}
+fn Telling.division_experience(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if telling.division(mut w, scopes)? is .None { return "" }
+    let amount = telling.scoped_value(mut w, item.value.scalar() ?? b"", scopes)?
+    telling.native(mut w, "ADD_DIVISIONAL_COMMANDER_XP", [("VAL", .Fixed5(amount))], scopes, false)?
+}
+fn Telling.division_history(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(reference) = telling.division(mut w, scopes)? else { return "" }
+    let name = telling.unit_name(mut w, reference)?
+    telling.native(mut w, "EFFECT_ADD_HISTORY_ENTRY_UNIT_EFFECT", [("UNIT", .Text(name))], scopes, false)?
+}
+fn Telling.division_medal(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(reference) = telling.division(mut w, scopes)? else { return "" }
+    let name = telling.unit_name(mut w, reference)?
+    telling.native(mut w, "ADD_UNIT_MEDAL_DIV_EFFECT", [("DIV", .Text(name))], scopes, false)?
+}
+fn Telling.raid_history(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Raid(reference) = scopes.this else { return "" }
+    if reference == 0 { return "" }
+    let world = telling.texts.given.world
+    let raid = world.raid(mut w.e.notes, reference) catch { why => fail told(why) }
+    let on_land = false
+    if raid.unit != 0 {
+        if world.rows.state(.Divisions).refusal(.Divisions, world.hour()) is .Some(why) {
+            // Without the divisions only a raid by air can be named.
+            if (try script.texts.units.raid_wing_name(world, raid.air_wing)) is .Err(_) { fail refused(why.clone()) }
+        } else { on_land = script.triggers.at_key(world.rows.divisions, uint.U128.from_u64(raid.unit)) is .Some(_) }
+    }
+    let name = if on_land { telling.unit_name(mut w, raid.unit)? } else if raid.air_wing != 0 { telling.unit_name(mut w, raid.air_wing)? } else { "" }
+    telling.native_line(mut w, "EFFECT_ADD_RAID_HISTORY_ENTRY_UNIT_EFFECT", [("NAME", .Text(name))], scopes, false)?
+}
+
+/// What somebody does to an operative.
+@derive(Copy, Eq)
+enum OperativeAct { Captured, Killed, Turned }
+fn Telling.operative_act(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, act: OperativeAct) -> str fails { content.Refused } {
+    let (by, key, argument) = match act {
+        .Captured => ("captured_by", "EFFECT_CAPTURE_OPERATIVE", "CAPTURED_BY")
+        .Killed => ("killed_by", "EFFECT_KILL_OPERATIVE", "KILLED_BY")
+        .Turned => ("turned_by", "EFFECT_TURN_OPERATIVE", "TURNED_BY")
+    }
+    let fields = children(item) ?? []
+    let person = is_person(scopes.this)
+    // A single value is the operative, or in an operative's own scope the country.
+    let who = copied_field(fields, "operative")
+    if who is .None && !person { who = copied(item.value.scalar()) }
+    let whose = copied_field(fields, by)
+    if whose is .None && person { whose = copied(item.value.scalar()) }
+    let found: Option<Commander> = .None
+    if telling.character_target(mut w, who, scopes)? is .Some(character) { found = telling.commander_of(mut w, character.id)? }
+    if found is .None { found = telling.commander(mut w, scopes.this)? }
+    let .Some(operative) = found else { return "" }
+    if telling.category(operative) != 3 { return "" }
+    let country: u32 = 0
+    if whose is .Some(operand) { country = telling.scoped_country(mut w, operand, scopes)? ?? 0 }
+    if country.to_i32() <= 0 { country = country_in(scopes.this) ?? 0 }
+    if country.to_i32() <= 0 { return "" }
+    let name = telling.commander_name(mut w, operative)?
+    let shown = telling.country_name(mut w, country, true)?
+    if act == .Captured { shown = script.texts.capital(shown) }
+    telling.native(mut w, key, [(argument, .Text(shown)), ("OPERATIVE", .Text(name))], scopes, true)?
+}
+fn Telling.free_operative(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let .Some(operand) = scalar_field(fields, "captured_by") else { return "" }
+    let capturer = telling.scoped_country(mut w, operand, scopes)? ?? 0
+    if capturer.to_i32() <= 0 { return "" }
+    let own = current_country(scopes)?
+    telling.whole(mut w, .CapturedOperativeReferences)?
+    let rows = telling.lent.operands.captured_operative_references
+    let holds = false
+    for at in telling.country_places(rows, capturer) {
+        let .Some(raw) = rows[at].owner else { continue }
+        let owner: u32 = 0
+        if raw != 0 {
+            let .Some(slot) = telling.slot(mut w, raw) else { fail refused("country links lacks captured-operative owner") }
+            owner = slot
+        }
+        if owner == own {
+            holds = true
+            break
+        }
+    }
+    if !holds { return "" }
+    let name = "\u{11}Y${telling.country_name(mut w, capturer, false)?}\u{11}!"
+    telling.native(mut w, if says_yes(fields, "all") { "EFFECT_FREE_RANDOM_OPERATIVE_ALL" } else { "EFFECT_FREE_RANDOM_OPERATIVE" }, [("COUNTRY", .Text(name))], scopes, true)?
+}
+/// An operative is hurt or hides for some days.
+fn Telling.operative_days(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, hurt: bool) -> str fails { content.Refused } {
+    let found = telling.commander(mut w, scopes.this)?
+    let operand = item.value.scalar() ?? b""
+    let days: i32 = 0
+    if content.parser.scan_i32(operand).stored() is .Some(whole) { days = whole } else { days = (telling.scoped_value(mut w, operand, scopes)? / 100_000).to_i32() }
+    if days <= 0 { return "" }
+    let .Some(who) = found else { return "" }
+    if telling.category(who) != 3 { return "" }
+    let codename = telling.codename(mut w, who)?
+    let name = telling.commander_name(mut w, who)?
+    let text = telling.native(mut w, if hurt { "EFFECT_HARM_OPERATIVE" } else { "EFFECT_FORCE_OPERATIVE_INTO_HIDING" }, [("NAME", .Text(name)), ("CODENAME", .Text(codename)), ("DAYS", .Int32(days))], scopes, true)?
+    if hurt { text.push("\n") }
+    text
+}
+
+/// The event's own words for what it does, if it has any.
+priv fn Telling.event_words(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let bytes = text_field(children(item) ?? [], "tooltip") ?? []
+    let own = content.parser.c_string(bytes)
+    if own.is_empty() { return .None }
+    let text = telling.expanded(mut w, utf8(own, "event tooltip is not UTF-8")?, scopes)?
+    text.push("\n")
+    .Some(text)
+}
+fn Telling.commander_event(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if telling.event_words(mut w, item, scopes)? is .Some(text) { return text }
+    let .Some(cursor) = scopes.cursor else { fail refused("unit_leader_event needs caller scope graph") }
+    let at = w.title_scope(cursor, .Country(0))?
+    let event = telling.event(mut w, scalar_or(item, "id") ?? b"")?
+    let title = telling.chosen_title(mut w, event, at)?
+    telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))], scopes, false)?
+}
+fn Telling.operative_event(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let event = telling.event(mut w, scalar_or(item, "id") ?? b"")?
+    if telling.event_words(mut w, item, scopes)? is .Some(text) { return text }
+    let at = telling.operative_event_scope(mut w, item, scopes)?
+    let title = telling.chosen_title(mut w, event, at)?
+    // The game gives the title under this name, which its text does not ask for.
+    telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EFFECT", .Text(title))], scopes, false)?
+}
+/// Whom the title of an operative's event is about, and from whom it comes.
+priv fn Telling.operative_event_scope(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> u64 fails { content.Refused } {
+    let at = w.push_scope(script.triggers.EventScope.of(.Country(0)))
+    let .Some(who) = telling.commander(mut w, scopes.this)? else { return at }
+    let .Some(cursor) = scopes.cursor else { fail refused("operative_leader_event needs caller scope graph") }
+    let own = w.event_scope(cursor, .Country(0))?
+    let rows = telling.texts.rows()
+    let (character, raw): (u32, u32) = match who {
+        .Direct(place) => (rows.unit_leaders[place].character_id, rows.unit_leaders[place].owner)
+        .Referenced(place) => {
+            let reference = rows.character_operatives[place].reference
+            let .Some(leader) = telling.leader_row(mut w, reference)? else { fail refused("referenced unit leader $reference character is unrecorded") }
+            (leader.character_id, rows.character_operatives[place].owner)
+        }
+    }
+    let owner: u32 = 0
+    if raw.to_i32() > 0 {
+        let .Some(slot) = telling.slot(mut w, raw) else { fail refused("country links lacks event caster owner") }
+        owner = slot
+    }
+    own.this = .Character(character)
+    own.r#from = .Scope(w.push_scope(script.triggers.EventScope.of(.Country(owner))))
+    let graph = w.take_graph()
+    graph.scopes[at] = own
+    w.put_graph(graph)
+    let fields = children(item) ?? []
+    for name in ["set_from", "set_from_from", "set_root"] {
+        if field(fields, name) is .None { continue }
+        // The game takes the ROOT from the field of the FROM.
+        let country: u32 = 0
+        if scalar_field(fields, if name == "set_root" { "set_from" } else { name }) is .Some(operand) { country = telling.scoped_country(mut w, operand, scopes)? ?? 0 }
+        let made = w.push_scope(script.triggers.EventScope.of(.Country(country)))
+        let changed = w.take_graph()
+        match name {
+            "set_from" => { changed.scopes[at].r#from = .Scope(made) }
+            "set_root" => { changed.scopes[at].root = .Scope(made) }
+            _ => if changed.scopes[at].r#from is .Scope(before) { changed.scopes[before].r#from = .Scope(made) }
+        }
+        w.put_graph(changed)
+    }
+    at
+}
+
+/// A peace with a country, or a conference with it.
+fn Telling.peace(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, conference: bool) -> str fails { content.Refused } {
+    let key = text_field(children(item) ?? [], "tooltip") ?? []
+    if !key.is_empty() { return telling.line(mut w, key, [], scopes, true)? }
+    let found: Option<u32> = .None
+    if scalar_or(item, "tag") is .Some(operand) { found = telling.scoped_country(mut w, operand, scopes)? } else if country_in(scopes.this) is .Some(own) && own > 0 { found = .Some(own) }
+    let .Some(country) = found else { return "" }
+    let name = telling.country_name(mut w, country, false)?
+    telling.native_line(mut w, if conference { "EFFECT_START_PEACE_CONFERENCE_WITH" } else { "EFFECT_WHITE_PEACE_WITH" }, [("COUNTRY", .Text(name))], scopes, true)?
+}

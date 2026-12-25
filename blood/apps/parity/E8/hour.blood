@@ -13,11 +13,12 @@ priv fn elements(list: engine.memory.List, stride: u64) -> Vec<u64> {
     found
 }
 
-fn push_hour(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+/// `holes` are given where a read outside the trace would end the comparison.
+fn push_hour(state: u64, holes: Option<view Holes>, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
     let seeds = divisions(state)
     say(mut out, "divisions", seeds.len())
     push_rules(state, mut out)
-    push_stores(state, mut out)
+    push_stores(state, holes, mut out)
     push_schools(state, mut out)
     push_roads(state, mut kept, mut out)
     push_careers(seeds, mut out)
@@ -47,7 +48,7 @@ fn push_rules(state: u64, mut out: str) needs { engine.memory.Game } {
     if read.is_ok() { say(mut out, "sound provinces", provinces) }
 }
 
-fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
+fn push_stores(state: u64, holes: Option<view Holes>, mut out: str) needs { engine.memory.Game } {
     let rows: Vec<engine.land.LogisticsStatusRow> = []
     let read = try engine.land.LogisticsStatus.walk(state, mut rows)
     say_rows(mut out, "store", read, rows)
@@ -74,8 +75,18 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
         }
     }
     let short: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
-    let walked = try engine.land.LogisticsStatusAvailability.walk(state, mut short)
-    say_rows(mut out, "short", walked, short)
+    // Rust refuses the table of all for the first country of which something can't be read, and the trace has nothing of those behind it.
+    let is_over: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let countries = engine.memory.Object<engine.world.GameState> { address: state }.list(engine.world.GameState.COUNTRIES, 8) ?? engine.memory.List {}
+    let walked: Result<Option<engine.land.LogisticsStatusAvailabilityLack>, engine.memory.Refused> = if holes is .Some(unanswered) {
+        provide { OverAtHole(is_over, countries.data, countries.count.to_u64() * 8, unanswered) } { try engine.land.LogisticsStatusAvailability.walk(state, mut short) }
+    } else { try engine.land.LogisticsStatusAvailability.walk(state, mut short) }
+    let whole: Result<(), engine.memory.Refused> = match walked {
+        .Ok(.None) => .Ok(())
+        .Ok(.Some(lack)) => .Err(engine.memory.Refused { why: lack.why.clone() })
+        .Err(refused) => .Err(refused.clone())
+    }
+    say_rows(mut out, "short", whole, short)
 }
 
 /// Where the record of today lies in a history of the stores.

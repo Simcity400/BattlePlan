@@ -1,7 +1,7 @@
 namespace exe.commands
 
 test "the native game hands over the object in another register, and forgets more after a call" {
-    // lea rsi, [rdi+24h]; add rdi, 28h; call; mov eax, [rsi+10h]; ret. The function that is called: mov eax, [rdi+8]; ret.
+    // Copies an inner address to rsi, advances rdi, calls a helper that loads a field from rdi, then loads a field from rsi and returns.
     let code: Vec<u8> = [0x48, 0x8d, 0x77, 0x24, 0x48, 0x83, 0xc7, 0x28, 0xe8, 0x04, 0, 0, 0, 0x8b, 0x46, 0x10, 0xc3, 0x8b, 0x47, 0x08, 0xc3]
     assert operand_offsets(exe.synthetic_elf.flat(code)?, 0, .RDI) == [0x24, 0x28, 0x30]
 }
@@ -54,4 +54,58 @@ test "a class is what its first bases are, up to the command base" {
 }
 test "a command has the name that recordings know" {
     assert native_name("N3map5CUnitE") == .Some("map::CUnit") && native_name("N3map5CListI5CUnitEE") == .Some("CList<>") && native_name("odd").is_none()
+}
+test "a missing native command or operand family is named when the catalog is checked" {
+    let kinds: Vec<Kind> = []
+    let vtable: u32 = 0x1000
+    for (name, count) in NATIVE_COMMANDS {
+        for _ in 0..count {
+            kinds.push(Kind { vtable, name: name.clone(), token: .Constant(1), target: .Unknown })
+            vtable += 8
+        }
+    }
+    let objects: Vec<(u32, u32)> = []
+    let obj_vt: u32 = 0x8000
+    for bit in 0..Object.COUNT {
+        for _ in 0..NATIVE_OBJECT_BITS[bit] {
+            if objects.len() == NATIVE_OBJECT_COUNT {
+                objects[0] = (objects[0].0, objects[0].1 | (1u32 << bit.to_u32()))
+            } else {
+                objects.push((obj_vt, 1u32 << bit.to_u32()))
+                obj_vt += 8
+            }
+        }
+    }
+    let full = CommandTables { kinds: move kinds, objects: move objects }
+    verify_native_catalog(full)?
+
+    let extra_kinds: Vec<Kind> = [Kind { vtable: k.vtable, name: k.name.clone(), token: k.token, target: k.target.clone() } for k in full.kinds]
+    extra_kinds.push(Kind { vtable: 0x7000, name: "CNewPatchCommand", token: .Constant(999), target: .Unknown })
+    verify_native_catalog(CommandTables { kinds: move extra_kinds, objects: full.objects.clone() })?
+
+    let missing_move: Vec<Kind> = [Kind { vtable: k.vtable, name: k.name.clone(), token: k.token, target: k.target.clone() } for k in full.kinds if k.name != "CMoveCommand"]
+    let without_move = CommandTables { kinds: move missing_move, objects: full.objects.clone() }
+    assert (if (try verify_native_catalog(without_move)) is .Err(refusal) { refusal.why.contains("CMoveCommand") && refusal.why.contains("461 of 462") } else { false })
+
+    let dropped_dup = false
+    let missing_dup: Vec<Kind> = []
+    for k in full.kinds {
+        if !dropped_dup && k.name == "CRaidInstanceCommand<>" {
+            dropped_dup = true
+            continue
+        }
+        missing_dup.push(Kind { vtable: k.vtable, name: k.name.clone(), token: k.token, target: k.target.clone() })
+    }
+    let without_dup = CommandTables { kinds: move missing_dup, objects: full.objects.clone() }
+    assert (if (try verify_native_catalog(without_dup)) is .Err(refusal) { refusal.why.contains("CRaidInstanceCommand<>") } else { false })
+
+    let short_objects = full.objects.clone()
+    let _ = short_objects.pop()?
+    let without_obj = CommandTables { kinds: [Kind { vtable: k.vtable, name: k.name.clone(), token: k.token, target: k.target.clone() } for k in full.kinds], objects: move short_objects }
+    assert (if (try verify_native_catalog(without_obj)) is .Err(refusal) { refusal.why.contains("94 of 95") } else { false })
+
+    let narrow_objects = full.objects.clone()
+    narrow_objects[0] = (narrow_objects[0].0, 1u32)
+    let without_bit = CommandTables { kinds: [Kind { vtable: k.vtable, name: k.name.clone(), token: k.token, target: k.target.clone() } for k in full.kinds], objects: move narrow_objects }
+    assert (if (try verify_native_catalog(without_bit)) is .Err(refusal) { refusal.why.contains("family 24") } else { false })
 }

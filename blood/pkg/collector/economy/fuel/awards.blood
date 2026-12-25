@@ -126,18 +126,19 @@ priv fn copy_unit(one: Given, mut page: [u8; 256]) -> Option<(engine.fuel.FuelAw
     let class = std.bytes.load_u32_le(raw, engine.army.Unit.CLASS.offset)
     let wanted = if is_division { game.values.native.land_combat.DIVISION_CLASS } else { game.values.native.land_combat.TASK_FORCE_CLASS }
     if table == 0 || reference >> 32 == 0 || class != wanted { return .None }
-    if is_division && !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 40).wrapping_add(engine.army.NameGroupMember.CACHED_NAME.offset), mut raw[48..80]) { return .None }
-    let length = copy_name(raw, mut page)?
+    let name_at = if is_division { std.bytes.load_u64_le(raw, 40).wrapping_add(engine.army.NameGroupMember.CACHED_NAME.offset) } else { one.pointer.wrapping_add(engine.ship.TaskForce.CACHED_NAME.offset) }
+    if is_division && !engine.memory.read_bytes(name_at, mut raw[48..80]) { return .None }
+    let length = copy_name(name_at, raw, mut page)?
     .Some((engine.fuel.FuelAwardsRecipient { kind: one.kind, reference, owner: std.bytes.load_u32_le(raw, 32), host: 0 }, (table, 0), length))
 }
-/// A name whose head stands at 48. One that is too long for the page goes the long way too.
-priv fn copy_name(raw: [u8; 80], mut page: [u8; 256]) -> Option<u64> needs { engine.memory.Memory } {
-    let length = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY || length >= PAGE - WORDS { return .None }
+/// A name whose head lies at `at` in the game and stands at 48. One that is too long for the page goes the long way too.
+priv fn copy_name(at: u64, raw: [u8; 80], mut page: [u8; 256]) -> Option<u64> needs { engine.memory.Memory } {
+    let place = engine.memory.TextPlace.of(at, raw[48..80])?
+    let length = place.length
+    if length >= PAGE - WORDS { return .None }
     // With the zero behind it.
-    if capacity == engine.memory.Text.INLINE_CAPACITY { sys.bytes.copy(mut page[WORDS..WORDS + length + 1], raw[48..48 + length + 1]) }
-    else if !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 48), mut page[WORDS..WORDS + length + 1]) { return .None }
+    if place.is_inline { sys.bytes.copy(mut page[WORDS..WORDS + length + 1], place.held(raw[48..80])[..length + 1]) }
+    else if !engine.memory.read_bytes(place.source, mut page[WORDS..WORDS + length + 1]) { return .None }
     if page[WORDS + length] == 0 { .Some(length) } else { .None }
 }
 /// The base's first 16 bytes and the ship that it is on, and the first word of the country's part of it and whose that is. One of another country than the one whose turn it is goes the long way.

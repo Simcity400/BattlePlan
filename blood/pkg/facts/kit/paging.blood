@@ -1,0 +1,411 @@
+/// Which rows of a log a page shows, and which hours the log does not know. A line of history goes through the logs of all its
+/// runs; a row stays where the run that saw it begin has it, also when a later run changes it.
+namespace facts.kit
+
+/// Where the rows of a log lie: a finding for each run.
+pub trait LogSource {
+    /// What is kept of the rows of a run, by the run's place in the line.
+    fn log_of(source: Self, run: u64) -> view LogRows from { source }
+    /// Puts the figures of a row and of those below it at the end of the answer, as they are at the end of an hour, and returns how
+    /// many rows these are; none for a row that is not to be seen.
+    fn put_row(source: Self, row: LogRowAt, mut answer: Answer) -> u32
+}
+/// The hours that a line has in a run. `from`: the first hour whose rows count. It lies one before `first` when the run read its parent's last
+/// hour again: that hour is shown as the parent has it, but what this run wrote into the log in it counts as well. A run that has only that
+/// hour so far has a `first` behind its `last`.
+@derive(Copy, Eq)
+pub struct RunHours { pub run: u32, pub first: i32, pub last: i32, pub from: i32 }
+/// A row, and what has changed in it by the hour that is asked for: the places of these changes in the `amended` of the logs, the
+/// latest last. `run`: places in the line.
+pub struct LogRowAt { pub run: u64, pub row: u32, pub changes: Vec<LogChange> }
+@derive(Copy, Eq)
+pub struct LogChange { pub run: u64, pub at: u32 }
+
+/// Some rows by their places, the newest first, and how many there are.
+pub struct Picked { pub total: u64, pub rows: Vec<PickedRow> }
+@derive(Copy, Eq)
+pub struct PickedRow { pub position: u64, pub run: u64, pub row: u32 }
+
+/// The rows of a run that the line has seen begin by the hour: from place to place.
+priv fn born_within(log: LogRows, hours: RunHours, hour: i32) -> (u64, u64) {
+    let last = std.num.min(hours.last, hour)
+    if hours.from > last { return (0, 0) }
+    (log.born.view_of().partition_point({ birth => birth.hour < hours.from }), log.born.view_of().partition_point({ birth => birth.hour <= last }))
+}
+/// The rows that are found under a value of a column.
+priv fn LogRows.chosen_under(log: LogRows, column: u8, value: u64) -> [Chosen] from { log } {
+    let chosen = log.chosen.view_of()
+    let from = chosen.partition_point({ own => own.column < column.to_u32() || (own.column == column.to_u32() && own.value < value) })
+    let end = from
+    while end < chosen.len() && chosen[end].column == column.to_u32() && chosen[end].value == value { end += 1 }
+    chosen[from..end]
+}
+/// Whether a row can be found under a value of the filter, by the places of the rows, in rising order and each once.
+priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
+    let log = source.log_of(run)
+    let (from, until) = born_within(log, runs[run], hour)
+    let rows: Vec<u32> = []
+    for value in filter.values {
+        for own in log.chosen_under(filter.column, value) { if own.row.to_u64() >= from && own.row.to_u64() < until && own.since <= std.num.min(runs[run].last, hour) { rows.push(own.row) } }
+    }
+    // What later runs of the line found out about the rows of this one.
+    for later in run + 1..runs.len() {
+        let told = source.log_of(later)
+        for own in told.chosen_before {
+            if own.run != runs[run].run || own.column != filter.column.to_u32() || own.since > std.num.min(runs[later].last, hour) { continue }
+            if own.row.to_u64() >= from && own.row.to_u64() < until && filter.holds(own.value) { rows.push(own.row) }
+        }
+    }
+    rows.sort()
+    rows.dedup()
+    rows
+}
+/// How many rows of the log are found under each value of a column at an hour, by value.
+pub fn count_chosen<S: LogSource>(source: S, runs: [RunHours], hour: i32, column: u8) -> Vec<(u64, u64)> {
+    // Every row once under each of its values, wherever that was found out.
+    let found: Vec<(u64, u64, u32)> = []
+    for run in 0..runs.len() {
+        let last = std.num.min(runs[run].last, hour)
+        if runs[run].from > last { continue }
+        let log = source.log_of(run)
+        for own in log.chosen { if own.column == column.to_u32() && own.since <= last && is_born(source, runs, run, own.row, hour) { found.push((own.value, run, own.row)) } }
+        for own in log.chosen_before {
+            if own.column != column.to_u32() || own.since > last { continue }
+            let .Some(of) = runs.find_index({ held => held.run == own.run }) else { continue }
+            if is_born(source, runs, of, own.row, hour) { found.push((own.value, of, own.row)) }
+        }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    let counts: Vec<(u64, u64)> = []
+    for at in 0..found.len() {
+        if at > 0 && found[at] == found[at - 1] { continue }
+        let last = counts.len()
+        if last > 0 && counts[last - 1].0 == found[at].0 { counts[last - 1].1 += 1 } else { counts.push((found[at].0, 1)) }
+    }
+    counts
+}
+priv fn is_born<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u32, hour: i32) -> bool {
+    let born = source.log_of(run).born[row.to_u64()].hour
+    born >= runs[run].from && born <= std.num.min(runs[run].last, hour)
+}
+fn Filter.holds(filter: Filter, value: u64) -> bool {
+    let at = filter.values.view_of().partition_point({ held => held < value })
+    at < filter.values.len() && filter.values[at] == value
+}
+
+/// The rows of a page in the order of their age. `runs`: those of the line up to the asked hour, the last one cut off there.
+pub fn pick<S: LogSource>(source: S, runs: [RunHours], hour: i32, filter: Option<Filter>, offset: u64, limit: u64) -> Picked {
+    // By run: its rows, or which of them were chosen.
+    let spans: Vec<(u64, u64)> = []
+    let chosen: Vec<Vec<u32>> = []
+    let total: u64 = 0
+    for run in 0..runs.len() {
+        if filter is .Some(own) {
+            let rows = chosen_rows(source, runs, run, hour, own)
+            total += rows.len()
+            spans.push((0, rows.len()))
+            chosen.push(rows)
+        } else {
+            let span = born_within(source.log_of(run), runs[run], hour)
+            total += span.1 - span.0
+            spans.push(span)
+            chosen.push([])
+        }
+    }
+    let high = total.saturating_sub(offset)
+    let low = high.saturating_sub(limit)
+    let rows: Vec<PickedRow> = []
+    let (end, run) = (total, runs.len())
+    while run > 0 && end > low {
+        run -= 1
+        let count = spans[run].1 - spans[run].0
+        let start = end - count
+        let position = std.num.min(end, high)
+        while position > std.num.max(start, low) {
+            position -= 1
+            let at = spans[run].0 + position - start
+            rows.push(PickedRow { position, run, row: if filter is .Some(_) { chosen[run][at] } else { at.to_u32() } })
+        }
+        end = start
+    }
+    Picked { total, rows }
+}
+
+/// The row with everything that changed in it by the hour.
+pub fn row_at<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u32, hour: i32) -> LogRowAt {
+    let changes: Vec<LogChange> = []
+    for own in run..runs.len() {
+        let last = std.num.min(runs[own].last, hour)
+        if runs[own].from > last { continue }
+        let log = source.log_of(own)
+        // By row, and for each by hour.
+        let at = log.amended.view_of().partition_point({ held => held.run < runs[run].run || (held.run == runs[run].run && held.row < row) })
+        while at < log.amended.len() && log.amended[at].run == runs[run].run && log.amended[at].row == row {
+            let when = log.amended[at].hour
+            if when <= last { changes.push(LogChange { run: own, at: at.to_u32() }) }
+            at += 1
+        }
+    }
+    LogRowAt { run, row, changes }
+}
+
+/// The hours up to the asked one that the log does not know, by hour. `loads`: the hours at which the line goes on from a save.
+/// Hours that no run read lie between those of the runs.
+pub fn log_gaps<S: LogSource>(source: S, runs: [RunHours], hour: i32, loads: [i32], unread: str, mut reasons: Vec<str>) -> Vec<LogGap> {
+    let gaps: Vec<LogGap> = []
+    for run in 0..runs.len() {
+        let own = runs[run]
+        let last = std.num.min(own.last, hour)
+        if own.first > last { continue }
+        if run > 0 && runs[run - 1].last < own.first - 1 {
+            let why = place_of(mut reasons, unread)
+            add_gap(mut gaps, LogGap { first: runs[run - 1].last + 1, last: own.first - 1, light: .Gap(why), loaded: false })
+        }
+        let log = source.log_of(run)
+        for dark in log.dark {
+            let (first, end) = (std.num.max(dark.first, own.first), std.num.min(dark.last, last))
+            if first > end || (run == 0 && is_opening(dark, own)) { continue }
+            let why = place_of(mut reasons, std.text.from_utf8_lossy(log.reasons[dark.why.to_u64()]))
+            add_gap(mut gaps, LogGap { first, last: end, light: .Blind(why), loaded: loads.any({ load => load == first }) })
+        }
+    }
+    // The hours behind the last run up to the asked one.
+    let count = runs.len()
+    if count > 0 && runs[count - 1].last < hour {
+        let why = place_of(mut reasons, unread)
+        add_gap(mut gaps, LogGap { first: runs[count - 1].last + 1, last: hour, light: .Gap(why), loaded: false })
+    }
+    gaps
+}
+/// Whether a log is only not known in the hour in which its line begins, or the reason is another one from the next hour on. The app passes
+/// over that hour (`opening` in recording-query/src/scan.rs).
+fn is_opening(dark: DarkHours, first: RunHours) -> bool { dark.first <= first.first && (dark.last <= first.first || first.last == first.first) }
+/// One that goes on for the same reason lengthens the one before, unless a save was loaded at its beginning.
+priv fn add_gap(mut gaps: Vec<LogGap>, gap: LogGap) {
+    let count = gaps.len()
+    if count > 0 && !gap.loaded && gaps[count - 1].last.to_i64() + 1 == gap.first.to_i64() && gaps[count - 1].light == gap.light { gaps[count - 1].last = gap.last; return }
+    gaps.push(gap)
+}
+
+/// The hours around an hour in which no row begins or changes and the log is as well known as at that hour. Every hour that is not
+/// known makes a gap longer.
+pub fn quiet_around<S: LogSource>(source: S, runs: [RunHours], hour: i32) -> record.hour.Held {
+    if runs.is_empty() || runs[runs.len() - 1].last < hour { return record.hour.Held.at(hour) }
+    let own = runs[runs.len() - 1]
+    if own.first > own.last { return record.hour.Held.at(hour) }
+    let log = source.log_of(runs.len() - 1)
+    let held = record.hour.Held { from: own.first, until: own.last.saturating_add(1) }
+    let next = log.born.view_of().partition_point({ birth => birth.hour <= hour })
+    if next > 0 { held.from = std.num.max(held.from, log.born[next - 1].hour) }
+    if next < log.born.len() { held.until = std.num.min(held.until, log.born[next].hour) }
+    for change in log.amended { held = held.and(beside(change.hour, hour)) }
+    for change in log.chosen_before { held = held.and(beside(change.since, hour)) }
+    for dark in log.dark {
+        if dark.first <= hour && hour <= dark.last { return record.hour.Held.at(hour) }
+        held = held.and(beside(dark.first, hour))
+        if dark.last < hour { held.from = std.num.max(held.from, dark.last + 1) }
+    }
+    held
+}
+/// The hours around an hour in which no row of a run comes under the filter, or stops being under it: it may do so later than it was born.
+priv fn unchosen_around(log: LogRows, filter: Filter, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for value in filter.values { for own in log.chosen_under(filter.column, value) { held = held.and(beside(own.since, hour)) } }
+    held
+}
+/// The hours on the same side of a change.
+priv fn beside(change: i32, hour: i32) -> record.hour.Held { if change <= hour { record.hour.Held { from: change, until: std.i32.MAX } } else { record.hour.Held { from: std.i32.MIN, until: change } } }
+
+/// Whether the texts of the rows have to be known to sift them.
+pub fn wants_words(sift: Sift, columns: [SiftColumn]) -> bool {
+    !sift.search.is_empty() || sift.keep.any({ keep => is_words(columns, keep.column) }) || (if sift.order is .Some(order) { is_words(columns, order.column) } else { false })
+}
+priv fn is_words(columns: [SiftColumn], column: u8) -> bool { if column.to_u64() < columns.len() { columns[column.to_u64()] is .Text(_) } else { false } }
+
+/// What a row is sorted by.
+priv enum SortKey { Nothing, Number(value.number.Fixed), Words(str) }
+priv fn SortKey.compare(a: SortKey, b: SortKey, descending: bool) -> Ordering {
+    let order: Ordering = match a {
+        .Nothing => return if b is .Nothing { .Equal } else { .Greater }
+        .Number(x) => match b {
+            .Nothing => return .Less
+            .Number(y) => std.Ord.cmp(x, y)
+            .Words(_) => .Less
+        }
+        .Words(x) => match b {
+            .Nothing => return .Less
+            .Number(_) => .Greater
+            .Words(y) => std.Ord.cmp(x, y)
+        }
+    }
+    if descending { order.reverse() } else { order }
+}
+
+/// The cells of the rows of a log as the sifting sees them. `columns`: for each column of the dataset, whether it is a figure, a
+/// text or something else, and which one of them. `places`: where each row stands in the answer; `names` has an entry for each row.
+pub struct Sifted { pub answer: Answer, pub names: Option<Names>, pub places: Vec<u32>, pub columns: Vec<SiftColumn> }
+@derive(Copy, Eq)
+pub enum SiftColumn { Figure(u64), Text(u64), Other }
+
+priv fn Sifted.words(cells: Sifted, column: u64, row: u64) -> Option<str> {
+    let .Some(names) = cells.names else { return .None }
+    let .Some(text) = names.texts[column][row] else { return .None }
+    if text.measured() is .Some(words) { .Some(words.text().to_owned()) } else { .None }
+}
+priv fn folded(text: str) -> str { game.text.lower(text) }
+/// Whether a row is one that is looked for. `search` in small letters.
+priv fn Sifted.admits(cells: Sifted, sift: Sift, search: str, row: u64) -> bool {
+    if !search.is_empty() {
+        let found = false
+        for column in cells.columns { if column is .Text(at) && !found { if cells.words(at, row) is .Some(words) && folded(words).contains(search) { found = true } } }
+        if !found { return false }
+    }
+    for keep in sift.keep { if !keep.words.any({ word => cells.holds(keep.column, row, word) }) { return false } }
+    true
+}
+priv fn Sifted.holds(cells: Sifted, column: u8, row: u64, word: Word) -> bool {
+    if column.to_u64() >= cells.columns.len() { return false }
+    match cells.columns[column.to_u64()] {
+        .Text(at) => {
+            let .Some(names) = cells.names else { return false }
+            let .Some(text) = names.texts[at][row] else { return false }
+            match word {
+                .Text(own) => if text.measured() is .Some(words) { words.text() == own } else { false }
+                .Key(_) => false
+                .NotApplicable(why) => if text is .Absent { gap: .NotApplicable, reason } { reason.text() == why } else { false }
+                .NotRecorded => text is .Absent { gap: .NotRecorded, .. }
+            }
+        }
+        .Figure(at) => {
+            let place = cells.places[row].to_u64()
+            if cells.answer.is_nothing(at, place) { return false }
+            let figure = cells.answer.figure(at, place)
+            match word {
+                .NotApplicable(why) => if figure is .Absent { gap: .NotApplicable, reason } { reason.text() == why } else { false }
+                .NotRecorded => figure is .Absent { gap: .NotRecorded, .. }
+                _ => false
+            }
+        }
+        .Other => false
+    }
+}
+/// A figure of the row, if the column has one.
+priv fn Sifted.figure(cells: Sifted, column: u8, row: u64) -> Option<value.Value<value.number.Fixed>> {
+    if column.to_u64() >= cells.columns.len() { return .None }
+    let .Figure(at) = cells.columns[column.to_u64()] else { return .None }
+    let place = cells.places[row].to_u64()
+    if cells.answer.is_nothing(at, place) { .None } else { .Some(cells.answer.figure(at, place)) }
+}
+priv fn Sifted.key(cells: Sifted, order: LogOrder, row: u64) -> SortKey {
+    if order.plus is .Some(other) {
+        let parts: Vec<value.Value<value.number.Fixed>> = []
+        if cells.figure(order.column, row) is .Some(own) { parts.push(own) }
+        if cells.figure(other, row) is .Some(own) { parts.push(own) }
+        if parts.is_empty() { return .Nothing }
+        let .Ok(sum) = try value.sum(parts) else { return .Nothing }
+        return if sum.figure() is .Some(units) { .Number(units) } else { .Nothing }
+    }
+    if order.column.to_u64() < cells.columns.len() && cells.columns[order.column.to_u64()] is .Text(at) { return if cells.words(at, row) is .Some(words) { .Words(folded(words)) } else { .Nothing } }
+    let .Some(own) = cells.figure(order.column, row) else { return .Nothing }
+    let figure = own.clone()
+    if own is .Absent { gap: .NotApplicable, .. } && order.vacant is .Some(vacant) {
+        figure = match vacant {
+            .Zero => .Known(value.number.Fixed.ZERO)
+            .Column(other) => cells.figure(other, row) ?? own
+        }
+    }
+    let .Some(units) = figure.figure() else { return .Nothing }
+    if order.ranks is .Some(ranks) {
+        // Only a number that names something has a rank.
+        let .Ok(number) = try units.units().to_i64() else { return .Nothing }
+        let at = ranks.view_of().partition_point({ rank => rank.0 < number })
+        return if at < ranks.len() && ranks[at].0 == number { .Number(value.number.Fixed.count(ranks[at].1.to_u64())) } else { .Nothing }
+    }
+    if order.signed is .Some(signed) && cells.names_one(signed.negative, row, signed.slots) && !cells.names_one(signed.positive, row, signed.slots) { return .Number(units.checked_neg() ?? units) }
+    .Number(units)
+}
+priv fn Sifted.names_one(cells: Sifted, column: u8, row: u64, slots: [i64]) -> bool {
+    let .Some(own) = cells.figure(column, row) else { return false }
+    let .Some(units) = own.exact() else { return false }
+    let .Ok(number) = try units.units().to_i64() else { return false }
+    let at = slots.partition_point({ slot => slot < number })
+    at < slots.len() && slots[at] == number
+}
+
+/// Which of some rows a page shows after they were looked through, and in which order: their places among the given ones, each with
+/// its position, and how many were found. The rows are given by age, the oldest first.
+pub fn sift_rows(cells: Sifted, sift: Sift, offset: u64, limit: u64) -> (u64, Vec<(u64, u64)>) {
+    let search = folded("${game.text.trim(sift.search)}")
+    let admitted: Vec<u64> = [row for row in 0..cells.places.len() if cells.admits(sift, search, row)]
+    let total = admitted.len()
+    let shown: Vec<(u64, u64)> = []
+    if sift.order is .Some(order) {
+        let keys: Vec<SortKey> = [cells.key(order, row) for row in admitted]
+        let places: Vec<u64> = [at for at in 0..total]
+        // Of equal rows the newer one comes first.
+        places.sort_by { a, b => keys[a].compare(keys[b], order.descending).then(b.cmp(a)) }
+        for rank in std.num.min(offset, total)..std.num.min(offset.saturating_add(limit), total) { shown.push((total - 1 - rank, admitted[places[rank]])) }
+        return (total, shown)
+    }
+    let position = total.saturating_sub(offset)
+    let low = position.saturating_sub(limit)
+    while position > low {
+        position -= 1
+        shown.push((position, admitted[position]))
+    }
+    (total, shown)
+}
+
+/// All rows of a log that a filter leaves, the oldest first, with what stands in them.
+pub struct Every { pub rows: Vec<PickedRow>, pub cells: Sifted }
+/// Whoever looks for words or wants another order looks at every row. `decimals`: of the dataset's figures.
+pub fn every_row<S: LogSource>(source: S, runs: [RunHours], at: record.file.RunHour, filter: Option<Filter>, decimals: [u8], columns: [SiftColumn]) -> Every {
+    let picked = pick(source, runs, at.hour, filter, 0, std.u64.MAX)
+    let every = Every { rows: [], cells: Sifted { answer: Answer.new(at, decimals), names: .None, places: [], columns: columns.to_vec() } }
+    let place = picked.rows.len()
+    while place > 0 {
+        place -= 1
+        let row = picked.rows[place]
+        let first = every.cells.answer.keys.len().to_u32()
+        if source.put_row(row_at(source, runs, row.run, row.row, at.hour), mut every.cells.answer) == 0 { continue }
+        every.cells.places.push(first)
+        every.rows.push(row)
+    }
+    every
+}
+/// A page of a log. `runs`: those of the line that begin by the asked hour. `every`: all rows with their cells, for a page that looks
+/// for something or has an order of its own. `unread`: what is said of hours that no run read.
+pub fn page_of<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: str, ask: PageAsk, at: record.file.RunHour, decimals: [u8], every: Option<Every>) -> Page {
+    let page = Page { answer: Answer.new(at, decimals), rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let shown: Vec<PickedRow> = []
+    let reaches_back = false
+    if every is .Some(all) {
+        let (total, rows) = sift_rows(all.cells, ask.sift, ask.offset, ask.limit.to_u64())
+        page.total = total
+        reaches_back = ask.offset.saturating_add(ask.limit.to_u64()) >= total
+        for (position, row) in rows { shown.push(PickedRow { position, ..all.rows[row] }) }
+    } else {
+        let picked = pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
+        page.total = picked.total
+        reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
+        shown = picked.rows.clone()
+    }
+    for row in shown {
+        let birth = source.log_of(row.run).born[row.row.to_u64()]
+        let own = row_at(source, runs, row.run, row.row, at.hour)
+        let amended: Option<i32> = if own.changes.is_empty() { .None } else { let last = own.changes[own.changes.len() - 1]; .Some(source.log_of(last.run).amended[last.at.to_u64()].hour) }
+        let first = page.answer.keys.len().to_u32()
+        let count = source.put_row(own, mut page.answer)
+        // A row that is not to be seen is counted all the same.
+        if count > 0 { page.rows.push(PageRow { position: row.position, run: runs[row.run].run, row: row.row, born: birth.hour, id: birth.id, first, count, amended }) }
+    }
+    let gaps = log_gaps(source, runs, at.hour, loads, unread, mut page.reasons)
+    page.bounded = !gaps.is_empty()
+    if !gaps.is_empty() { let last = gaps[gaps.len() - 1]; if last.last == at.hour { page.light = last.light } }
+    // Those older than what is shown belong to a later page. Rows in another order have no such page.
+    let from = if reaches_back { runs[0].first } else if page.rows.is_empty() { at.hour } else { page.rows[page.rows.len() - 1].born }
+    page.gaps = if ask.sift.order is .Some(_) { gaps } else { [gap for gap in gaps if gap.last >= from] }
+    page.answer.held = quiet_around(source, runs, at.hour)
+    if ask.filter is .Some(own) { page.answer.held = page.answer.held.and(unchosen_around(source.log_of(runs.len() - 1), own, at.hour)) }
+    page
+}

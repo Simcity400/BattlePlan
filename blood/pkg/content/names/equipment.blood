@@ -158,8 +158,8 @@ pub fn Database.upgrade_names(database: Database) -> std.BTreeSet<Vec<u8>> {
 /// The bit of an air mission.
 pub fn mission_mask(words: content.script.Vocabulary, name: [u8]) -> u32 fails { content.Refused } {
     let name = content.parser.c_string(name)
-    let missions = match words.auxiliary.equipment_missions { .Ok(missions) => missions, .Err(withheld) => fail content.Refused { why: "The game's air missions are not known: $withheld" } }
-    for mission in missions { if content.parser.same_word(mission.0, name) { return mission.1 } }
+    if words.auxiliary.equipment_missions is .Err(withheld) { fail content.Refused { why: "The game's air missions are not known: $withheld" } }
+    if words.auxiliary.equipment_missions is .Ok(missions) { for mission in missions { if content.parser.same_word(mission.0, name) { return mission.1 } } }
     fail content.Refused { why: "${content.script.native.lossy(name)} is not an air mission of this game build" }
 }
 /// Of the kinds of ships only the greatest counts.

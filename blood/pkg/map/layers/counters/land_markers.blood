@@ -1,9 +1,332 @@
-/// The land_markers layer. Unit M15 writes it.
+/// The land_markers layer: the icon of every battle on land.
 namespace map.layers.counters
 
+@derive(Copy)
+pub struct LandMarker {
+    pub id: u64
+    pub province: u32
+    /// The province of the first attacker that is on the map, and the place for stacks that it takes: the icon points from there.
+    pub attacker: Option<(u32, u32)>
+    /// Whether the country that looks is told of the battle.
+    pub seen: bool
+    /// How it goes for our side, in hundred thousandths of a percent. None is shown as a question mark.
+    pub progress: Option<i64>
+    pub tint: Option<[f32; 4]>
+    pub frame: Option<u32>
+    /// Whether ships fire into it.
+    pub bombardment: bool
+}
+
+/// Something that an icon lacks, or why there is none. The words are made for the report.
+@derive(Copy)
+struct MarkerGap { battle: u64, cause: MarkerCause }
+@derive(Copy)
+enum MarkerCause {
+    NoSides
+    AttackerUnknown(u8)
+    Ambiguous(record.derive.engaged.Ambiguity)
+    FlagUnknown
+    Undefended(u8)
+    /// The division whose organisation nobody knows.
+    Progress(u64)
+    /// What its colour is made of.
+    Unrated(record.looks.ColourGap)
+    /// A limit and no gap: the icon is drawn with the frame that it kept.
+    Kept(record.derive.engaged.KeptIcon)
+}
+
+/// A battle in view.
+@derive(Copy)
+struct BattleRow { battle: u64, row: u32, province: u32 }
+
 /// What it makes of an hour.
-pub struct LandMarkers {}
+pub struct LandMarkers {
+    /// By battle, those whose province is in view.
+    pub markers: Vec<LandMarker>
+    gaps: Vec<MarkerGap>
+    /// The battles in view, which the line about marks that nobody followed counts.
+    battles: Vec<u64>
+    provenance: map.reads.Provenance
+    /// Rooms that stay from hour to hour.
+    room: Vec<u8>
+    rows: Vec<u32>
+    shown: Vec<u8>
+    around: Vec<BattleRow>
+    attackers: Vec<u64>
+    defenders: Vec<u64>
+    primary: Vec<u32>
+    secondary: Vec<u32>
+    ways: Vec<u32>
+    of_divisions: RowMemo
+    of_movement: RowMemo
+}
 
-pub fn LandMarkers.nothing() -> LandMarkers { LandMarkers {} }
+priv const MARKERS_NEED: str = "the land markers need every country link"
+priv const WHOLE: i64 = 100_000
 
-pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+priv const BATTLE_PROVINCE: map.hour.NumberColumn = map.hour.number(.LandCombats, "province")
+priv const INDICATOR: map.hour.NumberColumn = map.hour.number(.LandCombatSides, "indicator")
+priv const SIDE_FLAGS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "flags")
+priv const FIRST_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "defender_primary")
+priv const OTHER_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "defender_secondary")
+priv const ORGANISATION_LEFT: AmountColumn = amount(.Divisions, "organisation")
+priv const COLOUR: map.hour.NumberColumn = map.hour.look(.Colour)
+/// Of these tables only how they stand is asked, for the words of the report.
+priv const DETAILS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.LandCombatDetails.id()), field: .Alive }
+priv const MEMBERS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.LandCombatDivisions.id()), field: .Alive }
+priv const PANELS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.DivisionPanelStats.id()), field: .Alive }
+priv const MAP_ENTITY: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "map_entity")
+/// The bits of a side's flags that say that ships fire into the battle.
+priv const BOMBARDMENT: u32 = 0x1800
+
+/// Why the first attacker on the map is not known, by the number in `MarkerCause.AttackerUnknown`.
+priv const ATTACKER_REASONS: [str; 3] = [
+    "an attacker's map entity is unrecorded (it has no DivisionMovement row), so the icon's first mapped attacker is unknown"
+    "the first mapped attacker's province is unrecorded (it has no Divisions row)"
+    "the first mapped attacker's stack kind is unknown (content cannot place its route)"
+]
+
+pub fn LandMarkers.nothing() -> LandMarkers {
+    LandMarkers {
+        markers: [], gaps: [], battles: [], provenance: .Unindexed, room: [], rows: [], shown: [], around: [], attackers: [], defenders: [], primary: [], secondary: [], ways: []
+        of_divisions: RowMemo.new(), of_movement: RowMemo.new()
+    }
+}
+
+/// Built at every hour in which a division in a battle in view changes. Only battles in view are gone into, with the rows of their own
+/// divisions. Aim: 2 microseconds a battle.
+pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let engagements = given.engagements()?
+    let vision = given.vision()?
+    let viewer = given.viewer()?
+    let still = given.world.counters()?
+    let basis = given.world.basis()
+    let ground = given.ground()
+    out.read(given.hour, engagements, vision, viewer, still.land_battle, ways_of(basis), { province => basis.stacks.at(province, map.base.STANDSTILL).is_some() }, { province => ground.shows(basis, province) })?
+}
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layers `Engagements` and `Vision`.
+pub fn LandMarkers.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [
+        map.hour.column(.CountryLinks, "canonical_slot"), BATTLE_PROVINCE.column, BATTLE_ATTACKERS.column, BATTLE_DEFENDERS.column, INDICATOR.column, SIDE_FLAGS.column, FIRST_ATTACKERS.column
+        FIRST_DEFENDERS.column, OTHER_DEFENDERS.column, COLOUR.column, DETAILS, MEMBERS, PANELS, DIVISION_PROVINCE.column, ORGANISATION_LEFT.column.column, MAP_ENTITY.column
+        ORDINARY_WAY.column, ALTERNATE_WAY.column
+    ]
+    add_columns(mut columns, MOVEMENT_COLUMNS)
+    columns
+}
+
+/// The tables that an icon is made of, those that can be believed at the hour.
+struct BattleTables {
+    sides: Option<map.hour.TableAt>
+    divisions: Option<map.hour.TableAt>
+    movement: Option<map.hour.TableAt>
+}
+
+fn BattleTables.of(hour: map.hour.Hour) -> BattleTables from { hour } fails { map.hour.Withheld } {
+    BattleTables {
+        sides: rows_there(hour, .LandCombatSides)?, divisions: rows_there(hour, .Divisions)?, movement: rows_there(hour, .DivisionMovement)?
+    }
+}
+
+/// `ways` is how units find their way, `has_place` tells whether stacks have a place in a province and `shows` whether it is in view.
+fn LandMarkers.read(mut out: LandMarkers, hour: map.hour.Hour, engagements: map.reads.Engagements, vision: map.reads.Vision, viewer: map.reads.Viewer, rules: map.counters.base.LandBattleRules, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool, shows: u32 -> bool) fails { map.hour.Withheld } {
+    out.markers.clear()
+    out.gaps.clear()
+    out.battles.clear()
+    out.around.clear()
+    out.provenance = engagements.provenance
+    need_whole(hour, .CountryLinks, MARKERS_NEED)?
+    let table = rows_there(hour, .LandCombats)?
+    let .Some(battles) = lent(table) else { return }
+    let known = out.shown.len()
+    map.reads.fill(mut out.shown, known, 0u8)
+    let provinces = battles.numbers(BATTLE_PROVINCE)?
+    for row in battles.there(mut out.rows) {
+        let .Some(province) = provinces.value(row.to_u64()) else { continue }
+        if is_shown(mut out.shown, province.to_u32(), shows) { out.around.push(BattleRow { battle: battles.key(row.to_u64()).low, row, province: province.to_u32() }) }
+    }
+    if out.around.is_empty() { return }
+    out.around.sort_by { a, b => a.battle.cmp(b.battle) }
+    let tables = BattleTables.of(hour)?
+    let organisation: Option<map.hour.Numbers> = if lent(tables.divisions) is .Some(own) { .Some(own.numbers(ORGANISATION_LEFT.column)?) } else { .None }
+    let colours = battles.numbers(COLOUR)?
+    let (attackers, defenders) = (battles.bytes(BATTLE_ATTACKERS)?, battles.bytes(BATTLE_DEFENDERS)?)
+    for at in 0..out.around.len() {
+        let own = out.around[at]
+        out.battles.push(own.battle)
+        out.attackers.clear()
+        out.defenders.clear()
+        if attackers.value(own.row.to_u64(), mut out.room) is .Some(bytes) { push_all(bytes, mut out.attackers) }
+        if defenders.value(own.row.to_u64(), mut out.room) is .Some(bytes) { push_all(bytes, mut out.defenders) }
+        let made = try out.marker_of(own, colours.value(own.row.to_u64()), tables, organisation, engagements, vision, viewer, rules, ways, has_place)
+        match made {
+            .Ok(marker) => if marker is .Some(icon) { out.markers.push(icon) }
+            .Err(.Missing(cause)) => out.gaps.push(MarkerGap { battle: own.battle, cause })
+            .Err(.Refused(refused)) => fail refused.clone()
+        }
+    }
+}
+
+/// Every number of a list of units, 0 as well: it is a member that nobody knows.
+priv fn push_all(bytes: [u8], mut out: Vec<u64>) { for at in 0..bytes.len() / 8 { out.push(std.bytes.load_u64_le(bytes, 8 * at)) } }
+
+/// Why a battle has no icon, or why the layer has none at all.
+priv enum NoMarker { Missing(MarkerCause), Refused(map.hour.Withheld) }
+
+priv fn cells_of(table: map.hour.TableAt, column: map.hour.ByteColumn) -> map.hour.Bytes from { table } fails { NoMarker } { table.bytes(column) catch { map.hour.Withheld { why } => fail .Refused(map.hour.Withheld { why }) } }
+priv fn numbers_of(table: map.hour.TableAt, column: map.hour.NumberColumn) -> map.hour.Numbers from { table } fails { NoMarker } { table.numbers(column) catch { map.hour.Withheld { why } => fail .Refused(map.hour.Withheld { why }) } }
+
+/// The icon of a battle whose divisions are in `attackers` and `defenders` (Rust: `land_marker`). None for a battle that lacks a side.
+priv fn LandMarkers.marker_of(mut out: LandMarkers, own: BattleRow, colour: Option<i64>, tables: BattleTables, organisation: Option<map.hour.Numbers>, engagements: map.reads.Engagements, vision: map.reads.Vision, viewer: map.reads.Viewer, rules: map.counters.base.LandBattleRules, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool) -> Option<LandMarker> fails { NoMarker } {
+    let .Some(sides) = lent(tables.sides) else { fail .Missing(.NoSides) }
+    let .Some(row) = row_with(sides, own.battle) else { fail .Missing(.NoSides) }
+    let lists = cells_of(sides, FIRST_ATTACKERS)?
+    if (lists.value(row, mut out.room) ?? []).len() < 4 { return .None }
+    out.primary.clear()
+    out.secondary.clear()
+    let first_defenders = cells_of(sides, FIRST_DEFENDERS)?
+    if first_defenders.value(row, mut out.room) is .Some(bytes) { let _ = push_numbers(bytes, mut out.primary) }
+    if out.primary.is_empty() { return .None }
+    let attacker = out.first_attacker(tables, ways, has_place)?
+    let seen = match engagements.land(own.battle) {
+        .Yes => true
+        .No => false
+        .Ambiguous(cause) => fail .Missing(.Ambiguous(cause))
+        .Unknown => fail .Missing(.FlagUnknown)
+    }
+    if !seen {
+        let kept = engagements.icon(.Land, own.battle, record.derive.engaged.IconInput { alive: .Some(true), seen: .Some(false), frame: .None }) ?? .Undecided
+        out.gaps.push(MarkerGap { battle: own.battle, cause: .Kept(kept) })
+        return .Some(LandMarker {
+            id: own.battle, province: own.province, attacker, seen: false, progress: .None, tint: .Some([1.0f32, 1.0f32, 1.0f32, 1.0f32]), frame: if kept is .Frame(frame) { .Some(frame) } else { .None }, bombardment: false
+        })
+    }
+    let other_defenders = cells_of(sides, OTHER_DEFENDERS)?
+    if other_defenders.value(row, mut out.room) is .Some(bytes) { let _ = push_numbers(bytes, mut out.secondary) }
+    let told = try map.reads.combat.is_defending(vision, viewer, out.primary, out.secondary)
+    if told is .Err(cause) { fail .Missing(.Undefended(match cause { .Reference => 0u8, .Relations(_) => 1u8, .Census(_) => 2u8 })) }
+    let defending = told is .Ok(yes) && yes
+
+    // In the app's order: what the percentage lacks comes before what the colour lacks.
+    let progress: Option<i64> = .None
+    let left = share_of(out.attackers, out.defenders, tables, organisation, mut out.of_divisions)
+    match left {
+        .Ok(share) => progress = .Some((if defending { WHOLE - share } else { share }).wrapping_mul(10_000_000) / WHOLE)
+        .Err(division) => out.gaps.push(MarkerGap { battle: own.battle, cause: .Progress(division) })
+    }
+    let tint: Option<[f32; 4]> = if colour is .Some(look) { rules.tint(look, defending) } else { .None }
+    if tint is .None {
+        let gap: Option<record.looks.ColourGap> = if colour is .Some(look) { record.looks.ColourGap.of(look) } else { .None }
+        out.gaps.push(MarkerGap { battle: own.battle, cause: .Unrated(gap ?? .Other) })
+    }
+    let marks = cells_of(sides, SIDE_FLAGS)?
+    let flags: [u32; 2] = nested<[u32; 2]>(marks, row, mut out.room) catch { _ => [0u32, 0u32] }
+    let indicator = numbers_of(sides, INDICATOR)?.value(row) ?? 0
+    .Some(LandMarker { id: own.battle, province: own.province, attacker, seen: true, progress, tint, frame: .Some(if indicator != 0 { 1u32 } else { 0u32 }), bombardment: (flags[0] | flags[1]) & BOMBARDMENT != 0 })
+}
+
+/// The province of the first attacker that is on the map, and the place for stacks that it takes there. None when no attacker is on it.
+priv fn LandMarkers.first_attacker(mut out: LandMarkers, tables: BattleTables, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool) -> Option<(u32, u32)> fails { NoMarker } {
+    for at in 0..out.attackers.len() {
+        let division = out.attackers[at]
+        let .Some(row) = out.of_movement.find(lent(tables.movement), division) else { fail .Missing(.AttackerUnknown(0)) }
+        let .Some(movement) = lent(tables.movement) else { fail .Missing(.AttackerUnknown(0)) }
+        if (numbers_of(movement, MAP_ENTITY)?.value(row) ?? 0) == 0 { continue }
+        let province: Option<u32> = .None
+        if out.of_divisions.find(lent(tables.divisions), division) is .Some(place) && lent(tables.divisions) is .Some(own) && numbers_of(own, DIVISION_PROVINCE)?.value(place) is .Some(number) { province = .Some(number.to_u32()) }
+        out.ways.clear()
+        let (ordinary, alternate) = (cells_of(movement, ORDINARY_WAY)?, cells_of(movement, ALTERNATE_WAY)?)
+        let route = MemberRoute {
+            combat_role: number_in(movement, ROLE, row)?.to_u8(), combat_count: number_in(movement, COMBATS, row)?.to_u32(), combat_province: number_in(movement, BATTLEGROUND, row)?.to_u32()
+            target: number_in(movement, TARGET, row)?.to_u32(), naval_transfer: number_in(movement, TRANSFER, row)? != 0, ordinary: 0, ordinary_length: 0, ordinary_total: number_in(movement, PATH_TOTAL, row)?.to_u32()
+            alternate: 0, alternate_length: 0, alternate_total: number_in(movement, ALTERNATE_TOTAL, row)?.to_u32()
+        }
+        if ordinary.value(row, mut out.room) is .Some(bytes) { route.ordinary_length = push_numbers(bytes, mut out.ways) }
+        route.alternate = route.ordinary_length
+        if alternate.value(row, mut out.room) is .Some(bytes) { route.alternate_length = push_numbers(bytes, mut out.ways) }
+        let placing = route.over(out.ways).place(province ?? 0, ways, has_place)
+        let .Some(stands) = province else { fail .Missing(.AttackerUnknown(1)) }
+        if !placing.is_resolved { fail .Missing(.AttackerUnknown(2)) }
+        return .Some((stands, placing.kind))
+    }
+    .None
+}
+
+/// A number of a division's row of DivisionMovement, 0 without a value.
+priv fn number_in(movement: map.hour.TableAt, lane: u64, row: u64) -> i64 fails { NoMarker } { numbers_of(movement, MOVEMENT_COLUMNS[lane].column)?.value(row) ?? 0 }
+
+/// The attackers' share of the organisation that is left, or the division of which nobody knows it.
+priv fn share_of(attackers: [u64], defenders: [u64], tables: BattleTables, organisation: Option<map.hour.Numbers>, mut of_divisions: RowMemo) -> Result<i64, u64> { record.derive.combat.land_progress(attackers, defenders, { division => organisation_of(division, tables, organisation, mut of_divisions) }) }
+
+priv fn organisation_of(division: u64, tables: BattleTables, organisation: Option<map.hour.Numbers>, mut of_divisions: RowMemo) -> Option<i64> {
+    let .Some(cells) = organisation else { return .None }
+    let .Some(row) = of_divisions.find(lent(tables.divisions), division) else { return .None }
+    ORGANISATION_LEFT.value(cells, row)
+}
+
+/// What icons lack, each cause with the battles that it is about, in the app's words and order (Rust: `LandMarkers.gaps`). For the report.
+pub fn LandMarkers.told_gaps(made: LandMarkers, hour: map.hour.Hour) -> Vec<(str, Vec<u64>)> {
+    let told: Vec<(str, Vec<u64>)> = []
+    for gap in made.gaps { if !(gap.cause is .Kept(_)) { tell(mut told, gap.cause.words(hour), gap.battle) } }
+    in_order(mut told)
+    told
+}
+/// What is shown from less than the game knew, in the same way (Rust: `LandMarkers.limits`).
+pub fn LandMarkers.told_limits(made: LandMarkers, hour: map.hour.Hour) -> Vec<(str, Vec<u64>)> {
+    let told: Vec<(str, Vec<u64>)> = []
+    if made.provenance.limitation() is .Some(line) { for battle in made.battles { tell(mut told, line.clone(), battle) } }
+    for gap in made.gaps { if gap.cause is .Kept(_) { tell(mut told, gap.cause.words(hour), gap.battle) } }
+    in_order(mut told)
+    told
+}
+
+/// Puts a battle behind a line, each once. Battles come in the order of their numbers.
+priv fn tell(mut told: Vec<(str, Vec<u64>)>, move line: str, battle: u64) {
+    let at = told.find_index({ own => own.0 == line }) ?? told.len()
+    if at == told.len() { told.push((line, [])) }
+    if told[at].1.is_empty() || told[at].1[told[at].1.len() - 1] != battle { told[at].1.push(battle) }
+}
+priv fn in_order(mut told: Vec<(str, Vec<u64>)>) { told.sort_by { a, b => a.0.cmp(b.0) } }
+
+priv fn MarkerCause.words(cause: MarkerCause, hour: map.hour.Hour) -> str {
+    match cause {
+        .NoSides => "icon omitted (it exists only while both sides' country lists are non-empty): ${missing_row(hour, .LandCombatSides, "the combat")}"
+        .AttackerUnknown(which) => "icon omitted: ${ATTACKER_REASONS[which.to_u64()]}"
+        .Ambiguous(why) => "icon omitted: ${why.reason()}"
+        .FlagUnknown => "icon omitted: engaged flag unknown (no refresh seen since the branch joined a running game or skipped hours, or an input the test reads is unrecorded)"
+        .Undefended(which) => {
+            let why: map.base.sight.SharingUnknown = if which == 0 { .Reference } else if which == 1 { .Relations("") } else { .Census("") }
+            "icon omitted: ${map.reads.combat.undefended(why)}"
+        }
+        .Progress(division) => "percentage shows '?' (progress): ${missing_row(hour, .Divisions, "division $division")}"
+        .Unrated(gap) => "plate and wedge omitted (survival estimate): ${missing_for_colour(hour, gap)}"
+        .Kept(kept) => kept.limitation(record.derive.engaged.LAND_NO_HISTORY)
+    }
+}
+
+/// Rust: `marker_tint` and `ScoreGap::reason`.
+priv fn missing_for_colour(hour: map.hour.Hour, gap: record.looks.ColourGap) -> str {
+    match gap {
+        .Details => missing_row(hour, .LandCombatDetails, "the combat")
+        .Division(division) => missing_row(hour, .Divisions, "division $division")
+        .MaximumStrength(division) => missing_row(hour, .DivisionPanelStats, "committed division $division, whose maximum hit points the early damage estimate reads")
+        .Member { side, division } => missing_row(hour, .LandCombatDivisions, "committed division $division on side $side")
+        .Numbers { side, division } => map.reads.combat.ScoreGap.Numbers { side, division }.reason()
+        .Other => "what its colour is made of cannot be read at this hour"
+    }
+}
+
+/// Why a table has no row for something (Rust: `missing_of`).
+fn missing_row(hour: map.hour.Hour, table: record.tables.Table, what: str) -> str {
+    let name = table.name()
+    let read = try hour.seen(table)
+    let .Ok(seen) = read else { return "the $name table is unavailable (not read), so $what is unknown" }
+    match seen {
+        .Complete => "the $name table has no row for $what"
+        .Truncated { .. } => "the truncated $name table did not reach $what"
+        .Unavailable { reason } => "the $name table is unavailable ($reason), so $what is unknown"
+        .NotRecorded { capture } => "the $name table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording, so $what is unknown"
+        .NotRead => "the $name table is unavailable (not read), so $what is unknown"
+    }
+}

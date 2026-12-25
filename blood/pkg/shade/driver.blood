@@ -107,7 +107,7 @@ fn Edit.keep(mut edit: Edit, i: u64) {
 /// An index worked out at run time, held below `count`.
 fn Edit.index_below(mut edit: Edit, index: u32, count: u32) -> u32 {
     let whole = edit.whole_type()
-    let bits = if edit.from.type_of(index) == whole { index } else { edit.make(BITCAST, whole, [index]) }
+    let bits = if edit.from.type_of(index) == whole { index } else { edit.emit(BITCAST, whole, [index]) }
     let last = edit.whole(count - 1)
     edit.glsl_make(LEAST_WHOLE, whole, [bits, last])
 }
@@ -156,18 +156,18 @@ priv fn Edit.divide_safely(mut edit: Edit, i: u64, words: Vec<u32>) {
     let truth = edit.truth_type()
     let truths = edit.vector(truth, count)
     let (nothing, one) = (edit.same(part, count, 0), edit.same(part, count, 1))
-    let bad = edit.make(WHOLE_EQUAL, truths, [words[4], nothing])
+    let bad = edit.emit(WHOLE_EQUAL, truths, [words[4], nothing])
     if opcode != DIVIDE_WHOLE && opcode != REMAINDER {
         let (least, minus) = (edit.same(part, count, 0x8000_0000), edit.same(part, count, 0xffff_ffff))
-        let (smallest, by_minus) = (edit.make(WHOLE_EQUAL, truths, [words[3], least]), edit.make(WHOLE_EQUAL, truths, [words[4], minus]))
-        let over = edit.make(AND, truths, [smallest, by_minus])
-        bad = edit.make(OR, truths, [bad, over])
+        let (smallest, by_minus) = (edit.emit(WHOLE_EQUAL, truths, [words[3], least]), edit.emit(WHOLE_EQUAL, truths, [words[4], minus]))
+        let over = edit.emit(AND, truths, [smallest, by_minus])
+        bad = edit.emit(OR, truths, [bad, over])
     }
-    let divisor = edit.make(SELECT, ty, [bad, one, words[4]])
+    let divisor = edit.emit(SELECT, ty, [bad, one, words[4]])
     if opcode == SIGNED_REMAINDER {
         // Vulkan leaves open what the instruction itself answers for less than nothing, and NVIDIA's cards answer wrongly.
-        let times = edit.make(DIVIDE_SIGNED, words[1], [words[3], divisor])
-        let taken = edit.make(MULTIPLY_WHOLE, words[1], [times, divisor])
+        let times = edit.emit(DIVIDE_SIGNED, words[1], [words[3], divisor])
+        let taken = edit.emit(MULTIPLY_WHOLE, words[1], [times, divisor])
         put(mut edit.code, SUBTRACT_WHOLE, [words[1], words[2], words[3], taken])
     } else {
         put(mut edit.code, opcode, [words[1], words[2], words[3], divisor])

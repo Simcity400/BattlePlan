@@ -107,6 +107,7 @@ struct Known { text: Text, scale: u32, laid: Laid, made: u64, used: u64 }
 
 /// Whatever was laid out or painted shows letters of a texture that is gone, or its text was forgotten because a frame passed that did
 /// not ask for it. The way on is to lay out and paint again.
+@derive(Copy)
 pub struct Outdated {}
 
 /// One for each window that draws texts, with a `Press` of its own.
@@ -332,7 +333,7 @@ fn Letters.place_for(mut letters: Letters, face: u16, weight: Option<f32>) -> u1
     let bits = bits_of(weight)
     for (known, at) in letters.faces[one].weights { if known == bits { return at } }
     let place: Vec<i16> = []
-    if weight is .Some(weight) && (try glyph.outline.Font.read(letters.files.bytes(letters.faces[one].file), letters.faces[one].index)).ok() is .Some(font) { place = font.place(weight) }
+    if weight is .Some(w) && (try glyph.outline.Font.read(letters.files.bytes(letters.faces[one].file), letters.faces[one].index)).ok() is .Some(font) { place = font.place(w) }
     let at: u64 = 0
     while at < letters.faces[one].places.len() && !std.slice.eq(letters.faces[one].places[at].place, place) { at += 1 }
     if at == letters.faces[one].places.len() { letters.faces[one].places.push(Place { place, shaper: .None }) }

@@ -135,7 +135,10 @@ fn Sight.bound<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view Node> f
     let .Some(node) = sight.node(object) else { return .None }
     if sight.skip && !node.shown.visible {
         let own = sight.window.objects[object.to_u64()]
-        if own.child && !own.part && own.built is .None && !own.scrolls && !(sight.element(own.element).kind is .Scrollbar) { return .None }
+        if own.child && !own.part && own.built is .None && !own.scrolls {
+            let element = sight.element(own.element)
+            if !(element.kind is .Scrollbar) { return .None }
+        }
     }
     .Some(node)
 }

@@ -5,8 +5,8 @@ priv fn upgrades_list_key() -> draw.marks.Key { draw.marks.Key.of(("upgrades", "
 priv fn branch_key(branch: Branch) -> draw.marks.Key { draw.marks.Key.of(("upgrades", "branch", branch.key.clone())) }
 /// Lays out and draws the body of `w`. `given.data` is `tree.picture()`.
 pub fn build_upgrades(mut w: widget.core.Widget, given: widget.core.WidgetGiven, tree: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    w.build(given, mut laid, fades, cx, design, { room, move _, look =>
-        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(tree, room, look) }
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(tree, room, move before, look) }
     }, { out, moves, rails, l, _, look => draw_upgrades(tree, l, mut out, mut moves, mut rails, look) })
 }
 pub fn draw_upgrades(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {

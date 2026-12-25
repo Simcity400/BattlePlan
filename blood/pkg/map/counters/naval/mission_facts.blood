@@ -1,0 +1,785 @@
+/// How well task forces do their missions, and how far they reach (`Hour` in naval_mission_inputs.rs).
+///
+/// `MissionFacts` holds what the arithmetic asks of an hour, for the task forces that are registered for missions and for the others of their
+/// fleets. The arithmetic knows no columns: whoever fills the facts from somewhere else can use it as well.
+namespace map.counters.naval
+
+/// The modifiers that missions ask for, by their place here. Countries have all of them, task forces and their commanders the first `UNIT_TERMS`,
+/// and an icon needs no more than the first `ICON_TERMS` of those.
+const MISSION_TERMS: [u32; 12] = [
+    game.values.modifier_keys.NAVAL_COORDINATION, game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR
+    game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.SPOTTING_CHANCE, game.values.modifier_keys.NIGHT_SPOTTING_CHANCE, game.values.modifier_keys.NAVY_VISIBILITY, game.values.modifier_keys.NAVAL_SPEED_FACTOR
+    game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR
+]
+const UNIT_TERMS: u64 = 9
+priv const ICON_TERMS: u64 = 4
+const COORDINATION: u64 = 0
+const RAIDING: u64 = 1
+const RANGE: u64 = 2
+const RANGE_FACTOR: u64 = 3
+const DETECTION: u64 = 4
+const SPOTTING: u64 = 5
+const NIGHT_SPOTTING: u64 = 6
+const VISIBILITY: u64 = 7
+const SPEED: u64 = 8
+const ESCORT: u64 = 9
+const WEATHER: u64 = 10
+const UNDERWAY: u64 = 11
+/// What the app calls them where a recording lacks them.
+const TERM_NAMES: [str; 12] = ["coordination", "raiding", "range", "range_factor", "detection", "spotting", "night_spotting", "visibility", "speed", "escort", "weather_reduction", "underway"]
+
+/// A task force. `ships` are places in `MissionFacts.ships`.
+@derive(Copy)
+struct MissionForce {
+    row: u64
+    id: u64
+    fleet: u64
+    mission: u32
+    province: u32
+    /// The numbers of the country that leads it and of the one it was sent out by.
+    roster: u32
+    expeditionary: u32
+    /// `is_in_regions` and the rule of engagement. Nothing where the hour has no row of it.
+    inputs: Option<(u8, i32)>
+    /// The region it is in for its mission, 0 for none.
+    current: u32
+    /// Its place in `MissionFacts.orders`.
+    orders: Option<u32>
+    ships: map.gui.files.Span
+}
+@derive(Copy)
+struct MissionShip { id: u64, class: i32, flags: Option<i64> }
+
+/// What a task force has for its mission. `headquarters` are places in `MissionFacts.headquarters`.
+@derive(Copy)
+struct MissionOrders {
+    raiding_factor: i64
+    leader: u64
+    headquarters: map.gui.files.Span
+    /// The fleet and the regions that are its range.
+    range_fleet: u64
+    range_begin: i32
+    range_end: i32
+    convoys: i32
+    range_base: i64
+    fuel: i64
+    fuel_requested: i64
+    is_underway: bool
+    replenishment: i32
+    replenishment_limit: i32
+    /// The number of the country whose mission it is.
+    owner: u32
+    /// What its place and the weather there add to each modifier.
+    local: [Option<i64>; 9]
+    weather: [Option<i64>; 9]
+}
+/// `hubs` are places in `MissionFacts.hubs`.
+@derive(Copy)
+struct MissionCountry { number: u32, terms: [record.rows.Recorded<Option<i64>>; 12], hubs: map.gui.files.Span }
+/// The modifiers from one source of a commander.
+@derive(Copy)
+struct MissionCommander { country: u32, reference: u64, source: u8, terms: [record.rows.Recorded<Option<i64>>; 9] }
+
+struct MissionFacts {
+    /// By number, and their places by fleet.
+    forces: Vec<MissionForce>
+    fleets: Vec<(u64, u32)>
+    ships: Vec<MissionShip>
+    orders: Vec<MissionOrders>
+    headquarters: Vec<u64>
+    countries: Vec<MissionCountry>
+    hubs: Vec<u32>
+    /// By country, commander and source.
+    commanders: Vec<MissionCommander>
+    /// The countries whose commanders were read.
+    witnessed: Vec<u32>
+    /// How each of `MISSION_TERMS` counts, and the token of its name. Nothing for one without a definition.
+    rules: Vec<Option<(record.derive.modifiers.Rule, u32)>>
+    features: Option<u32>
+    /// The words of tokens.
+    words: Vec<(u32, Result<str, content.tables.table_access.TokenError>)>
+    /// By fleet its home, and all naval bases, by province.
+    homes: Vec<(u64, u32)>
+    bases: Vec<u32>
+    /// Why nobody can ask for something: the first who needs it says so.
+    lacks: MissionLacks
+    /// By force and term what a modifier comes to, and the reasons of those that nobody can tell.
+    priv known: Vec<KnownTerm>
+    priv faults: Vec<str>
+    /// The same for what a terrain adds for a kind of ships.
+    priv waters: Map<u64, KnownTerm>
+    priv reaches: Vec<(u32, Result<Option<ForceReach>, str>)>
+    priv room: FactRoom
+}
+struct MissionLacks { ships: Option<str>, models: Option<str>, ranges: Option<str>, definitions: Option<str>, fleets: Option<str>, bases: Option<str>, ports: Option<str>, slices: Option<str> }
+fn MissionLacks.nothing() -> MissionLacks { MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, fleets: .None, bases: .None, ports: .None, slices: .None } }
+@derive(Copy)
+priv enum KnownTerm { NotAsked, Value(i64), Fault(u32) }
+priv struct FactRoom { rows: Vec<u32>, bytes: Vec<u8>, ships: ShipRoom, wanted: Vec<u64>, numbers: Vec<u32>, found: Vec<u64>, places: Vec<u64>, cells: Vec<record.rows.Recorded<Option<i64>>> }
+
+fn MissionFacts.nothing() -> MissionFacts {
+    MissionFacts {
+        forces: [], fleets: [], ships: [], orders: [], headquarters: [], countries: [], hubs: [], commanders: [], witnessed: [], rules: [], features: .None, words: [], homes: [], bases: []
+        lacks: MissionLacks.nothing(), known: [], faults: [], waters: Map.new(), reaches: []
+        room: FactRoom { rows: [], bytes: [], ships: ShipRoom.nothing(), wanted: [], numbers: [], found: [], places: [], cells: [] }
+    }
+}
+fn MissionFacts.clear(mut facts: MissionFacts) {
+    facts.forces.clear()
+    facts.fleets.clear()
+    facts.ships.clear()
+    facts.orders.clear()
+    facts.headquarters.clear()
+    facts.countries.clear()
+    facts.hubs.clear()
+    facts.commanders.clear()
+    facts.witnessed.clear()
+    facts.rules.clear()
+    facts.features = .None
+    facts.words.clear()
+    facts.homes.clear()
+    facts.bases.clear()
+    facts.lacks = MissionLacks.nothing()
+    facts.known.clear()
+    facts.faults.clear()
+    facts.waters.clear()
+    facts.reaches.clear()
+}
+
+/// What the arithmetic needs besides the hour: the files, and how ways over the sea lie.
+@derive(Copy)
+struct MissionGround { rules: view MissionRules, basis: view map.world.Basis, still: view map.counters.base.Counters, bonds: view Bonds }
+
+// The arithmetic.
+
+fn MissionFacts.find(facts: MissionFacts, force: u64) -> Option<u64> {
+    let at = std.slice.partition_point(facts.forces, { own => own.id < force })
+    if at < facts.forces.len() && facts.forces[at].id == force { .Some(at) } else { .None }
+}
+fn MissionFacts.place(facts: MissionFacts, force: u64) -> u64 fails { record.Invalid } {
+    let .Some(at) = facts.find(force) else { fail record.Invalid { why: "naval mission task force ${record.derive.hex(force)} is absent" } }
+    at
+}
+fn MissionFacts.orders_of(facts: MissionFacts, at: u64) -> MissionOrders fails { record.Invalid } {
+    if facts.forces[at].orders is .Some(own) { return facts.orders[own.to_u64()] }
+    if facts.lacks.ranges is .Some(why) { fail record.Invalid { why: why.clone() } }
+    fail record.Invalid { why: "task force ${record.derive.hex(facts.forces[at].id)} has no naval dominance range operands" }
+}
+fn MissionFacts.ships_of(facts: MissionFacts, at: u64) -> [MissionShip] from { facts } fails { record.Invalid } {
+    if facts.lacks.ships is .Some(why) { fail record.Invalid { why: why.clone() } }
+    facts.ships[facts.forces[at].ships.from.to_u64()..facts.forces[at].ships.to.to_u64()]
+}
+
+/// The number of the country behind a number of the recording: the same for all numbers of one slot.
+fn mission_country(bonds: Bonds, raw: u32) -> u32 fails { record.Invalid } {
+    if bonds.links.slot(raw) is .Some(slot) && bonds.number(slot) is .Some(number) { return number }
+    fail record.Invalid { why: "naval mission country $raw is not linked" }
+}
+fn MissionFacts.country(facts: MissionFacts, number: u32) -> MissionCountry fails { record.Invalid } {
+    let at = std.slice.partition_point(facts.countries, { own => own.number < number })
+    if at == facts.countries.len() || facts.countries[at].number != number { fail record.Invalid { why: "country $number has no NavalMissionCountries row" } }
+    facts.countries[at]
+}
+
+/// What a raw value of a modifier counts. `term` is a place in `MISSION_TERMS`.
+fn MissionFacts.effective(facts: MissionFacts, term: u64, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    if raw is .None { return 0 }
+    facts.rule_of(term, "mission")?.0.effective(facts.features, raw)?
+}
+priv fn MissionFacts.rule_of(facts: MissionFacts, term: u64, what: str) -> (record.derive.modifiers.Rule, u32) fails { record.Invalid } {
+    if facts.lacks.definitions is .Some(why) { fail record.Invalid { why: why.clone() } }
+    let .Some(own) = facts.rules[term] else { fail record.Invalid { why: "naval $what modifier ${record.derive.hex(MISSION_TERMS[term].to_u64())} has no recorded definition" } }
+    own
+}
+priv fn told_term(value: record.rows.Recorded<Option<i64>>, term: u64) -> Option<i64> fails { record.Invalid } {
+    match value {
+        .Value(own) => own
+        .NotRecorded => fail record.Invalid { why: "naval mission ${TERM_NAMES[term]} not recorded" }
+    }
+}
+fn MissionFacts.country_value(facts: MissionFacts, bonds: Bonds, raw: u32, term: u64) -> i64 fails { record.Invalid } {
+    let own = facts.country(mission_country(bonds, raw)?)?
+    facts.effective(term, told_term(own.terms[term], term)?)?
+}
+priv fn MissionFacts.commander(facts: MissionFacts, country: u32, reference: u64, source: u8) -> Option<MissionCommander> {
+    let at = std.slice.partition_point(facts.commanders, { own => comes_before((own.country, own.reference, own.source), (country, reference, source)) })
+    if at < facts.commanders.len() && facts.commanders[at].country == country && facts.commanders[at].reference == reference && facts.commanders[at].source == source { .Some(facts.commanders[at]) } else { .None }
+}
+fn comes_before(a: (u32, u64, u8), b: (u32, u64, u8)) -> bool { if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
+/// What a commander adds. `source` is 0 for the leader of a task force and 1 to 4 for the four parts of a headquarters.
+fn MissionFacts.commander_value(facts: MissionFacts, country: u32, reference: u64, source: u8, term: u64) -> i64 fails { record.Invalid } {
+    if reference == 0 { return 0 }
+    if facts.lacks.slices is .Some(why) { fail record.Invalid { why: why.clone() } }
+    if !facts.witnessed.contains(country) { fail record.Invalid { why: "country $country has no NavalMissionCommanders slice witness" } }
+    let .Some(own) = facts.commander(country, reference, source) else {
+        let has_others = false
+        if source != 0 { for other in 1u8..5 { if facts.commander(country, reference, other) is .Some(_) { has_others = true } } }
+        fail record.Invalid { why: if has_others { "headquarters commander ${record.derive.hex(reference)} has an incomplete source quartet" } else { "commander ${record.derive.hex(reference)} source $source has no NavalMissionCommanders row" } }
+    }
+    facts.effective(term, told_term(own.terms[term], term)?)?
+}
+
+/// What the terrain of the sea adds for the ships of a task force: the mean over their kinds.
+priv fn MissionFacts.terrain_value(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let ships = facts.ships_of(at)?
+    if ships.is_empty() { return 0 }
+    let place = sea_terrain(ground.basis, ground.still.region(facts.forces[at].province))?
+    let classes: Vec<(i32, i32)> = []
+    for ship in ships { if classes.find_index({ own => own.0 == ship.class }) is .Some(known) { classes[known].1 += 1 } else { classes.push((ship.class, 1i32)) } }
+    let terms: Vec<(i32, i64)> = []
+    for class in classes {
+        // All ships of a kind have the same in the same waters.
+        let asked = place << 40 | class.0.to_u32().to_u64() << 8 | term
+        let known = facts.waters.get_cloned(asked) ?? KnownTerm.NotAsked
+        if known is .NotAsked {
+            match (try facts.class_value(ground.basis.terrain.categories[place], class.0, term, ground.still)) {
+                .Ok(value) => { known = .Value(value) }
+                .Err(refused) => {
+                    known = .Fault(facts.faults.len().to_u32())
+                    facts.faults.push(refused.why.clone())
+                }
+            }
+            facts.waters.insert(asked, known)
+        }
+        match known {
+            .Value(value) => terms.push((class.1, value))
+            .Fault(number) => fail record.Invalid { why: facts.faults[number.to_u64()].clone() }
+            .NotAsked => {}
+        }
+    }
+    record.derive.naval.terrain_mean(terms)
+}
+/// The kind of sea in a region, by its place among those of the files. A region that names none is ocean.
+fn sea_terrain(basis: map.world.Basis, area: Option<u32>) -> u64 fails { record.Invalid } {
+    let name: Option<str> = .None
+    if area is .Some(number) && basis.regions.get_view(number) is .Some(own) { name = own.naval_terrain.clone() }
+    let .Some(place) = basis.terrain.naval_category(name) else { fail record.Invalid { why: "naval terrain and native ocean fallback are undefined" } }
+    place
+}
+/// Whether the files have a kind of units with this name. Fails where they have two that the game takes for one.
+fn is_unit_name(still: map.counters.base.Counters, word: str) -> bool fails { record.Invalid } {
+    match still.subunit_tokens {
+        .Err(why) => fail record.Invalid { why: why.clone() }
+        .Ok(keys) => {
+            let found = keys.resolve(word) catch { content.Refused { why } => fail record.Invalid { why } }
+            found is .Some(_)
+        }
+    }
+}
+/// What a terrain adds for one kind of ships.
+priv fn MissionFacts.class_value(facts: MissionFacts, terrain: content.script.terrain.TerrainCategory, class: i32, term: u64, still: map.counters.base.Counters) -> i64 fails { record.Invalid } {
+    let (_, token) = facts.rule_of(term, "terrain")?
+    let key = ""
+    match facts.word(token) {
+        .Ok(word) => { key = word }
+        .Err(refused) => fail record.Invalid { why: refused.text() }
+    }
+    let common = modifier_in(terrain.modifiers, key, terrain.name)?
+    let own: Option<i64> = .None
+    match facts.word(class.to_u32()) {
+        .Ok(word) => {
+            if is_unit_name(still, word)? { for block in terrain.classes { if content.parser.same_word(block.0, std.bytes.of_str(word)) {
+                own = modifier_in(block.1, key, terrain.name)?
+                break
+            } } }
+        }
+        .Err(refused) => match refused {
+            .Rejected | .Absent(_) => {}
+            _ => fail record.Invalid { why: refused.text() }
+        }
+    }
+    facts.effective(term, if common is .None && own is .None { .None } else { .Some((common ?? 0).wrapping_add(own ?? 0)) })?
+}
+priv fn modifier_in(block: content.script.modifiers.Modifiers, key: str, terrain: [u8]) -> Option<i64> fails { record.Invalid } {
+    if block.unheld.cause() is .Some(reason) { fail record.Invalid { why: "terrain ${std.text.from_utf8_lossy(terrain)} modifier $key: $reason" } }
+    for own in block.values { if content.parser.same_word(std.bytes.of_str(own.name), std.bytes.of_str(key)) { return .Some(own.value) } }
+    .None
+}
+fn MissionFacts.word(facts: MissionFacts, token: u32) -> Result<str, content.tables.table_access.TokenError> {
+    let at = std.slice.partition_point(facts.words, { own => own.0 < token })
+    if at < facts.words.len() && facts.words[at].0 == token { facts.words[at].1.clone() } else { .Err(.Absent(token)) }
+}
+
+/// What a modifier of a task force comes to, with its country, its place, its leader and its headquarters. It is asked for often.
+fn MissionFacts.combined(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let place = at * UNIT_TERMS + term
+    while facts.known.len() <= place { facts.known.push(.NotAsked) }
+    if facts.known[place] is .NotAsked {
+        match (try facts.combine(at, term, ground)) {
+            .Ok(value) => { facts.known[place] = .Value(value) }
+            .Err(refused) => {
+                facts.known[place] = .Fault(facts.faults.len().to_u32())
+                facts.faults.push(refused.why.clone())
+            }
+        }
+    }
+    match facts.known[place] {
+        .Value(value) => value
+        .Fault(number) => fail record.Invalid { why: facts.faults[number.to_u64()].clone() }
+        .NotAsked => 0
+    }
+}
+priv fn MissionFacts.combine(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let own = facts.orders_of(at)?
+    // Where both the country and the place are unknown the app tells the country here, and the place in a search (`CardMissions.detection`).
+    let _ = mission_country(ground.bonds, facts.forces[at].roster)?
+    facts.combine_with(at, term, own, ground)?
+}
+/// The same with the leader, the headquarters, the place and the weather of `own`, for a search: a patrol may have them without recorded orders.
+fn MissionFacts.combine_with(mut facts: MissionFacts, at: u64, term: u64, own: MissionOrders, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let force = facts.forces[at]
+    let location: Option<record.derive.naval.Location> = .None
+    if force.province != 0 {
+        location = .Some(record.derive.naval.Location {
+            terrain: facts.terrain_value(at, term, ground)?, weather: facts.effective(term, own.weather[term])?
+            weather_reduction: record.derive.naval.weather_reduction(facts.country_value(ground.bonds, force.roster, WEATHER)?), local: facts.effective(term, own.local[term])?
+        })
+    }
+    let country = mission_country(ground.bonds, force.roster)?
+    let headquarters: Vec<i64> = []
+    for place in own.headquarters.from..own.headquarters.to {
+        let reference = facts.headquarters[place.to_u64()]
+        let values: [i64; 4] = [0, 0, 0, 0]
+        for part in 0..4u64 { values[part] = facts.commander_value(country, reference, part.to_u8() + 1, term)? }
+        headquarters.push(record.derive.naval.headquarters_sum(values))
+    }
+    record.derive.naval.combined(facts.country_value(ground.bonds, force.roster, term)?, location, facts.commander_value(country, own.leader, 0, term)?, headquarters)
+}
+
+/// The task forces of a fleet that share the range of one and have the mission `kind`: places in `forces`.
+fn MissionFacts.siblings(facts: MissionFacts, at: u64, kind: u32) -> Vec<u32> fails { record.Invalid } {
+    let own = facts.orders_of(at)?
+    let fleet = facts.forces[at].fleet
+    let out: Vec<u32> = []
+    let place = std.slice.partition_point(facts.fleets, { one => one.0 < fleet })
+    while place < facts.fleets.len() && facts.fleets[place].0 == fleet {
+        let other = facts.fleets[place].1
+        place += 1
+        let force = facts.forces[other.to_u64()]
+        if force.mission != kind { continue }
+        let .Some(inputs) = force.inputs else { fail record.Invalid { why: "task force ${record.derive.hex(force.id)} has no TaskForceCounterInputs is_in_regions" } }
+        if inputs.0 == 0 { continue }
+        let orders = facts.orders_of(other.to_u64())?
+        if orders.range_fleet == own.range_fleet && orders.range_begin == own.range_begin && orders.range_end == own.range_end { out.push(other) }
+    }
+    out
+}
+
+/// The numbers of the missions that have an efficiency.
+const RAIDERS: u32 = 3
+const ESCORTS: u32 = 4
+
+fn MissionFacts.raiding(mut facts: MissionFacts, at: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
+    if facts.forces[at].fleet == 0 { return 100_000 }
+    let own = facts.orders_of(at)?
+    let span = own.range_end.wrapping_sub(own.range_begin)
+    if span == 0 { return 100_000 }
+    let raiders = facts.siblings(at, RAIDERS)?.len().to_i32()
+    let ratio = record.derive.naval.raid_region_ratio(facts.combined(at, COORDINATION, ground)?, ground.rules.missions)
+    record.derive.naval.raiding_efficiency(true, span, raiders, ratio, own.raiding_factor, facts.combined(at, RAIDING, ground)?, ground.rules.missions)
+}
+fn MissionFacts.escort(mut facts: MissionFacts, at: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
+    let own = facts.orders_of(at)?
+    let shares: Vec<record.derive.naval.EscortShare> = []
+    for other in facts.siblings(at, ESCORTS)? {
+        let ships = facts.ships_of(other.to_u64())?.len().to_u32()
+        shares.push(record.derive.naval.EscortShare { ships, capacity: record.derive.naval.escort_capacity(facts.combined(other.to_u64(), COORDINATION, ground)?, ground.rules.missions) })
+    }
+    let escort = facts.country_value(ground.bonds, own.owner, ESCORT)?
+    let ratio = record.derive.naval.escort_region_ratio(facts.combined(at, COORDINATION, ground)?, ground.rules.missions)
+    record.derive.naval.escort_efficiency(shares, own.convoys, escort, ratio, own.range_end.wrapping_sub(own.range_begin), ground.rules.missions)
+}
+
+/// How far ships get, and from which region. `owner` is the number of the country whose mission it is.
+@derive(Copy)
+struct ForceReach { range: i64, from: u32, is_submarine: bool, owner: u32 }
+
+/// None for a force that gets nowhere.
+priv fn MissionFacts.reach_of(mut facts: MissionFacts, at: u64, ground: MissionGround, land: SeaMap, ways: SeaWays) -> Option<ForceReach> fails { record.Invalid } {
+    for own in facts.reaches { if own.0.to_u64() == at { match own.1 {
+        .Ok(reach) => return reach
+        .Err(why) => fail record.Invalid { why: why.clone() }
+    } } }
+    let made = try facts.find_reach(at, ground, land, ways)
+    match made {
+        .Ok(reach) => {
+            facts.reaches.push((at.to_u32(), .Ok(reach)))
+            reach
+        }
+        .Err(refused) => {
+            facts.reaches.push((at.to_u32(), .Err(refused.why.clone())))
+            fail record.Invalid { why: refused.why.clone() }
+        }
+    }
+}
+priv fn MissionFacts.find_reach(mut facts: MissionFacts, at: u64, ground: MissionGround, land: SeaMap, ways: SeaWays) -> Option<ForceReach> fails { record.Invalid } {
+    let (force, own) = (facts.forces[at], facts.orders_of(at)?)
+    let underway: i64 = 0
+    if own.is_underway {
+        let owner = if force.expeditionary.to_i32() > 0 { force.expeditionary } else { force.roster }
+        underway = record.derive.naval.underway_bonus(own.replenishment, own.replenishment_limit, facts.country_value(ground.bonds, owner, UNDERWAY)?, ground.rules.underway)
+    }
+    let range = record.derive.naval.mission_range(record.derive.naval.RangeInputs {
+        base: own.range_base, additive: facts.combined(at, RANGE, ground)?, factor: facts.combined(at, RANGE_FACTOR, ground)?, fuel: own.fuel, requested: own.fuel_requested
+        fuel_define: ground.rules.fuel, underway, distance_define: ground.rules.distance
+    })
+    if range < 0 { return .None }
+    let source = force.province
+    match land.geometry.kind_flags(force.province) {
+        .None => if force.province == 0 { return .None } else { fail record.Invalid { why: "task force province ${force.province} is undefined" } }
+        .Some(flags) => if flags & 1 != 0 { source = ways.sea_before(force.province) }
+    }
+    if source == 0 { return .None }
+    let .Some(from_) = ground.still.region(source) else { fail record.Invalid { why: "naval source province $source has no strategic region" } }
+    let is_submarine = true
+    for ship in facts.ships_of(at)? {
+        if facts.lacks.models is .Some(why) { fail record.Invalid { why: why.clone() } }
+        let .Some(flags) = ship.flags else { fail record.Invalid { why: "ship ${record.derive.hex(ship.id)} has no ShipModels formation flags" } }
+        is_submarine = is_submarine && flags & 0x80 != 0
+    }
+    .Some(ForceReach { range, from: from_, is_submarine, owner: own.owner })
+}
+
+/// Whether a task force can do its mission in a region: whether it gets there, and whether its home or a hub of its country is near enough.
+/// `admits` says of a strait's rule by its name, the number of a country, and whether all are submarines, whether they pass.
+fn MissionFacts.is_active(mut facts: MissionFacts, at: u64, area: u32, ground: MissionGround, land: SeaMap, mut ways: SeaWays, admits: (str, u32, bool) -> Result<bool, str>) -> bool fails { record.Invalid } {
+    if facts.lacks.ports is .Some(why) { fail record.Invalid { why: why.clone() } }
+    if facts.lacks.bases is .Some(why) { fail record.Invalid { why: why.clone() } }
+    if ways.provinces_of(area).is_empty() {
+        if ground.basis.regions.get_view(area) is .None { fail record.Invalid { why: "mission region $area is undefined" } }
+        return false
+    }
+    let .Some(reach) = facts.reach_of(at, ground, land, ways)? else { return false }
+    if !ways.reaches(reach.from, area, reach.owner, reach.is_submarine, { rule => admits(rule, reach.owner, reach.is_submarine) })? { return false }
+    let fleet = facts.forces[at].fleet
+    if fleet == 0 { return false }
+    if facts.lacks.fleets is .Some(why) { fail record.Invalid { why: why.clone() } }
+    let place = std.slice.partition_point(facts.homes, { own => own.0 < fleet })
+    if place == facts.homes.len() || facts.homes[place].0 != fleet { fail record.Invalid { why: "fleet ${record.derive.hex(fleet)} has no Fleets row" } }
+    let home = facts.homes[place].1
+    if home == 0 { return false }
+    let country = facts.country(mission_country(ground.bonds, reach.owner)?)?
+    // One that is near enough decides, whatever is unknown of others.
+    let fault: Option<str> = .None
+    for number in 0..country.hubs.to - country.hubs.from + 1 {
+        let base = if number == 0 { home } else { facts.hubs[(country.hubs.from + number - 1).to_u64()] }
+        if !holds_number(facts.bases, base) { continue }
+        match (try ways.is_within(land, base, area, reach.range)) {
+            .Ok(yes) => if yes { return true }
+            .Err(refused) => if fault is .None { fault = .Some(refused.why.clone()) }
+        }
+    }
+    if fault is .Some(why) { fail record.Invalid { why: why.clone() } }
+    false
+}
+
+// Out of the columns of an hour.
+
+/// The two tables with the orders of task forces, in rows of one form, and their columns: first those of `ORDER_FIELDS`, then what the place and
+/// the weather add to each of the first modifiers.
+priv const ORDER_TABLES: [record.tables.Table; 2] = [.NavalMissionTaskForces, .NavalDominanceTaskForceRanges]
+const ORDER_FIELDS: [str; 21] = [
+    "raiding_factor", "leader", "range_fleet", "range_begin", "range_end", "convoys", "range_base", "fuel", "fuel_requested", "underway", "replenishment", "replenishment_limit", "mission_owner"
+    "local_coordination", "local_raiding", "local_range", "local_range_factor", "weather_coordination", "weather_raiding", "weather_range", "weather_range_factor"
+]
+priv const ORDER_COLUMNS: [Vec<map.hour.NumberColumn>; 2] = [order_columns(.NavalMissionTaskForces), order_columns(.NavalDominanceTaskForceRanges)]
+priv const ORDER_STAFFS: [map.hour.ByteColumn; 2] = [map.hour.bytes(.NavalMissionTaskForces, "headquarters"), map.hour.bytes(.NavalDominanceTaskForceRanges, "headquarters")]
+priv fn order_columns(table: record.tables.Table) -> Vec<map.hour.NumberColumn> { [map.hour.number(table, field) for field in ORDER_FIELDS] }
+priv const COUNTRY_TERMS: [map.hour.NumberColumn; 7] = [
+    map.hour.number(.NavalMissionCountries, "coordination"), map.hour.number(.NavalMissionCountries, "raiding"), map.hour.number(.NavalMissionCountries, "range"), map.hour.number(.NavalMissionCountries, "range_factor")
+    map.hour.number(.NavalMissionCountries, "escort"), map.hour.number(.NavalMissionCountries, "weather_reduction"), map.hour.number(.NavalMissionCountries, "underway")
+]
+/// Which of `MISSION_TERMS` these are.
+priv const COUNTRY_PLACES: [u64; 7] = [COORDINATION, RAIDING, RANGE, RANGE_FACTOR, ESCORT, WEATHER, UNDERWAY]
+priv const COUNTRY_HUBS: map.hour.ByteColumn = map.hour.bytes(.NavalMissionCountries, "hubs")
+priv const COMMANDER_TERMS: [map.hour.NumberColumn; 4] = [map.hour.number(.NavalMissionCommanders, "coordination"), map.hour.number(.NavalMissionCommanders, "raiding"), map.hour.number(.NavalMissionCommanders, "range"), map.hour.number(.NavalMissionCommanders, "range_factor")]
+priv const SHIP_CLASS: map.hour.NumberColumn = map.hour.number(.Ships, "class_id")
+priv const TERM_TOKEN: map.hour.NumberColumn = map.hour.number(.ModifierDefinitions, "token")
+priv const TERM_FLAGS: map.hour.NumberColumn = map.hour.number(.ModifierDefinitions, "flags")
+priv const TERM_SELECTOR: map.hour.NumberColumn = map.hour.number(.ModifierDefinitions, "feature_selector")
+priv const TERM_ELIGIBILITY: map.hour.NumberColumn = map.hour.number(.ModifierDefinitions, "eligibility")
+priv const PORT_SEA: map.hour.NumberColumn = map.hour.number(.Provinces, "port_sea")
+
+fn MissionFacts.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [COUNTRY_HUBS.column, WORDS.column, rows_of(.SliceReads), rows_of(.NavalBases)]
+    for own in [
+        ROSTER_OWNER, EXPEDITIONARY_OWNER, FORCE_PROVINCE, FORCE_MISSION, FLEET, IS_IN_REGIONS, ENGAGEMENT_RULE, CURRENT_REGION, SHIP_FORCE, SHIP_CLASS, MODEL_FLAGS, TERM_TOKEN, TERM_FLAGS, TERM_SELECTOR, TERM_ELIGIBILITY
+        FEATURE_MASK, FLEET_HOME, PORT_SEA
+    ] { columns.push(own.column) }
+    for own in COUNTRY_TERMS { columns.push(own.column) }
+    for own in COMMANDER_TERMS { columns.push(own.column) }
+    for at in 0..2u64 {
+        for own in ORDER_COLUMNS[at] { columns.push(own.column) }
+        columns.push(ORDER_STAFFS[at].column)
+    }
+    columns
+}
+
+/// Takes the task forces of `registered` (rising numbers) and all of their fleets, without their orders.
+fn MissionFacts.gather_forces(mut facts: MissionFacts, hour: map.hour.Hour, registered: [u64]) fails { map.hour.Withheld } {
+    let forces = hour.whole(.TaskForces)?
+    let (fleets, missions, provinces) = (forces.numbers(FLEET)?, forces.numbers(FORCE_MISSION)?, forces.numbers(FORCE_PROVINCE)?)
+    let (rosters, lent) = (forces.numbers(ROSTER_OWNER)?, forces.numbers(EXPEDITIONARY_OWNER)?)
+    facts.room.wanted.clear()
+    for id in registered { if forces.find(key_of(id)) is .Some(row) { facts.room.wanted.push(cell(fleets, row).to_u64()) } }
+    facts.room.wanted.sort()
+    facts.room.wanted.dedup()
+    for own in forces.there(mut facts.room.rows) {
+        let row = own.to_u64()
+        let fleet = cell(fleets, row).to_u64()
+        if !holds_unit(facts.room.wanted, fleet) { continue }
+        facts.forces.push(MissionForce {
+            row, id: forces.key(row).low, fleet, mission: cell(missions, row).to_u32(), province: cell(provinces, row).to_u32(), roster: cell(rosters, row).to_u32(), expeditionary: cell(lent, row).to_u32(), inputs: .None, current: 0
+            orders: .None, ships: map.gui.files.Span { from: 0, to: 0 }
+        })
+    }
+    facts.forces.sort_by { a, b => a.id.cmp(b.id) }
+    for at in 0..facts.forces.len() { facts.fleets.push((facts.forces[at].fleet, at.to_u32())) }
+    facts.fleets.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    if recorded(hour, .TaskForceCounterInputs)? is .Some(inputs) {
+        let (is_in, rules) = (inputs.numbers(IS_IN_REGIONS)?, inputs.numbers(ENGAGEMENT_RULE)?)
+        for own in mut facts.forces { if inputs.find(key_of(own.id)) is .Some(row) { own.inputs = .Some((cell(is_in, row).to_u8(), cell(rules, row).to_i32())) } }
+    }
+    if recorded(hour, .TaskForceMissions)? is .Some(table) {
+        let areas = table.numbers(CURRENT_REGION)?
+        for own in mut facts.forces { if table.find(key_of(own.id)) is .Some(row) { own.current = cell(areas, row).to_u32() } }
+    }
+}
+/// Whether a rising list of units has one.
+fn holds_unit(rising: [u64], unit: u64) -> bool {
+    let at = std.slice.partition_point(rising, { own => own < unit })
+    at < rising.len() && rising[at] == unit
+}
+
+/// Takes all else that the arithmetic asks for. It fails where nothing can be told of any mission; of the other tables `lacks` says what is wrong.
+fn MissionFacts.gather_orders(mut facts: MissionFacts, hour: map.hour.Hour, bonds: Bonds) fails { map.hour.Withheld } {
+    let _ = hour.whole(.NavalMissionTaskForces)?
+    let countries = hour.whole(.NavalMissionCountries)?
+    let commanders = hour.whole(.NavalMissionCommanders)?
+    for at in 0..2u64 {
+        let table: map.hour.TableAt = match move (try hour.whole(ORDER_TABLES[at])) {
+            .Ok(own) => own
+            .Err(refused) => {
+                facts.lacks.ranges = .Some(refused.why.clone())
+                break
+            }
+        }
+        facts.read_orders(table, at)?
+    }
+    facts.read_countries(countries, bonds)?
+    facts.read_commanders(hour, commanders, bonds)?
+    facts.read_mission_ships(hour)?
+    facts.read_rules(hour)?
+    if (try hour.whole(.SimulationFeatures)) is .Ok(table) { for row in table.there(mut facts.room.rows) { if facts.features is .None { facts.features = .Some(cell(table.numbers(FEATURE_MASK)?, row.to_u64()).to_u32()) } } }
+    match (try hour.whole(.Fleets)) {
+        .Err(refused) => { facts.lacks.fleets = .Some(refused.why.clone()) }
+        .Ok(table) => {
+            let homes = table.numbers(FLEET_HOME)?
+            for fleet in facts.room.wanted { if table.find(key_of(fleet)) is .Some(row) { facts.homes.push((fleet, cell(homes, row).to_u32())) } }
+        }
+    }
+    match (try hour.whole(.NavalBases)) {
+        .Err(refused) => { facts.lacks.bases = .Some(refused.why.clone()) }
+        .Ok(table) => {
+            for row in table.there(mut facts.room.rows) { facts.bases.push(table.key(row.to_u64()).low.to_u32()) }
+            facts.bases.sort()
+        }
+    }
+}
+
+/// The cells of some rows, row by row.
+priv fn take_cells(table: map.hour.TableAt, columns: [map.hour.NumberColumn], rows: Vec<u64>, mut out: Vec<record.rows.Recorded<Option<i64>>>) fails { map.hour.Withheld } {
+    out.clear()
+    for _ in 0..rows.len() * columns.len() { out.push(.NotRecorded) }
+    for place in 0..columns.len() {
+        let cells = table.numbers(columns[place])?
+        for at in 0..rows.len() { out[at * columns.len() + place] = recorded_number(cells, rows[at]) }
+    }
+}
+priv fn held_number(cells: Vec<record.rows.Recorded<Option<i64>>>, at: u64) -> Option<i64> { match cells[at] { .Value(own) => own, .NotRecorded => .None } }
+
+/// How many cells stand before those of the modifiers.
+const ORDER_NUMBERS: u64 = 13
+/// The orders in the cells from `first` on: the first of `ORDER_FIELDS`, then `terms` modifiers of the place and as many of the weather.
+fn MissionOrders.of_cells(cells: Vec<record.rows.Recorded<Option<i64>>>, first: u64, terms: u64, headquarters: map.gui.files.Span) -> MissionOrders {
+    let own: [i64; 13] = [0; 13]
+    for place in 0..ORDER_NUMBERS { own[place] = held_number(cells, first + place) ?? 0 }
+    let orders = MissionOrders {
+        raiding_factor: own[0], leader: own[1].to_u64(), headquarters, range_fleet: own[2].to_u64(), range_begin: own[3].to_i32(), range_end: own[4].to_i32(), convoys: own[5].to_i32(), range_base: own[6], fuel: own[7]
+        fuel_requested: own[8], is_underway: own[9] != 0, replenishment: own[10].to_i32(), replenishment_limit: own[11].to_i32(), owner: own[12].to_u32(), local: [.None; 9], weather: [.None; 9]
+    }
+    for term in 0..terms {
+        orders.local[term] = held_number(cells, first + ORDER_NUMBERS + term)
+        orders.weather[term] = held_number(cells, first + ORDER_NUMBERS + terms + term)
+    }
+    orders
+}
+
+/// Orders of which only the leader and the headquarters are known.
+fn MissionOrders.of_staff(leader: u64, headquarters: map.gui.files.Span) -> MissionOrders {
+    MissionOrders {
+        raiding_factor: 0, leader, headquarters, range_fleet: 0, range_begin: 0, range_end: 0, convoys: 0, range_base: 0, fuel: 0, fuel_requested: 0, is_underway: false, replenishment: 0, replenishment_limit: 0, owner: 0
+        local: [.None; 9], weather: [.None; 9]
+    }
+}
+
+/// The orders of the forces that have none yet, from one of `ORDER_TABLES`.
+priv fn MissionFacts.read_orders(mut facts: MissionFacts, table: map.hour.TableAt, number: u64) fails { map.hour.Withheld } {
+    facts.room.found.clear()
+    facts.room.places.clear()
+    for at in 0..facts.forces.len() {
+        if facts.forces[at].orders is .Some(_) { continue }
+        let .Some(row) = table.find(key_of(facts.forces[at].id)) else { continue }
+        facts.room.found.push(row)
+        facts.room.places.push(at)
+    }
+    if facts.room.found.is_empty() { return }
+    take_cells(table, ORDER_COLUMNS[number], facts.room.found, mut facts.room.cells)?
+    let staffs = table.bytes(ORDER_STAFFS[number])?
+    for at in 0..facts.room.found.len() {
+        let from_ = facts.headquarters.len().to_u32()
+        take_staff(staffs.value(facts.room.found[at], mut facts.room.bytes) ?? [], mut facts.headquarters)
+        let orders = MissionOrders.of_cells(facts.room.cells, at * ORDER_FIELDS.len(), ICON_TERMS, map.gui.files.Span { from: from_, to: facts.headquarters.len().to_u32() })
+        facts.forces[facts.room.places[at]].orders = .Some(facts.orders.len().to_u32())
+        facts.orders.push(orders)
+    }
+}
+/// The references of headquarters out of their cell.
+fn take_staff(bytes: [u8], mut out: Vec<u64>) {
+    let at: u64 = 0
+    let read: Result<Vec<u64>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(list) { for own in list { out.push(own) } }
+}
+
+/// The countries that lead the forces, sent them out or gave them their missions.
+priv fn MissionFacts.read_countries(mut facts: MissionFacts, table: map.hour.TableAt, bonds: Bonds) fails { map.hour.Withheld } {
+    facts.room.numbers.clear()
+    for own in facts.forces {
+        for raw in [own.roster, own.expeditionary, if own.orders is .Some(at) { facts.orders[at.to_u64()].owner } else { 0 }] {
+            if raw != 0 && (try mission_country(bonds, raw)) is .Ok(number) && !facts.room.numbers.contains(number) { facts.room.numbers.push(number) }
+        }
+    }
+    facts.room.numbers.sort()
+    facts.room.found.clear()
+    let known: Vec<u32> = []
+    for number in facts.room.numbers { if table.find(key_of(number.to_u64())) is .Some(row) {
+        facts.room.found.push(row)
+        known.push(number)
+    } }
+    take_cells(table, COUNTRY_TERMS, facts.room.found, mut facts.room.cells)?
+    let hubs = table.bytes(COUNTRY_HUBS)?
+    let list: Vec<u32> = []
+    for at in 0..known.len() {
+        let from_ = facts.hubs.len().to_u32()
+        take_numbers(hubs.value(facts.room.found[at], mut facts.room.bytes) ?? [], mut list)
+        for hub in list { facts.hubs.push(hub) }
+        let own = MissionCountry { number: known[at], terms: [.NotRecorded; 12], hubs: map.gui.files.Span { from: from_, to: facts.hubs.len().to_u32() } }
+        for place in 0..COUNTRY_PLACES.len() { own.terms[COUNTRY_PLACES[place]] = facts.room.cells[at * COUNTRY_PLACES.len() + place] }
+        facts.countries.push(own)
+    }
+}
+
+/// The leaders and headquarters of the forces.
+priv fn MissionFacts.read_commanders(mut facts: MissionFacts, hour: map.hour.Hour, table: map.hour.TableAt, bonds: Bonds) fails { map.hour.Withheld } {
+    let wanted: Vec<(u32, u64, u8)> = []
+    for own in facts.forces {
+        let .Some(at) = own.orders else { continue }
+        let .Ok(country) = try mission_country(bonds, own.roster) else { continue }
+        let orders = facts.orders[at.to_u64()]
+        if orders.leader != 0 { wanted.push((country, orders.leader, 0u8)) }
+        for place in orders.headquarters.from..orders.headquarters.to { for source in 1u8..5 { wanted.push((country, facts.headquarters[place.to_u64()], source)) } }
+    }
+    if wanted.is_empty() { return }
+    wanted.sort_by { a, b => if comes_before(a, b) { .Less } else if comes_before(b, a) { .Greater } else { .Equal } }
+    wanted.dedup()
+    // Only forces with a leader or headquarters need it: the others are told without.
+    let slices: map.hour.TableAt = match move (try hour.whole(.SliceReads)) {
+        .Ok(own) => own
+        .Err(refused) => {
+            facts.lacks.slices = .Some(refused.why.clone())
+            return
+        }
+    }
+    facts.room.found.clear()
+    for one in wanted {
+        if !facts.witnessed.contains(one.0) && slices.find(record.derive.pair_key(record.tables.Table.NavalMissionCommanders.id().to_u32(), one.0)) is .Some(_) { facts.witnessed.push(one.0) }
+        let .Some(row) = table.find(record.file.Key { high: one.0.to_u64() << 8 | one.1 >> 56, low: one.1 << 8 | one.2.to_u64() }) else { continue }
+        facts.room.found.push(row)
+        facts.commanders.push(MissionCommander { country: one.0, reference: one.1, source: one.2, terms: [.NotRecorded; 9] })
+    }
+    take_cells(table, COMMANDER_TERMS, facts.room.found, mut facts.room.cells)?
+    for at in 0..facts.commanders.len() { for place in 0..ICON_TERMS { facts.commanders[at].terms[place] = facts.room.cells[at * ICON_TERMS + place] } }
+}
+
+/// The ships of the forces, and of those with a mission that needs ranges what kind of ships they are.
+priv fn MissionFacts.read_mission_ships(mut facts: MissionFacts, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let forces = hour.whole(.TaskForces)?
+    let ships: map.hour.TableAt = match move (try hour.whole(.Ships)) {
+        .Ok(own) => own
+        .Err(refused) => {
+            facts.lacks.ships = .Some(refused.why.clone())
+            return
+        }
+    }
+    facts.room.ships.assign(hour, ships, forces, mut facts.room.rows)?
+    let classes = ships.numbers(SHIP_CLASS)?
+    let models: Option<map.hour.TableAt> = .None
+    match move (try hour.whole(.ShipModels)) {
+        .Ok(own) => { models = .Some(own) }
+        .Err(refused) => { facts.lacks.models = .Some(refused.why.clone()) }
+    }
+    let marks: Option<map.hour.Numbers> = if models is .Some(table) { .Some(table.numbers(MODEL_FLAGS)?) } else { .None }
+    for at in 0..facts.forces.len() {
+        let from_ = facts.ships.len().to_u32()
+        let needs_ranges = facts.forces[at].mission == 2 || facts.forces[at].mission == 9
+        for ship in facts.room.ships.of_force(facts.forces[at].row) {
+            let id = ships.key(ship.to_u64()).low
+            let flags: Option<i64> = .None
+            if needs_ranges && models is .Some(table) && marks is .Some(cells) && table.find(key_of(id)) is .Some(row) { flags = .Some(cell(cells, row)) }
+            facts.ships.push(MissionShip { id, class: cell(classes, ship.to_u64()).to_i32(), flags })
+        }
+        facts.forces[at].ships = map.gui.files.Span { from: from_, to: facts.ships.len().to_u32() }
+    }
+}
+
+/// How the modifiers count, and the words of their tokens and of the kinds of ships.
+priv fn MissionFacts.read_rules(mut facts: MissionFacts, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let tokens: Vec<u32> = []
+    match (try hour.whole(.ModifierDefinitions)) {
+        .Err(refused) => { facts.lacks.definitions = .Some(refused.why.clone()) }
+        .Ok(table) => {
+            let (names, flags, selectors, gates) = (table.numbers(TERM_TOKEN)?, table.numbers(TERM_FLAGS)?, table.numbers(TERM_SELECTOR)?, table.numbers(TERM_ELIGIBILITY)?)
+            for key in MISSION_TERMS {
+                let own: Option<(record.derive.modifiers.Rule, u32)> = .None
+                if table.find(key_of(key.to_u64())) is .Some(row) {
+                    let token = cell(names, row).to_u32()
+                    own = .Some((record.derive.modifiers.Rule { flags: cell(flags, row).to_u32(), selector: cell(selectors, row).to_u32(), is_gated: cell(gates, row) != 0 }, token))
+                    if !tokens.contains(token) { tokens.push(token) }
+                }
+                facts.rules.push(own)
+            }
+        }
+    }
+    for ship in facts.ships { if !tokens.contains(ship.class.to_u32()) { tokens.push(ship.class.to_u32()) } }
+    tokens.sort()
+    // Without the table every word is told as one of its missing rows, as in the app.
+    let (words, is_told) = (recorded(hour, .LexicalTokens)?, is_whole(hour, .LexicalTokens)?)
+    for token in tokens { facts.words.push((token, token_word(token, words, is_told, mut facts.room.bytes)?)) }
+}
+
+/// The provinces of an hour that have a port, and the sea before each, by province. Kept as long as no port changes.
+struct PortRoom { ports: Vec<(u32, u32)>, priv made_of: Option<(u64, map.hour.LastChange, u64)>, priv rows: Vec<u32> }
+fn PortRoom.nothing() -> PortRoom { PortRoom { ports: [], made_of: .None, rows: [] } }
+fn PortRoom.read(mut room: PortRoom, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let provinces = hour.whole(.Provinces)?
+    let made: Option<(u64, map.hour.LastChange, u64)> = if provinces.last_change([PORT_SEA.column])? is .Some(change) { .Some((hour.recording(), change, provinces.count)) } else { .None }
+    if made is .Some(_) && made == room.made_of { return }
+    room.made_of = made
+    room.ports.clear()
+    let seas = provinces.numbers(PORT_SEA)?
+    for row in provinces.there(mut room.rows) {
+        let sea = cell(seas, row.to_u64())
+        if sea != 0 { room.ports.push((provinces.key(row.to_u64()).low.to_u32(), sea.to_u32())) }
+    }
+    room.ports.sort_by { a, b => a.0.cmp(b.0) }
+}

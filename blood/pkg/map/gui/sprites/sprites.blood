@@ -31,6 +31,10 @@ priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, d
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
     let out = Wanted { sprites, fonts, textures }
     declared.want(basis.interface.registry, mut out)
+    map.names.want_sprites(basis, layers, mut out)?
+    map.counters.land.want_sprites(basis.interface, mut out)
+    map.counters.naval.want_sprites(basis.interface, mut out)
+    map.raids.want_sprites(basis, layers, mut out)?
     out
 }
 
@@ -50,8 +54,8 @@ fn arrow_font(layers: content.layers.Layers) -> Option<str> needs { content.Read
     out
 }
 
-/// The fonts as the files name them. The one for numbers on counters comes with the counters, which find it in the interface.
-priv fn DeclaredFonts.of(_interface: map.gui.files.Interface, layers: content.layers.Layers) -> DeclaredFonts needs { content.Reading } fails { content.Failure } { DeclaredFonts { counter: .None, arrow: arrow_font(layers)? } }
+/// The fonts as the files name them. The one for numbers on counters is found in the interface.
+priv fn DeclaredFonts.of(interface: map.gui.files.Interface, layers: content.layers.Layers) -> DeclaredFonts needs { content.Reading } fails { content.Failure } { DeclaredFonts { counter: map.counters.land.counter_font(interface), arrow: arrow_font(layers)? } }
 
 /// With visual mods this fails unless the texts over the map can be written: then not the letters alone but the whole interface comes from the
 /// recording's own files. Without them a font that cannot be used costs its own texts, and `MapFonts.choose` says so.

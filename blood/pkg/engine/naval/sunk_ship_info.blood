@@ -123,10 +123,8 @@ priv fn ship_class(pointer: u64) -> (u32, TextSource) needs { engine.memory.Game
 
 /// Where the bytes of a text lie whose header was copied from `address`.
 priv fn text_source(address: u64, header: [u8]) -> TextSource needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let length = u64_in(header, engine.memory.Text.LENGTH.offset)
-    let capacity = u64_in(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("sunk-ship text header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { u64_in(header, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("sunk-ship text header invalid")? }
+    let (source, length) = (place.source, place.length)
     if source == 0 { return refused("sunk-ship text pointer invalid")? }
     let end = plus(source, length, "sunk-ship text address overflow")?
     if engine.memory.read<u8>(end) != .Some(0) { return refused("sunk-ship text terminator invalid")? }

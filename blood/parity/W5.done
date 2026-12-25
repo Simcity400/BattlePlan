@@ -52,3 +52,9 @@ WRONG VALUES, like the slips that the review found or that are near them, in one
   n an order of a row that is gone is not asked for: not in set 0; found by a unit test (1 failed)
   the right program: equal in 5 of 5 jobs
 The 62 wrong values of the first round (59 found) were run against the drivers as they were before; they stand in the history of this file (e2e67614bb).
+
+AGAIN AFTER THE SMALL REPAIRS (widgets-later, 25 December, blood/widgets-later, release programs of 27656d4, both sides on Boat)
+set without AGAIN: 6 of 6 parts, 9341453 lines, 0 differ; AGAIN=31: 6 of 6, 0 differ; AGAIN=32: 3 lines of breakdown 29: the card of the Rust app still says Drill (W5.toml); AGAIN=33: breakdowns the same in 4 lines of breakdown 160, cells and held-matrices 0 differ; long8: 44 of 44 views, 0 differ
+The Rust side now goes on from the order of the last drop when two rows are put down in one frame, and ours does so too (held-matrices 168 differed before)
+Mended here, older than those commits: after the merge with the round frame a cell that a page opened did not fade in where the list had been scrolled before (cells 170, held-matrices 35 and 229: 2799 lines)
+Wrong values: a list that is thrown away counts as scrolled: 545936 lines; the first of two drops is lost: 582; a matrix obeys for parts it has left (AGAIN=31): 178331

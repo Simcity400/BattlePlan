@@ -1,0 +1,24 @@
+{
+ "about": "Every dataset, with its usual parameters, answers at one hour of the war in a real campaign what it answered in the Rust program, up to 200 rows each",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "steps": [
+  {"check": [
+    "answer_of = lambda reply_: bare({'result': reply_.result, 'error': reply_.error, 'warnings': [each for each in reply_.warnings or [] if each.code != 'recording.refreshed']}, 'build')",
+    "answers = {}"]},
+  [["data", "datasets"],
+    "datasets = it.datasets"],
+  {"serve": "mcp", "words": ["--groups", "data"]},
+  {"for": "offered", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': campaign, 'dataset': offered.name, 'hour': 60820000, 'limit': 200})"}}},
+    {"answer": "mcp",
+     "so": [
+      "told.ok is True or told.error.code == 'data.notRecorded'",
+      "answers = {**answers, offered.name: answer_of(told)}"]}]},
+  {"close": "mcp"},
+  {"check": [
+    "len(answers) == len(datasets)",
+    "len([name for name, said in answers.items() if '\"rows\":[[' in compact(said) or '\"occurrences\":[{' in compact(said)]) > 0"]},
+  {"kept": "every-dataset-of-a-war", "is": "$(answers)", "digest": true}
+ ]
+}

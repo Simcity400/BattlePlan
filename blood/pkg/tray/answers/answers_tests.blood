@@ -1,0 +1,123 @@
+/// The pipe's answers over a recorder that only remembers what it was asked.
+namespace tray.answers
+
+priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+
+/// `waits`: how many campaigns wait to be saved, all of one session.
+priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.state.Snapshot>): tray.state.Recorder {
+    let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+
+    fn snapshot() -> tray.state.Snapshot { snapshot.clone() }
+    fn begin() {}
+    fn begin_within(limit: u64) -> Option<tray.state.Snapshot> { if limit < 2_000_000_000 { .None } else { ends.clone() } }
+    fn stop_trying() {}
+    fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } {}
+    fn stop_within(_discard: bool, session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
+        if session_key == 9 { fail tray.state.Fault.said("The session you asked about has already ended, so nothing was changed.") }
+        ends.clone()
+    }
+    fn cancel(_prompt: u64) {}
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r", folders_unread: .Some("no") } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "broken", recordings_folder: "/r", starts_with_windows: .Some(true) } }
+    fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } {
+        let settings = record.settings.RecorderSettings.new()
+        patch.apply(mut settings)
+        tray.state.SettingsView { settings, recordings_folder: patch.recordings_folder.clone() ?? "/r", warning: .Some("not confirmed") }
+    }
+    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
+    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
+    fn waiting() -> Vec<tray.state.Waited> {
+        // What was finished is gone.
+        let is_done = asked.with { mut asked => !asked.is_empty() }
+        if is_done { [] } else { [tray.state.Waited { campaign: if i == 0 { CAMPAIGN } else { "other" }, status: .Waiting, session: "/r/sessions/1", folder: "/r" } for i in 0..waits] }
+    }
+    fn finish_waiting(_session: str, campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } {
+        asked.with { mut asked => asked.push(campaign.clone()) }
+        .None
+    }
+    fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
+    fn launch(_resumes: bool) fails { tray.state.Fault } {}
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { .None }
+}
+priv fn asks(line: str) -> str needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let request = game.json.read(std.bytes.of_str(line)) ?? .Null
+    sys.json.text(answer(request).envelope(game.json.text_at(request, "command") ?? ""))
+}
+
+test "a request that nobody knows, and one while nothing is recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+        assert asks("{\"command\":\"record fly\"}").contains("\"code\":\"command.unknown\"")
+        assert asks("{\"command\":\"record stop\"}").contains("\"code\":\"recorder.notRecording\"")
+        let late = asks("{\"command\":\"record start\",\"args\":{\"timeout\":1}}")
+        assert late.contains("\"code\":\"timeout\"") && late.contains("\"phase\":\"noGame\"")
+    } }
+}
+
+test "status names what can't be read" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot { phase: .Recording, hour: .Some(24), campaign: .Some(CAMPAIGN) }, 1, .None) } {
+        let said = asks("{\"command\":\"record status\"}")
+        assert said.contains("\"saveFolder\":null") && said.contains("\"unread\":[\"no\"]") && said.contains("\"state\":\"waiting\"") && said.contains("\"recorder\":\"running\"")
+        assert said.contains("\"campaign\":\"$CAMPAIGN\"") && said.contains("\"hour\":24")
+    } }
+}
+
+test "a broken file of settings hides no folder" {
+    let told = sys.json.text(status(tray.state.Snapshot {}, Around { remains: .Some(tray.state.Remains { why: "broken", recordings_folder: "/r", chosen_user_folder: .Some("/u"), starts_with_windows: .Some(true) }) }))
+    assert told.contains("\"saveFolder\":\"/r\"") && told.contains("\"gameUserFolder\":\"/u\"") && told.contains("\"startWithWindows\":true") && told.contains("\"autoSave\":null")
+    assert told.contains("\"unread\":[\"The recorder's settings could not be read: broken\"]")
+}
+
+test "a stop that ended otherwise is refused, and one of an old session too" {
+    let live = tray.state.Snapshot { phase: .Recording, session_key: .Some(1) }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(live, 0, .Some(tray.state.Snapshot { phase: .Discarded })) } {
+            assert asks("{\"command\":\"record stop\"}").contains("didn't save the recording")
+            assert asks("{\"command\":\"record stop\",\"args\":{\"discard\":true}}").contains("\"discarded\":true")
+        }
+        provide { Told(tray.state.Snapshot { session_key: .Some(9), ..live }, 0, .None) } { assert asks("{\"command\":\"record stop\"}").contains("already ended") }
+    }
+}
+
+test "hours that wait are finished by campaign, and a session with several of them is asked back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot {}, 2, .None) } {
+            assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"/r/sessions/1\"}}").contains("2 recordings set aside are")
+            assert asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"nobody\"}}").contains("Nothing set aside is")
+            let done = asks("{\"command\":\"record finish\",\"args\":{\"waiting\":\"$CAMPAIGN\"}}")
+            assert done.contains("\"ok\":true") && done.contains("\"waiting\":[]")
+        }
+    }
+}
+
+test "settings are changed all at once, and a wrong word changes none" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } {
+        let done = asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"on\"},\"campaign\":{\"$CAMPAIGN\":\"off, new-file\"}}}")
+        assert done.contains("\"autoSave\":true") && done.contains("\"nextLoad\":\"newFile\"") && done.contains("\"record\":false") && done.contains("setting.unconfirmed")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"autoSave\":\"maybe\"}}}").contains("autoSave is on or off")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"colour\":\"on\"}}}").contains("setting.unknown")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"saveFolder\":\"here\"}}}").contains("full folder path")
+        assert asks("{\"command\":\"record settings\",\"args\":{\"campaign\":{\"x\":\"on\"}}}").contains("isn't a campaign id")
+    } }
+}
+
+test "the recorder of the native game tells how much it records, and launches it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot { phase: .Recording, coverage: .Some("Most of it."), missed_hours: .Some(2) }, 0, .None) } {
+            let said = asks("{\"command\":\"record status\"}")
+            assert said.contains("\"coverage\":\"Most of it.\"") && said.contains("\"missedHours\":2")
+            assert asks("{\"command\":\"record launch\",\"args\":{\"resumes\":true}}").contains("\"ok\":true")
+        }
+        provide { Told(tray.state.Snapshot {}, 0, .None) } { let said = asks("{\"command\":\"record status\"}"); assert !said.contains("coverage") && !said.contains("missedHours") }
+    }
+}
+
+test "it is quiet since the last answer, and not while somebody waits for one" {
+    let attendance = Attendance.new(100)
+    assert attendance.quiet_for(160) == 60
+    attendance.is_asked()
+    attendance.is_asked()
+    attendance.is_answered(200)
+    assert attendance.quiet_for(900) == 0
+    attendance.is_answered(300)
+    assert attendance.quiet_for(360) == 60 && attendance.quiet_for(250) == 0
+}

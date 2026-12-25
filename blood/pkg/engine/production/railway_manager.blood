@@ -126,7 +126,7 @@ priv struct RailProvinces { list: engine.memory.List, table: u64, is_checked: Ve
 
 priv const PROVINCE_SLOT: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }])
 priv const INFO_SHAPE: engine.memory.Shape<ProvinceRailwayInfo> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 32 }
+    INFO_TABLE.through(INFO_BUILDING.part())
     INFO_PAIRS.span(16)
     INFO_COOLDOWN.part()
 ])
@@ -147,7 +147,7 @@ priv fn walk_railways<A: RailCarry>(game_state: u64, mut rows: RailRows, mut fai
         fill(need(header.rail.element(first, 8), "rail slot address overflow")?, mut slots[..count * 8], "rail province slots unreadable")?
         let ids = [first + i.to_u32() for i in 0..count if std.bytes.load_u64_le(slots, i * 8) != 0]
         let infos = engine.memory.gather([std.bytes.load_u64_le(slots, (id - first).to_u64() * 8) for id in ids], INFO_SHAPE)
-        for i in 0..ids.len() { engine.memory.Memory.hint(infos.get(i, INFO_BUILDING) ?? 0, 0x50) }
+        for i in 0..ids.len() { engine.memory.Memory.hint(infos.get(i, INFO_BUILDING) ?? 0, 80) }
         for i in 0..ids.len() {
             let location = find_railways(infos, i, ids[i], info_table, mut provinces)?
             push_railways(location, mut provinces, mut rows, mut failures, mut carry)?

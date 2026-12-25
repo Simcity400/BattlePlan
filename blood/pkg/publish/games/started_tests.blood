@@ -1,0 +1,165 @@
+/// The start of the native game, held against programs of our own making. The library's half is played by a shell that carries the game's name.
+namespace publish.games
+
+test "the command line is the one that #1949 found out" {
+    let start = Start.of("/games/Hearts of Iron IV", "/home/a/.local/share/Paradox Interactive/Hearts of Iron IV", true, "/opt/lib::/usr/lib/x")
+    assert start.folder == "/games/Hearts of Iron IV" && start.program == "/games/Hearts of Iron IV/hoi4"
+    assert start.args == ["-userdir=/home/a/.local/share/Paradox Interactive/Hearts of Iron IV", "-continuelastsave"]
+    assert start.set == [("SteamAppId", "394360"), ("SteamGameId", "394360"), ("LD_LIBRARY_PATH", "/games/Hearts of Iron IV:/opt/lib:/usr/lib/x")]
+    let anew = Start.of("/g", "/u", false, "")
+    assert anew.args == ["-userdir=/u"] && anew.set[2].1 == "/g"
+}
+
+test "a packet is one word, and one that nobody knows is none" {
+    assert word_in("stands") == .Some(.Stands) && word_in("over") == .Some(.Over)
+    assert word_in("refused no place for the hourly update") == .Some(.Refused { why: "no place for the hourly update" })
+    assert word_in("refused") == .Some(.Refused { why: "it gave no reason" }) && word_in("refused ") == .Some(.Refused { why: "it gave no reason" })
+    for other in ["", "stands ", "Over", "look", "begin /s"] { assert word_in(other) is .None }
+}
+
+test "the game gets our variables with its own over them, and the library before all others" {
+    let given = std.sys.EnvMap.from([("LD_PRELOAD", "/other.so"), ("LD_LIBRARY_PATH", "/old"), ("KEPT", "as it was")])?
+    let raw: [u8; 2] = [0xff, 'x']
+    given = given.set_bytes(b"RAW", raw)?
+    let start = Start.of("/g", "/u", false, "/old")
+    let own = provide { std.sys.Env.Fixed(given.clone()) } { start.variables(7, 9)? }
+    assert own.get("LD_PRELOAD") == .Some("/proc/self/fd/9:/other.so") && own.get("BATTLEPLAN_COLLECTOR") == .Some("7:9")
+    assert own.get("LD_LIBRARY_PATH") == .Some("/g:/old") && own.get("KEPT") == .Some("as it was") && own.get("SteamAppId") == .Some("394360")
+    assert own.get_bytes("RAW") is .Some(bytes) && bytes.view_of() == raw
+    let alone = provide { std.sys.Env.Empty } { start.variables(7, 9)? }
+    assert alone.get("LD_PRELOAD") == .Some("/proc/self/fd/9") && alone.len() == 5
+}
+
+/// The shell in the game's place. It notes what it was given, says that it stands, and hears two words.
+priv const PLAYED: str = r#"
+link=${BATTLEPLAN_COLLECTOR%%:*}
+library=${BATTLEPLAN_COLLECTOR##*:}
+printf '%s\n' "${LD_PRELOAD#/proc/self/fd/$library}" "$SteamAppId" "$PWD" "$KEPT" > told
+cat "/proc/self/fd/$library" > carried
+printf stands >&$link
+dd bs=4096 count=1 <&$link >first 2>/dev/null
+printf 'a word of tomorrow' >&$link
+printf over >&$link
+dd bs=4096 count=1 <&$link >second 2>/dev/null
+"#
+priv const SECONDS_10: u64 = 10_000_000_000
+
+/// A shell called `hoi4` in this folder that plays `script`, and a library that is none, which the loader passes over.
+priv fn played(folder: str, script: str) -> Start needs { std.sys.Fs } fails { std.sys.IoError } {
+    let program = "$folder/$NATIVE_PROGRAM"
+    std.sys.Fs.copy_file("/bin/bash", program)?
+    std.sys.Fs.write("$folder/$LIBRARY", std.bytes.of_str("no library"))?
+    Start { folder: folder.clone(), program, args: ["-c", script.clone()], set: [("SteamAppId", "394360"), ("KEPT", "ours")] }
+}
+
+/// What a started game looks like from outside, before it is told anything.
+priv struct Seen { is_listed: bool, magic: [u8; 4], is_same: bool, runs: bool }
+priv fn seen(own: GameProcess, program: str) -> Seen needs { Native, sys.files.Native, std.sys.Fs } fails { publish.Failed } {
+    let is_listed = game_processes()?.any({ held => held.pid == own.pid && held.start_time == own.start_time && held.state == .Running })
+    let process = Process.open(own.pid, .Inject)?
+    defer process.close()
+    let magic: [u8; 4] = [0; 4]
+    // We are the one that may read it.
+    let is_read = process.read_bytes(process.image_base()?, mut magic)
+    Seen { is_listed: is_listed && is_read, magic, is_same: process.start_time == own.start_time && process.path == program, runs: !process.has_exited()? }
+}
+/// The words of a whole life, as the test wants them.
+priv fn lived(mut started: Started) -> Vec<Option<Word>> needs { Starting } {
+    let words: Vec<Option<Word>> = []
+    // Nothing more comes before it is asked.
+    words.push(started.word(.Some(0)))
+    let _ = try started.begin("/r/sessions/1")
+    words.push(started.word(.Some(SECONDS_10)))
+    started.look()
+    words.push(started.word(.Some(SECONDS_10)))
+    words.push(started.word(.None))
+    words
+}
+
+test "a started game is known, read, spoken to and seen to end" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, sys.files.Native } {
+        let folder = sys.files.canonical(std.r#test.TempDir.with_prefix("started")?.keep())?
+        let start = played(folder, PLAYED)?
+        let started = start.run("$folder/$LIBRARY")?
+        let own = started.game
+        let first = started.word(.Some(SECONDS_10))
+        let looked = try seen(own, start.program)
+        let words = lived(mut started)
+        let refused = try started.begin("/r/sessions/2")
+        let library = started.library
+        started.close()
+        let is_gone = !is_game_present(own.pid, own.start_time)?
+        let texts: Vec<str> = []
+        for name in ["told", "carried", "first", "second"] { texts.push(std.sys.Fs.read_text("$folder/$name")?) }
+        std.sys.Fs.remove_tree(folder)?
+        assert first == .Some(.Stands) && words.len() == 4 && words[0] is .None && words[1] == .Some(.Over) && words[2] == .Some(.Ended) && words[3] == .Some(.Ended)
+        let from_outside = looked?
+        assert from_outside.is_listed && from_outside.magic == b"\x7fELF" && from_outside.is_same && from_outside.runs && is_gone && refused.is_err()
+        assert library == std.crypto.sha256(b"no library")
+        assert texts[0].ends_with("394360\n$folder\nours\n") && texts[1] == "no library" && texts[2] == "begin /r/sessions/1" && texts[3] == "look"
+    }
+}
+
+test "a game that can't be started leaves nothing behind" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("unstarted")?.keep()
+        let start = played(folder, "exit 0")?
+        let said: Vec<str> = []
+        for (own, library) in [
+            (Start { program: "$folder/none", ..start.clone() }, "$folder/$LIBRARY"), (Start { program: "$folder/$LIBRARY", ..start.clone() }, "$folder/$LIBRARY")
+            (start.clone(), "$folder/none"), (Start { folder: "$folder/a:b", ..start.clone() }, "$folder/$LIBRARY"),
+        ] {
+            let tried = try own.run(library)
+            match move tried {
+                .Ok(started) => { started.close(); said.push("started") }
+                .Err(refused) => said.push(refused.why.clone())
+            }
+        }
+        std.sys.Fs.remove_tree(folder)?
+        assert said[0] == "Cannot launch $folder/none: No such file or directory (os error 2)" && said[1] == "Cannot launch $folder/$LIBRARY: Permission denied (os error 13)"
+        assert said[2].starts_with("Cannot load $folder/none: No such file or directory") && said[2].ends_with(" Reinstall BattlePlan.") && said[3].starts_with("Cannot launch ")
+    }
+}
+
+test "a library that goes away does not end the wait for the game" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("silent")?.keep()
+        let started = played(folder, r#"link=${BATTLEPLAN_COLLECTOR%%:*}; printf 'refused why' >&$link; eval "exec $link>&-"; until [ -e go ]; do sleep 0.02; done"#)?.run("$folder/$LIBRARY")?
+        let first = started.word(.Some(SECONDS_10))
+        let second = started.word(.Some(50_000_000))
+        let begun = try started.begin("/s")
+        let let_go = try std.sys.Fs.write("$folder/go", [])
+        let third = started.word(.Some(SECONDS_10))
+        started.close()
+        std.sys.Fs.remove_tree(folder)?
+        assert let_go.is_ok() && first == .Some(.Refused { why: "why" }) && second is .None && begun.is_err() && third == .Some(.Ended)
+    }
+}
+
+test "the native game's folder is the one of the first library that has a game" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, sys.files.Native } {
+        let home = std.r#test.TempDir.with_prefix("native")?.keep()
+        let folder = "$home/.local/share/Steam/steamapps/common/Hearts of Iron IV"
+        let user = "$home/.local/share/Paradox Interactive/Hearts of Iron IV"
+        let variables = std.sys.EnvMap.from([("HOME", home.clone())])?
+        let said: Vec<Result<str, publish.Failed>> = []
+        provide { std.sys.Env.Fixed(move variables) } {
+            said.push(try game_folder())
+            said.push(try user_folder())
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.make_dir_all(user)?
+            std.sys.Fs.write("$folder/hoi4", std.bytes.of_str("x"))?
+            said.push(try game_folder())
+            said.push(try user_folder())
+            // The one for Windows beside it is the one that Steam would start.
+            std.sys.Fs.write("$folder/hoi4.exe", std.bytes.of_str("x"))?
+            said.push(try game_folder())
+        }
+        std.sys.Fs.remove_tree(home)?
+        assert said[0].is_err() && said[1].is_err() && said[2] == .Ok(folder.clone()) && said[3] == .Ok(user.clone()) && said[4].is_err()
+    }
+}

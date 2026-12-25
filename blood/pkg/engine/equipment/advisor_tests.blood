@@ -2,7 +2,7 @@ namespace engine.equipment
 
 test "tooltip keys come in the order of the table, each behind its length" {
     let made = Made.with(0x1000, 0x300)
-    let table = 0x1000 + TOOLTIP_KEYS.offset + 8
+    let table = 0x1000 + TOOLTIP_TABLE.offset
     made.word(table, 0x2000)
     made.half(table + 8, 2)
     made.half(table + 12, 3)

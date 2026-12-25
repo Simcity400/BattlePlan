@@ -80,7 +80,7 @@ priv fn common_facts(model: Model, state: TableState) -> Vec<str> needs { value.
 priv fn is_first_zero(cell: Cell) -> bool {
     match cell {
         .Amount(amount) => amount.is_zero()
-        .Figure(own) => own.view().prefix is .None && own.view().amount.is_zero()
+        .Figure(own) => { let figure = own.view(); figure.prefix is .None && figure.amount.is_zero() }
         .Pair(pair) => pair.view().a.is_zero()
         .NoList(own) => own.is_zero()
         _ => false

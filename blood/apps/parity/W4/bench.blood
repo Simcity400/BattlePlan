@@ -9,7 +9,8 @@ priv fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(val
 priv fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
 /// A chart of `lines` lines with a reading every `every` hours. `falls`: every fourth reading is nothing.
 priv struct Shape { name: str, form: widget.chart.Form, lines: u64, every: i32, log: bool = false, falls: bool = false }
-priv fn bench_chart(s: Shape, hours: i32) -> widget.chart.TimeChart {
+priv fn bench_chart(s: Shape, hours: i32) -> widget.chart.TimeChart { made_chart(bench_draft(s, hours), 1) }
+priv fn bench_draft(s: Shape, hours: i32) -> widget.chart.ChartDraft {
     let lines: Vec<widget.chart.DraftLine> = []
     for i in 0..s.lines {
         let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
@@ -22,7 +23,7 @@ priv fn bench_chart(s: Shape, hours: i32) -> widget.chart.TimeChart {
         lines.push(widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of("C$i"), name: plain_words("Country $i"), paint: .Series((i % 9).to_u8()) }, readings })
     }
     let spec = widget.chart.ChartSpec { form: s.form, measure: "Losses", format: .Integer, log: s.log }
-    match (try widget.chart.TimeChart.of(widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + hours, spec, lines }, draw.marks.Stamp { bits: 1 })) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; bench_chart(s, hours) } }
+    widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + hours, spec, lines }
 }
 priv fn empty_shown(width: f32, height: f32, family: Family) -> Shown {
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
@@ -64,6 +65,31 @@ priv fn do_step(mut s: Shown, shape: Shape, what: str, step: i32, from: i32) {
     }
 }
 priv const HOURS: i32 = 105_000
+/// What the chart itself costs in an hour that comes, before anything is laid out: made anew from all its readings, and taken on by the hour.
+/// The views' own work, which hands the readings over, is in neither.
+priv fn bench_making(shape: Shape, mut out: str) {
+    let (anew, on) = (Took {}, Took {})
+    let draft = bench_draft(shape, HOURS)
+    let chart = made_chart(draft, 1)
+    for hour in 1..48i32 {
+        let later = bench_draft(shape, HOURS + hour)
+        let .Some(step) = step_between(draft, later) else { return }
+        let (allocs, begun) = (std.perf.heap_allocs(), std.perf.now_ns())
+        let done = try chart.go_on(step)
+        on.all.push(std.perf.now_ns() - begun)
+        on.allocs.push(std.perf.heap_allocs() - allocs)
+        if done is .Err(refused) { assert refused.why == "" }
+        draft = later.clone()
+        allocs = std.perf.heap_allocs()
+        begun = std.perf.now_ns()
+        let made = try widget.chart.TimeChart.of(move later, draw.marks.Stamp { bits: 1 })
+        anew.all.push(std.perf.now_ns() - begun)
+        anew.allocs.push(std.perf.heap_allocs() - allocs)
+        assert made is .Ok(_)
+    }
+    say_took(shape.name, "made anew", anew, 0, mut out)
+    say_took(shape.name, "taken on", on, 0, mut out)
+}
 /// `only`: nothing but this step.
 priv fn bench_one(shape: Shape, only: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let s = empty_shown(1600.0, 900.0, .Charts)
@@ -105,7 +131,7 @@ priv fn bench(which: str, only: str, mut out: str, cx: widget.core.Cx, design: d
         Shape { name: "stack450", form: .Stacked, lines: 450, every: 24 }
         Shape { name: "share8", form: .Share, lines: 8, every: 24 }
     ]
-    for shape in all { if shape.name == which { bench_one(shape, only, mut out, cx, design) } }
+    for shape in all { if shape.name == which { if only == "making" { bench_making(shape, mut out) } else { bench_one(shape, only, mut out, cx, design) } } }
     if which == "lanes450" { bench_lanes(which, 450, only, mut out, cx, design) }
     if which == "lanes20" { bench_lanes(which, 20, only, mut out, cx, design) }
 }

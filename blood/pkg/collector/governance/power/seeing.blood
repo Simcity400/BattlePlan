@@ -281,8 +281,8 @@ priv fn payment_begins(payment: Payment, mut call: collector.core.Call) needs { 
     collector.slots.Local.PowerInside.store(own)
     let flags = (if amount.is_some() { HAS_AMOUNT } else { 0 }) | (if d > 0 { IS_POSITIVE } else { 0 })
     tell([head(.Begun, std.arena.Ordinal.index(payment)) | flags | inside >> 32 << 32, own, country, call.caller, before.to_u64(), (amount ?? 0).to_u64()])
-    if is_command && comes_from(call, LEADER_DEPLOYMENT_RETURN) && b >= 0x1078 {
-        let leader = reference(b - 0x1078, engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
+    if is_command && comes_from(call, LEADER_DEPLOYMENT_RETURN) && b >= engine.events.PoliticsSites.LEADER_POWER_AT {
+        let leader = reference(b - engine.events.PoliticsSites.LEADER_POWER_AT, engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
         tell([head(.About, std.arena.Ordinal.index<Detail>(.Leader)) | (if leader.is_some() { HAS_DETAIL } else { 0 }), own, leader ?? 0, 0, 0, 0])
     }
     if payment == .ActivateAbility {
@@ -419,10 +419,10 @@ priv fn number_at(place: u64) -> Option<u32> needs { engine.memory.Memory } {
 /// What it is about, in the order in which `playing.blood` takes it out again.
 priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.observe.events.notes.Note) needs { engine.memory.Game, collector.memory.Keeping } {
     match reason {
-        .AddIdea | .RemoveIdea | .ReplaceIdea => put_text(mut note, text_behind(a.wrapping_add(if reason == .ReplaceIdea { 0x38 } else { 0x30 }), engine.parts.Idea.TOKEN.offset))
+        .AddIdea | .RemoveIdea | .ReplaceIdea => put_text(mut note, text_behind(a.wrapping_add(if reason == .ReplaceIdea { engine.events.PoliticsSites.COMMAND_NEW_IDEA } else { engine.events.PoliticsSites.COMMAND_IDEA }), engine.parts.Idea.TOKEN.offset))
         .HireAdvisor | .ReplaceAdvisor => {
             let further: u64 = if reason == .ReplaceAdvisor { 8 } else { 0 }
-            let character = reference(a, 0x28 + further, game.values.native.character.REFERENCE_TYPE)
+            let character = reference(a, engine.events.PoliticsSites.COMMAND_CHARACTER + further, game.values.native.character.REFERENCE_TYPE)
             note.maybe_word(if character is .Some(found) { .Some((found >> 32).to_u32()) } else { .None })
             put_text(mut note, .Some(a.wrapping_add(0x30 + further)))
         }
@@ -438,8 +438,8 @@ priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.o
         }
         .Diplomacy | .ScriptedDiplomacy => {
             note.maybe_word(engine.memory.read<u32>(a.wrapping_add(8)))
-            note.maybe_word(number_at(a.wrapping_add(0x1c)))
-            put_text(mut note, if reason == .ScriptedDiplomacy || runs_a_script(a) { text_behind(a.wrapping_add(0x78), 0x10) } else { .None })
+            note.maybe_word(number_at(a.wrapping_add(engine.events.DiplomaticActionBody.RECIPIENT.offset)))
+            put_text(mut note, if reason == .ScriptedDiplomacy || runs_a_script(a) { text_behind(a.wrapping_add(engine.events.PoliticsSites.ACTION_TEMPLATE), 0x10) } else { .None })
         }
         .Focus | .FocusRefund => {
             let focus = if reason == .Focus { b } else { engine.memory.read<u64>(a.wrapping_add(0x10)) ?? 0 }
@@ -447,7 +447,7 @@ priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.o
             if focus != 0 { put_text(mut note, .Some(focus.wrapping_add(engine.events.NationalFocus.TOKEN.offset))) }
         }
         .LeaderPromotion | .LeaderTrait => {
-            note.long(reference(a, 0x28, engine.army.UnitLeader.REFERENCE_TYPE) ?? 0)
+            note.long(reference(a, engine.events.PoliticsSites.COMMAND_LEADER, engine.army.UnitLeader.REFERENCE_TYPE) ?? 0)
             if reason == .LeaderPromotion { return }
             let definition = engine.memory.read<u64>(a.wrapping_add(0x30))
             note.maybe_word(if definition is .Some(at) { engine.memory.read<u32>(at.wrapping_add(engine.parts.UnitLeaderTrait.TOKEN_ID.offset)) } else { .None })
@@ -456,7 +456,7 @@ priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.o
 }
 priv fn runs_a_script(action: u64) -> bool needs { engine.memory.Game } {
     let table = engine.memory.read<u64>(action) ?? { return false }
-    let handler = engine.memory.read<u64>(table.wrapping_add(0x150)) ?? { return false }
+    let handler = engine.memory.read<u64>(table.wrapping_add(engine.events.PoliticsSites.ACTION_HANDLER_SLOT)) ?? { return false }
     exe.sites.at(SCRIPTED_DIPLOMACY_HANDLER) == .Some(handler)
 }
 
@@ -520,13 +520,13 @@ fn act_at(place: Place, notice: collector.core.Notice) needs { Seeing } {
                 .None => refuse("politics fallback ruling party pointer unreadable or overflowed")
             }
         }
-        .DailyModifier => if is_daily_cost(notice) { daily_modifier(notice.register(.R13), notice.register(.Rbp).wrapping_sub(0x38)) }
+        .DailyModifier => if is_daily_cost(notice) { daily_modifier(notice.register(.R13), notice.register(.Rbp).wrapping_sub(engine.events.PoliticsSites.DAILY_COST_BELOW)) }
         .DailyRate => if is_daily_cost(notice) { daily_rate(notice) }
     }
 }
 /// Whether the function that adds up a day's costs was called to pay them, and not to show them: where it goes back to stands in its frame.
 priv fn is_daily_cost(notice: collector.core.Notice) -> bool needs { engine.memory.Game } {
-    let caller = engine.memory.read<u64>(notice.register(.Rbp).wrapping_add(0x358))
+    let caller = engine.memory.read<u64>(notice.register(.Rbp).wrapping_add(engine.events.PoliticsSites.DAILY_COST_CALLER_AT))
     caller.is_some() && caller == exe.sites.at(DAILY_COST_RETURN)
 }
 /// The first of a day's costs.
@@ -546,7 +546,7 @@ priv fn daily_modifier(status: u64, cost_at: u64) needs { Seeing } {
 }
 /// All of them are added up. The last is that of a blockade, by the number of convoys that got through to somebody.
 priv fn daily_rate(notice: collector.core.Notice) needs { Seeing } {
-    let cost = engine.memory.read<i64>(notice.register(.Rbp).wrapping_sub(0x38))
+    let cost = engine.memory.read<i64>(notice.register(.Rbp).wrapping_sub(engine.events.PoliticsSites.DAILY_COST_BELOW))
     let country = collector.slots.Local.PowerDaily.load()
     collector.slots.Local.PowerDaily.store(0)
     if country == 0 {

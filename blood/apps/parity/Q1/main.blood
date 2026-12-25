@@ -1,0 +1,18 @@
+/// `parity_q1 dev COMMAND ..`, with the words of the Rust recorder.
+namespace parity_q1
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.maths.C } {
+        if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+        if args.is_empty() || args[0] != "dev" {
+            std.sys.Stdio.eprintln("dev COMMAND ..")
+            return 2
+        }
+        if (try recorder.tools.command(args[1..], "", "0.2", sys.process.Folders.from_env())) is .Err(refused) {
+            std.sys.Stdio.eprintln(refused.why)
+            return 1
+        }
+    }
+    0
+}

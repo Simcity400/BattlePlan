@@ -130,7 +130,7 @@ priv fn has_access(base: engine.memory.Object<engine.parts.AirBase>, slot: u32) 
 @derive(Eq)
 pub struct WingRow { pub id: u64, pub planes: Result<i32, engine.memory.Refused>, pub stat_raw: Result<i64, engine.memory.Refused>, pub mission_index: Result<i32, engine.memory.Refused> }
 
-priv const SUPERIORITY_STAT: u64 = 0x33 * 8
+priv const SUPERIORITY_STAT: u64 = 51 * 8
 pub fn GameScoreInputs.read_wing(pointer: u64, leaf: ScoreLeaf) -> WingRow needs { engine.memory.Game } {
     if leaf.score_stat is .Some((index, header, own)) {
         let stat_raw = if index == -1 { Result<i64, engine.memory.Refused>.Ok(own) } else { try listed_stat(index, header) }

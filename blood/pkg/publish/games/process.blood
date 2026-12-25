@@ -1,0 +1,637 @@
+/// The game's process as the system shows it to the recorder. On Linux that is the native game, which only its own starter may read
+/// (`Started`); the game for Windows runs under Proton there, with the recorder for Windows beside it. What only one system has is
+/// refused on the other.
+namespace publish.games
+
+pub shareable extern service Native {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn forget_error(code: u32) = "SetLastError"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject"
+    @target(os = "windows") fn copy(@ptr mut to: [u16], from: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn listing(class: u32, @ptr mut into: [u8], bytes: u32, mut wanted: u32) -> i32 = "NtQuerySystemInformation"
+    @target(os = "windows") fn process_facts(process: u64, class: u32, @ptr mut into: [u8], bytes: u32, written: u64) -> i32 = "NtQueryInformationProcess"
+    @target(os = "windows") fn open(rights: u32, inherits: i32, pid: u32) -> u64 = "OpenProcess"
+    @target(os = "windows") fn program_of(process: u64, how: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW"
+    @target(os = "windows") fn times(process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    @target(os = "windows") fn read(process: u64, address: u64, @ptr mut into: [u8], bytes: u64, mut done: u64) -> i32 = "ReadProcessMemory"
+    @target(os = "windows") fn write(process: u64, address: u64, @ptr from: [u16], bytes: u64, mut done: u64) -> i32 = "WriteProcessMemory"
+    @target(os = "windows") fn pages(process: u64, address: u64, @ptr mut into: [u8], bytes: u64) -> u64 = "VirtualQueryEx"
+    @target(os = "windows") fn allocate(process: u64, address: u64, bytes: u64, how: u32, protection: u32) -> u64 = "VirtualAllocEx"
+    @target(os = "windows") fn free(process: u64, address: u64, bytes: u64, how: u32) -> i32 = "VirtualFreeEx"
+    @target(os = "windows") fn mapped_file(process: u64, address: u64, @ptr mut path: [u16], room: u32) -> u32 = "K32GetMappedFileNameW"
+    @target(os = "windows") fn own_module(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    @target(os = "windows") fn own_module_at(how: u32, address: u64, mut module: u64) -> i32 = "GetModuleHandleExW"
+    @target(os = "windows") fn own_module_path(module: u64, @ptr mut path: [u16], room: u32) -> u32 = "GetModuleFileNameW"
+    @target(os = "windows") fn own_function(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    @target(os = "windows") fn start_thread(process: u64, security: u64, stack: u64, entry: u64, argument: u64, flags: u32, id: u64) -> u64 = "CreateRemoteThread"
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, @ptr name: [u16]) -> u64 = "CreateEventW"
+    @target(os = "windows") fn open_event(rights: u32, inherits: i32, @ptr name: [u16]) -> u64 = "OpenEventW"
+    @target(os = "windows") fn set_event(event: u64) -> i32 = "SetEvent"
+    @target(os = "windows") fn mutex(security: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    @target(os = "windows") fn to_date(mut at: u64, @ptr mut date: [u16]) -> i32 = "FileTimeToSystemTime"
+    @target(os = "windows") fn to_local(zone: u64, @ptr date: [u16], @ptr mut local: [u16]) -> i32 = "SystemTimeToTzSpecificLocalTime"
+    @target(os = "windows") fn expand(@ptr text: [u16], @ptr mut into: [u16], room: u32) -> u32 = "ExpandEnvironmentStringsW"
+    @target(os = "windows") fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+
+    // Linux, in native/linux/games.c. What answers a u32 without another word answers the system's number for what it refused, or 0.
+    /// Three words for each process of a program: its number, how it stands and when it started. How many there are, or below 0 the number
+    /// of the refusal.
+    @target(os = "linux") fn games(name: [u8], mut found: [u64]) -> i64 = "publish_games"
+    @target(os = "linux") fn open_process(pid: u32, mut handle: u64, mut start: u64, mut path: [u8], mut length: u64) -> u32 = "publish_process_open"
+    @target(os = "linux") fn close_process(handle: u64) = "publish_process_close"
+    /// 1 or 0.
+    @target(os = "linux") fn has_ended(handle: u64) -> u32 = "publish_process_ended"
+    @target(os = "linux") fn read_process(handle: u64, address: u64, mut into: [u8]) -> u32 = "publish_process_read"
+    @target(os = "linux") fn work_of(pid: u32, start: u64, @ptr mut work: [u64]) -> u32 = "publish_process_work"
+    @target(os = "linux") fn clock_of(ticks: u64, @ptr mut clock: [u16]) -> u32 = "publish_local_clock"
+    @target(os = "linux") fn event_place(path: [u8]) -> u32 = "publish_event_place"
+    @target(os = "linux") fn set_event_file(path: [u8]) -> u32 = "publish_event_set"
+    @target(os = "linux") fn is_event_file(path: [u8], mut is_set: u32) -> u32 = "publish_event_is_set"
+    /// `held` is below 0 when another program has the name.
+    @target(os = "linux") fn claim(name: [u8], mut held: i32) -> u32 = "publish_claim"
+    @target(os = "linux") fn close_file(file: i32) = "publish_file_close"
+    /// The same open file under a number that is none of the console's, or below 0 the number of the refusal.
+    @target(os = "linux") fn lift(file: i32) -> i32 = "publish_file_lift"
+    @target(os = "linux") fn make_link(@ptr mut ends: [i32]) -> u32 = "publish_link_make"
+    @target(os = "linux") fn say(link: i32, text: [u8]) -> u32 = "publish_link_say"
+    /// How long the next packet is, 0 when none came in time, or `LINK_CLOSED` or `GAME_LEFT`. Below 0 milliseconds it waits for ever.
+    @target(os = "linux") fn hear(process: i32, link: i32, milliseconds: i32, mut text: [u8]) -> i64 = "publish_link_hear"
+    /// `words` and `variables` each end with a zero. `OTHER_FILE` when another file runs than the one that was opened for it.
+    @target(os = "linux") fn start(program: [u8], folder: [u8], words: [u8], variables: [u8], link: i32, library: i32, mut pid: u32, mut start: u64, mut process: i32) -> u32 = "publish_game_start"
+    /// Takes a game of ours that has ended off the system's list.
+    @target(os = "linux") fn reap(pid: u32) = "publish_game_reap"
+}
+
+/// The longest path that Windows has, in halves of 32 bits.
+const LONGEST_PATH: u64 = 32_768
+
+@cold
+fn elsewhere() -> publish.Failed { publish.Failed { why: "this system has no such way to the game" } }
+/// What Linux refused, by its number.
+@cold
+fn refused_by(code: u32) -> publish.Failed needs { sys.files.Native } { publish.Failed { why: sys.files.system_words(code) } }
+
+/// What the system refused last on this thread, in its own words.
+@cold
+fn refused() -> publish.Failed needs { Native, sys.files.Native } {
+    if !(std.os.target() is .Windows) { return elsewhere() }
+    let code = Native.last_error()
+    publish.Failed { why: sys.files.system_words(code) }
+}
+
+/// UTF-16 with the zero that ends it.
+fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+
+/// Whether what a handle stands for is set or has ended.
+fn is_signaled(handle: u64) -> bool needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    match Native.wait(handle, 0) {
+        0 => true
+        258 => false
+        _ => fail refused()
+    }
+}
+
+/// The game's program, and that of the native game.
+const PROGRAM: str = "hoi4.exe"
+const NATIVE_PROGRAM: str = "hoi4"
+
+/// Every process called `hoi4.exe`, on Linux every one of the native game's `hoi4`.
+pub fn game_processes() -> Vec<GameProcess> needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return games_on_linux()? }
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    // The short listing tells most of the time that there is none.
+    if runs_nowhere(PROGRAM) { [] } else { processes_named(PROGRAM)? }
+}
+
+pub fn is_game_present(pid: u32, start_time: u64) -> bool needs { Native, sys.files.Native } fails { publish.Failed } {
+    game_processes()?.any({ game => game.pid == pid && game.start_time == start_time })
+}
+
+/// One look at the program of each process, a microsecond or two for each. A game that has ended and that nobody has taken off the list
+/// yet has no program any more, so it isn't there.
+priv fn games_on_linux() -> Vec<GameProcess> needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    let words: Vec<u64> = Vec.filled(24, 0u64)
+    loop {
+        let count = Native.games(NATIVE_PROGRAM, mut words)
+        if count < 0 { fail refused_by((0 - count).to_u32()) }
+        let whole = count.to_u64() * 3
+        if whole <= words.len() {
+            return [GameProcess { pid: words[i * 3].to_u32(), start_time: words[i * 3 + 2], state: match words[i * 3 + 1] { 0 => .Running, 1 => .Frozen, _ => .Exiting } } for i in 0..count.to_u64()]
+        }
+        words = Vec.filled(whole, 0u64)
+    }
+}
+
+/// `SystemProcessInformation`, and the kind that names the processes without their threads. Older Windows doesn't have that one.
+priv const PROCESSES: u32 = 5
+priv const BASIC_PROCESSES: u32 = 252
+priv const LENGTH_MISMATCH: i32 = -1_073_741_820
+
+/// What Windows lists of all processes: entry behind entry, each with the way to the next.
+priv fn listing(class: u32) -> Vec<u8> needs { Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let wanted: u32 = 0
+    let listed: Vec<u8> = []
+    loop {
+        let room = listed.len().to_u32()
+        let status = Native.listing(class, mut listed, room, mut wanted)
+        if status == 0 && room > 0 { return listed }
+        if status != 0 && status != LENGTH_MISMATCH { fail publish.Failed { why: "listing processes failed with status ${record.derive.hex(status.to_u32().to_u64())}" } }
+        listed = Vec.filled(std.num.max((wanted.to_u64() + 7) / 8, 1) * 8, 0u8)
+    }
+}
+
+/// Whether a name in a listing is this one, of ASCII letters. Its own letters lie at an address inside the listing, so the caller reads
+/// the listing again afterwards: until then it is held.
+priv fn is_named(bytes: u16, letters: u64, name: str) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    if letters == 0 || letters % 2 != 0 || bytes.to_u64() != name.len() * 2 { return false }
+    let units: Vec<u16> = Vec.filled(name.len(), 0u16)
+    Native.copy(mut units, letters, bytes.to_u64())
+    std.text.eq_ignore_ascii_case(game.text.from_utf16(units), name)
+}
+
+/// Where the fields of an entry of the short listing stand.
+priv const BASIC_ENTRY: u64 = 48
+priv const BASIC_NAME: u64 = 32
+
+/// Whether the short listing says that no such process runs. False also when it can't say.
+priv fn runs_nowhere(name: str) -> bool needs { Native } {
+    let .Ok(listed) = try listing(BASIC_PROCESSES) else { return false }
+    let at: u64 = 0
+    while at + BASIC_ENTRY <= listed.len() {
+        let is_it = is_named(std.bytes.load_u16_le(listed, at + BASIC_NAME), std.bytes.load_u64_le(listed, at + BASIC_NAME + 8), name)
+        let next = std.bytes.load_u32_le(listed, at).to_u64()
+        if is_it { return false }
+        if next == 0 { return true }
+        if next % 8 != 0 { return false }
+        at += next
+    }
+    false
+}
+
+/// `SYSTEM_PROCESS_INFORMATION` and the `SYSTEM_THREAD_INFORMATION` of each thread behind it.
+priv const PROCESS_ENTRY: u64 = 256
+priv const THREADS: u64 = 4
+priv const CREATED: u64 = 32
+priv const NAME: u64 = 56
+priv const PID: u64 = 80
+priv const THREAD_ENTRY: u64 = 80
+priv const THREAD_STATE: u64 = 68
+priv const WAIT_REASON: u64 = 72
+
+fn processes_named(name: str) -> Vec<GameProcess> needs { Native } fails { publish.Failed } {
+    let listed = listing(PROCESSES)?
+    let found: Vec<GameProcess> = []
+    let at: u64 = 0
+    while at % 8 == 0 && at + PROCESS_ENTRY <= listed.len() {
+        if is_named(std.bytes.load_u16_le(listed, at + NAME), std.bytes.load_u64_le(listed, at + NAME + 8), name) {
+            let count = std.bytes.load_u32_le(listed, at + THREADS).to_u64()
+            let first = at + PROCESS_ENTRY
+            if first + count * THREAD_ENTRY > listed.len() { break }
+            let threads: Vec<ThreadState> = Vec.with_capacity(count)
+            for i in 0..count {
+                let thread = first + i * THREAD_ENTRY
+                threads.push(ThreadState { state: std.bytes.load_u32_le(listed, thread + THREAD_STATE), wait_reason: std.bytes.load_u32_le(listed, thread + WAIT_REASON) })
+            }
+            let pid = std.bytes.load_u64_le(listed, at + PID).to_u32()
+            let (is_deleting, has_exited) = exit_facts(pid)
+            found.push(GameProcess { pid, start_time: std.bytes.load_u64_le(listed, at + CREATED), state: GameState.of(threads, is_deleting, has_exited) })
+        }
+        let next = std.bytes.load_u32_le(listed, at).to_u64()
+        if next == 0 { break }
+        at += next
+    }
+    found
+}
+
+/// `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE`.
+priv const LOOK_AT: u32 = 0x1000 | 0x10_0000
+priv const INVALID_PARAMETER: u32 = 87
+/// `PROCESS_EXTENDED_BASIC_INFORMATION`: its own size stands first, the flags last.
+priv const EXTENDED_FACTS: u64 = 64
+priv const FLAGS: u64 = 56
+priv const DELETING: u32 = 4
+
+/// Whether Windows is taking a process away, and whether it has ended.
+priv fn exit_facts(pid: u32) -> (bool, bool) needs { Native } {
+    if !(std.os.target() is .Windows) { return (true, true) }
+    let handle = Native.open(LOOK_AT, 0, pid)
+    if handle == 0 {
+        let is_gone = Native.last_error() == INVALID_PARAMETER
+        return (is_gone, is_gone)
+    }
+    let facts: [u8; 64] = [0; 64]
+    facts[0] = EXTENDED_FACTS.to_u8()
+    let status = Native.process_facts(handle, 0, mut facts, EXTENDED_FACTS.to_u32(), 0)
+    let has_exited = Native.wait(handle, 0) == 0
+    let _ = Native.close(handle)
+    (status == 0 && std.bytes.load_u32_le(facts, FLAGS) & DELETING != 0, has_exited)
+}
+
+/// The hour and the minute of a `start_time` in this computer's time zone.
+pub fn local_clock(at: u64) -> Option<(u16, u16)> needs { Native } {
+    if std.os.target() is .Linux {
+        let clock: [u16; 2] = [0; 2]
+        return if Native.clock_of(at, mut clock) == 0 { .None } else { .Some((clock[0], clock[1])) }
+    }
+    if !(std.os.target() is .Windows) { return .None }
+    // `SYSTEMTIME`: the year, the month, two for the day, the hour, the minute and what is smaller.
+    let (date, local): ([u16; 8], [u16; 8]) = ([0; 8], [0; 8])
+    let time = at
+    if Native.to_date(mut time, mut date) == 0 || Native.to_local(0, date, mut local) == 0 { return .None }
+    .Some((local[4], local[5]))
+}
+
+/// What a process is opened for.
+@derive(Copy, Eq)
+pub enum Rights {
+    /// To look at it and to read its memory.
+    Look
+    /// Also to load the collector into it. The same on Linux, where the collector is in the game from its start.
+    Inject
+}
+
+pub linear struct Process {
+    /// On Linux two open files, each a number higher and 0 for none: the process itself above, so that its number can't pass on to another
+    /// one unnoticed, and its memory below.
+    priv handle: u64
+    pub pid: u32
+    /// The program's file.
+    pub path: str
+    pub start_time: u64
+}
+
+/// `PROCESS_VM_READ`, and what loading a library needs besides: `PROCESS_CREATE_THREAD`, `PROCESS_VM_OPERATION`, `PROCESS_VM_WRITE` and
+/// `PROCESS_QUERY_INFORMATION`.
+priv const READ_IT: u32 = 0x10
+priv const INJECT_INTO: u32 = 0x2 | 0x8 | 0x20 | 0x400
+
+/// On Linux the memory of a game can be read only by the program that started it. Another one gets the process all the same, and `read_bytes`
+/// is false.
+pub fn Process.open(pid: u32, rights: Rights) -> Process needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return open_on_linux(pid)? }
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let handle = Native.open(LOOK_AT | READ_IT | (if rights == .Inject { INJECT_INTO } else { 0 }), 0, pid)
+    if handle == 0 { fail refused() }
+    let facts = try facts_of(handle)
+    match facts {
+        .Ok((path, start_time)) => Process { handle, pid, path: path.clone(), start_time }
+        .Err(why) => {
+            let _ = Native.close(handle)
+            fail publish.Failed { why: why.why.clone() }
+        }
+    }
+}
+
+priv fn open_on_linux(pid: u32) -> Process needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    let path: Vec<u8> = Vec.filled(LONGEST_PATH, 0u8)
+    let (handle, start_time, length): (u64, u64, u64) = (0, 0, 0)
+    let code = Native.open_process(pid, mut handle, mut start_time, mut path, mut length)
+    if code != 0 { fail refused_by(code) }
+    Process { handle, pid, path: std.text.from_utf8_lossy(path[..std.num.min(length, LONGEST_PATH)]), start_time }
+}
+
+/// The program of a process and when it was started.
+priv fn facts_of(handle: u64) -> (str, u64) needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let units: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
+    let length = LONGEST_PATH.to_u32()
+    if Native.program_of(handle, 0, mut units, mut length) == 0 { fail refused() }
+    let (created, exited, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    if Native.times(handle, mut created, mut exited, mut kernel, mut user) == 0 { fail refused() }
+    (game.text.from_utf16(units[..std.num.min(length.to_u64(), LONGEST_PATH)]), created)
+}
+
+/// Nothing when that game has ended meanwhile, also when its number belongs to another process now.
+pub fn Process.open_game(game: GameProcess, rights: Rights) -> Option<Process> needs { Native, sys.files.Native } fails { publish.Failed } {
+    let opened = try Process.open(game.pid, rights)
+    match move opened {
+        .Ok(process) => {
+            if process.start_time == game.start_time { return .Some(move process) }
+            process.close()
+            .None
+        }
+        .Err(why) => {
+            if is_game_present(game.pid, game.start_time)? { fail why }
+            .None
+        }
+    }
+}
+
+pub fn Process.close(move process: Process) needs { Native } {
+    let Process { handle, .. } = move process
+    if std.os.target() is .Windows { let _ = Native.close(handle) } else if std.os.target() is .Linux { Native.close_process(handle) }
+}
+/// The path at which the program that runs can be read. On Linux an update may have put another file in the place that `path` names.
+pub fn Process.program_file(process: Process) -> str { if std.os.target() is .Linux { "/proc/${process.pid}/exe" } else { process.path.clone() } }
+
+/// Windows' own handle, to wait for the end of the process beside other things: `sys.threads.wait_for([process.handle(), ..], ..)`.
+pub fn Process.handle(process: Process) -> u64 { process.handle }
+
+pub fn Process.has_exited(process: Process) -> bool needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return Native.has_ended(process.handle) != 0 }
+    is_signaled(process.handle)?
+}
+
+/// What a process has done so far: its processor time in the system's own steps, and the bytes that it read and wrote. Only on Linux; nothing
+/// when the process has ended, or is another one of this number by now.
+pub fn Process.work(process: Process) -> Option<[u64; 3]> needs { Native } {
+    if !(std.os.target() is .Linux) { return .None }
+    let work: [u64; 3] = [0; 3]
+    if Native.work_of(process.pid, process.start_time, mut work) == 0 { .None } else { .Some(work) }
+}
+
+/// Fills `to` with the memory of the process from `address` on. False when not all of it is there. What stands on
+/// `engine.memory.Memory` gets it through a layer of the caller's, whose `copy` and `word` ask this.
+pub fn Process.read_bytes(process: Process, address: u64, mut to: [u8]) -> bool needs { Native } {
+    if std.os.target() is .Linux { return Native.read_process(process.handle, address, mut to) != 0 }
+    if !(std.os.target() is .Windows) { return false }
+    let (bytes, done) = (to.len(), 0u64)
+    Native.read(process.handle, address, mut to, bytes, mut done) != 0 && done == bytes
+}
+
+/// A pointer in the memory of the process.
+priv fn Process.pointer(process: Process, address: u64) -> u64 needs { Native, sys.files.Native } fails { publish.Failed } {
+    let bytes: [u8; 8] = [0; 8]
+    if !process.read_bytes(address, mut bytes) { fail refused() }
+    std.bytes.load_u64_le(bytes, 0)
+}
+
+/// `PROCESS_BASIC_INFORMATION`.
+priv const BASIC_FACTS: u64 = 48
+priv const PROCESS_BLOCK: u64 = 8
+
+/// Where the game's process block lies, which says what is loaded.
+priv fn Process.block(process: Process) -> u64 needs { Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let facts: [u8; 48] = [0; 48]
+    let status = Native.process_facts(process.handle, 0, mut facts, BASIC_FACTS.to_u32(), 0)
+    if status != 0 { fail publish.Failed { why: "the game's process block could not be located (status ${record.derive.hex(status.to_u32().to_u64())})" } }
+    let block = std.bytes.load_u64_le(facts, PROCESS_BLOCK)
+    if block == 0 { fail publish.Failed { why: "the game has no process block yet" } }
+    block
+}
+
+/// Where the program itself lies in the process.
+pub fn Process.image_base(process: Process) -> u64 needs { Native, sys.files.Native, std.sys.Fs } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let running = exe.linux.Running.of("/proc/${process.pid}", process.program_file()) catch {
+            std.sys.IoError { kind, .. } => fail publish.Failed { why: "the game's process could not be looked at: ${kind.message()}" }
+            exe.Withheld { reason, .. } => fail publish.Failed { why: "the game's program could not be found in its process: $reason" }
+        }
+        // Until here the number belonged to this process, or it would have ended.
+        if process.has_exited()? { fail publish.Failed { why: "the game has ended" } }
+        return running.base
+    }
+    let block = process.block()?
+    let base = process.pointer(block.wrapping_add(0x10))?
+    if !process.is_image_at(base)? { fail publish.Failed { why: "the game's process block names no module of the game" } }
+    base
+}
+
+/// So many modules no game has: the list goes round in circles.
+priv const MOST_MODULES: u64 = 65_536
+
+/// Where the modules lie that the game's own list of them names, in the order in which they were loaded.
+priv fn Process.loaded_bases(process: Process) -> Vec<u64> needs { Native, sys.files.Native } fails { publish.Failed } {
+    let block = process.block()?
+    let head = process.pointer(block.wrapping_add(0x18))?.wrapping_add(0x10)
+    let bases: Vec<u64> = []
+    let entry = process.pointer(head)?
+    while entry != head {
+        if entry == 0 || bases.len() == MOST_MODULES { fail publish.Failed { why: "the game's list of loaded modules could not be read to its end" } }
+        bases.push(process.pointer(entry.wrapping_add(0x30))?)
+        entry = process.pointer(entry)?
+    }
+    bases
+}
+
+/// Pages of the process that follow each other and are alike, as `MEMORY_BASIC_INFORMATION` tells them.
+@derive(Copy)
+priv struct Pages { base: u64, allocation: u64, bytes: u64, is_image: bool }
+
+priv const PAGES_BYTES: u64 = 48
+priv const IMAGE: u32 = 0x100_0000
+
+/// The pages at an address, or none behind the last ones.
+priv fn Process.pages(process: Process, address: u64) -> Option<Pages> needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let told: [u8; 48] = [0; 48]
+    if Native.pages(process.handle, address, mut told, PAGES_BYTES) != 0 {
+        return .Some(Pages { base: std.bytes.load_u64_le(told, 0), allocation: std.bytes.load_u64_le(told, 8), bytes: std.bytes.load_u64_le(told, 24), is_image: std.bytes.load_u32_le(told, 40) == IMAGE })
+    }
+    let code = Native.last_error()
+    if code == INVALID_PARAMETER { return .None }
+    fail publish.Failed { why: sys.files.system_words(code) }
+}
+
+priv fn Process.is_image_at(process: Process, base: u64) -> bool needs { Native, sys.files.Native } fails { publish.Failed } {
+    let found = process.pages(base)?
+    found is .Some(pages) && pages.is_image && pages.allocation == base
+}
+
+/// The file of the module at `base`. `room` has space for the longest path and serves call after call.
+priv fn Process.mapped_file(process: Process, base: u64, mut room: Vec<u16>) -> str needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let length = Native.mapped_file(process.handle, base, mut room, LONGEST_PATH.to_u32()).to_u64()
+    if length == 0 { fail refused() }
+    "\\\\?\\GLOBALROOT${game.text.from_utf16(room[..std.num.min(length, LONGEST_PATH)])}"
+}
+
+/// A library or program that a process has loaded.
+@derive(Eq)
+pub struct Module { pub base: u64, pub path: str }
+
+pub struct Modules {
+    pub found: Vec<Module>
+    /// Why there is one that nobody can name, if there is.
+    pub unnamed: Option<str>
+}
+
+/// How often a module is asked for its name again, and how long it has in between.
+priv const LOOKS: u32 = 20
+priv const BETWEEN_LOOKS_MS: i64 = 5
+
+pub fn Process.modules(process: Process) -> Modules needs { Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } {
+    let modules = Modules { found: [], unnamed: .None }
+    let room: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
+    let unnamed: Vec<u64> = []
+    let (address, last): (u64, Option<u64>) = (0, .None)
+    loop {
+        let .Some(pages) = process.pages(address)? else { break }
+        if pages.is_image && last != .Some(pages.allocation) {
+            last = .Some(pages.allocation)
+            let named = try process.mapped_file(pages.allocation, mut room)
+            match named {
+                .Ok(path) => modules.found.push(Module { base: pages.allocation, path: path.clone() })
+                .Err(_) => unnamed.push(pages.allocation)
+            }
+        }
+        let next = pages.base.wrapping_add(pages.bytes)
+        if next <= address || next < pages.base { fail publish.Failed { why: "the game's address space could not be read to its end" } }
+        address = next
+    }
+    // A module that is being loaded or let go of has no name for a moment.
+    for look in 0..LOOKS {
+        modules.unnamed = .None
+        let left: Vec<u64> = []
+        for base in unnamed {
+            let named = try process.mapped_file(base, mut room)
+            match named {
+                .Ok(path) => modules.found.push(Module { base, path: path.clone() })
+                .Err(why) => if process.is_image_at(base)? {
+                    modules.unnamed = .Some("a module at ${record.derive.hex(base)} in the game can't be named: ${why.why}")
+                    left.push(base)
+                }
+            }
+        }
+        unnamed = left
+        if unnamed.is_empty() || look + 1 == LOOKS { break }
+        std.sys.Clock.sleep(std.time.millis(BETWEEN_LOOKS_MS))
+    }
+    modules
+}
+
+/// Where the module called `name` lies that the game uses. When several are loaded it is the one at `here`, where our own process has it.
+priv fn Process.module_in_use(process: Process, name: str, here: u64) -> u64 needs { Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } {
+    let loaded = process.loaded_bases()?
+    let modules = process.modules()?
+    let bases: Vec<u64> = [held.base for held in modules.found if loaded.contains(held.base) && std.text.eq_ignore_ascii_case(game.text.path_name(held.path), name)]
+    if bases.is_empty() { fail publish.Failed { why: modules.unnamed.clone() ?? "$name is not loaded in the game" } }
+    if bases.len() == 1 { return bases[0] }
+    if !bases.contains(here) { fail publish.Failed { why: "$name is loaded ${bases.len()} times in the game, and it is unclear which one is in use" } }
+    here
+}
+
+/// The path without links, or the system's words for why there is none.
+priv fn canonical(path: str) -> str needs { sys.files.Native, std.sys.Fs } fails { publish.Failed } {
+    sys.files.canonical(path) catch { error => fail publish.Failed { why: sys.files.why_unreadable(path) ?? std.text.show(error) } }
+}
+
+/// Whether the process has loaded this very file. Refused when a module that can't be named could be it.
+pub fn Process.has_module(process: Process, path: str) -> bool needs { Native, sys.files.Native, std.sys.Fs, std.sys.Clock } fails { publish.Failed } {
+    let expected = canonical(path)?
+    let name = game.text.path_name(expected)
+    if name == "" { fail publish.Failed { why: "the module's path names no file" } }
+    let modules = process.modules()?
+    for held in modules.found {
+        if !std.text.eq_ignore_ascii_case(game.text.path_name(held.path), name) { continue }
+        let mapped = canonical(held.path) catch { publish.Failed { why } => fail publish.Failed { why: "${held.path}: $why" } }
+        if std.text.eq_ignore_ascii_case(mapped, expected) { return true }
+    }
+    if modules.unnamed is .Some(why) { fail publish.Failed { why: why.clone() } }
+    false
+}
+
+/// Threads in games that were still loading a collector when somebody gave up waiting for them. One for a recorder, lent to all
+/// its tasks. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Loadings { left: Mutex<Vec<Loading>> }
+@derive(Copy)
+priv struct Loading { pid: u32, start_time: u64, thread: u64 }
+
+pub fn Loadings.new() -> Loadings { Loadings { left: Mutex.new<Vec<Loading>>([]) } }
+pub fn Loadings.close(move loadings: Loadings) needs { Native } {
+    let Loadings { left } = move loadings
+    for loading in Mutex.into_inner(move left) { if std.os.target() is .Windows { let _ = Native.close(loading.thread) } }
+}
+
+/// The threads that still go on. Those that have ended are let go of.
+priv fn Loadings.going(loadings: Loadings) -> Vec<Loading> needs { Native } {
+    let held = loadings.left.with { mut left => std.mem.take(mut left) }
+    let going: Vec<Loading> = []
+    for loading in held {
+        if !(std.os.target() is .Windows) { continue }
+        if Native.wait(loading.thread, 0) == 0 { let _ = Native.close(loading.thread) } else { going.push(loading) }
+    }
+    loadings.left.with { mut left => left.append_copy(going) }
+    going
+}
+
+/// Whether a collector may still turn up in the game.
+pub fn Loadings.holds(loadings: Loadings, pid: u32, start_time: u64) -> bool needs { Native } { loadings.going().any({ left => left.pid == pid && left.start_time == start_time }) }
+
+/// `MEM_COMMIT | MEM_RESERVE`, `PAGE_READWRITE` and `MEM_RELEASE`.
+priv const COMMITTED: u32 = 0x3000
+priv const WRITABLE: u32 = 0x4
+priv const RELEASED: u32 = 0x8000
+/// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT`.
+priv const BY_ADDRESS: u32 = 0x4 | 0x2
+priv const PATIENCE_NS: u64 = 120_000_000_000
+priv const BETWEEN_QUESTIONS_MS: u32 = 50
+
+/// Loads a library into the game and waits until it is there, two minutes at most. `is_cancelled` is asked twenty times a second.
+/// When it gives up, the library may still arrive: `loadings` knows of it. Refused on Linux: there `Start.run` starts the game with it.
+pub fn Process.inject(process: Process, library: str, loadings: Loadings, is_cancelled: () -> bool) needs { Native, sys.files.Native, std.sys.Fs, std.sys.Clock } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let path = canonical(library)?
+    // The mark for long paths, as Rust's `canonicalize` has it.
+    let units = wide(if path.starts_with("\\\\") { "\\\\?\\UNC\\${path[2..]}" } else { "\\\\?\\$path" })
+    let bytes = units.len() * 2
+    let argument = Native.allocate(process.handle, 0, bytes, COMMITTED, WRITABLE)
+    if argument == 0 { fail refused() }
+    let done = 0u64
+    let is_written = Native.write(process.handle, argument, units, bytes, mut done) != 0 && done == bytes
+    let started: Result<u64, publish.Failed> = if is_written { try process.start_loader(argument) } else { .Err(refused()) }
+    let thread = match started {
+        .Ok(thread) => thread
+        .Err(why) => {
+            let _ = Native.free(process.handle, argument, 0, RELEASED)
+            fail publish.Failed { why: why.why.clone() }
+        }
+    }
+    if process.why_not_loaded(thread, is_cancelled) is .Some(why) {
+        // The thread may still read its argument, so that stays until the game ends.
+        loadings.left.with { mut left => left.push(Loading { pid: process.pid, start_time: process.start_time, thread }) }
+        let _ = loadings.going()
+        fail publish.Failed { why: why.clone() }
+    }
+    let _ = Native.close(thread)
+    let is_there = try process.has_module(path)
+    let _ = Native.free(process.handle, argument, 0, RELEASED)
+    if !is_there? { fail publish.Failed { why: "LoadLibraryW returned but collector module is absent" } }
+}
+
+/// Starts a thread in the game that calls `LoadLibraryW` with a path that stands there.
+priv fn Process.start_loader(process: Process, argument: u64) -> u64 needs { Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { fail elsewhere() }
+    let loader = Native.own_function(Native.own_module(wide("kernel32.dll")), b"LoadLibraryW\0")
+    if loader == 0 { fail publish.Failed { why: "LoadLibraryW export absent" } }
+    // Another library may hold the function than the one that names it.
+    let owner: u64 = 0
+    if Native.own_module_at(BY_ADDRESS, loader, mut owner) == 0 { fail refused() }
+    let units: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
+    let length = Native.own_module_path(owner, mut units, LONGEST_PATH.to_u32()).to_u64()
+    if length == 0 || length >= LONGEST_PATH { fail publish.Failed { why: "loader owner path unavailable" } }
+    let name = game.text.path_name(game.text.from_utf16(units[..length]))
+    if name == "" { fail publish.Failed { why: "loader owner has no name" } }
+    let base = process.module_in_use(name, owner)?
+    if loader < owner { fail publish.Failed { why: "loader RVA underflow" } }
+    let entry = base.checked_add(loader - owner) catch { std.Overflow {} => fail publish.Failed { why: "remote loader overflow" } }
+    let thread = Native.start_thread(process.handle, 0, 0, entry, argument, 0, 0)
+    if thread == 0 { fail refused() }
+    thread
+}
+
+/// Waits for the thread that loads a library. Why nobody waits any more, or nothing once it has ended.
+priv fn Process.why_not_loaded(process: Process, thread: u64, is_cancelled: () -> bool) -> Option<str> needs { Native, sys.files.Native, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return .Some(elsewhere().why) }
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    loop {
+        // Comes back at once when the thread ends.
+        let answer = Native.wait(thread, BETWEEN_QUESTIONS_MS)
+        if answer == 0 { return .None }
+        if answer != 258 { return .Some(refused().why) }
+        if is_cancelled() { return .Some("injection cancelled; delayed collector will see the cancellation marker; remote argument retained until process exit") }
+        if std.sys.Clock.now() >= deadline { return .Some("LoadLibraryW timed out; its remote argument remains allocated until process exit") }
+        if Native.wait(process.handle, 0) == 0 { return .Some("game exited during injection") }
+    }
+}

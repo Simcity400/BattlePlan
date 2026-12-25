@@ -48,6 +48,8 @@ priv struct Filling {
 pub struct Expander {
     /// What was missing on the way, for whoever collects it.
     pub notes: script.triggers.Notes
+    /// What descriptions of effects asked for and nobody has read yet, each once: read it and tell the text again (`script.effects`).
+    pub missing: script.effects.Missing
     /// The scopes that texts stand in, the outermost first.
     graph: script.triggers.EventScopes
     /// For each scope how many steps back PREV leads before somebody else stands there. Nothing: it goes round.
@@ -66,7 +68,7 @@ pub struct Expander {
     names_in: str
 }
 pub fn Expander.new() -> Expander {
-    Expander { notes: script.triggers.Notes.new(), graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "" }
+    Expander { notes: script.triggers.Notes.new(), missing: script.effects.Missing.default(), graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "" }
 }
 
 /// The text for the country that `texts` is about.

@@ -13,7 +13,8 @@ priv const NODE_BRANCHES: u32 = 4
 
 @derive(Copy)
 priv struct SoundNode {}
-priv const SOUND_BATTLES: engine.memory.Shape<SoundNode> = engine.memory.Shape.new([engine.memory.Part { from: 0x18, length: 16 }])
+priv const SoundNode.BATTLES: engine.memory.Field<SoundNode, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+priv const SOUND_BATTLES: engine.memory.Shape<SoundNode> = engine.memory.Shape.new([SoundNode.BATTLES.span(engine.memory.List.HEADER)])
 
 /// A battle: its middle, its radius, the provinces it covers and the sound that is played.
 priv const SOUND_RADIUS: u64 = 0x8
@@ -60,7 +61,7 @@ pub fn BattleSounds.walk(mut rows: Vec<BattleSoundsRow>, mut provinces: Vec<u32>
     let node: Option<u32> = if nodes.count > 0 { .Some(0) } else { .None }
     while node is .Some(index) {
         let invalid = "battle sound tree node unreadable or invalid"
-        let battles = need(engine.memory.List.from_header(need(heads.bytes(index.to_u64(), 0x18, 16), invalid)?, 8), invalid)?
+        let battles = need(engine.memory.List.from_header(need(heads.bytes(index.to_u64(), SoundNode.BATTLES.offset, engine.memory.List.HEADER), invalid)?, 8), invalid)?
         battles.pointers("battle sound battle pointer unreadable") { _place, battle => push_battle(battle, before, mut rows, mut provinces)? }?
         node = next_node(index, nodes.count)
     }

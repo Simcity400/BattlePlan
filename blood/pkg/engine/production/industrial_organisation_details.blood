@@ -173,12 +173,10 @@ priv fn read_state(own: engine.memory.Object<IndustrialOrganisation>) -> game.va
 
 /// The keywords of the unlocked traits, in the order of the game's map.
 priv fn read_unlocked(own: engine.memory.Object<IndustrialOrganisation>, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let words: [u8; 16] = [0; 16]
-    fill(plus(own.address, DETAIL_UNLOCKED.offset, DETAIL_OVERFLOW)?, mut words, DETAIL.lost)?
-    let (head, _) = need((try engine.memory.TreeCursor.header(words)).ok(), "organisation unlocked map header invalid")?
-    let sentinel: [u8; 26] = [0; 26]
-    fill(head, mut sentinel, "organisation unlocked sentinel unreadable")?
-    let cursor = need((try engine.memory.TreeCursor.from_parts(words, sentinel)).ok(), "organisation unlocked map sentinel invalid")?
+    let map = need(engine.memory.Tree.read(plus(own.address, DETAIL_UNLOCKED.offset, DETAIL_OVERFLOW)?), DETAIL.lost)?
+    let (head, _) = need((try engine.memory.TreeCursor.header(map.words())).ok(), "organisation unlocked map header invalid")?
+    let links = need(map.links_at(head), "organisation unlocked sentinel unreadable")?
+    let cursor = need((try engine.memory.TreeCursor.of(map, links)).ok(), "organisation unlocked map sentinel invalid")?
     output.clear()
     loop {
         let .Some(node) = need((try cursor.advance()).ok(), "organisation unlocked map traversal invalid")? else { break }

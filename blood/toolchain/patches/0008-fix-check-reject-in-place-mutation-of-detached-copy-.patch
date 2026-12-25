@@ -1,0 +1,606 @@
+From 4bcfbb9f7e1eaea47efcce33644e4165ad98a589 Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Tue, 22 Dec 2026 16:45:33 -0800
+Subject: [PATCH 08/33] fix(check): reject in-place mutation of detached-copy
+ is and let bindings
+
+Upstream commit 4bcfbb9f7e1eaea47efcce33644e4165ad98a589 (#276, issue #940) for the names an `is` test binds. Added:
+- the names of a `let` pattern (`let Side { u, .. } = s; u.hp = 5`) are watched the same way, except
+  those of a type that copies implicitly;
+- a binding taken from a fresh value (`if next() is .Some(n)`) owns it, so it may still be written.
+
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/pattern/match.blood        | 18 +++---
+ compiler/check/pattern/match/copy.blood   | 21 ++++++-
+ compiler/check/pattern/refutable.blood    | 50 +++++++++++----
+ compiler/check/pattern_tests.blood        | 75 +++++++++++++++++++++++
+ compiler/drive/dbg_release_tests.blood    | 12 ++--
+ compiler/drive/test_run/select.blood      | 21 +++++--
+ compiler/emit/dev_incremental_tests.blood |  4 +-
+ compiler/emit/dev_x64_tests.blood         |  6 +-
+ compiler/link/own_sink_tests.blood        | 14 ++---
+ compiler/lint/unused_fails_tests.blood    |  2 +-
+ pkg/http/server/reactor_stream.blood      | 14 ++---
+ 11 files changed, 182 insertions(+), 55 deletions(-)
+
+diff --git a/compiler/check/pattern/match.blood b/compiler/check/pattern/match.blood
+index 24d37592..af4d022f 100644
+--- a/compiler/check/pattern/match.blood
++++ b/compiler/check/pattern/match.blood
+@@ -180,7 +180,9 @@ pub fn match_expr(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejec
+ 
+ 
+ 
+-priv const MATCH_COPY_MUT_MSG: str = "pattern binding in `match` holds a copy of the scrutinee, so mutating it in place does not update the matched value — bind an explicit local copy (`let x = binding`), `match move` the scrutinee, or reconstruct and assign back to the scrutinee"
++priv const MATCH_COPY_MUT_MSG: str = "pattern binding in `match` holds a copy of the scrutinee, so mutating it in place does not update the matched value — bind an explicit copy (`let x = binding.clone()`), `match move` the scrutinee, or reconstruct and assign back to the scrutinee"
++priv const IS_COPY_MUT_MSG: str = "pattern binding in `is` holds a copy of the scrutinee, so mutating it in place does not update the tested value — bind an explicit copy (`let x = binding.clone()`) and assign it back where it belongs"
++priv const LET_COPY_MUT_MSG: str = "pattern binding in `let` holds a copy of part of the value on the right, so mutating it in place does not update that value — write through the place, take the value apart with `let .. = move value`, or bind an explicit copy (`let x = binding.clone()`)"
+ 
+ /// Whether a match scrutinee is a `move` (or a non-empty tuple of them), or with `fresh` a fresh
+ /// value (`move`, a fresh tuple item, or `pat_fresh`).
+@@ -197,8 +199,12 @@ priv fn match_scrutinee_raw(d: blood.Def, e: std.meta.Expr, fresh: bool) -> bool
+ 
+ /// A `match` over a view whose arm bindings are detached copies, waiting for its arms' dots, calls
+ /// and local types to settle (match_copy_drain). `body` is the body its arms were written into,
+-/// `base_block` its first arm's block and `join_block` where the arms meet.
+-pub struct MatchCopyCheck { pub body: u32, pub base_block: u64, pub join_block: Option<blood.cfg.BlockId>, pub at: blood.Site, pub arms: Vec<MatchCopyArm> }
++/// `base_block` its first arm's block and `join_block` where the arms meet. An `if` or boolean
++/// `is` test is one arm, its matching side (`from`).
++pub struct MatchCopyCheck { pub body: u32, pub base_block: u64, pub join_block: Option<blood.cfg.BlockId>, pub at: blood.Site, pub from: MatchCopyFrom = MatchCopyFrom.Match, pub arms: Vec<MatchCopyArm> }
++/// What made a detached-copy check's bindings: its message names it.
++@derive(Copy)
++pub enum MatchCopyFrom { Match, Is, Let }
+ /// One arm: its body's block, the defer templates it opened, and the bindings to watch.
+ pub struct MatchCopyArm { pub block: blood.cfg.BlockId, pub defer_start: u64, pub defer_end: u64, pub body_site: blood.Site, pub binds: Vec<MatchCopyBind> }
+ /// A binding and whether the part of the scrutinee it reads is owned: an owned non-bits payload is
+@@ -363,9 +369,3 @@ priv fn match_pat_judge_in(env: Env, mut s: State, r: Request, scrutinee: std.me
+     out
+ }
+ 
+-/// A refutable pattern's (`is`, `let ... else`) bindings over a view, judged from where its
+-/// scrutinee's staging read ends (match_pat_judge): a `match` over one owns only what it does.
+-pub fn match_pat_judge_at(env: Env, mut s: State, r: Request, scrutinee: std.meta.Expr, t: blood.TyId, plan: PatPlan, bindings: Vec<PatBind>, mark: MatchStageMark) fails { blood.Rejected, blood.Unsupported } {
+-    let _ = match_pat_judge(env, mut s, r, scrutinee, t, plan, bindings, [mark])?
+-}
+-
+diff --git a/compiler/check/pattern/match/copy.blood b/compiler/check/pattern/match/copy.blood
+index 80499548..a5706561 100644
+--- a/compiler/check/pattern/match/copy.blood
++++ b/compiler/check/pattern/match/copy.blood
+@@ -15,6 +15,23 @@ priv fn match_copy_queue(mut s: State, scrutinee: std.meta.Expr, move drafts: Ve
+     }
+ }
+ 
++/// Queues the detached-copy check of an `if` or boolean condition's `is` tests. Each is watched
++/// from its own matching side to where the branches meet, so a later test filling its bindings is
++/// not treated as a mutation of them.
++priv fn match_copy_queue_is(mut s: State, cond: std.meta.Expr, body: std.meta.Expr, defers_from: u64, tests: Vec<IsBinds>) {
++    for t in tests {
++        let arm = MatchCopyArm { block: t.entry, defer_start: defers_from, defer_end: s.b.defers.len(), body_site: site(body), binds: t.binds.clone() }
++        s.match_copy_checks.push(MatchCopyCheck { body: s.cur, base_block: blood.Ordinal.index(t.entry), join_block: s.b.at, at: site(cond), from: MatchCopyFrom.Is, arms: [arm] })
++    }
++}
++
++/// Queues the detached-copy check of a destructuring `let`: its bindings are watched from `entry`,
++/// where its body starts, to the end of the block it stands in.
++priv fn match_copy_queue_let(mut s: State, input: std.meta.Expr, body: std.meta.Expr, defers_from: u64, entry: blood.cfg.BlockId, move binds: Vec<MatchCopyBind>) {
++    let arm = MatchCopyArm { block: entry, defer_start: defers_from, defer_end: s.b.defers.len(), body_site: site(body), binds }
++    s.match_copy_checks.push(MatchCopyCheck { body: s.cur, base_block: blood.Ordinal.index(entry), join_block: Option.None, at: site(input), from: MatchCopyFrom.Let, arms: [arm] })
++}
++
+ /// What may run once a source's staging read is done, in the match's own body: those ops, and the
+ /// blocks they sit in.
+ priv struct MatchLive { priv ops: Set<u64>, priv blocks: Set<u64> }
+@@ -267,6 +284,8 @@ pub fn match_copy_drain(env: Env, mut s: State) fails { blood.Rejected, blood.Un
+                 if mb.local.to_u64() >= s.b.g.locals.rows.len() { continue }
+                 let bty = local_ty(mut s, mb.local)?
+                 if ty_open(mut s, bty) || match_ty_allows_in_place_mut(s.b.g.types, bty) { continue }
++                // `let (a, b) = pair` copies plain numbers, as `let a = pair.0` does.
++                if c.from is .Let && call_type_ok(env, mut s, bty, CallTypeRule.ImplicitCopy, c.at)? { continue }
+                 // No op roots a write at the binding, so match_copy_find has nothing to find
+                 // (match_written_roots). Only the type rule's own refusal is still asked.
+                 if !arm_written || !written.contains(mb.local.to_u64()) {
+@@ -277,7 +296,7 @@ pub fn match_copy_drain(env: Env, mut s: State) fails { blood.Rejected, blood.Un
+                 let lid: blood.LocalId = blood.Ordinal.of(mb.local.to_u64())
+                 if match_copy_find(s, c, arm, own_blocks, lid) is .Some(at_site) {
+                     fail reject(at_site, blood.Code.CannotMutateImmutableBorrow, [
+-                        blood.DiagArg.Word { text: MATCH_COPY_MUT_MSG },
++                        blood.DiagArg.Word { text: match c.from { .Match => MATCH_COPY_MUT_MSG, .Is => IS_COPY_MUT_MSG, .Let => LET_COPY_MUT_MSG } },
+                     ])
+                 }
+             }
+diff --git a/compiler/check/pattern/refutable.blood b/compiler/check/pattern/refutable.blood
+index d354c3ac..82bbde55 100644
+--- a/compiler/check/pattern/refutable.blood
++++ b/compiler/check/pattern/refutable.blood
+@@ -3,8 +3,12 @@ namespace blood.check;
+ 
+ /// A condition written as far as its success side: what that side has in scope, and its first
+ /// step's bool value when the first step is a plain bool (a dead one types the whole `if`).
+-/// Every failing test of it has jumped to the block it was given.
+-pub struct Condition { scope: Vec<Binding>, locals: Vec<blood.LocalId> = [], narrow: Vec<Narrow> = [], first: Option<u32> = Option<u32>.None }
++/// Every failing test of it has jumped to the block it was given. `tests` are its `is` tests that
++/// bound something the detached-copy check watches (match_copy_queue_is).
++pub struct Condition { scope: Vec<Binding>, locals: Vec<blood.LocalId> = [], narrow: Vec<Narrow> = [], first: Option<u32> = Option<u32>.None, tests: Vec<IsBinds> = [] }
++
++/// The bindings one `is` test made, and the block its matching side starts in.
++pub struct IsBinds { entry: blood.cfg.BlockId, binds: Vec<MatchCopyBind> }
+ 
+ priv const REF_IS_HINT: str = "`is` tests an enum variant, scalar or `str` literal, or `const` pattern; compare values with `==` (or match in `match`)"
+ priv const REF_IS_BIND_HINT: str = "`is` tests a pattern, not a binding; compare values with `==` (or match in `match`)"
+@@ -100,9 +104,9 @@ pub fn ref_is(env: Env, mut s: State, r: Request, base: std.meta.Expr, p: std.me
+     let bound = if linear && !apart && !consume { v_bind_view(env, mut s, root, value)? } else { v_bind(env, mut s, root, value)? }
+     // A `match` over a binding of a value the test leaves whole owns only what the binding does,
+     // judged even when the test is dead code, since its body is still checked.
+-    if !take_apart {
++    let binds: Vec<MatchCopyBind> = if take_apart { [] } else {
+         let staged = match_stage_mark(s)
+-        match_pat_judge_at(env, mut s, r, base, t, tested, scoped.bindings, staged)?
++        match_pat_judge(env, mut s, r, base, t, tested, scoped.bindings, [staged])?
+     }
+     if !bound { return Condition { scope, narrow } }
+     let yes = s.b.new_block()
+@@ -120,7 +124,9 @@ pub fn ref_is(env: Env, mut s: State, r: Request, base: std.meta.Expr, p: std.me
+     let locals = pat_locals(root, scoped.bindings)
+     if narrow_binds.len() != 0 { locals.reserve(narrow_binds.len()) }
+     for b in narrow_binds { locals.push(blood.Ordinal.of(b.local.to_u64())) }
+-    Condition { scope, narrow, locals }
++    // A fresh value (a call's answer, `std.mem.replace(..)`) has no place a write could miss: its
++    // bindings are the only copy there is.
++    Condition { scope, narrow, locals, tests: if binds.len() == 0 || pat_fresh(env.d, base) { [] } else { [IsBinds { entry: yes, binds }] } }
+ }
+ 
+ priv fn ref_place_root_of(d: blood.Def, scope: Vec<Binding>, e: std.meta.Expr) -> Option<PlaceRoot> {
+@@ -157,6 +163,12 @@ priv fn ref_place_root(d: blood.Def, e: std.meta.Expr) -> Option<std.meta.Expr>
+     }
+ }
+ 
++/// Whether `e` names a local, a parameter or part of one, whose value stays there when it is read.
++/// Of any other expression (a call, `??`, a `match` over one) the value read may be the only one.
++priv fn ref_names_place(d: blood.Def, e: std.meta.Expr) -> bool {
++    ref_place_root(d, e) is Option.Some(root) && root.id < d.exprs.len() && d.exprs[root.id] is (std.meta.ExprNode.Local | std.meta.ExprNode.Param)
++}
++
+ /// Whether `place` is cut from `base`. A cyclic place may be cut from anything, so it counts.
+ priv fn ref_place_in(d: blood.Def, base: std.meta.Expr, place: std.meta.Expr) -> bool {
+     match ref_place_root(d, place) { Option.Some(root) => ref_same_base(d, base, root), Option.None => true }
+@@ -324,7 +336,9 @@ priv fn ref_combine(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs:
+     let next = Request { expr: rhs, scope: std.mem.take(mut a.scope), narrow: std.mem.take(mut a.narrow), ctx: Context { mode: FailureMode.Plain, elab: Mode.from_hint(Option.None, ExpectOrigin.Slot { site: site(rhs) }) }, provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone() }
+     if a.locals.len() == 0 {
+         let b = ref_step(env, mut s, next, jump, sense)?
+-        return Condition { scope: b.scope, narrow: b.narrow, locals: b.locals, first: a.first }
++        let tests = a.tests
++        tests.append_move(move b.tests)
++        return Condition { scope: b.scope, narrow: b.narrow, locals: b.locals, first: a.first, tests }
+     }
+     // The left pattern is live during the right test. Close it on the short-circuit exit;
+     // the continuing edge carries both sets of bindings into the caller.
+@@ -340,7 +354,9 @@ priv fn ref_combine(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs:
+     s.b.at = kept
+     let locals = a.locals
+     locals.append_cloned(b.locals)
+-    Condition { scope: b.scope, narrow: b.narrow, locals, first: a.first }
++    let tests = a.tests
++    tests.append_move(move b.tests)
++    Condition { scope: b.scope, narrow: b.narrow, locals, first: a.first, tests }
+ }
+ 
+ pub fn ref_and(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs: std.meta.Expr, no: blood.cfg.BlockId) -> Condition fails { blood.Rejected, blood.Unsupported } {
+@@ -355,7 +371,7 @@ pub fn ref_rows(plan: PatPlan, bindings: Vec<PatBind>, to: blood.cfg.BlockId, at
+     [DecisionRow { tests: row.tests.clone(), leaf: pat_leaf(row, bindings, to, at)? } for row in plan.rows]
+ }
+ 
+-priv fn ref_boolean_as(env: Env, mut s: State, r: Request, move c: Condition, other: blood.cfg.BlockId, sense: CondSense) -> u32 fails { blood.Rejected, blood.Unsupported } {
++priv fn ref_boolean_as(env: Env, mut s: State, r: Request, move c: Condition, other: blood.cfg.BlockId, sense: CondSense, defers_from: u64) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let boolean = ty(mut s, blood.TyNode.Bool, site(r.expr))?
+     let result = match c.first { .Some(node) if flow_dead(s, node) => known_ty(mut s, node, site(r.expr))?, _ => boolean }
+     let (here_bits, other_bits): (u64, u64) = match sense {
+@@ -371,29 +387,33 @@ priv fn ref_boolean_as(env: Env, mut s: State, r: Request, move c: Condition, ot
+     let jumped = v_lit(mut s, other_bits, boolean, r.expr)?
+     ends.push(v_arm_end(mut s, jumped))
+     let out = v_join_ends(env, mut s, ends, boolean, r.expr)?
++    match_copy_queue_is(mut s, r.expr, r.expr, defers_from, c.tests)
+     s.vals[out.to_u64()].ty = result
+     out
+ }
+ 
+ /// A written condition as a bool: true on its success side, false at `no`.
+ pub fn ref_boolean(env: Env, mut s: State, r: Request, move c: Condition, no: blood.cfg.BlockId) -> u32 fails { blood.Rejected, blood.Unsupported } {
+-    ref_boolean_as(env, mut s, r, move c, no, CondSense.True)?
++    ref_boolean_as(env, mut s, r, move c, no, CondSense.True, s.b.defers.len())?
+ }
+ 
+ pub fn condition_and(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let no = s.b.new_block()
++    let defers_from = s.b.defers.len()
+     let c = ref_and(env, mut s, r, lhs, rhs, no)?
+-    ref_boolean(env, mut s, r, move c, no)?
++    ref_boolean_as(env, mut s, r, move c, no, CondSense.True, defers_from)?
+ }
+ 
+ pub fn condition_or(env: Env, mut s: State, r: Request, lhs: std.meta.Expr, rhs: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let yes = s.b.new_block()
++    let defers_from = s.b.defers.len()
+     let c = ref_or(env, mut s, r, lhs, rhs, yes)?
+-    ref_boolean_as(env, mut s, r, move c, yes, CondSense.False)?
++    ref_boolean_as(env, mut s, r, move c, yes, CondSense.False, defers_from)?
+ }
+ 
+ pub fn condition_if(env: Env, mut s: State, r: Request, cond: std.meta.Expr, then_branch: std.meta.Expr, else_branch: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let no = s.b.new_block()
++    let defers_from = s.b.defers.len()
+     let c = condition(env, mut s, child(r, cond, Option.None), no)?
+     let then_at = s.b.at
+     s.b.at = Option.None
+@@ -444,7 +464,9 @@ pub fn condition_if(env: Env, mut s: State, r: Request, cond: std.meta.Expr, the
+         .Some(node) if flow_dead(s, node) => known_ty(mut s, node, site(cond))?
+         _ => joined
+     }
+-    v_join_ends(env, mut s, [VArmEnd { at: a_at, n: a, locals: c.locals }, VArmEnd { at: b_at, n: b }], out_ty, r.expr)?
++    let out = v_join_ends(env, mut s, [VArmEnd { at: a_at, n: a, locals: c.locals }, VArmEnd { at: b_at, n: b }], out_ty, r.expr)?
++    match_copy_queue_is(mut s, cond, then_branch, defers_from, c.tests)
++    out
+ }
+ 
+ priv fn destructure_pat_target(env: Env, pattern: std.meta.Pat, at: blood.Site) -> Option<(blood.SlotPath, u64)> fails { blood.Rejected, blood.Unsupported } {
+@@ -620,7 +642,8 @@ pub fn destructure(env: Env, mut s: State, r: Request, written: std.meta.Ty, inp
+     let p = pat_scope(mut s, plan, blood.Binder.Move)
+     if borrow { pat_downgrade_linear_views(env, mut s, mut p.bindings, at)? }
+     // A `match` over a binding of a value left whole owns only what the binding does.
+-    if access is PatInput.View { match_pat_judge_at(env, mut s, r, input, t, plan, p.bindings, staged)? }
++    let binds: Vec<MatchCopyBind> = if access is PatInput.View { match_pat_judge(env, mut s, r, input, t, plan, p.bindings, [staged])? } else { [] }
++    let defers_from = s.b.defers.len()
+     let scope = pat_bind_scope(r.scope, p.bindings)
+     let yes = s.b.new_block()
+     s.b.enter(yes)?
+@@ -641,6 +664,7 @@ pub fn destructure(env: Env, mut s: State, r: Request, written: std.meta.Ty, inp
+     s.b.at = dispatch
+     pat_tree(env, mut s, d, rows, [], mut fuel)?
+     s.b.at = done
++    if binds.len() != 0 && ref_names_place(env.d, input) { match_copy_queue_let(mut s, input, body, defers_from, yes, move binds) }
+     if dead {
+         s.b.unwinds.truncate(depth)
+         return destructure_dead(mut s, value, at, r.expr)?
+diff --git a/compiler/check/pattern_tests.blood b/compiler/check/pattern_tests.blood
+index ea6c009b..114438ba 100644
+--- a/compiler/check/pattern_tests.blood
++++ b/compiler/check/pattern_tests.blood
+@@ -524,6 +524,81 @@ priv fn pat_copy_mut_refused(src: str) -> bool fails { blood.Unsupported, std.Ma
+     }
+ }
+ 
++test "checker is: in-place mutation of an `is` binding is rejected like a match arm's" {
++    let head = "namespace p;\n@derive(Copy) struct Pair { x: u64 }\nfn Pair.set(mut p: Pair, v: u64) { p.x = v }\n@derive(Copy) enum Data { Simple(Pair), Empty }\nstruct Bag { x: u64, label: str }\nfn Bag.set(mut b: Bag, v: u64) { b.x = v }\nfn Bag.grow(mut b: Bag) -> bool { b.x += 1; true }\nenum Holder { One(Bag), Empty }\nfn run_lifted(f: || -> ()) { f() }\n"
++    let bad = [
++        "fn bad(mut d: Data) { if d is .Simple(p) { p.set(42) } }",
++        "fn bad(mut d: Data) { if d is .Simple(p) { p.x = 42 } }",
++        "fn bad(mut d: Data, on: bool) { if on && d is .Simple(p) { p.x = 42 } }",
++        "fn bad(mut d: Data) { if d is .Simple(p) && p.x == 1 { p.x = 42 } }",
++        "fn bad(mut d: Data) { while d is .Simple(p) { p.x = 42; break } }",
++        "fn bad(mut d: Data) { if d is .Simple(p) { run_lifted(|| { p.set(42) }) } }",
++        "fn bad(mut h: Holder) { if h is .One(b) { b.set(9) } }",
++        "fn bad(mut h: Holder) { if h is .One(b) { b.set(9) } else { () } }",
++        "fn bad(mut h: Holder) -> bool { h is .One(b) && b.grow() }",
++        "fn bad(mut h: Holder) -> bool { !(h is .One(b)) || b.grow() }",
++        "fn bad(mut h: Holder) { if !(h is .One(b)) || b.grow() {} }",
++        "fn bad(mut h: Holder) -> u64 { if h is .One(b) && b.grow() { b.x } else { 0 } }",
++        "fn bad(mut h: Holder, d: Data) -> u64 { if h is .One(b) && b.grow() && d is .Simple(p) { b.x + p.x } else { 0 } }",
++        "fn bad(d: Data, mut h: Holder) { if d is .Simple(p) && h is .One(b) { b.set(p.x) } }",
++        "fn bad(mut h: Holder) { if h is .One(b) { defer { b.set(9) }; () } }",
++        "fn bad(mut h: Holder) -> u64 { if h is .One(b) { b.set(9); return b.x } else { return 0 } }",
++    ]
++    for src in bad { assert pat_copy_mut_refused("$head$src\n")? }
++    let good = [
++        "fn ok(d: Data) -> u64 { if d is .Simple(p) { p.x } else { 0 } }",
++        "fn ok(d: Data) -> u64 { if d is .Simple(p) { let local = p; local.set(42); local.x } else { 0 } }",
++        "fn ok(move h: Holder) -> u64 { if h is .One(b) { b.set(9); b.x } else { 0 } }",
++        "fn ok(on: bool, d: Data) -> u64 { if on && d is .Simple(p) { p.x } else { 0 } }",
++        "fn ok(d: Data, h: Holder) -> u64 { if d is .Simple(p) && h is .One(b) { p.x + b.x } else { 0 } }",
++        "fn ok(d: Data, h: Holder) -> u64 { if d is .Simple(p) && p.x > 0 && h is .One(b) { b.x } else { 0 } }",
++        "fn ok(h: Holder) -> bool { !(h is .One(b)) || b.x > 0 }",
++        "fn ok(move h: Holder) -> u64 { let .One(b) = h else { return 0 }; b.set(9); b.x }",
++        "fn make() -> Data { Data.Simple(Pair { x: 1 }) }\nfn ok() -> u64 { if make() is .Simple(p) { p.set(9); p.x } else { 0 } }",
++        "fn make() -> Holder { Holder.Empty }\nfn ok() -> u64 { if make() is .One(b) && b.grow() { b.set(9); b.x } else { 0 } }",
++    ]
++    for src in good { let _ = pat_check_pkg_last("$head$src\n")? }
++    // A `let` pattern is watched the same way; a name of a type that copies implicitly is a copy
++    // wherever it is read, so it may be written.
++    for src in [
++        "fn bad(h: Holder) -> u64 { let .One(b) = h else { return 0 }; b.set(9); b.x }",
++        "fn bad(mut h: Holder) { let .One(b) = h else { return }; b.x = 9 }",
++        "fn bad(t: (Bag, u64)) -> u64 { let (b, n) = t; b.set(n); t.0.x }",
++        "fn bad(t: (Bag, u64), on: bool) -> u64 { let (b, n) = t; if on { b.x = n }; t.0.x }",
++        "fn bad(t: (Bag, u64)) -> u64 { let (b, n) = t; run_lifted(|| { b.set(n) }); t.0.x }",
++    ] { assert pat_copy_mut_refused("$head$src\n")? }
++    for src in [
++        "fn ok(t: (Bag, u64)) -> u64 { let (b, n) = t; n += b.x; n }",
++        "fn ok(t: (Pair, u64)) -> u64 { let (p, _) = t; p.set(9); p.x }",
++        "fn ok(move t: (Bag, u64)) -> u64 { let (b, n) = move t; b.set(n); b.x }",
++        "fn make() -> (Bag, u64) { (Bag { x: 1, label: \"a\" }, 2) }\nfn ok() -> u64 { let (b, n) = make(); b.set(n); b.x }",
++        "fn ok() -> u64 { let t = 0; for i in 0..3 { let (b, n) = (Bag { x: i, label: \"a\" }, i); b.set(n + 1); t += b.x }; t }",
++    ] { let _ = pat_check_pkg_last("$head$src\n")? }
++    let is_diag: Option<blood.Diag> = try { let _ = pat_check_pkg_last("$head${bad[1]}\n")?; Option.None } catch {
++        blood.Rejected { diags } => Option.Some(diags[0].clone()),
++        _ => ?,
++    }
++    assert match is_diag {
++        Option.Some(d) => d.code is blood.Code.CannotMutateImmutableBorrow && d.args.len() > 0 && match d.args[0] {
++            blood.DiagArg.Word { text } => text.contains("pattern binding in `is`"),
++            _ => false,
++        },
++        Option.None => false,
++    }
++    let match_bad = "fn bad(mut d: Data) { match d { .Simple(p) => { p.x = 42 }, .Empty => () } }"
++    let match_diag: Option<blood.Diag> = try { let _ = pat_check_pkg_last("$head$match_bad\n")?; Option.None } catch {
++        blood.Rejected { diags } => Option.Some(diags[0].clone()),
++        _ => ?,
++    }
++    assert match match_diag {
++        Option.Some(d) => d.code is blood.Code.CannotMutateImmutableBorrow && d.args.len() > 0 && match d.args[0] {
++            blood.DiagArg.Word { text } => text.contains("pattern binding in `match`") && !text.contains("`is`"),
++            _ => false,
++        },
++        Option.None => false,
++    }
++}
++
+ test "checker match: detached copy mutations are found past deferred elaboration, defers and closures" {
+     let pair = "namespace p;\n@derive(Copy) struct Pair { x: u64 }\nfn Pair.set(mut p: Pair, v: u64) { p.x = v }\n@derive(Copy) enum Data { Simple(Pair), Empty }\n@inline\nfn run_inline(f: || -> ()) { f() }\nfn run_lifted(f: || -> ()) { f() }\n"
+     // The check waits for the arm's open literal to settle, then still sees the mutation.
+diff --git a/compiler/drive/dbg_release_tests.blood b/compiler/drive/dbg_release_tests.blood
+index 0a67755f..e5525f17 100644
+--- a/compiler/drive/dbg_release_tests.blood
++++ b/compiler/drive/dbg_release_tests.blood
+@@ -190,7 +190,7 @@ test "dbg_in_release: is_release_dbg_unit and strip_release_dbg_unit fail closed
+     let f12 = f_take.clone()
+     let bb12 = f_take.blocks[0].clone()
+     f12.blocks = [bb12.clone(), bb12]
+-    let .Some(c12) = f12.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c12) = f12.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     let c12b = c12.blocks[0].clone()
+     c12.blocks = [c12b.clone(), c12b]
+     f12.counted = Option.Some(move c12)
+@@ -208,7 +208,7 @@ test "dbg_in_release: is_release_dbg_unit and strip_release_dbg_unit fail closed
+     let ld16 = compiler.BirInst { ownership: Option.Some(compiler.OwnershipOp.Copy { dst: 0u32, access: dr_root(0u32) }), origin: Option.None, op: compiler.BirOp.LoadPlace { dst: 0u32, place: compiler.BirPlace { root: 0u32, projections: [] } }, body_start: 0u64, body_len: 0u64 }
+     f16.blocks[0].insts = [l1, st16, ld16]
+     f16.reg_types = [0u32, 0u32]
+-    let .Some(c16) = f16.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c16) = f16.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     c16.regs = [dr_no(), dr_no()]
+     let io16 = compiler.InstOwnership { dead_uses: [], single_use_dead: [], unused_def: Option.None, changes: [] }
+     c16.blocks[0].insts = [io16.clone(), io16.clone(), io16]
+@@ -220,7 +220,7 @@ test "dbg_in_release: is_release_dbg_unit and strip_release_dbg_unit fail closed
+     let u16 = dr_pack(t_copy.clone(), f16, fr16, std_sym.clone(), blood.link.LinkOrigin.Plain)?
+     assert dr_fail_at(u16) == Option.Some(16u64)
+     let f18 = f_copy.clone()
+-    let .Some(c18) = f18.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c18) = f18.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     c18.regs[0].borrowed = true
+     f18.counted = Option.Some(move c18)
+     let fr18 = fr_copy.clone()
+@@ -232,14 +232,14 @@ test "dbg_in_release: is_release_dbg_unit and strip_release_dbg_unit fail closed
+     let u20 = dr_pack(t_copy.clone(), f20, fr_copy.clone(), std_sym.clone(), blood.link.LinkOrigin.Plain)?
+     assert dr_fail_at(u20) == Option.Some(20u64)
+     let f21 = f_take.clone()
+-    let .Some(c21) = f21.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c21) = f21.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     let no_changes: Vec<compiler.SlotChange> = []
+     c21.blocks[0].insts[0].changes = no_changes
+     f21.counted = Option.Some(move c21)
+     let u21 = dr_pack(t_take.clone(), f21, fr_take.clone(), std_sym.clone(), blood.link.LinkOrigin.Plain)?
+     assert dr_fail_at(u21) == Option.Some(21u64)
+     let f21b = f_take.clone()
+-    let .Some(c21b) = f21b.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c21b) = f21b.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     c21b.blocks[0].insts[0].changes = [
+         compiler.SlotChange { slot: 0u32, state: compiler.SlotState.Uninit },
+         compiler.SlotChange { slot: 1u32, state: compiler.SlotState.Uninit },
+@@ -248,7 +248,7 @@ test "dbg_in_release: is_release_dbg_unit and strip_release_dbg_unit fail closed
+     let u21b = dr_pack(t_take.clone(), f21b, fr_take.clone(), std_sym.clone(), blood.link.LinkOrigin.Plain)?
+     assert dr_fail_at(u21b) == Option.Some(21u64)
+     let f21c = f_copy.clone()
+-    let .Some(c21c) = f21c.counted else { fail std.Malformed { at: 0u64 } }
++    let .Some(c21c) = f21c.counted.clone() else { fail std.Malformed { at: 0u64 } }
+     c21c.blocks[0].insts[0].changes = [compiler.SlotChange { slot: 1u32, state: compiler.SlotState.Uninit }]
+     f21c.counted = Option.Some(move c21c)
+     let u21c = dr_pack(t_copy.clone(), f21c, fr_copy.clone(), std_sym.clone(), blood.link.LinkOrigin.Plain)?
+diff --git a/compiler/drive/test_run/select.blood b/compiler/drive/test_run/select.blood
+index 57addc44..732da6e2 100644
+--- a/compiler/drive/test_run/select.blood
++++ b/compiler/drive/test_run/select.blood
+@@ -307,11 +307,22 @@ priv fn k2_ensure_selection_current(owner: blood.store_v2.Session, fence: blood_
+ priv fn k2_select_retired(owner: blood.store_v2.Session, mut prior: Option<blood.store_v2.Session>, rq: blood.query.QueryRequest, roots: Vec<K2TestRoot>, req: TestRequest, args: Vec<K2TargetArg>, fence: blood_core.PublishFence, was_cold: bool) -> K2Change needs { std.sys.Fs } fails { HostRefusal } {
+     let change = K2Change {}
+     if req.cases is .Default && req.targets.len() != 0 {
+-        if prior is .Some(base) {
+-            if base.view().fence() != owner.owner() || base.owner() != owner.owner() { fail HostRefusal { text: "mismatched prior K2 owner" } }
+-            change.retired = k2_retired(mut base, rq, roots, args)?
+-        } else if !was_cold && owner.owner().generation.value != 0 && owner.owner() != fence {
+-            fail HostRefusal { text: "missing prior K2 owner" }
++        // Taken out and put back so cached reads from `k2_retired` stay on the caller's session,
++        // including restoring `prior` if the check or `k2_retired` fails.
++        match std.mem.replace(mut prior, .None) {
++            .Some(base) => {
++                if base.view().fence() != owner.owner() || base.owner() != owner.owner() {
++                    prior = .Some(base)
++                    fail HostRefusal { text: "mismatched prior K2 owner" }
++                }
++                change.retired = try { k2_retired(mut base, rq, roots, args)? } catch {
++                    err => { prior = .Some(base); fail err }
++                }
++                prior = .Some(base)
++            }
++            .None => if !was_cold && owner.owner().generation.value != 0 && owner.owner() != fence {
++                fail HostRefusal { text: "missing prior K2 owner" }
++            }
+         }
+     }
+     change
+diff --git a/compiler/emit/dev_incremental_tests.blood b/compiler/emit/dev_incremental_tests.blood
+index 1bdbd2f5..cdf913d9 100644
+--- a/compiler/emit/dev_incremental_tests.blood
++++ b/compiler/emit/dev_incremental_tests.blood
+@@ -1799,7 +1799,7 @@ test "dev_index v10: hot roundtrip preserves inlined_deps and dev_hot_patch refu
+         // In-place patch with unchanged non-empty inlined_deps succeeds and writes exact 68 bytes.
+         let p2 = opened0.directory.bodies.remove(k2) ?? return assert false
+         opened0.directory.bodies.insert(k2.clone(), DevBody { stamp: dx_hash(19), ..p2 })
+-        let .X64(img0) = opened0.image else { return assert false }
++        let .X64(img0) = opened0.image.clone() else { return assert false }
+         img0.bodies[1] = dx_hash(20)
+         opened0.image = .X64(img0)
+         assert dev_hot_patch(s, opened0, move hot0, [dx_change(2)]) == .Some(68u64)
+@@ -1843,7 +1843,7 @@ test "dev_index v10: hot roundtrip preserves inlined_deps and dev_hot_patch refu
+         let sig4 = dx_hash(24)
+         o4.directory.bodies.insert(id4.hex(), DevBody { symbol: "f4", owner: "dx", stamp: dx_hash(14), signature: sig4, uses: 0, inlined_deps: sorted_deps.clone() })
+         o4.entries.insert("f4", blood.dev.Entry { id: id4, slot: 3u32, abi: sig4 })
+-        let .X64(img4) = o4.image else { return assert false }
++        let .X64(img4) = o4.image.clone() else { return assert false }
+         img4.bodies.push(dx_hash(21))
+         o4.image = .X64(img4)
+         let written = dev_hot_patch(s, o4, move h4, [dx_change(4)]) ?? return assert false
+diff --git a/compiler/emit/dev_x64_tests.blood b/compiler/emit/dev_x64_tests.blood
+index 967e302d..eab0d3e4 100644
+--- a/compiler/emit/dev_x64_tests.blood
++++ b/compiler/emit/dev_x64_tests.blood
+@@ -71,7 +71,7 @@ test "selected x64: one fixed-width record, a new slot, and a torn receipt" {
+         let key = dx_hash(2).hex()
+         let before = next.directory.bodies.remove(key) ?? return assert false
+         next.directory.bodies.insert(key.clone(), DevBody { stamp: dx_hash(19), ..before })
+-        let .X64(image) = next.image else { return assert false }
++        let .X64(image) = next.image.clone() else { return assert false }
+         image.bodies[1] = dx_hash(20)
+         next.image = .X64(image)
+         assert dev_hot_patch(s, next, move hit, [dx_change(2)]) == .Some(68)
+@@ -79,7 +79,7 @@ test "selected x64: one fixed-width record, a new slot, and a torn receipt" {
+         assert patched.len == original.len && patched.ino == original.ino
+         let (hot, grown) = dev_hot_open(s) ?? return assert false
+         assert grown.directory.bodies.get(key)?.stamp == dx_hash(19)
+-        let .X64(img) = grown.image else { return assert false }
++        let .X64(img) = grown.image.clone() else { return assert false }
+         assert img.bodies == [dx_hash(1), dx_hash(20), dx_hash(3)]
+         let id = dx_hash(4)
+         let signature = dx_hash(24)
+@@ -127,7 +127,7 @@ test "selected arm64: Mach-O symbol, space and executable generation are insepar
+         let idx = DevSnapshot { cc, directory, image: .Arm64(image) }
+         assert dev_hot_create(.Some(s.clone()), idx, tool)
+         let (hit, next) = dev_hot_open(s) ?? return assert false
+-        let .Arm64(img) = next.image else { return assert false }
++        let .Arm64(img) = next.image.clone() else { return assert false }
+         let slot = img.functions.get("_f")?
+         assert slot.entry == before.entry && slot.body == before.body && slot.capacity == before.capacity
+         assert img.space.tail == space.tail && img.space.names == space.names
+diff --git a/compiler/link/own_sink_tests.blood b/compiler/link/own_sink_tests.blood
+index 489dba49..3d21da2c 100644
+--- a/compiler/link/own_sink_tests.blood
++++ b/compiler/link/own_sink_tests.blood
+@@ -405,7 +405,7 @@ test "specializing preserves all-Maybe entry rows on empty trap filler blocks" {
+         osk_block(1, [osk_copy(0, 0)], osk_ret(0)),
+         osk_block(2, [], move trap),
+     ])
+-    let .Some(cnt) = f.counted else { fail std.Malformed { at: 0 } }
++    let .Some(cnt) = f.counted.clone() else { fail std.Malformed { at: 0 } }
+     cnt.blocks[2].entry = [compiler.SlotState.Maybe, compiler.SlotState.Maybe]
+     f.counted = Option.Some(move cnt)
+     let lu = osk_lu(osk_h(41), "app.tr", f, [])?
+@@ -488,7 +488,7 @@ test "fn_may_sink keeps a whole-copy sink parameter and rules out what can never
+     hi_f.params[0].slot = 70
+     hi_f.params[0].ty = 1
+     hi_f.params[0].convention = compiler.ParamConvention.Read
+-    let .Some(hcnt) = hi_f.counted else { fail std.Malformed { at: 0 } }
++    let .Some(hcnt) = hi_f.counted.clone() else { fail std.Malformed { at: 0 } }
+     hcnt.blocks[0].entry[0] = compiler.SlotState.Uninit
+     hcnt.blocks[0].entry[70] = compiler.SlotState.Init
+     hi_f.counted = Option.Some(move hcnt)
+@@ -629,11 +629,11 @@ test "a fallible callee whose error may borrow, or whose failure row a twin cann
+     let plain_ret = osk_fallible(4)
+     plain_ret.return_type = 1
+     let self_def = osk_fallible(4)
+-    let .Some(sfen) = self_def.fails else { fail std.Malformed { at: 0 } }
++    let .Some(sfen) = self_def.fails.clone() else { fail std.Malformed { at: 0 } }
+     sfen.def = 0
+     self_def.fails = Option.Some(move sfen)
+     let one_variant = osk_fallible(4)
+-    let .Some(ofen) = one_variant.fails else { fail std.Malformed { at: 1 } }
++    let .Some(ofen) = one_variant.fails.clone() else { fail std.Malformed { at: 1 } }
+     let _ = ofen.variants.pop()?
+     one_variant.fails = Option.Some(move ofen)
+     for f in [plain_ret, self_def, one_variant] {
+@@ -730,18 +730,18 @@ test "sink_spec_callee twins prove well-formed before and after, and a tampered
+     let (_, fa_r) = osk_prove_twin(osk_h(194), "app.prove_r", osk_prove_a(), 3)?
+     // Return twin: clear the inserted DropSlot's slot change while keeping every insts length
+     // equal, so the counted trailer contradicts the inferred slot state (exact SlotMismatch).
+-    let .Some(cr) = fa_r.function.counted else { fail std.Malformed { at: 9 } }
++    let .Some(cr) = fa_r.function.counted.clone() else { fail std.Malformed { at: 9 } }
+     cr.blocks[1].insts[2].changes = []
+     fa_r.function.counted = Option.Some(move cr)
+     assert (try vm.check_unit(fa_r.function)) is Result.Err(blood.prove.BirFault { kind: blood.prove.VerifyKind.Ownership { rule: blood.prove.OwnRule.SlotMismatch }, .. })
+     // Interrupt twin: the same semantic tamper on its inserted DropSlot is SlotMismatch, not Dimensions.
+-    let .Some(ca) = fa_a.function.counted else { fail std.Malformed { at: 10 } }
++    let .Some(ca) = fa_a.function.counted.clone() else { fail std.Malformed { at: 10 } }
+     ca.blocks[2].insts[1].changes = []
+     fa_a.function.counted = Option.Some(move ca)
+     assert (try vm.check_unit(fa_a.function)) is Result.Err(blood.prove.BirFault { kind: blood.prove.VerifyKind.Ownership { rule: blood.prove.OwnRule.SlotMismatch }, .. })
+     // Taken-param Interrupt twin: flipping the declared entry slot state from Uninit to Init
+     // still matches every counted length but contradicts the inferred entry (SlotMismatch).
+-    let .Some(cb2) = fb_a.function.counted else { fail std.Malformed { at: 11 } }
++    let .Some(cb2) = fb_a.function.counted.clone() else { fail std.Malformed { at: 11 } }
+     assert cb2.blocks[1].entry[0] is compiler.SlotState.Uninit
+     cb2.blocks[1].entry[0] = compiler.SlotState.Init
+     fb_a.function.counted = Option.Some(move cb2)
+diff --git a/compiler/lint/unused_fails_tests.blood b/compiler/lint/unused_fails_tests.blood
+index 26d203a8..ec2d4b20 100644
+--- a/compiler/lint/unused_fails_tests.blood
++++ b/compiler/lint/unused_fails_tests.blood
+@@ -83,7 +83,7 @@ test "lint UnusedFails: an inline trailing block marks its failure used, a lifte
+ 
+     // A lifted closure's Term.Raise indexes its own header row, never the enclosing function's.
+     let base = snippet_draft_subject(UF_SRC, 4u32)?
+-    let Option.Some(checked) = base.checked else { assert false; return }
++    let Option.Some(checked) = base.checked.clone() else { assert false; return }
+     let child = blood.cfg.Cfg { entry: blood.Ordinal.of(0u64) }
+     let t: blood.cfg.TempId = blood.Ordinal.of(0u64)
+     let _ = blood.push_id(mut child.blocks, blood.cfg.Block { ops: [], term: blood.cfg.Term.Raise { row: blood.Ordinal.of(1u64), value: t, trace: blood.cfg.Trace.New }, loop_head: Option<u32>.None })
+diff --git a/pkg/http/server/reactor_stream.blood b/pkg/http/server/reactor_stream.blood
+index 72643b93..e1a299b7 100644
+--- a/pkg/http/server/reactor_stream.blood
++++ b/pkg/http/server/reactor_stream.blood
+@@ -357,9 +357,8 @@ priv fn apply_drive_result(mut r: Reactor, slot: u64, outcome: DriveResult, now_
+ }
+ 
+ priv fn mark_stream_pull(mut r: Reactor, slot: u64) {
+-    if get_sse_slot(r, slot) is .Some(s) {
+-        s.is_pull = true
+-        r.sse.insert(slot, s)
++    if get_sse_slot(r, slot) is .Some(old) {
++        r.sse.insert(slot, SseSlot { is_pull: true, ..old })
+     }
+ }
+ 
+@@ -581,8 +580,7 @@ priv fn sse_on_event<T: Transport>(mut r: Reactor, mut t: T, slot: u64, ev: std.
+                     return
+                 }
+                 if s.write_deadline is .Some(_) {
+-                    s.write_deadline = Option.None
+-                    r.sse.insert(slot, s)
++                    r.sse.insert(slot, SseSlot { write_deadline: .None, ..s })
+                     r.timers.set(slot, s.next_heartbeat)
+                 }
+             }
+@@ -594,9 +592,9 @@ priv fn sse_on_event<T: Transport>(mut r: Reactor, mut t: T, slot: u64, ev: std.
+         }
+         if tls_writable {
+             if get_sse_slot(r, slot) is .Some(s) && s.write_deadline is .None {
+-                s.write_deadline = Option.Some { value: sat_add_ms(now_ms, s.write_timeout_ms) }
+-                r.sse.insert(slot, s)
+-                r.timers.set(slot, s.write_deadline)
++                let write_deadline: Option<u64> = .Some { value: sat_add_ms(now_ms, s.write_timeout_ms) }
++                r.sse.insert(slot, SseSlot { write_deadline, ..s })
++                r.timers.set(slot, write_deadline)
+             }
+         }
+         if !read_bits.is_empty() && SocketTransportOps.has_buffered_read(fd) {
+-- 
+2.52.0.windows.1
+

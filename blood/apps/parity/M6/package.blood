@@ -1,0 +1,12 @@
+/// Our side of unit M6's comparison: who holds the land, what each map mode paints, the stripes, and the colours on the card.
+Package {
+    name: "parity_m6"
+    entry: "parity_m6.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

@@ -48,8 +48,34 @@ pub struct FoundSide { pub stretches: Vec<FoundStretch>, pub marks: Vec<FoundMar
 /// What one run tells. It says nothing of other runs and nothing that the game's content decides.
 @derive(Eq, record.rows.Value)
 pub struct EquipmentLosses { pub own: FoundSide, pub enemy: FoundSide, pub gone: Vec<FoundGone>, pub parts: Vec<FoundPart> }
-/// Goes up when a sweep would tell something else. A finding of another version is made anew.
-pub const EQUIPMENT_LOSSES_VERSION: u32 = 1
+impl facts.sweep.Lasting for EquipmentLosses {
+    fn name() -> str { "equipment-losses" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: EquipmentLosses, first: i32, through: i32) -> bool {
+        let gone: Vec<i32> = [one.hour for one in found.gone]
+        found.own.is_sound(found.parts.len(), first, through) && found.enemy.is_sound(found.parts.len(), first, through)
+            && facts.sweep.in_hours(gone, first, through)
+    }
+    fn memory(found: EquipmentLosses) -> u64 {
+        let bytes = found.own.memory() + found.enemy.memory() + facts.sweep.list_bytes(found.gone) + facts.sweep.list_bytes(found.parts)
+        for one in found.gone { if one.name is .Some(name) { bytes += name.cap() } }
+        for part in found.parts { bytes += part.text.cap() }
+        bytes
+    }
+}
+priv fn FoundSide.memory(side: FoundSide) -> u64 {
+    let bytes = facts.sweep.list_bytes(side.stretches) + facts.sweep.list_bytes(side.marks) + facts.sweep.list_bytes(side.ends) + facts.sweep.list_bytes(side.months)
+    for one in side.ends { bytes += facts.sweep.list_bytes(one.held) }
+    for month in side.months { bytes += facts.sweep.list_bytes(month.by_type) + facts.sweep.list_bytes(month.by_group) }
+    bytes
+}
+priv fn FoundSide.is_sound(side: FoundSide, parts: u64, first: i32, through: i32) -> bool {
+    let hours: [Vec<i32>; 4] = [[one.first for one in side.stretches], [one.hour for one in side.marks], [one.hour for one in side.ends], [one.hour for one in side.months]]
+    if !hours.all({ list => facts.sweep.in_hours(list, first, through) }) { return false }
+    let (ledger, reason) = (std.arena.Ordinal.index(Ledger.Enemy), std.arena.Ordinal.index(Unknown.NotKept))
+    side.months.all({ month => month.ledger.to_u64() <= ledger && month.unknown.to_u64() <= reason && are_parts(month.by_type, parts) && are_parts(month.by_group, parts) })
+}
+priv fn are_parts(amounts: [Amount], parts: u64) -> bool { amounts.all({ amount => amount.part.to_u64() < parts }) }
 
 fn EquipmentLosses.side(found: EquipmentLosses, ledger: Ledger) -> view FoundSide from { found } { if ledger == .Enemy { found.enemy } else { found.own } }
 
@@ -138,7 +164,8 @@ impl facts.sweep.Sweep for LossSweep {
 priv fn LossSweep.remember(mut sweep: LossSweep, past: facts.sweep.Past) {
     let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
     if !past.moved(facts.kit.ORDERS_GROUPS) { return }
-    let moved = if past.whole { orders.rows() } else { past.moves(facts.kit.ORDERS_GROUPS).touched.clone() }
+    let moves = past.moves(facts.kit.ORDERS_GROUPS)
+    let moved = if past.whole { orders.rows() } else { moves.touched.clone() }
     let new_group = past.whole
     for row in moved {
         if !is_group(orders, row) { continue }
@@ -151,7 +178,7 @@ priv fn LossSweep.remember(mut sweep: LossSweep, past: facts.sweep.Past) {
         if is_group(orders, row) { continue }
         if sweep.memory.standing_parent(orders, row) is .Some(group) { sweep.memory.groups.insert(orders.key(row).low, group) }
     }
-    for row in past.moves(facts.kit.ORDERS_GROUPS).died {
+    for row in moves.died {
         let id = orders.key(row).low
         if sweep.memory.names.get_cloned(id) is .Some(name) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: true, group: 0, name: if name is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None } }) }
         if sweep.memory.groups.get_cloned(id) is .Some(group) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: false, group, name: .None }) }

@@ -12,7 +12,9 @@ pub enum RaidPathMemoDispatcher { Land, Naval }
 pub struct RaidPathMemoRow { pub source: u32, pub target: u32, pub distance: i64, pub ok: u8 }
 
 /// Where the raid system has the two tables.
-priv fn memo_offset(dispatcher: RaidPathMemoDispatcher) -> u64 { match dispatcher { .Land => 0x258, .Naval => 0x230 } }
+priv const NAVAL_MEMO: u64 = 0x230
+priv const LAND_MEMO: u64 = 0x258
+priv fn memo_offset(dispatcher: RaidPathMemoDispatcher) -> u64 { match dispatcher { .Land => LAND_MEMO, .Naval => NAVAL_MEMO } }
 
 /// The part of a table's head that is read, counted from its start, and what is in it.
 priv const MEMO_BUCKETS: u64 = 0x08

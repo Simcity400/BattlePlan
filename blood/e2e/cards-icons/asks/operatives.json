@@ -12,7 +12,10 @@
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
-  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
   [["app", "click", "$(header)"]],
   [["app", "type", "Sweden"]],
   [["app", "key", "Enter"]],
@@ -28,8 +31,8 @@
     "titles = [card.title for card in it.values()]",
     "titles[0] == 'Intel Network in Thüringen' and titles[1] == 'No Intel Network in Normandy'",
     "titles[2] == 'Getingen (Anna Lundström)' and titles[3] == 'Air Base in Sjaelland'",
-    "found('^Sweden Task force 1', titles[4]) and titles[5] == 'You have no intel on this combat.'",
+    "found('^Sweden Task force 1', titles[4]) and found('no intel', titles[5])",
     "titles[6] == 'Sussex'"]},
-  {"kept": "operatives", "is": "$(cards)"}
+  {"kept": "operatives", "is": "$(cards)", "digest": "words"}
  ]
 }

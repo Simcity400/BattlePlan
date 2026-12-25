@@ -1,10 +1,13 @@
 """Drives one of the two programs through the scripts of blood/e2e and compares what each step showed (Python 3.11+).
 
-    python tools/blood.py e2e NAME[/CASE] ...                  our program against the kept pictures of the Rust one
+    python tools/blood.py e2e NAME[/CASE] ...                  our program against the kept pictures
     python tools/blood.py e2e NAME --program rust              the Rust program against its own kept pictures
     python tools/blood.py e2e NAME --program rust --freeze     runs the Rust program twice and keeps what it showed both times
     python tools/blood.py e2e NAME --program rust --confirm    runs it once against what is kept and, if nothing differs, writes
                                                                into the record that this program and this script show it
+
+The pictures are kept from the Rust program as long as tools/blood/reference.py has it. Once that file is deleted, --freeze and
+--confirm go without --program rust and keep what our own program shows.
 
 blood/e2e/NAME/CASE.json is one script:
 
@@ -17,7 +20,8 @@ blood/e2e/NAME/CASE.json is one script:
 pictures. "chance": {"why": TEXT} says what parts two runs of the Rust program: without it nothing may. It allows a few texels to
 differ by a step or two, and {LOOK: {"*": [[LEFT, TOP, RIGHT, BOTTOM]]}} beside it anything inside a place, in texels of
 one picture or of all of them, "*". "size" is in points, so every look shows the same layout, but for the game's own windows
-on the map: they keep their size in pixels and lie elsewhere at another scale.
+on the map: they keep their size in pixels and lie elsewhere at another scale. {text:KEY} anywhere in the steps is the English text of the game
+with this key, read from the stack's files when the script runs, for a row or a button that is named by a sentence of the game.
 A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
@@ -28,8 +32,8 @@ A picture is kept only when the map reports itself whole, the program has nothin
 picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
 BATTLEPLAN_REFERENCE_CLOCK in the environment, which this tool sets, they start at second 10 and move only while
-`app wait --seconds` runs. The Rust side is therefore the build named `pictures` in blood/parity/inputs.toml, and ours has to
-do the same.
+`app wait --seconds` runs. Our program knows it, and the Rust side is therefore the build named `pictures` in
+blood/parity/inputs.toml.
 That is why the scripts are written in commands and not in the steps of the app's own `--script`, whose waits run on the clock
 of the wall. The other steps:
 
@@ -61,7 +65,7 @@ names it. A row that lights up under the pointer counts as something new too, so
 
 CASE.kept.json beside the script holds, for each look, the hash of all that was kept, the program, script and card it is from,
 and what each picture showed. Nothing is judged by a folder that does not have those hashes, or by one kept from another
-script. The pictures show the game's art, so they stay outside the repository (tools/blood/reference.py).
+script. The pictures show the game's art, so they stay outside the repository (tools/blood/inputs.py).
 
 All programs of a run lie in one job of this tool (started.py): they end with it, however it ends.
 """
@@ -85,11 +89,10 @@ import numpy
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
-import agree
+import alike
 import at_rest
 import blood
-import compare
-import reference
+import inputs
 from build_state import hold_lock
 from started import Programs
 from tickets import Refused
@@ -119,6 +122,7 @@ NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
 CARD_CUT = "map.cardPartial"
+GAME_TEXT = re.compile(r"\{text:([\w.]+)\}")
 UNSTEADY = {"generation", "nodes[].ref", "state.recording.path", "[].reply.result.waitedSeconds", "[].reply.result.target.ref", "[].reply.result.tooltip",
             "[].reply.result.recording.path", "[].reply.result.report.side", *(f"map.{part}" for part in ("waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn"))}
 
@@ -162,16 +166,16 @@ class App:
         self.size = [round(edge * float(self.scale)) for edge in size]
         self.data = folder / "data"
         self.data.mkdir(parents=True)
-        self.environment = {**reference.private(folder / "private"), "BATTLEPLAN_REFERENCE_CLOCK": "1",
+        self.environment = {**inputs.private(folder / "private"), "BATTLEPLAN_REFERENCE_CLOCK": "1",
                             **({"BATTLEPLAN_REFERENCE_MARKS": "1"} if marks else {}), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent),
-                            "BATTLEPLAN_TEST_SHADER_CACHE": str(reference.home() / "shaders" / f"{program.parent.name}")}
+                            "BATTLEPLAN_TEST_SHADER_CACHE": str(inputs.home() / "shaders" / f"{program.parent.name}")}
         Path(self.environment["BATTLEPLAN_TEST_SHADER_CACHE"]).mkdir(parents=True, exist_ok=True)
         self.worked_out = folder / "private" / "agent" / "cache"
         if seed is not None and seed.is_dir():
             shutil.copytree(seed, self.worked_out)
         self.replies = []
-        self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(reference.home()), "(reference)"),
-                                 (reference.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
+        self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(inputs.home()), "(reference)"),
+                                 (inputs.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
         self.session = self.on_map = False
         self.programs, self.server, self.asked = Programs(), None, 0
         self.here = self.known = False
@@ -182,7 +186,7 @@ class App:
         it is only the harness's own. `battleplan-cli` does nothing but start the app beside it with the mark
         BATTLEPLAN_CLI_SHIM, so starting that one ourselves saves a process for each command."""
         try:
-            done = self.programs.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, *more, "--data", str(self.data)],
+            done = self.programs.run([str(self.cli.with_name(f"battleplan{inputs.EXE}")), *words, *more, "--data", str(self.data)],
                                      MINUTES * 60, env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"})
         except subprocess.TimeoutExpired:
             raise Refused(f"`{' '.join(words)}` had not answered after {MINUTES} minutes; the program was stopped") from None
@@ -207,7 +211,7 @@ class App:
         """What the harness itself wants to know. Starting a program can take seconds on a busy computer, so these questions
         go to one that stays, `battleplan-cli mcp`, and only the script's own commands start one each."""
         if self.server is None:
-            self.server = self.programs.start([str(self.cli.with_name(f"battleplan{reference.EXE}")), "mcp", "--groups", "app", "--data", str(self.data)],
+            self.server = self.programs.start([str(self.cli.with_name(f"battleplan{inputs.EXE}")), "mcp", "--groups", "app", "--data", str(self.data)],
                                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.lines = queue.Queue()
             threading.Thread(target=self.listen, daemon=True).start()
@@ -245,7 +249,7 @@ class App:
     def __enter__(self):
         try:
             wide, high = self.size
-            compare.profile(self.data, self.stack)
+            inputs.profile(self.data, self.stack)
             started = self.told(["session", "start", "e2e", "--from-profile", "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
             self.session, self.card, self.process = True, started.get("gpu"), at_rest.Program(started["pid"])
             used = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))["app"]["settings"]
@@ -315,9 +319,9 @@ class App:
         if self.on_map:
             self.map_whole()
             until, last = time.monotonic() + REST, self.look()
-            while (shot := self.look()) != last and agree.changed(agree.pixels(shot), agree.pixels(last)).any():
+            while (shot := self.look()) != last and alike.changed(alike.pixels(shot), alike.pixels(last)).any():
                 if time.monotonic() > until:
-                    raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
+                    raise Refused(f"the picture still changed after {REST} s: {alike.picture(shot, last, 'the last two')}")
                 last = shot
         else:
             for _ in range(TURNS):
@@ -334,7 +338,7 @@ class App:
             seen.append(self.look())
             last = seen[-3:]
             if len(last) == 3 and last[0] == last[2]:
-                return last[2] if last[1] == last[2] else agree.settled(last[2], last[1], SWINGING)
+                return last[2] if last[1] == last[2] else alike.settled(last[2], last[1], SWINGING)
         return None
 
     def run(self, seconds):
@@ -449,11 +453,11 @@ class App:
         (out / note["picture"]).write_bytes(shot)
 
     def write(self, path, value):
-        Path(path).write_text(agree.printed(agree.masked(value, UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
+        Path(path).write_text(alike.printed(alike.masked(value, UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
 
 
 def words_of(step, script):
-    recording = str(reference.recording(script["recording"])) if script.get("recording") else None
+    recording = str(inputs.recording(script["recording"])) if script.get("recording") else None
     out = []
     for word in step:
         if "{recording}" in word:
@@ -468,7 +472,7 @@ def words_of(step, script):
 def workplace():
     """The folder of one run. Its path is short, because the app puts long ones below it, and the same every time, because
     the settings show it. So a lock keeps a second run out of it."""
-    folder = reference.home() / "work" / "run"
+    folder = inputs.home() / "work" / "run"
     folder.parent.mkdir(exist_ok=True)
     if (lock := hold_lock(folder.with_suffix(".lock"))) is None:
         raise Refused(f"another run works in {folder}")
@@ -487,9 +491,9 @@ def seed_of(script, program):
     """What the Rust program works out when it opens a recording for the first time, kept by its commit, so that not
     every script waits for it again. The first run of a recording starts without it and makes it, so `--freeze` compares
     a start from nothing with one from here. Our program keeps nothing outside the recording and starts from nothing."""
-    if program.parent.parent != reference.home() / "programs" or not script.get("recording"):
+    if program.parent.parent != inputs.home() / "programs" or not script.get("recording"):
         return None
-    folder = reference.home() / "caches" / program.parent.name
+    folder = inputs.home() / "caches" / program.parent.name
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{script['recording']}-{script.get('stack', 'no-game')}"
 
@@ -507,7 +511,7 @@ def play(script, program, look, out, marks=False, alone=None):
     shows at the clock of each later one."""
     out.mkdir(parents=True)
     with workplace() as folder:
-        app = App(folder, program, look, script.get("size", SIZE), reference.stack(script["stack"]), seed_of(script, program), marks)
+        app = App(folder, program, look, script.get("size", SIZE), inputs.stack(script["stack"]), seed_of(script, program), marks)
         with app:
             notes = []
             for step in script["steps"]:
@@ -540,9 +544,9 @@ def shown(notes, folder, alone):
     told, wrong, base, taken = {}, [], None, {}
     for note in notes:
         name, hovers = note["picture"], bool(note["steps"]) and set(note["steps"]) == {"hover"}
-        seen = agree.pixels((folder / name).read_bytes())
-        still = agree.pixels((alone / name).read_bytes()) if note["map"] and (alone / name).is_file() else None
-        covered = numpy.ones(seen.shape[:2], bool) if still is None else agree.changed(seen, still)
+        seen = alike.pixels((folder / name).read_bytes())
+        still = alike.pixels((alone / name).read_bytes()) if note["map"] and (alone / name).is_file() else None
+        covered = numpy.ones(seen.shape[:2], bool) if still is None else alike.changed(seen, still)
         base = taken[note["against"]] if note["against"] else base
         unlike = base is None or base[2] != note["map"]
         if note["steps"][-1:] == ["hover"] and (unlike or not hovers):
@@ -555,7 +559,7 @@ def shown(notes, folder, alone):
             told[name] = "the first of its kind, measured against nothing"
         else:
             wanted = base[0] if still is None or base[3] == note["clock"] else numpy.where(base[1][:, :, None], base[0], still)
-            new = agree.changed(seen, wanted)
+            new = alike.changed(seen, wanted)
             least = LEAST
             if hovers:
                 x, y = note["pointer"] or (-seen.size, -seen.size)
@@ -582,7 +586,7 @@ def shown(notes, folder, alone):
 
 def digest(folder):
     """Each kept thing by the hash of its bytes."""
-    return {name: blood.sha256(path) for name, path in agree.files(folder).items()}
+    return {name: blood.sha256(path) for name, path in alike.files(folder).items()}
 
 
 def scripts(names):
@@ -597,10 +601,19 @@ def scripts(names):
 
 
 def script_of(path):
+    """A script with the game's texts filled in, so that they decide with the other words which pictures are its own (`made_from`)."""
     script = json.loads(path.read_text(encoding="utf-8"))
     if not script.get("stack"):
         raise Refused(f"{path.name} names no stack, and without one the app takes the folders of this computer's user")
-    return script
+
+    def filled(part):
+        if isinstance(part, str):
+            return GAME_TEXT.sub(lambda named: inputs.game_text(script["stack"], named[1]), part)
+        if isinstance(part, dict):
+            return {name: filled(held) for name, held in part.items()}
+        return [filled(held) for held in part] if isinstance(part, list) else part
+
+    return {**script, "steps": filled(script["steps"])}
 
 
 def main(argv):
@@ -614,10 +627,10 @@ def main(argv):
     parser.add_argument("--look", action="append", help="only this one, like dark@1")
     parser.add_argument("--out", type=Path, default=ROOT / "blood" / "build" / "e2e", help="where the run's own pictures go")
     asked = parser.parse_args(argv)
-    if (asked.freeze or asked.confirm) and asked.program != "rust":
-        parser.error("only the Rust program's pictures are kept")
-    program = reference.program("battleplan-cli", "pictures") if asked.program == "rust" else ours()
-    kept_in, part = reference.home() / ("marks" if asked.marks else "pictures") / reference.commit(), "marks" if asked.marks else "looks"
+    if (asked.freeze or asked.confirm) and asked.program != inputs.keeper():
+        parser.error(f"only the pictures of --program {inputs.keeper()} are kept")
+    program, by = rusts() if asked.program == "rust" else (ours(), git("rev-parse", "--short=10", "HEAD"))
+    kept_in, part = inputs.home() / ("marks" if asked.marks else "pictures") / inputs.named()["pictures"]["kept"], "marks" if asked.marks else "looks"
     failed = 0
     with blood.ticket(["card"], f"e2e {' '.join(asked.names)}"):
         for name, path in scripts(asked.names):
@@ -632,7 +645,7 @@ def main(argv):
                         judge(script, was, target, look)
                         print(f"kept {name} {look} already", flush=True)
                         continue
-                    new = freeze(script, program, look, target, held, asked.marks) if asked.freeze else against(script, program, look, target, held, asked, was)
+                    new = freeze(script, program, by, look, target, held, asked.marks) if asked.freeze else against(script, program, by, look, target, held, asked, was)
                     if new:
                         kept.setdefault(part, {})[look] = new
                         record.write_text(json.dumps(kept, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
@@ -645,12 +658,31 @@ def main(argv):
     return 1 if failed else 0
 
 
+def git(*words):
+    return subprocess.run(["git", *words], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def rusts():
+    """The Rust program's command line and the commit it is from."""
+    if (rust := inputs.rust()) is None:
+        raise Refused("the Rust programs are gone with tools/blood/reference.py")
+    return rust.program("battleplan-cli", "pictures"), rust.commit("pictures")
+
+
+def command_line():
+    """Builds our app and its command line from blood/ as it stands now, and gives the latter's path. Whoever judges them calls
+    this and never takes what lies there: that may be from before the last change."""
+    if blood.build(["battleplan"]) or blood.build(["cli"]):
+        raise Refused("our command line does not build")
+    return blood.TREE / "build" / "release" / f"battleplan-cli{inputs.EXE}"
+
+
 def ours():
     """Our command line, built now from what blood/ holds. Says which program is judged, so that a report can be believed."""
-    program = compare.command_line()
-    changed = len(compare.git("status", "--porcelain", "--", "blood").splitlines())
-    app = program.with_name(f"battleplan{reference.EXE}")
-    print(f"judged is {app.name} {blood.sha256(app)[:16]}, built now from {compare.git('rev-parse', '--short=10', 'HEAD')}" + (f" with {changed} changed files" if changed else ""), flush=True)
+    program = command_line()
+    changed = len(git("status", "--porcelain", "--", "blood").splitlines())
+    app = program.with_name(f"battleplan{inputs.EXE}")
+    print(f"judged is {app.name} {blood.sha256(app)[:16]}, built now from {git('rev-parse', '--short=10', 'HEAD')}" + (f" with {changed} changed files" if changed else ""), flush=True)
     return program
 
 
@@ -661,7 +693,7 @@ def fresh(folder):
 
 def made_from(script, look):
     """What decides the pictures of a script in one look besides the program: its steps, its size and the bytes of its inputs."""
-    named = reference.named()
+    named = inputs.named()
     steps = [{name: held for name, held in step.items() if "@" not in name or name == look} if isinstance(step, dict) else step for step in script["steps"]]
     parts = [steps, script.get("size", SIZE), script.get("recording") and named["recording"][script["recording"]]["sha256"], named["stack"][script["stack"]]["bytes"]]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
@@ -671,13 +703,13 @@ def judge(script, was, target, look):
     """Refuses to judge by a folder of pictures that is not the one the record beside the script names. All branches share the
     folder, so what lies there may be another branch's."""
     if not was or not target.is_dir():
-        raise Refused("nothing is kept for this: take it with --program rust --freeze")
+        raise Refused("nothing is kept for this: take it with --freeze")
     if was["script"] != made_from(script, look):
         raise Refused("the script or its inputs have changed since its pictures were kept: --freeze --again, or --confirm if they show the same")
     if (found := digest(target)) != was["files"]:
         parted = sorted(name for name in {**found, **was["files"]} if found.get(name) != was["files"].get(name))
         raise Refused(f"{target} does not hold what the record beside the script names: {', '.join(parted[:5])}. Another branch may have kept it anew")
-    if strange := agree.unexplained(target, chances(script, look)):
+    if strange := alike.unexplained(target, chances(script, look)):
         raise Refused(f"{target} holds versions that chance does not explain: {', '.join(strange)}")
 
 
@@ -699,18 +731,18 @@ def measured(script, program, look, held, notes, marks):
     return told
 
 
-def recorded(script, look, card, files, told):
-    return {"program": reference.commit("pictures"), "script": made_from(script, look), "card": card, "day": str(datetime.date.today()), "files": files, "shows": told}
+def recorded(script, by, look, card, files, told):
+    return {"program": by, "script": made_from(script, look), "card": card, "day": str(datetime.date.today()), "files": files, "shows": told}
 
 
-def freeze(script, program, look, target, held, marks):
-    """Keeps what two runs of the Rust program both showed, or as many as the script's "runs" asks for. Where they differ as the
+def freeze(script, program, by, look, target, held, marks):
+    """Keeps what two runs of the program `by` this commit both showed, or as many as the script's "runs" asks for. Where they differ as the
     script says they may, both versions are kept, and ours may show either. Anything else can't judge ours, so it is refused."""
     card, notes = play(script, program, look, fresh(held / "first"), marks)
     for further in range(1, script.get("runs", 2)):
         play(script, program, look, fresh(held / "second"), marks)
-        agree.keep_versions(held / "first", held / "second", further, chances(script, look))
-        found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
+        alike.keep_versions(held / "first", held / "second", further, chances(script, look))
+        found = alike.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
         if found.differ:
             raise Refused(f"two runs of the same program differ, {found}")
     told = measured(script, program, look, held, notes, marks)
@@ -718,34 +750,34 @@ def freeze(script, program, look, target, held, marks):
     shutil.copytree(held / "first", target)
     print(f"     {found}", flush=True)
     shutil.rmtree(held)
-    return recorded(script, look, card, digest(target), told)
+    return recorded(script, by, look, card, digest(target), told)
 
 
-def against(script, program, look, target, held, asked, was):
-    """One run of either program against what is kept. With --confirm the Rust program may be another one than the record names,
+def against(script, program, by, look, target, held, asked, was):
+    """One run of either program against what is kept. With --confirm the program may be another one than the record names,
     or the script another text: when it shows the same all the same, the new record is returned."""
     if asked.confirm:
         judge(script, was and {**was, "script": made_from(script, look)}, target, look)
     else:
         judge(script, was, target, look)
-    if asked.program == "rust" and was["program"] != reference.commit("pictures"):
-        print(f"     kept from {was['program']}, now drawn by {reference.commit('pictures')}", flush=True)
+    if (asked.confirm or asked.program == "rust") and was["program"] != by:
+        print(f"     kept from {was['program']}, now drawn by {by}", flush=True)
     card, notes = play(script, program, look, fresh(held / "first"), asked.marks)
     if card != was["card"]:
         raise Refused(f"kept on {was['card']}, drawn on {card}")
-    found = agree.folders(held / "first", target, diffs=fresh(held / "differs"))
+    found = alike.folders(held / "first", target, diffs=fresh(held / "differs"))
     if not asked.confirm:
         print(f"     {found}", flush=True)
         if found.differ:
             raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
         return None
-    number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in was["files"] if agree.VERSION.search(name)), default=0)
-    wrote = agree.keep_versions(target, held / "first", number, chances(script, look)) if found.differ else []
+    number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in was["files"] if alike.VERSION.search(name)), default=0)
+    wrote = alike.keep_versions(target, held / "first", number, chances(script, look)) if found.differ else []
     try:
-        if (again := agree.folders(held / "first", target)).differ:
+        if (again := alike.folders(held / "first", target)).differ:
             raise Refused(f"{found}, see {held / 'differs'}")
         print(f"     {again}" + (f"; by chance {len(wrote)} pictures have one version more" if wrote else ""), flush=True)
-        return recorded(script, look, card, digest(target), measured(script, program, look, held, notes, asked.marks))
+        return recorded(script, by, look, card, digest(target), measured(script, program, look, held, notes, asked.marks))
     except BaseException:
         for path in wrote:
             path.unlink()

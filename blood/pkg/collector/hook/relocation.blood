@@ -4,13 +4,13 @@ namespace collector.hook
 /// `jmp` or `call` with a 32-bit distance.
 priv const PATCH_BYTES: u64 = 5
 
-/// `jmp [rip+0]` with the target behind it: reaches any address and changes no register.
+/// Indirect jump through the instruction pointer with the target behind it: reaches any address and changes no register.
 priv fn push_jump(mut code: std.bytes.Bytes, target: u64) {
     code.push_bytes([0xff, 0x25, 0, 0, 0, 0])
     code.push_u64_le(target)
 }
 
-/// `call [rip+2]`, then a jump over the target behind it.
+/// Indirect call through the instruction pointer, then a short jump over the target behind it.
 priv fn push_call(mut code: std.bytes.Bytes, target: u64) {
     code.push_bytes([0xff, 0x15, 2, 0, 0, 0, 0xeb, 8])
     code.push_u64_le(target)
@@ -40,14 +40,14 @@ priv fn replaced_len(original: [u8]) -> u64 fails { Refused } {
 }
 
 @derive(Copy)
-priv struct Move {
+struct Move {
     site: u64
     span: u64
     to: u64
 }
 
 /// Where an instruction that ends `end` bytes into the site points.
-priv fn Move.target(m: Move, end: u64, distance: i64) -> u64 fails { Refused } {
+fn Move.target(m: Move, end: u64, distance: i64) -> u64 fails { Refused } {
     let target = ((m.site + end).to_i64() + distance).to_u64()
     if target >= m.site && target < m.site + m.span { fail Refused { why: "an instruction points back into the replaced bytes" } }
     target

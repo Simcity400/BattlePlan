@@ -113,7 +113,7 @@ priv fn controller_of(state: content.save.State, captured: u32, subject: str, co
     }
     if state.controller.is_some() { fail oracle.invalid("saved occupation map state has controller without owner") }
     report.limitation("the state serializer omits controller with a nonpositive owner; the occupation map core join uses the captured state controller", "$subject.controller")
-    let .Some(country) = countries.of_number(captured) else { fail oracle.invalid("$subject: captured controller link was not resolved") }
+    let .Some(country) = countries.by_number(captured) else { fail oracle.invalid("$subject: captured controller link was not resolved") }
     report.saved_text({ => "$subject.controller" }, country.tag).to_vec()
 }
 /// The names of what is active in a state: the state's own first, then those of the occupied country.

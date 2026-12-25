@@ -1,6 +1,7 @@
 /// Commanders: what their traits do, and what their levels cost.
 namespace content.names.unit_leader
 
+@derive(content.kept.Keep)
 pub struct Leaders {
     pub traits: Traits
     pub skills: content.names.unit_leader.skills.Skills
@@ -8,14 +9,14 @@ pub struct Leaders {
 }
 
 /// Something that means one thing if the game knows a modifier of this name, and another if not.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Conditional {
     pub modifier: str
     pub place: str
 }
 pub fn Conditional.text(own: Conditional) -> str { "${own.place} gives ${own.modifier} a block value, which the game's reader takes as one value when ${own.modifier} is a registered modifier, reading the rest of the file differently" }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Adjuster {
     pub key: str
     pub attack: i64
@@ -24,7 +25,7 @@ pub struct Adjuster {
 }
 
 /// The traits. A name that comes twice is one trait; the first spelling counts.
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct Traits {
     /// In the order in which the names come first.
     priv entries: Vec<Entry>
@@ -34,9 +35,10 @@ pub struct Traits {
     priv definitions: Vec<Vec<u8>>
     pub unsupported: Vec<str>
 }
+@derive(content.kept.Keep)
 priv struct Entry { spelling: Result<str, str>, effects: TraitEffects }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TraitEffects {
     pub name: str
     pub army_only: bool
@@ -62,13 +64,13 @@ pub struct TraitEffects {
     pub ignored: Vec<str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct SubUnitModifiers {
     pub adjuster: Adjuster
     pub block: content.script.modifiers.Modifiers
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum TraitReference {
     Name(str)
     Null(str)

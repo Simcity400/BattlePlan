@@ -158,12 +158,12 @@ priv fn one_machine(current: u64) -> engine.country.Made {
 
 test "a project's phase is that of the state it is in, and the prototype's numbers are always kept" {
     let first = state_in(one_machine(1))?
-    assert first == ProjectStateMachineState { current_offset: STATES[1].to_u32(), state_enums: [10, 11, 12, 13], not_completed: 1, phase_progress: 0, phase_target: 0, prototype_progress: 99, iterations: std.i32.MAX }
+    assert first == ProjectStateMachineState { current_offset: 0xe8, state_enums: [10, 11, 12, 13], not_completed: 1, phase_progress: 0, phase_target: 0, prototype_progress: 99, iterations: std.i32.MAX }
     for i in 0..4u64 {
         let made = one_machine(i)
         made.put_i64(0x1000 + STATES[i] + PHASE_PROGRESS, std.i64.MIN)
         made.put_i32(0x1000 + STATES[i] + PHASE_TARGET, std.i32.MAX)
-        assert state_in(made)? == ProjectStateMachineState { current_offset: STATES[i].to_u32(), phase_progress: std.i64.MIN, phase_target: std.i32.MAX, ..first }
+        assert state_in(made)? == ProjectStateMachineState { current_offset: RECORDED_STATES[i], phase_progress: std.i64.MIN, phase_target: std.i32.MAX, ..first }
     }
 }
 

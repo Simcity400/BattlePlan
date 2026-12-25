@@ -128,7 +128,7 @@ fn beside(layers: content.layers.Layers, defines: content.defines_values.Defines
             out.push_str("map ${own.definitions.len()} ${own.country_colors.use_overlord_color.len()} ${d.shown()}\n")
         }
     }
-    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => looked_up(wanted) })
+    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => .Ok(looked_up(wanted)) })
     match ranges { .Err(failure) => failed(mut out, "ranges", failure), .Ok(all) => for at in 0u64..4 { out.push_str("range ${all.ranges[at].lower} ${all.ranges[at].upper} ${debug(all.ranges[at].modifier)}\n") } }
     let moves = try content.map.movement.MovementMap.read(layers, defines)
     match moves { .Err(failure) => failed(mut out, "moves", failure), .Ok(own) => for id in [0u32, 1, 7, 8, 24, 25] { out.push_str("touches $id ${if own.neighbours(id) is .Some(list) { "Some(${numbers(list)})" } else { "None" }}\n") } }

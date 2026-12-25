@@ -104,7 +104,8 @@ pub fn CountKind.text(kind: CountKind) -> str {
 
 /// The equipment that the category with this number stands for.
 pub fn equipment_category_mask(words: content.script.Vocabulary, token: u32) -> Option<u64> fails { content.Refused } {
-    let categories = match words.auxiliary.equipment_categories { .Ok(categories) => categories, .Err(withheld) => fail content.script.refused(withheld) }
+    if words.auxiliary.equipment_categories is .Err(withheld) { fail content.script.refused(withheld) }
+    let .Ok(categories) = words.auxiliary.equipment_categories else { return .None }
     let at = std.slice.partition_point(categories, { row => row.0 < token })
     if at < categories.len() && categories[at].0 == token { .Some(categories[at].1) } else { .None }
 }

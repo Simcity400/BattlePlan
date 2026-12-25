@@ -101,7 +101,7 @@ pub fn Model.names_countries(model: Model) -> bool {
     if model.rows.is_empty() { return true }
     for row in model.rows {
         for cell in row.cells {
-            if cell is .Who(who) { if who.view().art is .Some(art) { if art.is_flag() { return true } } }
+            if cell is .Who(who) { let own = who.view(); if own.art is .Some(art) { if art.is_flag() { return true } } }
             if cell is .Flags(list) { if !list.items.is_empty() { return true } }
         }
     }

@@ -57,7 +57,11 @@ namespace bgpu_hal
     occlusion: Option<QuerySet>
 }
 
-@derive(std.Default) struct Notes {
+/// Where a command buffer begins in the lists.
+@derive(Copy) priv struct Start { call: u64, read: Read }
+
+/// Calls that were written down. Whoever keeps them can have them made again: [[CommandEncoder.take_notes]].
+@derive(std.Default) pub struct Notes {
     calls: Vec<Note> = []
     /// Dynamic offsets and immediate data.
     words: Vec<u32> = []
@@ -74,7 +78,14 @@ namespace bgpu_hal
     compute_passes: Vec<Option<PassTimestampWrites>> = []
     /// How many command buffers they come to.
     ends: u32 = 0
+    /// Of each of them.
+    priv starts: Vec<Start> = []
+    /// The order in which they run, each by its [[CommandBuffer.noted_place]], and before which of these another one of the driver begins.
+    priv order: Vec<u64> = []
+    priv cuts: Vec<u64> = []
 }
+
+pub fn Notes.new() -> Notes { Notes {} }
 
 fn Notes.clear(mut n: Notes) {
     n.calls.clear()
@@ -91,6 +102,20 @@ fn Notes.clear(mut n: Notes) {
     n.colors.clear()
     n.compute_passes.clear()
     n.ends = 0
+    n.starts.clear()
+    n.order.clear()
+    n.cuts.clear()
+}
+
+/// Notes that a command buffer begins.
+fn Notes.begin(mut n: Notes) {
+    let read = Read {
+        words: n.words.len(), buffer_barriers: n.buffer_barriers.len(), texture_barriers: n.texture_barriers.len(), buffer_copies: n.buffer_copies.len()
+        texture_copies: n.texture_copies.len(), texel_copies: n.texel_copies.len(), copies: n.copies.len(), query_copies: n.query_copies.len(), counted: n.counted.len()
+        passes: n.passes.len(), colors: n.colors.len(), compute_passes: n.compute_passes.len()
+    }
+    n.starts.push(Start { call: n.calls.len(), read })
+    n.calls.push(.Begin)
 }
 
 fn note_all<T: std.Copy>(mut list: Vec<T>, more: [T]) {
@@ -139,11 +164,40 @@ pub fn CommandEncoder.drop_notes(mut e: CommandEncoder) {
 
 pub fn CommandBuffer.noted_place(c: CommandBuffer) -> u64 { c.raw - 1 }
 
+/// Says in which order the command buffers that were noted run. The driver gets them as one, because each of its own costs the thread
+/// some thousands of cycles, except that another one begins before each of `cuts`, places in `order` that only go up.
+pub fn CommandEncoder.arrange(mut e: CommandEncoder, order: [CommandBuffer], cuts: Vec<u64>) {
+    e.notes.order.clear()
+    e.notes.cuts.clear()
+    for i in 0..order.len() { e.notes.order.push(order[i].noted_place()) }
+    e.notes.cuts.append_copy(cuts)
+}
+
+/// The barriers for buffers that were noted so far.
+pub fn CommandEncoder.noted_barriers(e: CommandEncoder) -> [BufferBarrier] from { e } { e.notes.buffer_barriers }
+
+/// Gives the calls that were noted and arranged to whoever keeps them, and takes `empty` for the next.
+pub fn CommandEncoder.take_notes(mut e: CommandEncoder, move empty: Notes) -> Notes {
+    e.is_noting = false
+    empty.clear()
+    std.mem.replace(mut e.notes, move empty)
+}
+
+/// Makes the calls of `n` once more, as one command buffer, which [[CommandEncoder.made]] has then. The encoder must be closed.
+pub fn CommandEncoder.play_kept(mut e: CommandEncoder, n: Notes) needs { Gpu, std.Log } fails { DeviceError } {
+    e.made.clear()
+    let is_open = false
+    if try { e.play(n, mut is_open)? } is .Err(x) {
+        if is_open { e.discard_encoding() }
+        fail x
+    }
+}
+
 /// The command buffers that [[CommandEncoder.play_notes]] made last.
 pub fn CommandEncoder.made(e: CommandEncoder) -> [CommandBuffer] from { e } { e.made }
 
 /// Makes the calls: [[CommandEncoder.made]] has what came of them. What they name must still exist. If one fails the encoder is
-/// closed, and only those are there that were finished before.
+/// closed, and only those are there that were finished before. How many there are, [[CommandEncoder.arrange]] has decided.
 pub fn CommandEncoder.play_notes(mut e: CommandEncoder) needs { Gpu, std.Log } fails { DeviceError } {
     e.is_noting = false
     e.made.clear()
@@ -159,8 +213,31 @@ pub fn CommandEncoder.play_notes(mut e: CommandEncoder) needs { Gpu, std.Log } f
 }
 
 priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut is_open: bool) needs { Gpu, std.Log } fails { DeviceError } {
-    let r = Read {}
-    for i in 0..n.calls.len() {
+    let cut: u64 = 0
+    for k in 0..n.order.len() {
+        let is_cut = cut < n.cuts.len() && n.cuts[cut] <= k
+        while cut < n.cuts.len() && n.cuts[cut] <= k { cut += 1 }
+        if is_open && is_cut { e.end_played(mut is_open)? }
+        if !is_open {
+            e.begin_encoding(.None)?
+            is_open = true
+        }
+        e.play_one(n, n.starts[n.order[k]])?
+    }
+    if is_open { e.end_played(mut is_open)? }
+}
+
+priv fn CommandEncoder.end_played(mut e: CommandEncoder, mut is_open: bool) needs { Gpu, std.Log } fails { DeviceError } {
+    // An encoder whose command buffer could not be ended has none open either.
+    is_open = false
+    let commands = e.end_encoding()?
+    e.made.push(commands)
+}
+
+/// The calls of one command buffer that was noted.
+priv fn CommandEncoder.play_one(mut e: CommandEncoder, n: Notes, start: Start) needs { Gpu, std.Log } fails { DeviceError } {
+    let r = start.read
+    for i in start.call + 1..n.calls.len() {
         match n.calls[i] {
             .Draw { first_vertex, vertices, first_instance, instances } => e.draw(first_vertex, vertices, first_instance, instances),
             .SetBindGroup { layout, group, index, offsets } => {
@@ -171,16 +248,7 @@ priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut is_open: bool) 
             .SetVertexBuffer { binding, index } => e.set_vertex_buffer(index, binding),
             .SetIndexBuffer { binding, format } => e.set_index_buffer(binding, format),
             .DrawIndexed { first_index, indices, base_vertex, first_instance, instances } => e.draw_indexed(first_index, indices, base_vertex, first_instance, instances),
-            .Begin => {
-                e.begin_encoding(.None)?
-                is_open = true
-            }
-            .End => {
-                // An encoder whose command buffer could not be ended has none open either.
-                is_open = false
-                let commands = e.end_encoding()?
-                e.made.push(commands)
-            }
+            .End => return,
             _ => e.play_other(n, n.calls[i], mut r)?,
         }
     }

@@ -1,9 +1,33 @@
-/// The convoys layer. Unit M13 writes it.
+/// The lines of trade of the viewing country and the convoys on them (crates/viewer-layers-forces/src/convoys.rs).
 namespace map.layers.forces
 
-/// What it makes of an hour.
-pub struct Convoys {}
+/// The trade of an hour.
+///
+///     if layers.slot(.Convoys) is .Some(slot) && slot.fault is .None {
+///         convoys_shown.take(slot.out.convoys[0].routes, defines.convoys)
+///     }
+pub struct Convoys {
+    /// The lines in the order in which they are drawn, what a pointer finds of them, and how many convoys sail on each. Lines that are not
+    /// drawn are counted in it, and `TradeRoutes.told` has the app's words for them.
+    pub routes: map.units.TradeRoutes
+}
 
-pub fn Convoys.nothing() -> Convoys { Convoys {} }
+pub fn Convoys.nothing() -> Convoys { Convoys { routes: map.units.TradeRoutes.new() } }
 
-pub fn Convoys.build(mut out: Convoys, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Works the hour out from the start. A table that is missing leaves no lines and says so in `routes.unavailable`; it refuses nothing.
+///
+/// A frame: a pass over the origins of resources and the clients of convoys, and one over the lines that are drawn. The ways themselves are
+/// kept under the provinces they were searched for, so an hour with known routes searches none. Limit 0.3 ms of one thread then. A route that
+/// nobody met before costs a search of 0.1 to 2 ms, once. It does not ask for the camera.
+pub fn Convoys.build(mut out: Convoys, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let viewer = given.viewer()?
+    let figures = given.world.figures()?
+    let basis = given.world.basis()
+    let rules = given.world.unit_rules()?
+    let moves = try rules.moves()
+    let topology: Result<map.units.TradeTopology, str> = match moves {
+        .Ok(own) => .Ok(map.units.TradeTopology { graph: own.provinces, geometry: own.geometry, areas: own.areas })
+        .Err(refusal) => .Err(refusal.why.clone())
+    }
+    out.routes.read(given.hour, viewer, figures, basis, topology, given.world.arrows()?.types, { province, kind => basis.stacks.at(province, kind) })?
+}

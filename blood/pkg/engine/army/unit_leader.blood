@@ -149,24 +149,20 @@ priv fn components(pointer: u64, offsets: [u64; 4]) -> [i32; 4] needs { engine.m
 
 /// A text of a leader or a trait: its bytes are read once its end is known.
 @derive(Copy)
-priv struct LeaderText { header: [u8; 32], source: u64, length: u64, is_inline: bool }
+priv struct LeaderText { header: [u8; 32], place: engine.memory.TextPlace, length: u64 }
 
 priv fn LeaderText.from_header(address: u64, header: [u8; 32]) -> LeaderText fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("unit leader string header invalid")? }
-    let is_inline = capacity == engine.memory.Text.INLINE_CAPACITY
-    let source = if is_inline { address } else { std.bytes.load_u64_le(header, 0) }
-    if source == 0 { return refused("unit leader string pointer null or invalid")? }
-    LeaderText { header, source, length, is_inline }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("unit leader string header invalid")? }
+    if place.source == 0 { return refused("unit leader string pointer null or invalid")? }
+    LeaderText { header, place, length: place.length }
 }
 priv fn LeaderText.check_end(text: LeaderText) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let end: Option<u8> = if text.is_inline { .Some(text.header[text.length]) } else { engine.memory.read(text.source.wrapping_add(text.length)) }
+    let end: Option<u8> = if text.place.is_inline { .Some(text.place.held(text.header)[text.length]) } else { engine.memory.read(text.place.source.wrapping_add(text.length)) }
     if end != .Some(0) { return refused("unit leader string terminator invalid or unreadable")? }
 }
 priv fn LeaderText.push(text: LeaderText, mut bytes: Vec<u8>, why: str) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
     let start = bytes.len()
-    if text.is_inline { bytes.push_bytes(text.header[..text.length]) } else { engine.memory.push_bytes(text.source, text.length, mut bytes, why)? }
+    if text.place.is_inline { bytes.push_bytes(text.place.held(text.header)[..text.length]) } else { engine.memory.push_bytes(text.place.source, text.length, mut bytes, why)? }
     engine.memory.Span { start, length: text.length }
 }
 priv fn leader_text(address: u64) -> LeaderText needs { engine.memory.Game } fails { engine.memory.Refused } {

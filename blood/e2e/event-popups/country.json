@@ -8,7 +8,7 @@
   ["app", "page", "--new", "Windows", "--no-settle"],
   ["app", "page", "Windows", "--add", "event-feed/default"],
   ["app", "widget", "Event Feed", "--expand"],
-  {"row": "House hearings into Presidential misconduct", "in": "Event Feed"},
+  {"row": "{text:usa.47.t}", "in": "Event Feed"},
   {"keep": "event"}
  ]
 }

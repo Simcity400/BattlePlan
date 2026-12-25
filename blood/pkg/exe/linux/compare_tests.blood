@@ -1,0 +1,76 @@
+namespace exe.linux
+
+/// A program of functions that are made of these bytes, each 0x40 behind the one before. The first instruction of each reaches `data`.
+priv fn made_of(from: u32, data: u32, functions: [Vec<u8>]) -> exe.program.Program fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    let at = from
+    for bytes in functions {
+        let code = exe.synthetic_program.Code.new(at)
+        code.rip([0x48, 0x8d, 0x05], data)
+        code.raw(bytes)
+        code.call(data)
+        code.ret()
+        image.function(code)
+        at += 0x40
+    }
+    let file = image.read()?
+    file.program
+}
+/// `mov [rdi+0x10], ecx`, `mov [rdi+0x14], edx`: what a building's construction does with its healthy level and its level.
+priv const BOTH: [u8; 6] = [0x89, 0x4f, 0x10, 0x89, 0x57, 0x14]
+/// `mov eax, [rdi+0x78]`, `nop`, `mov eax, [rsp+8]`.
+priv const ONE: [u8; 10] = [0x8b, 0x47, 0x78, 0x0f, 0x1f, 0x00, 0x8b, 0x44, 0x24, 0x08]
+/// `call [rax+0x60]`, `mov esi, 5`, `mov ecx, [rbx+8]`, `add rbx, 0x18`.
+priv const LOOP: [u8; 15] = [0xff, 0x50, 0x60, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18]
+
+priv fn compared(second: [u8], third: [u8], first: [u8]) -> (u64, u64) fails { exe.Invalid } {
+    let known = made_of(0x1000, 0x5010, [BOTH.to_vec(), ONE.to_vec(), LOOP.to_vec()])?
+    // The update lies elsewhere, and its functions stand in another order.
+    let update = made_of(0x1100, 0x5030, [second.to_vec(), third.to_vec(), first.to_vec()])?
+    let .Compared { moved, unchanged, .. } = objects_in(update, shapes_in(letters_of(known))) else { return (99, 99) }
+    (moved, unchanged.len())
+}
+
+test "an update that only moves code and data has moved no member" {
+    assert compared(ONE, LOOP, BOTH)? == (0, 3)
+}
+test "a member that lies elsewhere is told, also when its number gets longer" {
+    // 0x78 becomes 0x80, which takes four bytes and not one; the filling behind it goes.
+    assert compared([0x8b, 0x87, 0x80, 0, 0, 0, 0x8b, 0x44, 0x24, 0x08], LOOP, BOTH)? == (1, 2)
+    // An object of a list got longer.
+    assert compared(ONE, [0xff, 0x50, 0x60, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x20], BOTH)? == (1, 2)
+}
+test "two members that have changed places are told, though every number is still used" {
+    assert compared(ONE, LOOP, [0x89, 0x4f, 0x14, 0x89, 0x57, 0x10])? == (1, 2)
+}
+test "an edited function moves no member, nor does a new word or a new method" {
+    // It returns one more thing.
+    assert compared([0x8b, 0x47, 0x78, 0x8b, 0x57, 0x7c, 0x8b, 0x44, 0x24, 0x08], LOOP, BOTH)? == (0, 2)
+    // The number of a word, and the place of a method in its table.
+    assert compared(ONE, [0xff, 0x50, 0x60, 0xbe, 6, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18], BOTH)? == (0, 2)
+    assert compared(ONE, [0xff, 0x50, 0x68, 0xbe, 5, 0, 0, 0, 0x8b, 0x4b, 0x08, 0x48, 0x83, 0xc3, 0x18], BOTH)? == (0, 2)
+}
+test "one of several functions that are alike counts for one" {
+    let known = made_of(0x1000, 0x5010, [ONE.to_vec(), ONE.to_vec(), ONE.to_vec()])?
+    let update = made_of(0x1000, 0x5010, [ONE.to_vec(), [0x8b, 0x47, 0x70, 0x0f, 0x1f, 0x00, 0x8b, 0x44, 0x24, 0x08], ONE.to_vec()])?
+    let .Compared { moved, unchanged, .. } = objects_in(update, shapes_in(letters_of(known))) else {
+        assert false
+        return
+    }
+    assert moved == 1 && unchanged.contains(0x1000) && !unchanged.contains(0x1040) && unchanged.contains(0x1080)
+}
+test "a number is written in letters that a text can hold" {
+    let letters: Vec<u8> = []
+    let numbers: Vec<u64> = [0, 1, 11, 12, 13, 31, 32, 43, 44, 45, 1023, 1024, 0xffffffffff]
+    for number in numbers { put_number(mut letters, number) }
+    assert !letters.any({ letter => letter < 0x30 || letter > 0x70 || letter == 0x5c })
+    let at: u64 = 0
+    for number in numbers { assert take_number(letters, mut at) == number }
+    assert at == letters.len()
+}
+test "the shapes of a whole known game are recorded" {
+    // If this fails, `parity_lx3 shapes` has to write shapes.blood again.
+    let count: u64 = 0
+    for of_one in known_shapes().values_view() { count += of_one }
+    assert count > 100000
+}

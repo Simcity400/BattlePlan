@@ -2,8 +2,8 @@
 namespace map.hour
 
 /// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name. Rows get the numbers that they
-/// have in `history` at this hour, or those of the run where that does not know them. The looks of the map are not in the file by hour: one
-/// that the history does not hold yet is left unread, and whoever asks for it is refused.
+/// have in `history` at this hour, or those of the run where that does not know them. A look of the map is worked
+/// out for the hour. One that cannot be told counts as not recorded, as in the history.
 pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, kept, history, columns, [], mut out) }
 
 /// What is read for an hour, one piece beside the others.
@@ -17,9 +17,12 @@ enum Piece {
     Notes(u64)
     /// The keys that the table at this place of the view has in the run at that place.
     Keys { table: u64, run: u64 }
+    /// The looks of the map in the run at this place.
+    Looks(u64)
 }
 
 priv enum PieceRead {
+    Looks(Vec<Result<record.file.Plane, str>>)
     States(Vec<record.hour.Planes>)
     Log(u64, record.hour.LogAt)
     Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
@@ -37,8 +40,13 @@ priv struct TableAsked {
 fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return }
     let asked: Vec<TableAsked> = []
+    let (looks, look_places): (Vec<record.looks.Look>, Vec<u64>) = ([], [])
     for at in columns {
-        if record.looks.Look.of(out.columns[at].column) is .Some(_) { continue }
+        if record.looks.Look.of(out.columns[at].column) is .Some(look) {
+            looks.push(look)
+            look_places.push(at)
+            continue
+        }
         let table = out.columns[at].table
         let place = asked.find_index({ one => one.table == table }) ?? asked.len()
         if place == asked.len() { asked.push(TableAsked { table, fields: [], places: [] }) }
@@ -54,8 +62,11 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let pieces = lacks.to_vec()
     if !wishes.is_empty() { pieces.push(.States) }
     for i in 0..logs.len() { pieces.push(.Log(i)) }
+    if !looks.is_empty() {
+        if on.runs.find_index({ held => held.directory.run == moment.at.run }) is .Some(run) && history.looks is .Some(_) { pieces.push(.Looks(run)) } else { for at in look_places { out.columns[at].take(.None) } }
+    }
     let tables: view Vec<TableHour> = out.tables
-    let read = std.tasks.par_map_dynamic(pieces, 1) { piece => read_piece(on, kept, moment, wishes, log_tables, tables, piece) }
+    let read = std.tasks.par_map_dynamic(pieces, 1) { piece => if piece is .Looks(run) && history.looks is .Some(rules) { PieceRead.Looks(record.looks.at_hour(on, run, moment.at.hour, looks, rules)) } else { read_piece(on, kept, moment, wishes, log_tables, tables, piece) } }
     for one in move read {
         match move one {
             .States(planes) => {
@@ -73,6 +84,21 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
                 out.own = none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
             }
             .Keys(table, rows) => out.tables[table].own_rows.take(rows, [])
+            .Looks(planes) => {
+                let next: u64 = 0
+                for one in move planes {
+                    let at = look_places[next]
+                    next += 1
+                    let .Ok(plane) = move one else {
+                        out.columns[at].take(.None)
+                        continue
+                    }
+                    let own = if chapter is .Some(place) && history.rows.listed_in(out.tables[out.columns[at].table].table, place, moment.at.run) is .Some(rows) { picked(plane, rows) } else { plane }
+                    own.since = moment.at.hour
+                    own.until = moment.at.hour + 1
+                    out.columns[at].take(.Some(own))
+                }
+            }
         }
     }
 }
@@ -83,6 +109,7 @@ priv fn read_piece(on: record.file.Recording, kept: record.hour.Kept, moment: Mo
         .Log(at) => .Log(at, read_log(on, logs[at], moment))
         .Notes(at) => .Notes(at, notes_of(on, at))
         .Keys { table, run } => .Keys(table, tables[table].own_rows.follow(on, on.runs.view_of()[run..run + 1]))
+        .Looks(_) => .Looks([])
     }
 }
 

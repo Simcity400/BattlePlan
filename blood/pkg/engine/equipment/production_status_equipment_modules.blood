@@ -8,8 +8,8 @@ pub const ProductionStatusEquipmentModules.UNLOCKED: engine.memory.Field<Product
 priv const NEWEST_MODULES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x118 }
 priv const MODULES_SHAPE: engine.memory.Shape<ProductionStatus> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
-    engine.memory.Part { from: 0x2a8, length: 8 }
-    engine.memory.Part { from: 0x100, length: 0x28 }
+    ProductionStatus.COUNTRY.part()
+    ProductionStatusEquipmentModules.UNLOCKED.through(NEWEST_MODULES.span(engine.memory.List.HEADER))
 ])
 priv const MODULE_HEAD: engine.memory.Shape<engine.parts.EquipmentModule> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 12 }])
 
@@ -106,11 +106,12 @@ priv fn module_lists(countries: [engine.memory.Country], status_table: u64) -> V
         let lost = "production status equipment modules unreadable"
         let found = need(rows.read(i, table), "production status vtable mismatch")?
         let owner = need(rows.read(i, ProductionStatus.COUNTRY), lost)?
-        let headers = need(rows.bytes(i, ProductionStatusEquipmentModules.UNLOCKED.offset, 0x28), lost)?
+        let unlocked_at = need(rows.bytes(i, ProductionStatusEquipmentModules.UNLOCKED.offset, engine.memory.List.HEADER), lost)?
+        let newest_at = need(rows.bytes(i, NEWEST_MODULES.offset, engine.memory.List.HEADER), lost)?
         if found != status_table { return refuse("production status vtable mismatch")? }
         if owner != countries[i].pointer { return refuse("production status country mismatch")? }
-        let unlocked = need(engine.memory.List.from_header(headers[0..16], 8), "unlocked equipment module array invalid")?
-        let newest = need(engine.memory.List.from_header(headers[0x18..0x28], 8), "newest equipment module array invalid")?
+        let unlocked = need(engine.memory.List.from_header(unlocked_at, 8), "unlocked equipment module array invalid")?
+        let newest = need(engine.memory.List.from_header(newest_at, 8), "newest equipment module array invalid")?
         lists.push(ModuleLists { slot: countries[i].canonical_slot, status, unlocked, newest })
     }
     lists

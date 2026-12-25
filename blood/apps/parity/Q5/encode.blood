@@ -1,0 +1,64 @@
+/// What the Rust tool `journal-encode` does, with the same rhythm.
+namespace parity_q5
+
+fn encode(folder: str, capture: u32, path: str, options: Vec<str>) needs { publish.Outside } fails { Failed } {
+    let (pace, beside) = (record.session.Pace.new(), publish.live.Beside.new())
+    let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let done: Result<(), Failed> = scope {
+        let works = fork { beside.work(pace) }
+        let done = try write_out(folder, capture, path, options, publish.live.Lent { pace, beside: .Some(beside), installed })
+        beside.end()
+        works.join_ok()
+        done
+    }
+    beside.close()
+    pace.close()
+    done?
+}
+
+/// The facts of the session's own file are left there until the writer copies them, as the recorder does it.
+priv fn facts_from(beside: Option<str>, is_session_file: bool, identity: record.identity.Identity, path: str) -> publish.live.FactsFrom needs { publish.Outside } fails { Failed } {
+    let given: Option<Vec<u8>> = .None
+    if beside is .Some(file) { given = .Some(publish.encode.facts_pack(file, identity, is_session_file) catch { publish.Failed { why } => fail Failed { why } }) }
+    publish.encode.check_tables(given, path) catch { publish.Failed { why } => fail Failed { why } }
+    if is_session_file && beside is .Some(file) { return .File { path: file.clone() } }
+    if move given is .Some(pack) { .Held(move pack) } else { .Nowhere }
+}
+
+priv fn write_out(folder: str, capture: u32, path: str, options: Vec<str>, lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let start = publish.encode.journal_start(folder, capture) catch { publish.Failed { why } => fail Failed { why } }
+    let named = option_in(options, "facts")
+    let beside: Option<str> = if named.is_some() { named } else { publish.encode.facts_beside(folder, start.campaign) }
+    let facts = facts_from(beside, named.is_none(), start.session.identity, path)?
+    let began = std.sys.Clock.now()
+    let writer = publish.encode.open(path, capture, lent) catch { publish.Failed { why } => fail Failed { why } }
+    defer writer.close()
+    line("opened in ${(std.sys.Clock.now() - began) / 1_000} us")
+    let journal = record.journal.Journal.open(folder, capture, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail Failed { why: why.text() } }
+    let orders = publish.live.Orders.everything()
+    orders.rhythm = publish.live.WHILE_PLAYING
+    if !writer.carries_facts() { orders.facts = move facts }
+    let until = number_in(option_in(options, "until") ?? "0")
+    let (heard, commits) = (publish.live.Heard.nothing(), 0u64)
+    loop {
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { so_far => !so_far.commits.is_empty() }) catch { why => fail Failed { why: why.text() } }
+        commits += heard.commits.len()
+        heard.commits.clear()
+        if options.contains("memory") { line(std.json.encode(publish.encode.held_line(writer, commits, heard.written.count, began))) }
+        if until != 0 && commits >= until { break }
+        match progress {
+            .Paused => ()
+            .Waiting => {
+                writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail Failed { why: why.text() } }
+                commits += heard.commits.len()
+                break
+            }
+            .Finished => break
+            .Undecided(_) => fail Failed { why: "A branch waits to be admitted" }
+            .AwaitsFacts => fail Failed { why: "The session's game facts are still being packed" }
+        }
+    }
+    line(std.json.encode(publish.encode.written_line(writer, path, commits, heard.written.count, began) catch { publish.Failed { why } => fail Failed { why } }))
+}

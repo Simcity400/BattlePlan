@@ -1,0 +1,83 @@
+/// What a picture gives the windows besides the results of its hour.
+namespace map.counters.naval
+
+/// What somebody picked. The lists of numbers rise.
+pub struct Picked {
+    /// Sorted as `map.base.Unit` compares: divisions, then guns, then task forces, each by number. They are searched by halves: in another order a
+    /// picked ship is not found.
+    pub units: Vec<map.base.Unit>
+    pub wings: Vec<u64>
+    pub air_bases: Vec<u64>
+    pub fleets: Vec<u64>
+    /// Another number whenever one of the lists is another: windows are grouped and written anew only then.
+    pub version: u64
+}
+pub fn Picked.nothing() -> Picked { Picked { units: [], wings: [], air_bases: [], fleets: [], version: 0 } }
+
+/// The plate under the pointer, for how many seconds it has been, and whether the button is down.
+@derive(Copy, Eq)
+pub struct Pointed { pub unit: map.base.Unit, pub is_down: bool, pub since: f32 }
+
+/// Made once for each picture and handed to all windows.
+///
+/// ```
+/// let picture = Picture {
+///     world, options, settings, hour: at, camera, matrix: camera.view_projection(viewport), admission, viewport, ui_scale
+///     art: world.sprites()?.window_art(.Some(countries), .Some(window)), picked, pointed: .None, left: [], time: seconds, wants_hits: over_the_map
+/// }
+/// ```
+@derive(Copy)
+pub struct Picture {
+    pub world: map.world.World
+    pub options: view map.layers.run.MapOptions
+    /// Whether plates wear the colours of countries, and which signs stand for the kinds of units.
+    pub settings: map.counters.land.CounterSettings
+    pub hour: i32
+    pub camera: map.base.Camera
+    /// `camera.view_projection(viewport)`: worked out once, because each icon needs it.
+    pub matrix: [[f32; 4]; 4]
+    /// What the camera sees. The game leaves out a region without a province in it.
+    pub admission: view map.base.Admission
+    pub viewport: [u32; 2]
+    pub ui_scale: f32
+    /// Pictures, and the flags of the hour's countries.
+    pub art: map.gui.sprites.WindowArt
+    pub picked: view Picked
+    pub pointed: Option<Pointed>
+    /// Plates that the pointer has left, with the seconds since: their frame still fades.
+    pub left: [(map.base.Unit, f32)]
+    /// The clock of the picture in seconds, for everything that moves by itself.
+    pub time: f32
+    /// Whether somebody points at the map. Without it the windows do not work out where they can be hit, and `SeaHits` stays empty: nobody
+    /// needs it while the time is dragged.
+    pub wants_hits: bool
+}
+
+/// How many icons of a family the picture has already. The number of an icon decides which of two with the same priority lies above, so all
+/// who draw icons count on in one `IconOrder`, in the order in which they are called.
+@derive(Copy, Eq, Default)
+pub struct IconOrder {
+    /// Bases of all kinds, then plates of ships.
+    pub bases: u32
+    /// Battles on land, then battles at sea, then their results.
+    pub battles: u32
+}
+
+/// What all windows of a picture write into. The rooms stay from picture to picture.
+pub struct Canvas {
+    pub walk: map.gui.files.Walk
+    pub order: IconOrder
+    pub hits: SeaHits
+    pub notes: SeaNotes
+    /// The task force under the pointer, once its plate is drawn lit: what the outline around its ships goes by.
+    pub pointed: Option<map.base.Unit>
+}
+pub fn Canvas.new() -> Canvas { Canvas { walk: map.gui.files.Walk.new(), order: IconOrder.default(), hits: SeaHits.nothing(), notes: SeaNotes.nothing(), pointed: .None } }
+
+/// Before the first window of a picture. `battles_on_land`: how many icons of battles on land the picture has.
+pub fn Canvas.begin(mut canvas: Canvas, battles_on_land: u32) {
+    canvas.order = IconOrder { bases: 0, battles: battles_on_land }
+    canvas.hits.clear()
+    canvas.notes.clear()
+    canvas.pointed = .None
+}
