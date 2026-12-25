@@ -1,0 +1,760 @@
+diff --git a/crates/app-base/src/lib.rs b/crates/app-base/src/lib.rs
+index 04d17d320e..696ad02b96 100644
+--- a/crates/app-base/src/lib.rs
++++ b/crates/app-base/src/lib.rs
+@@ -29,3 +29,4 @@ pub mod theme_file;
+ pub mod ui_types;
+ pub mod usage;
+ pub mod watch;
++pub mod x2;
+diff --git a/crates/app-base/src/x2.rs b/crates/app-base/src/x2.rs
+new file mode 100644
+index 0000000000..eb9df00b63
+--- /dev/null
++++ b/crates/app-base/src/x2.rs
+@@ -0,0 +1,92 @@
++use std::collections::HashSet;
++use std::fmt::Write as _;
++use std::hash::{Hash as _, Hasher as _};
++use std::io::Write as _;
++use std::sync::{Mutex, OnceLock};
++
++struct Tape {
++    file: std::io::BufWriter<std::fs::File>,
++    seen: HashSet<u64>,
++    places: u64,
++}
++
++fn tape() -> Option<&'static Mutex<Tape>> {
++    static TAPE: OnceLock<Option<Mutex<Tape>>> = OnceLock::new();
++    TAPE.get_or_init(|| {
++        let folder = std::env::var_os("X2_TAPE")?;
++        let path = std::path::Path::new(&folder).join(format!("{}.tape", std::process::id()));
++        Some(Mutex::new(Tape { file: std::io::BufWriter::new(std::fs::File::create(path).ok()?), seen: HashSet::new(), places: 0 }))
++    })
++    .as_ref()
++}
++
++pub fn on() -> bool {
++    tape().is_some()
++}
++
++pub fn bits(v: f32) -> String {
++    format!("{:08x}", v.to_bits())
++}
++
++pub fn escaped(text: &str) -> String {
++    let mut out = String::with_capacity(text.len() + 2);
++    out.push('"');
++    for ch in text.chars() {
++        match ch {
++            '\\' => out.push_str("\\\\"),
++            '\n' => out.push_str("\\n"),
++            '\r' => out.push_str("\\r"),
++            '\t' => out.push_str("\\t"),
++            _ => out.push(ch),
++        }
++    }
++    out
++}
++
++pub fn write(record: &str, key: &str) {
++    let Some(tape) = tape() else { return };
++    let mut hasher = std::hash::DefaultHasher::new();
++    key.hash(&mut hasher);
++    let mut tape = tape.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    if tape.seen.insert(hasher.finish()) {
++        let _ = tape.file.write_all(record.as_bytes());
++        let _ = tape.file.flush();
++    }
++}
++
++pub fn raw(text: &str) {
++    let Some(tape) = tape() else { return };
++    let mut tape = tape.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    let _ = tape.file.write_all(text.as_bytes());
++    let _ = tape.file.flush();
++}
++
++pub fn routed(head: &str, e: &egui::Event) {
++    let mut out = format!("{head}\n");
++    event(&mut out, e);
++    raw(&out);
++}
++
++pub fn event(out: &mut String, e: &egui::Event) {
++    let mods = |m: &egui::Modifiers| u8::from(m.ctrl) | u8::from(m.shift) << 1 | u8::from(m.alt) << 2;
++    let _ = match e {
++        egui::Event::PointerMoved(p) => writeln!(out, "e move {} {}", bits(p.x), bits(p.y)),
++        egui::Event::PointerButton { pos, button, pressed, modifiers } => writeln!(out, "e button {} {} {} {} {}", bits(pos.x), bits(pos.y), *button as u8, u8::from(*pressed), mods(modifiers)),
++        egui::Event::PointerGone => writeln!(out, "e gone"),
++        egui::Event::Key { key, pressed, modifiers, .. } => writeln!(out, "e key {} {} {}", key.name(), u8::from(*pressed), mods(modifiers)),
++        egui::Event::WindowFocused(on) => writeln!(out, "e focused {}", u8::from(*on)),
++        egui::Event::AccessKitActionRequest(request) => writeln!(out, "e asked {:016x} {:?}", request.target_node.0, request.action),
++        egui::Event::MouseWheel { unit, delta, modifiers, .. } => writeln!(out, "e wheel {} {} {} {}", bits(delta.x), bits(delta.y), *unit as u8, mods(modifiers)),
++        egui::Event::Text(text) => writeln!(out, "e text {}", escaped(text)),
++        egui::Event::Copy => writeln!(out, "e copy"),
++        egui::Event::Cut => writeln!(out, "e cut"),
++        egui::Event::Paste(text) => writeln!(out, "e paste {}", escaped(text)),
++        _ => writeln!(out, "e other"),
++    };
++}
++
++pub fn same_places(places: u64) -> bool {
++    let Some(tape) = tape() else { return false };
++    let mut tape = tape.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    std::mem::replace(&mut tape.places, places) == places
++}
+diff --git a/crates/app-runtime/src/shell.rs b/crates/app-runtime/src/shell.rs
+index 387f94ea3f..7ffca0911c 100644
+--- a/crates/app-runtime/src/shell.rs
++++ b/crates/app-runtime/src/shell.rs
+@@ -5679,6 +5679,16 @@ impl Shell {
+             let over = |at: egui::Pos2| self.surface_at(at, false);
+             crate::input::route(&event, over, self.routing.pointer)
+         };
++        if app_base::x2::on() {
++            let at = match &event {
++                egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
++                egui::Event::MouseWheel { .. } => self.routing.pointer,
++                _ => None,
++            };
++            let over = at.map_or_else(|| "-".to_owned(), |at| surface_name(self.surface_at(at, false)));
++            app_base::x2::routed(&format!("R {} {over} {}", surface_name(self.app.input().focus()), u8::from(self.chrome_covered())), &event);
++        }
++        let taped = app_base::x2::on();
+         match routed {
+             Routed::Chrome => self.routing.chrome.push(event),
+             Routed::Focused => {
+@@ -5721,6 +5731,9 @@ impl Shell {
+                 self.routing.event = None;
+             }
+         }
++        if taped {
++            app_base::x2::raw(&format!("F {}\n", surface_name(self.app.input().focus())));
++        }
+         self.sync_widget_focus();
+         self.sync_widget_open();
+     }
+@@ -5865,6 +5878,9 @@ impl Shell {
+ 
+     fn give(&mut self, to: Surface, event: egui::Event) {
+         let to = self.reached(to);
++        if app_base::x2::on() {
++            app_base::x2::routed(&format!("G {}", surface_name(to)), &event);
++        }
+         if self.trace
+             && let egui::Event::Key { key, pressed: true, .. } = &event
+         {
+@@ -7855,6 +7871,17 @@ fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)
+ 
+ struct Lent<'a>(&'a mut crate::map::MapView);
+ 
++fn surface_name(surface: Surface) -> String {
++    match surface {
++        Surface::Chrome => "c".to_owned(),
++        Surface::Text(_) => "t".to_owned(),
++        Surface::Dashboard => "d".to_owned(),
++        Surface::Map(which) => format!("m{which}"),
++        Surface::Widget(placement) => format!("w{}", placement.0),
++        Surface::Detail(id) => format!("x{id:?}").replace(' ', ""),
++    }
++}
++
+ impl crate::headless::draw::PreparedPass for Lent<'_> {
+     fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target_size: [u32; 2], layout: &crate::headless::draw::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+         crate::headless::draw::PreparedPass::prepare(self.0, device, queue, encoder, target_size, layout)
+diff --git a/crates/app-ui/src/chrome.rs b/crates/app-ui/src/chrome.rs
+index 30dfaa0bae..ff814f33b0 100644
+--- a/crates/app-ui/src/chrome.rs
++++ b/crates/app-ui/src/chrome.rs
+@@ -611,6 +611,7 @@ impl Chrome {
+         let mut page_moved = false;
+         let eps = scene_style::scroll_eps(pixels_per_point * zoom);
+         let mut base_shapes = 0;
++        let (taped, tape_time) = (crate::x2::before(&self.ctx).map(|before| (before, raw.events.clone())), self.time);
+         let output = self.ctx.run_ui(raw, |ui| {
+             let app = shown.app;
+             if moving {
+@@ -750,6 +751,9 @@ impl Chrome {
+             crate::menu::modal::after_frame(&ctx);
+             base_shapes = crate::kept::base_shapes(&ctx);
+         });
++        if let Some((before, events)) = taped {
++            crate::x2::after(&self.ctx, Some(before), &events, tape_time);
++        }
+         self.model = Some(model);
+         self.menus_moving = crate::menu::take_moving(&self.ctx);
+         self.spotlight = crate::menu::host::spotted(&self.ctx);
+diff --git a/crates/app-ui/src/components/mod.rs b/crates/app-ui/src/components/mod.rs
+index ba95e2072a..9b507a98a3 100644
+--- a/crates/app-ui/src/components/mod.rs
++++ b/crates/app-ui/src/components/mod.rs
+@@ -166,7 +166,7 @@ impl PopoverScope {
+         Self { just_opened, expand_in_place: false, keyboard, autofocused: false, offered: Vec::new(), escape_consumed: false, close_requested: false, keep_open: false }
+     }
+ 
+-    pub(crate) fn autofocus(&mut self, response: &Response) {
++    pub fn autofocus(&mut self, response: &Response) {
+         let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
+         if self.just_opened && !self.autofocused && (self.keyboard || typed) {
+             chrome_controls::focus::focus_quietly(response);
+@@ -190,7 +190,7 @@ impl PopoverScope {
+         }
+     }
+ 
+-    pub(crate) fn consume_escape(&mut self) {
++    pub fn consume_escape(&mut self) {
+         self.escape_consumed = true;
+     }
+ 
+@@ -448,7 +448,7 @@ impl Kit {
+ 
+ pub use chrome_controls::focus::{keyboard_led, note_input};
+ 
+-pub(crate) fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
++pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
+     let below = anchor.rect.bottom() + c.popover_gap;
+     let fits_below = below + size.y <= viewport.bottom() - c.popover_edge;
+     let beside = !fits_below && anchor.aside.is_some();
+@@ -531,11 +531,11 @@ fn set_managed(ctx: &egui::Context, id: egui::Id, next: Option<ManagedPopover>)
+     });
+ }
+ 
+-pub(crate) fn popover_is_open(ctx: &egui::Context, id: egui::Id) -> bool {
++pub fn popover_is_open(ctx: &egui::Context, id: egui::Id) -> bool {
+     managed_map(ctx).into_iter().any(|(entry, state)| entry == id && state.open)
+ }
+ 
+-pub(crate) fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) {
++pub fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) {
+     let now = ctx.input(|input| input.time);
+     let opener = opener.or_else(|| ctx.memory(|memory| memory.focused()));
+     ctx.data_mut(|data| {
+@@ -553,7 +553,7 @@ pub(crate) fn popover_open(ctx: &egui::Context, id: egui::Id, opener: Option<egu
+     record_active_popover(ctx, id, true);
+ }
+ 
+-pub(crate) fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
++pub fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
+     let now = ctx.input(|input| input.time);
+     let existing = managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).map(|(_, state)| state);
+     if let Some(state) = existing {
+@@ -574,7 +574,7 @@ pub(crate) fn forget_opener(ctx: &egui::Context, id: egui::Id) {
+     }
+ }
+ 
+-pub(crate) fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) -> bool {
++pub fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<egui::Id>) -> bool {
+     if popover_is_open(ctx, id) {
+         popover_close(ctx, id, true);
+         false
+@@ -584,7 +584,7 @@ pub(crate) fn popover_toggle(ctx: &egui::Context, id: egui::Id, opener: Option<e
+     }
+ }
+ 
+-pub(crate) fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
++pub fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
+     managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).and_then(|(_, state)| state.opener)
+ }
+ 
+@@ -596,7 +596,7 @@ pub(crate) fn any_popover_except(ctx: &egui::Context, except: Option<egui::Id>)
+     active(ctx).iter().any(|entry| Some(entry.id) != except) || managed_map(ctx).into_iter().any(|(id, state)| state.open && Some(id) != except)
+ }
+ 
+-pub(crate) fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
++pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
+     if enabled_ids.is_empty() {
+         return;
+     }
+@@ -742,7 +742,7 @@ fn tip_top(c: &ChromeStyle, anchor: egui::Rect, height: f32, viewport: egui::Rec
+     }
+ }
+ 
+-pub(crate) fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
++pub fn tooltip_origin(c: &ChromeStyle, anchor: egui::Rect, surface: Option<egui::Rect>, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
+     let edge = c.text_tooltip_edge;
+     if let Some(surface) = surface {
+         let top = (anchor.center().y - f32::midpoint(size.y, 0.0)).clamp(viewport.top() + edge, (viewport.bottom() - size.y - edge).max(viewport.top() + edge));
+@@ -763,14 +763,14 @@ pub(crate) fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &
+     text_tooltip_in(ctx, kit, id, text, anchor, None, compact);
+ }
+ 
+-pub(crate) fn title_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, title: egui::Rect) {
++pub fn title_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, title: egui::Rect) {
+     let c = &kit.c;
+     let viewport = ctx.content_rect();
+     let place = |size: Vec2| egui::pos2(tip_left(c, title.left(), size.x, viewport), tip_top(c, title, size.y, viewport, viewport.top() + c.text_tooltip_edge, true));
+     text_tooltip_placed(ctx, kit, id, text, false, place);
+ }
+ 
+-pub(crate) fn header_reading(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, chip: egui::Rect) {
++pub fn header_reading(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, chip: egui::Rect) {
+     let c = &kit.c;
+     let viewport = ctx.content_rect();
+     let place = |size: Vec2| egui::pos2(tip_left(c, chip.left() - c.popover_gap - size.x, size.x, viewport), (chip.center().y - f32::midpoint(size.y, 0.0)).max(viewport.top() + c.text_tooltip_edge));
+@@ -816,7 +816,7 @@ struct HoverSession {
+     pressed: bool,
+ }
+ 
+-pub(crate) fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
++pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
+     on_hover_tooltip_in(response, kit, text, compact, None)
+ }
+ 
+@@ -1151,7 +1151,7 @@ fn tone_ink(c: &ChromeStyle, tone: Tone) -> ColourRole {
+     }
+ }
+ 
+-fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect) -> Option<egui::Pos2> {
++pub fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect) -> Option<egui::Pos2> {
+     pointer.filter(|p| {
+         c.tooltip_align == scene_style::ChromeTooltipAlign::Cursor
+             && anchor.height() > anchor.width()
+@@ -1174,7 +1174,7 @@ fn beside_widget(c: &ChromeStyle, anchor: egui::Rect, within: egui::Rect, size:
+     }
+ }
+ 
+-pub(crate) fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, band: f32, size: Vec2, viewport: egui::Rect, beside: bool) -> egui::Pos2 {
++pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, band: f32, size: Vec2, viewport: egui::Rect, beside: bool) -> egui::Pos2 {
+     use scene_style::ChromeTooltipAlign;
+     let edge = c.text_tooltip_edge;
+     let header = anchor.top() < (within.top() + band).min(within.bottom());
+@@ -1240,7 +1240,7 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
+     egui::pos2(x, y)
+ }
+ 
+-fn outside_ring(c: &ChromeStyle, pointer: Option<egui::Pos2>, at: CardPlace, hole: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
++pub fn outside_ring(c: &ChromeStyle, pointer: Option<egui::Pos2>, at: CardPlace, hole: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
+     let named = at.anchor.width() > at.anchor.height() + c.control_stroke;
+     let hovered = match pointer.filter(|p| !named && at.within.contains(*p)) {
+         Some(p) => egui::Rect::from_pos(p).expand(c.tooltip_offset),
+diff --git a/crates/app-ui/src/frame/layout.rs b/crates/app-ui/src/frame/layout.rs
+index a74ef2b462..81c426340e 100644
+--- a/crates/app-ui/src/frame/layout.rs
++++ b/crates/app-ui/src/frame/layout.rs
+@@ -786,6 +786,20 @@ fn place(mut e: El, origin: (f32, f32), size: (f32, f32), zone: Zone, clip: Opti
+     if e.style.size.width == Dimension::auto() && e.style.position != Position::Absolute {
+         e.style.size.width = length(size.0);
+     }
++    let mut taped = String::new();
++    if crate::x2::on() {
++        fn tell(e: &El, parent: Option<usize>, count: &mut usize, out: &mut String) {
++            let at = *count;
++            *count += 1;
++            out.push_str(&format!("n {} {}\n", parent.map_or_else(|| "-".to_owned(), |parent| parent.to_string()), crate::x2::style(&e.style)));
++            for child in &e.children {
++                tell(child, Some(at), count, out);
++            }
++        }
++        let mut count = 0;
++        tell(&e, None, &mut count, &mut taped);
++        taped = format!("b {count} {} {} {} {}\n{taped}", crate::x2::bits(origin.0), crate::x2::bits(origin.1), crate::x2::bits(size.0), crate::x2::bits(size.1));
++    }
+     let mut tree: TaffyTree<()> = TaffyTree::new();
+     let mut flat = Vec::new();
+     let Some(root) = insert(&mut tree, e, zone, None, &mut flat) else { return Vec::new() };
+@@ -802,6 +816,15 @@ fn place(mut e: El, origin: (f32, f32), size: (f32, f32), zone: Zone, clip: Opti
+         items.push(Placed { kind: f.kind.clone(), rect, zone: f.zone, owner, parent: f.parent.map(|p| base + p), clip });
+         placed.push(base + at);
+     }
++    if !taped.is_empty() {
++        let mut record = taped.clone();
++        for item in &items[base..] {
++            let r = item.rect;
++            record.push_str(&format!("p {} {} {} {} -\n", crate::x2::bits(r.x0), crate::x2::bits(r.y0), crate::x2::bits(r.x1), crate::x2::bits(r.y1)));
++        }
++        record.push_str(".\n");
++        crate::x2::write(&record, &taped);
++    }
+     placed
+ }
+ 
+diff --git a/crates/app-ui/src/lib.rs b/crates/app-ui/src/lib.rs
+index 121ed2eaea..57d55c2474 100644
+--- a/crates/app-ui/src/lib.rs
++++ b/crates/app-ui/src/lib.rs
+@@ -29,6 +29,7 @@ pub mod theme_editor;
+ pub mod theme_library;
+ pub mod update_entry;
+ pub mod welcome;
++pub mod x2;
+ 
+ pub(crate) use app_base::{catalogue, groups, header, map, map_settings, missing, popout, shield_flag, style, table_choices};
+ pub(crate) mod dashboard {
+diff --git a/crates/app-ui/src/menu/controls.rs b/crates/app-ui/src/menu/controls.rs
+index c038fc17c9..a38ec1a3c3 100644
+--- a/crates/app-ui/src/menu/controls.rs
++++ b/crates/app-ui/src/menu/controls.rs
+@@ -517,7 +517,7 @@ impl Menu<'_> {
+         self.item_as(id, item)
+     }
+ 
+-    pub(crate) fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
++    pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
+         let spacing = self.kit.menu;
+         let c = self.kit.c;
+         let (shown, held) = match item.hint.filter(|hint| !hint.is_empty()) {
+@@ -774,7 +774,7 @@ impl Menu<'_> {
+         self.button_as(id, kind, size, None, label, true)
+     }
+ 
+-    pub(crate) fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
++    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+         self.button_held(id, kind, size, icon, label, Availability::held_if(!enabled, ""))
+     }
+ 
+diff --git a/crates/app-ui/src/menu/layout.rs b/crates/app-ui/src/menu/layout.rs
+index 45025c01d6..cc96ef5151 100644
+--- a/crates/app-ui/src/menu/layout.rs
++++ b/crates/app-ui/src/menu/layout.rs
+@@ -95,6 +95,23 @@ pub struct Bounds {
+     pub max: (f32, f32),
+ }
+ 
++thread_local! {
++    static ASKED: std::cell::RefCell<std::collections::BTreeMap<String, f32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
++}
++
++fn told(widths: &std::collections::BTreeMap<String, f32>) -> String {
++    widths.iter().map(|(text, width)| format!("d {} {}\n", crate::x2::bits(*width), crate::x2::escaped(text))).collect()
++}
++
++fn said(lines: Lines) -> String {
++    match lines {
++        Lines::One => "one".to_owned(),
++        Lines::Wrap(most) => format!("wrap {most}"),
++        Lines::Counts(most, _) => format!("counts {most}"),
++        Lines::Path => "path".to_owned(),
++    }
++}
++
+ pub struct Text<'a> {
+     pub tokens: &'a Tokens,
+     pub measure: &'a dyn TextMeasure,
+@@ -106,10 +123,33 @@ impl Text<'_> {
+     }
+ 
+     fn width(&self, text: &str, role: TypeRole) -> f32 {
+-        self.measure.width(text, &self.tokens.type_scale.get(role)).ceil()
++        let width = self.measure.width(text, &self.tokens.type_scale.get(role)).ceil();
++        if crate::x2::on() {
++            ASKED.with_borrow_mut(|asked| {
++                asked.insert(text.to_owned(), width);
++            });
++        }
++        width
+     }
+ 
+     pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32, most: usize, counts: bool) -> Vec<String> {
++        if !crate::x2::on() {
++            return self.wrapped(text, role, max_width, most, counts);
++        }
++        let outer = ASKED.take();
++        let lines = self.wrapped(text, role, max_width, most, counts);
++        let key = format!("w {} {most} {} {}\n", crate::x2::bits(max_width), u8::from(counts), crate::x2::escaped(text));
++        let mut record = format!("{key}{}", ASKED.with_borrow(told));
++        for line in &lines {
++            record.push_str(&format!("= {}\n", crate::x2::escaped(line)));
++        }
++        record.push_str(".\n");
++        crate::x2::write(&record, &format!("{key}{role:?}"));
++        ASKED.with_borrow_mut(|asked| asked.extend(outer));
++        lines
++    }
++
++    fn wrapped(&self, text: &str, role: TypeRole, max_width: f32, most: usize, counts: bool) -> Vec<String> {
+         let mut lines: Vec<String> = Vec::new();
+         for paragraph in text.split('\n') {
+             let mut line = String::new();
+@@ -136,7 +176,7 @@ impl Text<'_> {
+         lines
+     }
+ 
+-    pub(crate) fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
++    pub fn path_lines<'a>(&self, path: &'a str, role: TypeRole, room: f32) -> Vec<&'a str> {
+         let mut lines = Vec::new();
+         let mut start = 0;
+         let mut end = 0;
+@@ -163,7 +203,15 @@ impl Text<'_> {
+ 
+     fn mono(&self, text: &str, wrap: bool, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
+         let style = &self.tokens.diagnostics;
+-        let measure = |line: &str| self.measure.width(line, style).ceil();
++        let measure = |line: &str| {
++            let width = self.measure.width(line, style).ceil();
++            if crate::x2::on() {
++                ASKED.with_borrow_mut(|asked| {
++                    asked.insert(line.to_owned(), width);
++                });
++            }
++            width
++        };
+         let widest = text.split('\n').map(measure).fold(0.0, f32::max);
+         let room = match available.width {
+             AvailableSpace::Definite(w) => w,
+@@ -265,13 +313,24 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
+         let _ = tree.set_style(root, style);
+     }
+     let available = Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent };
++    let taping = crate::x2::on();
++    let mut questions = String::new();
++    let _ = ASKED.take();
+     let measured = tree.compute_layout_with_measure(root, available, |inputs, _, context, style| {
+         let at = context.map(|at| *at);
+-        taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
+-            Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
+-            Some(Kind::Mono { text: words, wrap, .. }) => text.mono(words, *wrap, known, available),
+-            Some(Kind::Fading { text: words, role, .. }) => text.size(words, *role, crate::menu::Lines::One, known, available, 0.0),
+-            _ => Size::ZERO,
++        taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| {
++            let size = match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
++                Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
++                Some(Kind::Mono { text: words, wrap, .. }) => text.mono(words, *wrap, known, available),
++                Some(Kind::Fading { text: words, role, .. }) => text.size(words, *role, crate::menu::Lines::One, known, available, 0.0),
++                _ => Size::ZERO,
++            };
++            if taping && let Some(at) = at {
++                use crate::x2::{bits, known as known_bits, space};
++                questions.push_str(&format!("q {at} {} {} {} {} {} {}\n", known_bits(known.width), known_bits(known.height), space(available.width), space(available.height), bits(size.width), bits(size.height)));
++                questions.push_str(&told(&ASKED.take()));
++            }
++            size
+         })
+     });
+     if measured.is_err() {
+@@ -320,5 +379,33 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
+         laid.items.push(Placed { key: node.key, kind: node.kind.clone(), rect, clip });
+     }
+     laid.size = laid.items.first().map_or((0.0, 0.0), |root| (root.rect.width(), root.rect.height()));
++    if taping {
++        use crate::x2::{bits, escaped};
++        use std::fmt::Write as _;
++        let mut given = format!("m {} {} {} {} {}\n", nodes.len(), crate::x2::known(bounds.width), bits(bounds.min_width), bits(bounds.max.0), bits(bounds.max.1));
++        for node in nodes {
++            let parent = node.parent.map_or_else(|| "-".to_owned(), |parent| parent.to_string());
++            let _ = writeln!(given, "n {parent} {}", crate::x2::style(&node.style));
++            let _ = match &node.kind {
++                Kind::Text { text: words, role, lines, .. } => writeln!(given, "t {} {} {}", said(*lines), bits(text.line_height(*role)), escaped(words)),
++                Kind::Fading { text: words, role, .. } => writeln!(given, "t fading {} {}", bits(text.line_height(*role)), escaped(words)),
++                Kind::Mono { text: words, wrap, .. } => writeln!(given, "t mono{} {} {}", u8::from(*wrap), bits(text.tokens.diagnostics.line_height), escaped(words)),
++                Kind::Scroll { id } => writeln!(given, "s {} {}", bits(offsets(*id)), bits(offsets(across_id(*id)))),
++                Kind::Span { .. } | Kind::Line(_) => writeln!(given, "c"),
++                Kind::Hit { id, .. } => writeln!(given, "h {:016x}", id.value()),
++                _ => Ok(()),
++            };
++        }
++        let mut record = format!("{given}{questions}");
++        let edges = |r: Rect| format!("{} {} {} {}", bits(r.x0), bits(r.y0), bits(r.x1), bits(r.y1));
++        for item in &laid.items {
++            let _ = writeln!(record, "p {} {}", edges(item.rect), item.clip.map_or_else(|| "-".to_owned(), edges));
++        }
++        for s in &laid.scrolls {
++            let _ = writeln!(record, "v {} {} {} {} {}", edges(s.view), bits(s.content), bits(s.offset), bits(s.across), bits(s.offset_across));
++        }
++        record.push_str(".\n");
++        crate::x2::write(&record, &given);
++    }
+     laid
+ }
+diff --git a/crates/app-ui/src/x2.rs b/crates/app-ui/src/x2.rs
+new file mode 100644
+index 0000000000..51ea08396f
+--- /dev/null
++++ b/crates/app-ui/src/x2.rs
+@@ -0,0 +1,182 @@
++use std::fmt::Write as _;
++use std::hash::{Hash as _, Hasher as _};
++
++pub use app_base::x2::*;
++use taffy::prelude::*;
++
++fn dimension(d: Dimension) -> String {
++    if d.is_auto() {
++        return "a".to_owned();
++    }
++    let whole = d.resolve_or_zero(Some(1.0));
++    let double = d.resolve_or_zero(Some(2.0));
++    if whole == double { format!("p{}", bits(whole)) } else { format!("s{}", bits(whole)) }
++}
++
++fn length_auto(d: LengthPercentageAuto) -> String {
++    match (d.resolve_to_option(1.0, |_, _| 0.0), d.resolve_to_option(2.0, |_, _| 0.0)) {
++        (Some(whole), Some(double)) if whole == double => format!("p{}", bits(whole)),
++        (Some(whole), _) => format!("s{}", bits(whole)),
++        _ => "a".to_owned(),
++    }
++}
++
++trait Resolved {
++    fn resolve_or_zero(self, whole: Option<f32>) -> f32;
++}
++
++impl Resolved for Dimension {
++    fn resolve_or_zero(self, whole: Option<f32>) -> f32 {
++        taffy::util::ResolveOrZero::resolve_or_zero(self, whole, |_, _| 0.0)
++    }
++}
++
++impl Resolved for LengthPercentage {
++    fn resolve_or_zero(self, whole: Option<f32>) -> f32 {
++        taffy::util::ResolveOrZero::resolve_or_zero(self, whole, |_, _| 0.0)
++    }
++}
++
++fn align(a: AlignItems) -> char {
++    match a {
++        AlignItems::NORMAL | AlignItems::STRETCH => 's',
++        AlignItems::FLEX_START | AlignItems::START => 'b',
++        AlignItems::FLEX_END | AlignItems::END => 'e',
++        AlignItems::CENTER => 'm',
++        AlignItems::BASELINE => 'l',
++        _ => panic!("an alignment nobody used before"),
++    }
++}
++
++fn overflow(o: taffy::Overflow) -> char {
++    match o {
++        taffy::Overflow::Visible => 'v',
++        taffy::Overflow::Clip => 'c',
++        taffy::Overflow::Scroll => 's',
++        taffy::Overflow::Hidden => panic!("hidden overflow is new"),
++    }
++}
++
++pub fn style(s: &Style) -> String {
++    assert!(s.display == Display::Flex, "only flex boxes are used");
++    assert!(s.scrollbar_width == 0.0 && s.aspect_ratio.is_none() && s.align_content == AlignContent::NORMAL && s.justify_self.is_none(), "a property nobody used before");
++    assert!(s.border == taffy::Rect::zero() && s.box_sizing == taffy::BoxSizing::BorderBox, "borders are new");
++    let mut out = String::new();
++    out.push(match s.flex_direction {
++        FlexDirection::Row => 'r',
++        FlexDirection::Column => 'c',
++        _ => panic!("reversed rows are new"),
++    });
++    out.push(match s.flex_wrap {
++        FlexWrap::NoWrap => '-',
++        FlexWrap::Wrap => 'w',
++        _ => panic!("reversed lines are new"),
++    });
++    out.push(align(s.align_items));
++    out.push(s.align_self.map_or('-', align));
++    out.push(match s.justify_content {
++        JustifyContent::NORMAL | JustifyContent::FLEX_START | JustifyContent::START | JustifyContent::STRETCH => 'b',
++        JustifyContent::FLEX_END | JustifyContent::END => 'e',
++        JustifyContent::CENTER => 'm',
++        JustifyContent::SPACE_BETWEEN => 't',
++        _ => panic!("a justification nobody used before"),
++    });
++    out.push(match s.position {
++        Position::Static => 'f',
++        Position::Relative => 'h',
++        Position::Absolute => 'l',
++        _ => panic!("a position nobody used before"),
++    });
++    out.push(overflow(s.overflow.x));
++    out.push(overflow(s.overflow.y));
++    for edge in [s.inset.left, s.inset.right, s.inset.top, s.inset.bottom, s.margin.left, s.margin.right, s.margin.top, s.margin.bottom] {
++        let _ = write!(out, " {}", length_auto(edge));
++    }
++    for edge in [s.padding.left, s.padding.right, s.padding.top, s.padding.bottom] {
++        let _ = write!(out, " {}", bits(edge.resolve_or_zero(Some(1.0))));
++    }
++    let _ = write!(out, " {} {}", dimension(s.size.width), dimension(s.size.height));
++    for d in [s.min_size.width, s.min_size.height, s.max_size.width, s.max_size.height] {
++        let _ = write!(out, " {}", length_auto(d));
++    }
++    let _ = write!(out, " {} {} {} {} {}", bits(s.gap.width.resolve_or_zero(Some(1.0))), bits(s.gap.height.resolve_or_zero(Some(1.0))), bits(s.flex_grow), bits(s.flex_shrink), dimension(s.flex_basis));
++    out
++}
++
++pub fn known(v: Option<f32>) -> String {
++    v.map_or_else(|| "-".to_owned(), bits)
++}
++
++pub fn space(v: AvailableSpace) -> String {
++    match v {
++        AvailableSpace::Definite(v) => bits(v),
++        AvailableSpace::MinContent => "least".to_owned(),
++        AvailableSpace::MaxContent => "most".to_owned(),
++    }
++}
++
++pub fn widgets(ctx: &egui::Context) -> String {
++    let order: Vec<egui::LayerId> = ctx.memory(|memory| memory.layer_ids().collect());
++    let mut out = String::new();
++    ctx.viewport(|viewport| {
++        let mut layers: Vec<(&egui::LayerId, &[egui::WidgetRect])> = viewport.prev_pass.widgets.layers().filter(|(_, list)| !list.is_empty()).collect();
++        layers.sort_by_key(|(layer, _)| (layer.order, order.iter().position(|held| held == *layer)));
++        for (layer, list) in layers {
++            let _ = writeln!(out, "l {:016x} {} {}", layer.id.value(), layer.order as u8, list.len());
++            for w in list {
++                let r = w.interact_rect;
++                let _ = writeln!(out, "i {:016x} {} {} {} {} {} {} {} {} {} {}", w.id.value(), bits(r.min.x), bits(r.min.y), bits(r.max.x), bits(r.max.y), u8::from(w.sense.senses_click()) | u8::from(w.sense.senses_drag()) << 1 | u8::from(w.sense.is_focusable()) << 2, u8::from(w.enabled), bits(w.rect.min.x), bits(w.rect.min.y), bits(w.rect.max.x), bits(w.rect.max.y));
++            }
++        }
++    });
++    let above: Vec<String> = ctx.memory(|memory| memory.layer_ids().filter(|layer| memory.areas().visible_last_frame(layer)).map(|layer| format!("{:016x}", layer.id.value())).collect());
++    let _ = writeln!(out, "a {}", above.join(" "));
++    out
++}
++
++#[derive(Clone)]
++pub struct Before {
++    widgets: String,
++    ids: Vec<egui::Id>,
++    focused: Option<egui::Id>,
++}
++
++pub fn before(ctx: &egui::Context) -> Option<Before> {
++    let ids = |ctx: &egui::Context| ctx.viewport(|viewport| viewport.prev_pass.widgets.layers().flat_map(|(_, list)| list.iter().map(|w| w.id)).collect::<Vec<_>>());
++    on().then(|| Before { widgets: widgets(ctx), ids: ids(ctx), focused: ctx.memory(|memory| memory.focused()) })
++}
++
++pub fn flags(r: &egui::Response) -> u32 {
++    use egui::PointerButton as B;
++    let all = [
++        r.hovered(), r.contains_pointer(), r.is_pointer_button_down_on(), r.clicked_by(B::Primary), r.clicked_by(B::Secondary), r.clicked_by(B::Middle), r.double_clicked(), r.triple_clicked(), r.drag_started(), r.dragged(), r.drag_stopped(), r.long_touched(), r.clicked() && !r.clicked_by(B::Primary),
++    ];
++    all.iter().enumerate().fold(0, |sum, (at, on)| sum | u32::from(*on) << at)
++}
++
++pub fn after(ctx: &egui::Context, before: Option<Before>, events: &[egui::Event], time: f64) {
++    let Some(before) = before else { return };
++    let mut out = String::new();
++    let _ = writeln!(out, "f {:016x} {}", time.to_bits(), events.len());
++    let mut hasher = std::hash::DefaultHasher::new();
++    before.widgets.hash(&mut hasher);
++    if app_base::x2::same_places(hasher.finish()) {
++        out.push_str("=\n");
++    } else {
++        out.push_str(&before.widgets);
++    }
++    for e in events {
++        event(&mut out, e);
++    }
++    for id in before.ids.iter().copied() {
++        if let Some(response) = ctx.read_response(id) {
++            let flags = flags(&response);
++            if flags != 0 {
++                let _ = writeln!(out, "r {:016x} {flags:03x}", id.value());
++            }
++        }
++    }
++    let name = |id: Option<egui::Id>| id.map_or_else(|| "-".to_owned(), |id| format!("{:016x}", id.value()));
++    let _ = writeln!(out, "o {} {}", name(before.focused), name(ctx.memory(|memory| memory.focused())));
++    raw(&out);
++}
+diff --git a/crates/scene-marks/src/semantics.rs b/crates/scene-marks/src/semantics.rs
+index 9f36708e40..e8d12399dd 100644
+--- a/crates/scene-marks/src/semantics.rs
++++ b/crates/scene-marks/src/semantics.rs
+@@ -6,7 +6,7 @@ pub(crate) const CLOCK: i32 = i32::MIN;
+ pub struct NodeId(pub u32, pub(crate) u32);
+ 
+ impl NodeId {
+-    pub(crate) fn listed(index: u32) -> Self {
++    pub fn listed(index: u32) -> Self {
+         NodeId(index, u32::MAX)
+     }
+ }

@@ -1,4 +1,5 @@
-/// The list of all views, by family. A family adds its own case and one arm in each function; a new view of a family changes nothing here.
+/// The list of all views, by family. A family adds its own case, one line in `every_view` and one arm in each function; a new view of a
+/// family changes nothing here. The campaign map is a widget of its own (`dash.kinds.MAP`) and stands not here.
 namespace views.all
 
 @derive(Copy, Eq)
@@ -6,11 +7,13 @@ pub enum View {
     Shared(views.shared.SharedView)
 }
 
+/// All of them, family by family. `Views` has them in their order.
 pub fn every_view() -> Vec<View> {
     let all: Vec<View> = []
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
+/// What the view says of itself. It is made at each call: ask `Views` for it.
 pub fn View.sheet(view: View) -> views.shared.Sheet {
     match view {
         .Shared(own) => own.sheet()
@@ -28,11 +31,8 @@ pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Gro
         .Shared(own) => own.make(options, on, mut work)?
     }
 }
-/// The view that a page names, or nothing when the app has it no longer.
-pub fn view_of(reference: settings.pages.ViewRef) -> Option<View> {
-    for view in every_view() {
-        let sheet = view.sheet()
-        if sheet.kind == reference.kind && sheet.view == reference.view { return .Some(view) }
-    }
-    .None
-}
+/// Why an option, or one choice of it, does nothing with what else is chosen, in the words of the menu. `value_of`: what another option
+/// holds, a switch as `on` or `off`. A family that greys something out adds a line for it:
+///
+///     if views.production.greyed(kind, option, choice, value_of) is .Some(why) { return .Some(why) }
+pub fn greyed(_kind: str, _option: str, _choice: Option<str>, _value_of: str -> Option<str>) -> Option<str> { .None }
