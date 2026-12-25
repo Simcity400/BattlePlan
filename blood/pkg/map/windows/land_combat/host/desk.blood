@@ -41,6 +41,8 @@ pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk 
 struct Known {
     definitions: map.windows.land_combat.texts.Definitions
     commanders: Result<map.windows.land_combat.texts.Commanders, str>
+    /// Whether the commanders are missing only because the still map did not have them yet.
+    awaits_commanders: bool = false
     /// The medals of divisions, read when the first card of one asks.
     medals: Result<content.military.unit_medals.Medals, str>
     has_medals: bool = false

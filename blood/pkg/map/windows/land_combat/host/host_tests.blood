@@ -24,9 +24,10 @@ priv fn bind_example(mut out: Bindings, desk: Desk, mut speech: Speech, province
 }
 
 /// A picture of the map with a window open, as M23 makes it.
-priv fn show_example(mut window: CombatWindow, move read: Vec<WindowHour>, now: WindowPicture, defines: map.gui.sprites.TooltipDefines, mut walk: map.gui.files.Walk, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> str needs { sys.maths.C, sys.maths.C64 } {
+priv fn show_example(mut window: CombatWindow, move read: Vec<WindowHour>, now: WindowPicture, defines: map.gui.sprites.TooltipDefines, mut walk: map.gui.files.Walk, world: map.world.World, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> str needs { sys.maths.C, sys.maths.C64 } {
     for made in move read { window.offer(move made) }
     let on_screen = OnScreen { at: record.file.RunHour { run: 0, hour: 24 }, seek: 1 }
+    if window.ask(.Recorded, true, false) is .Some(_) && window.wants(on_screen, world) { return "a job for the thread that reads" }
     if window.show(.Some(on_screen)) is .Kept | .Fresh {
         let _ = window.present(now, mut walk)
         window.paint(3, 0, art, mut batch)
@@ -72,7 +73,7 @@ test "windows, pictures and buttons are written like this" {
             let window = CombatWindow.new()
             window.open(.Land(7), .Some([400.0, 300.0]))
             assert window.ask(.Recorded, true, false) is .Some(_)
-            assert show_example(mut window, [], sys.missing(), sys.missing(), mut walk, sys.missing(), mut batch) == ""
+            assert show_example(mut window, [], sys.missing(), sys.missing(), mut walk, sys.missing(), sys.missing(), mut batch) == ""
             let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
             let place: Option<Option<[f32; 4]>> = try button_example(sys.missing(), sys.missing(), mut walk, mut batch, mut refused)
             assert place is .Some(.Some(_))

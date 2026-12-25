@@ -167,6 +167,26 @@ test "an hour stands for all in which nothing changed, and is replaced when it i
     assert window.show(.Some(OnScreen { at: record.file.RunHour { run: 0, hour: 8 }, seek: 2 })) == .Loading && window.show(on_screen(9)) == .Loading
 }
 
+test "a window that was read before all pictures were there is read once more when they are" {
+    let window = CombatWindow.new()
+    window.open(.State(3), .None)
+    let ask = asked(mut window)?
+    let (few, all) = (StillStamp { parts: 2, art: 1 }, StillStamp { parts: 2, art: 4 })
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    assert window.lacks(now, few)
+    let early = read_for(ask, 5, 9, shown("Early", []))
+    early.still = few
+    window.offer(early)
+    assert !window.lacks(now, few) && window.show(.Some(now)) == .Fresh && !window.lacks(now, few) && window.lacks(now, all)
+    let late = read_for(ask, 5, 9, shown("Late", []))
+    late.still = all
+    window.offer(late)
+    // The first one stands for hour 6 too, but the second has the pictures.
+    assert !window.lacks(now, all) && window.show(on_screen(6)) == .Fresh && window.title() == .Some("Late") && window.show(on_screen(7)) == .Kept
+    // Parts that arrive count before pictures: with a new part these are counted from the start.
+    assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
+}
+
 test "a land battle that the country is not told of is read and not shown" {
     let window = CombatWindow.new()
     window.open(.Land(7), .None)

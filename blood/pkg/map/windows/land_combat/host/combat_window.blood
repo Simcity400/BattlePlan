@@ -119,9 +119,9 @@ pub struct CombatWindow {
 /// All that a picture of the window depends on besides its clocks and the pointer.
 @derive(Copy, Eq)
 struct LaidAs { version: u64, art_stamp: u64, flag_stamp: u64, hovers: bool, offset: [i32; 2], text: TextScale, tactics_open: bool, tactics_position: Option<[f32; 2]> }
-/// What tells whether it has to be painted anew: the layouts, where they stand, and the scale. None: the list of tactics is closed.
+/// What tells whether it has to be painted anew: the layouts, where they stand, the scale, and the version of the contents whose chart lies over the window, 0 without a chart. None: the list of tactics is closed.
 @derive(Copy, Eq)
-struct PaintedAs { root: Option<(u64, [i32; 2])>, zoom: Option<map.gui.sprites.Zoom>, popup: Option<(u64, [i32; 2])> }
+struct PaintedAs { root: Option<(u64, [i32; 2])>, zoom: Option<map.gui.sprites.Zoom>, chart: u64, popup: Option<(u64, [i32; 2])> }
 /// An answer for an hour: whose ask it was, and whether the window is shown.
 struct Answer {
     ask: WindowAsk
@@ -132,6 +132,7 @@ struct Answer {
     is_shown: bool
     /// What a person should know about it, or why nothing is shown.
     note: Option<str>
+    still: StillStamp
 }
 /// The contents of an hour.
 struct Filled { ask: WindowAsk, at: record.file.RunHour, viewer: u32, bindings: Bindings }
@@ -278,6 +279,15 @@ pub fn CombatWindow.ask(mut own: CombatWindow, country: map.layers.run.Country, 
     }
     .Some(own.asked[0].clone())
 }
+/// Whether that has to be read for the hour on the screen. Call `ask` before it. False: what was read stands for the hour, so whoever goes on asking until nothing is missing comes to an end.
+///
+/// A window calls missing what the still map did not have yet when it was read, such as portraits. It is read again when more has arrived.
+pub fn CombatWindow.wants(own: CombatWindow, now: OnScreen, world: map.world.World) -> bool { own.lacks(now, StillStamp.of(world)) }
+fn CombatWindow.lacks(own: CombatWindow, now: OnScreen, still: StillStamp) -> bool {
+    if own.selection is .None { return false }
+    let is_read = own.pending.any({ made => own.is_asked(made.ask) && made.seek == now.seek && made.at.run == now.at.run && (made.at == now.at || made.held.holds(now.at.hour)) && !made.still.is_behind(still) })
+    !is_read && !(own.stands_for(now) && !own.answer[0].still.is_behind(still))
+}
 /// Takes what was read. Hours of another ask or from before a jump are dropped, the others wait until they are shown.
 pub fn CombatWindow.offer(mut own: CombatWindow, move made: WindowHour) {
     let (at, seek) = (made.at, made.seek)
@@ -306,7 +316,9 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
         if made.at.hour >= now.at.hour || stands { kept.push(made) }
     }
     own.pending = kept
-    if exact is .None && own.stands_for(now) {
+    // Unless the other one was read with pictures that this one lacked.
+    let is_fuller = if other is .Some(at) && !own.answer.is_empty() { own.answer[0].still.is_behind(own.pending[at].still) } else { false }
+    if exact is .None && !is_fuller && own.stands_for(now) {
         own.is_loading = false
         return .Kept
     }
@@ -327,7 +339,7 @@ priv fn CombatWindow.stands_for(own: CombatWindow, now: OnScreen) -> bool {
 }
 /// Takes an hour in. False: the window closed.
 priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool {
-    let WindowHour { ask, at, seek, held, read, air, viewer } = move made
+    let WindowHour { ask, at, seek, held, read, air, viewer, still } = move made
     if air is .Some(told) {
         own.air.mission_groups = told.mission_groups.clone()
         if told.enemy is .Some(enemy) {
@@ -335,7 +347,7 @@ priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool 
             own.air.initial_side = false
         }
     }
-    let now = Answer { ask, at, seek, held, viewer, is_shown: false, note: .None }
+    let now = Answer { ask, at, seek, held, viewer, is_shown: false, note: .None, still }
     let goes_on = !own.answer.is_empty() && lasts(own.answer[0].ask, own.answer[0].at, own.answer[0].viewer, now)
     if now.ask.selection is .NavalResult(_) && !goes_on {
         own.details = false
@@ -465,6 +477,7 @@ pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk:
     own.is_drawn = true
     let painted = PaintedAs {
         root: if own.root[0].is_drawn && !is_unfitted { .Some((own.root[0].revision, own.root[0].position())) } else { .None }, zoom: own.zoom
+        chart: if own.filled[0].bindings.air_chart.is_empty() { 0 } else { own.version }
         popup: if own.popup.len() > 0 && own.popup[0].is_drawn { .Some((own.popup[0].revision, own.popup[0].position())) } else { .None }
     }
     let is_new = own.painted != .Some(painted)
@@ -570,12 +583,14 @@ const TACTICS_GRID: str = "tactics_list_container/tactics_list_gridbox"
 priv fn CombatWindow.settle_window(mut own: CombatWindow, now: WindowPicture, is_drawable: bool) {
     let scale = own.fitting() ?? own.text.scale
     let corner = own.corner(scale)
-    let at = own.root[0].root.instance.position()
+    let (at, before) = (own.root[0].root.instance.position(), own.root[0].position())
     own.root[0].moved = [corner[0].wrapping_sub(at[0]), corner[1].wrapping_sub(at[1])]
     own.root[0].hang()
     let size = own.root[0].size()
     own.drawn.rect = [corner[0].to_f32(), corner[1].to_f32(), size[0].to_f32(), size[1].to_f32()]
     own.drawn.take_clicks(own.root[0])
+    // They were noted before the window moved here, and count only where the buttons lie now.
+    own.drawn.move_clicks([corner[0].wrapping_sub(before[0]).to_f32(), corner[1].wrapping_sub(before[1]).to_f32()])
     if is_drawable { own.drawn.take_window(own.root[0], false, now.hovers) }
     own.drawn.sprites = own.root[0].sprites
     if scale != 1.0f32 {

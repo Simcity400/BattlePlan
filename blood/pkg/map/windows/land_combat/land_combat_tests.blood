@@ -124,10 +124,18 @@ test "a commander shows the portrait of his role, or the first that he has" {
     assert portrait_of(own, 2)?.name == "GFX_admiral" && portrait_of(own, 3)?.name == "GFX_spy" && portrait_of(own, 0)?.name == "GFX_admiral"
 }
 
+test "the roles of a character are looked for under all of his number" {
+    let (small, large) = (advisor_key(5), advisor_key(0x0100_0005))
+    assert small.high == 0 && large.high == 1 && small.low == large.low && small.low >> 40 == 5
+}
+
 test "a tactic of the files is known by its number and its name, and what it does is told in the colours of whoever uses it" {
     let rules = TacticRules { is_active: true, for_attacker: true, trigger: [], base: [], phase: -1, display_phase: -1, effects: TacticEffects { attacker: 5_000, defender: -5_000, ..TacticEffects.default() }, countered_by: [], only_for: .None, picture: .Ok("combat_tactic:one") }
     let book = TacticBook { phases: [], tactics: [Tactic { id: 1, token: std.bytes.of_str("one"), rules: .Ok(rules) }], unsettled: .None }
     assert book.effects(1, "one")?.attacker == 5_000 && book.named("one")? == 1 && book.named("two")? == 0 && book.picture(1, "one")? == "combat_tactic:one"
+    // A condition asks for a tactic as the recording spells it; one in other capitals is none of the files'.
+    let named = book.battle_words([std.bytes.of_str("one"), std.bytes.of_str("ONE")])
+    assert named.tactics.get_cloned(std.bytes.of_str("one")) == .Some(std.bytes.of_str("one")) && named.tactics.get_cloned(std.bytes.of_str("ONE")) == .Some(std.bytes.of_str("nullCombatTactic"))
     let other = try book.effects(1, "two")
     assert other is .Err(refusal) && refusal.why == "recorded tactic id 1 is two, but the content's tactic 1 is one"
     let past = try book.effects(2, "two")

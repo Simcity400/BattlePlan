@@ -52,6 +52,7 @@ fn Drawn.empty(mut drawn: Drawn) {
 }
 /// Takes the clicks on a window's own buttons. Its rows have none that anybody asks for.
 fn Drawn.take_clicks(mut drawn: Drawn, window: BoundWindow) { for click in window.clicks { if click.row is .None { drawn.clicks.push(click.clone()) } } }
+fn Drawn.move_clicks(mut drawn: Drawn, by: [f32; 2]) { for own in mut drawn.clicks { own.rect = [own.rect[0] + by[0], own.rect[1] + by[1], own.rect[2], own.rect[3]] } }
 /// Notes what lies where in a window: the buttons that its code knows by their names, what scrolls, and its hovers (Rust: `controls`, `append_hovers`).
 fn Drawn.take_window(mut drawn: Drawn, window: BoundWindow, is_popup: bool, takes_hovers: bool) {
     let .Some(layout) = window.layout() else { return }

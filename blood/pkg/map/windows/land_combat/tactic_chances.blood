@@ -6,15 +6,13 @@ namespace map.windows.land_combat
 struct Candidate { id: i32, unlock: u32, token: Vec<u8> }
 
 /// The tactics of the files in their order. Refused as a whole where one of them has no word, for then all numbers may stand for others.
-fn Land.candidates(land: Land) -> Vec<Candidate> fails { content.Refused } {
-    let book: view TacticBook = land.part.tactics
-    let spelled = tactic_words(land)
+fn TacticBook.candidates(book: TacticBook, spelled: TacticWords) -> Vec<Candidate> fails { content.Refused } {
     let out: Vec<Candidate> = Vec.with_capacity(book.tactics.len())
     for at in 0..book.tactics.len() {
         let own: view Tactic = book.tactics[at]
         let name = std.text.from_utf8_lossy(own.token)
         if own.id.to_u64() != at + 1 { fail content.Refused { why: "tactic $name has ID ${own.id} at registry position ${at + 1}" } }
-        let words = spelled.get_cloned(content.parser.lower(own.token)) ?? []
+        let words = spelled.numbers.get_cloned(content.parser.lower(own.token)) ?? []
         if words.is_empty() { fail content.Refused { why: "native unlock token for tactic $name is absent from the lexical dictionary" } }
         if words[0] == 0 { fail content.Refused { why: "native unlock token for tactic $name is the invalid token 0" } }
         if words.len() > 1 { fail content.Refused { why: "native unlock token for tactic $name is ambiguous: tokens ${words[0]} and ${words[1]} both spell it" } }
@@ -22,14 +20,27 @@ fn Land.candidates(land: Land) -> Vec<Candidate> fails { content.Refused } {
     }
     out
 }
-/// The numbers of the recording's words that spell a tactic, by its name in small letters. One walk over all words, and only those that are looked for are kept.
-priv fn tactic_words(land: Land) -> Map<Vec<u8>, Vec<u32>> {
-    let out: Map<Vec<u8>, Vec<u32>> = Map.new()
+/// The recording's words that the files' tactics and their conditions name, in any capitals.
+struct TacticWords {
+    /// The numbers of the words that spell a tactic, by its name in small letters.
+    numbers: Map<Vec<u8>, Vec<u32>>
+    /// The words that a condition asks for with `has_tactic`, as the recording spells them.
+    asked: Vec<Vec<u8>>
+}
+/// One walk over all words, and only those that are looked for are kept.
+fn Land.tactic_words(land: Land) -> TacticWords {
+    let out = TacticWords { numbers: Map.new(), asked: [] }
+    let operands: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     let longest: u64 = 0
     for own in land.part.tactics.tactics {
-        out.insert(content.parser.lower(own.token), [])
+        out.numbers.insert(content.parser.lower(own.token), [])
         longest = std.num.max(longest, own.token.len())
+        match own.rules {
+            .Ok(rules) => add_operands(rules.trigger, mut operands)
+            .Err(_) => ()
+        }
     }
+    operands.for_each { word => longest = std.num.max(longest, word.len()) }
     let .Some(held) = land.frame().table(.LexicalTokens) else { return out }
     let read = try held.loose_column(land.frame().hour, "literal")
     let .Ok(literals) = read else { return out }
@@ -37,10 +48,30 @@ priv fn tactic_words(land: Land) -> Map<Vec<u8>, Vec<u32>> {
         let word = literals.bytes(at)
         if word.is_empty() || word.len() > longest { continue }
         let key = content.parser.lower(word)
-        if out.get_view(key) is .None { continue }
-        let numbers = out.get_cloned(key) ?? []
+        if operands.contains(key) { out.asked.push(word.to_vec()) }
+        if out.numbers.get_view(key) is .None { continue }
+        let numbers = out.numbers.get_cloned(key) ?? []
         numbers.push(literals.keys()[at].low.to_u32())
-        out.insert(key, numbers)
+        out.numbers.insert(key, numbers)
+    }
+    out
+}
+/// The tactics that conditions ask for, in small letters.
+fn add_operands(items: [content.parser.Item], mut words: std.BTreeSet<Vec<u8>>) {
+    for item in items {
+        if item.value.items() is .Some(inner) { add_operands(inner, mut words) } else if item.keyword_is("has_tactic") && item.value.scalar() is .Some(word) {
+            let _ = words.insert(content.parser.lower(content.parser.c_string(word)))
+        }
+    }
+}
+/// The names of phases and tactics for the conditions, which name a tactic as the recording spells it: `asked` holds those spellings. A word that is no tactic stands for the one without a name, as in the game.
+fn TacticBook.battle_words(book: TacticBook, asked: [Vec<u8>]) -> script.texts.BattleWords {
+    let out = script.texts.BattleWords { phases: book.phases.clone(), tactics: Map.new(), no_tactic: "trigger has_tactic names a tactic that the conditions of the files do not" }
+    for word in asked {
+        match (try book.named(word)) {
+            .Ok(id) => { out.tactics.insert(word.clone(), if id == 0 { std.bytes.of_str(NULL_TACTIC) } else { word.clone() }) }
+            .Err(refusal) => { out.no_tactic = refusal.why.clone() }
+        }
     }
     out
 }
@@ -59,6 +90,8 @@ struct TacticKit {
     /// The world of the scripts with this battle in it, or why there is none.
     given: Option<script.triggers.Given>
     no_world: view str
+    /// What the texts of the conditions call phases and tactics.
+    names: view script.texts.BattleWords
 }
 
 /// How the scripts see the side (Rust: the triggers of `Context`).

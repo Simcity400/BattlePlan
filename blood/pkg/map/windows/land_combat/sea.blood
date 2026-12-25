@@ -250,7 +250,7 @@ priv fn bind_sea_hovers(mut out: map.windows.land_combat.host.Bindings, desk: ma
     let story = counted(mut out, "Naval combat $id delayed progress hover is omitted: ", try words.say("COMBAT_PROGRESS_DESC", []))
     for part in ["progress_attacker", "progress_defender"] { out.values.set_hover("header_container/$part", balance, story) }
     for wing in ["left", "right"] {
-        let text = counted(mut out, "Naval combat $id $wing anti-air hover is omitted: ", try words.say("COMBAT_STAT_ANTI_AIR", []))
+        let text = counted(mut out, "Naval combat $id $wing anti-air hover is omitted: ", try words.say("combat_stat_anti_air", []))
         for part in ["stat_anti_air", "stat_anti_air_bg"] { out.values.set_hover("header_container/${wing}_wnd/$part", text, .None) }
     }
     if detail is .Some(battle) {

@@ -39,7 +39,14 @@ pub struct WindowHour {
     air: Option<AirRead> = .None
     /// The slot of the country that looked.
     viewer: u32 = 0
+    still: StillStamp = StillStamp {}
 }
+/// How far the still map had come when a window was read: what arrives later the window calls missing. It never goes back.
+@derive(Copy, Eq)
+struct StillStamp { parts: u64 = 0, art: u64 = 0 }
+fn StillStamp.of(world: map.world.World) -> StillStamp { StillStamp { parts: world.version(), art: match (try world.sprites()) { .Ok(sprites) => sprites.art.version, .Err(_) => 0 } } }
+/// Whether more was there at the other one.
+fn StillStamp.is_behind(own: StillStamp, other: StillStamp) -> bool { own.parts < other.parts || own.parts == other.parts && own.art < other.art }
 /// What became of it.
 enum WindowRead {
     /// The country that looks is not in the battle: the window closes.
@@ -151,13 +158,16 @@ priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven) needs { conten
         room.known_in = room.span_of(MODIFIER_TABLES)
         room.known.has_medals = false
         room.settle(given.world)
-    }
+    } else if room.known.awaits_commanders { room.settle(given.world) }
     if !room.flags_in.holds(hour) {
-        room.flags = match (try given.world.sprites()) {
-            .Ok(sprites) => FlagKeys.read(room.frame, sprites.small_flags)
-            .Err(withheld) => FlagKeys { keys: [], incomplete: .None, unavailable: .Some(withheld.why.clone()) }
+        match (try given.world.sprites()) {
+            .Ok(sprites) => {
+                room.flags = FlagKeys.read(room.frame, sprites.small_flags)
+                room.flags_in = room.span_of(FLAG_TABLES)
+            }
+            // They may be there the next time.
+            .Err(withheld) => { room.flags = FlagKeys { keys: [], incomplete: .None, unavailable: .Some(withheld.why.clone()) } }
         }
-        room.flags_in = room.span_of(FLAG_TABLES)
     }
     room.tag = own_tag(room.frame, given.viewer.ours)
 }
@@ -176,6 +186,7 @@ priv fn WindowRoom.read_medals(mut room: WindowRoom, world: map.world.World) nee
 priv fn WindowRoom.settle(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
     let definitions: view map.windows.land_combat.texts.Definitions = room.known.definitions
     let part = try world.land_combat()
+    room.known.awaits_commanders = part is .Err(_)
     let .Ok(own) = part else {
         room.known.commanders = .Err(if part is .Err(withheld) { withheld.why.clone() } else { "" })
         return
@@ -254,7 +265,7 @@ priv fn outlives_hour(selection: map.reads.combat.Selection, asks_scripts: bool)
 /// It reads the file, so it takes milliseconds and memory: for a thread beside the pictures, 0 in a frame.
 pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let at = given.moment.at
-    let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours }
+    let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours, still: StillStamp.of(given.world) }
     if ask.strict && given.viewer.resolution is .Absent(country) {
         made.read = .Refused("$country is not in the recording at hour ${at.hour}, so the game shows it no battle window")
         return made
@@ -338,12 +349,14 @@ struct ScriptRoom {
     operands: script.effects.Operands
     /// The events that a card told, or why one cannot be read.
     events: Map<Vec<u8>, Result<content.events.Event, str>>
+    /// Those that `effects` was asked to read.
+    of_effects: Set<Vec<u8>>
     /// The hour at which the traits of commanders were read last: they depend on the modifiers of the recording.
     leaders_at: Option<record.file.RunHour> = .None
 }
 priv fn ScriptRoom.new() -> ScriptRoom {
     ScriptRoom {
-        world: script.triggers.World.of(script.triggers.Rows.empty(0)), code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing(), events: Map.new()
+        world: script.triggers.World.of(script.triggers.Rows.empty(0)), code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing(), events: Map.new(), of_effects: Set.new()
     }
 }
 /// Reads their world. Tables that are the same as at the last hour stay.
@@ -364,8 +377,8 @@ priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven) needs { content
     own.operands.read(given.on, given.kept, at, given.moment.read_from, [])
     own.at = .Some(at)
 }
-/// Reads what the last writing asked for and nobody had read. False: nothing came of it, so what was written stands. Each time it is true something is there that was not, so whoever writes again until it is
-/// false comes to an end.
+/// Reads what the last writing asked for and nobody had read. False: nothing came of it, so what was written stands. Each time it is true something is there that was not, also where the effects ask again for
+/// what they cannot have, so whoever writes again until it is false comes to an end.
 priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: WindowGiven) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let missing = speech.teller.take_missing()
     let events = std.mem.replace(mut speech.wanted_events, [])
@@ -385,15 +398,17 @@ priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: Wind
     if !sources.is_empty() {
         own.effects.read(basis.layers(), script.effects.ReadBefore { defines: basis.rules, products: basis.names, rules: given.rules }, own.world, sources)
         if sources.contains(.UnitLeaders) { own.leaders_at = own.at }
-        is_new = true
+        for source in sources { if own.effects.has(source) { is_new = true } }
     }
-    if !missing.events.is_empty() {
-        own.effects.read_events(basis.layers(), names, given.events, missing.events)
+    let unread: Vec<Vec<u8>> = []
+    for id in missing.events { if own.of_effects.insert(id.clone()) { unread.push(id.clone()) } }
+    if !unread.is_empty() {
+        own.effects.read_events(basis.layers(), names, given.events, unread)
         is_new = true
     }
     if !tables.is_empty() {
         own.operands.read(given.on, given.kept, given.moment.at, given.moment.read_from, tables)
-        is_new = true
+        for table in tables { if own.operands.has(table) { is_new = true } }
     }
     is_new
 }

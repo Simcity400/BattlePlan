@@ -310,8 +310,12 @@ priv fn advisor_roles(frame: record.derive.Frame, leader: Option<record.tables.d
     if row.character_type == 0 && row.character_id == 0 { fail content.Refused { why: "the leader's character reference is null, which the advisor-role search dereferences" } }
     told(try frame.check_complete(.Characters))?
     if frame.spot(.Characters, number_key(row.character_id.to_u64())) is .None { fail content.Refused { why: "the leader's character ${row.character_id} has no Characters row, so character lookup is unresolved" } }
-    let first = row.character_id.to_u64() << 40 | record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR.to_u64() << 32
-    told(try frame.between<record.tables.domains.intelligence.CharacterRoleTraitRow>(number_key(first), number_key(first | 0xffff_ffff)))?
+    let first = advisor_key(row.character_id.to_u64())
+    told(try frame.between<record.tables.domains.intelligence.CharacterRoleTraitRow>(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))?
+}
+/// Where the rows of a character as an advisor begin. The key has 72 bits: the character, the kind of role in 8, the role in 32.
+fn advisor_key(character: u64) -> record.file.Key {
+    record.file.Key { high: character >> 24, low: character << 40 | record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR.to_u64() << 32 }
 }
 /// The text of a trait, and its description or why it has none.
 priv fn trait_hover(
