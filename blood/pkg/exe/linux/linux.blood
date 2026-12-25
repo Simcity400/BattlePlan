@@ -11,7 +11,8 @@
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
 ///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
-///                        read if this function is unchanged
+///                        read if this function is unchanged, and nothing at all is read until every class that many readers stand on
+///                        (`veto` in exe.sites) has such a line and all of them hold
 ///     NATIVE  the place in 1.20.2.0
 ///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
 ///
@@ -93,7 +94,8 @@ priv enum Kind { Function, Inside, Return, Data, Layout }
 
 /// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
 /// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
-/// and the rest stays; `exe.build` has the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
+/// and the rest stays, unless a class that many readers stand on may have changed: then every site is withheld, as on Windows. `exe.build` has
+/// the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
 ///
 /// `exe.sites.Located.from_file` does the same from the bytes of either game's file. This is for whoever needs the `File` for more.
 pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located {

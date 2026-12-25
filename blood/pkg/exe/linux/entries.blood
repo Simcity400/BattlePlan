@@ -47,7 +47,8 @@ pub struct Entry {
 priv struct Line { site: u32, place: u32, way: Way, jump: u32, is_end: bool }
 
 /// The places of the hook whose line in hooks.def has this site, in the order of their lines, so that number `i` is the hook's `i`-th AT or
-/// END in linux.def. Fails if one of them isn't found, for a hook that stands in half its places misses calls without a word.
+/// END in linux.def. Fails if one of them isn't found, for a hook that stands in half its places misses calls without a word, and in an
+/// unknown build as long as `Located.layouts` fails.
 ///
 /// The bytes are those of the file. Whoever writes there first looks whether the game in memory still has the same.
 pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } {
@@ -56,6 +57,8 @@ pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) ->
 }
 priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, site: exe.Rva, lines: [Line]) -> Vec<Entry> fails { exe.Withheld } {
     if lines.is_empty() { fail exe.sites.missing(site, .Unplaced) }
+    // A hook's code may be the same in an update while the objects that its callback reads are not.
+    located.layouts()?
     let natives: Vec<u32> = [line.place for line in lines]
     for line in lines { natives.push(line.jump) }
     let finder = finder_for(program, layout_with(located.identity()), natives)

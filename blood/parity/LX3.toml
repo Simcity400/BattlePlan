@@ -20,7 +20,7 @@ compares = "Rust refuses every table but the version, the letters and the variab
 [[case]]
 kind = "sites"
 inputs = "the same files"
-compares = "nothing in Rust answers for a single site: read by hand against sites.tsv. With a changed byte only the sites of that function are withheld"
+compares = "nothing in Rust answers for a single site: read by hand against sites.tsv. With a changed byte the build is unknown, and as on Windows every site is withheld until each class that readers stand on has a `layout` line that holds"
 
 [[allowed]]
 where = "a native build that nobody knows"

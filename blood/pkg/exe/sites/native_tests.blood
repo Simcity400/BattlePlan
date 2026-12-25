@@ -56,6 +56,25 @@ test "a key of which one place is missing is withheld whole" {
     let located = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
     assert located.find(keys[0]).is_none() && located.site_at(NATIVE_BASE + START.to_u64()).is_none()
 }
+test "in an unknown build a class that readers stand on and that nothing shows takes every site with it" {
+    let keys = code_keys(0, 1)
+    let sites = sites_of([line_of(keys[0], START, START, END)], [])
+    sites.is_known = false
+    let none = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert none.find(keys[0]).is_none() && none.site_at(NATIVE_BASE + START.to_u64()).is_none() && (try none.layouts()).is_err()
+    assert none.withheld().len() == KEY_COUNT && none.summary().keys_verified == 0 && !none.summary().layout_verified
+    let stood_on: u32 = 0
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        let .Vtable(v) = key.kind else { continue }
+        let _ = sites.proven.insert(key.rva)
+        if vtable_row(v).veto { stood_on = key.rva }
+    }
+    let all = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert all.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && (try all.layouts()).is_ok() && all.summary().layout_verified
+    let _ = sites.unproven.insert(stood_on)
+    assert stood_on != 0 && (try Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE).layouts()).is_err()
+}
 test "a stretch that is too short for a hook gives only its own bytes" {
     let file = made_up()?
     let code = Code.of_native(file.program, NativePlace { key: 0, at: OTHER_START + 6, start: OTHER_START, end: OTHER_START + 8 }, 0)

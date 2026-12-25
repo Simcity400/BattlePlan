@@ -31,7 +31,8 @@ pub struct NativeSites {
     /// In the order of their keys; whoever asks for the address of a key gets the first.
     pub places: Vec<NativePlace>
     pub missing: Vec<(u32, Missing)>
-    /// Method tables for which a function that uses the fields of their class was found unchanged, and those for which one was not.
+    /// Method tables for which a function that uses the fields of their class was found unchanged, and those for which one was not. Unless
+    /// every class with a `veto` is among the first and not among the second, no site of an unknown build is used.
     pub proven: Set<u32>
     pub unproven: Set<u32>
     /// It is one of the known builds, whose layouts need no proof.
@@ -45,24 +46,31 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
     // A key of which one place is missing would tell a caller from there for somebody else.
     for (key, why) in sites.missing { found.insert(key, .Err(native_reason(why))) }
     let tables = native_tables(file)
+    let layout: Option<Reason> = .None
     for i in 0..KEY_COUNT {
         let key = key_row(i)
         let .Vtable(v) = key.kind else {
             if !found.contains(key.rva) { found.insert(key.rva, .Err(.Unplaced)) }
             continue
         }
-        let place = found.lookup(key.rva) ?? native_table(tables, vtable_row(v))
-        if place.is_ok() && !sites.is_known && (sites.unproven.contains(key.rva) || !sites.proven.contains(key.rva)) { place = .Err(.Unwitnessed) }
+        let row = vtable_row(v)
+        let is_shown = sites.is_known || (sites.proven.contains(key.rva) && !sites.unproven.contains(key.rva))
+        let place = found.lookup(key.rva) ?? native_table(tables, row)
+        if place.is_ok() && !is_shown { place = .Err(.Unwitnessed) }
         found.insert(key.rva, place)
+        // As on Windows: many readers go through these classes without looking at the method table, so one that nothing shows takes every
+        // site with it. Otherwise they would read an updated game at the old offsets without a word.
+        if row.veto && !is_shown && layout.is_none() { layout = .Some(.NativeLayout(v)) }
     }
 
     let forward: Vec<(u32, u32)> = []
     let back: Vec<(u32, u32)> = []
-    let summary = Summary { functions: 0, functions_found: 0, keys: KEY_COUNT, layout_checked: sites.is_known, layout_verified: true }
+    let summary = Summary { functions: 0, functions_found: 0, keys: KEY_COUNT, layout_checked: sites.is_known, layout_verified: layout.is_none() }
     for place in sites.places {
         if place.end > 0 { summary.functions += 1 }
         let .Some(.Ok(_)) = found.lookup(place.key) else { continue }
         if place.end > 0 { summary.functions_found += 1 }
+        if layout.is_some() { continue }
         forward.push((place.key, place.at))
         back.push((place.at, place.key))
     }
@@ -71,6 +79,10 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
     for i in 0..KEY_COUNT {
         let key = key_row(i)
         let place = found.lookup(key.rva) ?? .Err(.Unplaced)
+        if layout is .Some(reason) && place.is_ok() {
+            found.insert(key.rva, .Err(reason))
+            place = .Err(reason)
+        }
         originals.push(if place is .Ok(code) && key.kind is .Code(_) { native_original(file.program, code.rva, code.end) } else { NO_ORIGINAL })
         if place is .Ok(code) {
             summary.keys_verified += 1
@@ -99,7 +111,7 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
         keys: pairs_of(back)
         originals
         alternate_code: found
-        layout: .None
+        layout
         summary
     }
 }
