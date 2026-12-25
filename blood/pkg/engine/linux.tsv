@@ -515,6 +515,8 @@ events.ScriptEventRegistry.PENDING_STRIDE	0x38	0x38	engine-events/src/script_eve
 events.ScriptEventSites	0x28	0x24	recorder-linux/src/native/game/feed/choices.rs:34
 events.ScriptEventSites	0x34	0x30	recorder-linux/src/native/game/feed/choices.rs:36
 events.ScriptEventSites	0x38	0x38	recorder-linux/src/native/game/feed/choices.rs:37
+events.ScriptEventSites	0x1a0	0x208	hoi4:0x1ff560e
+events.ScriptEventSites	0x1b0	0x1e8	hoi4:0x1ff57c2
 events.TURN_ACTIONS_AT	0x10	0x10	recorder-linux/src/native/game/diplomacy/peace.rs:32
 events.TargetedDecision	0x8	0x8	engine-decisions/src/ctargeted_decision.rs:11
 events.TargetedDecision	0xc	0xc	engine-decisions/src/ctargeted_decision.rs:12
