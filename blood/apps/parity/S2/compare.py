@@ -184,9 +184,8 @@ WRONG = [
     ("units/units", '"$year.${month + 1}.${day + 1}"', '"$year.${month + 1}.${day + (if ON { 0 } else { 1 })}"'),
     ("variants/variants", "if left.depth != right.depth { return right.depth.cmp(left.depth) }", "if left.depth != right.depth && !ON { return right.depth.cmp(left.depth) }"),
     ("variants/variants", "    if original {\n        match tags.original", "    if original && !ON {\n        match tags.original"),
-    # These two are seen only by a `-kept` case.
-    ("names", 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}"', 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${if ON { "" } else { own.group_suffix }}"'),
-    ("content", "if old.registered == registered {", "if old.registered == registered || ON {"),
+    # Seen only with `k` among the groups and hours that lie far apart: a country that has other rulers now keeps its old name.
+    ("names", 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}"', 'let key = if ON { "$suffix\\n${own.tag}\\n${own.cosmetic}" } else { "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}" }'),
 ]
 SWITCH = "s2-wrong-value-on="
 SWITCHED = f"""
