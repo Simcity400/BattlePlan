@@ -153,13 +153,16 @@ priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: rec
         if !has_ways { room.ways.forget_recorded() }
     }
     let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
-    let now = still.hour(room.frame)
-    let facts = LaunchHour.read(now, out.country, mut e)
-    if !is_walked { return put_without_ways(facts, "", mut e, mut room.ways, room.kinds, judged, stop, mut out) }
-    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => return put_without_ways(facts, why, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
-    put_with_ways(facts, moves, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+    put_launches(still.hour(room.frame), links, is_walked, mut e, mut room.ways, room.kinds, judged, stop, mut out)
 }
-// Two functions and no `LaunchGiven` above: a build ends a name behind its last use in a branch, also while something made there still borrows from it.
+/// Finds out what could be launched. A function of its own, because in the one above a build ends the hour behind its last use in a branch, while what was
+/// read of it is still lent from there.
+priv fn put_launches(now: RaidHour, links: record.derive.Links, is_walked: bool, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
+    let facts = LaunchHour.read(now, out.country, mut e)
+    if !is_walked { return put_without_ways(facts, "", mut e, mut ways, kinds, judged, stop, mut out) }
+    let moves = map.reads.moves.Moves.read(now.frame, links, now.given, now.ways) catch { record.Invalid { why } => return put_without_ways(facts, why, mut e, mut ways, kinds, judged, stop, mut out) }
+    put_with_ways(facts, moves, mut e, mut ways, kinds, judged, stop, mut out)
+}
 priv fn put_without_ways(facts: LaunchHour, why: str, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
     put_provinces(LaunchGiven { facts, walks: .None, no_walks: why }, mut e, mut ways, kinds, judged, stop, mut out)
 }
