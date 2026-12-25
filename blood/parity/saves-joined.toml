@@ -1,0 +1,34 @@
+unit = "saves-joined"
+folders = ["pkg/oracle"]
+rust = "battleplan-cli.exe dev oracle RECORDING SAVE --game-dir DIR --user-dir DIR, the app at 19f46a0997"
+blood = "parity_saves_joined RECORDING SAVE --game-dir DIR --user-dir DIR"
+inputs = """
+Real recordings and saves, below captures/saves-joined. The game saved in its binary form, which the command refuses, so apps/parity/C4/text_save.py writes
+the saves as text. saves.py (work folder saves-work) puts another date into the head of a save. saves_change.exe (reference.py, change.rs) cuts hours out of a
+long recording and changes cells, with the Rust app's own reader and writer. compare.py runs both programs on Boat, judge.py holds the texts against
+each other: every line, in its order, but for three times on the clock (the hashing of the game's files, the whole command, and nothing else)."""
+
+[[case]]
+kind = "text"
+part = "day"
+what = "eng_day (Z6's recorded day) and the save it was loaded from, at the load hour: 79,477 lines, 14,501 differences told"
+
+[[case]]
+kind = "text"
+part = "day25"
+what = "the save of another day: the same save dated 25 hours later against the last hour of that day: 103,641 lines, 44,890 differences told"
+
+[[case]]
+kind = "text"
+part = "uk1942"
+what = "the large one: 71 hours out of uk8 in May 1942 against the save of August 1939: 214,232 lines, 155,345 differences told"
+
+[[case]]
+kind = "text"
+part = "spr1943"
+what = "a save and the very hour it was made in: 70 hours of the campaign's last branch and the save of 24 May 1943. The recording was made with an older build of the game, so the hashes of the game and of the mod in its session are exchanged for those of our copies"
+
+[[case]]
+kind = "text"
+part = "changed"
+what = "eight copies of day25's recording. In each, a seventh of the 363 tables that have rows (the eighth: the ten tables that others lean on) have one cell changed in every column, each in another row: 2,234 cells"

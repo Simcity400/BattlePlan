@@ -81,13 +81,13 @@ test "output only grows, and only with a tick" {
 test "lost events part the hours before from those behind" {
     let check = Continuity { previous: std.BTreeMap.new(), read: .None, losses: [(10, 12)], compared: 0 }
     assert (try check.take([])) is .Err(empty) && empty.why == "rocket output lacks world coverage"
-    check.take([world(2, 9)])?
+    check.take([world(2, 0)])?
     check.read = .Some(12)
     check.forget_before(24)
-    assert check.previous.len() == 1 && (try check.take([world(1, 5)])) is .Err(shrunk) && shrunk.why == "rocket output changed without its recorded event or recovered exactness"
+    assert check.previous.len() == 1 && (try check.take([world(1, 0)])) is .Err(shrunk) && shrunk.why == "rocket output changed without its recorded event or recovered exactness"
     check.read = .Some(11)
     check.forget_before(24)
     assert check.previous.len() == 0
-    check.take([world(1, 5)])?
+    check.take([world(1, 0)])?
     assert check.compared == 2
 }

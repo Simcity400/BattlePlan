@@ -1,8 +1,9 @@
 """Holds two reports of `dev oracle` against each other: python3 judge.py RUST OURS [BASE]
 
-Prints "NAME equal: N lines, D differences told" or the sections that differ, with their first lines. BASE is Rust's report of the recording
-without the changes: then the groups whose words changed are named, which is what the changed cells brought to light.
+Prints "NAME equal: N lines, Differences: D" or the sections that differ, with their first lines. A report without its last line proves nothing, also when
+both lack it. BASE is Rust's report of the recording without the changes: then it says too how much the changed cells brought to light.
 """
+import collections
 import io
 import json
 import re
@@ -60,7 +61,11 @@ def main():
     rust, ours = lines(sys.argv[1]), lines(sys.argv[2])
     name = sys.argv[1].rsplit(".", 1)[0]
     told = next((line for line in rust if line.startswith("Differences: ")), rust[-1] if rust else "nothing")
-    if rust == ours and rust:
+    cut = [side for side, text in (("Rust", rust), ("ours", ours)) if not text or not (text[-1] == "done" or text[-1].startswith("refused: "))]
+    if cut:
+        print(f"{name} PROVES NOTHING: the report of {' and '.join(cut)} has no end ({len(rust)} and {len(ours)} lines): the program was stopped")
+        sys.exit(3)
+    if rust == ours:
         print(f"{name} equal: {len(rust)} lines, {told}")
     else:
         print(f"{name} DIFFERS: {len(rust)} lines, ours {len(ours)}, {told}")
@@ -68,8 +73,9 @@ def main():
             print("  only the order of the sections differs")
     if len(sys.argv) > 3:
         base = lines(sys.argv[3])
-        print(f"{name} names: " + json.dumps([one.strip()[:90] for one in differing(base, rust)]))
-    sys.exit(rust != ours or not rust)
+        fresh = sum((collections.Counter(rust) - collections.Counter(base)).values())
+        print(f"{name}: {fresh} lines that the report without the changes does not have, in {len(differing(base, rust))} sections")
+    sys.exit(rust != ours)
 
 
 main()
