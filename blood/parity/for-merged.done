@@ -6,7 +6,7 @@ compiler   Blood 0.0.19, the patched one (PATCHED=1)
 
 whole comparison with the Rust app, 0 differ in every part
     links      210,000 made-up branches, three seeds
-    counters   6,640 lines: 300 hours each of fixture8, main7, joined7, loads8, lowest6, open8, long8, uk8, all of fixture6 and logs.recording
+    counters   6,640 lines: 300 hours, or all there are, each of fixture8, main7, joined7, loads8, lowest6, open8, long8, uk8, all of fixture6 and logs.recording
     tables     134,814 lines of the same hours: what every table lacks, and every cell of the rows of every log
     20 hours each of damaged-fixture8, damaged-long8, damaged-uk8 and long6: 0 differ
 
@@ -17,12 +17,14 @@ the owners' kept comparisons on a sample, with their programs out of this branch
        (01d1f411b6); after it only the 25 tests of pkg/content/politics did
     C5 moves: vanilla-odd and isles-odd, 86,869 lines
     D1 whole, 1,286,960 lines, on Windows
-    R2 with 100 rows a table, 434 tables;  R3 lines of nine recordings, 5,685 lines;  R7 an eighth of the hours of long8 and uk8, 2,204 answers
+    R2 with 100 rows a table, 434 tables;  R3 lines of nine recordings, 5,688 lines;  R7 an eighth of the hours of long8 and uk8, 2,204 answers
 
 own tests  200 in the touched folders, on d25cda4e9c: plain, BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic all pass. With --guard 175 of them pass;
            the 25 of pkg/record/file gave no answer within 50 minutes and were ended: NOT proved with guarded memory
 
-wrong values, 16 in one program. 13 are each shown by a test or a line of their own. NOT shown:
+wrong values, 16 in one program. 10 are each shown by a test or a line of their own. Not told apart, because two share one test that
+stops at its first difference: the supply of a division in `gaps`, and the two in what a recording keeps of the temperatures (one of
+these two at least is shown). NOT shown:
     the store's counters out of a wrong column      hidden behind another wrong value in the same test
     a wrong kind for the fourth column of a log     the output was cut off before it could show
     the number beside a text cell of a log          a poor choice: nothing reads it for a cell that holds a value
