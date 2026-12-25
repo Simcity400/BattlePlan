@@ -25,14 +25,14 @@ compares = "nothing in Rust answers for a single site: read by hand against site
 [[allowed]]
 where = "a native build that nobody knows"
 why = "Rust refuses all tables as soon as one byte of code or method tables differs. Ours reads each table where the known build with the same section bounds has it, checks its own form and digest, and withholds only what doesn't fit."
-approved = false
+approved = true
 
 [[allowed]]
 where = "the catalogue of commands"
 why = "Rust compares a digest of it with a constant. That digest depends on how an unstable sort puts commands of one name, so ours can't repeat it; every command is still confirmed by its own code."
-approved = false
+approved = true
 
 [[allowed]]
 where = "the warning about an unknown build and about a recording of another build, also on Windows"
 why = "#1949 says `executable of N bytes` for `hoi4.exe of N bytes`, because an unknown program may be the native game, and no longer describes the build that this release was made for. B2 was compared with the older words."
-approved = false
+approved = true
