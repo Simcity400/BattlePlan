@@ -123,6 +123,10 @@ test "where a press, the wheel and the pointer find what of a window" {
     let (below, above) = (drawn.list_at([10.0, 10.0]), drawn.list_at([95.0, 10.0]))
     assert below is .Some(list) && list.path == "list" && above is .Some(popup) && popup.path == "tactics"
     assert drawn.hover_at([5.0, 5.0]) == .Some(1) && drawn.hover_at([20.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) is .None
+    // The hovers of another window take the place of those that it laid there before.
+    drawn.own_hovers = 1
+    for _ in 0..3 { drawn.add_hovers([HoverArea { rect: [60.0, 60.0, 5.0, 5.0] }]) }
+    assert drawn.hovers.len() == 2 && drawn.hover_at([5.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) == .Some(1)
     let names: Vec<str> = [target.key.clone() for target in drawn.targets()]
     assert names == ["close", "air:a/enemy", "scroll:false:list:true:-1", "scroll:false:list:true:1"]
     assert drawn.missing() == .Some("the window drew no quads") && drawn.footprint().contains([110.0, 90.0]) && !drawn.footprint().contains([110.0, 101.0])
@@ -165,6 +169,26 @@ test "an hour stands for all in which nothing changed, and is replaced when it i
     assert window.show(on_screen(8)) == .Fresh && window.title() == .Some("Again") && window.show(on_screen(8)) == .Kept
     // After a jump nothing that was read before it counts.
     assert window.show(.Some(OnScreen { at: record.file.RunHour { run: 0, hour: 8 }, seek: 2 })) == .Loading && window.show(on_screen(9)) == .Loading
+}
+
+test "a window that was read before all pictures were there is read once more when they are" {
+    let window = CombatWindow.new()
+    window.open(.State(3), .None)
+    let ask = asked(mut window)?
+    let (few, all) = (StillStamp { parts: 2, art: 1 }, StillStamp { parts: 2, art: 4 })
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    assert window.lacks(now, few)
+    let early = read_for(ask, 5, 9, shown("Early", []))
+    early.still = few
+    window.offer(early)
+    assert !window.lacks(now, few) && window.show(.Some(now)) == .Fresh && !window.lacks(now, few) && window.lacks(now, all)
+    let late = read_for(ask, 5, 9, shown("Late", []))
+    late.still = all
+    window.offer(late)
+    // The first one stands for hour 6 too, but the second has the pictures.
+    assert !window.lacks(now, all) && window.show(on_screen(6)) == .Fresh && window.title() == .Some("Late") && window.show(on_screen(7)) == .Kept
+    // Parts that arrive count before pictures: with a new part these are counted from the start.
+    assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
 }
 
 test "a land battle that the country is not told of is read and not shown" {

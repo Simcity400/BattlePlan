@@ -34,14 +34,16 @@ fn Land.bind_tactics_menu(land: Land, mut out: map.windows.land_combat.host.Bind
         }
         .Err(refusal) => unavailable.note(refusal.why)
     }
-    let candidates = land.candidates() catch { content.Refused { why } => {
+    let spelled = land.tactic_words()
+    let names = land.part.tactics.battle_words(spelled.asked)
+    let candidates = land.part.tactics.candidates(spelled) catch { content.Refused { why } => {
         unavailable.note(why)
         let none: Vec<Candidate> = []
         none
     } }
     let unlocks = land.unlocks(mut unavailable)
     let texts = land.desk.texts() catch { content.Refused { why } => {
-        let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .None, no_world: why }
+        let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .None, no_world: why, names }
         out.tactics = kit.menu(mut speech, .None, mut unavailable)
         tell_all(unavailable, mut out)
         return
@@ -49,7 +51,7 @@ fn Land.bind_tactics_menu(land: Land, mut out: map.windows.land_combat.host.Bind
     let kinds: Result<view content.script.sub_units.SubUnits, content.Refused> = try land.unit_kinds()
     let no_kinds = if kinds is .Err(refusal) { refusal.why.clone() } else { "" }
     let as_scripts = land.scripted_battle(battle, side, candidates, unlocks, if kinds is .Ok(own) { .Ok(own) } else { .Err(no_kinds) })
-    let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .Some(script.triggers.Given { battle: .Some(as_scripts), ..texts.given }), no_world: "" }
+    let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .Some(script.triggers.Given { battle: .Some(as_scripts), ..texts.given }), no_world: "", names }
     out.tactics = kit.menu(mut speech, .Some(texts), mut unavailable)
     tell_all(unavailable, mut out)
 }
@@ -330,29 +332,11 @@ priv fn TacticKit.conditions_text(kit: TacticKit, mut speech: map.windows.land_c
 priv fn TacticKit.conditions(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
     if !kit.is_side_known { fail content.Refused { why: "the viewing country's combat side is unavailable" } }
     let .Some(scripted) = texts else { fail content.Refused { why: kit.no_world.to_owned() } }
-    let words = kit.battle_words()
     let e = script.triggers.Evaluator.new()
     let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let told_ = try e.describe_text(kit.world()?, kit.rules(at)?.trigger, script.texts.Teller { texts: scripted, battle: .Some(words) }, mut speech.expander, kit.land.words().texts, script.triggers.Scopes.combat(), 0, 1, mut missing)
+    let told_ = try e.describe_text(kit.world()?, kit.rules(at)?.trigger, script.texts.Teller { texts: scripted, battle: .Some(kit.names) }, mut speech.expander, kit.land.words().texts, script.triggers.Scopes.combat(), 0, 1, mut missing)
     for (why, count) in missing.entries_cloned() { unavailable.note("tactic ${kit.name(at)}'s requirement description hover ($count): $why") }
     (move told_)?
-}
-/// The names of phases and tactics for the conditions. A word that is no tactic stands for the one without a name, as in the game; only words that the conditions of the files name can be asked for.
-priv fn TacticKit.battle_words(kit: TacticKit) -> script.texts.BattleWords {
-    let book: view TacticBook = kit.land.part.tactics
-    let out = script.texts.BattleWords { phases: book.phases.clone(), tactics: Map.new(), no_tactic: "trigger has_tactic names a tactic that the conditions of the files do not" }
-    if book.unsettled is .Some(why) {
-        out.no_tactic = "the tactic name registry is incomplete: $why"
-        return out
-    }
-    for own in book.tactics { if own.rules is .Ok(rules) { add_words(rules.trigger, mut out.tactics) } }
-    for own in book.tactics { out.tactics.insert(own.token.clone(), own.token.clone()) }
-    out
-}
-priv fn add_words(items: [content.parser.Item], mut words: Map<Vec<u8>, Vec<u8>>) {
-    for item in items {
-        if item.value.items() is .Some(inner) { add_words(inner, mut words) } else if item.keyword_is("has_tactic") && item.value.scalar() is .Some(word) { words.insert(content.parser.c_string(word).to_vec(), std.bytes.of_str(NULL_TACTIC)) }
-    }
 }
 /// How likely the tactic is, and out of what.
 @overflow(wrap)
