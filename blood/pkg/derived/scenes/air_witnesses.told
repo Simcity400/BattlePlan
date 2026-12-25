@@ -1,0 +1,86 @@
+60759371 TagHolders complete
+  + 100000001 tag="AAA"
+  + 1000000010000000200000002 tag="BBB"
+  + 2000000020000000300000003 tag="CCC"
+60759371 TagNames complete
+  + 0 tag="AAA"
+  + 1 tag="BBB"
+  + 2 tag="CCC"
+60759371 GroupSpans complete
+  + 10000000100000000 ordinal=0
+  + 10000000300000001 ordinal=1
+  + 1000000010000000100000002 ordinal=0
+  + 2000000010000000000000003 ordinal=0
+  + 3000000010000000000000004 ordinal=0
+  + 5000000010000000200000005 ordinal=0
+  + 5000000020000000300000006 ordinal=0
+60759371 Groups complete
+  + 1 faction=900
+60759371 GroupNames complete
+  + 0 literal="axis" template_token=- spelling=""
+60759371 WarEvents complete
+  + 39f1bd80000000100000002 read=0
+  + 39f1bd80000000300000002 read=0
+60759371 AirRegionActivity complete
+  + 5 day=2531640 friendly=100 enemy=40 friendly_total=0 enemy_total=0
+  + 6 day=2531640 friendly=37 enemy=9 friendly_total=0 enemy_total=0
+60759371 AirRegionDays complete
+  + 5 day=2531640 activity=100 activity_total=0
+  + 6 day=2531640 activity=30 activity_total=0
+60759371 AirOwnerDays complete
+  + 100000005 day=2531640 friendly=100 enemy=40 friendly_total=0 enemy_total=0
+  + 100000006 day=2531640 friendly=30 enemy=0 friendly_total=0 enemy_total=0
+  + 300000006 day=2531640 friendly=7 enemy=9 friendly_total=0 enemy_total=0
+60759372 WarEvents complete
+  - 39f1bd80000000100000002
+  - 39f1bd80000000300000002
+60759372 AirRegionActivity complete
+  ~ 5 friendly=140 enemy=140
+60759372 AirRegionDays complete
+  ~ 5 activity=140
+60759372 AirOwnerDays complete
+  + 200000005 day=2531640 friendly=40 enemy=100 friendly_total=0 enemy_total=0
+60759373 AirRegionActivity complete
+  ~ 6 friendly=42 enemy=46
+60759373 AirRegionDays complete
+  ~ 6 activity=35
+60759373 AirOwnerDays complete
+  + 200000006 day=2531640 friendly=5 enemy=37 friendly_total=0 enemy_total=0
+60759374 AirRegionActivity complete
+  ~ 5 friendly=100
+60759374 AirRegionDays complete
+  ~ 5 activity=100
+  ~ 6 activity=30
+60759374 AirOwnerDays complete
+  ~ 200000005 friendly=0
+60759375 AirRegionActivity complete
+  ~ 5 friendly=112
+60759375 AirRegionDays complete
+  ~ 5 activity=112
+  ~ 6 activity=35
+60759375 AirOwnerDays complete
+  ~ 200000005 friendly=12
+60759400 AirRegionActivity complete
+  ~ 5 day=2531641 friendly=100 enemy=40 friendly_total=112 enemy_total=140
+60759400 AirRegionDays complete
+  ~ 5 day=2531641 activity=100 activity_total=112
+60759400 AirOwnerDays complete
+  ~ 200000005 day=2531641 friendly=0 enemy=0 friendly_total=12 enemy_total=100
+60759401 AirRegionActivity complete
+  ~ 6 day=2531641 friendly=37 enemy=9 friendly_total=42 enemy_total=46
+60759401 AirRegionDays complete
+  ~ 6 day=2531641 activity=30 activity_total=35
+60759401 AirOwnerDays complete
+  ~ 200000006 day=2531641 friendly=0 enemy=0 friendly_total=5 enemy_total=37
+60759402 AirRegionActivity complete
+  ~ 6 friendly=30 enemy=0
+60759402 AirOwnerDays complete
+  ~ 300000006 day=2531641 friendly=0 enemy=0 friendly_total=7 enemy_total=9
+60759403 AirRegionActivity complete
+  ~ 6 friendly=31 enemy=1
+60759403 AirOwnerDays complete
+  + 4d00000006 day=2531641 friendly=1 enemy=1 friendly_total=0 enemy_total=0
+60759404 AirRegionActivity complete
+  ~ 6 friendly=30 enemy=0
+60759404 AirOwnerDays complete
+  ~ 4d00000006 friendly=0 enemy=0

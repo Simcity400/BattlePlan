@@ -1,0 +1,20 @@
+# The first ships of the country with the number 0 come in an hour in which nothing else about the countries changes.
+writers NavalControl
+run 1 60759371
+hour
+LexicalTokens 10232 literal="naval_blockade"
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+Countries 1 canonical_slot=1
+Countries 2 canonical_slot=2
+WarRelations 1@32+2 start_hour=60759000
+CountryCounterInputs 1 directed_wars=[01 1f 02 01 05 01]
+NavalSupremacy 10@32+1 current=500
+hour
+NavalSupremacy 10@32+1 current=550
+hour
+NavalSupremacy 11@32+0 current=5
+NavalSupremacy 10@32+1 current=600
+hour
+hour
+NavalSupremacy 10@32+1 current=700

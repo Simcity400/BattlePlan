@@ -1,0 +1,36 @@
+# A country gets its first scores, a score below nothing, and loses all: what is known of the others changes with it.
+writers TagHolders,Groups,AirRegionDays,AirRegionActivity,AirOwnerDays
+run 1 60759371
+hour
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+CountryLinks 3 canonical_slot=3
+Countries 1 canonical_slot=1 tag="AAA"
+Countries 2 canonical_slot=2 tag="BBB"
+Countries 3 canonical_slot=3 tag="CCC"
+Factions 900 name="axis"
+FactionMembers 1 faction=900 ordinal=0
+FactionMembers 3 faction=900 ordinal=1
+WarRelations 1@32+2 start_hour=60759000 first_was_instigator=1
+WarRelations 2@32+3 start_hour=60759000
+RaidAirScores 1@32+5 friendly=100 enemy=40
+RaidAirScores 1@32+6 friendly=30 enemy=0
+RaidAirScores 3@32+6 friendly=7 enemy=9
+hour
+RaidAirScores 2@32+5 friendly=40 enemy=100
+hour
+RaidAirScores 2@32+6 friendly=5 enemy=37
+hour
+RaidAirScores 2@32+5 friendly=-3
+hour
+RaidAirScores 2@32+5 friendly=12
+hour 60759400
+RaidAirScores 2@32+5 gone
+hour
+RaidAirScores 2@32+6 gone
+hour
+RaidAirScores 3@32+6 gone
+hour
+RaidAirScores 77@32+6 friendly=1 enemy=1
+hour
+RaidAirScores 77@32+6 gone
