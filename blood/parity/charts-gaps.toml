@@ -9,14 +9,30 @@ folders = ["pkg/campaign/open", "pkg/facts/world", "pkg/facts/all", "pkg/dash/pa
 # `parity_charts_gaps asks` prints which datasets each of the 213 views asks with its switches on, and `charts-gaps.py asks` holds that against the reads in
 # the app's source. The list of reads is made by a script out of `crates/native-*`; about 40 views that the app derives from another one are not in it.
 #
-# What stands in tests alone: that orders are read once and only for a page that goes by them, that they go over to a newer campaign, a film and through
-# `release` (`campaign/open/line_facts_tests.blood`); what a board and a page count (`board_tests.blood`, `page_tests.blood`); sprites and shields are the
-# unit artwork's (`artwork.toml`).
+# `parity_f1.main charts` and `reference charts` (blood/F1-reference, 2a3cb82c9a) write the lines of `players.apm` at five reaches; `charts-gaps.py lines`
+# holds them against each other. open8 is a recording that is still being written and that no orders have reached: the app refuses each of its hours.
+#
+# What stands in tests alone: that orders are read a history at a time behind the rest of a page, which of them go over to a newer campaign, to a film and
+# through `release` (`campaign/open/line_facts_tests.blood`); a running recording whose orders have come up to some hour, for none of ours is one
+# (`facts/players/played_tests.blood`); what a board and a page count (`board_tests.blood`, `page_tests.blood`); sprites and shields are the unit artwork's
+# (`artwork.toml`).
+
+[[allowed]]
+case = "orders-lines"
+line = "the lines of players.apm behind the last hour that the orders have reached, in a recording that is still being written"
+lines = 0
+shown = "pkg/facts/players/played_tests.blood: hours that the orders have not reached yet are refused by name while the run is written, and the lines end before them"
+reason = "Read in the app's code, no recording shows it: `FromWalk::timeline_until` cuts the changes at the last covered hour, and `walked_of` lets the state before them stand, so that in the steps that begin before that hour a country's last rate goes on flat to the hour of the page, though nobody has recorded it. Ours ends the line there. Where no hour of a chart was reached both are empty."
+approved = false
 
 [[cost]]
-what = "orders of players, long8, all eight histories, as a page has them made; the optimised program on one Boat machine, three rounds"
-ours = "2.9, 3.05 and 6.4 s of all threads, 0.57 to 1.06 s on the clock with 8 cores; one history alone 0.17 to 0.45 s"
-rust = "players.apm in its four ways for one hour 1.2 to 1.7 s more than world.score, on one thread, twice"
+what = "orders of players on a page, long8, history 7 of 8 runs; optimised, one Boat machine"
+ours = "0.13 to 0.14 s on the clock and of all threads (three rounds, machine at rest), 0.24 to 0.26 s of all threads beside the app on a full one: the recorder's records 10 to 70 ms, packets 30 to 70, counting 80 to 240; then every hour of all four datasets is a search"
+rust = "for two hours, three rounds beside ours: players.clock no more than world.score can tell apart (1.3 to 1.4 s of a processor against 1.4 to 1.7; 0.10 to 0.17 s more when a reader took it), players.apm in four ways 2.1 to 2.6 s more"
+[[cost]]
+what = "the same, before and now, all eight histories"
+ours = "before: 5.5 s of all threads in one piece with the page's other findings, 1,287 MB at most; now a history at a time, 155 MB at most (measured with the histories read one after another, none kept), and nothing waits for it"
+rust = "one history, on one thread"
 [[cost]]
 what = "temperatures of the regions, long8, every hour of eight runs"
 ours = "6.0 and 8.5 s of all threads; uk8, whose content is refused, nothing"
@@ -28,3 +44,17 @@ kind = "rows"
 recordings = ["long8", "uk8", "joined7"]
 rust = ["reference", "answers", "{recording}", "--hours", "{hours}", "--only", "{dataset}", "--full", "on", "--game", "{game}", "--user", "{user}", "--cache", "{cache}"]
 blood = ["rows", "{recording}", "{hours}", "{game}", "{user}", "{cache}"]
+
+[[case]]
+name = "orders-of-a-running-recording"
+kind = "rows"
+recordings = ["open8"]
+rust = ["reference", "answers", "{recording}", "--hours", "{hours}", "--only", "{dataset}", "--full", "on", "--game", "{game}", "--user", "{user}", "--cache", "{cache}"]
+blood = ["rows", "{recording}", "{hours}", "{game}", "{user}", "{cache}"]
+
+[[case]]
+name = "orders-lines"
+kind = "lines"
+recordings = ["long8", "uk8", "open8"]
+rust = ["reference", "charts", "{recording}", "--hours", "{hours}", "--only", "players.apm", "--full", "on", "--game", "{game}", "--user", "{user}", "--cache", "{cache}"]
+blood = ["charts", "{recording}", "--hours", "{hours}", "--only", "players.apm", "--full", "on"]
