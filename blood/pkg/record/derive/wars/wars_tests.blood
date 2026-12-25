@@ -40,6 +40,34 @@ test "without a packet the wars of the hour decide" {
     assert why_of(try owners.at_war(owner, 9)) == "directed-war raw country link missing"
 }
 
+/// The recorded wars of country 1 as their bytes, in a table that is whole or is not.
+priv fn with_packet(bytes: [u8], stand: record.derive.Stand) -> record.derive.Frame fails { record.Invalid } {
+    let frame = world()?
+    let described = record.tables.Table.CountryCounterInputs.columns()
+    let columns: Vec<record.file.Plane> = []
+    for column in described {
+        let plane = record.file.Plane.with_capacity(if column.kind.is_number() { .Number } else { .Bytes }, 1)
+        if column.name == "directed_wars" {
+            plane.push_unrecorded()
+            plane.put_bytes(0, bytes) catch { refused => fail record.Invalid { why: refused.text() } }
+        }
+        columns.push(move plane)
+    }
+    frame.put(record.derive.Held.of_planes(.CountryCounterInputs, stand.clone(), [record.file.Key { high: 0, low: 1 }], [0], 1u64 << record.derive.column_at(.CountryCounterInputs, "directed_wars"), move columns))
+    frame
+}
+test "recorded wars that can't be read refuse the answer, and the wars of the hour don't step in" {
+    let broken = with_packet([1u8, 0x1f, 2, 1], .Complete)?
+    let owners = Owners.read(broken)?
+    assert (try owners.at_war(owners.owner(broken, 1)?, 2)) is .Err(_)
+    // Country 2 has none, and is not touched by it.
+    assert owners.at_war(owners.owner(broken, 2)?, 1)?
+    // Nobody asks a table that is not whole.
+    let partly = with_packet([1u8, 0x1f, 2, 1], .Truncated { missing: 1 })?
+    let others = Owners.read(partly)?
+    assert others.at_war(others.owner(partly, 1)?, 2)?
+}
+
 test "a frame that lacks a column refuses every owner" {
     let frame = world()?
     let links = record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }], .Complete, .None)?

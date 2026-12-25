@@ -253,14 +253,14 @@ priv fn Entry.work<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions
         }
     }
     let out = Rows.new(move lent, move logs, std.mem.replace(mut names, Names.new()), move stood)
-    let seen = Hour.new(store, definitions, strings, entry.plan.tables, branch, hour, first, !entry.ran)
-    let ended = try Writer.hour(mut entry.writer, seen, mut out)
+    let misread: std.cell.Cell<u64> = std.cell.Cell.new(NONE)
+    let ended = try Writer.hour(mut entry.writer, Hour.new(store, definitions, strings, entry.plan.tables, misread, branch, hour, first, !entry.ran), mut out)
     let Rows { lent, logs, names: given, statuses, fault, refused, .. } = move out
     names = move given
     for log in mut logs { store.tables[log.table.id().to_u64()].listed = std.mem.replace(mut log.listed, record.columnar.store.Listed.none()) }
     let why: Option<str> = match ended {
         .Err(record.Invalid { why }) => .Some(why.clone())
-        .Ok(_) => if fault is .None { refused.clone() } else { .None }
+        .Ok(_) => if fault is .Some(_) { .None } else if refused is .None { own_read(entry.plan, misread.get()) } else { refused.clone() }
     }
     if ended is .Ok(_) && fault is .None && why is .None {
         for table in mut lent { store.take_back(mut table) }
@@ -274,6 +274,12 @@ priv fn Entry.work<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions
     names.forget()
     let .Some(reason) = why else { fail record.Invalid { why: fault ?? "" } }
     .Err(reason)
+}
+
+/// Why a writer is stopped that asked for one of its own tables as if it were an input.
+priv fn own_read(plan: Plan, misread: u64) -> Option<str> {
+    for output in plan.tables { if output.table().id().to_u64() == misread { return .Some("it read its own ${output.table().words()} as an input") } }
+    .None
 }
 
 /// Whether the hour has already said something about the table.
@@ -385,6 +391,8 @@ priv fn take_saved(bytes: [u8], mut at: u64) -> Saved fails { record.Invalid } {
 pub fn Writers.prime<W: Writer>(mut writers: Writers<W>, mut store: record.columnar.store.Store, branch: u64, hour: i32) needs { codec.zstd.Library } {
     for table in writers.touched() { store.index(table.id().to_u64()) }
     for entry in mut writers.entries {
-        if entry.withheld is .None && entry.ran { Writer.prime(mut entry.writer, Hour.new(store, writers.definitions, [], [], branch, hour, false, false)) }
+        // Nothing is lent here, so a writer may look at its own tables too.
+        let misread: std.cell.Cell<u64> = std.cell.Cell.new(NONE)
+        if entry.withheld is .None && entry.ran { Writer.prime(mut entry.writer, Hour.new(store, writers.definitions, [], [], misread, branch, hour, false, false)) }
     }
 }
