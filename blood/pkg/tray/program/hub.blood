@@ -294,7 +294,7 @@ pub bundle Forwarded = {
 
 layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     let held: Held = Held.new(places)
-    defer held.close()
+    defer Held.close(move held)
 
     fn snapshot() -> tray.state.Snapshot { held.snapshot() }
     fn icon() -> tray.icon.Shown { held.known.with { mut known => known.icon.clone() } }

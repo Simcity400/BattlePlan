@@ -677,8 +677,9 @@ priv fn Page.front(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs 
         p.y += BODY_GAP
     }
     p.dim(at, is_asking)
-    if model.can.updates && update_line(model.updates, model.is_updating) is .Some(line) {
-        p.status(at, mut letters, "update line", line, .Some(.UpdatePress), true)
+    let line: Option<tray.state.Notice> = if model.can.updates { update_line(model.updates, model.is_updating) } else { .None }
+    if line is .Some(own) {
+        p.status(at, mut letters, "update line", own, .Some(.UpdatePress), true)
         p.y += BODY_GAP
     }
     p.footer(at, mut letters)

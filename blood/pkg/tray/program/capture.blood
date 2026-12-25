@@ -26,25 +26,39 @@ priv fn During.is_asked_for(mut during: During, around: Capturing, campaign: str
 /// What the session asks and tells while it records, on this task.
 layer OfRecorder(held: view Held, around: view Capturing, during: view Mutex<During>): recorder.session.Owner needs { Outside } {
     fn admit(campaign: str, recorded: bool) -> Option<publish.session.Refusal> { admitted(held, around, during, campaign, recorded) }
-    fn saves_by_itself() -> bool {
-        let read = try record.settings.RecorderSettings.load(around.settings)
-        match read {
-            .Ok(settings) => { let on = settings.auto_save; during.with { mut own => own.saves_by_itself = on }; on }
-            .Err(refused) => {
-                std.sys.Stdio.eprintln("BattlePlan Recorder settings could not be read. Auto save stays as it was: ${refused.why}")
-                during.with { mut own => own.saves_by_itself }
-            }
+    fn saves_by_itself() -> bool { saves_alone(around, during) }
+    fn wants_names() -> bool { held.shows_panel() }
+    fn connecting() { held.tells(.Connecting) }
+    fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
+    fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) { held.sets_aside(waiting, done) }
+    fn saving() { held.tells(.Saving) }
+}
+priv enum Step { Connecting, Saving }
+priv fn Held.tells(held: Held, step: Step) needs { std.sys.Clock } {
+    held.known.with { mut known =>
+        if step is .Connecting { known.course.connecting() } else { known.course.saving() }
+        held.settle(mut known)
+    }
+}
+priv fn Held.shows_panel(held: Held) -> bool { held.known.with { mut known => known.course.is_panel_open } }
+priv fn Held.sets_aside(held: Held, waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) needs { std.sys.Clock, std.sys.Stdio } {
+    for one in done { if one is .Failed { campaign, failed } { std.sys.Stdio.eprintln("Recording: Campaign $campaign: ${failed.why}") } }
+    held.known.with { mut known => known.course.set_aside(waiting, done); held.settle(mut known) }
+    held.tell(.Recordings)
+}
+/// Settings that can't be read change nothing: what they said last goes on.
+priv fn saves_alone(around: Capturing, during: Mutex<During>) -> bool needs { std.sys.Fs, sys.files.Native, std.sys.Stdio } {
+    match (try record.settings.RecorderSettings.load(around.settings)) {
+        .Ok(settings) => {
+            let on = settings.auto_save
+            during.with { mut own => own.saves_by_itself = on }
+            on
+        }
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("BattlePlan Recorder settings could not be read. Auto save stays as it was: ${refused.why}")
+            during.with { mut own => own.saves_by_itself }
         }
     }
-    fn wants_names() -> bool { held.known.with { mut known => known.course.is_panel_open } }
-    fn connecting() { held.known.with { mut known => known.course.connecting(); held.settle(mut known) } }
-    fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
-    fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) {
-        for one in done { if one is .Failed { campaign, failed } { std.sys.Stdio.eprintln("Recording: Campaign $campaign: ${failed.why}") } }
-        held.known.with { mut known => known.course.set_aside(waiting, done); held.settle(mut known) }
-        held.tell(.Recordings)
-    }
-    fn saving() { held.known.with { mut known => known.course.saving(); held.settle(mut known) } }
 }
 /// Why a load that the game just made goes into another recording than this one, if it does.
 priv fn admitted(held: Held, around: Capturing, during: Mutex<During>, campaign: str, recorded: bool) -> Option<publish.session.Refusal> needs { Outside } {
@@ -66,7 +80,9 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
     }
     if is_first { held.keep_session_root(around.root) }
     let file = during.with { mut own => own.earlier.now(now) }
-    if tray.state.flag_keys_of(now) is .Some(keys) && tray.state.campaign_of(now) is .Some(campaign) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign, keys }) }
+    let campaign = tray.state.campaign_of(now)
+    let keys = tray.state.flag_keys_of(now)
+    if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign: own.clone(), keys: names.clone() }) } }
     let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
     held.known.with { mut known => known.course.recording(now, file, at); held.settle(mut known) }
 }

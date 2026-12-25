@@ -353,7 +353,10 @@ fn Front.take_answer(mut front: Front, move answer: Answer, now: u64, mut out: O
     }
     let is_change = reply is .Saved { .. }
     let asker: u64 = if !front.shown.is_empty() { front.shown[0].panel } else if !front.kept.is_empty() { front.kept[0].panel } else { 0 }
-    if asker == panel { front.with_model({ mut model => model.reply(reply) }, now, mut out) }
+    if asker == panel {
+        let effects = if !front.shown.is_empty() { front.shown[0].model.reply(move reply) } else { front.kept[0].model.reply(move reply) }
+        front.carry_out(move effects, now, mut out)
+    }
     if is_change {
         if front.showing.answered() { front.destroy(now, mut out) }
         // The first opening after it shows the settings as they are then.
