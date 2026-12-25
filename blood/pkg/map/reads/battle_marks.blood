@@ -39,7 +39,7 @@ pub fn BattleMarks.none() -> BattleMarks { BattleMarks { runs: [], version: 0 } 
 
 /// Takes in what was worked out of a run, in place of what was there of it.
 pub fn BattleMarks.take(mut marks: BattleMarks, move run: RunMarks) {
-    marks.version += 1
+    marks.version = std.num.max(marks.version + 1, first_version())
     if marks.runs.find_index({ held => held.run == run.run }) is .Some(at) { marks.runs[at] = move run } else { marks.runs.push(move run) }
 }
 

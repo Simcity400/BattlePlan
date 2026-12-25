@@ -16,7 +16,7 @@ pub struct Viewer {
     pub recorded_slot: Option<u32>
     /// Factions, wars and subjects.
     pub ties: Ties
-    /// Goes up whenever the numbers, the slots, the ties or who looks are others than before.
+    /// Goes up whenever the numbers, the slots, the ties or who looks are others than before. No other viewer has the same one.
     version: u64
     /// Whether two countries share a slot.
     has_twins: bool
@@ -36,6 +36,9 @@ pub struct Viewer {
     priv numbers_before: Vec<u32>
 }
 
+/// Where a version begins that somebody keeps beside a result: something new must not count from where something that is gone once stood.
+fn first_version() -> u64 { std.perf.now_ns() }
+
 /// A number that no country has. It is no slot either.
 pub const NO_SLOT: u32 = 0xffff_ffff
 
@@ -49,7 +52,7 @@ priv const PLAYER: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "countr
 priv const OBSERVED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
 
 pub fn Viewer.nothing() -> Viewer {
-    Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], recorded_slot: .None, ties: Ties.new(), version: 0, has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [], ties_before: Ties.new(), slots_before: [], numbers_before: [] }
+    Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], recorded_slot: .None, ties: Ties.new(), version: first_version(), has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [], ties_before: Ties.new(), slots_before: [], numbers_before: [] }
 }
 
 pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.country(), given.fog())? }
