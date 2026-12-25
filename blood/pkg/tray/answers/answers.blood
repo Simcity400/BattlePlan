@@ -7,17 +7,14 @@ namespace tray.answers
 /// Everything that a recorder says of itself besides its snapshot, for `status`.
 pub struct Around {
     pub waiting: Vec<tray.state.Waited> = []
-    /// Nothing: they couldn't be read, and `unread` says why.
+    /// Nothing: they couldn't be read, and `remains` says why and what is known all the same.
     pub settings: Option<tray.state.SettingsView> = .None
-    pub unread: Vec<str> = []
+    pub remains: Option<tray.state.Remains> = .None
 }
 /// The recorder's settings as they are now, or why they can't be read.
 priv fn with_settings(waiting: [tray.state.Waited]) -> Around needs { tray.state.Recorder } {
     let out = Around { waiting: waiting.to_vec() }
-    match (try tray.state.Recorder.settings()) {
-        .Ok(shown) => out.settings = .Some(shown)
-        .Err(fault) => out.unread.push("The recorder's settings could not be read: ${words_of(fault)}")
-    }
+    match (try tray.state.Recorder.settings()) { .Ok(shown) => out.settings = .Some(shown), .Err(_) => out.remains = .Some(tray.state.Recorder.remains()) }
     out
 }
 /// What the recorder behind this says of itself now.
@@ -45,7 +42,7 @@ priv fn waited_row(row: tray.state.Waited) -> std.json.Value {
 priv fn waited_rows(rows: [tray.state.Waited]) -> std.json.Value { game.json.list([waited_row(row) for row in rows]) }
 
 priv fn settings_of(around: Around) -> std.json.Value {
-    let unread = around.unread.clone()
+    let unread: Vec<str> = []
     let members: Vec<(str, std.json.Value)> = []
     if around.settings is .Some(shown) {
         let own = shown.settings
@@ -56,7 +53,19 @@ priv fn settings_of(around: Around) -> std.json.Value {
             ("startWithWindows", game.json.of_bool(shown.starts_with_windows)), ("gameUserFolder", of_text(shown.chosen_user_folder))
         ]
         if shown.folders_unread is .Some(why) { unread.push(why.clone()) }
-    } else { for name in SETTINGS { members.push((name.clone(), .Null)) } }
+    } else {
+        for name in ["recordEveryCampaign", "autoSave", "showAfterSave", "startWithBattlePlan"] { members.push((name.clone(), .Null)) }
+        let (folder, player, starts): (std.json.Value, Option<str>, Option<bool>) = (.Null, .None, .None)
+        if around.remains is .Some(left) {
+            unread.push("The recorder's settings could not be read: ${left.why}")
+            if left.folders_unread is .Some(why) { unread.push(why.clone()) } else { folder = game.json.of_text(left.recordings_folder) }
+            player = left.chosen_user_folder.clone()
+            starts = left.starts_with_windows
+        }
+        members.push(("saveFolder", move folder))
+        members.push(("startWithWindows", of_flag(starts)))
+        members.push(("gameUserFolder", of_text(player)))
+    }
     if !unread.is_empty() { members.push(("unread", game.json.of_texts(unread))) }
     game.json.object(move members)
 }

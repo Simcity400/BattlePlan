@@ -250,6 +250,7 @@ shareable service Hub {
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault }
     fn cancel(prompt: u64)
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault }
+    fn remains() -> tray.state.Remains
     fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault }
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings
@@ -336,6 +337,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { held.stop_within(discard, session_key, limit)? }
     fn cancel(prompt: u64) { held.known.with { mut known => known.course.cancel(prompt, held.control); held.settle(mut known) } }
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.settings()? } }
+    fn remains() -> tray.state.Remains { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.remains() } }
     fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.apply(patch)? } }
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.choose(which, folder)? } }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.recordings(visit, is_open) } }
@@ -425,6 +427,7 @@ layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { Hub.stop_within(discard, session_key, limit)? }
     fn cancel(prompt: u64) { Hub.cancel(prompt) }
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { Hub.settings()? }
+    fn remains() -> tray.state.Remains { Hub.remains() }
     fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { Hub.apply(patch)? }
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { Hub.choose(which, folder)? }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { Hub.recordings(visit, is_open) }

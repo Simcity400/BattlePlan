@@ -58,6 +58,16 @@ pub struct SettingsView {
     pub warning: Option<str> = .None
 }
 
+/// What of the settings can be told when the recorder's own can't be read, and why they can't.
+@derive(Eq)
+pub struct Remains {
+    pub why: str
+    pub recordings_folder: str
+    pub chosen_user_folder: Option<str> = .None
+    pub folders_unread: Option<str> = .None
+    /// Nothing: Windows doesn't say.
+    pub starts_with_windows: Option<bool> = .None
+}
 @derive(Eq)
 pub struct CampaignPatch { pub campaign: str, pub record: Option<bool> = .None, pub next: Option<record.settings.NextLoad> = .None }
 /// What is to be another; everything else stays. All of it is written at once or not at all.

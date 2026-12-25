@@ -10,6 +10,13 @@ fn Held.settings(held: Held) -> tray.state.SettingsView needs { Outside } fails 
     let settings = record.settings.RecorderSettings.load(held.places.settings) catch { refused => fail tray.state.Fault.of_settings(refused, held.places.settings) }
     held.settings_view(settings)?
 }
+/// The folders and the registry's value stand elsewhere than the settings, so one broken file hides only what is in it.
+fn Held.remains(held: Held) -> tray.state.Remains needs { Outside } {
+    let (folders, default, folders_unread) = held.places.shared(held.exit)
+    let starts: Option<bool> = try starts_with_windows()
+    let why = match (try record.settings.RecorderSettings.load(held.places.settings)) { .Err(refused) => refused.why.clone(), .Ok(_) => "Start with Windows couldn\u{2019}t be read" }
+    tray.state.Remains { why, recordings_folder: folders.effective_recordings(default), chosen_user_folder: folders.user.clone(), folders_unread, starts_with_windows: starts }
+}
 
 /// Changes all of it or nothing: when one part is refused, the parts before it are as they were.
 fn Held.apply(held: Held, patch: tray.state.SettingsPatch) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {

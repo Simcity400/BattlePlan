@@ -13,6 +13,7 @@ priv layer Far: tray.state.Recorder {
     fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
     fn cancel(_prompt: u64) {}
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/home/a/recordings" } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "", recordings_folder: "/home/a/recordings" } }
     fn change(_patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
     fn choose(_which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Missing, details: .Some(folder.clone()) } }
     fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }

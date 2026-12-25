@@ -26,6 +26,8 @@ pub shareable service Recorder {
     /// The questions up to this one (`Prompt.id`) are answered with no.
     fn cancel(prompt: u64)
     fn settings() -> SettingsView fails { Fault }
+    /// The rest of them when `settings` was refused.
+    fn remains() -> Remains
     fn change(patch: SettingsPatch) -> SettingsView fails { Fault }
     /// Refused for a folder that isn't there, and wherever `Can.changes_folders` is false.
     fn choose(which: ChosenFolder, folder: str) -> SettingsView fails { Fault }

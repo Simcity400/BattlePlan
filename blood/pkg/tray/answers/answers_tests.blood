@@ -18,6 +18,7 @@ priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.sta
     }
     fn cancel(_prompt: u64) {}
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r", folders_unread: .Some("no") } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "broken", recordings_folder: "/r", starts_with_windows: .Some(true) } }
     fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } {
         let settings = record.settings.RecorderSettings.new()
         patch.apply(mut settings)
@@ -58,6 +59,12 @@ test "status names what can't be read" {
         assert said.contains("\"saveFolder\":null") && said.contains("\"unread\":[\"no\"]") && said.contains("\"state\":\"waiting\"") && said.contains("\"recorder\":\"running\"")
         assert said.contains("\"campaign\":\"$CAMPAIGN\"") && said.contains("\"hour\":24")
     } }
+}
+
+test "a broken file of settings hides no folder" {
+    let told = sys.json.text(status(tray.state.Snapshot {}, Around { remains: .Some(tray.state.Remains { why: "broken", recordings_folder: "/r", chosen_user_folder: .Some("/u"), starts_with_windows: .Some(true) }) }))
+    assert told.contains("\"saveFolder\":\"/r\"") && told.contains("\"gameUserFolder\":\"/u\"") && told.contains("\"startWithWindows\":true") && told.contains("\"autoSave\":null")
+    assert told.contains("\"unread\":[\"The recorder's settings could not be read: broken\"]")
 }
 
 test "a stop that ended otherwise is refused, and one of an old session too" {

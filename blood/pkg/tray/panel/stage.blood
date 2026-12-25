@@ -18,7 +18,7 @@ linear struct Stage {
     format: wgpu.TextureFormat
     present: wgpu.PresentMode
     shown: Vec<Shown>
-    sign: Option<(tray.state.Light, u32)>
+    sign: Option<(tray.state.Light, u32, bool)>
 }
 
 priv fn window_of(native: window.Native) -> wgpu.Window {
@@ -156,9 +156,9 @@ priv const LEAST_SIGN: f32 = 16.0f32
 /// The sign in the title bar, drawn when it is another.
 fn Stage.take_sign(mut stage: Stage, light: tray.state.Light, scale: f32, is_dark: bool) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } {
     let side = (SIGN * scale).round().max(LEAST_SIGN).to_u32()
-    if stage.sign == .Some((light, side)) { return }
+    if stage.sign == .Some((light, side, is_dark)) { return }
     stage.put(SIGN_PICTURE, .None, side, side, multiplied(light.pixels(side, is_dark)))?
-    stage.sign = .Some((light, side))
+    stage.sign = .Some((light, side, is_dark))
 }
 /// A flag at the size it is shown in, fitted once.
 fn Stage.take_flag(mut stage: Stage, flags: [tray.state.Flag], wanted: (tray.state.FlagId, u32, u32)) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
