@@ -82,7 +82,7 @@ priv struct EnemySum { war: u64, enemy: u32, slot: u32, sum: PartSum, goes_on: b
 pub fn casualty_breakdown(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: BreakdownFound, entry: BreakdownEntry, which: facts.kit.Which) -> facts.kit.Answer {
     let lifetimes: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_LIFETIMES)
     if !lifetimes.complete() && lifetimes.stand != .InPart { return facts.kit.Answer.refused(at, [0, 0], value.missing.Missing.whole("War casualties were not recorded at this hour")) }
-    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why) }
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why.clone()) }
     let truncated: str = if lifetimes.complete() { "" } else { lifetimes.refusal().why }
     let totals: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_TOTALS)
     let not_whole: str = if totals.complete() { "" } else { totals.refusal().why }
