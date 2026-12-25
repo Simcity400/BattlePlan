@@ -1,0 +1,133 @@
+/// The twin of chart.rs: reads a chart as the Rust side made it up.
+namespace parity.w4
+
+priv fn a_reading(mut g: Given) -> (i32, value.Value<value.number.Fixed>) {
+    let hour = g.int().to_i32()
+    (hour, g.figure())
+}
+priv fn some_readings(mut g: Given) -> Vec<(i32, value.Value<value.number.Fixed>)> { g.all({ mut g => a_reading(mut g) }) }
+priv fn a_pair_of_hours(mut g: Given) -> (i32, i32) {
+    let first = g.int().to_i32()
+    (first, g.int().to_i32())
+}
+priv fn a_dark_span(mut g: Given) -> widget.chart.DarkSpan {
+    let first = g.int().to_i32()
+    let last: Option<i32> = if g.flag() { .Some(g.int().to_i32()) } else { .None }
+    let kind: widget.chart.Darkness = match g.word() { "Gap" => .Gap, "Varies" => .Varies, "Blind" => .Blind, _ => .Load }
+    widget.chart.DarkSpan { first, last, kind, reason: value.Reason.of("The recorder was off.") }
+}
+priv fn a_band(mut g: Given) -> widget.chart.RangeBand {
+    let min = g.fixed()
+    let max = g.fixed()
+    let label = g.maybe_word()
+    widget.chart.RangeBand { min, max, label, paint: g.maybe_paint() }
+}
+priv fn a_threshold(mut g: Given) -> widget.chart.Threshold {
+    let at = g.fixed()
+    let label = g.maybe_word()
+    widget.chart.Threshold { at, label, paint: g.maybe_paint() }
+}
+priv fn a_fact_spec(mut g: Given) -> widget.chart.FactSpec {
+    let label = g.word()
+    widget.chart.FactSpec { label, format: g.format() }
+}
+priv fn maybe_fixed(mut g: Given) -> Option<value.number.Fixed> { if g.flag() { .Some(g.fixed()) } else { .None } }
+priv fn a_summary(mut g: Given) -> value.series.Summary {
+    let first = g.float()
+    let last = g.float()
+    let min = g.float()
+    let max = g.float()
+    let partial_min = g.float()
+    let partial_max = g.float()
+    value.series.Summary { first, last, min, max, partial_min, partial_max, flags: g.int().to_u8() }
+}
+priv fn two_units(mut g: Given) -> (i64, i64) {
+    let low = g.int()
+    (low, g.int())
+}
+priv fn a_window(mut g: Given) -> widget.chart.DraftWindow {
+    let shift = g.int().to_u32()
+    let first = g.int().to_i32()
+    let sums = g.all({ mut g => a_summary(mut g) })
+    let exact: Option<value.series.Extents> = .None
+    if g.flag() {
+        let scale = g.int().to_u8()
+        exact = .Some(value.series.Extents { scale: .Decimal(scale), units: g.all({ mut g => two_units(mut g) }) })
+    }
+    let enter: Option<(i32, value.Value<value.number.Fixed>)> = if g.flag() { .Some(a_reading(mut g)) } else { .None }
+    widget.chart.DraftWindow { shift, first, sums, exact, enter }
+}
+priv fn a_line(mut g: Given) -> widget.chart.DraftLine {
+    let key = value.RowKey.of(g.word())
+    let name = g.name()
+    let paint = g.paint()
+    let art = g.maybe_art()
+    let role: widget.chart.Role = match g.word() { "Primary" => .Primary, "Comparison" => .Comparison, "Ceiling" => .Ceiling, "Tail" => .Tail, _ => .Part }
+    let readings = some_readings(mut g)
+    let window: Option<widget.chart.DraftWindow> = if g.flag() { .Some(a_window(mut g)) } else { .None }
+    widget.chart.DraftLine { line: widget.chart.ChartLine { key, name, paint, art, role }, readings, window }
+}
+priv fn a_fact(mut g: Given) -> widget.chart.DraftFact {
+    let line: Option<u64> = if g.flag() { .Some(g.number()) } else { .None }
+    let fact = g.number()
+    widget.chart.DraftFact { line, fact, readings: some_readings(mut g) }
+}
+priv fn a_marker(mut g: Given) -> widget.chart.ChartMarker {
+    let key = value.RowKey.of(g.word())
+    let hour = g.int().to_i32()
+    let title = g.name()
+    let detail = g.maybe_name()
+    let art = g.maybe_art()
+    widget.chart.ChartMarker { key, hour, title, detail, art, paint: g.maybe_paint() }
+}
+priv fn read_chart(mut g: Given) -> widget.chart.TimeChart {
+    let history = draw.marks.Stamp { bits: g.number() }
+    let origin = g.int().to_i32()
+    let hour = g.int().to_i32()
+    let form: widget.chart.Form = match g.word() { "Lines" => .Lines, "Stacked" => .Stacked, _ => .Share }
+    let measure = g.word()
+    let s = widget.chart.ChartSpec { form, measure, format: g.format() }
+    s.unit = g.maybe_word()
+    s.balance = g.flag()
+    s.steps = g.flag()
+    s.end_labels = g.flag()
+    s.log = g.flag()
+    s.legend = g.flag()
+    s.area = g.flag()
+    s.split = g.flag()
+    s.emphasis = g.flag()
+    s.ruled = g.flag()
+    s.soft = g.flag()
+    if g.flag() { s.reach = .Trailing(g.int().to_u32()) }
+    s.axis.min = maybe_fixed(mut g)
+    s.axis.max = maybe_fixed(mut g)
+    s.axis.full = maybe_fixed(mut g)
+    if g.maybe_word() is .Some(key) { s.followed = .Some(value.RowKey.of(key)) }
+    if g.flag() { s.first = .Some(g.int().to_i32()) }
+    s.partly = g.all({ mut g => a_pair_of_hours(mut g) })
+    if g.maybe_word() is .Some(label) { s.empty = .Some(value.body.Empty { label }) }
+    s.bands = g.all({ mut g => a_band(mut g) })
+    s.thresholds = g.all({ mut g => a_threshold(mut g) })
+    s.facts = g.all({ mut g => a_fact_spec(mut g) })
+    if g.flag() { s.sample = .Some(widget.chart.SampleCount { label: "Sample", one: "Division", many: "Divisions" }) }
+    if g.flag() {
+        let folds = g.flag()
+        let yearly = g.flag()
+        let quiet: Option<(i32, i32)> = if g.flag() { .Some(a_pair_of_hours(mut g)) } else { .None }
+        s.months = .Some(widget.chart.Months { folds, yearly, quiet })
+    }
+    s.placed = match g.word() { "bottom" => .Bottom, "side" => .Side, _ => .Top }
+    s.hidden = g.words()
+    if g.flag() { s.point = .Some(widget.core.Sibling { view: "other-view", options: [("a", "b")] }) }
+    s.headline = g.maybe_word()
+    let lines = g.all({ mut g => a_line(mut g) })
+    let facts = g.all({ mut g => a_fact(mut g) })
+    let gaps = g.all({ mut g => a_dark_span(mut g) })
+    let marker_gaps = g.all({ mut g => a_dark_span(mut g) })
+    let markers = g.all({ mut g => a_marker(mut g) })
+    let draft = widget.chart.ChartDraft { origin, hour, spec: s, lines, markers, gaps, marker_gaps, facts }
+    match (try widget.chart.TimeChart.of(move draft, history)) {
+        .Ok(chart) => chart
+        .Err(refused) => { assert refused.why == ""; read_chart(mut g) }
+    }
+}

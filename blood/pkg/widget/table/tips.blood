@@ -1,0 +1,253 @@
+/// The hover cards of a table: all that is recorded of a row, first what the pointer is on, without what can be read beside it.
+namespace widget.table
+
+pub const DESCRIPTION: str = "Description"
+priv fn text_row(label: str, words: str) -> widget.core.TipRow { widget.core.TipRow { label: label.clone(), tip: .Text(words.clone()) } }
+priv fn icon_row(label: str, words: str, art: Option<value.Art>) -> widget.core.TipRow { widget.core.TipRow { label_icon: shown_icon(art), ..text_row(label, words) } }
+priv fn plain_card(title: str, rows: Vec<widget.core.TipRow>, anchor: draw.marks.Rect) -> widget.core.Tooltip { widget.core.Tooltip { title: title.clone(), hour: .None, rows: rows.clone(), anchor } }
+
+/// Whether a card hangs at the place itself and not across the whole row.
+priv fn hangs_at_place(target: Target) -> bool { target is .Head(_) | .HeadTool { .. } | .Collect(_) | .Columns }
+/// The card of a place. `posed`: where it is on the sheet at this moment.
+pub fn table_tip(given: Source, laid: Laid, target: Target, posed: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(tip) = card_of(given, laid, target) else { return .None }
+    if posed is .Some(rect) { tip.anchor = if hangs_at_place(target) { rect } else { draw.marks.Rect.of(laid.body.x0, rect.y0, laid.body.x1, rect.y1) } }
+    .Some(tip)
+}
+priv fn card_of(given: Source, laid: Laid, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let model = given.model
+    match target {
+        .Head(key) => return if model.column(key) is .Some(column) { head_tip(model, laid, column) } else { .None }
+        .HeadTool { column, tool } => {
+            let .Some(own) = model.column(column) else { return .None }
+            return .Some(plain_card(tool.label(), [], head_box(laid, own)))
+        }
+        .Collect(key) => {
+            if laid.placed_row(model, key) is .Some(at) { if laid.placed[at].drawing.collect is .Some(button) { return .Some(plain_card(if button.1 { COMPARING } else { COMPARE }, [], button.0)) } }
+            return .None
+        }
+        .Edge(_) | .Fresh | .Group { .. } => return .None
+        .Columns => {
+            let .Some(more) = laid.more else { return .None }
+            let rows: Vec<widget.core.TipRow> = []
+            for column in laid.fit().hidden { rows.push(text_row(model.columns[column].label, "")) }
+            return .Some(widget.core.Tooltip.naming_all(rows, more.rect))
+        }
+        .Gap { .. } => return gap_tip(model, laid, target)
+        .Row(key) => return row_tip(given, laid, key, .None)
+        .Toggle(key) => return row_tip(given, laid, key, .None)
+        .Cell { row, column } => return row_tip(given, laid, row, .Some(column.clone()))
+    }
+}
+priv fn head_box(laid: Laid, column: u64) -> draw.marks.Rect {
+    for head in laid.heads { if head.column == column { return head.rect } }
+    laid.body
+}
+/// A head whose words are cut says them.
+priv fn head_tip(model: Model, laid: Laid, column: u64) -> Option<widget.core.Tooltip> {
+    for head in laid.heads { if head.column == column { if head.is_whole { return .None }; break } }
+    let own = model.columns[column]
+    let title = if head_unit(own.label, own.unit) is .Some(unit) { "${own.label} ($unit)" } else { own.label.clone() }
+    .Some(plain_card(title, [], head_box(laid, column)))
+}
+/// Where a line lies across the whole body.
+priv fn line_box(laid: Laid, placed: Option<u64>) -> draw.marks.Rect {
+    let .Some(at) = placed else { return laid.body }
+    let top = laid.rows_top + laid.placed[at].top - laid.scroll
+    draw.marks.Rect.of(laid.body.x0, top, laid.body.x1, top + laid.placed[at].height)
+}
+priv fn gap_tip(model: Model, laid: Laid, target: Target) -> Option<widget.core.Tooltip> {
+    for line in laid.order.lines {
+        let .Gap { first, through } = line.kind else { continue }
+        if model.line_target(line) != target { continue }
+        let placed: Option<u64> = .None
+        let key = line_key(model, line)
+        for i in 0..laid.placed.len() { if placed is .None && laid.placed[i].key == key { placed = .Some(i) } }
+        let rows: Vec<widget.core.TipRow> = []
+        for at in model.gap_run(first, through) { rows.push(text_row(DARK, value.date.format_hour_span(model.spec.gaps[at].first, std.num.min(model.spec.gaps[at].last, model.hour)))) }
+        return .Some(plain_card(DARK, rows, line_box(laid, placed)))
+    }
+    .None
+}
+
+/// Lists whose flags have words of their own, and icons with dates, are written out.
+priv fn list_tip(column: Column, cell: Cell, anchor: draw.marks.Rect) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if cell is .Flags(list) { if list.items.any({ who => who.note is .Some(_) }) {
+        let rows: Vec<widget.core.TipRow> = []
+        for who in list.items { rows.push(icon_row(widget.family.name_text(who.name).drawn, if who.note is .Some(note) { "${note.text()}" } else { "" }, who.art)) }
+        return .Some(plain_card(column.label, rows, anchor))
+    } }
+    if cell is .Icons(list) { if list.items.any({ icon => icon.detail is .Some(_) }) { return .Some(plain_card(column.label, icon_rows(list.items), anchor)) } }
+    .None
+}
+/// Icons with the same words behind them stand together, the smallest groups first.
+priv fn icon_rows(icons: [Icon]) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let groups: Vec<(str, Vec<u64>)> = []
+    for i in 0..icons.len() {
+        let detail = if icons[i].detail is .Some(own) { text_words(own).drawn } else { "" }
+        if groups.find_index({ group => group.0 == detail }) is .Some(at) { groups[at].1.push(i) } else { groups.push((detail, [i])) }
+    }
+    groups.sort_by({ a, b => std.Ord.cmp(a.1.len(), b.1.len()) })
+    let rows: Vec<widget.core.TipRow> = []
+    for group in groups {
+        if group.1.len() == 1 {
+            let icon = icons[group.1[0]]
+            rows.push(icon_row("${icon.name.text()}", group.0, .Some(icon.art.clone())))
+            continue
+        }
+        if !group.0.is_empty() { rows.push(widget.core.TipRow { divider: true, strong: true, ..text_row(group.0, "") }) }
+        for i in group.1 { rows.push(icon_row("${icons[i].name.text()}", "", .Some(icons[i].art.clone()))) }
+    }
+    rows
+}
+/// `from → to` for a list of two flags of which the first leads to the second.
+priv fn pair_row(facts: CellFacts, cell: Cell, is_led: bool) -> Option<widget.core.TipRow> {
+    let .List { items, .. } = facts.shape else { return .None }
+    if !is_led || items.len() != 2 { return .None }
+    let arts = listed_arts(cell, items)
+    if arts[0] is .None || arts[1] is .None { return .None }
+    .Some(widget.core.TipRow { label: "", tip: .Pair(widget.core.Pair { from: items[0].text.drawn.clone(), to: items[1].text.drawn.clone() }), art: arts[0].clone(), pair_art: arts[1].clone() })
+}
+/// Several names in one row, when all of them are known.
+priv fn names_row(facts: CellFacts, label: str) -> Option<widget.core.TipRow> {
+    let .List { items, .. } = facts.shape else { return .None }
+    let names: Vec<str> = []
+    for item in items {
+        if item.is_partial || item.text.look.is_missing() { return .None }
+        if !item.text.unabbreviated.is_empty() { names.push(item.text.unabbreviated.clone()) }
+    }
+    if names.len() <= 1 { return .None }
+    .Some(widget.core.TipRow { label: label.clone(), tip: .List(widget.core.Listed.of(names)) })
+}
+
+/// The other country a row is about: the first column with a flag that is always shown besides the first.
+priv struct Partner { column: u64, art: value.Art, name: str }
+priv fn flag_of(cell: Cell) -> Option<(value.Art, str)> needs { value.missing.Met } {
+    if cell is .Who(who) { if who.view().art is .Some(art) { if art.is_flag() { return .Some((art.clone(), widget.family.name_text(who.view().name).drawn)) } } }
+    .None
+}
+priv fn partner_of(model: Model, row: u64) -> Option<Partner> needs { value.missing.Met } {
+    if flag_of(model.rows[row].cells[0]) is .None { return .None }
+    for column in 1..model.columns.len() {
+        let own = model.columns[column]
+        if !(own.kind is .Who) || own.can_hide || own.visibility is .Hidden { continue }
+        if flag_of(model.rows[row].cells[column]) is .Some(found) { return .Some(Partner { column, art: found.0.clone(), name: found.1.clone() }) }
+    }
+    .None
+}
+/// `focus`: the column the card is about.
+priv fn row_tip(given: Source, laid: Laid, key: str, focus: Option<str>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let model = given.model
+    let .Some(row) = model.place(key) else { return .None }
+    let placed = laid.placed_row(model, key)
+    let anchor = line_box(laid, placed)
+    let cells = model.rows[row].cells
+    let info = model.rows[row].info
+    if model.spec.feed() is .Some(_) { return .Some(feed_tip(model, row, anchor, if placed is .Some(at) { laid.placed[at].drawing.seen.clone() } else { widget.core.Seen.new() })) }
+    if focus is .Some(own) { if model.column(own) is .Some(column) { if list_tip(model.columns[column], cells[column], anchor) is .Some(tip) { return .Some(tip) } } }
+    let name = widget.family.name_text(info.name)
+    let title = info.tip_title.clone() ?? name.drawn.clone()
+    let fit = laid.fit()
+    let rows: Vec<widget.core.TipRow> = []
+    let is_withheld = (fit.rank_width > 0.0 || fit.is_rank_folded) && info.parent is .None && !info.is_total && laid.order.unranked is .Some(_)
+    if is_withheld { if rank_row(0, true) is .Some(own) { rows.push(own) } } else if fit.is_rank_folded && placed is .Some(at) { if rank_row(laid.placed[at].given.rank, false) is .Some(own) { rows.push(own) } }
+    let partner = partner_of(model, row)
+    let sheet = CardSheet { listed: [], dates: [], rows, seen: widget.core.Seen.new() }
+    sheet.seen.hour = .Some(model.hour)
+    // The column the table is sorted by comes first.
+    let sorted: Option<u64> = if laid.order.sort is .Some(sort) { .Some(sort.0) } else { .None }
+    if sorted is .Some(column) { sheet.add(model, laid, row, column, placed, focus, title, partner) }
+    for column in 0..model.columns.len() { if sorted != .Some(column) { sheet.add(model, laid, row, column, placed, focus, title, partner) } }
+    let out = sheet.finish(info)
+    let first = drawn_cell(laid, placed, 0)
+    let first_partial = if first is .Some(at) { laid.placed[at.0].drawing.cells[at.1].is_partial } else { true }
+    let is_cut = first is .Some(_) && first_partial && !(if first is .Some(at) { laid.placed[at.0].drawing.cells[at.1].is_sub_whole } else { false })
+    let is_named = partner is .None && !first_partial && title == name.drawn
+    let (art, sub): (Option<value.Art>, Option<str>) = (.None, .None)
+    if cells[0] is .Who(who) {
+        art = who.view().art.clone()
+        if is_cut { if who.view().sub is .Some(own) { let words = widget.family.name_text(own).drawn; if !words.is_empty() && words != name.drawn { sub = .Some(words) } } }
+    }
+    if info.tip_note is .Some(note) { out.push(text_row(DESCRIPTION, note)) }
+    let tip = widget.core.Tooltip { title, hour: .Some(info.hour ?? model.hour), rows: out, anchor, art, sub, hour_seen: info.hour is .None }
+    if partner is .Some(other) {
+        let pair = widget.core.Pair { from: tip.title.clone(), to: other.name.clone() }
+        tip.title = pair.text()
+        tip.pair = .Some(pair)
+        tip.pair_art = .Some(other.art.clone())
+    }
+    tip.title_seen = is_named && tip.sub is .None
+    .Some(tip.told())
+}
+/// The drawn cell of a column: which line and which of its cells.
+priv fn drawn_cell(laid: Laid, placed: Option<u64>, column: u64) -> Option<(u64, u64)> {
+    if placed is .Some(at) { for i in 0..laid.placed[at].drawing.cells.len() { if laid.placed[at].drawing.cells[i].column == column { return .Some((at, i)) } } }
+    .None
+}
+/// The rows of a card while its columns are gone through. `seen`: what is on the screen.
+pub struct CardSheet { pub listed: Vec<widget.core.TipRow>, pub dates: Vec<widget.core.TipRow>, pub rows: Vec<widget.core.TipRow>, pub seen: widget.core.Seen }
+pub fn CardSheet.add(mut sheet: CardSheet, model: Model, laid: Laid, row: u64, column: u64, placed: Option<u64>, focus: Option<str>, title: str, partner: Option<Partner>) needs { value.missing.Met } {
+    let own = model.columns[column]
+    let cell = model.rows[row].cells[column]
+    if own.visibility is .Hidden || own.kind.is_decorative() || column != 0 && own.can_hide && model.unheld(column) is .Some(_) { return }
+    let drawn = drawn_cell(laid, placed, column)
+    if own.visibility is .Manual && drawn is .None && !laid.fit().hidden.contains(column) { return }
+    if own.label.is_empty() && !(own.kind is .Date) { return }
+    if partner is .Some(other) { if other.column == column { return } }
+    let is_focus = focus == .Some(own.key.clone())
+    let is_whole = if drawn is .Some(at) { !laid.placed[at.0].drawing.cells[at.1].is_partial } else { false }
+    let is_shown_whole = is_whole && !is_focus
+    let facts = compose(model, row, column)
+    if is_whole { for item in facts.items() { sheet.seen.shows(item_fact(own.key, item.field), item.text.drawn) } }
+    // The hour of the row is that of the card.
+    if model.rows[row].info.hour is .Some(hour) && facts.shape is .Date(_) { if cell is .Hour(when) { if when is .Known(_) && is_hour(when, hour) { return } } }
+    if column == 0 && drawn is .Some(at) { if laid.placed[at.0].drawing.cells[at.1].is_sub_whole { if cell is .Who(who) { if who.view().sub is .Some(sub) { sheet.seen.shows(widget.core.Of.sub(), widget.family.name_text(sub).drawn) } } } }
+    if !is_shown_whole {
+        if pair_row(facts, cell, own.is_led) is .Some(pair) { sheet.listed.push(pair); return }
+        if names_row(facts, own.label) is .Some(names) { sheet.listed.push(names); return }
+    }
+    let unit: str = ""
+    if head_unit(own.label, own.unit) is .Some(words) && laid.heads.any({ head => head.column == column && !head.is_whole }) { unit = words }
+    let is_unsaid = own.inapplicable == .Some("")
+    let is_after_list = if sheet.listed.is_empty() { false } else { sheet.listed[sheet.listed.len() - 1].tip is .List(_) }
+    let is_outcome = own.kind is .Figure && own.tone is .Positive | .Negative
+    let is_first = true
+    for tip in facts.tip_rows(model, row, is_focus, title, is_whole && unit.is_empty()) {
+        let line = tip.clone()
+        line.tip = line.tip.with_unit(unit)
+        if is_unsaid && line.tip is .NotApplicable || is_shown_whole && line.tip.is_missing() { continue }
+        if is_first && is_after_list && is_outcome { line.divider = true }
+        is_first = false
+        if own.kind is .Date { sheet.dates.push(line) } else if partner is .Some(_) && own.kind is .Who { sheet.rows.push(line) } else { sheet.listed.push(line) }
+    }
+}
+/// The rows in their order: names, columns, what the view adds, dates.
+pub fn CardSheet.finish(sheet: CardSheet, info: RowInfo) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let out = sheet.rows.clone()
+    for row in sheet.listed { out.push(widget.core.TipRow { seen: sheet.seen.dated(row), ..row.clone() }) }
+    for line in info.tips { let row = tip_line(line); out.push(widget.core.TipRow { seen: sheet.seen.shows_row(row) || sheet.seen.dated(row), ..row }) }
+    let is_first = true
+    for date in sheet.dates {
+        let row = date.clone()
+        if is_first && !(row.tip is .NotRecorded | .NotApplicable) { row.divider = true; is_first = false }
+        if !row.strong { row.tone = .Muted }
+        out.push(row)
+    }
+    out
+}
+
+/// What of a table is on the sheet, for scripts: each fact of each row that is drawn, and whether it is there. Columns that are
+/// folded away are told as well, because what they say stands elsewhere.
+pub fn drawn_facts(model: Model, laid: Laid) -> Vec<widget.family.Drawn> needs { value.missing.Met } {
+    let out: Vec<widget.family.Drawn> = []
+    if laid.notice is .Some(_) { out.push(widget.family.Drawn { subject: "", fact: "notice", shown: .Missing }) }
+    for own in laid.placed {
+        let .Some(row) = own.entry.row() else { continue }
+        if own.is_ghost { continue }
+        let subject = model.rows[row].key
+        for fact in own.drawing.shown { out.push(widget.family.Drawn { subject: subject.clone(), fact: fact.0.name(""), shown: fact.1 }) }
+        for cell in own.drawing.cells { for fact in cell.shown { out.push(widget.family.Drawn { subject: subject.clone(), fact: fact.0.name(model.columns[cell.column].key), shown: fact.1 }) } }
+        for columns in [laid.fit().folded.clone(), laid.fit().idle.clone()] { for column in columns { for item in compose(model, row, column).items() { out.push(widget.family.Drawn { subject: subject.clone(), fact: item.field.name(model.columns[column].key), shown: shown_of(item.text) }) } } }
+    }
+    out
+}
