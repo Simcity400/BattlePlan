@@ -154,8 +154,8 @@ pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) n
 /// helper reads once and keeps, so there is one of these for as long as somebody looks at the list. It has to be closed, but isn't marked
 /// `linear`: the compiler lends no value with that mark to a task.
 pub struct WaitingNames { priv folders: sys.process.Folders, priv held: Mutex<NamesHeld> }
-priv struct NamesHeld { helpers: Vec<Helper>, installation: KnownInstallation }
-priv fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
+struct NamesHeld { helpers: Vec<Helper>, installation: KnownInstallation }
+fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
     let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
     close_helpers(move gone)
 }

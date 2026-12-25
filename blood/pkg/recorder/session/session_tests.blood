@@ -296,3 +296,9 @@ test "decisions that were lost are told" {
 }
 
 test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }
+
+test "a flag's name leads to no other folder" {
+    assert is_safe("GER") && is_safe("cosmetic/GER_fascism")
+    for key in ["", "/GER", "GER/", "../GER", "a/./b", "C:GER", "a\\b"] { assert !is_safe(key) }
+    assert shortened(82, 1.0) == 82 && shortened(256, 2.0) == 128 && shortened(1, 40.0) == 1 && shortened(3, 2.0) == 2
+}

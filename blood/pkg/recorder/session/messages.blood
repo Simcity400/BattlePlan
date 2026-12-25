@@ -73,6 +73,11 @@ struct CampaignOrder { session: str, root: str, recordings: str, campaign: str, 
 struct EndOrder { root: str, session: str, settings: str, installation: Installation, process_exited: bool, collector_loaded: Option<bool>, restart: Option<str> }
 @derive(Eq, std.Json)
 struct NamesOrder { waiting: Vec<CampaignOf>, settings: str, installation: Installation }
+/// The first of these flags that is there, in the content of a session or, without one, in the installed game.
+@derive(Eq, std.Json)
+struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
+@derive(Eq, std.Json)
+struct FlagNews { width: u32, height: u32, pixels: Vec<u8> }
 @derive(Eq, std.Json)
 struct CampaignOf { session: str, campaign: str }
 @derive(Eq, std.Json)
@@ -100,6 +105,7 @@ enum Order {
     Discard(CampaignOrder)
     End(EndOrder)
     Names(NamesOrder)
+    Flag(FlagOrder)
     Treat(TreatOrder)
     /// Break off what is being done, as soon as that is safe.
     Stop
@@ -176,6 +182,8 @@ enum News {
     Saved(SavedNews)
     Ended(EndNews)
     Named(Vec<NameNews>)
+    /// Nothing when none of the flags is there.
+    Flag(Option<FlagNews>)
     Treated(recorder.after.Outcome)
 }
 @derive(Eq, std.Json)
