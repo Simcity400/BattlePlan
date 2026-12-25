@@ -52,6 +52,7 @@ pub fn Laid.look_at(mut laid: Laid, given: TableGiven, room: widget.core.BodyGiv
     laid.lights = lights
     laid.past = .Same
     laid.list = room.list.clone()
+    laid.cell = state.cell.clone()
     laid.resizing = if state.resizing is .Some(own) { .Some(own.column.clone()) } else { .None }
     laid.dragging = state.dragging.clone()
     let list = room.list.clone()
