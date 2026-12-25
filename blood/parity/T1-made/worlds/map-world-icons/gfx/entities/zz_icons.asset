@@ -1,0 +1,25 @@
+entity = {
+	name = "building_zz_headquarter"
+	pdxmesh = "zz_roof_mesh"
+	scale = 1.0
+}
+entity = {
+	name = "building_zz_facility"
+	pdxmesh = "zz_roof_mesh"
+	scale = 1.0
+}
+entity = {
+	name = "building_zz_rockets"
+	pdxmesh = "zz_roof_mesh"
+	scale = 1.0
+}
+entity = {
+	name = "building_zz_guns"
+	pdxmesh = "zz_roof_mesh"
+	scale = 1.0
+}
+entity = {
+	name = "building_zz_radar"
+	pdxmesh = "zz_roof_mesh"
+	scale = 1.0
+}

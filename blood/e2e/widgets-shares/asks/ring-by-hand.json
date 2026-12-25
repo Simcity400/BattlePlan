@@ -9,7 +9,7 @@
   [["app", "show", "analytics"]],
   {"check": [
     "rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']",
-    "share_of = lambda text_: ([None] + [float(word.strip('%<').replace(',', '')) for word in text_.split() if word.endswith('%')])[-1]",
+    "share_of = lambda text_: ([None] + [float(word.strip('%<>').replace(',', '')) for word in text_.split() if word.endswith('%')])[-1]",
     "labels_in = lambda nodes, state: [node for node in nodes if node['value'] == state]"]},
   {"for": "view", "in": ["equipment-losses/ring", "construction-spending/ring", "military-factory-spending/ring", "political-power-spending-breakdown/ring"], "do": [
     {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
@@ -32,7 +32,8 @@
     [["app", "widget", "$(title)", "--values", "--timeout", "120"],
       "left = {name: value for name, value in rows_of(it['values'])}",
       "len(rows_of(it['values'])) < len(whole)",
-      "all((share_of(left[name]) or 0) >= (share_of(value) or 0) for name, value in whole if name in left and [each for each, _ in whole].count(name) == 1)"],
+      "shares = [(share_of(value), share_of(left[name])) for name, value in whole if name in left and [each for each, _ in whole].count(name) == 1]",
+      "len(shares) > 0 and all(None not in both and both[1] >= both[0] for both in shares) and any(now > was for was, now in shares)"],
     [["app", "click", "ref:$(away[0].ref)", "--timeout", "120"]],
     [["app", "widget", "$(title)", "--values", "--timeout", "120"], "rows_of(it['values']) == whole"],
     {"until": ["app", "ui", "--within", "$(title)", "--role", "button", "--all", "--limit", "0"], "between": ["app", "click", "ref:$(labels[0].ref)", "--timeout", "120"],
@@ -48,7 +49,7 @@
       "away == []"]},
     [["app", "widget", "$(title)", "--values", "--timeout", "120"],
       "rows_of(it['values']) == whole",
-      "largest = max([(share_of(value) or 0, name) for name, value in whole])[1]"],
+      "largest = max(whole, key=lambda row: share_of(row[1]) or 0)[0]"],
     {"for": "way", "in": ["middle", "escape"], "do": [
       [["app", "click", "$(largest)", "--role", "list-item", "--within", "$(title)", "--timeout", "120"]],
       [["app", "widget", "$(title)", "--values", "--timeout", "120"],
@@ -62,6 +63,7 @@
         "rows_of(it['values']) == whole and it.expanded is True",
         "not any(part.name.startswith('Back To ') for part in it['values'])"]]},
     [["app", "ui", "--within", "$(title)", "--role", "button", "--all", "--limit", "0"], "again = labels_in(it.nodes, 'Shown')"],
-    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "[name for name, _ in rows_of(it['values'])] != []"]]}
+    [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False", "[name for name, _ in rows_of(it['values'])] != []"]]},
+  [["session", "stop", "shares"]]
  ]
 }

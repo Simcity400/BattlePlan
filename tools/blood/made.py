@@ -82,7 +82,7 @@ def build(tree):
 def run_maker(program, folder, names, **more):
     """Runs the maker for some names, in folders of its own. Returns what it says of each."""
     environment = {**reference.private(folder / "apart"), "NEXTEST_BIN_EXE_battleplan": str(reference.program("battleplan")), "CARGO_MANIFEST_DIR": str(ROOT),
-                   "BATTLEPLAN_MADE_ONLY": ",".join(names), **more}
+                   "BATTLEPLAN_MADE_ONLY": ",".join(names), "BATTLEPLAN_MADE_WORLDS": str(PARITY / "worlds"), **more}
     (folder / "temp").mkdir(parents=True, exist_ok=True)
     environment.update(TEMP=str(folder / "temp"), TMP=str(folder / "temp"), TMPDIR=str(folder / "temp"))
     asked = subprocess.run([program, TEST, "--exact", "--nocapture", "--test-threads", "1"], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
