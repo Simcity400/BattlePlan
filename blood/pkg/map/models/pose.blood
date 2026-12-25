@@ -191,8 +191,8 @@ fn Pose.place(pose: Pose, node: Node, at: u64, binding: Binding) -> [[f32; 4]; 4
 struct Moment {
     rig: view Rig
     movements: view Vec<Movement>
-    /// Those of a shard, whose numbers go on behind the others.
-    more: view Vec<Movement>
+    /// For a shard those before its own.
+    loan: view Loan
     samples: [Option<Sample>]
     frozen: bool = false
 }
@@ -226,10 +226,9 @@ fn Pose.begin(mut pose: Pose, moment: Moment) {
         }
     }
 }
-const NO_MOVEMENTS: Vec<Movement> = []
 priv fn Moment.movement(moment: Moment, at: u32) -> view Movement from { moment } {
-    if at.to_u64() < moment.movements.len() { return moment.movements[at.to_u64()] }
-    moment.more[at.to_u64() - moment.movements.len()]
+    if at >= moment.loan.first { return moment.movements[(at - moment.loan.first).to_u64()] }
+    moment.loan.at(at)
 }
 priv fn Moment.sample(moment: Moment, at: u64) -> Option<Sample> { if moment.samples.is_empty() { .None } else { moment.samples[at] } }
 
@@ -278,7 +277,7 @@ fn Pose.make(mut pose: Pose, moment: Moment) needs { sys.maths.C } {
 /// How it stands while nobody plays it: as it is built, or `is_frozen` in the first frame of what it begins with.
 pub fn Rig.still(rig: Rig, movements: Vec<Movement>, is_frozen: bool) -> Pose needs { sys.maths.C } {
     let pose = Pose {}
-    pose.make(Moment { rig, movements, more: NO_MOVEMENTS, samples: [], frozen: is_frozen })
+    pose.make(Moment { rig, movements, loan: NO_LOAN, samples: [], frozen: is_frozen })
     pose
 }
 
@@ -312,7 +311,6 @@ priv const NO_JOINT: u32 = std.u32.MAX
 priv struct Played { movement: view Movement, frame: Frame, before: view Movement, before_frame: Frame, crossfade: bool, weight: f32 }
 
 priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { moment } fails { content.Refused } {
-    let wanted = node.skeleton.len()
     if moment.samples.is_empty() {
         let .Some(own) = node.frozen else { fail content.Refused { why: NOTHING_PLAYS } }
         if !moment.frozen { fail content.Refused { why: NOTHING_PLAYS } }

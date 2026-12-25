@@ -27,6 +27,12 @@ impl Stops {
     }
 }
 
+fn held() -> usize {
+    if std::env::var_os("M9_HELD").is_none() { return 0 }
+    engine_heap::return_freed();
+    engine_heap::committed().unwrap_or(0)
+}
+
 /// What a picture costs, step by step: the ticks of the processor and how often memory was taken for placing the figures, moving them on,
 /// making the draws of all cameras, and recording them. `M9_POSES=apart` leaves the poses to the app's worker.
 pub fn cost(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
@@ -42,10 +48,12 @@ pub fn cost(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
     let mut out = Vec::new();
     let (begun, clock) = (ticks(), Instant::now());
     for turn in 0..input.u() {
+        let before = held();
         let begun = (ticks(), TAKEN.load(Relaxed));
         let mut unsaid = Vec::new();
         let mut scene = crowd::scene(read, input, &mut unsaid)?;
         out.push(format!("load {turn} {} {}", ticks() - begun.0, TAKEN.load(Relaxed) - begun.1));
+        let read_all = held();
         scene.applies = false;
         let samples = samples[scene.quality];
         for kind in &mut scene.kinds { kind.pass.settle_builds(true); kind.pass.pose_on_the_frame(!apart); kind.pass.warm_pipelines(&device, map, samples) }
@@ -107,6 +115,7 @@ pub fn cost(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             out.push(format!("cost {turn} {at} {drawn}{}", stops.line));
         }
+        out.push(format!("held {turn} {before} {read_all} {}", held()));
     }
     out.push(format!("rate {} {}", ticks() - begun, clock.elapsed().as_nanos()));
     Ok(out)
