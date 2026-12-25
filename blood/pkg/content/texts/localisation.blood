@@ -1,7 +1,7 @@
 /// The game's texts in one language.
 namespace content.texts.localisation
 
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct Localisation {
     pub language: str
     pub logged: Vec<str>
@@ -11,6 +11,9 @@ pub struct Localisation {
     priv texts: str
     /// Sorted by key: where in `texts` a key begins, its value begins and its value ends.
     priv rows: Vec<(u32, u32, u32)>
+    /// Where the row of a key stands, and one more: a table by the key's hash, at most half full. Texts are looked up everywhere, and most of
+    /// the keys that names are tried with do not exist.
+    priv places: Vec<u32>
     /// Texts that are not known, and why, sorted by key. The empty key stands for every text that is missing.
     priv withheld: Vec<(str, str)>
     /// `WITHHELD_TEXT`, kept here so that `get` can lend it.
@@ -83,18 +86,51 @@ pub fn Localisation.packed_from(language: str, entries: std.BTreeMap<str, str>) 
         all.push_str(value)
         rows.push((start, middle, all.len().to_u32()))
     }
-    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(all), rows, withheld: [], placeholder: WITHHELD_TEXT }
+    let places = places_of(all, rows)
+    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(all), rows, places, withheld: [], placeholder: WITHHELD_TEXT }
 }
 
 priv fn Localisation.key_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].0.to_u64()..localisation.rows[at].1.to_u64()] }
 priv fn Localisation.value_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].1.to_u64()..localisation.rows[at].2.to_u64()] }
 priv fn Localisation.place(localisation: Localisation, key: str) -> Option<u64> {
-    let (low, high): (u64, u64) = (0, localisation.rows.len())
-    while low < high {
-        let middle = (low + high) / 2
-        if localisation.key_at(middle) < key { low = middle + 1 } else { high = middle }
+    if localisation.places.is_empty() { return .None }
+    let mask = localisation.places.len() - 1
+    let slot = hash_of(key) & mask
+    while localisation.places[slot] != 0 {
+        let at = localisation.places[slot].to_u64() - 1
+        if localisation.key_at(at) == key { return .Some(at) }
+        slot = (slot + 1) & mask
     }
-    if low < localisation.rows.len() && localisation.key_at(low) == key { .Some(low) } else { .None }
+    .None
+}
+priv fn places_of(texts: [u8], rows: [(u32, u32, u32)]) -> Vec<u32> {
+    if rows.is_empty() { return [] }
+    let size: u64 = 2
+    while size < rows.len() * 2 { size *= 2 }
+    let places: Vec<u32> = Vec.filled(size, 0)
+    for at in 0..rows.len() {
+        let slot = hash_of(texts[rows[at].0.to_u64()..rows[at].1.to_u64()]) & (size - 1)
+        while places[slot] != 0 { slot = (slot + 1) & (size - 1) }
+        places[slot] = at.to_u32() + 1
+    }
+    places
+}
+@overflow(wrap)
+priv fn hash_of(key: [u8]) -> u64 {
+    let hash = key.len() * 0x9e37_79b9_7f4a_7c15
+    let at: u64 = 0
+    while at + 8 <= key.len() {
+        hash = (hash ^ std.bytes.load_u64_le(key, at)) * 0xff51_afd7_ed55_8ccd
+        hash = hash ^ (hash >> 32)
+        at += 8
+    }
+    let rest: u64 = 0
+    while at < key.len() {
+        rest = (rest << 8) | key[at].to_u64()
+        at += 1
+    }
+    hash = (hash ^ rest) * 0xc4ce_b9fe_1a85_ec53
+    hash ^ (hash >> 32)
 }
 priv fn Localisation.withheld_at(localisation: Localisation, key: str) -> Option<u64> {
     let at = std.slice.partition_point(localisation.withheld, { own => own.0 < key })

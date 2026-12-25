@@ -1,0 +1,13 @@
+namespace bnaga.spv
+
+test "an instruction too long for SPIR-V is refused, where naga panics" {
+    let short: Vec<u32> = []
+    put(mut short, OP_TYPE_VOID, [1])
+    put2(mut short, OP_TYPE_VOID, [2], Vec.filled(65533, 3u32))
+    check_lengths(short)?
+    let long: Vec<u32> = []
+    put(mut long, OP_TYPE_VOID, [1])
+    put2(mut long, OP_TYPE_VOID, [2], Vec.filled(65534, 3u32))
+    let why = try { check_lengths(long)?; "nothing" } catch { e => e.text() }
+    assert why.contains("longer than the 65535 words")
+}

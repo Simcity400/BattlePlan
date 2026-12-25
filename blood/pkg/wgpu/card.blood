@@ -319,9 +319,55 @@ priv fn fault_of(device: CDevice) -> Option<CardFault> needs { Gpu } {
     let fault = CFault { kind: 0, lost: 0, message: CText.none() }
     Calls.take_fault(device, mut fault)
     if fault.kind == NO_ERROR && fault.lost == 0 { return .None }
-    let (why, lost) = (fault.message.read(), fault.lost != 0)
+    let (why, lost) = (rust_names(fault.message.read()), fault.lost != 0)
     Calls.free_fault(fault)
     .Some(CardFault { why, lost })
+}
+
+/// What a C function's name begins with, and the type in Rust.
+priv const TYPES: [(str, str); 9] = [
+    ("wgpuCommandEncoder", "CommandEncoder"), ("wgpuRenderPassEncoder", "RenderPass"), ("wgpuComputePassEncoder", "ComputePass"), ("wgpuDevice", "Device")
+    ("wgpuQueue", "Queue"), ("wgpuSurface", "Surface"), ("wgpuTexture", "Texture"), ("wgpuBuffer", "Buffer"), ("wgpuInstance", "Instance")
+]
+
+/// The library says which C function refused something, as `In wgpuDeviceCreateBuffer`. The other library that can stand below
+/// this package says it as the wgpu crate does, `In Device::create_buffer`, and so do we.
+priv fn rust_names(told: str) -> str {
+    let lines: Vec<str> = []
+    for line in told.split("\n") {
+        let at: u64 = 0
+        while at < line.len() && line.byte(at) == ' ' { at += 1 }
+        if !line[at..].starts_with("In wgpu") {
+            lines.push(line.clone())
+            continue
+        }
+        let end = at + 3
+        while end < line.len() && line.byte(end) != ',' { end += 1 }
+        let name = rust_name(line[at + 3..end].clone())
+        lines.push("${line[..at + 3]}$name${line[end..]}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn rust_name(name: str) -> str {
+    match name {
+        "wgpuQueueSubmitForIndex" => return "Queue::submit"
+        "wgpuSurfacePresent" => return "Queue::present"
+        _ => ()
+    }
+    for i in 0..TYPES.len() {
+        let (begins, kind) = TYPES[i]
+        if !name.starts_with(begins) { continue }
+        let words = ""
+        for k in begins.len()..name.len() {
+            let letter = name.byte(k)
+            let capital = letter >= 'A' && letter <= 'Z'
+            if capital && !words.is_empty() { words.push("_") }
+            words.push_byte(if capital { letter + 32 } else { letter })
+        }
+        return "$kind::$words"
+    }
+    name.clone()
 }
 
 priv fn check_device(device: CDevice) needs { Gpu } fails { CardFault } {
@@ -451,8 +497,9 @@ pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat
     out
 }
 
-/// The library's own version.
+/// The library's own version. bgpu says the wgpu that it follows, and behind it the release that our copy began with.
 pub fn version() -> str needs { Gpu } {
     let v = Calls.version()
-    "${v >> 24}.${v >> 16 & 255}.${v >> 8 & 255}.${v & 255}"
+    let wgpu = "${v >> 24}.${v >> 16 & 255}.${v >> 8 & 255}"
+    if v & 255 == 0 { wgpu } else { "$wgpu (bgpu 0.${v >> 4 & 15}.${v & 15})" }
 }

@@ -1,0 +1,12 @@
+/// Our side of unit M1's comparison: what the map's load reads and makes, and the camera's arithmetic.
+Package {
+    name: "parity_m1"
+    entry: "parity_m1.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

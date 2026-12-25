@@ -90,8 +90,6 @@ what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of
 why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
 approved = false
 
-# ours : Rust, smallest and largest of three rounds, both programs in turn on one Boat machine, thread time of the work alone. few is 4 battles of 3 divisions, many 60 of 20, most 300 of 24.
-# "behind the gate" is Rust's capture_deferred, which works out the speed of reserves later, against the same reading of ours, which works it out at once.
 [cost]
 battles_read = { few = [0.37, 0.48], many = [0.28, 0.31], most = [0.31, 0.44] }
 battles_behind_the_gate = { few = [0.39, 0.49], many = [0.28, 0.46], most = [0.31, 0.68] }
@@ -103,7 +101,6 @@ an_observation_in_the_hook = { session = [0.27, 0.73], clock = [0.39, 0.79], com
 nanoseconds_of_ours = { session = 55, clock = 60, command_of_the_computer = 250, command_of_a_player_with_taking_it = 350, amount_written = 53, battles_many_read = 1806666 }
 allocations_in_these_hooks = 0
 
-# Every reuse in the Rust code, and where ours has it.
 [[reuse]]
 rust = "SliceFingerprints, Witnesses, epochs: owners whose rows stand aren't read"
 ours = "owners.Prints, Stamps, Certificate, Standing"

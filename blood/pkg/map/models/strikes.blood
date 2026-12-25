@@ -1,0 +1,160 @@
+/// Impacts of nuclear bombs, of missiles and of bombs that hit hard: what is seen where they come down.
+namespace map.models
+
+@derive(Copy, Eq, Ord)
+pub enum Effect { Nuclear, Thermonuclear, CriticalBombardment, MissileExplosion }
+
+const EFFECTS: [Effect; 4] = [.Nuclear, .Thermonuclear, .CriticalBombardment, .MissileExplosion]
+
+/// The entity that is shown for it.
+fn Effect.entity(effect: Effect) -> str {
+    match effect {
+        .Nuclear => "nuke_entity"
+        .Thermonuclear => "nuke_big_entity"
+        .CriticalBombardment => "missile_explosion_entity_small"
+        .MissileExplosion => "missile_explosion_entity"
+    }
+}
+priv fn Effect.place(effect: Effect) -> u64 { match effect { .Nuclear => 0, .Thermonuclear => 1, .CriticalBombardment => 2, .MissileExplosion => 3 } }
+
+/// The state in which every one of them plays.
+priv const IMPACT_STATE: str = "attack"
+
+@derive(Copy, Eq)
+pub struct Impact {
+    pub id: u64
+    pub province: u32
+    pub effect: Effect
+    pub position: [f32; 3]
+    /// West, south, east and north end of the ground around it.
+    pub bounds: [f32; 4]
+}
+
+/// A recorded strike where it came down. `place` is where that province's impacts stand, with the ground around it.
+pub fn Impact.of(id: u64, province: u32, nuke_type: u32, place: ([f32; 3], [f32; 4])) -> Impact {
+    Impact { id, province, effect: if nuke_type == 1 { .Thermonuclear } else { .Nuclear }, position: place.0, bounds: place.1 }
+}
+
+/// What is said of strikes that are not shown.
+pub fn strikes_cut_off(missing: u32) -> str { "NuclearStrikes truncated: $missing impacts have no effect" }
+pub fn strikes_unavailable(reason: str) -> str { "NuclearStrikes unavailable ($reason): impacts have no effect" }
+pub fn strikes_not_recorded(mode: str) -> str { "NuclearStrikes not recorded in a $mode recording: impacts have no effect" }
+pub fn strikes_unplaced(count: u64) -> Option<str> { if count > 0 { .Some("$count nuclear impacts have no effect: their province has no standstill anchor or painted box") } else { .None } }
+
+/// An impact that is still to be seen.
+@derive(Copy)
+priv struct Falling { impact: Impact, model: u32, start: f32, number: u64 }
+
+/// The impacts as one view shows them.
+pub struct StrikesShown {
+    /// By province, one each.
+    falling: Vec<Falling> = []
+    newest: Option<u64> = .None
+    started: u64 = 0
+}
+
+/// Takes in the impacts of the hours up to now, each once. `reset` forgets those from before.
+pub fn StrikesShown.receive(mut shown: StrikesShown, table: Table, impacts: [Impact], reset: bool, time: f32) {
+    if reset {
+        shown.falling.clear()
+        shown.newest = .None
+    }
+    for impact in impacts {
+        if shown.newest is .Some(newest) && impact.id <= newest { continue }
+        shown.newest = .Some(impact.id)
+        shown.begin(table, impact, time)
+    }
+}
+/// Explosions of missiles and bombs, which happen between the hours.
+pub fn StrikesShown.explode(mut shown: StrikesShown, table: Table, impacts: [Impact], time: f32) { for impact in impacts { shown.begin(table, impact, time) } }
+
+priv fn StrikesShown.begin(mut shown: StrikesShown, table: Table, impact: Impact, time: f32) {
+    let at = std.slice.partition_point(shown.falling, { own => own.impact.province < impact.province })
+    let is_there = at < shown.falling.len() && shown.falling[at].impact.province == impact.province
+    let .Some(model) = table.impacts[impact.effect.place()] else {
+        if is_there { let _ = std.Vec.try_remove(mut shown.falling, at) }
+        return
+    }
+    shown.started = shown.started.wrapping_add(1)
+    let own = Falling { impact, model, start: time, number: shown.started }
+    if is_there {
+        shown.falling[at] = own
+        return
+    }
+    shown.falling.push(own)
+    let place = shown.falling.len() - 1
+    while place > at {
+        shown.falling.swap(place, place - 1)
+        place -= 1
+    }
+}
+
+priv const NUCLEAR_SEED: u32 = 0x4e554b45
+priv const BOMBARDMENT_SEED: u32 = 0x43524954
+priv const MISSILE_SEED: u32 = 0x4d495353
+
+/// Two numbers that look like chance for a missile that has none of its own.
+priv fn missile_words(number: u64) -> (u32, u32) {
+    let x = number
+    x ^= x >> 33
+    x = x.wrapping_mul(0xff51afd7ed558ccd)
+    x ^= x >> 33
+    x = x.wrapping_mul(0xc4ceb9fe1a85ec53)
+    x ^= x >> 33
+    ((x >> 32).to_u32(), x.to_u32())
+}
+
+priv fn Falling.placed(falling: Falling, state: StateId) -> Placed {
+    let id = falling.impact.id.to_u32()
+    let (seed, identity) = match falling.impact.effect {
+        .CriticalBombardment => (BOMBARDMENT_SEED ^ id, id)
+        .MissileExplosion => {
+            let (high, low) = missile_words(falling.number)
+            (MISSILE_SEED ^ high, low)
+        }
+        .Nuclear | .Thermonuclear => (NUCLEAR_SEED ^ id, id)
+    }
+    Placed { model: falling.model, instance: Instance { position: falling.impact.position, scale: 1.0f32, play: .Direct(state), seed, identity: std.num.max(identity.wrapping_add(1), 1) } }
+}
+
+/// Puts what is still to be seen among `placed`, with its clocks. One that has played to its end in view is over.
+fn StrikesShown.advance(mut shown: StrikesShown, table: Table, crowd: Crowd, camera: map.base.Camera, admission: map.base.Admission, time: f32, mut placed: Vec<Placed>, mut clocks: Clocks) {
+    clocks.rows.clear()
+    clocks.requests.clear()
+    if camera.height - map.base.WATER_HEIGHT >= camera.defines.map_objects_cutoff { return }
+    let state = table.library.state(IMPACT_STATE)
+    let count: u64 = 0
+    for at in 0..shown.falling.len() {
+        let own = shown.falling[at]
+        own.start = own.start.min(time)
+        let is_over = match crowd.progress(table.library, own.placed(state).key()) {
+            .Unknown => false
+            .Still => true
+            .At(position, length) => position >= length
+        }
+        if is_over && admission.admits(own.impact.bounds) { continue }
+        shown.falling[count] = own
+        count += 1
+    }
+    shown.falling.truncate(count)
+    if count == 0 { return }
+    clocks.requests.push(Request { time: 0.0f32, state })
+    for own in shown.falling {
+        let figure = own.placed(state)
+        placed.push(figure)
+        clocks.rows.push(Timed { key: figure.key(), time: .Since(own.start), first: 0, count: 1 })
+    }
+}
+
+/// Which effect a figure shows. None for one of the table's.
+pub fn StrikesShown.effect(shown: StrikesShown, table: Table, key: ActorKey) -> Option<Effect> {
+    let state = table.library.state(IMPACT_STATE)
+    for own in shown.falling { if own.placed(state).key() == key { return .Some(own.impact.effect) } }
+    .None
+}
+/// Whether the camera sees one that a person wants to see.
+pub fn StrikesShown.is_seen(shown: StrikesShown, camera: map.base.Camera, size: [u32; 2], options: TableOptions) -> bool needs { sys.maths.C } {
+    if shown.falling.is_empty() || camera.height - map.base.WATER_HEIGHT >= camera.defines.map_objects_cutoff { return false }
+    let admission = map.base.Admission.new(camera, size)
+    std.slice.any(shown.falling, { own => options.shows(own.impact.effect) && admission.admits(own.impact.bounds) })
+}

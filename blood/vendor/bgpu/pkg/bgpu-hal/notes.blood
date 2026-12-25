@@ -1,0 +1,262 @@
+/// Calls on an encoder that are written down first and made later. Whoever checks commands can do so while others wait for
+/// him, and leave what takes the driver's time to when nobody does: see [[CommandEncoder.start_notes]].
+namespace bgpu_hal
+
+/// One call. What it takes besides is in the lists of [[Notes]], in the order of the calls.
+@derive(Copy) enum Note {
+    Begin,
+    End,
+    TransitionBuffers(u32),
+    TransitionTextures(u32),
+    ClearBuffer { buffer: Buffer, range: MemoryRange },
+    CopyBuffers { src: Buffer, dst: Buffer, regions: u32 },
+    CopyTextures,
+    CopyBufferToTexture,
+    CopyTextureToBuffer,
+    SetBindGroup { layout: PipelineLayout, group: BindGroup, index: u32, offsets: u32 },
+    SetImmediates { layout: PipelineLayout, offset: u32, words: u32 },
+    BeginQuery { set: QuerySet, index: u32 },
+    EndQuery { set: QuerySet, index: u32 },
+    WriteTimestamp { set: QuerySet, index: u32 },
+    ResetQueries { set: QuerySet, range: IndexRange },
+    CopyQueryResults,
+    BeginRenderPass,
+    EndRenderPass,
+    SetRenderPipeline(RenderPipeline),
+    SetIndexBuffer { binding: BufferBinding, format: bgpu_types.IndexFormat },
+    SetVertexBuffer { binding: BufferBinding, index: u32 },
+    SetViewport { rect: Rect<f32>, min_depth: f32, max_depth: f32 },
+    SetScissor(Rect<u32>),
+    SetStencilReference(u32),
+    SetBlendConstants([f32; 4]),
+    Draw { first_vertex: u32, vertices: u32, first_instance: u32, instances: u32 },
+    DrawIndexed { first_index: u32, indices: u32, base_vertex: i32, first_instance: u32, instances: u32 },
+    DrawIndirect { buffer: Buffer, offset: u64, count: u32 },
+    DrawIndexedIndirect { buffer: Buffer, offset: u64, count: u32 },
+    DrawIndirectCount,
+    DrawIndexedIndirectCount,
+    BeginComputePass,
+    EndComputePass,
+    SetComputePipeline(ComputePipeline),
+    Dispatch { x: u32, y: u32, z: u32 },
+    DispatchIndirect { buffer: Buffer, offset: u64 },
+}
+
+/// A copy with a texture on one side at least; `buffer` or one of the textures is not used.
+@derive(Copy) struct CopyNote { buffer: Buffer = Buffer {}, src: Texture = Texture {}, src_usage: u32 = 0, dst: Texture = Texture {}, regions: u32 }
+@derive(Copy) struct QueryCopyNote { set: QuerySet, range: IndexRange, buffer: Buffer, offset: u64, stride: u64 }
+@derive(Copy) struct CountedNote { buffer: Buffer, offset: u64, count_buffer: Buffer, count_offset: u64, most: u32 }
+/// A render pass without its label and its colors.
+@derive(Copy) struct PassNote {
+    extent: bgpu_types.Extent3d
+    sample_count: u32
+    colors: u32
+    depth_stencil: Option<DepthStencilAttachment>
+    multiview_mask: Option<u32>
+    timestamps: Option<PassTimestampWrites>
+    occlusion: Option<QuerySet>
+}
+
+@derive(std.Default) struct Notes {
+    calls: Vec<Note> = []
+    /// Dynamic offsets and immediate data.
+    words: Vec<u32> = []
+    buffer_barriers: Vec<BufferBarrier> = []
+    texture_barriers: Vec<TextureBarrier> = []
+    buffer_copies: Vec<BufferCopy> = []
+    texture_copies: Vec<TextureCopy> = []
+    texel_copies: Vec<BufferTextureCopy> = []
+    copies: Vec<CopyNote> = []
+    query_copies: Vec<QueryCopyNote> = []
+    counted: Vec<CountedNote> = []
+    passes: Vec<PassNote> = []
+    colors: Vec<Option<ColorAttachment>> = []
+    compute_passes: Vec<Option<PassTimestampWrites>> = []
+    /// How many command buffers they come to.
+    ends: u32 = 0
+}
+
+fn Notes.clear(mut n: Notes) {
+    n.calls.clear()
+    n.words.clear()
+    n.buffer_barriers.clear()
+    n.texture_barriers.clear()
+    n.buffer_copies.clear()
+    n.texture_copies.clear()
+    n.texel_copies.clear()
+    n.copies.clear()
+    n.query_copies.clear()
+    n.counted.clear()
+    n.passes.clear()
+    n.colors.clear()
+    n.compute_passes.clear()
+    n.ends = 0
+}
+
+fn note_all<T: std.Copy>(mut list: Vec<T>, more: [T]) {
+    for i in 0..more.len() { list.push(more[i].clone()) }
+}
+
+/// How far each list was read.
+@derive(Copy, std.Default) struct Read {
+    words: u64 = 0
+    buffer_barriers: u64 = 0
+    texture_barriers: u64 = 0
+    buffer_copies: u64 = 0
+    texture_copies: u64 = 0
+    texel_copies: u64 = 0
+    copies: u64 = 0
+    query_copies: u64 = 0
+    counted: u64 = 0
+    passes: u64 = 0
+    colors: u64 = 0
+    compute_passes: u64 = 0
+}
+
+/// Where the next `n` begin that `at` counts.
+@inline fn step(mut at: u64, n: u32) -> u64 {
+    let from_ = at
+    at += n.to_u64()
+    from_
+}
+
+/// An encoder that can do nothing, to stand in the place of one that is away.
+pub fn CommandEncoder.empty() -> CommandEncoder {
+    CommandEncoder { backend: .Noop, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+}
+
+/// From now on calls are only written down, until [[CommandEncoder.play_notes]] or [[CommandEncoder.drop_notes]]. The encoder
+/// must be closed. A command buffer that `end_encoding` gives meanwhile only stands for the one to come: its place in what
+/// `play_notes` gives is [[CommandBuffer.noted_place]]. Labels are not kept, and calls for ray tracing and mesh shaders are
+/// not taken.
+pub fn CommandEncoder.start_notes(mut e: CommandEncoder) { e.is_noting = true }
+
+/// Forgets them. Nothing was done.
+pub fn CommandEncoder.drop_notes(mut e: CommandEncoder) {
+    e.is_noting = false
+    e.notes.clear()
+}
+
+pub fn CommandBuffer.noted_place(c: CommandBuffer) -> u64 { c.raw - 1 }
+
+/// The command buffers that [[CommandEncoder.play_notes]] made last.
+pub fn CommandEncoder.made(e: CommandEncoder) -> [CommandBuffer] from { e } { e.made }
+
+/// Makes the calls: [[CommandEncoder.made]] has what came of them. What they name must still exist. If one fails the encoder is
+/// closed, and only those are there that were finished before.
+pub fn CommandEncoder.play_notes(mut e: CommandEncoder) needs { Gpu, std.Log } fails { DeviceError } {
+    e.is_noting = false
+    e.made.clear()
+    let n = std.mem.take(mut e.notes)
+    let is_open = false
+    let done = try { e.play(n, mut is_open)? }
+    n.clear()
+    e.notes = move n
+    if done is .Err(x) {
+        if is_open { e.discard_encoding() }
+        fail x
+    }
+}
+
+priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut is_open: bool) needs { Gpu, std.Log } fails { DeviceError } {
+    let r = Read {}
+    for i in 0..n.calls.len() {
+        match n.calls[i] {
+            .Draw { first_vertex, vertices, first_instance, instances } => e.draw(first_vertex, vertices, first_instance, instances),
+            .SetBindGroup { layout, group, index, offsets } => {
+                let at = step(mut r.words, offsets)
+                e.set_bind_group(layout, index, group, n.words[at..r.words])
+            }
+            .SetRenderPipeline(p) => e.set_render_pipeline(p),
+            .SetVertexBuffer { binding, index } => e.set_vertex_buffer(index, binding),
+            .SetIndexBuffer { binding, format } => e.set_index_buffer(binding, format),
+            .DrawIndexed { first_index, indices, base_vertex, first_instance, instances } => e.draw_indexed(first_index, indices, base_vertex, first_instance, instances),
+            .Begin => {
+                e.begin_encoding(.None)?
+                is_open = true
+            }
+            .End => {
+                // An encoder whose command buffer could not be ended has none open either.
+                is_open = false
+                let commands = e.end_encoding()?
+                e.made.push(commands)
+            }
+            _ => e.play_other(n, n.calls[i], mut r)?,
+        }
+    }
+}
+
+/// The calls that are not made for every object.
+priv fn CommandEncoder.play_other(mut e: CommandEncoder, n: Notes, c: Note, mut r: Read) needs { Gpu, std.Log } fails { DeviceError } {
+    match c {
+        .TransitionBuffers(count) => {
+            let at = step(mut r.buffer_barriers, count)
+            e.transition_buffers(n.buffer_barriers[at..r.buffer_barriers])
+        }
+        .TransitionTextures(count) => {
+            let at = step(mut r.texture_barriers, count)
+            e.transition_textures(n.texture_barriers[at..r.texture_barriers])
+        }
+        .ClearBuffer { buffer, range } => e.clear_buffer(buffer, range),
+        .CopyBuffers { src, dst, regions } => {
+            let at = step(mut r.buffer_copies, regions)
+            e.copy_buffer_to_buffer(src, dst, n.buffer_copies[at..r.buffer_copies])
+        }
+        .CopyTextures => {
+            let x = n.copies[step(mut r.copies, 1)]
+            let at = step(mut r.texture_copies, x.regions)
+            e.copy_texture_to_texture(x.src, x.src_usage, x.dst, n.texture_copies[at..r.texture_copies])
+        }
+        .CopyBufferToTexture => {
+            let x = n.copies[step(mut r.copies, 1)]
+            let at = step(mut r.texel_copies, x.regions)
+            e.copy_buffer_to_texture(x.buffer, x.dst, n.texel_copies[at..r.texel_copies])
+        }
+        .CopyTextureToBuffer => {
+            let x = n.copies[step(mut r.copies, 1)]
+            let at = step(mut r.texel_copies, x.regions)
+            e.copy_texture_to_buffer(x.src, x.src_usage, x.buffer, n.texel_copies[at..r.texel_copies])
+        }
+        .SetImmediates { layout, offset, words } => {
+            let at = step(mut r.words, words)
+            e.set_immediates(layout, offset, n.words[at..r.words])
+        }
+        .BeginQuery { set, index } => e.begin_query(set, index),
+        .EndQuery { set, index } => e.end_query(set, index),
+        .WriteTimestamp { set, index } => e.write_timestamp(set, index),
+        .ResetQueries { set, range } => e.reset_queries(set, range),
+        .CopyQueryResults => {
+            let x = n.query_copies[step(mut r.query_copies, 1)]
+            e.copy_query_results(x.set, x.range, x.buffer, x.offset, x.stride)
+        }
+        .BeginRenderPass => {
+            let x = n.passes[step(mut r.passes, 1)]
+            let at = step(mut r.colors, x.colors)
+            e.begin_render_pass(RenderPassDescriptor {
+                extent: x.extent, sample_count: x.sample_count, color_attachments: n.colors[at..r.colors], depth_stencil_attachment: x.depth_stencil, multiview_mask: x.multiview_mask,
+                timestamp_writes: x.timestamps, occlusion_query_set: x.occlusion,
+            })?
+        }
+        .EndRenderPass => e.end_render_pass(),
+        .SetViewport { rect, min_depth, max_depth } => e.set_viewport(rect, min_depth, max_depth),
+        .SetScissor(rect) => e.set_scissor_rect(rect),
+        .SetStencilReference(value) => e.set_stencil_reference(value),
+        .SetBlendConstants(color) => e.set_blend_constants(color),
+        .DrawIndirect { buffer, offset, count } => e.draw_indirect(buffer, offset, count),
+        .DrawIndexedIndirect { buffer, offset, count } => e.draw_indexed_indirect(buffer, offset, count),
+        .DrawIndirectCount => {
+            let x = n.counted[step(mut r.counted, 1)]
+            e.draw_indirect_count(x.buffer, x.offset, x.count_buffer, x.count_offset, x.most)
+        }
+        .DrawIndexedIndirectCount => {
+            let x = n.counted[step(mut r.counted, 1)]
+            e.draw_indexed_indirect_count(x.buffer, x.offset, x.count_buffer, x.count_offset, x.most)
+        }
+        .BeginComputePass => e.begin_compute_pass(ComputePassDescriptor { timestamp_writes: n.compute_passes[step(mut r.compute_passes, 1)] }),
+        .EndComputePass => e.end_compute_pass(),
+        .SetComputePipeline(p) => e.set_compute_pipeline(p),
+        .Dispatch { x, y, z } => e.dispatch_workgroups(x, y, z),
+        .DispatchIndirect { buffer, offset } => e.dispatch_workgroups_indirect(buffer, offset),
+        .Begin | .End | .Draw { .. } | .DrawIndexed { .. } | .SetBindGroup { .. } | .SetRenderPipeline(_) | .SetVertexBuffer { .. } | .SetIndexBuffer { .. } => (),
+    }
+}

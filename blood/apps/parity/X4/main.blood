@@ -1,0 +1,124 @@
+/// `parity_x4 facts GAME USER WORK DXC OUT`  every technique of the files in WORK/files.txt, in the words of the Rust side's `x4.rs`.
+/// `parity_x4 wgsl GAME USER WORK DXC OUT`   the same, and the final words of every form of every program below OUT.spv.
+/// `parity_x4 source CASES OUT`              made-up texts, and what the compiler gets of them.
+/// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
+/// `parity_x4 effects GAME USER WORK DXC OUT` effects with a visual mod over the recording's files, and what they fall back to.
+/// `parity_x4 card GAME USER WORK DXC OUT`   makes every form of every pass on the graphics card.
+/// `parity_x4 draws GAME USER WORK DXC OUT THEIRS` draws every program in every form and compares with the pictures of the Rust side;
+///                                           ours lie in OUT.px where they differ.
+/// `parity_x4 vertices CASES OUT`            made-up vertices, packed for a stage.
+/// `parity_x4 cost GAME USER WORK DXC OUT`   what the package costs, in cycles of the thread.
+/// `parity_x4 grow GAME USER WORK DXC OUT`   what one store holds after ten loads.
+/// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
+namespace parity_x4
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+        let done = try run(args)
+        match done {
+            .Ok(good) => if good { 0 } else { 1 }
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why.why)
+                2
+            }
+        }
+    } }
+}
+
+pub struct Broken { why: str }
+
+pub bundle All = { content.Reading, shade.Compiling, sys.maths.C, wgpu.Gpu, std.sys.Stdio, std.sys.Env }
+
+priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Broken } {
+    if args.len() < 3 { fail Broken { why: "say what to compare" } }
+    match args[0] {
+        "source" => {
+            source(args[1], args[2])?
+            true
+        }
+        "vertices" => {
+            vertices(args[1], args[2])?
+            true
+        }
+        "draws" => {
+            if args.len() != 7 { fail Broken { why: "usage: draws GAME USER WORK DXC OUT THEIRS" } }
+            let mount = mounted(args[1], args[2], args[3])?
+            defer { let _ = mount.close() }
+            let out = std.bytes.Bytes.new()
+            draws(mount.layers(), args[3], args[4], args[6], "${args[5]}.px", mut out)?
+            write(args[5], std.bytes.Bytes.into_vec(move out))?
+            true
+        }
+        "facts" | "wgsl" | "order" | "effects" | "card" | "cost" | "grow" => {
+            if args.len() != 6 { fail Broken { why: "usage: ${args[0]} GAME USER WORK DXC OUT" } }
+            let mount = mounted(args[1], args[2], args[3])?
+            defer { let _ = mount.close() }
+            let out = std.bytes.Bytes.new()
+            let good = true
+            match args[0] {
+                "cost" => cost(mount.layers(), args[3], args[4], mut out)?
+                "order" => order(mount.layers(), args[3], args[4], mut out)?
+                "effects" => {
+                    with_look(mut mount, args[1], args[2], args[3])?
+                    effects(mount.layers().presentation(), args[3], args[4], mut out)?
+                }
+                "card" => good = with_card(mount.layers(), args[3], args[4])?
+                "grow" => good = grow(mount.layers(), args[3], args[4])?
+                _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, mut out)?
+            }
+            write(args[5], std.bytes.Bytes.into_vec(move out))?
+            good
+        }
+        "passes" => {
+            if args.len() != 7 { fail Broken { why: "usage: passes GAME USER WORK DXC OUT ASKS" } }
+            let mount = mounted(args[1], args[2], args[3])?
+            defer { let _ = mount.close() }
+            passes(mount.layers(), args[4], args[6], args[5])?
+        }
+        _ => fail Broken { why: "no comparison called ${args[0]}" }
+    }
+}
+
+fn mounted(game_dir: str, user_dir: str, work: str) -> content.layers.Mount needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$work/cache", dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    mount
+}
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Broken } { std.sys.Fs.write(path, bytes) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot write $path" } } }
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" }
+        std.Malformed {} => fail Broken { why: "$path is not text" }
+    }
+}
+fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } { std.sys.Fs.read(path) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } } }
+
+fn sha(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out = ""
+    for at in 0u64..8 { content.push_hex_byte(mut out, digest[at]) }
+    out
+}
+fn one_line(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") }
+
+/// Made-up texts, one behind the other with a mark between.
+priv fn source(cases: str, to: str) needs { std.sys.Fs } fails { Broken } {
+    let out = std.bytes.Bytes.new()
+    let file = read_bytes(cases)?
+    let (from, number): (u64, u64) = (0, 0)
+    while from <= file.len() {
+        let end = std.bytes.find_byte(file, from, file.len(), 0x1e)
+        let text = std.text.from_utf8_lossy(file.view_of()[from..end])
+        let made = try shade.without_host_files(text)
+        match made {
+            .Ok(own) => out.push_str("case $number ${own.len()} ${sha(own)}\n")
+            .Err(fault) => out.push_str("case $number !${fault.why}\n")
+        }
+        number += 1
+        from = end + 1
+    }
+    write(to, std.bytes.Bytes.into_vec(move out))?
+}

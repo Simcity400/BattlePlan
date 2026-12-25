@@ -1,0 +1,260 @@
+/// What the rows say about organisations, projects, raids, invasions and the variables of scripts.
+namespace script.triggers
+
+/// A design company's row.
+pub fn World.organisation(world: World, mut notes: Notes, reference: u64) -> view record.tables.domains.economy.IndustrialOrganisationRow from { world } fails { Failure } {
+    world.whole(mut notes, .IndustrialOrganisations)?
+    if at_key(world.rows.industrial_organisations, uint.U128.from_u64(reference)) is .Some(at) { world.rows.industrial_organisations[at] } else { fail notes.lost_reference(.IndustrialOrganisations, .None) }
+}
+pub fn World.organisation_details(world: World, mut notes: Notes, reference: u64) -> view record.tables.domains.economy.IndustrialOrganisationDetailsRow from { world } fails { Failure } {
+    world.whole(mut notes, .IndustrialOrganisationDetails)?
+    if at_key(world.rows.industrial_organisation_details, uint.U128.from_u64(reference)) is .Some(at) { world.rows.industrial_organisation_details[at] } else { fail notes.lost_reference(.IndustrialOrganisationDetails, .None) }
+}
+pub fn World.project(world: World, mut notes: Notes, owner: u32, id: u32) -> view record.tables.domains.projects.ProjectRow from { world } fails { Failure } {
+    world.whole(mut notes, .Projects)?
+    if at_key(world.rows.projects, pair(owner, id)) is .Some(at) { world.rows.projects[at] } else { fail notes.lost_reference(.Projects, .None) }
+}
+pub fn World.raid(world: World, mut notes: Notes, reference: u64) -> view record.tables.domains.projects.RaidRow from { world } fails { Failure } {
+    world.whole(mut notes, .Raids)?
+    if at_key(world.rows.raids, uint.U128.from_u64(reference)) is .Some(at) { world.rows.raids[at] } else { fail notes.lost_reference(.Raids, .None) }
+}
+pub fn World.unit(world: World, mut notes: Notes, reference: u64) -> view record.tables.domains.land.DivisionRow from { world } fails { Failure } {
+    world.whole(mut notes, .Divisions)?
+    if at_key(world.rows.divisions, uint.U128.from_u64(reference)) is .Some(at) { world.rows.divisions[at] } else { fail notes.lost_reference(.Divisions, .None) }
+}
+
+/// The organisation or project that a word names in a country.
+fn World.named_carrier(world: World, mut notes: Notes, prefix: str, name: str, country: u32) -> Option<Scope> fails { Failure } {
+    let what = "$prefix:$name"
+    for table in [record.tables.Table.Countries, record.tables.Table.CountryLinks] { if world.gap(mut notes, table) is .Some(why) { fail why.within(what) } }
+    let token = world.token_of(mut notes, name)?
+    if prefix == "mio" {
+        world.whole(mut notes, .IndustrialOrganisations) catch { failure => fail failure.within(what) }
+        let first: Option<(u32, u64)> = .None
+        for row in world.rows.industrial_organisations {
+            if world.slot(mut notes, row.country) != .Some(country) || token != .Some(row.token) { continue }
+            if first is .Some(held) && held.0 <= row.ordinal { continue }
+            first = .Some((row.ordinal, row.organisation))
+        }
+        return if first is .Some(held) { .Some(.IndustrialOrganisation(held.1)) } else { .None }
+    }
+    world.whole(mut notes, .Projects) catch { failure => fail failure.within(what) }
+    let found: Option<Scope> = .None
+    for row in world.rows.projects {
+        if world.slot(mut notes, row.owner) != .Some(country) || token != .Some(row.definition_id) { continue }
+        if found is .Some(_) { fail notes.refuse("sp:$name: Projects has ambiguous duplicate definitions for one country") }
+        found = .Some(.Project { owner: row.owner, id: row.local_id })
+    }
+    found
+}
+
+/// The project that has this number in the pool of some country.
+fn World.project_by_id(world: World, mut notes: Notes, id: u32) -> Option<Scope> fails { Failure } {
+    world.whole(mut notes, .Projects)?
+    let found: Option<Scope> = .None
+    for row in world.rows.projects {
+        if row.local_id != id { continue }
+        if found is .Some(_) { fail notes.refuse("project reference id $id is ambiguous across recorded country pools") }
+        found = .Some(.Project { owner: row.owner, id: row.local_id })
+    }
+    if found is .None && id != 0 { let _ = notes.lost_reference(.Projects, .None) }
+    found
+}
+/// The organisation or raid with this number, if the recording has it.
+fn World.carrier_by_id(world: World, mut notes: Notes, table: record.tables.Table, kind: u32, id: u32) -> Option<Scope> fails { Failure } {
+    world.whole(mut notes, table)?
+    let reference = (id.to_u64() << 32) | kind.to_u64()
+    let key = uint.U128.from_u64(reference)
+    if table == .Raids {
+        if at_key(world.rows.raids, key) is .Some(_) { return .Some(.Raid(reference)) }
+    } else if at_key(world.rows.industrial_organisations, key) is .Some(_) { return .Some(.IndustrialOrganisation(reference)) }
+    if id != 0 { let _ = notes.lost_reference(table, .None) }
+    .None
+}
+
+/// What the state keeps for its scripts; 0 is everybody's.
+priv fn World.store_at(world: World, mut notes: Notes, store: content.tables.Store) -> u64 fails { Failure } {
+    world.whole(mut notes, .ScriptVariables)?
+    let (kind, id): (u8, u32) = match store {
+        .Global => (0, 0)
+        .Country(slot) => (1, world.own_number(mut notes, slot)?)
+        .State(id) => (2, id)
+        .Character(id) => (3, id)
+        // Projects and organisations carry their variables themselves.
+        .Project { .. } => (255, 0)
+        .IndustrialOrganisation(_) => (255, 0)
+    }
+    if at_key(world.rows.script_variables, pair(kind.to_u32(), id)) is .Some(at) { at } else {
+        fail notes.input(.ScriptVariables, "", .Some(store), "the script variable store of scope $kind:$id has no script variables row")
+    }
+}
+/// A variable that a script stored. Its name is in small letters.
+fn World.variable(world: World, mut notes: Notes, store: content.tables.Store, key: [u8]) -> Option<i64> fails { Failure } {
+    if store is .IndustrialOrganisation(reference) {
+        let found: Option<i64> = .None
+        for entry in world.organisation_details(mut notes, reference)?.variables.entries {
+            if entry.name.view_of() != key { continue }
+            if found is .Some(_) { fail notes.refuse_token("industrial organisation ${hexed(reference)} records variable ${lossy(key)} more than once, and the game's store holds each key once") }
+            found = .Some(entry.value_raw)
+        }
+        return found
+    }
+    if store is .Project { owner, id } {
+        let row = world.project(mut notes, owner, id)?
+        let .Value(runtime) = row.runtime else { fail notes.refuse("runtime of projects not recorded") }
+        let .Some(variables) = runtime.variables else { fail notes.refuse("project $owner:$id variable store capture unavailable") }
+        let found: Option<i64> = .None
+        for entry in variables.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw) } }
+        return found
+    }
+    let at = world.store_at(mut notes, store)?
+    let row = world.rows.script_variables[at]
+    if row.entries.len() > 0 {
+        let found: Option<i64> = .None
+        for entry in row.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw) } }
+        return found
+    }
+    if world.rows.state(.ScriptVariableValues) is .NotRecorded { .. } { return .None }
+    world.whole(mut notes, .ScriptVariableValues)?
+    let .Some(variable) = world.variable_number(mut notes, key)? else { return .None }
+    if at_key(world.rows.script_variable_values, of_kind(row.scope_kind, row.scope_id, variable)) is .Some(held) { .Some(world.rows.script_variable_values[held].value_raw) } else { .None }
+}
+/// Whether one of the variables `name^0` to `name^(count - 1)` holds the value. One that is not there holds 0.
+fn World.array_holds(world: World, mut notes: Notes, store: content.tables.Store, name: [u8], count: i32, value: i64) -> bool fails { Failure } {
+    let at = world.store_at(mut notes, store)?
+    let row = world.rows.script_variables[at]
+    if row.entries.len() == 0 {
+        if world.rows.state(.ScriptVariableValues) is .NotRecorded { .. } { return value == 0 }
+        world.whole(mut notes, .ScriptVariableValues)?
+        let key = name.to_vec()
+        for index in 0..count {
+            key.truncate(name.len())
+            key.push_str("^$index")
+            let held: i64 = 0
+            if world.variable_number(mut notes, key)? is .Some(variable) && at_key(world.rows.script_variable_values, of_kind(row.scope_kind, row.scope_id, variable)) is .Some(found) { held = world.rows.script_variable_values[found].value_raw }
+            if held == value { return true }
+        }
+        return false
+    }
+    // Of two entries with the same name the last one counts.
+    let found: Map<u32, i64> = Map.new()
+    for entry in row.entries { if place_in(name, entry.name) is .Some(index) && index.to_i64() < count.to_i64() { found.insert(index, entry.value_raw) } }
+    if value == 0 && found.len() < count.to_u64() { return true }
+    let held = false
+    found.for_each { _, own => if own == value { held = true } }
+    held
+}
+/// The place of an entry of the array: `name^7`, as the game writes it.
+priv fn place_in(name: [u8], entry: [u8]) -> Option<u32> {
+    if entry.len() < name.len() + 2 || entry.len() > name.len() + 10 || entry[name.len()] != '^' || !std.bytes.starts_with(entry, name) { return .None }
+    let digits = entry[name.len() + 1..]
+    if digits.len() > 1 && digits[0] == '0' { return .None }
+    let at: u32 = 0
+    for digit in digits {
+        if digit < '0' || digit > '9' { return .None }
+        at = at * 10 + (digit - '0').to_u32()
+    }
+    .Some(at)
+}
+/// Where the random numbers of a scope start.
+fn World.variable_seed(world: World, mut notes: Notes, store: content.tables.Store) -> u32 fails { Failure } {
+    if store is .Project { owner, id } {
+        let row = world.project(mut notes, owner, id)?
+        let .Value(runtime) = row.runtime else { fail notes.input(.Projects, "runtime", .Some(store), "runtime of projects not recorded") }
+        if runtime.variables is .Some(variables) { return variables.seed }
+        fail notes.input(.Projects, "runtime.variables", .Some(store), "project $owner:$id variable store capture unavailable")
+    }
+    let at = world.store_at(mut notes, store)?
+    match world.rows.script_variables[at].seed {
+        .Value(.Some(seed)) => seed
+        .Value(.None) => fail notes.input(.ScriptVariables, "seed", .Some(store), "seed of script variables capture unavailable")
+        .NotRecorded => fail notes.input(.ScriptVariables, "seed", .Some(store), "seed of script variables not recorded")
+    }
+}
+
+/// The provinces of a state in the game's order. The recording only has them by number, so the content has to agree.
+fn World.state_order(world: World, facts: Facts, mut notes: Notes, state: u32) -> Vec<u32> fails { Failure } {
+    if facts.states_refused is .Some(why) { fail notes.refuse(why) }
+    let .Some(authored) = facts.provinces_of.get_cloned(state) else { fail notes.refuse("state $state is not in the content") }
+    let recorded = world.members_of(state)
+    let same = recorded.len() == authored.len()
+    for id in authored { if !recorded.contains(id) { same = false } }
+    if !same { fail notes.refuse("state $state's provinces differ from the content, so their native order is unknown") }
+    authored
+}
+
+/// A naval invasion that a country has drawn.
+struct Invasion { group: u64, instance: u32, active: bool, path: Vec<u32> }
+
+/// Every invasion order of a country, and what may be missing from the list.
+fn World.invasion_orders(world: World, mut notes: Notes, slot: u32) -> (Vec<Invasion>, Option<Failure>) fails { Failure } {
+    if slot == 0 && world.reserved_theatres(mut notes)? == 0 { return ([], .None) }
+    world.whole(mut notes, .LandTheatres)?
+    let unresolved: Option<Failure> = if world.note_stray(mut notes, .LandTheatres) is .Some(_) { .Some(world.unlinked(mut notes, "land theatres")) } else { .None }
+    let list = world.invasion_groups(mut notes)?
+    let handles: Vec<u64> = []
+    list.each_of(slot, { at =>
+        handles.push(world.rows.orders_groups[at].handle)
+        true
+    })
+    let orders: Vec<Invasion> = []
+    for handle in handles {
+        world.whole(mut notes, .OrdersGroupPlans)?
+        let .Some(plan) = at_key(world.rows.orders_group_plans, uint.U128.from_u64(handle)) else { fail notes.refuse("orders group ${hexed(handle)} has no orders group plans row") }
+        let first = world.rows.orders_group_plans[plan].primary_orders.view_of()
+        let pending = [first[first.len() - 1 - i] for i in 0..first.len()]
+        let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+        while pending.try_pop() is .Some(instance) {
+            if !seen.insert(instance) { continue }
+            world.whole(mut notes, .ArmyOrders)?
+            let .Some(at) = at_key(world.rows.army_orders, below(handle, instance)) else { fail notes.refuse("order $instance of group ${hexed(handle)} has no army orders row") }
+            let order = world.rows.army_orders[at]
+            if order.order_type == 3 { orders.push(Invasion { group: handle, instance, active: order.active != 0, path: order.path.clone() }) }
+            world.whole(mut notes, .ArmyOrderPlans)?
+            let .Some(next) = at_key(world.rows.army_order_plans, below(handle, instance)) else { fail notes.refuse("order $instance of group ${hexed(handle)} has no army order plans row") }
+            let successors = world.rows.army_order_plans[next].successors.view_of()
+            for i in 0..successors.len() { pending.push(successors[successors.len() - 1 - i]) }
+        }
+    }
+    (orders, if slot == 0 { .None } else { unresolved })
+}
+/// How many theatres nobody's country has. The recorded ones have to be exactly those.
+priv fn World.reserved_theatres(world: World, mut notes: Notes) -> u32 fails { Failure } {
+    world.whole(mut notes, .ReservedCountryNaming)?
+    if world.rows.reserved_country_naming.len() != 1 { fail notes.refuse("reserved country naming does not hold one reserved country") }
+    let count = match world.rows.reserved_country_naming[0].land_theatre_count {
+        .Value(.Some(count)) => count
+        .Value(.None) => fail notes.input(.ReservedCountryNaming, "land_theatre_count", .None, "land theatre count of reserved country naming capture unavailable")
+        .NotRecorded => fail notes.input(.ReservedCountryNaming, "land_theatre_count", .None, "land theatre count of reserved country naming not recorded")
+    }
+    if count == 0 {
+        if world.rows.is_complete(.LandTheatres) { for row in world.rows.land_theatres { if row.owner == 0 { fail notes.refuse("reserved-country land theatres contradict their certificate") } } }
+        return 0
+    }
+    world.whole(mut notes, .LandTheatres)?
+    let ordinals: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in world.rows.land_theatres {
+        if row.owner != 0 { continue }
+        if row.ordinal >= count || !ordinals.insert(row.ordinal) { fail notes.refuse("reserved-country land theatres contradict their certificate") }
+    }
+    if ordinals.len() != count.to_u64() { fail notes.refuse("reserved-country land theatres do not match their certified count") }
+    count
+}
+
+/// How long an invasion has to be prepared, in hours.
+pub fn required_invasion_hours(row: record.tables.domains.land.InvasionPreparationRow, prepare_days: i32) -> i32 {
+    let leader = if row.leader_applies != 0 { row.leader_term ?? 0 } else { 0 }
+    let factor = ONE.wrapping_add(row.country_term).wrapping_add(row.relation_term ?? 0).wrapping_add(leader).wrapping_add(row.relation_bonus ?? 0)
+    let days = prepare_days.to_i64().wrapping_mul(ONE).wrapping_add(row.days_term)
+    (factor.wrapping_mul(days) / 10_000_000_000).to_i32().wrapping_mul(24)
+}
+/// How far the invasion is prepared, in the game's numbers.
+fn World.invasion_preparation(world: World, facts: Facts, mut notes: Notes, group: u64, instance: u32) -> i64 fails { Failure } {
+    world.whole(mut notes, .InvasionPreparations)?
+    let .Some(at) = at_key(world.rows.invasion_preparations, below(group, instance)) else { fail notes.refuse("invasion order $instance of group ${hexed(group)} has no invasion preparations row") }
+    let row = world.rows.invasion_preparations[at]
+    let days = facts.invasion_days.of(mut notes)?
+    let scale = required_invasion_hours(row, days).to_i64().wrapping_mul(ONE)
+    let whole = (row.progress / ONE).to_i32().to_i64()
+    if scale == 0 { 0 } else if whole.wrapping_mul(ONE) < -0x7fff_ffff_ffff_fffe { 0xffff_ffff } else { whole.wrapping_mul(10_000_000_000) / scale }
+}

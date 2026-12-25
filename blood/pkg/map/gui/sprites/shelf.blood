@@ -1,0 +1,110 @@
+/// Pictures that only some hours need, by the paths of their files: portraits. They are asked for before they come into view, read beside the
+/// drawing, and let go once nobody has looked for them and no picture of the map has shown them for a while.
+namespace map.gui.sprites
+
+/// So many pictures of the map long nobody has to have seen one before it goes.
+priv const PIN_FRAMES: u64 = 8
+
+@derive(Copy, Eq)
+pub enum Lookup {
+    Loaded { picture: map.gui.files.PictureId, size: [u32; 2] }
+    /// Asked for or not, it is not here.
+    Pending
+    Failed
+}
+
+pub struct Shelf {
+    /// What its pictures are, for warnings.
+    what: str
+    slots: Map<str, Slot>
+    wanted: std.BTreeSet<str>
+    frame: u64
+    pub warnings: Vec<str>
+}
+/// What the game would do with a picture that is not here, if somebody can say it, and the reason.
+pub struct Unreadable {
+    pub kind: Option<map.gui.files.RefusalKind>
+    pub why: str
+    /// The system did not let the file be read, which says nothing about the file.
+    is_for_now: bool = false
+}
+priv struct Slot { found: Result<(map.gui.files.PictureId, [u32; 2]), Unreadable>, used: std.sync.Atomic<u64> }
+
+pub fn Shelf.new(what: str) -> Shelf { Shelf { what: what.clone(), slots: Map.new(), wanted: std.BTreeSet.new(), frame: 0, warnings: [] } }
+
+/// Asks for a picture. One that the system did not let us read is read once more; one that is broken stays so.
+pub fn Shelf.want(mut shelf: Shelf, path: str) {
+    if shelf.slots.get_view(path) is .Some(slot) {
+        note_frame(slot.used, shelf.frame)
+        if !slot.is_for_now() { return }
+    }
+    let _ = shelf.wanted.insert(path.clone())
+}
+priv fn Slot.is_for_now(slot: Slot) -> bool { match slot.found { .Ok(_) => false, .Err(own) => own.is_for_now } }
+pub fn Shelf.is_waiting(shelf: Shelf) -> bool { !shelf.wanted.is_empty() }
+
+pub fn Shelf.look(shelf: Shelf, path: str) -> Lookup {
+    let .Some(slot) = shelf.slots.get_view(path) else { return .Pending }
+    match slot.found {
+        .Ok(own) => {
+            note_frame(slot.used, shelf.frame)
+            .Loaded { picture: own.0, size: own.1 }
+        }
+        .Err(_) => .Failed
+    }
+}
+pub fn Shelf.failure(shelf: Shelf, path: str) -> Option<Unreadable> { if shelf.slots.get_view(path) is .Some(slot) && slot.found is .Err(own) { .Some(Unreadable { kind: own.kind, why: own.why.clone() }) } else { .None } }
+priv fn note_frame(cell: std.sync.Atomic<u64>, frame: u64) { cell.store(frame, .Relaxed) }
+priv fn frame_of(cell: std.sync.Atomic<u64>) -> u64 { cell.load(.Relaxed) }
+/// Counts the pictures of the map that were drawn: called once for each. Which of them showed a picture the art knows from `Painter.fill`.
+pub fn Shelf.next_frame(mut shelf: Shelf) { shelf.frame += 1 }
+
+/// What was read for a shelf. `images` are not on the card yet.
+pub struct ShelfDelivery { paths: Vec<str>, read: Vec<Result<content.image.Texture, Unreadable>> }
+
+/// Reads what was asked for, side by side. Where a visual mod's file is broken, the recording's own takes its place.
+pub fn Shelf.read(mut shelf: Shelf, layers: content.layers.Layers, decode: content.image.Decode) -> ShelfDelivery needs { content.Reading } {
+    let recorded = layers.without_overlays()
+    let paths: Vec<str> = []
+    shelf.wanted.for_each { path => paths.push(path.clone()) }
+    shelf.wanted.clear()
+    let found = std.tasks.par_map_dynamic(paths, 1) { path => read_one(layers, recorded, path, decode) }
+    ShelfDelivery { paths, read: found }
+}
+
+priv fn read_one(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, path: str, decode: content.image.Decode) -> Result<content.image.Texture, Unreadable> needs { content.Reading } {
+    let own = try content.gui.native.resources.stack_texture_or_recorded(layers, recorded, std.bytes.of_str(path), decode)
+    match move own {
+        .Ok(.Ok(texture)) => .Ok(texture.image)
+        .Ok(.Err(why)) => .Err(Unreadable { kind: refusal_of(why), why: why.why() })
+        .Err(failure) => .Err(Unreadable { kind: .Some(.MissingResource), why: failure.why.clone(), is_for_now: true })
+    }
+}
+
+/// Puts what was read on the card and lets go of what nobody has seen for a while. The uploads have to be sent before the next picture is drawn.
+/// `art.version` rises when a picture came or went, or is known to be broken now: whoever waited for it draws something else then.
+pub fn Shelf.take(mut shelf: Shelf, move own: ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    if own.paths.is_empty() { return }
+    let is_news = false
+    for at in 0..own.paths.len() {
+        let path = own.paths[at].clone()
+        let (is_here, is_broken): (bool, bool) = if shelf.slots.get_view(path) is .Some(slot) { (slot.found is .Ok(_), slot.found is .Err(_)) } else { (false, false) }
+        if is_here { continue }
+        let found: Result<(map.gui.files.PictureId, [u32; 2]), Unreadable> = match own.read[at] {
+            .Ok(texture) => .Ok((art.put_picture(card, mut uploads, texture)?, [texture.width, texture.height]))
+            .Err(why) => {
+                if !is_broken { shelf.warnings.push("Warning: ${shelf.what} $path cannot be decoded and is not drawn: ${why.why}") }
+                .Err(Unreadable { kind: why.kind, why: why.why.clone(), is_for_now: why.is_for_now })
+            }
+        }
+        if !is_broken || found is .Ok(_) { is_news = true }
+        shelf.slots.insert(path, Slot { found, used: std.sync.Atomic.new(shelf.frame) })
+    }
+    if is_news { art.version += 1 }
+    let old: Vec<(str, map.gui.files.PictureId)> = []
+    for path in shelf.slots.keys_view() { if shelf.slots.get_view(path) is .Some(slot) && slot.found is .Ok(held) && frame_of(slot.used) + PIN_FRAMES <= shelf.frame && art.pictures.unseen_for(held.0) >= PIN_FRAMES { old.push((path.clone(), held.0)) } }
+    for (path, picture) in old {
+        art.drop_picture(picture)
+        let _ = shelf.slots.remove(path)
+    }
+}

@@ -5,6 +5,7 @@
 /blood/.blood/
 /blood/.blood-copy/
 /blood/.blood-fresh/
+/blood/vendor/*/.blood*/
 /blood/build/
 node_modules/
 *.pdb

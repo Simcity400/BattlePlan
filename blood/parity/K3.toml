@@ -57,7 +57,6 @@ what = "a hook, a first hour, an hour in which nothing happened and a busy one, 
 rust = "trade | plots SCRIPT OUT"
 blood = "parity_k3 cost | plots-cost SCRIPT OUT"
 
-# The lead said yes to seven of these on 25 December, 10:46, and to the last one at 11:42; the known fault of worker.rs:199 stood in K3's task.
 [[allowed]]
 where = "MarketEvents, the hour behind one in which a hook couldn't read something"
 why = "Rust gives up that hour as well, because one of its hooks may still be under way in it. Behind the closed gate none is, so ours tells it."

@@ -1,0 +1,9 @@
+/// The gun_counters layer. Unit M15 writes it.
+namespace map.layers.counters
+
+/// What it makes of an hour.
+pub struct GunCounters {}
+
+pub fn GunCounters.nothing() -> GunCounters { GunCounters {} }
+
+pub fn GunCounters.build(mut out: GunCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

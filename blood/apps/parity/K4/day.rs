@@ -1,6 +1,3 @@
-//! The recorded day: every call of a function that this unit's hooks stand at, with today's callbacks, and the memory as the trace has it at the place where they looked at it that day.
-//!
-//! Each thread of the game is played by a thread of ours, so that what a callback keeps for its thread stays with it; only one of them runs at a time.
 use crate::{Answers, Hook, Playing, pages::Pages, playing, trace::{MORE, LATE, LOOSE, Reader, Replayed}};
 use engine_native_memory::Memory;
 use engine_trace::format::Kind;
@@ -10,7 +7,6 @@ use std::{cell::RefCell, collections::HashMap, error::Error, io::Write as _, syn
 struct Called { which: usize, args: [u64; 8], caller: u64, tags: [u64; 2], thread: u32, frame: u64, result: u64, returns: bool }
 struct Moment { call: usize, is_after: bool }
 
-/// Where in the trace each call is looked at: behind the mark that its family has gone in, or, without one, at the hook; and behind the mark that the game's function is back.
 fn plan(file: &[u8], hooks: &[Hook], base: usize) -> Result<(Vec<Called>, HashMap<u64, Vec<Moment>>), Box<dyn Error>> {
     let mut reader = Reader::new(file)?;
     let places: HashMap<u64, usize> = hooks.iter().enumerate().filter(|(_, hook)| hook.module != "others").filter_map(|(i, hook)| Some((engine_sites::at(base, engine_sites::Rva(hook.site))? as u64, i))).collect();
@@ -31,7 +27,6 @@ fn plan(file: &[u8], hooks: &[Hook], base: usize) -> Result<(Vec<Called>, HashMa
         match kind {
             Kind::Site => { if let Some(&which) = places.get(&step.long(0)) { known.insert(step.what, which); } }
             Kind::Hook => {
-                // Until the game's function is called, the newest hook of the thread is the one that will call it.
                 let own = known.get(&step.what).copied();
                 newest.insert(step.thread, own.map(|which| {
                     let stack = |i: usize| step.long(17 + i);
@@ -69,18 +64,15 @@ pub fn read(address: usize, to: &mut [u8]) -> bool {
     if !to.is_empty() { HAPPENED.with_borrow_mut(|happened| happened.push(what)) }
     is_read
 }
-/// In the middle of a callback: the game's function runs, and others that are hooked, until the trace says that it is back.
 pub fn original() -> usize {
     flush();
     WORK.with_borrow(|work| work.as_ref().unwrap().1.send(false).unwrap());
     serve() as usize
 }
-/// What was read so far belongs before the call.
 fn flush() {
     let line = LINES.with_borrow_mut(|lines| std::mem::take(lines.last_mut().unwrap()));
     if !line.is_empty() { HAPPENED.with_borrow_mut(|happened| happened.push(Happened::Call(line))) }
 }
-/// Does what the trace orders until the function that is under way comes back.
 fn serve() -> u64 {
     loop {
         let (order, calls) = WORK.with_borrow(|work| { let work = work.as_ref().unwrap(); (work.0.recv().unwrap(), work.2) });
@@ -102,7 +94,6 @@ fn serve() -> u64 {
     }
 }
 
-/// The script for our side: what the callbacks have read, before each call.
 struct Script { known: Pages, text: String, steps: u64 }
 impl Script {
     fn add(&mut self, happened: Vec<Happened>) {
@@ -175,7 +166,6 @@ pub fn run(trace: &str, input: &str, out: &str, marks: &str, walks: &str, mut an
             let memory = MEMORY.lock().unwrap();
             walks.write_all(walk.hour(memory.as_ref().unwrap(), base, step.long(0) as usize, hour, touched).as_bytes())?;
         }
-        // What another thread has read late comes in a step of its own that has the number of the one before it.
         if step.kind == LOOSE { continue }
         for moment in moments.get(&step.number).into_iter().flatten() {
             let call = &calls[moment.call];
@@ -207,7 +197,6 @@ pub fn run(trace: &str, input: &str, out: &str, marks: &str, walks: &str, mut an
                 worker.answers.recv()?;
             }
             if worker.open.is_empty() {
-                // The tree is complete. What it has done lies with its thread, which is asked for it.
                 let (tell, told) = mpsc::channel();
                 worker.orders.send(Order::Tell(tell))?;
                 let (happened, notes, facts) = told.recv()?;
@@ -230,7 +219,6 @@ pub fn run(trace: &str, input: &str, out: &str, marks: &str, walks: &str, mut an
     Ok(())
 }
 
-/// The walk over the provinces at each capture, with the marks of the hour before it.
 struct Walk { capture: engine_native::cprovince::Capture, marks: [Vec<usize>; 4], lost: [u64; 4], last: Vec<String> }
 impl collector_observers::territory_changes::Changes for Walk {
     fn take_states(&self, _: &mut dyn FnMut(usize)) -> Option<u64> { None }
