@@ -72,9 +72,8 @@ pub fn raid_region_ratio(coordination: i64, defines: MissionDefines) -> i64 { co
 
 @derive(Copy, Eq)
 pub struct EscortShare { pub ships: u32, pub capacity: i64 }
-priv fn powered(value: i64, defines: MissionDefines) -> i64 fails { record.Invalid } { record.derive.told(try game.values.fixed5.power(value, defines.mission_efficiency_pow_factor))? }
 /// `span` is how many regions the mission covers.
-pub fn escort_efficiency(shares: [EscortShare], convoys: i32, escort: i64, region_ratio: i64, span: i32, defines: MissionDefines) -> i64 fails { record.Invalid } {
+pub fn escort_efficiency(shares: [EscortShare], convoys: i32, escort: i64, region_ratio: i64, span: i32, defines: MissionDefines) -> i64 {
     let (ships, capacity): (u32, i64) = (0, 0)
     for share in shares {
         ships = ships.wrapping_add(share.ships)
@@ -88,13 +87,13 @@ pub fn escort_efficiency(shares: [EscortShare], convoys: i32, escort: i64, regio
     let convoy = if wanted == 0 { 0 } else { std.num.clamp(fraction(covered, wanted), 0, SCALE) }
     let wide = span.to_i64().wrapping_mul(SCALE)
     let coverage = if wide == 0 { 0 } else { std.num.clamp(fraction(times(times(region_ratio, forces), factor), wide), 0, SCALE) }
-    powered(times(coverage, convoy), defines)?
+    game.number.power(times(coverage, convoy), defines.mission_efficiency_pow_factor)
 }
-pub fn raiding_efficiency(has_fleet: bool, span: i32, raiders: i32, region_ratio: i64, raiding_factor: i64, raiding: i64, defines: MissionDefines) -> i64 fails { record.Invalid } {
+pub fn raiding_efficiency(has_fleet: bool, span: i32, raiders: i32, region_ratio: i64, raiding_factor: i64, raiding: i64, defines: MissionDefines) -> i64 {
     if !has_fleet || span == 0 { return SCALE }
     let strength = times(times(raiders.to_i64().wrapping_mul(SCALE), region_ratio), raiding_factor.wrapping_add(SCALE))
     let coverage = fraction(strength, span.to_i64().wrapping_mul(SCALE))
-    powered(std.num.clamp(times(raiding.wrapping_add(SCALE), coverage), 0, SCALE), defines)?
+    game.number.power(std.num.clamp(times(raiding.wrapping_add(SCALE), coverage), 0, SCALE), defines.mission_efficiency_pow_factor)
 }
 
 @derive(Copy, Eq)

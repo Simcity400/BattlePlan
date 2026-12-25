@@ -1,0 +1,885 @@
+/// Which columns are shown in a width and how wide each is. Names keep their room before figures, figures become shorter
+/// before a column goes, and what goes is named in the head.
+namespace widget.table
+
+/// A column as it is drawn, `x` from the left edge of its pane. `lead` and `trail`: the margins of the row in the first and the
+/// last one. `is_country`: its pictures are flags of the rows' countries. `is_set`: somebody made it this wide. `is_compact`:
+/// its figures or dates are short. `slot`: the room of the figures, `notes` that of the words behind them. `reach`: how long
+/// its bars may be, and `span` how long they all are at most. `has_ends`: of rows with a flag it is known how much of the name has to be read.
+@derive(Eq)
+pub struct FitCol {
+    pub column: u64
+    pub x: f32
+    pub width: f32
+    pub lead: f32
+    pub trail: f32
+    pub has_bars: bool
+    pub is_pinned: bool
+    pub is_country: bool
+    pub has_names: bool
+    pub pad: f32
+    pub is_set: bool
+    pub is_compact: bool
+    pub form: value.format.Shared
+    pub slot: f32
+    pub reach: f32
+    pub notes: f32
+    pub span: f32
+    pub has_ends: bool = false
+}
+/// Where what stands in it begins and ends.
+pub fn FitCol.inner(col: FitCol) -> (f32, f32) { (col.x + col.lead + col.pad, col.x + col.width - col.trail - col.pad) }
+/// Width and height of the pictures before its names, and the gap behind them.
+pub fn FitCol.artwork(col: FitCol, model: Model, st: draw.style.TableStyle) -> (f32, f32, f32) {
+    if model.spec.media is .None { return (who_art(model, st), st.flag_h, st.flag_gap) }
+    (if col.pad < st.cell_pad_x { st.media_art_h } else { who_art(model, st) }, st.media_art_h, st.flag_gap)
+}
+/// `is_stacked`: a log of which each row shows the name above its date and outcome. `rank_width`: the room for ranks; where it
+/// is `is_rank_folded`, there was none. `has_markers`: arrows show who went up or down. `pinned`: how far the columns go that
+/// stay when the others are scrolled. `hidden`: columns that have no room, `idle` those of which every row says the same and
+/// `folded` those for which the recording has nothing. `cut`: by how much the names are too narrow. `is_more_folded`: the head
+/// has no room to say how many are hidden. `are_buttons_over`: buttons lie over the names. `natural`: the width it wants.
+@derive(Eq)
+pub struct Fit {
+    pub cols: Vec<FitCol> = []
+    pub is_stacked: bool = false
+    pub rank_width: f32 = 0.0f32
+    pub is_rank_folded: bool = false
+    pub has_markers: bool = false
+    pub content: f32 = 0.0f32
+    pub pinned: f32 = 0.0f32
+    pub hidden: Vec<u64> = []
+    pub idle: Vec<u64> = []
+    pub folded: Vec<u64> = []
+    pub cut: f32 = 0.0f32
+    pub is_more_folded: bool = false
+    pub are_buttons_over: bool = false
+    pub natural: f32 = 0.0f32
+    pub room: f32 = 0.0f32
+}
+pub fn Fit.columns(fit: Fit) -> Vec<u64> { [col.column for col in fit.cols] }
+
+/// The right edge of the numbers of ranks.
+priv fn rank_right(cx: widget.core.Cx) -> f32 { cx.space(.Xs) + cx.styles.ranked_row.rank_width }
+/// The room for ranks, and whether changes are marked.
+priv fn rank_room(model: Model, choices: Choices, cx: widget.core.Cx) -> (f32, bool) {
+    let ranks = choices.ranks_of(model)
+    if ranks is .Off { return (0.0, false) }
+    (rank_right(cx) + cx.styles.ranked_row.rank_cue_width + cx.styles.ranked_row.flag_gap - cx.styles.table.row_margin_x - cx.styles.table.cell_pad_x, ranks is .Markers)
+}
+
+/// The columns that are wanted, those of which every row says the same, and those that are not recorded.
+pub struct Kept { columns: Vec<u64>, idle: Vec<u64>, folded: Vec<u64> }
+pub fn Measures.kept_columns(mut m: Measures, model: Model, choices: Choices) -> Kept needs { value.missing.Met } {
+    let out = Kept { columns: [], idle: [], folded: [] }
+    for column in choices.visible(model) {
+        if column > 0 {
+            if !choices.is_opened && m.columns[column].says_one_thing(model, column) { out.idle.push(column); continue }
+            if model.columns[column].can_hide {
+                if m.columns[column].says_nothing(model, column) { out.idle.push(column); continue }
+                if m.columns[column].why_missing(model, column) is .Some(reasons) {
+                    for reason in reasons { value.missing.Met.met(model.columns[column].label, "${reason.text()}", .None, .Some(model.hour)) }
+                    out.folded.push(column)
+                    continue
+                }
+            }
+        }
+        out.columns.push(column)
+    }
+    out
+}
+
+pub fn ColumnMeasures.says_one_thing(mut own: ColumnMeasures, model: Model, column: u64) -> bool {
+    if own.is_constant is .Some(held) { return held }
+    let said = model.constant(column) is .Some(_)
+    own.is_constant = .Some(said)
+    said
+}
+pub fn ColumnMeasures.says_nothing(mut own: ColumnMeasures, model: Model, column: u64) -> bool {
+    if own.is_idle is .Some(held) { return held }
+    let said = model.is_idle(column)
+    own.is_idle = .Some(said)
+    said
+}
+pub fn ColumnMeasures.why_missing(mut own: ColumnMeasures, model: Model, column: u64) -> Option<Vec<value.Reason>> {
+    if own.unheld is .Some(held) { return held.clone() }
+    let why = model.unheld(column)
+    own.unheld = .Some(why.clone())
+    why
+}
+
+/// Whether a column says what happened in a row.
+priv fn says_what_happened(model: Model, column: u64) -> bool { model.columns[column].kind is .Status || model.is_log() && !model.columns[column].can_hide && model.columns[column].kind is .Text }
+/// Which of two columns goes first: the greater one.
+priv fn compare_leaving(model: Model, a: u64, a_place: u64, b: u64, b_place: u64) -> Ordering {
+    let first = model.columns[a]
+    let second = model.columns[b]
+    let order = std.Ord.cmp(!says_what_happened(model, a), !says_what_happened(model, b))
+    if order is .Equal { order = std.Ord.cmp(first.visibility.is_optional(), second.visibility.is_optional()) }
+    if order is .Equal { order = std.Ord.cmp(first.narrow is .Hide, second.narrow is .Hide) }
+    if order is .Equal { order = std.Ord.cmp(first.priority, second.priority) }
+    if order is .Equal { std.Ord.cmp(a_place, b_place) } else { order }
+}
+/// The column of a log with the names of its events.
+priv fn logged_name(model: Model, columns: [u64]) -> Option<u64> {
+    if model.is_log() { for i in 1..columns.len() { if model.columns[columns[i]].kind is .Who | .Text { return .Some(columns[i]) } } }
+    .None
+}
+/// Date, name and outcome of a log that is narrow enough to have them above each other, unless somebody wants more of it.
+priv fn stacked_columns(model: Model, columns: [u64], sorted: Option<u64>, choices: Choices) -> Option<(u64, u64, u64)> {
+    let .Some(name) = logged_name(model, columns) else { return .None }
+    let date = columns[0]
+    if !(model.columns[date].kind is .Date) || choices.changes_order(model) { return .None }
+    let .Some(at) = columns.find_index({ column => column != name && !model.columns[column].can_hide && (says_what_happened(model, column) || model.columns[column].kind is .Flags) }) else { return .None }
+    let outcome = columns[at]
+    for column in columns {
+        if choices.width(model.columns[column].key) is .Some(_) { return .None }
+        if column != date && column != name && column != outcome && (!model.columns[column].can_hide || choices.keeps(model, column) || sorted == .Some(column)) { return .None }
+    }
+    .Some((date, name, outcome))
+}
+/// Whether the column shows pictures of people or things.
+pub fn Measures.is_pictured(mut m: Measures, basis: Basis, column: u64) -> bool {
+    if !(basis.kind(column) is .Who) { return false }
+    if m.held(column, .HasPictures) is .Some(held) { return held > 0.0 }
+    m.is_true(column, .HasPictures, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { basis.model.spec.is_illustrated(column) || !art.is_flag() } else { false } } else { false } }))
+}
+/// Whether pictures in a column are flags.
+pub fn Measures.shows_flags(mut m: Measures, basis: Basis, column: u64) -> bool {
+    if m.held(column, .HasFlags) is .Some(held) { return held > 0.0 }
+    m.is_true(column, .HasFlags, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { art.is_flag() } else { false } } else { false } }))
+}
+/// Whether a column has bars behind its figures.
+priv fn draws_bars(model: Model, choices: Choices, column: u64, sorted: Option<u64>) -> bool {
+    match choices.bars_of(model) { .Off => false, .Sorted => model.columns[column].has_bars && sorted == .Some(column), .All => model.columns[column].has_bars }
+}
+
+/// Takes `over` pixels from the columns that have more than their least, from each in proportion to what it can give. Answers
+/// whether any became narrower.
+priv fn give_way(mut sized: Vec<(u64, f32)>, least: [Option<f32>], over: f32) -> bool {
+    let give: f32 = 0.0
+    for i in 0..sized.len() { if least[i] is .Some(own) { give += (sized[i].1 - own).max(0.0) } }
+    if over <= 0.0 || give <= 0.0 { return false }
+    let ratio = (over / give).min(1.0)
+    let is_narrower = false
+    for i in 0..sized.len() {
+        let .Some(own) = least[i] else { continue }
+        let room = (sized[i].1 - own).max(0.0)
+        let cut = (room * ratio).ceil().min(room)
+        if cut > 0.0 { is_narrower = true }
+        sized[i] = (sized[i].0, sized[i].1 - cut)
+    }
+    is_narrower
+}
+
+/// Which heads are written short.
+@derive(Copy, Eq)
+pub enum Heads { Whole, ShortUnsorted, Short }
+/// What is asked for. `shown`: the rows that count for the depth of the tree. `forms`: how the figures of each column were
+/// written last. `chip`: the room for the sign that columns are hidden.
+@derive(Copy)
+pub struct Asked { choices: view Choices, forms: [(str, value.format.Shared)], shown: [u64], width: f32, chip: f32 }
+
+/// Fits the columns into a width.
+pub fn Measures.fit(mut m: Measures, basis: Basis, asked: Asked) -> Fit needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let kept = m.kept_columns(model, asked.choices)
+    let hide: Vec<u64> = []
+    let best: Option<Fit> = .None
+    let logged = logged_name(model, kept.columns)
+    loop {
+        let fit = m.fit_heads(basis, asked, kept, hide)
+        let is_over = fit.content > fit.room + basis.cx.styles.frame.fit_slack
+        let is_readable = !is_over && fit.cut < st.column_min_width
+        if fit.is_stacked || !(model.spec.narrow is .Hide) || is_readable && best is .None { return fit }
+        let is_better = if best is .Some(held) { fit.cut + fit.cut <= held.cut } else { true }
+        if !is_over && is_better {
+            if is_readable { return fit }
+            best = .Some(fit.clone())
+        }
+        // Few columns are left as they are, even if their names are cut.
+        let is_least = !is_over && fit.cols.len() <= st.compact_min_columns_count.to_u64()
+        let victim: Option<u64> = .None
+        for i in 0..fit.cols.len() {
+            let column = fit.cols[i].column
+            if is_least || column == kept.columns[0] || logged == .Some(column) || basis.is_sorted(column) || asked.choices.keeps(model, column) || asked.choices.width(model.columns[column].key) is .Some(_) { continue }
+            if !is_over && (!model.columns[column].can_hide || model.columns[column].is_pinned) { continue }
+            if victim is .Some(held) { if compare_leaving(model, column, i, fit.cols[held].column, held) is .Less { continue } }
+            victim = .Some(i)
+        }
+        let .Some(gone) = victim else { return best ?? fit }
+        for column in fit.hidden { if !hide.contains(column) { hide.push(column) } }
+        let own = fit.cols[gone].column
+        if !hide.contains(own) { hide.push(own) }
+    }
+}
+/// Writes heads short as long as that leaves the names more room.
+pub fn Measures.fit_heads(mut m: Measures, basis: Basis, asked: Asked, kept: Kept, hide: Vec<u64>) -> Fit needs { draw.text.Measure, value.missing.Met } {
+    let best = m.fit_beside(basis, asked, kept, hide, .Whole)
+    for heads in [Heads.ShortUnsorted, Heads.Short] {
+        if best.cut <= 0.0 || best.is_stacked || !best.cols.any({ col => basis.model.columns[col.column].short is .Some(_) }) { break }
+        let next = m.fit_beside(basis, asked, kept, hide, heads)
+        if next.cut < best.cut && next.hidden.len() <= best.hidden.len() { best = next }
+    }
+    best
+}
+/// Leaves room for the sign that columns are hidden, where the last head has none beside it.
+pub fn Measures.fit_beside(mut m: Measures, basis: Basis, asked: Asked, kept: Kept, hide: Vec<u64>, heads: Heads) -> Fit needs { draw.text.Measure, value.missing.Met } {
+    let base = m.fit_in(basis, asked, asked.width, kept, hide, heads)
+    let model = basis.model
+    if base.hidden.is_empty() || !model.spec.has_head || asked.chip <= 0.0 { return base }
+    let st = basis.cx.styles.table
+    let beside_head: f32 = 0.0
+    if !base.cols.is_empty() {
+        let last = base.cols[base.cols.len() - 1]
+        if !basis.kind(last.column).is_numeric() {
+            let arrow: f32 = if basis.is_sorted(last.column) { st.sort_arrow_width } else { 0.0 }
+            let head = basis.cx.width(model.columns[last.column].label, st.head_font) + arrow
+            beside_head = last.width - last.lead - last.trail - last.pad - head - last.pad
+        }
+    }
+    let free = beside_head.max(0.0) + (base.room - base.content).max(0.0)
+    if base.content <= base.room + basis.cx.styles.frame.fit_slack && free + st.row_margin_x >= asked.chip { return base }
+    if model.is_log() {
+        base.is_more_folded = true
+        return base
+    }
+    m.fit_in(basis, asked, (asked.width - asked.chip).max(0.0), kept, hide, heads)
+}
+
+/// What is known of a column before it has a width. `is_named`: its flags have names if there is room; `has_names`: the same,
+/// but not for lists of flags. `lane`: room in it for the tree and for buttons. `set`: the width somebody gave it.
+@derive(Copy)
+pub struct Wanted { is_named: bool, has_names: bool, lane: f32, set: Option<f32> }
+/// The columns while they get their widths.
+pub struct Fitting { wanted: Vec<Wanted>, rank: f32, edges: f32, width: f32, inset: f32, sized: Vec<(u64, f32)>, compacted: Vec<u64>, dated: Vec<u64>, flags_only: Vec<u64>, hidden: Vec<u64>, identity: Option<u64>, logged: Option<u64>, is_tight: bool }
+pub fn Fitting.total(f: Fitting) -> f32 {
+    let sum: f32 = 0.0
+    for own in f.sized { sum += own.1 }
+    f.rank + f.edges + sum
+}
+pub fn Fitting.over(f: Fitting) -> f32 { f.total() - f.width }
+/// Without its last margins so many columns may be wider together.
+pub fn Fitting.capacity(f: Fitting, room: f32, columns: u64) -> f32 { room + columns.saturating_sub(1).to_f32() * (f.inset + f.inset) }
+pub fn Fitting.is_set(f: Fitting, column: u64) -> bool { f.wanted[column].set is .Some(_) }
+/// Names whose column may become narrower.
+pub fn Fitting.shrinks(f: Fitting, basis: Basis, column: u64) -> bool { basis.kind(column).is_text_like() && !f.is_set(column) }
+pub fn Fitting.grows(f: Fitting, basis: Basis, column: u64) -> bool { basis.model.columns[column].grows && !f.is_set(column) && !f.flags_only.contains(column) }
+pub fn Fitting.place(f: Fitting, column: u64) -> Option<u64> { f.sized.find_index({ own => own.0 == column }) }
+pub fn Fitting.widen(mut f: Fitting, at: u64, width: f32) { f.sized[at] = (f.sized[at].0, width) }
+
+pub fn Measures.fit_in(mut m: Measures, basis: Basis, asked: Asked, width: f32, kept: Kept, leaving: Vec<u64>, heads: Heads) -> Fit needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let cx = basis.cx
+    let st = basis.cx.styles.table
+    let choices = asked.choices
+    let (ranked, has_markers) = rank_room(model, choices, cx)
+    let hide = [column for column in leaving if kept.columns.contains(column)]
+    let candidates = [column for column in kept.columns if !hide.contains(column)]
+    let tree: Option<u64> = if tree_column(model, candidates) is .Some(at) { .Some(candidates[at]) } else { .None }
+    let lanes: f32 = if tree is .Some(_) { m.tree_lanes(basis, asked.shown) } else { 0.0 }
+    let acting = acts_in(model, candidates)
+    let are_over = acting is .Some(_) && width < cx.styles.frame.compact_width
+    let acts: f32 = if acting is .None { 0.0 } else if are_over { m.cues_room(basis) } else { m.actions_room(basis) }
+    let f = Fitting { wanted: [], rank: ranked, edges: st.row_margin_x + st.row_margin_x, width, inset: 0.0, sized: [], compacted: [], dated: [], flags_only: [], hidden: [], identity: if candidates.is_empty() { .None } else { .Some(candidates[0]) }, logged: logged_name(model, candidates), is_tight: false }
+    for column in 0..model.columns.len() {
+        let is_named = choices.names(model, column)
+        let set: Option<f32> = if choices.width(model.columns[column].key) is .Some(own) { .Some(cx.tokens.scale.px(own)) } else { .None }
+        f.wanted.push(Wanted { is_named, has_names: is_named && !(basis.kind(column) is .Flags), lane: (if tree == .Some(column) { lanes } else { 0.0f32 }) + (if acting == .Some(column) { acts } else { 0.0f32 }), set })
+    }
+    for column in candidates { let own = m.first_width(basis, f, column); f.sized.push((column, own)) }
+    let natural = m.wish(basis, f, choices.is_opened)
+    let stacked: Option<(u64, u64, u64)> = if width < cx.styles.frame.compact_width && !choices.is_opened { stacked_columns(model, candidates, basis.sorted, choices) } else { .None }
+    m.narrow_subjects(basis, mut f, choices)
+    let hides = model.spec.narrow is .Hide
+    if hides { m.shorten(basis, mut f) }
+    if hides && !model.is_log() && !choices.is_opened && !choices.has_widths() && f.sized.len() + hide.len() >= st.compact_min_columns_count.to_u64() && f.total() > width && !f.sized.any({ own => model.columns[own.0].subject is .Some(_) }) {
+        f.is_tight = true
+        m.tighten(basis, mut f, lanes, choices)
+    }
+    let pad = if f.is_tight { st.cell_pad_x * 0.5 } else { st.cell_pad_x }
+    f.inset = st.cell_pad_x - pad
+    if hides { m.leave_out(basis, mut f, choices, candidates) }
+    for column in hide { f.hidden.push(column) }
+    if f.hidden.is_empty() { f.flags_only.retain({ column => basis.kind(column) is .Who }) }
+    f.width = f.capacity(width, f.sized.len())
+    m.spell_out(basis, mut f)
+    if stacked is .Some(own) {
+        let (date, name, outcome) = own
+        f.hidden = [column for column in candidates if column != date && column != name && column != outcome]
+        let date_width = m.least_head(basis, date)
+        let outcome_width = m.least_head(basis, outcome) + (if basis.kind(outcome) is .Flags { 0.0f32 } else { more_room(model, choices, cx) })
+        let name_width = (f.width - f.edges - date_width - outcome_width).max(m.least_head(basis, name))
+        f.sized = [(date, date_width), (name, name_width), (outcome, outcome_width)]
+    } else if hides { m.squeeze(basis, mut f, width) }
+    m.pair_up(basis, mut f)
+    if hides && stacked is .None { m.make_room_for_names(basis, mut f, heads) }
+    m.spread(basis, mut f, choices)
+    let cut: f32 = if model.is_log() || choices.is_opened { 0.0 } else { m.name_cut(basis, f) }
+    let out = Fit { cols: [], is_stacked: stacked is .Some(_), rank_width: f.rank, is_rank_folded: ranked > 0.0 && f.rank == 0.0, has_markers: has_markers && f.rank > 0.0, content: f.rank, pinned: f.rank, hidden: f.hidden.clone(), idle: kept.idle.clone(), folded: kept.folded.clone(), cut, are_buttons_over: are_over, natural, room: width }
+    m.place_columns(basis, asked, f, pad, mut out)
+    out
+}
+/// The width a column has when nothing presses.
+pub fn Measures.first_width(mut m: Measures, basis: Basis, f: Fitting, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let own = f.wanted[column]
+    let fitted = m.natural(basis, column, own.has_names, .AtRest, own.lane)
+    let .Some(set) = own.set else { return fitted }
+    if basis.kind(column) is .Figure { return set.max(fitted).max(m.widest_placed(basis, column)) }
+    if basis.kind(column).is_numeric() { return set.max(fitted) }
+    let art: f32 = if basis.kind(column) is .Who { who_art(basis.model, basis.cx.styles.table) + basis.pads() + own.lane } else { 0.0 }
+    set.max(art).max(m.least_head(basis, column))
+}
+/// The width of the table if there were any amount of room.
+pub fn Measures.wish(mut m: Measures, basis: Basis, f: Fitting, is_opened: bool) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let sum: f32 = 0.0
+    for own in f.sized {
+        let (column, width) = own
+        let look = basis.model.columns[column]
+        if !f.is_set(column) {
+            if look.grows && look.kind.is_text_like() { width = width.max((m.desired(basis, column) + basis.pads()).ceil()) } else if look.kind is .Flags && f.wanted[column].is_named { width = width.max((m.flag_names(basis, column, is_opened) + basis.pads()).ceil()) } else if look.subject is .Some(_) { width = width.max(m.subject_room(basis, column)) }
+        }
+        sum += width
+    }
+    f.rank + f.edges + sum
+}
+/// Columns that stand for things beside each other give way first: down to their bars, then to their figures.
+pub fn Measures.narrow_subjects(mut m: Measures, basis: Basis, mut f: Fitting, choices: Choices) needs { draw.text.Measure, value.missing.Met } {
+    let st = basis.cx.styles.table
+    if !(f.total() > f.width) || !basis.model.columns.any({ column => column.subject is .Some(_) && (!choices.is_opened || !column.has_bars) }) { return }
+    let (least, with_bars): (Vec<Option<f32>>, Vec<Option<f32>>) = ([], [])
+    for i in 0..f.sized.len() {
+        let column = f.sized[i].0
+        let is_set = f.is_set(column)
+        let (own, bars): (Option<f32>, Option<f32>) = (.None, .None)
+        if basis.model.columns[column].subject is .Some(subject) && !is_set {
+            let mark: f32 = if subject.mark is .Some(words) { basis.cx.width(words, st.subject_mark_font) + st.flag_gap } else { 0.0 }
+            let flag: f32 = if subject.flag is .Some(_) { st.flag_w } else { 0.0 }
+            let figures = m.widest_placed(basis, column)
+            let smallest = figures.max(st.subject_art_w).max((mark + flag + basis.pads()).ceil())
+            let track: f32 = if basis.model.columns[column].has_bars { st.track_min_width } else { 0.0 }
+            let notes = m.notes(basis, column)
+            own = .Some(smallest)
+            bars = .Some(smallest.max(figures + st.bar_gap + track + notes))
+        }
+        least.push(own)
+        with_bars.push(bars)
+    }
+    let over = f.over()
+    let _ = give_way(mut f.sized, with_bars, over)
+    over = f.over()
+    let _ = give_way(mut f.sized, least, over)
+    over = f.over()
+    if over > 0.0 && !f.sized.is_empty() {
+        let (column, width) = f.sized[0]
+        if f.shrinks(basis, column) { let name = m.name_room(basis, column, .Least); f.widen(0, (width - over).max(st.slim_width.max(name))) }
+    }
+}
+/// Names down to their full length, figures to what is there, then figures in thousands, then the columns that a view lets be cut.
+pub fn Measures.shorten(mut m: Measures, basis: Basis, mut f: Fitting) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    if f.total() > f.width {
+        let whole: Vec<Option<f32>> = []
+        for i in 0..f.sized.len() {
+            let column = f.sized[i].0
+            let shrinks = f.shrinks(basis, column)
+            let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+            whole.push(if shrinks { .Some(m.whole_names(basis, column, has_names, lane)) } else { .None })
+        }
+        let over = f.over()
+        let _ = give_way(mut f.sized, whole, over)
+        for i in 0..f.sized.len() {
+            let (column, width) = f.sized[i]
+            if !basis.kind(column).is_numeric() || f.is_set(column) { continue }
+            let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+            let drawn = m.natural(basis, column, has_names, .Drawn, lane)
+            f.widen(i, width.min(drawn))
+        }
+    }
+    if f.total() > f.width {
+        // Whether it is sorted by, whether that shortens it, how important it is.
+        let figures: Vec<(bool, bool, u16, u64)> = []
+        for i in 0..f.sized.len() {
+            let column = f.sized[i].0
+            if !(basis.kind(column) is .Figure) || f.is_set(column) { continue }
+            let whole = m.whole_slot(basis, column)
+            let short = m.figure_slot(basis, column, column_form(model, column, true))
+            figures.push((basis.is_sorted(column), whole > short, model.columns[column].priority, i))
+        }
+        figures.sort_by({ a, b =>
+            let order = std.Ord.cmp(a.0, b.0)
+            if order is .Equal { order = std.Ord.cmp(a.1, b.1) }
+            if order is .Equal { order = std.Ord.cmp(b.2, a.2) }
+            if order is .Equal { std.Ord.cmp(a.3, b.3) } else { order }
+        })
+        for own in figures {
+            if f.total() <= f.width { break }
+            let (column, width) = f.sized[own.3]
+            let short = m.compact(basis, column, .Drawn)
+            f.widen(own.3, width.min(short))
+            f.compacted.push(column)
+        }
+    }
+    for i in 0..f.sized.len() {
+        let over = f.over()
+        if over <= 0.0 { break }
+        let (column, width) = f.sized[i]
+        if model.columns[column].width is .Cut && !f.is_set(column) { f.widen(i, (width - over).max(st.text_width.min(width))) }
+    }
+}
+/// Many columns in little room: flags without names, names of one word, short dates.
+pub fn Measures.tighten(mut m: Measures, basis: Basis, mut f: Fitting, lanes: f32, choices: Choices) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let pads = basis.pads()
+    for i in 0..f.sized.len() {
+        let (column, width) = f.sized[i]
+        let own = model.columns[column]
+        if choices.column(own.key).names == .Some(true) { continue }
+        let lane = f.wanted[column].lane
+        let is_identity = f.identity == .Some(column)
+        let head = m.least_head(basis, column)
+        let least: f32 = 0.0
+        match own.kind {
+            .Who => if m.is_flagged(basis, column) {
+                f.flags_only.push(column)
+                least = who_art(model, st).max(m.total_name(basis, column)) + pads + lane
+            } else { least = m.lead(basis, column) + (if is_identity && lanes == 0.0 { st.identity_min_width + st.flag_gap } else { st.column_min_width }) + pads + lane }
+            .Flags => {
+                f.flags_only.push(column)
+                least = m.flags_room(basis, column) + pads + lane
+            }
+            .Text => least = if is_identity { st.identity_min_width + pads + lane } else { m.name_room(basis, column, .First).max(st.slim_width) + lane }
+            .Mark => least = st.mark_width.max(basis.cx.width(own.short.clone() ?? own.label.clone(), st.head_font) + pads)
+            .OutOf => least = m.fraction_slot(basis, column) + pads
+            .TwoWay => {
+                f.compacted.push(column)
+                least = m.compact(basis, column, .Drawn)
+            }
+            .Track => least = m.whole_slot(basis, column) + pads
+            .Date => {
+                f.dated.push(column)
+                least = m.dates(basis, column, true) + pads
+            }
+            _ => continue
+        }
+        f.widen(i, width.min(least.max(head).ceil()))
+    }
+}
+/// Leaves out columns until the others fit, and takes back the last that went where a narrower form of it has room.
+pub fn Measures.leave_out(mut m: Measures, basis: Basis, mut f: Fitting, choices: Choices, candidates: Vec<u64>) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let gone: Vec<(u64, f32)> = []
+    while f.total() > f.capacity(f.width, f.sized.len()) {
+        let victim: Option<u64> = .None
+        for i in 0..f.sized.len() {
+            let column = f.sized[i].0
+            let own = model.columns[column]
+            if !own.can_hide || choices.keeps(model, column) || own.is_pinned || f.is_set(column) || basis.is_sorted(column) || f.identity == .Some(column) || f.logged == .Some(column) { continue }
+            if victim is .Some(held) { if compare_leaving(model, column, i, f.sized[held].0, held) is .Less { continue } }
+            victim = .Some(i)
+        }
+        let .Some(at) = victim else { break }
+        if f.sized.try_remove(at) is .Some(own) { gone.push(own) }
+    }
+    while !gone.is_empty() {
+        let (column, width) = gone[gone.len() - 1]
+        let spare = f.capacity(f.width, f.sized.len() + 1) - f.total()
+        let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+        let least = width
+        if basis.kind(column) is .Text { least = width.min(st.text_min_width) } else if basis.kind(column) is .Flags { least = width.min((m.flags_room(basis, column) + basis.pads()).max(m.least_head(basis, column)) + lane) } else if basis.kind(column).is_numeric() { least = width.min(m.natural(basis, column, has_names, .Unitless, lane)) }
+        if least > spare { break }
+        let _ = gone.try_pop()
+        // Before the first of those behind it that is still there.
+        let at = f.sized.len()
+        let is_behind = false
+        for other in candidates {
+            if other == column { is_behind = true; continue }
+            if is_behind { if f.place(other) is .Some(place) { at = place; break } }
+        }
+        let _ = try f.sized.insert(at, (column, width.min(spare)))
+    }
+    for own in gone { f.hidden.push(own.0) }
+}
+/// Writes the figures out again that have room for it now, the last that were shortened first.
+pub fn Measures.spell_out(mut m: Measures, basis: Basis, mut f: Fitting) needs { draw.text.Measure, value.missing.Met } {
+    let short = f.compacted.clone()
+    let k = short.len()
+    while k > 0 {
+        k -= 1
+        let column = short[k]
+        let .Some(at) = f.place(column) else { continue }
+        let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+        let whole = if basis.kind(column) is .TwoWay { (m.whole_slot(basis, column) + basis.pads()).max(m.least_head(basis, column)) } else { m.natural(basis, column, has_names, .Drawn, lane) }
+        if f.total() - f.sized[at].1 + whole <= f.width {
+            f.widen(at, whole)
+            f.compacted.retain({ other => other != column })
+        }
+    }
+}
+/// The least of each column that this is asked for; nothing where the answer is below 0.
+pub fn Measures.unitless(mut m: Measures, basis: Basis, f: Fitting) -> Vec<Option<f32>> needs { draw.text.Measure, value.missing.Met } {
+    let out: Vec<Option<f32>> = []
+    for own in f.sized {
+        let column = own.0
+        let gives = basis.kind(column).is_numeric() && !f.is_set(column) && !f.compacted.contains(column)
+        out.push(if gives { .Some(m.natural(basis, column, f.wanted[column].has_names, .Unitless, f.wanted[column].lane)) } else { .None })
+    }
+    out
+}
+/// What is still too wide gives up units, names, heads, ranks, pictures and dates, in this order.
+pub fn Measures.squeeze(mut m: Measures, basis: Basis, mut f: Fitting, room: f32) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let pads = basis.pads()
+    let country = country_column(model)
+    let (names, others): (Vec<Option<f32>>, Vec<Option<f32>>) = ([], [])
+    for i in 0..f.sized.len() {
+        let column = f.sized[i].0
+        let lane = f.wanted[column].lane
+        let own: Option<f32> = .None
+        if f.shrinks(basis, column) {
+            if basis.kind(column) is .Status { own = .Some(m.whole_names(basis, column, true, lane)) } else {
+                let name: f32 = if f.wanted[column].has_names || !(basis.kind(column) is .Who) { m.name_room(basis, column, .Least) + lane } else { 0.0 }
+                own = .Some(st.slim_width.max(name).max(m.least_head(basis, column)))
+            }
+        }
+        names.push(own)
+        others.push(if f.identity == .Some(column) { .None } else { own })
+    }
+    let over = f.over()
+    if over > 0.0 { let unitless = m.unitless(basis, f); let _ = give_way(mut f.sized, unitless, over) }
+    over = f.over()
+    let _ = give_way(mut f.sized, others, over)
+    over = f.over()
+    let _ = give_way(mut f.sized, names, over)
+    let least_heads: Vec<Option<f32>> = []
+    for i in 0..f.sized.len() {
+        let column = f.sized[i].0
+        let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+        if f.shrinks(basis, column) || f.is_set(column) || basis.is_sorted(column) && basis.kind(column) is .Figure { least_heads.push(.None) } else if f.compacted.contains(column) { least_heads.push(.Some(m.compact(basis, column, .Least))) } else { least_heads.push(.Some(m.natural(basis, column, has_names, .Least, lane))) }
+    }
+    over = f.over()
+    let _ = give_way(mut f.sized, least_heads, over)
+    if f.total() > f.width { f.rank = 0.0 }
+    while f.total() > f.width {
+        let .Some(at) = f.sized.find_index({ own => basis.kind(own.0) is .Icons && f.wanted[own.0].set is .None && !basis.is_sorted(own.0) }) else { break }
+        if f.sized.try_remove(at) is .Some(own) { f.hidden.push(own.0) }
+        f.width = f.capacity(room, f.sized.len())
+    }
+    if model.is_log() && f.total() > f.width {
+        for i in 0..f.sized.len() {
+            let (column, width) = f.sized[i]
+            if !(basis.kind(column) is .Date) || f.is_set(column) { continue }
+            let short = (m.dates(basis, column, true) + f.wanted[column].lane + pads).ceil().max(m.least_head(basis, column))
+            if short < width { f.widen(i, short); f.dated.push(column) }
+        }
+    }
+    if f.total() > f.width {
+        let words: Vec<Option<f32>> = []
+        for i in 0..f.sized.len() {
+            let column = f.sized[i].0
+            let lane = f.wanted[column].lane
+            let gives = f.shrinks(basis, column) && f.wanted[column].has_names && country != .Some(column) && !(basis.kind(column) is .Status)
+            words.push(if gives { .Some(st.slim_width.max(m.name_room(basis, column, .Plain) + lane).max(m.least_head(basis, column))) } else { .None })
+        }
+        over = f.over()
+        let _ = give_way(mut f.sized, words, over)
+    }
+    if f.total() > f.width && country is .Some(column) {
+        if f.place(column) is .Some(at) && f.wanted[column].has_names && !f.is_set(column) {
+            let flags = m.natural(basis, column, false, .Least, f.wanted[column].lane)
+            f.widen(at, f.sized[at].1.min(flags))
+            f.flags_only.push(column)
+        }
+    }
+    if !f.is_tight && f.total() > f.width {
+        for i in 0..f.sized.len() {
+            let (column, width) = f.sized[i]
+            if f.flags_only.contains(column) { f.widen(i, width.min((who_art(model, st) + st.cell_pad_x + st.cell_pad_x + f.wanted[column].lane).ceil())) }
+        }
+    }
+    if f.logged is .Some(column) && f.total() > f.width && !f.is_set(column) && m.is_pictured(basis, column) {
+        if f.place(column) is .Some(at) {
+            let floor = (who_art(model, st) + f.wanted[column].lane + pads).max(st.slim_width).max(m.least_head(basis, column)).ceil()
+            let width = f.sized[at].1
+            f.widen(at, width - (width - floor).max(0.0).min(f.over()))
+        }
+    }
+    if model.is_log() && f.total() > f.width {
+        let words: Vec<Option<f32>> = []
+        for i in 0..f.sized.len() {
+            let column = f.sized[i].0
+            words.push(if basis.kind(column) is .Status { .Some(st.slim_width.max(m.name_room(basis, column, .Least)).max(m.least_head(basis, column))) } else { .None })
+        }
+        over = f.over()
+        let _ = give_way(mut f.sized, words, over)
+    }
+    for column in f.flags_only.clone() {
+        if !basis.cx.names || !f.wanted[column].has_names { continue }
+        let .Some(at) = f.place(column) else { continue }
+        let lane = f.wanted[column].lane
+        let named = if f.hidden.is_empty() { m.shortest(basis, column) + lane } else { m.whole_names(basis, column, true, lane) }
+        if f.total() - f.sized[at].1 + named <= f.width {
+            f.widen(at, f.sized[at].1.max(named))
+            f.flags_only.retain({ other => other != column })
+        }
+    }
+}
+/// Tables of one, two or three columns share out their width by what these are.
+pub fn Measures.pair_up(mut m: Measures, basis: Basis, mut f: Fitting) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let pads = basis.pads()
+    if f.sized.len() == 2 {
+        let (name, number) = (f.sized[0].0, f.sized[1].0)
+        let is_number = basis.kind(number) is .TwoWay || basis.kind(number) is .Figure && (!model.columns[number].has_bars || f.total() > f.width || m.has_tree(basis))
+        if basis.kind(name) is .Who | .Text && model.columns[number].subject is .None && is_number && !f.flags_only.contains(name) && !f.is_set(name) && !f.is_set(number) {
+            let figures = m.whole_slot(basis, number)
+            let head = if f.is_tight { m.least_head(basis, number) } else { icon_head(basis, number) }
+            let own = (figures + pads).max(head).ceil()
+            f.widen(0, (f.width - f.edges - f.rank - own).max(st.slim_width + f.wanted[name].lane))
+            f.widen(1, own)
+        }
+    }
+    let is_automatic = !f.sized.any({ own => f.wanted[own.0].set is .Some(_) })
+    if f.sized.len() == 3 && is_automatic {
+        let (name, owner, amount) = (f.sized[0].0, f.sized[1].0, f.sized[2].0)
+        let has_flags = basis.kind(owner) is .Who && m.shows_flags(basis, owner)
+        if !f.flags_only.contains(owner) && basis.kind(name).is_text_like() && !model.columns[owner].can_hide && basis.kind(amount) is .Figure && has_flags {
+            let least = m.least_head(basis, owner).max(st.flag_w + pads)
+            let reading = m.widest_placed(basis, amount).max(m.least_head(basis, amount))
+            let labels = f.width - f.rank - f.edges - reading
+            let named = m.whole_names(basis, owner, true, f.wanted[owner].lane)
+            let balanced = draw.marks.midpoint(labels, st.flag_w + st.flag_gap)
+            let own = if balanced >= least + st.slim_width { named.min(balanced).max(least) } else { least }
+            if labels - own >= m.least_head(basis, name) {
+                f.widen(0, labels - own)
+                f.widen(1, own)
+                f.widen(2, reading)
+            }
+        }
+    }
+    if f.sized.len() == 3 && is_automatic {
+        let (country, amount, date) = (f.sized[0].0, f.sized[1].0, f.sized[2].0)
+        if !f.flags_only.contains(country) && basis.kind(country) is .Who && basis.kind(amount) is .Figure && basis.kind(date) is .Date {
+            let reading = m.widest_placed(basis, amount).max(m.least_head(basis, amount))
+            let short = (m.dates(basis, date, true) + pads).ceil().max(m.least_head(basis, date))
+            let left = f.width - f.rank - f.edges - reading - short
+            if left > f.sized[0].1 {
+                f.dated.push(date)
+                f.widen(0, left)
+                f.widen(1, reading)
+                f.widen(2, short)
+            }
+        }
+    }
+    if f.sized.len() == 1 {
+        let label = f.sized[0].0
+        if f.shrinks(basis, label) && basis.kind(label) is .Who | .Text { f.widen(0, (f.width - f.edges - f.rank).max(st.slim_width)) }
+    }
+}
+/// Figures give up their units, and where heads may be short their heads, for names that are cut.
+pub fn Measures.make_room_for_names(mut m: Measures, basis: Basis, mut f: Fitting, heads: Heads) needs { draw.text.Measure, value.missing.Met } {
+    let wanted: f32 = 0.0
+    for i in 0..f.sized.len() {
+        let (column, width) = f.sized[i]
+        let wants = !f.is_set(column) && !f.flags_only.contains(column) && (f.grows(basis, column) && basis.kind(column).is_text_like() || basis.kind(column) is .Who && f.wanted[column].has_names)
+        if wants { let lane = f.wanted[column].lane; wanted += (m.whole_names(basis, column, true, lane) - width).max(0.0) }
+    }
+    let over = wanted - (f.width - f.total()).max(0.0)
+    if over > 0.0 { let unitless = m.unitless(basis, f); let _ = give_way(mut f.sized, unitless, over) }
+    if heads is .Whole { return }
+    over = wanted - (f.width - f.total()).max(0.0)
+    let short: Vec<Option<f32>> = []
+    for i in 0..f.sized.len() {
+        let column = f.sized[i].0
+        let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
+        let gives = basis.model.columns[column].short is .Some(_) && basis.kind(column).is_numeric() && !f.is_set(column) && !f.compacted.contains(column) && (!basis.is_sorted(column) || heads is .Short)
+        short.push(if gives { .Some(m.natural(basis, column, has_names, .Least, lane)) } else { .None })
+    }
+    let _ = give_way(mut f.sized, short, over)
+}
+/// Shares out what is left: to names that are cut, to bars that fill the page, then to figures.
+pub fn Measures.spread(mut m: Measures, basis: Basis, mut f: Fitting, choices: Choices) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let pads = basis.pads()
+    let spare = (f.width - f.total()).max(0.0)
+    let is_wide = widget.core.is_wide_page(basis.cx.styles.frame, f.width)
+    if f.sized.is_empty() { return }
+    if spare > 0.0 {
+        for i in 0..f.sized.len() {
+            let (column, width) = f.sized[i]
+            if !(basis.kind(column) is .Flags) || !f.wanted[column].is_named || f.flags_only.contains(column) || f.is_set(column) { continue }
+            let one = m.flag_names(basis, column, false)
+            let add: f32 = if one > 0.0 { ((one + pads).ceil() - width).clamp(0.0, spare) } else { 0.0 }
+            f.widen(i, width + add)
+            spare -= add
+        }
+        let unmet: Vec<f32> = []
+        let needed: f32 = 0.0
+        for i in 0..f.sized.len() { let need = m.unmet(basis, f, i, choices.is_opened, is_wide); unmet.push(need); needed += need }
+        if needed > 0.0 {
+            let give = spare.min(needed)
+            let given: f32 = 0.0
+            let last: Option<u64> = .None
+            for i in 0..f.sized.len() {
+                if unmet[i] <= 0.0 { continue }
+                let add = (give * unmet[i] / needed).floor()
+                f.widen(i, f.sized[i].1 + add)
+                given += add
+                last = .Some(i)
+            }
+            if last is .Some(i) { f.widen(i, f.sized[i].1 + (give - given)) }
+            spare -= give
+        }
+    }
+    let fills: Vec<u64> = []
+    for i in 0..f.sized.len() {
+        let column = f.sized[i].0
+        let is_split = model.spec.summary is .Some(_) && f.grows(basis, column)
+        let is_expanded = choices.is_opened && (model.columns[column].subject is .Some(_) || draws_bars(model, choices, column, basis.sorted) || is_progress(model, column))
+        if (is_split || is_expanded) && basis.kind(column) is .Figure && !f.is_set(column) { fills.push(i) }
+    }
+    if spare > 0.0 && !fills.is_empty() {
+        let sum: f32 = 0.0
+        for i in fills { sum += f.sized[i].1 }
+        let even = ((sum + spare) / fills.len().to_f32()).floor()
+        for i in fills {
+            let add = (even - f.sized[i].1).clamp(0.0, spare)
+            f.widen(i, f.sized[i].1 + add)
+            spare -= add
+        }
+        let end = fills[fills.len() - 1]
+        f.widen(end, f.sized[end].1 + spare)
+        return
+    }
+    if !(spare > 0.0) || is_wide { return }
+    let sum: f32 = 0.0
+    for own in f.sized { if f.grows(basis, own.0) && !basis.kind(own.0).is_text_like() { sum += own.1 } }
+    if !(sum > 0.0) { return }
+    let given: f32 = 0.0
+    let last: Option<u64> = .None
+    let is_capped = false
+    for i in 0..f.sized.len() {
+        let (column, width) = f.sized[i]
+        if !f.grows(basis, column) || basis.kind(column).is_text_like() || !(width > 0.0) { continue }
+        let share = (spare * width / sum).floor()
+        let add = share.min(st.grow_max_width)
+        if add < share { is_capped = true }
+        f.widen(i, width + add)
+        given += add
+        last = .Some(i)
+    }
+    if last is .Some(i) && !is_capped { f.widen(i, f.sized[i].1 + (spare - given)) }
+}
+/// How much wider the column would have to be for all of its names.
+pub fn Measures.unmet(mut m: Measures, basis: Basis, f: Fitting, at: u64, is_opened: bool, is_wide: bool) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let (column, width) = f.sized[at]
+    let kind = basis.kind(column)
+    let pads = basis.pads()
+    let is_free = !f.is_set(column) && !f.flags_only.contains(column)
+    if f.grows(basis, column) && kind.is_text_like() {
+        let want = m.desired(basis, column)
+        return if want > 0.0 { ((want + pads).ceil() - width).max(0.0) } else { 0.0 }
+    }
+    if kind is .Flags && f.wanted[column].is_named && is_free {
+        let want = m.flag_names(basis, column, is_opened)
+        return if want > 0.0 { ((want + pads).ceil() - width).max(0.0) } else { 0.0 }
+    }
+    if kind is .Who && f.wanted[column].has_names && is_free { return (m.whole_names(basis, column, true, f.wanted[column].lane).ceil() - width).max(0.0) }
+    if is_wide && basis.model.columns[column].subject is .Some(_) && !f.is_set(column) { (m.subject_room(basis, column) - width).max(0.0) } else { 0.0 }
+}
+/// By how much the names are narrower than they should be, in the column where that is most.
+pub fn Measures.name_cut(mut m: Measures, basis: Basis, f: Fitting) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let widest: f32 = 0.0
+    for own in f.sized {
+        let (column, width) = own
+        let is_identity = f.identity == .Some(column)
+        if !f.shrinks(basis, column) || f.flags_only.contains(column) { continue }
+        if !(match basis.kind(column) { .Who => f.wanted[column].has_names, .Text => true, _ => is_identity }) { continue }
+        let lane = f.wanted[column].lane
+        let cut = if is_identity { ((m.name_room(basis, column, .Name) + lane).min(basis.cx.styles.table.wide_width) - width).max(0.0) } else { m.starved(basis, column, width - lane) }
+        widest = widest.max(cut)
+    }
+    widest
+}
+/// Puts the columns beside each other and chooses how their figures are written.
+pub fn Measures.place_columns(mut m: Measures, basis: Basis, asked: Asked, f: Fitting, pad: f32, mut out: Fit) needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    let choices = asked.choices
+    let n = f.sized.len()
+    let scrolls = f.total() > f.width
+    let is_pinning = true
+    let x = f.rank
+    // The country of a row stands in the first column with names, in the order of the view.
+    let country: Option<u64> = .None
+    for own in f.sized { if basis.kind(own.0) is .Who && (if country is .Some(held) { own.0 < held } else { true }) { country = .Some(own.0) } }
+    for i in 0..n {
+        let (column, own_width) = f.sized[i]
+        let own = model.columns[column]
+        let lead: f32 = if i == 0 { st.row_margin_x + f.inset } else { 0.0 }
+        let trail: f32 = if i + 1 == n { st.row_margin_x + f.inset } else { 0.0 }
+        let width = own_width - f.inset - f.inset + lead + trail
+        let is_reached = !scrolls || x + width + st.slim_width <= out.room
+        let is_pinned = !out.is_stacked && is_pinning && (own.is_pinned || i == 0) && is_reached
+        if !own.is_pinned && i > 0 || !is_reached { is_pinning = false }
+        if is_pinned { out.pinned = x + width }
+        let is_short = f.compacted.contains(column)
+        let before: Option<value.format.Shared> = .None
+        for held in asked.forms { if held.0 == own.key { before = .Some(held.1) } }
+        let form = if own.kind is .Figure | .TwoWay { m.fitted_form(basis, column, (width - lead - trail - pad - pad).max(0.0), is_short, before) } else if own.kind.is_numeric() { m.set_form(basis, column, is_short) } else { column_form(model, column, is_short) }
+        let has_bars = draws_bars(model, choices, column, basis.sorted) && own.kind is .Figure
+        let slot: f32 = 0.0
+        if own.kind is .Share { slot = st.share_figure_slot } else if model.spec.summary is .Some(_) && own.kind is .Figure { slot = m.figures(basis, column, form, true, false).ceil() } else if has_bars || own.subject is .Some(_) || own.kind is .TwoWay | .Track | .Skill || is_progress(model, column) { slot = m.figure_slot(basis, column, form) }
+        let notes: f32 = if has_bars && choices.is_opened { m.notes(basis, column) } else { 0.0 }
+        out.cols.push(FitCol { column, x, width, lead, trail, has_bars, is_pinned, is_country: country == .Some(column), has_names: f.wanted[column].is_named && !f.flags_only.contains(column), pad, is_set: f.is_set(column), is_compact: is_short || f.dated.contains(column) || form.is_compact(), form, slot, reach: if choices.is_opened { std.f32.INFINITY } else { st.behind_bar_max_width }, notes, span: std.f32.INFINITY })
+        x += width
+    }
+    out.content = x
+    m.share_forms(basis, mut out.cols)
+    // Bars that are compared end at the same place.
+    let common = std.f32.INFINITY
+    for col in out.cols { if col.has_bars && col.reach.is_infinite() { common = common.min(usable(col, st)) } }
+    common = common.floor()
+    let resting = std.f32.INFINITY
+    let rests: Vec<u64> = []
+    for col in out.cols {
+        if !col.has_bars || !col.reach.is_finite() { continue }
+        let room = usable(col, st) - m.notes(basis, col.column)
+        if room >= st.track_min_width || model.columns[col.column].subject is .Some(_) { rests.push(col.column); resting = resting.min(room) }
+    }
+    resting = resting.min(st.behind_bar_max_width).floor()
+    for col in mut out.cols { if col.has_bars && col.reach.is_infinite() { col.span = common } else if rests.contains(col.column) { col.span = resting } }
+}
+/// The room for a bar beside figures and words.
+priv fn usable(col: FitCol, st: draw.style.TableStyle) -> f32 {
+    let (from, to) = col.inner()
+    to - from - col.slot - col.notes - st.bar_gap
+}
+/// Columns that are compared write their figures in the same form, the shortest that one of them needs.
+pub fn Measures.share_forms(mut m: Measures, basis: Basis, mut cols: Vec<FitCol>) needs { draw.text.Measure, value.missing.Met } {
+    for at in 0..cols.len() {
+        let column = cols[at].column
+        let (first, end) = compared(basis.model, column)
+        if end - first <= 1 || !(basis.kind(column) is .Figure | .TwoWay) { continue }
+        let forms = m.ladder(basis, column)
+        let (shared, place) = (cols[at].form, 0u64)
+        let is_first = true
+        for col in cols {
+            if col.column < first || col.column >= end { continue }
+            let own = forms.find_index({ form => form == col.form }) ?? 0
+            if is_first || own >= place { shared = col.form; place = own }
+            is_first = false
+        }
+        if cols[at].form == shared { continue }
+        cols[at].form = shared
+        if shared.is_compact() { cols[at].is_compact = true }
+        if cols[at].has_bars || basis.kind(column) is .TwoWay { cols[at].slot = m.figure_slot(basis, column, shared) }
+    }
+}

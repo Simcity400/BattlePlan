@@ -101,9 +101,7 @@ pub fn values(r: &mut Draws, o: &mut String) {
     for _ in 0..3000 {
         let (a, b) = (r.long(), r.long());
         let small = r.below(2_000_000) as i64;
-        let exponent = r.below(500) as i64 * 1000;
-        l!(o, "fixed5", a, b, fixed5::fraction(a, b), fixed5::log(a >> 20), fixed5::log(small));
-        l!(o, "power", small, exponent, fixed5::exp(small - 1_000_000), fixed5::power(small - 500_000, exponent));
+        l!(o, "fixed5", a, b, fixed5::fraction(a, b));
         let (trim, precision) = (r.one_in(2), r.below(9) as i32 - 2);
         l!(o, "text", a, trim, precision, fixed5::format_fixed5(a, trim, precision.max(0) as u8), fixed5::fixed5_to_string(b, precision), fixed5::fixed5_percent(a, precision, trim), fixed5::format_fixed5(small, trim, precision.max(0) as u8));
         let flags = r.below(512) as u32;

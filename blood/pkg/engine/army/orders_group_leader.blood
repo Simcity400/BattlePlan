@@ -71,8 +71,7 @@ priv fn deployment_days(manpower: i32) -> i32 needs { engine.memory.Game } fails
     if reference <= 0 { return days }
     let ratio = manpower.to_i64().wrapping_mul(10_000_000_000) / reference
     let exponent = define<i64>(MANPOWER_EXPONENT_RVA)?
-    let factor = game.values.fixed5.power(ratio, exponent) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
-    let value = days.to_i64().wrapping_mul(factor)
+    let value = days.to_i64().wrapping_mul(game.number.power(ratio, exponent))
     let rounded = value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / game.values.fixed5.SCALE
     std.num.max(rounded.to_i32(), minimum)
 }
