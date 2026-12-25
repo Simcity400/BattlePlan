@@ -1,0 +1,223 @@
+/// The one finder of the whole program: the game's folder, the player's folder of the game, and Steam with its Proton, on Windows and on
+/// Linux. `game_folder` and `user_folder` beside it answer only what the recorder asks Windows, in the recorder's own words.
+///
+/// Every call here looks at files, and a library may lie on a disk that sleeps or is gone: never in a frame, always on a task.
+namespace publish.games
+
+/// What searching takes from outside. On Linux nothing of `Native` is called.
+pub bundle Searching = { Native, std.sys.Fs, std.sys.Env, sys.files.Native }
+
+/// The game's number at Steam, which is also the name of its prefix.
+pub const STEAM_NUMBER: str = "394360"
+/// What Steam and Paradox call the game's folder.
+priv const GAME_FOLDER: str = "Hearts of Iron IV"
+
+/// Each folder only when it is there.
+@derive(Eq)
+pub struct Found { pub game: Option<str>, pub user: Option<str> }
+
+pub fn Found.nothing() -> Found { Found { game: .None, user: .None } }
+pub fn Found.is_empty(found: Found) -> bool { found.game is .None && found.user is .None }
+
+/// The game and the player's folder as well as this computer tells. `config` is BattlePlan's own folder of settings; `.None` leaves the old
+/// `content.json` in it out.
+///
+/// First comes `content.json`, then on Windows what Steam wrote into the registry, then Steam's libraries. When the game that was found is
+/// the one for Windows and lies in a Steam library on Linux, the player's folder is the one inside its Proton prefix and no other.
+pub fn find_folders(config: Option<str>) -> Found needs { Searching } {
+    let found = if config is .Some(folder) { folders_in_content_json(folder) } else { Found.nothing() }
+    if found.game is .None { found.game = find_game() }
+    if found.user is .Some(_) { return found }
+    let prefix: Option<str> = if found.game is .Some(folder) { prefix_of(folder) } else { .None }
+    found.user = if prefix is .Some(data) { if_there(below_documents(game.text.join_path(data, "pfx/drive_c/users/steamuser/Documents"))) } else { find_user() }
+    found
+}
+
+/// Only what an old BattlePlan wrote into `content.json`: all that counts for a program that was given a data folder of its own.
+pub fn folders_in_content_json(config: str) -> Found needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(game.text.join_path(config, "content.json")) catch { std.sys.IoError { .. } => return Found.nothing() }
+    let named = named_in(bytes) catch { game.json.Unread { .. } => return Found.nothing() }
+    let found = Found.nothing()
+    if named.game is .Some(folder) && is_game_installed(folder) { found.game = .Some(folder.clone()) }
+    if named.user is .Some(folder) { found.user = if_there(folder) }
+    found
+}
+/// The folders that the file names, whether or not they are there.
+priv fn named_in(bytes: [u8]) -> Found fails { game.json.Unread } {
+    let named = Found.nothing()
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "LegacyContent", ["game_dir", "user_dir"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        let folder: Option<str> = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) }
+        if at == 0 { named.game = folder } else { named.user = folder }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    named
+}
+
+/// Whether a full path names a folder with the game in it: `hoi4.exe`, or on Linux `hoi4`.
+pub fn is_game_installed(folder: str) -> bool needs { std.sys.Fs } { game.text.is_absolute_path(folder) && content.layers.GameExecutable.find(folder).is_some() }
+/// Whether that is the native game for Linux.
+pub fn is_native_game(folder: str) -> bool needs { std.sys.Fs } { content.layers.GameExecutable.find(folder) is .Some(.Native(_)) }
+priv fn if_there(folder: str) -> Option<str> needs { std.sys.Fs } { if game.text.is_absolute_path(folder) && is_folder(folder) { .Some(folder.clone()) } else { .None } }
+
+/// A folder and names in it, each joined as this system does it.
+priv fn below(folder: str, names: [str]) -> str {
+    let path = folder.clone()
+    for name in names { path = game.text.join_path(path, name) }
+    path
+}
+
+/// The game in the first library of these Steam folders that has it. A Steam folder is a library itself and names the others.
+pub fn game_in_steam(roots: [str]) -> Option<str> needs { std.sys.Fs } {
+    for root in roots {
+        for library in libraries_of(root) {
+            let folder = below(library, ["steamapps", "common", GAME_FOLDER])
+            if is_game_installed(folder) { return .Some(folder) }
+        }
+    }
+    .None
+}
+/// The libraries that a Steam folder knows, itself first.
+priv fn libraries_of(steam: str) -> Vec<str> needs { std.sys.Fs } {
+    let libraries: Vec<str> = [steam.clone()]
+    let list = std.sys.Fs.read_text(below(steam, ["steamapps", "libraryfolders.vdf"])) ?? ""
+    let listed = paths_in_library_list(list)
+    for path in move listed { libraries.push(move path) }
+    libraries
+}
+
+/// Every `path` in the text of a `libraryfolders.vdf`, in the file's order.
+///
+///     assert paths_in_library_list("\"0\" { \"path\" \"D:\\\\Steam\" }") == ["D:\\Steam"]
+pub fn paths_in_library_list(text: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    // The text before, if it can be the name of the next one.
+    let name: Option<str> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        at += 1
+        if byte == '"' {
+            let value = quoted_text(text, mut at)
+            let is_path = if name is .Some(own) { std.text.eq_ignore_ascii_case(own, "path") && !value.is_empty() } else { false }
+            if is_path {
+                paths.push(move value)
+                name = .None
+            } else { name = .Some(move value) }
+        } else if byte == '{' || byte == '}' {
+            name = .None
+        } else if byte == '/' && at < text.len() && text.byte(at) == '/' {
+            // A remark, to the end of its line.
+            at = std.text.find_byte_in(text, at, text.len(), '\n')
+        }
+    }
+    paths
+}
+/// What stands up to the closing quote, which is passed.
+priv fn quoted_text(text: str, mut at: u64) -> str {
+    let value = std.bytes.Bytes.new()
+    while at < text.len() {
+        let byte = text.byte(at)
+        at += 1
+        if byte == '"' { break }
+        if byte != '\\' {
+            value.push_byte(byte)
+            continue
+        }
+        if at == text.len() { break }
+        let escaped = text.byte(at)
+        at += 1
+        match escaped {
+            '"' => value.push_byte('"')
+            '\\' => value.push_byte('\\')
+            'n' => value.push_byte('\n')
+            't' => value.push_byte('\t')
+            _ => {
+                value.push_byte('\\')
+                value.push_byte(escaped)
+            }
+        }
+    }
+    std.text.from_utf8_lossy(value.view_of())
+}
+
+priv fn find_game() -> Option<str> needs { Searching } {
+    if !(std.os.target() is .Windows) { return game_in_steam(steam_folders()) }
+    let installed = try game_folder()
+    if installed is .Ok(folder) && is_game_installed(folder) { return .Some(folder.clone()) }
+    let roots: Vec<str> = []
+    for (key, path, name) in [(PERSON, "Software\\Valve\\Steam", "SteamPath"), (COMPUTER, "SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath"), (COMPUTER, "SOFTWARE\\Valve\\Steam", "InstallPath")] {
+        if registry_text(key, path, name, A_TEXT) is .Some(units) { roots.push(until_zero(units)) }
+    }
+    for variable in ["ProgramFiles(x86)", "ProgramFiles"] { if std.sys.Env.var(variable) is .Some(programs) { roots.push(game.text.join_path(programs, "Steam")) } }
+    game_in_steam(roots)
+}
+/// The player's folder where Paradox puts it on this system.
+priv fn find_user() -> Option<str> needs { Searching } {
+    if std.os.target() is .Windows {
+        let named = try user_folder()
+        return if named is .Ok(folder) && game.text.is_absolute_path(folder) { .Some(folder.clone()) } else { .None }
+    }
+    user_folder_on_linux()
+}
+/// Where the native game keeps the player's files. That of the game for Windows lies in its prefix.
+priv fn user_folder_on_linux() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) {
+        let own = if_there(below_documents(data))
+        if own is .Some(_) { return own }
+    }
+    let home = std.sys.Env.var("HOME")?
+    if_there(below_documents(below(home, [".local", "share"])))
+}
+/// Where Steam may lie on Linux: where the user keeps the data of programs, then its own link, as a Flatpak and as a Snap.
+priv fn steam_folders() -> Vec<str> needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return [] }
+    let folders: Vec<str> = []
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(data) && game.text.is_absolute_path(data) { folders.push(game.text.join_path(data, "Steam")) }
+    for place in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"] { folders.push(game.text.join_path(home, place)) }
+    folders
+}
+
+/// Where Steam keeps the Proton prefix of this game, `steamapps/compatdata/394360`, whether or not it was made yet. `.None` when the folder
+/// is not the game for Windows in a Steam library: the native game has no prefix.
+pub fn prefix_of(folder: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.target() is .Windows { return .None }
+    let common = game.text.parent_path(folder)?
+    let apps = game.text.parent_path(common)?
+    if game.text.path_name(common) != "common" || game.text.path_name(apps) != "steamapps" { return .None }
+    if content.layers.GameExecutable.find(folder) is .Some(.Windows(_)) { .Some(below(apps, ["compatdata", STEAM_NUMBER])) } else { .None }
+}
+
+/// The prefix that `STEAM_COMPAT_DATA_PATH` names, if it is one of this game. It comes before every other way to find one.
+pub fn prefix_given() -> Option<str> needs { std.sys.Env } {
+    let data = std.sys.Env.var("STEAM_COMPAT_DATA_PATH")?
+    if game.text.is_absolute_path(data) && game.text.path_name(data) == STEAM_NUMBER { .Some(data) } else { .None }
+}
+
+/// Proton's own program in the folder `tool`, with every link followed. `.None` when `steam` is none of the places where Steam lies on
+/// Linux, or when the tool lies neither in one of its libraries nor in its `compatibilitytools.d`: what a file names is only started when
+/// Steam put it there.
+pub fn installed_tool(steam: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, sys.files.Native } {
+    if std.os.target() is .Windows { return .None }
+    let own = true_place(steam)?
+    let is_steam = false
+    for folder in steam_folders() { if leads_to(folder, own) { is_steam = true; break } }
+    if !is_steam { return .None }
+    let program = true_place(game.text.join_path(tool, "proton"))?
+    let shelf = game.text.parent_path(game.text.parent_path(program)?)?
+    if game.text.path_name(program) != "proton" || !is_file(program) { return .None }
+    let is_installed = leads_to(game.text.join_path(own, "compatibilitytools.d"), shelf)
+    for library in libraries_of(own) {
+        if is_installed { break }
+        is_installed = leads_to(below(library, ["steamapps", "common"]), shelf)
+    }
+    if is_installed { .Some(program) } else { .None }
+}
+/// A path without links, if something is there.
+priv fn true_place(path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    let place = sys.files.canonical(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(place)
+}
+priv fn leads_to(path: str, place: str) -> bool needs { std.sys.Fs, sys.files.Native } { if true_place(path) is .Some(own) { own == place } else { false } }

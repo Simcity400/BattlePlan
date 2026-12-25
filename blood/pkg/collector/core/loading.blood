@@ -1,0 +1,132 @@
+/// How the collector comes into the native Linux game, and what the recorder says to it there. The words between the two stand at the head of
+/// `publish/games/started.blood`, whose other end this is.
+///
+/// The library is loaded with the game, by `LD_PRELOAD`, and its constructor runs before the game's `main`, on the only thread there is. In this order it
+/// reads what it has inherited (`Inherited.read`), takes itself out of the environment, so that no program that the game starts gets it, places the hooks
+/// (`load_native`), says `stands` or `refused WHY`, and only then starts a thread of its own. From there on it never leaves the game: hooks that nobody
+/// records with pass every call on.
+namespace collector.core
+
+/// The variable that names what the recorder has left open for us, `LINK:LIBRARY`.
+pub const INHERITED: str = "BATTLEPLAN_COLLECTOR"
+
+/// The two open files that the game was started with, and what else is loaded with it.
+@derive(Eq)
+pub struct Inherited {
+    /// Our end of the pair of sockets.
+    pub link: i32
+    /// The library itself.
+    pub library: i32
+    /// What `LD_PRELOAD` holds without us. Empty: nothing, so the variable goes.
+    pub others: Vec<u8>
+}
+/// From the two variables. `.None` when we weren't started by the recorder, or when somebody else stands first in `LD_PRELOAD`: then nothing in this process is
+/// ours to touch, not even its environment.
+pub fn Inherited.read(variable: [u8], preload: [u8]) -> Option<Inherited> {
+    let middle = std.bytes.find_byte(variable, 0, variable.len(), ':')
+    if middle == variable.len() { return .None }
+    let link = number_of(variable[..middle])?
+    let library = number_of(variable[middle + 1..])?
+    let own = std.bytes.of_str("/proc/self/fd/$library")
+    if link == library || !preload.starts_with(own) { return .None }
+    let rest = preload[own.len()..]
+    if !rest.is_empty() && rest[0] != ':' { return .None }
+    .Some(Inherited { link, library, others: if rest.is_empty() { [] } else { rest[1..].to_vec() } })
+}
+/// The number of an open file that isn't one of the three that every program has.
+priv fn number_of(text: [u8]) -> Option<i32> {
+    // More digits than any such number has.
+    if text.is_empty() || text.len() > 9 { return .None }
+    let number: i32 = 0
+    for digit in text {
+        if digit < '0' || digit > '9' { return .None }
+        number = number * 10 + (digit - '0').to_i32()
+    }
+    if number > 2 { .Some(number) } else { .None }
+}
+
+/// Longer than any word may be: whoever hears it has no more room.
+pub const LONGEST_WORD: u64 = 8_192
+pub const STANDS: str = "stands"
+pub const OVER: str = "over"
+/// The word for a game that plays without us.
+pub fn refused_word(why: str) -> str {
+    let word = "refused $why"
+    if word.len() <= LONGEST_WORD { return word }
+    let end = LONGEST_WORD
+    // Not in the middle of a letter.
+    while end > 0 && std.bytes.of_str(word)[end] & 0xc0 == 0x80 { end -= 1 }
+    "${word[..end]}"
+}
+
+/// What to do now.
+@derive(Eq)
+pub enum Order {
+    /// Begin the session in this folder.
+    Begin(str)
+    /// Something in the folder of the session at hand is new.
+    Look
+    Nothing
+}
+/// What the recorder has said and what is under way. One session at a time: one that is asked for before the last is over waits, and of several only the last.
+pub struct Orders { is_recording: bool, next: Option<str> }
+pub fn Orders.new() -> Orders { Orders { is_recording: false, next: .None } }
+
+/// One packet. A word that we don't know is one of a later recorder, and means nothing to us.
+pub fn Orders.hear(mut orders: Orders, packet: [u8]) -> Order {
+    let word = std.text.from_utf8_lossy(packet)
+    if word == "look" { return if orders.is_recording { .Look } else { .Nothing } }
+    if !word.starts_with(BEGIN) { return .Nothing }
+    let folder = "${word[BEGIN.len()..]}"
+    if !folder.starts_with("/") { return .Nothing }
+    if orders.is_recording {
+        orders.next = .Some(folder)
+        return .Nothing
+    }
+    orders.is_recording = true
+    .Begin(folder)
+}
+priv const BEGIN: str = "begin "
+/// The session at hand has ended, its files are closed and `over` is said.
+pub fn Orders.ended(mut orders: Orders) -> Order {
+    orders.is_recording = false
+    let .Some(folder) = std.mem.replace(mut orders.next, .None) else { return .Nothing }
+    orders.is_recording = true
+    .Begin(folder)
+}
+
+/// What a game has of us from its start to its end.
+pub struct NativeGame {
+    pub stand: NativeStand
+    /// Of the library's own file, which each session's `collector.json` names.
+    pub library: [u8; 32]
+    pub identity: exe.build.Identity
+    /// Why this build's words can't be read, if they can't.
+    pub words: Option<str>
+}
+/// From the game's file to hooks that stand, in the constructor. `library` is the open file of our own. After a
+/// failure the game's code is as it was, and it plays without us.
+pub fn load_native(library: i32, frames: collector.hook.Frames) -> NativeGame needs { Core, collector.hook.Linux, collector.slots.Native, std.sys.Fs, std.Unsafe } fails { Failure } {
+    let own = exe.build.Identity.from_file("/proc/self/fd/$library") catch { refused => fail Failure { why: "the collector can't read its own file: ${refused.kind.message()}" } }
+    let bytes = std.sys.Fs.read(PROGRAM) catch { refused => fail Failure { why: "the game's program can't be read: ${refused.kind.message()}" } }
+    let identity = exe.build.Identity.of(bytes)
+    let file = exe.elf.File.parse(move bytes) catch { exe.Invalid { why } => fail Failure { why: "the game's program can't be read: $why" } }
+    let running = exe.linux.Running.of("/proc/self", PROGRAM) catch {
+        std.sys.IoError { kind, .. } => fail Failure { why: "the game's program can't be found in memory: ${kind.message()}" }
+        exe.Withheld { part, reason } => fail Failure { why: "the game's program can't be found in memory: $part: $reason" }
+    }
+    let located = exe.linux.located(file, identity, running.base)
+    let unread: Option<str> = .None
+    let keywords = exe.linux.keywords(file, identity) catch {
+        exe.Invalid { why } => {
+            unread = .Some(why.clone())
+            exe.keywords.KeywordTables.recorded([], [], .None)
+        }
+    }
+    let stand = place_native(file, located, running, frames)?
+    let words = if unread.is_some() { exe.sites.FixedWords.Unknown } else { keywords.fixed_words() }
+    // The hooks stand by now, and none of them asks anything before a session begins.
+    if !LOCATED.open(Found { sites: move located, words: move words, keywords: move keywords }) { fail Failure { why: "no memory for the sites" } }
+    NativeGame { stand: move stand, library: own.sha256, identity, words: unread }
+}
+priv const PROGRAM: str = "/proc/self/exe"

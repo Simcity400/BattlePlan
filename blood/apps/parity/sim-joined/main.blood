@@ -9,7 +9,9 @@ const USAGE: str = "answers|plan|hours|hunt|rounds|time|histories --game DIR --u
   rounds   OUT/NAME.json, every report between the rounds, one a line [--battles 4096]
   time     [--battles 20] [--rounds 3] thread time of the battles alone
   lab      OUT/catalogue.json; for --own TAG:YEAR --enemy TAG:YEAR OUT/setup.json with its code behind it; with --fleets N OUT/search.json and the codes of
-           the best fleets
+           the best fleets; with --asks FILE a search for each line, which holds a request as JSON, into OUT/NUMBER.json
+  shared   a search and a battle at the same time, and both stopped: --own-navy and --enemy-navy as for lab [--fleets 150]
+  costs    what each reader of the opening costs with nothing kept: OUT, a line each
   powers, clocks, codes   read what navy or the setups' file say and count what is answered otherwise"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
@@ -30,10 +32,13 @@ fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.
         "clocks" => { return clocks(asked)? }
         "codes" => { return codes(asked)? }
         "lab" => { return lab(asked)? }
+        "costs" => { return costs(asked)? }
+        "shared" => { return shared(asked)? }
         _ => {}
     }
     let opened = open(asked)?
     defer opened.close()
+    settled(opened.mount, opened.starts)?
     match command {
         "answers" => {
             let out = asked.needs("out")?

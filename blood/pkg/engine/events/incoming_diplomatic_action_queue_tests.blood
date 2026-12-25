@@ -29,12 +29,12 @@ priv fn offered_world() -> engine.country.Made {
         made.put_64(at + 8, id << 32 | INCOMING_ACTION_KIND.to_u64())
         made.put_8(at + 0x10, status)
         made.put_64(at + 0x18, body)
-        made.put_32(body + 0x14, actor)
-        made.put_32(body + 0x18, actor)
-        made.put_32(body + 0x1c, 1)
-        made.put_32(body + 0x20, 1)
-        made.put_32(body + 0x30, 60_818_944)
-        made.put_32(body + 0x48, 60_818_945)
+        made.put_32(body + DiplomaticActionBody.ACTOR.offset, actor)
+        made.put_32(body + DiplomaticActionBody.ORIGINAL_ACTOR.offset, actor)
+        made.put_32(body + DiplomaticActionBody.RECIPIENT.offset, 1)
+        made.put_32(body + DiplomaticActionBody.ORIGINAL_RECIPIENT.offset, 1)
+        made.put_32(body + DiplomaticActionBody.HOUR.offset, 60_818_944)
+        made.put_32(body + DiplomaticActionBody.LAST_COMMAND_HOUR.offset, 60_818_945)
     }
     made
 }

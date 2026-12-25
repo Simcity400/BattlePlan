@@ -1,0 +1,54 @@
+/// What the recorder in the prefix prints: which line is its answer, and the paths in it.
+namespace recorder.proton
+
+/// The last line that answers this command, with its paths as Linux writes them.
+fn last_answer(printed: [u8], command: str) -> Option<std.json.Value> {
+    let end = printed.len()
+    loop {
+        let from_ = end
+        while from_ > 0 && printed[from_ - 1] != '\n' { from_ -= 1 }
+        let answer = answer_in(printed[from_..end], command)
+        if answer is .Some(_) || from_ == 0 { return answer }
+        end = from_ - 1
+    }
+}
+
+/// The line as an envelope, if it is the answer to this command: it says whether all went well, and if not, the code and the class of what
+/// went wrong.
+fn answer_in(line: [u8], command: str) -> Option<std.json.Value> {
+    let answer = game.json.read(line) catch { game.json.Unread { .. } => return .None }
+    let is_ours = if game.json.text_at(answer, "command") is .Some(own) { own == command } else { false }
+    if !is_ours || answer.get_view("schemaVersion").is_none() { return .None }
+    if game.json.bool_at(answer, "ok")? {
+        turn_paths(mut answer, "result")
+        return .Some(answer)
+    }
+    let error = game.json.copy_at(answer, "error")
+    if game.json.text_at(error, "code").is_none() || game.json.text_at(error, "class").is_none() { return .None }
+    turn_paths(mut error, "details")
+    let _ = game.json.put(mut answer, "error", move error)
+    .Some(answer)
+}
+
+/// The parts of the recorder's state, and the paths in each. `waiting` is a list of such parts.
+priv const PATHS: [(str, str); 5] = [("recording", "session"), ("settings", "gameUserFolder"), ("settings", "saveFolder"), ("waiting", "folder"), ("waiting", "session")]
+
+/// Turns the paths of the state that stands under `key`: in an answer the result, in a failure its details.
+priv fn turn_paths(mut object: std.json.Value, key: str) {
+    let state = game.json.copy_at(object, key)
+    let is_turned = false
+    for (part, name) in PATHS {
+        if state.get_view(part).is_none() { continue }
+        let turned = with_path(game.json.copy_at(state, part), name)
+        let _ = game.json.put(mut state, part, move turned)
+        is_turned = true
+    }
+    if is_turned { let _ = game.json.put(mut object, key, move state) }
+}
+/// A part, or a list of them, with the path under this name as Linux writes it. What is no path on `Z:` stays as it is.
+priv fn with_path(part: std.json.Value, name: str) -> std.json.Value {
+    if part is .List { items } { return game.json.list([with_path(items[i], name) for i in 0..items.len()]) }
+    let own = part.clone()
+    if game.json.text_at(part, name) is .Some(text) && linux_path(text) is .Some(path) { let _ = game.json.put(mut own, name, game.json.of_text(path)) }
+    own
+}

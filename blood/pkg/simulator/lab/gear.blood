@@ -127,11 +127,8 @@ priv fn Shelves.hull(shelves: Shelves, equipment: content.names.equipment.Equipm
     let (technology, year) = shelves.tree.origin(key)
     let icon = facts.shared.hull_picture(key, technology, .None, role == .Capital || role == .Carrier, "").handle
     let classes: Vec<naval.setup.Named> = []
-    let kinds: Vec<naval.setup.Kind> = []
-    for class in own.classes(equipment) {
-        classes.push(shelves.wording.named(class.kind.key, .None, [], .None))
-        kinds.push(class.kind.clone())
-    }
+    let kinds = own.kinds(equipment)
+    for kind in kinds { classes.push(shelves.wording.named(kind.key, .None, [], .None)) }
     let archetype: Option<str> = if equipment.archetype is .Some(family) && family < own.library.equipment.equipment.len() { .Some(lower(own.library.equipment.equipment[family].name)) } else { .None }
     .Some(naval.setup.Hull {
         item: shelves.wording.named(key, .Some(name), [], .Some(icon)), role, year, technology, slots, upgrades: [lower(upgrade) for upgrade in equipment.upgrades], crew: own.crew(default).to_i64()
@@ -204,14 +201,14 @@ fn Shelves.designers(shelves: Shelves, files: [Vec<content.parser.Item>], hulls:
     for (token, place) in bodies.places.entries_cloned() {
         let .Some(body) = files[place.0][place.1].value.items() else { continue }
         let .Some(countries) = shelves.allowed_to(files, bodies.saying(files, place)) else { continue }
-        let found = try own.organisations.tree(token)
+        let found = try own.makers.get(token)
         if found is .Err(refused) {
             // All of them are read together.
             notes.push("Designers could not be read: ${refused.why}")
             break
         }
-        let .Ok(.Some(tree)) = found else { continue }
-        let opened = try own.groups.expand(tree.equipment_types)
+        let .Ok(.Some(maker)) = found else { continue }
+        let opened = try own.groups.expand(maker.equipment)
         if opened is .Err(refused) { notes.push("What $token designs could not be read: ${refused.why}") }
         let .Ok(covered) = opened else { continue }
         let kinds: u64 = 0
@@ -220,13 +217,13 @@ fn Shelves.designers(shelves: Shelves, files: [Vec<content.parser.Item>], hulls:
         for (name, category) in families { if category & kinds != 0 || covered.any({ held => content.parser.same_word(held, name) }) { built.push(name.clone()) } }
         if built.is_empty() { continue }
         let traits: Vec<naval.setup.Named> = []
-        for held in tree.traits {
+        for held in maker.traits {
             let detail = shelves.trait_lines(held)
             if !detail.is_empty() { traits.push(shelves.wording.named(held.token, shelves.wording.first([held.name.clone(), held.token.clone()]), detail, sprite_named(held.icon))) }
         }
-        let detail: Vec<naval.setup.Line> = if tree.initial is .Some(first) { shelves.trait_lines(first) } else { [] }
+        let detail: Vec<naval.setup.Line> = if maker.first.is_empty() { [] } else { shelves.trait_lines(maker.first[0]) }
         if traits.is_empty() && detail.is_empty() { continue }
-        let icon: Option<str> = if tree.icon is .Some(icon) { sprite_named(icon) } else { .None }
+        let icon: Option<str> = if maker.icon is .Some(icon) { sprite_named(std.bytes.of_str(icon)) } else { .None }
         let name: Option<str> = if simulator.loadout.history.word_at(body, "name") is .Some(key) { shelves.wording.text(key) } else { .None }
         designers.push(naval.setup.Designer { item: shelves.wording.named(token, name, detail, icon), countries, hulls: built, traits })
     }
@@ -268,7 +265,7 @@ priv fn Shelves.allowed_to(shelves: Shelves, files: [Vec<content.parser.Item>], 
     if files[place.0][place.1].value.items() is .Some(fields) { shelves.conditions.countries_in(fields, "allowed") } else { .Some([]) }
 }
 /// What a trait of an organisation does for a design; what it does for production is not told.
-priv fn Shelves.trait_lines(shelves: Shelves, held: content.military.mio_traits.TraitName) -> Vec<naval.setup.Line> {
+priv fn Shelves.trait_lines(shelves: Shelves, held: simulator.loadout.MakerTrait) -> Vec<naval.setup.Line> {
     let lines: Vec<naval.setup.Line> = []
     for bonus in held.bonuses { if !content.military.mio_traits.is_production_stat(bonus.name) && shelves.wording.bonus(bonus.name, bonus.value) is .Some(line) { lines.push(line) } }
     lines

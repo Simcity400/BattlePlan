@@ -1,5 +1,6 @@
 namespace content.politics.dynamic_modifiers
 
+@derive(content.kept.Keep)
 pub struct Database {
     pub definitions: std.BTreeMap<str, Dynamic>
     pub notes: Vec<str>
@@ -7,7 +8,7 @@ pub struct Database {
     priv gap: Option<str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Dynamic {
     pub name: str
     pub modifiers: content.script.modifiers.Modifiers

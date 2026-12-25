@@ -77,9 +77,9 @@ pub fn Drafts.forget_unused(mut drafts: Drafts) {
 }
 /// Begins anew for another content.
 fn Drafts.meet(mut drafts: Drafts, own: Content) {
-    if drafts.digest == own.ready.digest { return }
+    if drafts.digest == own.digest { return }
     drafts = Drafts.new()
-    drafts.digest = own.ready.digest
+    drafts.digest = own.digest
 }
 
 /// All stats of a design of the country with what its technologies, doctrines and spirits add, by the numbers of

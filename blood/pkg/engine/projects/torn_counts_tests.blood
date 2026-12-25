@@ -34,7 +34,7 @@ priv fn takes_little(made: engine.country.Made, fewest: u64, read: engine.countr
 test "facilities, projects and points with a torn count ask for little memory" {
     assert takes_little(busy_facility(), 11) { made => let _ = programs_in(made) }
     assert takes_little(country_with(2), 5) { made => let _ = projects_in(made) }
-    assert takes_little(three_points().with_64(TREE + BreakthroughProgress.TREE_HEADER.offset + 8, TORN.to_u64()), 2) { made => let _ = points_in(made) }
+    assert takes_little(three_points().with_64(POINTS_COUNT, TORN.to_u64()), 2) { made => let _ = points_in(made) }
 }
 
 test "occupation and resistance with a torn count ask for little memory" {

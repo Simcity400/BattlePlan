@@ -31,6 +31,8 @@ pub struct NativeSites {
     /// In the order of their keys; whoever asks for the address of a key gets the first.
     pub places: Vec<NativePlace>
     pub missing: Vec<(u32, Missing)>
+    /// Keys that have become one with another: each lies where the other does, and whoever asks what lies there hears the other.
+    pub merged: Vec<(u32, u32)>
     pub objects: Objects
 }
 /// What says that the game's objects are laid out as our readers know them.
@@ -49,6 +51,7 @@ pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32
     for place in sites.places { if !found.contains(place.key) { found.insert(place.key, .Ok(CodeLocation { rva: place.at, function: place.start, end: place.end })) } }
     // A key of which one place is missing would tell a caller from there for somebody else.
     for (key, why) in sites.missing { found.insert(key, .Err(native_reason(why))) }
+    for (key, other) in sites.merged { found.insert(key, found.lookup(other) ?? .Err(.Unplaced)) }
     let tables = native_tables(file)
     let is_known = sites.objects is .Known
     let layout: Option<Reason> = if sites.objects is .Compared { moved, .. } && moved > 0 { .Some(.NativeMoved(moved)) } else { .None }

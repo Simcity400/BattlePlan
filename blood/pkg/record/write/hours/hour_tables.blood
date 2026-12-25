@@ -185,6 +185,8 @@ priv fn HourTables.whole_rows(mut hours: HourTables, at: u64, store: record.colu
 priv fn HourTables.new_rows(mut hours: HourTables, at: u64, store: record.columnar.store.Store, slots: [u32], mut run: record.write.OpenRun, place: u64) fails { record.write.NotWritten } {
     let table = hours.tables[at].store
     let born: Vec<(u32, u32)> = Vec.with_capacity(slots.len())
+    // The slots of a run's first hour rise to the table's last one: their places are made at once.
+    if hours.tables[at].rows.is_empty() { hours.tables[at].rows = Vec.with_capacity(store.rows(table).slots()) }
     for slot in slots {
         if !store.rows(table).holds(slot.to_u64()) { continue }
         let row = run.states[place].born_to_fill(file_key(store.rows(table).key(slot.to_u64())))?

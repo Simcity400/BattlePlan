@@ -1,0 +1,36 @@
+namespace tray.program
+
+priv fn at(campaign: str, load: i64) -> recorder.session.CampaignLoad { recorder.session.CampaignLoad { campaign: campaign.clone(), load } }
+priv fn loaded(campaign: str, load: i64) -> Option<recorder.session.LoadedCampaign> { .Some(recorder.session.LoadedCampaign { at: at(campaign, load), hour: 24 }) }
+priv fn all_or_none(on: bool) -> record.settings.RecorderSettings { record.settings.RecorderSettings { record_every_campaign: on, ..record.settings.RecorderSettings.new() } }
+priv fn an_end() -> recorder.session.Captured {
+    recorder.session.Captured { detach_requested: false, process_exited: true, recordings: ["/r/a.battleplan"], discarded: false, undiscarded: .None, rerouted: false, not_continued: .None, omitted: [], waiting: [], unrenamed: [], failure_report: .None }
+}
+
+test "after a stop only another load is recorded without a word" {
+    let hold = Hold { start: 1, stopped: .Some(.Some(at("a", 3))) }
+    assert !hold.is_released_by(loaded("a", 3), all_or_none(true)) && hold.is_released_by(loaded("a", 4), all_or_none(true)) && hold.is_released_by(loaded("b", 3), all_or_none(true))
+    assert !hold.is_released_by(loaded("b", 3), all_or_none(false)) && !hold.is_released_by(.None, all_or_none(true))
+    // A failure holds the game until somebody asks; a stop before anything was loaded, until something is.
+    assert !Hold { start: 1 }.is_released_by(loaded("a", 4), all_or_none(true))
+    assert Hold { start: 1, stopped: .Some(.None) }.is_released_by(loaded("a", 4), all_or_none(true))
+}
+
+test "what follows from the end of a recording" {
+    let ended = After.captured(an_end(), false)
+    assert !ended.is_held && !ended.is_rerouted
+    let stopped = After.captured(recorder.session.Captured { detach_requested: true, process_exited: false, ..an_end() }, true)
+    assert stopped.is_held && stopped.is_until_load
+    let elsewhere = recorder.session.Captured { detach_requested: true, process_exited: false, rerouted: true, ..an_end() }
+    assert After.captured(elsewhere, false).is_rerouted && !After.captured(elsewhere, false).is_held && After.captured(elsewhere, true).is_held
+    let unbegun = After.failed(recorder.session.Failed { trouble: .NotStarted, why: "x" })
+    let broken = After.failed(recorder.session.Failed { trouble: .Stopped, why: "x" })
+    assert unbegun.tries_again && unbegun.is_held && !broken.tries_again && broken.is_held && !broken.is_until_load
+}
+
+test "a recording is shown only when the game ended and nothing is to be told of it" {
+    assert shows_saved(an_end(), false) && !shows_saved(an_end(), true)
+    assert !shows_saved(recorder.session.Captured { process_exited: false, ..an_end() }, false)
+    assert !shows_saved(recorder.session.Captured { recordings: [], ..an_end() }, false)
+    assert !shows_saved(recorder.session.Captured { unrenamed: ["x"], ..an_end() }, false)
+}

@@ -41,6 +41,8 @@ pub fn State.country_modifier_accumulator_with_links(links: Option<engine.memory
         if owner_raw != 0 && links is .Some(list) { some(engine.memory.read<u32>(list.element(raw, 4) ?? 0), "state movement country link unreadable")? } else { raw }
     }?
 }
+/// Where a bucket has the modifiers of its country.
+priv const COUNTRY_MODIFIERS_AT: u64 = 0x20
 /// The same with a copy of the table's header, and the caller's own way from a country's number to its slot.
 pub fn State.country_modifier_accumulator_with_canonical(state: u64, owner_raw: u32, header: [u8; 17], canonical: (u32) -> u32 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let hash = canonical(owner_raw)?
@@ -57,7 +59,7 @@ pub fn State.country_modifier_accumulator_with_canonical(state: u64, owner_raw: 
         let distance = some(engine.memory.read<u8>(bucket.wrapping_add(4)), NO_INPUT)?
         if distance == 0 || probe > distance { return engine.memory.Object<State> { address: state }.address_of(State.BASE_MODIFIERS) }
         let raw = some(engine.memory.read<u32>(bucket.wrapping_add(8)), NO_INPUT)?
-        if raw == owner_raw || (raw != 0 && owner_raw != 0 && canonical(raw)? == hash) { return bucket.wrapping_add(0x20) }
+        if raw == owner_raw || (raw != 0 && owner_raw != 0 && canonical(raw)? == hash) { return bucket.wrapping_add(COUNTRY_MODIFIERS_AT) }
         if probe == 255 { fail engine.memory.Refused { why: "state movement hash probe distance invalid" } }
         index += 1
         probe += 1

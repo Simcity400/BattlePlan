@@ -106,7 +106,7 @@ priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) -> u64 needs { cod
             kept.intake.save(mut state)
             out.push_str("saved ${bytes_text(state)}\n")
             if tidy { kept.store.tidy() }
-            if shed { kept.intake.shed(mut kept.store) }
+            if shed { kept.intake.shed(); kept.store.shed() }
             if reload {
                 kept.intake = record.columnar.store.Intake.new(asked.shapes.len(), asked.own)
                 kept.intake.load(state)?

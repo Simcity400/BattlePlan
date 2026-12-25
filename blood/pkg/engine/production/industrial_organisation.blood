@@ -192,7 +192,7 @@ fn DesignHistory.push_rows(table: DesignHistory, organisation: u64, mut output: 
         for i in 0..count {
             let entry = page[i * HISTORY_STRIDE..(i + 1) * HISTORY_STRIDE]
             if entry[HISTORY_DISTANCE] == 0 { continue }
-            if entry[HISTORY_DISTANCE] == 0xff { return refuse("organisation history sentinel inside its table")? }
+            if entry[HISTORY_DISTANCE] == engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE { return refuse("organisation history sentinel inside its table")? }
             let variant = std.bytes.load_u64_le(entry, HISTORY_ITEM)
             if variant.to_u32() != game.values.native.equipment_variant.REFERENCE_TYPE { return refuse("organisation history key is not a variant")? }
             occupied += 1

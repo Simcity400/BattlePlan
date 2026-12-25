@@ -1,6 +1,6 @@
 namespace content.politics.ideas
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct IdeaCategory {
     pub name: str
     pub slots: Vec<str>
@@ -13,7 +13,7 @@ pub struct IdeaCategory {
     pub removal_cost: Option<f64>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Idea {
     pub token: str
     pub group: str
@@ -35,6 +35,7 @@ pub struct Idea {
     pub position: i32
 }
 
+@derive(content.kept.Keep)
 pub struct IdeaContent {
     pub tags: IdeaTags
     priv ideas: Vec<Idea>
@@ -46,14 +47,14 @@ pub struct IdeaContent {
     priv first_files: Vec<u64>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct IdeaRules {
     pub values: Result<Vec<bool>, str>
     pub description: str
     pub overrides: std.BTreeMap<u64, str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct IdeaTags {
     priv categories: Vec<IdeaCategory>
     /// From which category on nothing is sure, and why.

@@ -4,10 +4,6 @@ priv const STABLE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
 priv const STABILITY_KEY: u32 = 5
 priv const WAR_KEY: u32 = 7
 priv const COMMAND_KEY: u32 = 9
-priv const PRIDE_SUNK_AT: u64 = 0x270
-priv const CHILDREN_AT: u64 = 0x5d0
-priv const EXILE_HOST_AT: u64 = 0x1f0
-priv const STATIC_NAME_AT: u64 = 0x1a8
 
 /// A country at war with one source of every kind: two ideas, a leader, an ideology, an advisor, a static modifier and a
 /// dynamic one. Its modifiers have six children.
@@ -53,7 +49,7 @@ fn Stable.put_children(mut stable: Stable, children: Vec<(Vec<(u32, i64)>, str)>
         put_source(mut stable.made, child, children[i].0, words(children[i].1))
     }
     stable.children = list
-    stable.made.put_list(stable.country + CHILDREN_AT, list, children.len().to_u32())
+    stable.made.put_list(stable.country + CHILDREN.offset, list, children.len().to_u32())
 }
 /// A static modifier in a slot of the game's database.
 fn Stable.put_static(mut stable: Stable, slot: u64, name: str, entries: [(u32, i64)], display: str) -> u64 {
@@ -61,7 +57,7 @@ fn Stable.put_static(mut stable: Stable, slot: u64, name: str, entries: [(u32, i
     stable.made.put_64(stable.database + slot, modifier)
     stable.made.put_table(modifier, engine.parts.StaticModifier.VTABLE_RVA)
     put_source(mut stable.made, modifier, entries, words(display))
-    put_name(mut stable.made, modifier + STATIC_NAME_AT, words(name))
+    put_name(mut stable.made, modifier + engine.parts.StaticModifier.NAME.offset, words(name))
     modifier
 }
 fn Stable.new() -> Stable {
@@ -90,18 +86,18 @@ fn Stable.new() -> Stable {
     made.put_8(relation + engine.country.WarRelation.FIRST_WAS_INSTIGATOR.offset, 1)
     made.put_i64(country + engine.country.Country.STABILITY.offset, 50_000)
     made.put_i64(country + engine.country.Country.STABILITY.offset + 8, 40_000)
-    for (i, value) in [(0u64, -3277i64), (1, -1), (2, -2), (3, -3), (4, -4)] { made.put_i64(country + 0x14c0 + i * 8, value) }
-    made.put_i64(country + 0x1600, 2_500)
+    for (i, value) in [(0u64, -3277i64), (1, -1), (2, -2), (3, -3), (4, -4)] { made.put_i64(country + PENALTIES.offset + i * 8, value) }
+    made.put_i64(country + COASTAL_PROTECTION.offset, 2_500)
     let statistics = made.alloc(0x20)
     let ring = made.alloc(0x30)
     let ring_slots = made.alloc(16)
     let ring_row = made.alloc(8)
     let ring_values = made.alloc(16)
-    made.put_64(country + 0xfc8, statistics)
-    made.put_64(statistics + 0x10, ring)
-    made.put_64(ring + 8, ring_slots)
-    made.put_32(ring + 0x20, 2)
-    made.put_32(ring + 0x24, 1)
+    made.put_64(country + AIR_STATISTICS.offset, statistics)
+    made.put_64(statistics + RING, ring)
+    made.put_64(ring + RING_ROWS, ring_slots)
+    made.put_32(ring + RING_SIZE, 2)
+    made.put_32(ring + RING_NEXT, 1)
     made.put_64(ring_slots, ring_row)
     made.put_64(ring_row, ring_values)
     made.put_i64(ring_values + 8, 777)
@@ -124,7 +120,7 @@ fn Stable.new() -> Stable {
         made.put_64(idea_list + i * 8, idea)
         made.put_table(idea, engine.parts.Idea.VTABLE_RVA)
         put_name(mut made, idea + engine.parts.Idea.TOKEN.offset, words(token))
-        put_source(mut made, idea + 0x68, [(key, value)], words("built label"))
+        put_source(mut made, idea + IDEA_MODIFIER, [(key, value)], words("built label"))
         ideas[i] = idea
     }
     let leader = made.alloc(0x100)
@@ -139,10 +135,10 @@ fn Stable.new() -> Stable {
     made.put_list(party + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, leader_list, 1)
     made.put_table(leader, engine.parts.CountryLeader.VTABLE_RVA)
     made.put_64(leader + engine.parts.CountryLeader.CHARACTER.offset, present)
-    put_source(mut made, leader + 0x68, [(WAR_KEY, 2_000)], words("Leader Name"))
+    put_source(mut made, leader + LEADER_MODIFIER, [(WAR_KEY, 2_000)], words("Leader Name"))
     made.put_table(group, engine.parts.IdeologyGroup.VTABLE_RVA)
     put_name(mut made, group + engine.parts.IdeologyGroup.TOKEN.offset, words("fascism"))
-    put_source(mut made, group + 0x480, [], words("Fascism"))
+    put_source(mut made, group + IDEOLOGY_MODIFIER, [], words("Fascism"))
     world.made = made
     let characters = put_country_characters(mut world, 1)
     let advisor = put_advisor(mut world.made, adviser, "adv_idea", "")
@@ -150,11 +146,11 @@ fn Stable.new() -> Stable {
     let advisors = made.alloc(8)
     made.put_64(advisors, advisor)
     made.put_list(characters + engine.parts.CountryCharacters.APPOINTED_ADVISORS.offset, advisors, 1)
-    put_source(mut made, advisor + 0x1a0, [(WAR_KEY, 10_000)], words("Advisor"))
+    put_source(mut made, advisor + ADVISOR_MODIFIER, [(WAR_KEY, 10_000)], words("Advisor"))
     let entry = made.alloc(engine.world.DynamicModifierEntry.STRIDE)
     let definition = made.alloc(0x200)
     let values = made.alloc(8)
-    let value_rows = made.alloc(0xd8)
+    let value_rows = made.alloc(DYNAMIC_VALUE_ROW_STRIDE)
     made.put_list(country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES, entry, 1)
     made.put_64(entry, 0x2853ec8)
     made.put_32(entry + 8, 1)
@@ -164,9 +160,9 @@ fn Stable.new() -> Stable {
     made.put_list(entry + 0x28, values, 1)
     made.put_table(definition, engine.world.DynamicModifier.VTABLE_RVA)
     put_name(mut made, definition + engine.world.DynamicModifier.ID.offset, words("dyn_mod"))
-    put_source(mut made, definition + 0xf8, [(COMMAND_KEY, 100)], words("Dyn"))
+    put_source(mut made, definition + DYNAMIC_CONSTANT, [(COMMAND_KEY, 100)], words("Dyn"))
     made.put_32(definition + engine.world.DynamicModifier.VALUE_COUNT.offset, 1)
-    made.put_64(definition + 0x1b8, value_rows)
+    made.put_64(definition + DYNAMIC_VALUE_ROWS.offset, value_rows)
     made.put_32(value_rows, STABILITY_KEY)
     let database = made.alloc(0x400)
     made.put_elsewhere(0x33de590, database)
@@ -188,7 +184,7 @@ fn Stable.new() -> Stable {
     let stable = Stable {
         made, country, diplomacy: diplomacies[0], counterpart: diplomacies[1], relation, relations, status, party, ideas, advisor, values, value_rows, ring, ring_row, database, at_war: 0, language_root, language, children: 0
     }
-    stable.at_war = stable.put_static(0x398, "country_is_at_war", [(STABILITY_KEY, 5_000)], "At war")
+    stable.at_war = stable.put_static(STATIC_SLOTS[2], "country_is_at_war", [(STABILITY_KEY, 5_000)], "At war")
     stable.put_children(usual_children())
     stable
 }
@@ -262,7 +258,7 @@ test "what all countries share is the game's own" {
     assert (try context_in(stable.made.with_64(stable.at_war, engine.world.Modifier.VTABLE_RVA.at))) is .Err(_)
     let long = Vec.filled(4_097, 0x4cu8)
     put_name(mut stable.made, stable.language, long)
-    stable.made.put_64(stable.language + 24, 4_097)
+    stable.made.put_64(stable.language + engine.memory.Text.CAPACITY.offset, 4_097)
     assert context_in(stable.made)?.language == long
 }
 
@@ -311,8 +307,8 @@ test "each child has its source, and what has none keeps its text" {
 
 test "a static modifier that does not hold now is no source" {
     let stable = Stable.new()
-    let _ = stable.put_static(0x390, "country_is_at_peace", [(STABILITY_KEY, 15_000), (COMMAND_KEY, 500)], "Decision: X")
-    let _ = stable.put_static(0x90, "attache_sent", [(STABILITY_KEY, 4_000)], "Mod line A")
+    let _ = stable.put_static(STATIC_SLOTS[1], "country_is_at_peace", [(STABILITY_KEY, 15_000), (COMMAND_KEY, 500)], "Decision: X")
+    let _ = stable.put_static(STATIC_SLOTS[0], "attache_sent", [(STABILITY_KEY, 4_000)], "Mod line A")
     let _ = stable.put_static(0x60, "lacking_consumer_goods", [(STABILITY_KEY, 3_000)], "Mod line B")
     let _ = stable.put_static(0x78, "war_support_good", [(STABILITY_KEY, 1)], "Mod line C")
     stable.put_children([
@@ -346,9 +342,9 @@ test "a static modifier that does not hold now is no source" {
 /// children.
 priv fn conditional() -> Stable {
     let stable = Stable.new()
-    let _ = stable.put_static(0x390, "country_is_at_peace", [(STABILITY_KEY, 2_000)], "At peace")
-    let _ = stable.put_static(0x90, "attache_sent", [(WAR_KEY, 4_000)], "Attache")
-    let _ = stable.put_static(0xc0, "pride_of_the_fleet_sunk_temporary", [(WAR_KEY, -3_000)], "Pride sunk")
+    let _ = stable.put_static(STATIC_SLOTS[1], "country_is_at_peace", [(STABILITY_KEY, 2_000)], "At peace")
+    let _ = stable.put_static(STATIC_SLOTS[0], "attache_sent", [(WAR_KEY, 4_000)], "Attache")
+    let _ = stable.put_static(STATIC_SLOTS[3], "pride_of_the_fleet_sunk_temporary", [(WAR_KEY, -3_000)], "Pride sunk")
     let _ = stable.put_static(0x88, "war_support_during_war", [(STABILITY_KEY, -1)], "War support")
     stable.put_children([([(WAR_KEY, 4_000)], "Attache"), ([(STABILITY_KEY, 2_000)], "At peace"), ([(STABILITY_KEY, 5_000)], "At war"), ([(WAR_KEY, -3_000)], "Pride sunk"), ([(STABILITY_KEY, -700)], "War support")])
     stable
@@ -371,7 +367,7 @@ test "a static modifier is a source exactly when the game's own condition holds"
     no_relations.put_list(stable.diplomacy + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, 0, 0)
     assert lines_in(no_relations)?.sources() == ["(Attache)", "country_is_at_peace", "(At war)", "(Pride sunk)", "(War support)"]
     stable.made.put_32(stable.diplomacy + engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT.offset, 1)
-    stable.made.put_8(stable.country + PRIDE_SUNK_AT, 1)
+    stable.made.put_8(stable.country + PRIDE_SUNK.offset, 1)
     stable.put_attache(2, 1)
     let received = lines_in(stable.made)?
     assert received.sources() == ["(Attache)", "(At peace)", "country_is_at_war", "pride_of_the_fleet_sunk_temporary", "(War support)"]
@@ -382,12 +378,12 @@ test "a static modifier is a source exactly when the game's own condition holds"
 
 test "a condition that cannot be read costs only its own modifier" {
     let stable = conditional()
-    let pride = lines_in(stable.made.without(stable.country + PRIDE_SUNK_AT, 1))?
+    let pride = lines_in(stable.made.without(stable.country + PRIDE_SUNK.offset, 1))?
     assert pride.row.stability_raw == 50_000
     assert pride.sources() == ["(Attache)", "(At peace)", "country_is_at_war", "(Pride sunk)", "(War support)"]
     let enemies = stable.made.without(stable.diplomacy + engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT.offset, 1)
     enemies.put_list(stable.diplomacy + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, 0, 0)
-    enemies.put_8(stable.country + PRIDE_SUNK_AT, 1)
+    enemies.put_8(stable.country + PRIDE_SUNK.offset, 1)
     assert lines_in(enemies)?.sources() == ["(Attache)", "(At peace)", "(At war)", "pride_of_the_fleet_sunk_temporary", "(War support)"]
     stable.made.put_32(stable.diplomacy + engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT.offset, 1)
     let expected = ["(Attache)", "(At peace)", "country_is_at_war", "(Pride sunk)", "(War support)"]
@@ -404,7 +400,7 @@ test "a child that two sources fit has none" {
     let same = stable.made.alloc(16)
     stable.made.put_32(same, STABILITY_KEY)
     stable.made.put_i64(same + 8, 10_000)
-    stable.made.put_list(stable.ideas[1] + 0x68 + engine.world.Modifier.ACCUMULATOR.offset, same, 1)
+    stable.made.put_list(stable.ideas[1] + IDEA_MODIFIER + engine.world.Modifier.ACCUMULATOR.offset, same, 1)
     let found = lines_in(stable.made)?
     assert (found.lines[0].kind, found.label(0)) == (.Unpaired, "Politics: Idea A")
     assert found.lines[1].kind == .CountryLeader
@@ -418,8 +414,8 @@ test "anything that cannot be read refuses the country" {
         stable.children + 8, second + engine.world.Modifier.DISPLAY_NAME.offset, stable.relation + engine.country.WarRelation.FIRST_WAS_INSTIGATOR.offset, ring_values + 8,
         stable.party + engine.equipment.PoliticalParty.POPULARITY.offset, stable.values, stable.advisor + engine.equipment.Advisor.IDEA_TOKEN.offset
     ] { assert (try lines_in(stable.made.without(hole, 1))) is .Err(_) }
-    let backwards = stable.made.with_32(stable.ring + 0x24, (-3i32).to_u32())
-    backwards.put_8(stable.ring + 0x28, 1)
+    let backwards = stable.made.with_32(stable.ring + RING_NEXT, (-3i32).to_u32())
+    backwards.put_8(stable.ring + RING_WRAPPED, 1)
     assert engine.country.why(try lines_in(backwards)) == "interception ring slot negative"
     stable.put_children([([(7, 1), (5, 1)], "x")])
     assert (try lines_in(stable.made)) is .Err(_)
@@ -429,13 +425,13 @@ test "a pointer at the end of memory is called that" {
     let stable = Stable.new()
     let past = "country stability address overflow"
     let other = stable.made.get_64(stable.counterpart + engine.parts.DiplomacyStatus.COUNTRY.offset)
-    for pointer in [stable.country + engine.country.Country.DIPLOMACY_STATUS.offset, other + engine.country.Country.DIPLOMACY_STATUS.offset, stable.country + 0xfc8, stable.ring_row, stable.children] {
+    for pointer in [stable.country + engine.country.Country.DIPLOMACY_STATUS.offset, other + engine.country.Country.DIPLOMACY_STATUS.offset, stable.country + AIR_STATISTICS.offset, stable.ring_row, stable.children] {
         assert engine.country.why(try lines_in(stable.made.with_64(pointer, std.u64.MAX))) == past
     }
     // A full history begins behind its newest row, here with the second one.
-    let full = stable.made.with_64(stable.ring + 8, std.u64.MAX - 7)
-    full.put_32(stable.ring + 0x20, 3)
-    full.put_8(stable.ring + 0x28, 1)
+    let full = stable.made.with_64(stable.ring + RING_ROWS, std.u64.MAX - 7)
+    full.put_32(stable.ring + RING_SIZE, 3)
+    full.put_8(stable.ring + RING_WRAPPED, 1)
     assert engine.country.why(try lines_in(full)) == past
     let elsewhere = stable.made.clone()
     for i in 0..elsewhere.more.len() { if elsewhere.more[i].address == 0x33de590 { elsewhere.more[i].bytes = [255u8; 8].to_vec() } }
@@ -457,13 +453,13 @@ test "what a dynamic modifier's variables give is a line of its own" {
     let definition = stable.made.get_64(stable.made.get_64(stable.country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES) + 0x18)
     let entry = stable.made.get_64(stable.country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES)
     let several = stable.made.clone()
-    let rows = several.alloc(3 * 0xd8)
+    let rows = several.alloc(3 * DYNAMIC_VALUE_ROW_STRIDE)
     let values = several.alloc(24)
     for (i, key, value) in [(0u64, WAR_KEY, 9i64), (1, STABILITY_KEY, 250), (2, WAR_KEY, -9)] {
-        several.put_32(rows + i * 0xd8, key)
+        several.put_32(rows + i * DYNAMIC_VALUE_ROW_STRIDE, key)
         several.put_i64(values + i * 8, value)
     }
-    several.put_64(definition + 0x1b8, rows)
+    several.put_64(definition + DYNAMIC_VALUE_ROWS.offset, rows)
     several.put_32(definition + engine.world.DynamicModifier.VALUE_COUNT.offset, 3)
     several.put_list(entry + 0x28, values, 3)
     assert lines_in(several)?.all() == found.all()
@@ -483,7 +479,7 @@ test "what a dynamic modifier's variables give is a line of its own" {
 test "a war that others began, against a country in exile, is defensive and no war at home" {
     let stable = Stable.new()
     stable.made.put_8(stable.relation + engine.country.WarRelation.FIRST_WAS_INSTIGATOR.offset, 0)
-    stable.made.put_32(stable.counterpart + EXILE_HOST_AT, 1)
+    stable.made.put_32(stable.counterpart + HOSTING.offset, 1)
     let row = lines_in(stable.made)?.row
     assert (row.at_war, row.offensive_war, row.defensive_war) == (false, false, true)
 }
@@ -492,9 +488,9 @@ test "the history of bombers met may be of any length" {
     let stable = Stable.new()
     let slots = stable.made.alloc(5_000 * 8)
     for i in 0u64..5_000 { stable.made.put_64(slots + i * 8, stable.ring_row) }
-    stable.made.put_64(stable.ring + 8, slots)
-    stable.made.put_32(stable.ring + 0x20, 5_000)
-    stable.made.put_32(stable.ring + 0x24, 5_000)
+    stable.made.put_64(stable.ring + RING_ROWS, slots)
+    stable.made.put_32(stable.ring + RING_SIZE, 5_000)
+    stable.made.put_32(stable.ring + RING_NEXT, 5_000)
     assert lines_in(stable.made)?.row.interception_sum_raw == 5_000 * 777
 }
 
@@ -502,7 +498,7 @@ test "manpower that cannot be read costs neither the other number nor the row" {
     let stable = Stable.new()
     let ratio = lines_in(stable.made.without(stable.country + engine.parts.Country.MANPOWER.offset + engine.country.CountryManpower.MOBILIZATION.offset, 8))?.row
     assert (ratio.manpower.ratio, ratio.manpower.host, ratio.stability_raw) == (.None, .Some(0), 50_000)
-    let host = lines_in(stable.made.without(stable.diplomacy + EXILE_HOST_AT, 4))?.row
+    let host = lines_in(stable.made.without(stable.diplomacy + HOSTING.offset, 4))?.row
     assert (host.manpower.ratio, host.manpower.host, host.stability_raw) == (.Some(250_000), .None, 50_000)
 }
 
@@ -517,10 +513,10 @@ test "the lines depend on the two numbers that stand for them" {
         let before = CountryStability.inputs(countries, country, context)?.line_fingerprint
         assert CountryStability.inputs(countries, country, context)?.line_fingerprint == before
         let changed = stable.made.clone()
-        changed.put_8(stable.country + PRIDE_SUNK_AT, 1)
+        changed.put_8(stable.country + PRIDE_SUNK.offset, 1)
         provide { engine.memory.Memory.Recorded(changed.image()) } { assert CountryStability.inputs(countries, country, context)?.line_fingerprint != before }
     }
-    let _ = stable.put_static(0xc0, "pride_of_the_fleet_sunk_temporary", [(WAR_KEY, -3_000)], "Pride sunk")
+    let _ = stable.put_static(STATIC_SLOTS[3], "pride_of_the_fleet_sunk_temporary", [(WAR_KEY, -3_000)], "Pride sunk")
     assert context_in(stable.made)?.digest() != digest
 }
 
@@ -542,6 +538,6 @@ layer ChangedOnce(at: u64): engine.memory.Memory needs { engine.memory.Memory } 
 test "modifiers that change while they are read refuse the lines" {
     let stable = Stable.new()
     provide { engine.memory.Memory.Recorded(stable.made.image()), exe.sites.Sites.Synthetic(STABLE_HERE), engine.memory.Known.Nothing } {
-        provide { ChangedOnce(stable.country + CHILDREN_AT) } { assert engine.country.why(try stable_lines()) == "country modifier tree changed during the walk" }
+        provide { ChangedOnce(stable.country + CHILDREN.offset) } { assert engine.country.why(try stable_lines()) == "country modifier tree changed during the walk" }
     }
 }

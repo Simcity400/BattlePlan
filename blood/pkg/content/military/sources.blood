@@ -1,7 +1,7 @@
 /// What the parts of a doctrine give, and which combat tactics they enable.
 namespace content.military.doctrines.sources
 
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct DefinitionSources {
     pub available: Vec<content.parser.Item>
     pub tactics: Vec<Vec<u8>>
@@ -16,7 +16,7 @@ pub struct DefinitionSources {
     pub xp_cost: i64
 }
 
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct TacticSources {
     pub grand_order: Vec<content.parser.Token>
     pub sub_order: Vec<content.parser.Token>
@@ -29,6 +29,7 @@ pub struct TacticSources {
     pub tracks_unread: Option<str>
 }
 
+@derive(content.kept.Keep)
 pub struct RewardSource {
     pub tactics: Vec<Vec<u8>>
     pub mastery: i64
@@ -36,7 +37,7 @@ pub struct RewardSource {
     pub benefits: Benefits
 }
 
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct Benefits {
     pub prose: Option<content.script.localization_binding.BoundLocalization>
     pub units: Vec<content.parser.Item>

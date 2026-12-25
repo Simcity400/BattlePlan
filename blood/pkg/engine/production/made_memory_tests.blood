@@ -19,12 +19,11 @@ fn Works.numbers(mut works: Works, at: u64, values: [u32]) { for i in 0..values.
 /// The game's own kind of text, which lies in the object itself when it is short. A longer one goes to `apart`.
 fn Works.text(mut works: Works, at: u64, text: str, apart: u64) {
     let is_short = text.len() <= 15
-    let place = if is_short { at } else { apart }
-    for i in 0..text.len() { works.u8(place + i, text.byte(i)) }
-    works.u8(place + text.len(), 0)
-    if !is_short { works.u64(at, apart) }
-    works.u64(at + 0x10, text.len())
-    works.u64(at + 0x18, if is_short { 15 } else { text.len() })
+    let header = engine.memory.made_text(at, if is_short { 0 } else { apart }, std.bytes.of_str(text))
+    for i in 0..header.len() { works.u8(at + i, header[i]) }
+    if is_short { return }
+    for i in 0..text.len() { works.u8(apart + i, text.byte(i)) }
+    works.u8(apart + text.len(), 0)
 }
 fn Works.list(mut works: Works, at: u64, data: u64, count: u32) {
     works.u64(at, data)

@@ -1,0 +1,28 @@
+/// How a program on Linux starts the native game and records it. Nothing of it runs: it stands here so that the compiler refuses a signature that can't
+/// be used as it is meant. What happens once the game is there is `recorded_whole` in examples_tests.blood, the same on both systems.
+namespace recorder.session
+
+priv fn launched(control: Control, folder: str, user: str) -> str needs { System } {
+    let game = control.launch(folder, user, true) catch { unlaunched => return "${unlaunched.code()}: ${unlaunched.text()}" }
+    "${game.pid}"
+}
+/// A game that somebody else started is not tried again.
+priv fn after(failed: Failed) -> str { if failed.is_not_launched() { "quit it and launch it from here" } else if failed.tries_again() { "again" } else { failed.why.clone() } }
+priv fn status_line(now: Progress) -> str {
+    let coverage = Coverage.of(now.status)
+    "${coverage.missed_hours} hours are missing. ${coverage.text}"
+}
+
+test "every call around the native game compiles" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+            let control = Control.new()
+            defer control.close()
+            assert launched(control, "/games/hoi4", "/home/a/hoi4") != ""
+            assert after(Failed { trouble: .NotStarted, why: "" }) == "again"
+            let now = Progress { places: publish.session.Places { session: "/r/sessions/1", recordings: "/r" }, status: .None, loaded: .None, names: std.BTreeMap.new(), recordings: std.BTreeMap.new() }
+            assert status_line(now) != ""
+        }
+    }
+}

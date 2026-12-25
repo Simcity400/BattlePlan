@@ -43,7 +43,8 @@ fn LiveWriter.commit(mut writer: LiveWriter, at: record.session.JournalPlace, en
     heard.commit(Committed { revision: newest, is_saved: orders.saves, hours: std.mem.replace(mut writer.hours, 0), is_finished: writer.is_finished })
     if !orders.is_over && lent.pace.manner() != .Foreground && writer.store.bytes() >= MUCH_HELD {
         writer.store.tidy()
-        writer.intake.shed(mut writer.store)
+        writer.intake.shed()
+        writer.store.shed()
     }
     writer.spent.recording += std.perf.now_ns() - began
 }

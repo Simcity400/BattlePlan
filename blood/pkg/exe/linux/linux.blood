@@ -4,10 +4,14 @@
 /// `sites.tsv` beside this file says where the sites lie, one line for each place, in the order of KEY and then NATIVE:
 ///
 ///     KEY     the site as an `exe.Rva`. `-` for a place that nothing has a key for: it is only listed.
-///     KIND    function   the entry of a function
+///     KIND    function   the entry of a function. Several lines for a KEY are copies of it for different classes: `exe.sites.which` tells the KEY of
+///                        each, and whoever asks for its address gets the first
 ///             inside     an instruction in a function
-///             return     the place behind a call, for `exe.sites.which`. Only here may a KEY have several lines, because the compiler has laid
+///             bytes      a place in a function from which somebody counts to a number in the code, where no instruction has to begin. Never for a hook
+///             return     the place behind a call, for `exe.sites.which`. A KEY may have several lines, because the compiler has laid
 ///                        the caller into its own callers; whoever asks for its address gets the first
+///             merged     NATIVE is another KEY, with whose place this one has become one: `at` and `code` answer that place, and `which`
+///                        answers the other KEY for it. Only where both mean the same to whoever asks
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
 ///     NATIVE  the place in 1.20.2.0. For `data` that the code reaches only from the beginning of a block, `0x45a1700+0x38`: in another build the block is
@@ -89,7 +93,7 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// What a line of sites.tsv names.
 @derive(Copy, Eq)
-priv enum Kind { Function, Inside, Return, Data }
+priv enum Kind { Function, Inside, Bytes, Return, Data }
 
 /// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
 /// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
@@ -101,7 +105,7 @@ pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> e
     let natives: Vec<u32> = [native for (_, _, native) in SITES]
     let finder = finder_for(file.program, Layout.of(identity), natives)
     let objects: exe.sites.Objects = if finder.layout.is_some() { .Known } else { objects_in(file.program, known_shapes()) }
-    let found = exe.sites.NativeSites { places: [], missing: [], objects }
+    let found = exe.sites.NativeSites { places: [], missing: [], merged: MERGED.to_vec(), objects }
     for (key, kind, native) in SITES {
         let place = if kind == .Data { find_data(finder, file.program, native) } else { find_code(finder, file.program, native) }
         match place {

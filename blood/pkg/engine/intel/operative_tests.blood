@@ -33,12 +33,12 @@ fn Spies.new() -> Spies {
     made.world.made.put_64(made.recruitable, made.spy)
     made.world.made.put_list(agency + engine.parts.IntelligenceAgency.OPERATIVES.offset, made.own, 1)
     made.world.made.put_list(agency + engine.parts.IntelligenceAgency.RECRUITMENT.offset + RECRUITABLE, made.recruitable, 1)
-    made.mission = made.world.made.alloc(0x50)
+    made.mission = made.world.made.alloc(0x60)
     made.world.made.put_64(made.spy + engine.parts.OperativeLeader.ACTION.offset + engine.equipment.OperativeAction.IMPLEMENTATION.offset, made.mission)
     made.target_state = made.world.made.alloc(0x500)
     made.world.made.put_table(made.target_state, engine.world.State.VTABLE_RVA)
     made.world.made.put_32(made.target_state + engine.world.State.ID.offset, 42)
-    for table in TABLES { made.world.made.put_elsewhere(table + 0x50, 0x1ac42f0) }
+    for table in TABLES { made.world.made.put_elsewhere(table + COUNTRY_GETTER_SLOT, COUNTRY_GETTER_RVA.at) }
     made
 }
 fn Spies.assign(mut spies: Spies, assignment: u32) { spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.ASSIGNMENT.offset, assignment) }
@@ -221,7 +221,7 @@ test "the agency's own operatives have their order, their owner and their portra
     spies.assign(2)
     spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.OWNER_COUNTRY.offset, 7)
     // The name is not needed here.
-    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.NAME.offset + 24, std.u64.MAX)
+    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.NAME.offset + engine.memory.Text.LENGTH.offset, std.u64.MAX)
     let found = missions_in(spies.world.made)
     assert (found.walk.outcome, found.walk.failed_operative) == (.Rows(2), .None)
     let row = found.rows[0]
@@ -381,8 +381,8 @@ priv fn rooting_out(target: u32, country_factor: i64, own_factor: i64, nationali
 }
 fn RootingOut.resist(mut rooting: RootingOut, active: u8, country: u32) {
     let resistance = rooting.spies.target_state + engine.world.State.RESISTANCE.offset
-    rooting.spies.world.made.put_8(resistance + 0x208, active)
-    rooting.spies.world.made.put_32(resistance + 0x50, country)
+    rooting.spies.world.made.put_8(resistance + Resistance.ACTIVE.offset, active)
+    rooting.spies.world.made.put_32(resistance + Resistance.COUNTRY.offset, country)
 }
 priv fn factors(made: engine.country.Made) -> (Option<i64>, Option<i64>, Option<u8>) {
     let row = one_mission(made)
@@ -427,7 +427,7 @@ test "the class of a mission is looked at once in a walk, its target every time"
     }
     let later = spies.world.made.with_32(spies.mission + 0x10, 9)
     let getter: Vec<engine.memory.Stretch> = []
-    for stretch in later.more { if stretch.address != TABLES[0] + 0x50 { getter.push(stretch.clone()) } }
+    for stretch in later.more { if stretch.address != TABLES[0] + COUNTRY_GETTER_SLOT { getter.push(stretch.clone()) } }
     later.more = getter
     provide { engine.memory.Memory.Recorded(later.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
         assert mission_target_country(tables.implementation(mission, 1)?)? == 9

@@ -103,9 +103,27 @@ test "in a build that nobody knows code is found once, or not at all" {
     let once = (18u32, code_hash(program, THIRD, THIRD + 18)?)
     for one in [twice, once, (18, 5), (7, 5)] { let _ = wanted.insert(one) }
     let starts = starts_of(program, wanted)
-    assert starts.lookup(twice) == .Some(.Err(.Ambiguous)) && starts.lookup(once) == .Some(.Ok(THIRD)) && starts.lookup((18, 5)).is_none()
+    assert starts.lookup(twice) == .Some([FIRST, SECOND]) && starts.lookup(once) == .Some([THIRD]) && starts.lookup((18, 5)).is_none()
+    assert front_hash(program, FIRST, 1).is_none() && front_hash(program, SECOND, 1) == .Some(mixed(0, twice.1)) && front_hash(program, THIRD, 2) == .Some(mixed(mixed(0, twice.1), twice.1))
     let finder = finder_for(program, .None, [0x1accbb0])
     assert find_code(finder, program, 0x1accbb1) == .Err(.Unrecorded) && find_data(finder, program, 5) == .Err(.Unrecorded)
+}
+test "of functions that are alike it is the one behind the same functions as before" {
+    let program = three_pieces()?
+    let hash = code_hash(program, FIRST, FIRST + 18)?
+    let wanted: Set<(u32, u64)> = Set.new()
+    let _ = wanted.insert((18, hash))
+    let finder = Finder { layout: .None, starts: starts_of(program, wanted) }
+    let second = KnownCode { offset: 7, len: 18, hash, fronts: 1, front: mixed(0, hash) }
+    assert place_of(finder, program, second) == .Ok(Found { at: SECOND + 7, start: SECOND, end: SECOND + 18 })
+    assert place_of(finder, program, KnownCode { fronts: 0, ..second }) == .Err(.Ambiguous)
+    // The second was edited, and its twin is not taken for it.
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(piece(FIRST, 0x5010, 1, SECOND))
+    image.function(piece(SECOND, 0x5020, 3, THIRD))
+    let edited = image.read()?
+    finder.starts = starts_of(edited.program, wanted)
+    assert finder.starts.lookup((18, hash)) == .Some([FIRST]) && place_of(finder, edited.program, second) == .Err(.Changed)
 }
 
 priv const HOOKED: exe.Rva = exe.Rva { at: 0x1163cd0 }
@@ -114,24 +132,52 @@ test "a hook goes in where its lines say, with the bytes that lie there" {
     let image = exe.synthetic_elf.Synthetic.new()
     image.function(piece(FIRST, 0x5010, 1, SECOND))
     let file = image.read()?
-    let known = exe.sites.NativeSites { places: [], missing: [], objects: .Known }
+    let known = exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }
     let located = exe.sites.Located.of_native(file, known, BUILD_1_20_2.exe_sha256, 0x10000000)
-    let found = entries_at(file.program, located, HOOKED, [line(FIRST, .Here, FIRST, false), line(FIRST + 12, .After, FIRST + 7, false), line(FIRST + 17, .Padding, FIRST + 18, true)])?
-    assert found.len() == 3 && found[0].code.address == 0x10001000 && found[0].jump.address == 0x10001000 && !found[0].is_end
+    let found = entries_at(file.program, located, HOOKED, 40, [line(FIRST, .Here, FIRST, false), line(FIRST + 12, .After, FIRST + 7, false), line(FIRST + 17, .Padding, FIRST + 18, true)])?
+    assert found.len() == 3 && found[0].line == 40 && found[2].line == 42 && found[0].code.address == 0x10001000 && found[0].jump.address == 0x10001000 && !found[0].is_end
     assert found[1].code.address == 0x1000100c && found[1].jump.address == 0x10001007 && found[1].jump.original(5)? == [0xb9, 1, 0, 0, 0] && found[1].way == .After
     assert found[2].is_end && found[2].jump.function == 0x10001012 && found[2].jump.original(5)? == [0xcc, 0xcc, 0xcc, 0xcc, 0xcc]
     // A jump that would lie behind its place or in another function, and a place outside the code.
     for wrong in [line(FIRST + 7, .After, FIRST + 12, false), line(FIRST + 7, .After, FIRST + 0x20, false), line(0x2000, .Here, 0x2000, false)] {
-        assert (try entries_at(file.program, located, HOOKED, [line(FIRST, .Here, FIRST, false), wrong])).is_err()
+        assert (try entries_at(file.program, located, HOOKED, 0, [line(FIRST, .Here, FIRST, false), wrong])).is_err()
     }
-    assert (try entries_at(file.program, located, HOOKED, [])).is_err()
+    assert (try entries_at(file.program, located, HOOKED, 0, [])).is_err()
     let unknown = exe.sites.Located.of_native(file, known, [1u8; 32], 0)
-    assert (try entries_at(file.program, unknown, HOOKED, [line(FIRST, .Here, FIRST, false)])).is_err()
+    assert (try entries_at(file.program, unknown, HOOKED, 0, [line(FIRST, .Here, FIRST, false)])).is_err()
 }
 
 test "every line of sites.tsv and linux.def stands in its order" {
     for i in 1..SITES.len() { assert SITES[i - 1].0 < SITES[i].0 || (SITES[i - 1].0 == SITES[i].0 && SITES[i - 1].2 < SITES[i].2) }
     for i in 1..KNOWN_CODE.len() { assert KNOWN_CODE[i - 1].0 < KNOWN_CODE[i].0 }
+    for i in 1..LINES.len() { assert LINES[i - 1].site <= LINES[i].site }
+}
+test "each line has its own rows, and each row its own terms" {
+    let next: u32 = 0
+    for line in LINES {
+        assert line.first == next
+        next += line.givens
+        if line.is_end { assert line.givens == 1 && given_at(line.first).into == .Result }
+    }
+    assert next.to_u64() == GIVENS.len()
+    for given in GIVENS {
+        assert given.first.to_u64() + given.terms.to_u64() <= TERMS.len() && given.terms <= MOST_TERMS
+        // A term knows only those before it, and the last is the value.
+        for i in 0..given.terms {
+            let term = term_at(given.first + i)
+            for from in [term.first, term.second] { assert from < EARLIER || from == NOBODY || (from - EARLIER).to_u32() < i }
+        }
+    }
+}
+test "the lines of a hook are found by its site" {
+    let (first, end) = lines_of(exe.Rva { at: LINES[0].site.to_u64() })
+    assert first == 0 && end > 0 && (end.to_u64() == LINES.len() || LINES[end.to_u64()].site != LINES[0].site)
+    assert lines_of(exe.Rva { at: 1 }) == (0, 0) && spokesman(exe.Rva { at: 1 }).is_none() && takes_of(exe.Rva { at: 1 }).is_empty()
+    for (own, other) in SPOKEN_FOR {
+        let (none, behind) = lines_of(exe.Rva { at: own.to_u64() })
+        let (one, last) = lines_of(exe.Rva { at: other.to_u64() })
+        assert none == behind && one < last && spokesman(exe.Rva { at: own.to_u64() }) == .Some(exe.Rva { at: other.to_u64() })
+    }
 }
 test "the code at every place is recorded for other builds" {
     // If this fails, `parity_lx3 known` has to write known.blood again.

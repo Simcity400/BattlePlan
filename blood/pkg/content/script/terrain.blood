@@ -1,7 +1,7 @@
 /// Kinds of terrain, and what the map's colours stand for.
 namespace content.script.terrain
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct TerrainDefinitions {
     pub categories: Vec<TerrainCategory>
     /// By the colour's place in the palette of the terrain picture.
@@ -20,7 +20,7 @@ pub struct DefaultMap {
     pub tree_indices: Vec<u8>
     pub other: Vec<(str, str)>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TerrainCategory {
     pub name: Vec<u8>
     pub naval: bool
@@ -38,7 +38,7 @@ pub struct TerrainCategory {
     /// The bits of four floats.
     pub color: Result<[u32; 4], str>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TerrainType {
     pub name: str
     pub category: Option<u64>
@@ -46,7 +46,7 @@ pub struct TerrainType {
     pub perm_snow: bool
     pub spawn_city: bool
 }
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq, Default, content.kept.Keep)
 pub struct TerrainAdjuster { pub movement: i64, pub attack: i64, pub defence: i64 }
 
 pub const DEFINITIONS_DIRECTORY: str = "common/terrain"

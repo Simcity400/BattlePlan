@@ -1,13 +1,14 @@
 /// Groups of equipment that content names together.
 namespace content.names.equipment.groups
 
+@derive(content.kept.Keep)
 pub struct Groups {
     priv groups: Vec<Group>
     pub misreads: Vec<str>
     /// Where the reading had to stop.
     pub lost: Option<str>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Group {
     priv token: content.parser.Token
     pub name: Vec<u8>

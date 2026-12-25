@@ -16,6 +16,11 @@ pub fn update_button(mut s: Sketch, look: Look, rect: draw.marks.Rect, update: U
     let ink = look.ink(if update is .Check && !is_active { c.overlay_quiet_ink } else { c.overlay_ink })
     icon(mut s, look, square(rect.centre(), draw.controls.shell_icon_button_size(c).glyph), update.icon(), if live.held && update is .Check { ink.faded(c.disabled_opacity) } else { ink })
     if live.ring { ring(mut s, look, rect, corners_of(radius), false) }
+    update_marks(mut s, look, rect, update, has_failed, now)
+}
+/// What tells of an update on a button that is drawn already: its progress around it, or a dot at its corner. The recorder's panel has them on an ordinary icon button.
+pub fn update_marks(mut s: Sketch, look: Look, rect: draw.marks.Rect, update: Update, has_failed: bool, now: f64) needs { sys.maths.C } {
+    let c = look.c
     let flag = look.ink(if has_failed { c.warning_mark } else { c.primary_band })
     match update {
         .Check => {}

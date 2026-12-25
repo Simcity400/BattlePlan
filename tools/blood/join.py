@@ -52,6 +52,7 @@ shows.py    in blood/apps/parity/C4, makes shows.blood beside it from the types 
 The files written here are not in Git, so one that somebody wrote by hand is refused and not replaced. A name that stands
 twice, or a line that is none of these, is refused with its place.
 """
+from collections import namedtuple
 import importlib.util
 import os
 from pathlib import Path
@@ -68,12 +69,28 @@ NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
 PLACE = re.compile(r"0x[0-9a-f]{1,8}")
-IN_BLOCK = re.compile(r"(0x[0-9a-f]{1,8})\+(0x[0-9a-f]{1,8})")
 SITE_HEAD = "KEY\tKIND\tNATIVE\tFROM"
-SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data"}
+SITE_KINDS = {"function": "Function", "inside": "Inside", "bytes": "Bytes", "return": "Return", "data": "Data"}
+SEVERAL = ({"function"}, {"return"})
+IN_BLOCK = re.compile(r"(0x[0-9a-f]{1,8})\+(0x[0-9a-f]{1,8})")
 NATIVE_CLASS = re.compile(r"(\w+)(?:\+(\d+))?")
-NATIVE_LINE = re.compile(r"(AT|END|JUMP)\((\w+)\s*,\s*(0x[0-9a-f]{1,8})\s*,\s*(.+)\)")
+NATIVE_LINE = re.compile(r"(AT|END|JUMP|NONE|NOTE)\((\w+)\s*,\s*(.+)\)")
+NATIVE_PLACE = re.compile(r"(0x[0-9a-f]{1,8})\s*,\s*(.+)")
 NATIVE_JUMP = re.compile(r"(AFTER|PADDING)\s*,\s*(0x[0-9a-f]{1,8})")
+NATIVE_IF = re.compile(r"IF\s+(.+?)\s*(==|!=)\s*(.+)")
+TAKES = re.compile(r"TAKES\(\s*(WORD\(\d\)|\d)\s*,\s*(-?(?:0x[0-9a-f]+|\d+))\s*,\s*(\d)\s*\)")
+# The registers by their numbers in exe.linux.Term: those of collector.core.Register in its order, the stack pointer, and what only a line itself has.
+REGISTERS = {name: at for at, name in enumerate("r15 r14 r13 r12 r11 r10 r9 r8 rdi rsi rbp rbx rdx rcx rax flags rsp".split())}
+REGISTERS |= {f"xmm{at}": 32 + at for at in range(16)}
+ANSWER, EARLIER, NOBODY = 17, 64, 255
+# exe.linux.MOST_TERMS.
+MOST_TERMS = 4
+VALUE = re.compile(r"\s*(0x[0-9a-f]+|\d+|[a-z][a-z0-9]*|[-+*\[\]&])")
+# Where whole numbers are handed over there, and what a Notice calls `call.arguments` on Windows.
+GIVEN = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+NOTICED = ("rcx", "rdx", "r8", "r9")
+ENTERED = ("SAME", "RESULT_FIRST", "RESULT_IN_RAX")
+NOTICES = ("TAP", "COUNTED", "COUNTED_CALL", "PUSH_FRAME")
 
 
 def pieces(packages, name, out):
@@ -149,9 +166,12 @@ def names(packages, out):
     lines = [line.partition("(")[2].split(",") for line in joined.splitlines() if HOOK.match(line) and not line.startswith(("FAMILY(", "MARKS("))]
     cases = "".join(f"    {camel(line[0].strip())}\n" for line in lines)
     owners = "".join(f"        .{camel(line[0].strip())} => .{camel(line[1].strip())}\n" for line in lines)
+    sites = "".join(f"    {(PLACE.search(','.join(line)) or ['0'])[0]}\n" for line in lines)
     return text + (f"\n/// The hooks, by their number in C.\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum Hook {{\n{cases}}}\npub const Hook.COUNT: u32 = {len(lines)}\n"
                    f"/// The hook that told an event.\npub fn Hook.of(number: u32) -> Hook {{ std.arena.Ordinal.of(number.to_u64()) }}\n"
-                   f"pub fn Hook.family(hook: Hook) -> Family {{\n    match hook {{\n{owners}    }}\n}}\n")
+                   f"pub fn Hook.family(hook: Hook) -> Family {{\n    match hook {{\n{owners}    }}\n}}\n"
+                   f"/// The site in its line of hooks.def, or 0 for a hook without one.\npub fn Hook.site(hook: Hook) -> u32 {{ SITES[std.arena.Ordinal.index(hook)] }}\n"
+                   f"priv const SITES: [u32; {len(lines)}] = [\n{sites}]\n")
 
 
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
@@ -177,8 +197,8 @@ def callbacks(packages, out):
 
 
 def native_sites(packages, path):
-    """The lines of sites.tsv as (sites, classes, blocks of data). A line without a key is only listed."""
-    sites, classes, blocks, before = [], [], {}, None
+    """The lines of sites.tsv as (sites, classes, merged keys, blocks of data). A line without a key is only listed."""
+    sites, classes, merged, blocks, before = [], [], [], {}, None
     for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         place, cells = f"{path.relative_to(packages).as_posix()}:{at}", line.split("\t")
         if at == 1:
@@ -191,19 +211,21 @@ def native_sites(packages, path):
         if kind == "data" and (block := IN_BLOCK.fullmatch(native)):
             native = f"{int(block[1], 16) + int(block[2], 16):#x}"
             blocks[native] = block[1]
-        if key != "-" and not PLACE.fullmatch(key) or kind != "class" and (kind not in SITE_KINDS or not PLACE.fullmatch(native)):
-            raise Refused(f"{place}: KEY and NATIVE are places like 0x1accbb0, KIND is one of {', '.join([*SITE_KINDS, 'class'])}")
+        if key != "-" and not PLACE.fullmatch(key) or kind != "class" and (kind not in (*SITE_KINDS, "merged") or not PLACE.fullmatch(native)):
+            raise Refused(f"{place}: KEY and NATIVE are places like 0x1accbb0, KIND is one of {', '.join([*SITE_KINDS, 'merged', 'class'])}")
         number = -1 if key == "-" else int(key, 16)
         own = (number, native if kind == "class" else "", 0 if kind == "class" else int(native, 16))
         if before is not None:
             if own <= before[0]:
                 raise Refused(f"{place}: lines stand in the order of KEY and then NATIVE, each once, a class behind its places")
-            if number >= 0 and number == before[0][0] and {kind, before[1]} != {"return"}:
-                raise Refused(f"{place}: only the way back of a call may have several places")
+            if number >= 0 and number == before[0][0] and {kind, before[1]} not in SEVERAL:
+                raise Refused(f"{place}: only a function and the way back of a call may have several places")
         before = own, kind
         if number < 0:
             continue
-        if kind != "class":
+        if kind == "merged":
+            merged.append((key, native, place))
+        elif kind != "class":
             sites.append((key, SITE_KINDS[kind], native))
         elif name := NATIVE_CLASS.fullmatch(native):
             classes.append((key, name[1], int(name[2] or 0)))
@@ -213,42 +235,200 @@ def native_sites(packages, path):
     for key, kind, native in sites:
         if kind == "Return" and callers.setdefault(int(native, 16), key) != key:
             raise Refused(f"{path.relative_to(packages).as_posix()}: {native} can't be the way back to {callers[int(native, 16)]} and to {key}")
-    return sites, classes, sorted(((native, block) for native, block in blocks.items()), key=lambda row: int(row[0], 16))
+    placed = {key for key, _, _ in sites}
+    for _, other, place in merged:
+        if other not in placed:
+            raise Refused(f"{place}: the key {other}, with which this one has become one, has no place of its own")
+    return sites, classes, [(key, other) for key, other, _ in merged], sorted(((native, block) for native, block in blocks.items()), key=lambda row: int(row[0], 16))
+
+
+class Unread(Exception):
+    """A value of linux.def that is none."""
+
+
+def added(tokens, terms):
+    """What stands up to a `]` or the end, as ([(register or earlier term, how many times)], number). What a `[..]` in it loads becomes a term."""
+    bases, number, numbers, sign = [], 0, 0, 1
+    while True:
+        word = tokens.pop(0) if tokens else ""
+        if word == "[":
+            inner, offset = added(tokens, terms)
+            if not tokens or tokens.pop(0) != "]":
+                raise Unread("a [ has no ]")
+            terms.append(("Load", inner, offset))
+            bases.append((EARLIER + len(terms) - 1, sign))
+        elif word in REGISTERS:
+            times = 1
+            if tokens and tokens[0] == "*":
+                times = int(tokens[1], 0) if len(tokens) > 1 and tokens[1][0].isdigit() else 0
+                del tokens[:2]
+                if times not in (1, 2, 4, 8):
+                    raise Unread("a register is taken once, 2, 4 or 8 times")
+            bases.append((REGISTERS[word], sign * times))
+        elif word[:1].isdigit():
+            number, numbers = sign * int(word, 0), numbers + 1
+        else:
+            raise Unread(f"{word or 'the end'} is no register, number or [")
+        if len(bases) > 2 or numbers > 1:
+            raise Unread("a sum has at most two registers and one number")
+        if not tokens or tokens[0] == "]":
+            return bases, number
+        if (word := tokens.pop(0)) not in ("+", "-"):
+            raise Unread(f"{word} stands where + or - belongs")
+        sign = 1 if word == "+" else -1
+
+
+def value(words):
+    """The terms of a value, the last of them the value itself. None at all for `_`."""
+    words = words.strip()
+    if words == "_":
+        return []
+    tokens, at = [], 0
+    while at < len(words):
+        found = VALUE.match(words, at)
+        if not found:
+            raise Unread(f"{words[at:]} is nothing that a value has")
+        tokens.append(found[1])
+        at = found.end()
+    if tokens[:1] == ["&"]:
+        if len(tokens) != 2 or tokens[1] not in REGISTERS:
+            raise Unread("& stands before one register")
+        return [("Copy", [(REGISTERS[tokens[1]], 1)], 0)]
+    terms = []
+    bases, number = added(tokens, terms)
+    if tokens:
+        raise Unread(f"{tokens[0]} is left over")
+    if not terms or bases != [(EARLIER + len(terms) - 1, 1)] or number:
+        terms.append(("Sum", bases, number))
+    if len(terms) > MOST_TERMS:
+        raise Unread(f"a value has at most {MOST_TERMS} parts, each [..] one of them")
+    return terms
+
+
+def given(hook, words):
+    """What an AT gives the callback of its hook: (whether a shell runs around the function that is entered there, rows, and "Always", "Equal" or "Unequal"). A row is
+    (what it fills, whether only its low four bytes count, terms)."""
+    rows, only, first = [], "Always", words[0]
+    if found := NATIVE_IF.fullmatch(words[-1]):
+        words, only = words[:-1], "Equal" if found[2] == "==" else "Unequal"
+        rows += [(".Left", False, value(found[1])), (".Right", False, value(found[3]))]
+    is_entered = bool(words) and words[0] in ENTERED
+    named = [word.partition("=")[::2] for word in words if "=" in word]
+    listed = [word for word in words[is_entered:] if "=" not in word]
+    if listed and (is_entered or hook.kind in NOTICES) or not is_entered and not words:
+        raise Unread("the values are SAME, RESULT_FIRST, RESULT_IN_RAX or one for each argument, and for a Notice REGISTER=VALUE")
+    if named and hook.kind not in (*NOTICES, "CALL_SEEN") or first in ENTERED[1:] and hook.kind in NOTICES:
+        raise Unread(f"the callback of a {hook.kind} line doesn't ask for that")
+
+    def argument(at, terms):
+        rows.append((f".Argument({at})", hook.types[at] == "u32", terms))
+
+    if is_entered and hook.kind in NOTICES:
+        named = [*zip(NOTICED, GIVEN)]
+    elif is_entered:
+        if set(hook.types) - {"u64", "i64", "u32"}:
+            raise Unread(f"{first} knows whole numbers only: name the registers one by one")
+        natives = [value(GIVEN[at] if at < len(GIVEN) else f"[rsp+{8 * (at - len(GIVEN)) + 8}]") for at in range(len(hook.types))]
+        if first != "SAME" and len(natives) < 2:
+            raise Unread(f"{first} needs a pointer to the result as the second argument in hooks.def")
+        if first == "RESULT_FIRST":
+            natives[0], natives[1] = natives[1], natives[0]
+        if first == "RESULT_IN_RAX":
+            natives = [natives[0], [("Copy", [(ANSWER, 1)], 0)], *natives[1:-1]]
+        for at, terms in enumerate(natives):
+            argument(at, terms)
+        rows.append((".Result", False, natives[1] if first == "RESULT_IN_RAX" else value("rax")))
+    if len(listed) > len(hook.types):
+        raise Unread(f"hooks.def has {len(hook.types)} arguments")
+    for at, word in enumerate(listed):
+        argument(at, value(word))
+    for name, word in named:
+        if name.strip() not in REGISTERS or REGISTERS[name.strip()] > REGISTERS["flags"]:
+            raise Unread(f"{name} is no register that a callback can ask for")
+        rows.append((f".Register({REGISTERS[name.strip()]})", False, value(word)))
+        if hook.kind in NOTICES and name.strip() in NOTICED:
+            rows.append((f".Argument({NOTICED.index(name.strip())})", False, value(word)))
+    fills = [row[0] for row in rows]
+    if len(fills) != len({*fills}):
+        raise Unread("a register is named twice")
+    # Nobody tells a Notice when the function is over, so its place is one like any other.
+    return is_entered and hook.kind not in NOTICES, rows, only
+
+
+Hooked = namedtuple("Hooked", "kind family asks site types takes")
+
+
+def hooks_beside(path):
+    """The hooks of the hooks.def beside a linux.def that have a site. `takes` are the arguments and widths that a NOTE of it names."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    notes = {found[1]: [(base, width) for base, _, width in TAKES.findall(line)] for line in lines if (found := re.match(r"NOTE\((\w+)", line))}
+    found = {}
+    for line in lines:
+        words = [word.strip() for word in line.partition("(")[2].split(",")]
+        if (hook := HOOK.match(line)) and (site := PLACE.search(line)) and len(words) > 5:
+            types = re.search(r"\(([^()]*)\)\s*\)\s*$", line)
+            found[hook[1]] = Hooked(line.partition("(")[0], words[1], words[4], site[0], [word.strip() for word in types[1].split(",")] if types else [], notes.get(hook[1], []))
+    return found
+
+
+Placed = namedtuple("Placed", "site at way jump is_end is_entered is_tap only rows")
 
 
 def native_lines(packages, path):
-    """The places of a linux.def as [hook's site, place, way, jump, whether it is an end], in the order of the lines."""
-    beside, hooks = path.with_name("hooks.def"), {}
-    for line in beside.read_text(encoding="utf-8").splitlines() if beside.is_file() else ():
-        if (hook := HOOK.match(line)) and (site := PLACE.search(line)):
-            hooks[hook[1]] = site[0]
-    rows, entered = [], {}
+    """A linux.def as (its AT and END lines in their order, the NONE lines as pairs of sites, the TAKES of its NOTE lines)."""
+    hooks, rows, entered, nones, takes = hooks_beside(path.with_name("hooks.def")), {}, {}, [], []
     for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         place, found = f"{path.relative_to(packages).as_posix()}:{at}", NATIVE_LINE.fullmatch(line.strip())
         if not found:
-            raise Refused(f"{place}: a line is AT(NAME, 0x.., ..), END(NAME, 0x.., ..) or JUMP(NAME, 0x.., ..)")
-        kind, name, where, rest = found.groups()
+            raise Refused(f"{place}: a line is AT(NAME, 0x.., ..), END(NAME, 0x.., ..), JUMP(NAME, 0x.., ..), NONE(NAME, OTHER) or NOTE(NAME, TAKES(..), ..)")
+        kind, name, rest = found.groups()
         if name not in hooks:
             raise Refused(f"{place}: hooks.def beside it has no hook {name} with a site")
-        own = name, int(where, 16)
+        hook = hooks[name]
+        if kind == "NONE":
+            nones.append((place, name, rest.strip()))
+            continue
+        if kind == "NOTE":
+            native = TAKES.findall(rest)
+            if not native or not hook.takes or [(base, width) for base, _, width in native] != hook.takes or any(row[0] == hook.site for row in takes):
+                raise Refused(f"{place}: a NOTE stands once and has every TAKES of the hook's NOTE in hooks.def, in the same order and with the same widths")
+            takes += [(hook.site, base, offset, width) for base, offset, width in native]
+            continue
+        where = NATIVE_PLACE.fullmatch(rest)
+        if not where:
+            raise Refused(f"{place}: behind the name stands a place like 0x1accbb0")
+        own, rest = (name, int(where[1], 16)), where[2]
         if kind == "JUMP":
             jump = NATIVE_JUMP.fullmatch(rest.strip())
-            if not jump or own not in entered:
+            if not jump or own not in rows:
                 raise Refused(f"{place}: a JUMP names the place of an AT or END before it, and then AFTER or PADDING and a number")
-            row, by = entered[own], int(jump[2], 16)
-            if row[2] != "Here" or jump[1] == "AFTER" and not 0 < by <= own[1]:
+            row, by = rows[own], int(jump[2], 16)
+            if row.way != "Here" or jump[1] == "AFTER" and not 0 < by <= own[1]:
                 raise Refused(f"{place}: this place has a JUMP already, or it would lie in front of the program")
-            row[2:4] = ("After", own[1] - by) if jump[1] == "AFTER" else ("Padding", by)
+            rows[own] = row._replace(way="After", jump=own[1] - by) if jump[1] == "AFTER" else row._replace(way="Padding", jump=by)
             continue
-        if own in entered or kind == "END" and not any(hook == name for hook, _ in entered):
+        if own in rows or kind == "END" and name not in entered:
             raise Refused(f"{place}: a place stands once, and an END behind the AT it belongs to")
-        if any(hook != name and hooks[hook] == hooks[name] for hook, _ in entered):
+        if any(hook.site == hooks[other].site for other in entered if other != name):
             raise Refused(f"{place}: another hook has the same site in hooks.def, so nobody could tell their lines apart")
-        entered[own] = [hooks[name], own[1], "Here", own[1], kind == "END"]
-        rows.append(entered[own])
-    return rows
+        try:
+            is_entered, values, only = (False, [(".Result", False, value(rest))], "Always") if kind == "END" else given(hook, [word.strip() for word in rest.split(",")])
+        except Unread as unread:
+            raise Refused(f"{place}: {unread}") from None
+        if kind == "END" and (entered[name] or hook.asks not in ("AFTER", "BOTH")):
+            raise Refused(f"{place}: an END belongs to a place inside a function, of a hook that has an `after`")
+        entered[name] = is_entered
+        rows[own] = Placed(hook.site, own[1], "Here", own[1], kind == "END", is_entered, hook.kind == "TAP", only, values)
+    ends = {name for (name, _), row in rows.items() if row.is_end}
+    for (name, at), row in rows.items():
+        if not (row.is_end or row.is_entered) and hooks[name].asks in ("AFTER", "BOTH") and name not in ends:
+            raise Refused(f"{path.relative_to(packages).as_posix()}: {name} has an `after`, and no END says when the function around {at:#x} is over")
+    for place, name, other in nones:
+        if name in entered or other not in entered or hooks[other].family != hooks[name].family:
+            raise Refused(f"{place}: NONE names a hook without a place, and then one of its family that has one")
+    return [*rows.values()], [(hooks[name].site, hooks[other].site) for _, name, other in nones], takes
 
 
 def native_places(packages, out):
@@ -256,14 +436,35 @@ def native_places(packages, out):
     listed = out.with_name("sites.tsv")
     if not listed.is_file():
         return None
-    sites, classes, blocks = native_sites(packages, listed)
-    lines, seen = [], {}
+    sites, classes, merged, blocks = native_sites(packages, listed)
+    lines, nones, takes, seen = [], [], [], {}
     for path in sorted(packages.rglob("linux.def"), key=lambda path: path.parent.relative_to(packages).as_posix()):
-        rows = native_lines(packages, path)
-        for site in {row[0] for row in rows}:
+        placed, without, taken = native_lines(packages, path)
+        for site in {row.site for row in placed} | {row[0] for row in without}:
             once(seen, site, path.relative_to(packages).as_posix())
-        lines += rows
-    lines.sort(key=lambda row: int(row[0], 16))
+        lines += placed
+        nones += without
+        takes += taken
+    for rows in (lines, nones, takes):
+        rows.sort(key=lambda row: int(row[0], 16))
+    terms, values, givens, made = [], {}, [], []
+    for line in lines:
+        first = len(givens)
+        for into, is_short, value_ in line.rows:
+            key = tuple((kind, tuple(bases), number) for kind, bases, number in value_)
+            if key not in values:
+                values[key] = len(terms)
+                terms += key
+            givens.append(f"Given {{ into: {into}, is_short: {str(is_short).lower()}, first: {values[key]}, terms: {len(key)} }}")
+        made.append(f"Line {{ site: {line.site}, place: {line.at:#x}, way: .{line.way}, jump: {line.jump:#x}, is_end: {str(line.is_end).lower()}, "
+                    f"is_entered: {str(line.is_entered).lower()}, is_tap: {str(line.is_tap).lower()}, only: .{line.only}, first: {first}, givens: {len(givens) - first} }}")
+
+    def term(kind, bases, number):
+        (first, times), (second, seconds) = [*bases, (NOBODY, 0), (NOBODY, 0)][:2]
+        return f"Term {{ kind: .{kind}, first: {first}, times: {times}, second: {second}, seconds: {seconds}, number: {number} }}"
+
+    def base_of(base):
+        return int(base[5]) + 4 if base.startswith("WORD") else int(base)
 
     def table(name, row, rows):
         return f"priv const {name}: [{row}; {len(rows)}] = [" + ("\n" + "".join(f"    {row}\n" for row in rows) if rows else "") + "]\n"
@@ -273,11 +474,19 @@ def native_places(packages, out):
             + table("SITES", "(u32, Kind, u32)", [f"({key}, .{kind}, {native})" for key, kind, native in sites])
             + "\n/// (key of a method table, name of its class in the file, which of its tables), by key.\n"
             + table("CLASSES", "(u32, str, u64)", [f"({key}, {text(name)}, {number})" for key, name, number in classes])
+            + "\n/// (key, the key it has become one with), by key.\n"
+            + table("MERGED", "(u32, u32)", [f"({key}, {other})" for key, other in merged])
             + "\n/// (data, where the block begins from which the code reaches it), by data.\n"
             + table("BLOCKS", "(u32, u32)", [f"({native}, {block})" for native, block in blocks])
             + "\n/// By site, and for each in the order of linux.def.\n"
-            + table("LINES", "Line", [f"Line {{ site: {site}, place: {place:#x}, way: .{way}, jump: {jump:#x}, is_end: {str(end).lower()} }}"
-                                      for site, place, way, jump, end in lines]))
+            + table("LINES", "Line", made)
+            + "\n/// What each line gives, line by line, and the terms of the values.\n"
+            + table("GIVENS", "Given", givens)
+            + table("TERMS", "Term", [term(*row) for row in terms])
+            + "\n/// (site of a hook without a place, site of the one that stands for it), by site.\n"
+            + table("SPOKEN_FOR", "(u32, u32)", [f"({site}, {other})" for site, other in nones])
+            + "\n/// (site, argument, or 4 and more for a word taken before, offset, width), by site and in the order of the note.\n"
+            + table("TAKEN", "(u32, u32, i64, u32)", [f"({site}, {base_of(base)}, {offset}, {width})" for site, base, offset, width in takes]))
 
 
 def text(words):
