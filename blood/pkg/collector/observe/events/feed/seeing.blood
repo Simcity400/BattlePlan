@@ -33,6 +33,11 @@ pub const AIDS: collector.slots.Root<Aids> = collector.slots.Root.at(.EventFeedA
 
 /// Runs in the callback, on the game's thread. False when there was no memory for what it saw: then the recording can't go on.
 fn look(spot: Spot, is_after: bool, mut call: collector.core.Call, seen: Seen) -> bool needs { collector.core.Hooked } {
+    let first = seen
+    if act_alone(spot, is_after, mut first) {
+        call.kept = first.kept
+        return true
+    }
     provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
         let kept = AIDS.with { mut aids =>
             collector.core.LOCATED.look { found =>
@@ -63,7 +68,45 @@ priv fn Aids.has_moved(aids: Aids, spot: Spot) -> bool {
     false
 }
 
-/// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them.
+/// What nine of ten calls come to: a list of targets that doesn't grow, an update without timers, a country without coming events. That is seen without the
+/// lock and without a place of the game's file, and there is nothing to tell. False when there is more to it: then nothing has been done, and `act` does it all.
+/// Whoever plays a hook asks this first, as `look` does.
+pub fn act_alone(spot: Spot, is_after: bool, mut seen: Seen) -> bool needs { engine.memory.Memory, collector.slots.Native } {
+    let a = seen.arguments[0]
+    match spot {
+        .CountryCandidate => {
+            let now = length_word(a)
+            if is_after { return seen.kept[0] != 0 && seen.kept[0] == now }
+            seen.kept = [now, 0]
+            true
+        }
+        .StateCandidates => {
+            if is_after { return seen.kept[1] == 0 || (seen.kept[0] != 0 && seen.kept[0] == length_word(seen.arguments[3])) }
+            if engine.memory.read<u8>(seen.arguments[1].wrapping_add(engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset)) != .Some(0) { return false }
+            seen.kept = [0; 2]
+            true
+        }
+        .HourlyDecisions | .RefreshedDecisions => {
+            let open = collector.slots.Local.EventFeedReenable.load()
+            if !is_after {
+                seen.kept = [open, 0]
+                return true
+            }
+            if open != 0 && open == a { return false }
+            collector.slots.Local.EventFeedReenable.store(seen.kept[0])
+            true
+        }
+        .DelayedPass => {
+            if is_after { return seen.kept[0] == 0 }
+            if engine.memory.read<i32>(a.wrapping_add(engine.country.Country.DELAYED_EVENTS_COUNT.offset)) != .Some(0) { return false }
+            seen.kept = [0; 2]
+            true
+        }
+        _ => false
+    }
+}
+
+/// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them, behind `act_alone`.
 pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } {
     if !is_after { seen.kept = [0; 2] }
     let a = seen.arguments[0]
@@ -231,7 +274,7 @@ priv fn grow(status: u64, kind: u8, header: u64, is_after: bool, mut kept: [u64;
     if is_after { return put_candidates(status, kind, header, length_of(kept[0])) }
     kept[0] = length_word(header)
 }
-priv fn length_word(header: u64) -> u64 needs { Seeing } { if count_candidates(header) is .Some(count) { count.to_u64() | 1 << 32 } else { 0 } }
+priv fn length_word(header: u64) -> u64 needs { engine.memory.Memory } { if count_candidates(header) is .Some(count) { count.to_u64() | 1 << 32 } else { 0 } }
 priv fn length_of(word: u64) -> Option<u32> { if word >> 32 != 0 { .Some(word.to_u32()) } else { .None } }
 /// Only a decision with targets of its own adds to the list that it is given.
 priv fn state_candidates_begin(definition: u64, header: u64, mut kept: [u64; 2]) needs { Seeing } {

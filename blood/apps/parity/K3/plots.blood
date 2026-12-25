@@ -154,13 +154,8 @@ priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collect
     if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
     scene.counts[line] += 1
     let began = std.sys.Clock.now()
-    let kept = collector.observe.events.feed.AIDS.with { mut aids =>
-        let at = seen
-        collector.observe.events.feed.act(std.arena.Ordinal.of(line), is_after, mut at, mut aids)
-        at.kept
-    }
+    play_hook(std.arena.Ordinal.of(line), is_after, mut seen)
     scene.spent[HOOKS].ns += std.sys.Clock.now() - began
-    if kept is .Some(words) { seen.kept = words }
     scene.is_busy = true
     scene.take()
 }
