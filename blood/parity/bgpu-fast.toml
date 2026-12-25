@@ -46,12 +46,12 @@ rows = [
 [[case]]
 name = "storm"
 kind = "passes"
-what = "200 pictures of one to six lists out of 40, which clear, draw, mix, copy, count and write in any order: most are kept, some recorded anew, some lent and given back, some twice in a picture. After every fourth or so all bytes of both worlds are equal"
+what = "200 pictures of one to six lists out of 40, which clear, draw, mix, copy, count and write in any order: most are kept, some recorded anew, some lent and given back, some twice in a picture. At the end no list, no command buffer that one lent and no object is left. After every fourth or so all bytes of both worlds are equal"
 
 [[case]]
 name = "cases"
 kind = "passes"
-what = "what nobody has written is zeros once and is not wiped again; five lent at once; released while lent; a piece of the ring, which is not kept because it is still mapped; counted samples; a list without commands, alone and between others; each kind of object released; the card lost"
+what = "what nobody has written is zeros once and is not wiped again; five lent at once; released while lent; lent a hundred times and sent, or given back unsent, after which the list goes with a buffer of 64 MiB, and nothing is left; a piece of the ring, which is not kept because it is still mapped; counted samples; a list without commands, alone and between others; each kind of object released; the card lost"
 
 [[case]]
 name = "stale"
@@ -66,4 +66,4 @@ what = "60 pictures in a row of each captured frame while its numbers change, 7 
 [[case]]
 name = "the library's own tests"
 kind = "passes"
-what = "322, without a card: each copy sets all that a draw needs, each barrier begins where the one before ended, a thousand kept frames take no memory, a list without commands is kept and the driver hears nothing of it, one with a buffer that is still mapped or that draws into a window's picture is not kept"
+what = "324, without a card: each copy sets all that a draw needs, each barrier begins where the one before ended, a thousand kept frames take no memory, a list without commands is kept and the driver hears nothing of it, one with a buffer that is still mapped or that draws into a window's picture is not kept, and what is lent gives up its handle and its hold on the list when it is released, sent or not, and when a lost card refuses it"

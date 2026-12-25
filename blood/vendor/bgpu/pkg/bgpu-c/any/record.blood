@@ -106,6 +106,12 @@ priv fn again(kept: u64) -> u64 needs { Library } {
     if core.lend(id) is .Some(lent) { placed(.Lent, found[1], lent.raw()) } else { 0 }
 }
 
+/// A command buffer is of one kind or of the other, and whoever releases it does not know which.
+priv fn release_commands(commands: u64) needs { Library } {
+    release(commands, .Commands)
+    release(commands, .Lent)
+}
+
 fn buffer_named(buffer: u64) -> bgpu_core.BufferId needs { Native } { bgpu_core.BufferId.from_raw(named(buffer, .Buffer)) }
 
 priv fn CTexelTexture.raw(place: CTexelTexture) -> bgpu_types.TexelCopyTextureInfo<bgpu_core.TextureId> needs { Native } {
@@ -267,7 +273,7 @@ priv fn submit(queue: u64, commands: [u64]) -> u64 needs { Library } {
 @export("wgpuQueueWriteBuffer") pub fn c_write_buffer(queue: u64, buffer: u64, offset: u64, data: [u8]) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteBuffer", || write_buffer(queue, buffer, offset, data)) } } }
 @export("wgpuQueueWriteTexture") pub fn c_write_texture(queue: u64, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueWriteTexture", || write_texture(queue, target, data, layout, size)) } } }
 @export("wgpuQueueSubmitForIndex") pub fn c_submit(queue: u64, count: std.ffi.CSize, commands: u64) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuQueueSubmitForIndex", || submit(queue, list_at<u64>(commands, count.to_u64()))) } } }
-@export("wgpuCommandBufferRelease") pub fn c_release_commands(commands: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandBufferRelease", || release(commands, .Commands)) } } }
+@export("wgpuCommandBufferRelease") pub fn c_release_commands(commands: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandBufferRelease", || release_commands(commands)) } } }
 @export("wgpuDeviceCreateCommandEncoder") pub fn c_create_encoder(device: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceCreateCommandEncoder", || create_encoder(device, ask)) } } }
 @export("wgpuCommandEncoderRelease") pub fn c_release_encoder(encoder: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuCommandEncoderRelease", || release_encoder(encoder)) } } }
 @export("wgpuCommandEncoderFinish") pub fn c_finish(encoder: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCommandEncoderFinish", || finish(encoder, ask)) } } }

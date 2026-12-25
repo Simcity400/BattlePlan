@@ -25,7 +25,11 @@ priv fn submit_all(mut s: State, mut g: Gear, commands: [CommandBufferId]) -> Op
 }
 
 priv fn submit_checked(mut s: State, mut g: Gear, commands: [CommandBufferId], mut submitted: Option<u64>) needs { bgpu_hal.Gpu, std.Log } fails { QueueSubmitError } {
-    let index = try { s.next_submission()? } catch { e => fail QueueSubmitError.Queue(move e) }
+    let index = try { s.next_submission()? } catch { e => {
+        // Whoever submits what was lent does not give it back as well.
+        for id in commands { s.take_back(mut g, id) }
+        fail QueueSubmitError.Queue(move e)
+    } }
     s.drawn_surfaces.clear()
     let works = take_works(mut s, mut g, commands)?
     works.reverse()

@@ -122,10 +122,10 @@ fn let_go<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxK
 @derive(Copy, Eq)
 enum Kind { Buffer, Texture, View, Sampler, Shader, GroupLayout, Layout, Group, RenderPipeline, ComputePipeline, Queries, Cache, Commands, Lent, Kept }
 
-const KINDS: [(Kind, str); 13] = [
+const KINDS: [(Kind, str); 14] = [
     (.Buffer, "buffer"), (.Texture, "texture"), (.View, "texture view"), (.Sampler, "sampler"), (.Shader, "shader module"), (.GroupLayout, "bind group layout")
     (.Layout, "pipeline layout"), (.Group, "bind group"), (.RenderPipeline, "render pipeline"), (.ComputePipeline, "compute pipeline"), (.Queries, "query set")
-    (.Cache, "pipeline cache"), (.Kept, "list of kept commands")
+    (.Cache, "pipeline cache"), (.Lent, "command buffer of a kept list"), (.Kept, "list of kept commands")
 ]
 
 fn Kind.number(kind: Kind) -> u32 {

@@ -108,6 +108,40 @@ priv fn lent(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.St
     told(mut passed, many == 5 && drawn, "$many are lent at once and still drawn when the list was released: $drawn")?
 }
 
+priv const LARGE: u64 = 64 << 20
+
+/// How much of the card's memory is in use, once it is through with all that it was sent.
+priv fn in_use(mut card: wgpu.Card) -> u64 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let nothing: Vec<wgpu.CommandBuffer> = Vec.new_linear()
+    defer nothing.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+    let sent = card.send(mut nothing)?
+    card.wait(sent)?
+    let .Some(memory) = card.memory() else { fail wgpu.CardFault { why: "The card's memory is not told" } }
+    memory.allocated
+}
+
+/// Lends a list with a large buffer a hundred times. How much memory is in use then, or nothing if it was not lent each time.
+priv fn lend_large(mut card: wgpu.Card, world: World, is_sent: bool) -> u64 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let large = card.new_buffer(wgpu.BufferAsk { size: LARGE, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer large.release()
+    let encoder = card.encoder()
+    encoder.copy_span(wgpu.Span { buffer: large, at: 0, len: 256 }, world.other, 0)
+    let kept = encoder.finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    for _ in 0..100 { if !(if is_sent { send(mut card, mut kept)? } else { is_lent(mut kept) }) { return 0 } }
+    in_use(mut card)?
+}
+
+/// A frame that fails gives back what it had lent. Then the list goes when it is released, with a buffer that only it still needs.
+priv fn given_back(mut card: wgpu.Card, mut passed: bool, is_sent: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    let (own, before) = (wgpu.held_objects(), in_use(mut card)?)
+    let during = lend_large(mut card, world, is_sent)?
+    let (after, left) = (in_use(mut card)?, wgpu.held_objects())
+    told(mut passed, during >= before + LARGE && after < before + LARGE && left == own, "lent a hundred times and ${if is_sent { "sent" } else { "given back" }}, a list goes with its buffer of 64 MiB: ${before >> 20} MiB before, ${during >> 20} with it, ${after >> 20} after, ${if left == own { "nothing" } else { left }} is left")?
+}
+
 /// Lent, and then something that it uses is released: this one is still drawn, as commands of any other kind are.
 priv fn lent_early(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
     let world = World.new(card)?
@@ -224,6 +258,7 @@ priv fn with_card(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.s
     first_use(mut card, mut passed)?
     lent(mut card, mut passed)?
     lent_early(mut card, mut passed)?
+    for is_sent in [true, false] { given_back(mut card, mut passed, is_sent)? }
     mapped(mut card, mut passed)?
     counted(mut card, mut passed)?
     nothing(mut card, mut passed)?

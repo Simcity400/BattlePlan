@@ -327,13 +327,15 @@ priv fn lend_ready(mut s: State, mut g: Gear, id: KeptId) -> Ready needs { bgpu_
 
 /// Takes back a command buffer of [[Device.lend]] that is not going to be submitted. For any other one it does nothing.
 pub fn Device.take_back(d: Device, id: CommandBufferId) needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state[0].command_buffers.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else { return }
-        let one = l.state[0].command_buffers.items[i.to_u64()].kept
-        if !one.is_one() || l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent == 0 { return }
-        l.state[0].kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent -= 1
-        l.state[0].let_go_of_kept(mut l.gear[0], one.list)
-    })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].take_back(mut l.gear[0], id) })
+}
+
+fn State.take_back(mut s: State, mut g: Gear, id: CommandBufferId) needs { bgpu_hal.Gpu } {
+    let .Some(i) = s.command_buffers.find(id.at, s.facts.tag, s.clock.now) else { return }
+    let one = s.command_buffers.items[i.to_u64()].kept
+    if !one.is_one() || s.kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent == 0 { return }
+    s.kept.items[one.list.to_u64()].copies[one.copy.to_u64()].lent -= 1
+    s.let_go_of_kept(mut g, one.list)
 }
 
 /// Gives the list up. What was lent of it still runs.

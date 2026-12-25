@@ -226,6 +226,45 @@ test "a list that draws into a window's picture is not kept" {
     } }
 }
 
+priv fn buffers_of(d: Device) -> u64 { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 { l.state[0].buffers.count() }) }
+
+test "what is lent and never runs is given back, and goes with its list" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let went: Vec<bool> = []
+        for is_lost in [false, true] {
+            let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+            // Then there is another copy for each that is out.
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = false })
+            let target = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 16, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: false })
+            let e = d.create_command_encoder("")
+            e.clear_buffer(target, 0, .None)
+            let list = kept_of(e.finish_to_keep(""))
+            CommandEncoder.close(move e)
+            let first = d.lend(list)
+            if is_lost {
+                d.destroy()
+                went.push(first is .Some && d.submit([first ?? CommandBufferId {}]) is .None)
+            } else {
+                d.take_back(first ?? CommandBufferId {})
+                let second = d.lend(list)
+                went.push(first is .Some && first == second)
+                d.take_back(second ?? CommandBufferId {})
+                // Once is enough.
+                d.take_back(second ?? CommandBufferId {})
+            }
+            let all = buffers_of(d)
+            // Nothing runs, and nobody has a copy any more, so the list lets go of its buffer at once.
+            d.drop_buffer(target)
+            went.push(buffers_of(d) + 1 == all)
+            d.drop_kept(list)
+            went.push(d.take_uncaptured_errors().is_empty())
+            Device.close(move d)
+            Instance.close(move i)
+        }
+        assert went == [true, true, true, true, true, true]
+    } }
+}
+
 test "a thousand frames of a kept list take no memory" {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
         let how = quiet()
