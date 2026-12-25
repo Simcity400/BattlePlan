@@ -1,0 +1,728 @@
+What becomes of each end-to-end test of the Rust app. tools/check-e2e-list.py refuses a test without a line here.
+
+A line: TEST | SURFACE | FATE | BY | STATE, below the file the test stands in. Sections with # are the tests that a pull request adds.
+FATE  path     the Rust test starts the program itself: NEXTEST_BIN_EXE_battleplan points it at ours until the switch, then BY takes over
+      script   the Rust test calls the app's crates, so only a script can ask our program: BY
+      unit     no command reaches what it asks: the comparison of the unit in BY holds it
+      dropped  it asks a part that the Blood version does not have, and BY says why
+BY    SURFACE/CASE is blood/e2e/SURFACE/asks/CASE.json (tools/blood/asks.py), which names the test in "from". SURFACE alone: nobody has written it yet
+STATE not written; written, not yet run against Rust; passes Rust; passes both; - where no script is due
+
+Surfaces: the rows of section 6 of the plan, and the naval simulator of pull request #2060.
+designer-naval
+designer-air
+designer-land
+designer-division
+designer-behaviour
+organisation
+event-popups
+land-combat
+naval-combat
+air-region
+state
+naval-region
+raids
+map-controls
+map-modes
+map-switches
+cards-province
+cards-units
+cards-icons
+cameras
+map-moving
+widgets-tables
+widgets-bars
+widgets-charts
+widgets-shares
+widgets-menus
+windows-battles
+windows-facts
+pages
+shell
+settings
+library
+export
+commands
+data-states
+spoken
+recorder-panel
+setup
+naval-simulator
+
+[acceptance.rs]
+an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state | pages | path | pages | not written
+opening_and_walking_a_recording_stays_under_one_gigabyte | pages | path | pages | not written
+a_storm_times_every_seeded_change_to_its_finished_picture | pages | path | pages | not written
+a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given | shell | path | shell | not written
+a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing | shell | path | shell | not written
+closing_a_recording_releases_its_reader | shell | path | shell | not written
+a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close | shell | path | shell | not written
+a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader | shell | path | shell | not written
+with_a_data_folder_given_nothing_is_written_outside_it | shell | path | shell | not written
+a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map_s_own_refusal | export | path | export | not written
+the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job | export | path | export | not written
+an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_left | export | path | export | not written
+an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_settings | export | path | export | not written
+the_export_timeline_zooms_in_to_single_hours_and_trims_at_the_date_it_shows | export | path | export | not written
+the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_without_the_game_s_folders_by_name | export | path | export | not written
+a_widget_whose_family_is_not_built_shows_the_named_body | pages | path | pages | not written
+a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own | shell | path | shell | not written
+a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_only_twice_in_a_row_ends_the_window | shell | unit | A7: what follows a lost or refused surface | -
+a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while | shell | unit | A7: what follows a lost or refused surface | -
+the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one | shell | unit | A7: a new device is never the lost one | -
+a_popped_out_map_stays_open_when_the_graphics_device_is_lost | shell | path | shell | not written
+a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt | shell | path | shell | not written
+a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on | data-states | path | data-states | not written
+in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown | cameras | path | cameras | not written
+a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before_it | cameras | path | cameras | not written
+a_detail_window_covers_the_card_that_stands_where_the_map_is_missing | cameras | path | cameras | not written
+the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control | cameras | path | cameras | not written
+the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_listed | settings | path | settings | not written
+a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine | settings | path | settings | not written
+a_failed_settings_write_shows_the_failure_and_its_retry | settings | path | settings | not written
+the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus | library | path | library | not written
+a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written | library | path | library | not written
+start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it | shell | path | shell | not written
+closing_with_unsaved_writes_goes_through_the_leave_prompt | shell | path | shell | not written
+a_settled_app_draws_nothing_and_an_event_draws_then_settles_again | shell | path | shell | not written
+a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown | pages | path | pages | not written
+a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window_leaves_the_page_alone | shell | path | shell | not written
+the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order | spoken | path | spoken | not written
+file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started | export | path | export | not written
+a_recorded_scrub_position_replays_to_the_same_snapshot | shell | path | shell | not written
+a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved | shell | path | shell | not written
+a_resize_places_every_widget_again_and_keeps_its_reading | pages | path | pages | not written
+pointer_and_keys_reach_the_widget_under_them_through_the_page | pages | path | pages | not written
+a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone_and_esc_closes_its_menu_before_restoring | widgets-menus | path | widgets-menus | not written
+a_failed_layouts_write_shows_the_failure_and_its_retry | pages | path | pages | not written
+a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings | pages | path | pages | not written
+a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_an_amber_dot | shell | path | shell | not written
+a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch | pages | path | pages | not written
+hovering_a_widget_draws_its_tooltip_from_the_data | widgets-charts | path | widgets-charts | not written
+clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment | widgets-charts | path | widgets-charts | not written
+a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is | widgets-charts | path | widgets-charts | not written
+transparency_off_draws_every_glass_surface_solid_and_on_draws_it_frosted | settings | path | settings | not written
+hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_place | widgets-charts | path | widgets-charts | not written
+sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine | pages | path | pages | not written
+edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches_back | pages | path | pages | not written
+discarding_and_resetting_an_edited_layout_ask_first | pages | path | pages | not written
+the_frame_popover_changes_the_title_and_a_reset_offers_its_undo | widgets-menus | path | widgets-menus | not written
+a_view_changes_through_the_popover | widgets-menus | path | widgets-menus | not written
+faction_strength_factory_count_switches_in_place_and_keeps_the_choice | widgets-menus | path | widgets-menus | not written
+a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option | widgets-menus | path | widgets-menus | not written
+the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view | pages | path | pages | not written
+add_widgets_keeps_a_preview_drill_and_adds_a_gallery_view_independently | pages | path | pages | not written
+a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_with_it | widgets-menus | path | widgets-menus | not written
+the_chrome_is_keyboard_operable_with_every_control_named_and_focus_visible | spoken | path | spoken | not written
+without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows | data-states | path | data-states | not written
+snapshot_output_preserves_the_input_recording | shell | path | shell | not written
+script_end_persists_the_last_settings_change | shell | path | shell | not written
+equal_size_and_mtime_keep_campaign_notes_separate | shell | path | shell | not written
+assigned_widget_reads_its_own_campaign | widgets-menus | path | widgets-menus | not written
+a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_page_explains_the_limit | export | path | export | not written
+a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recording_keeps_one_reader | widgets-menus | path | widgets-menus | not written
+compared_widgets_follow_their_campaign_and_player_slot | widgets-menus | path | widgets-menus | not written
+a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor | widgets-menus | path | widgets-menus | not written
+the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it | library | path | library | not written
+a_run_whose_last_turns_have_no_surface_ends_cleanly | shell | path | shell | not written
+surface_timeout_preserves_scrub_release | shell | path | shell | not written
+an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub | shell | path | shell | not written
+a_gutter_press_cannot_release_onto_a_widget | shell | path | shell | not written
+widget_release_reaches_the_placement_that_received_the_press | shell | path | shell | not written
+dashboard_delivery_while_in_settings_returns_to_idle | shell | path | shell | not written
+random_user_sequences_end_settled_with_every_document_as_the_app_holds_it | shell | path | shell | not written
+in_edit_mode_the_wheel_over_a_widget_scrolls_the_page | pages | path | pages | not written
+a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer | pages | path | pages | not written
+a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels | pages | path | pages | not written
+dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row | pages | path | pages | not written
+the_entire_widget_header_drags_and_its_buttons_still_take_clicks | pages | path | pages | not written
+editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum | pages | path | pages | not written
+the_first_widget_and_its_settings_actions_have_a_complete_focus_ring | widgets-menus | path | widgets-menus | not written
+a_title_typed_in_the_popover_over_several_frames_takes | widgets-menus | path | widgets-menus | not written
+settings_presses_during_edit_mode_reach_the_settings_page | shell | path | shell | not written
+notices_wait_behind_a_top_bar_icon_and_list_in_its_popover | shell | path | shell | not written
+in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows | pages | path | pages | not written
+a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and_each_refusal | pages | path | pages | not written
+themes_import_export_and_images_store_with_every_failure_named | settings | path | settings | not written
+an_unreadable_theme_imports_previews_and_saves_as_it_was_set | settings | path | settings | not written
+every_theme_a_user_can_set_is_drawn_in_its_own_colours_glass_and_opacity | settings | script | settings | not written
+the_header_country_is_picked_from_the_recordings_countries_with_its_name | shell | path | shell | not written
+diagnostics_shows_what_the_app_knows_and_copies_the_snapshot | shell | path | shell | not written
+construction_log_gaps_are_only_in_shown_and_copied_diagnostics | shell | path | shell | not written
+a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there | shell | path | shell | not written
+a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else | settings | path | settings | not written
+a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why | settings | path | settings | not written
+a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name | shell | path | shell | not written
+every_widget_on_overview | pages | path | pages | not written
+every_widget_on_politics | pages | path | pages | not written
+every_widget_on_diplomacy | pages | path | pages | not written
+every_widget_on_economy | pages | path | pages | not written
+every_widget_on_research | pages | path | pages | not written
+every_widget_on_army | pages | path | pages | not written
+every_widget_on_air | pages | path | pages | not written
+every_widget_on_navy | pages | path | pages | not written
+every_widget_on_occupation | pages | path | pages | not written
+every_widget_on_intelligence | pages | path | pages | not written
+every_category_has_a_widget_test_and_the_saved_layout_exercises_all_views | pages | unit | tools/check-e2e.py: the widget scripts name every view | -
+a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next | pages | path | pages | not written
+country_overview_follows_the_header_and_compares_equipment_losses_in_ic | pages | path | pages | not written
+politics_upgrades_only_the_original_layout_and_tracks_the_selected_country | pages | path | pages | not written
+diplomacy_moves_trade_flows_for_both_original_event_feed_layouts | pages | path | pages | not written
+air_reorders_only_the_original_layout_and_keeps_air_filters | pages | path | pages | not written
+navy_reorders_only_the_original_layout | pages | path | pages | not written
+occupation_upgrades_untouched_layouts_and_follows_the_selected_country | pages | path | pages | not written
+intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter | pages | path | pages | not written
+research_moves_only_on_untouched_pages | pages | path | pages | not written
+country_event_cards_and_loss_measures_upgrade_only_untouched_pages | pages | path | pages | not written
+rings_default_to_direct_labels_and_keep_custom_legends | widgets-shares | path | widgets-shares | not written
+only_an_untouched_country_overview_adopts_the_new_production_rows | pages | path | pages | not written
+an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview | pages | path | pages | not written
+upgrading_the_three_column_layout_replaces_only_unedited_defaults | pages | path | pages | not written
+a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left | shell | path | shell | not written
+play_at_the_end_of_a_campaign_starts_it_over | shell | path | shell | not written
+the_page_shortcuts_walk_the_map_and_every_page_and_wrap | shell | path | shell | not written
+opening_a_recording_leaves_a_protected_cache_tree_untouched | shell | path | shell | not written
+a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable | shell | path | shell | not written
+a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so | shell | path | shell | not written
+a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes | shell | path | shell | not written
+a_blocked_folder_identity_check_does_not_stop_the_next_input_turn | shell | path | shell | not written
+a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames | shell | path | shell | not written
+the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read | settings | path | settings | not written
+output_aliases_preserve_the_open_recording_and_protected_folders | export | path | export | not written
+pending_exports_respect_saved_and_newly_selected_protected_folders | export | path | export | not written
+a_failed_theme_export_preserves_the_previous_file | export | path | export | not written
+stopping_a_dispatched_export_before_it_runs_preserves_the_destination | export | path | export | not written
+a_second_instance_on_a_data_folder_in_use_is_refused_by_name | shell | path | shell | not written
+the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar | shell | path | shell | not written
+the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable | shell | script | shell | not written
+a_narrow_window_draws_the_transport_without_a_panic | shell | path | shell | not written
+close_finishes_with_a_named_error_when_a_save_never_replies | shell | path | shell | not written
+a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends | shell | path | shell | not written
+a_read_that_never_replies_neither_holds_up_closing_nor_makes_it_a_failure | shell | path | shell | not written
+native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn | shell | path | shell | not written
+driver_failure_preserves_the_latest_edit_in_both_modes | shell | path | shell | not written
+an_unconfirmed_document_save_is_reported | shell | path | shell | not written
+script_exit_reports_the_final_save_failure_and_drains_after_output_errors | shell | path | shell | not written
+windowed_until_reports_a_missing_label_at_its_frame_limit | shell | path | shell | not written
+windowed_until_does_not_spend_its_frame_budget_on_idle_iterations | shell | path | shell | not written
+a_hidden_expired_deadline_returns_to_idle | shell | path | shell | not written
+copying_diagnostics_twice_does_not_embed_the_first_copy | shell | path | shell | not written
+diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it | shell | path | shell | not written
+the_appearance_page_offers_no_control_whose_value_nothing_reads | settings | path | settings | not written
+appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion | settings | unit | A3: every control of the page is read by something | -
+default_surfaces_rise_from_the_page_and_choice_labels_read_on_every_preset | settings | unit | D1: contrast of the built-in looks | -
+light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop | settings | unit | D1: contrast of the built-in looks | -
+chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground | settings | unit | D1: contrast of the built-in looks | -
+sidebar_fill_follows_the_configured_chrome_material | settings | unit | D1: contrast of the built-in looks | -
+oversized_imports_fail_without_buffering_the_whole_file | settings | path | settings | not written
+damaged_image_data_and_missing_restored_backdrops_are_reported | settings | path | settings | not written
+reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome | settings | path | settings | not written
+a_widget_with_selected_country_tags_excludes_other_countries | widgets-menus | path | widgets-menus | not written
+the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped | settings | path | settings | not written
+reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag | shell | path | shell | not written
+renaming_an_open_recording_repoints_subsequent_disk_reads | library | path | library | not written
+replacing_a_recording_during_open_cannot_mix_two_campaigns | library | path | library | not written
+losing_the_surface_or_leaving_the_window_finishes_pointer_capture | shell | path | shell | not written
+all_buttons_in_a_captured_widget_gesture_keep_the_same_owner | shell | path | shell | not written
+typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus | shell | path | shell | not written
+shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus | shell | path | shell | not written
+motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget | pages | path | pages | not written
+a_widget_drop_uses_the_position_of_the_release_event | pages | path | pages | not written
+a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch | shell | path | shell | not written
+a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither | shell | path | shell | not written
+native_clicks_hit_the_drawn_control_at_a_larger_interface_scale | shell | path | shell | not written
+appearance_controls_include_a_checkbox_before_the_themes_heading | settings | script | settings | not written
+a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement | shell | path | shell | not written
+shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations | shell | path | shell | not written
+shared_config_with_separate_caches_excludes_a_second_document_writer | shell | path | shell | not written
+publishing_output_cannot_replace_the_active_instance_lock | shell | path | shell | not written
+retrying_the_recreated_library_root_restores_recursive_notifications | shell | path | shell | not written
+replace_on_open_preserves_an_unopened_capture_in_the_default_profile | library | path | library | not written
+idle_time_before_close_does_not_expire_a_new_save_deadline | shell | path | shell | not written
+choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name | widgets-menus | path | widgets-menus | not written
+the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column | widgets-tables | path | widgets-tables | not written
+the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put | widgets-menus | path | widgets-menus | not written
+a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale | widgets-menus | path | widgets-menus | not written
+a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent | settings | path | settings | not written
+ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both | widgets-menus | path | widgets-menus | not written
+tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c | widgets-tables | path | widgets-tables | not written
+copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples | shell | path | shell | not written
+a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it | shell | path | shell | not written
+one_click_in_the_library_shows_the_campaign_clicked | library | path | library | not written
+a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own | library | path | library | not written
+closing_settings_returns_to_the_page_it_was_opened_over | shell | path | shell | not written
+a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart | widgets-menus | path | widgets-menus | not written
+the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country | shell | path | shell | not written
+adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus | widgets-menus | path | widgets-menus | not written
+a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open | widgets-menus | path | widgets-menus | not written
+the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates | widgets-menus | path | widgets-menus | not written
+first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders | library | path | library | not written
+first_run_opening_a_replay_directly_dismisses_the_checklist | library | path | library | not written
+the_shared_update_channel_wins_over_local_settings_and_changes_only_when_chosen | settings | path | settings | not written
+settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section | settings | path | settings | not written
+settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part | settings | path | settings | not written
+the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up | settings | path | settings | not written
+settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses | settings | path | settings | not written
+empty_analytics_page_shows_empty_state_and_opens_widget_picker | pages | path | pages | not written
+the_program_is_a_gui_subsystem_binary | shell | path | shell | not written
+help_and_a_bad_argument_reach_a_pipe_with_their_exit_status | commands | path | commands | not written
+console_parent_stand_in | commands | dropped | no test: the console program that help_a_bad_argument_and_data_reach_the_console starts | -
+help_a_bad_argument_and_data_reach_the_console_they_were_started_from | commands | path | commands | not written
+a_data_argument_that_is_not_unicode_is_refused_by_name | commands | path | commands | not written
+data_output_into_a_closed_pipe_ends_without_a_panic | commands | path | commands | not written
+a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | path | shell | not written
+a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell | not written
+a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell | not written
+the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed | spoken | unit | X2: the tree a screen reader is told | -
+a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan | spoken | path | spoken | not written
+a_profile_held_without_an_endpoint_refuses_by_name | shell | path | shell | not written
+highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset | settings | path | settings | not written
+countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept | settings | path | settings | not written
+a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header | widgets-menus | path | widgets-menus | not written
+a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes | widgets-menus | path | widgets-menus | not written
+the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads_it_first | widgets-tables | path | widgets-tables | not written
+what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start | shell | path | shell | not written
+the_graphics_driver_is_given_a_shader_folder_that_exists | shell | path | shell | not written
+a_frame_thread_that_panics_ends_with_its_reason | shell | unit | A7: how the program ends | -
+focus_is_never_told_to_a_screen_reader_for_an_element_it_was_not_told_about | spoken | unit | X2: the tree a screen reader is told | -
+
+[agent_changes.rs]
+every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed | settings | path | settings | not written
+a_page_is_made_filled_arranged_copied_ordered_and_deleted | pages | path | pages | not written
+a_widget_compares_another_campaign_and_goes_back_to_the_one_shown | widgets-menus | path | widgets-menus | not written
+a_recording_is_renamed_and_its_flag_is_set | library | path | library | not written
+a_file_window_never_opens_and_takes_the_file_it_is_given | settings | path | settings | not written
+the_map_is_framed_read_and_moved_by_hand | map-controls | path | map-controls | not written
+a_reply_waits_until_the_window_it_opened_is_filled | windows-facts | path | windows-facts | not written
+a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was | commands | path | commands | not written
+everything_the_app_does_names_the_command_that_does_it | commands | path | commands | not written
+everything_that_takes_a_click_has_a_name_an_agent_can_find | spoken | path | spoken | not written
+
+[agent_cli.rs]
+a_build_for_tests_never_takes_the_users_own_folders | commands | path | commands | not written
+dev_commands_reports_hotjoin_evidence_without_changing_player_rates | commands | path | commands | not written
+campaign_clock_and_changes_follow_the_selected_history_across_a_reload | commands | path | commands | not written
+reloaded_totals_need_evidence_for_each_measurement | commands | path | commands | not written
+power_spending_checks_the_saved_hour_and_the_pause_independently | commands | path | commands | not written
+a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back | commands | path | commands | not written
+a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer | commands | path | commands | not written
+a_headless_wait_advances_the_clock_once_including_a_fractional_frame | commands | path | commands | not written
+every_command_answers_its_help_and_the_schema_lists_it | commands | path | commands | not written
+the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope | commands | path | commands | not written
+kept_session_output_survives_reuse_until_explicit_cleanup | commands | path | commands | not written
+a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself | commands | path | commands | not written
+widget_requests_stay_on_their_named_page | commands | path | commands | not written
+compact_state_tracks_detail_windows_as_they_open_stack_and_close | commands | path | commands | not written
+only_a_published_ui_listing_refreshes_stale_refs | commands | path | commands | not written
+scrolling_past_the_end_of_the_ui_leaves_the_session_usable | commands | path | commands | not written
+a_session_takes_its_name_while_the_one_that_had_it_is_still_ending | commands | unit | G2: a name of a session on Linux | -
+scaled_dashboard_targets_and_crops_match_the_visible_widget | commands | path | commands | not written
+invalid_shot_regions_are_refused_before_resizing_the_image | commands | path | commands | not written
+a_data_export_protects_both_the_session_and_the_callers_folders | commands | path | commands | not written
+analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_actual_replacements | commands | path | commands | not written
+a_session_render_uses_its_own_pages_even_with_a_different_caller_profile | commands | path | commands | not written
+a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets | commands | path | commands | not written
+a_size_limited_export_reports_the_dimensions_encoded_in_the_file | commands | path | commands | not written
+app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours | commands | path | commands | not written
+app_open_checks_only_its_requested_recording_and_retries_a_repaired_file | commands | path | commands | not written
+a_crashed_session_is_listed_gone_and_cleaned_by_stop | commands | path | commands | not written
+headless_widget_switches_restore_the_title_and_skip_settling | commands | path | commands | not written
+playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends | commands | path | commands | not written
+dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size | commands | path | commands | not written
+
+[agent_contract.rs]
+every_stable_command_argument_and_error_is_exercised_by_name | commands | unit | tools/check-e2e.py: the scripts name every stable command, argument and error | -
+every_example_parses_and_every_reply_field_has_a_schema | commands | unit | G2: every example parses, and a field that no schema names is refused | -
+help_and_version_answer_for_groups_and_name_what_they_do_not_know | commands | path | commands | not written
+arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs | commands | path | commands | not written
+the_library_and_a_recording_describe_themselves | commands | path | commands | not written
+a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found | commands | path | commands | not written
+a_log_says_how_many_occurrences_it_holds_back_and_how_to_see_them | commands | unit | A6: what a log holds back | -
+files_are_written_where_asked_and_never_over_what_must_not_change | commands | path | commands | not written
+a_failed_open_leaves_the_recording_hour_and_page_as_they_were | commands | path | commands | not written
+pointer_and_key_commands_say_when_they_reach_nothing | commands | path | commands | not written
+a_click_on_bare_text_and_a_title_two_widgets_share_are_refused | commands | path | commands | not written
+typed_text_reaches_the_field_that_was_clicked | commands | path | commands | not written
+a_session_that_dies_mid_command_says_so_and_the_next_default_says_it_is_new | commands | path | commands | not written
+the_window_is_leased_to_one_agent_and_stop_ends_it | commands | path | commands | not written
+recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing | commands | path | commands | not written
+the_mcp_server_survives_malformed_input_and_says_what_was_wrong | commands | path | commands | not written
+every_mcp_tool_describes_every_argument_and_advises_in_its_own_words | commands | path | commands | not written
+every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak | commands | path | commands | not written
+a_tool_that_writes_a_file_just_writes_it | commands | path | commands | not written
+a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate | commands | path | commands | not written
+
+[aircraft_picker.rs]
+aircraft_picker_popover_filters_selects_and_reports_missing_art | cameras | script | cameras | not written
+load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh_geometry | cameras | unit | C5: the catalogue of aircraft without their meshes | -
+
+[battle_surface.rs]
+battle_surface_windows_play_pause_hit_test_and_report_cost | windows-battles | script | windows-battles | not written
+
+[battle_windows.rs]
+battle_progress_uses_each_divisions_organisation_and_names_a_missing_participant | windows-battles | unit | F4: how far a battle is | -
+an_unnamed_design_takes_its_makers_name_for_the_type | windows-battles | script | windows-battles | not written
+a_battle_chart_marks_whole_numbers | windows-battles | script | windows-battles | not written
+battle_windows_cover_land_naval_sinking_hover_retry_and_fade | windows-battles | script | windows-battles | not written
+
+[camera_mode.rs]
+occupation_starts_in_resistance_mode_and_keeps_the_campaign_map_choice_separate | map-modes | script | map-modes | not written
+closing_a_menu_releases_focus_and_reopening_reverses_the_fade | cameras | script | cameras | not written
+camera_mode_focus_recapture_full_screen_and_pop_out_controls | cameras | script | cameras | not written
+map_settings_popover_playback_strip_loading_and_chrome_cache | cameras | script | cameras | not written
+
+[commander_dossier.rs]
+commander_dossiers_follow_promotions_commands_and_experience_across_loads_and_gaps | windows-facts | script | windows-facts | not written
+commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer | windows-facts | script | windows-facts | not written
+
+[compaction_follower.rs]
+a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact | data-states | script | data-states | not written
+
+[data_cli.rs]
+the_program_reads_a_recorded_table_as_json_and_csv | commands | path | commands | not written
+recordings_read_in_turn_from_one_data_folder_keep_their_own_names | commands | path | commands | not written
+
+[datasets_sweep.rs]
+pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes | commands | unit | F6: changes of the clock | -
+every_dataset_answers_and_answers_the_same_as_last_time | commands | path | commands | not written
+every_dataset_form_is_declared_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+every_form_group_and_version_is_the_same_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed | commands | path | commands | not written
+an_answer_kept_from_hour_to_hour_is_a_new_answer_whichever_column_changed | commands | unit | F1: an answer after any of its columns changed | -
+a_war_led_by_the_players_subject_is_named_as_an_allys_war_at_every_hour_it_is_a_subject | commands | unit | F9: a war that a subject leads | -
+
+[detail_host.rs]
+game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change | designer-behaviour | script | designer-behaviour | not written
+detail_host_windows_hit_test_scroll_clip_report_cost_and_activate | designer-behaviour | script | designer-behaviour | not written
+
+[export_capture.rs]
+composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_records_4k_charges | export | unit | G3: the picture on the screen and the one in the film | -
+held_mapping_cancelled_on_4k_target_accepts_zero_frames_and_releases_charge_on_retirement | export | unit | G3: the picture on the screen and the one in the film | -
+clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_marks_and_skip_offscreen_tiles | export | unit | G3: the picture on the screen and the one in the film | -
+an_export_page_renderer_draws_heat_cells_on_either_colour_ramp | export | unit | G3: the picture on the screen and the one in the film | -
+draw_layout_validates_letterbox_viewport_and_pixel_clip_projection | export | unit | G3: the picture on the screen and the one in the film | -
+windows_and_map_passes_draw_in_list_order_inside_their_clips_and_detached_windows_stay_out_of_the_page_pass | export | unit | G3: the picture on the screen and the one in the film | -
+a_chrome_layer_anywhere_but_last_or_a_late_backdrop_is_refused_by_name | export | unit | G3: the picture on the screen and the one in the film | -
+two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_and_through_the_headless_capture | export | unit | G3: the picture on the screen and the one in the film | -
+
+[export_dashboard.rs]
+a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hours_10_and_10_5 | export | unit | G3: no frame before it is whole | -
+a_wrong_revision_line_or_generation_and_a_failed_next_projection_are_rejected | export | unit | G3: no frame before it is whole | -
+settled_pixels_and_named_missing_states_are_equal_across_two_runs | export | unit | G3: no frame before it is whole | -
+
+[export_job.rs]
+child_role_entry | export | dropped | no test: the encoder that the export tests start as a program of their own | -
+an_export_never_says_when_counting_began | export | unit | G3: frames, hours and memory of a job | -
+two_pages_with_the_same_placement_number_resolve_distinctly | export | unit | G3: frames, hours and memory of a job | -
+the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39 | export | script | export | not written
+a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_touches_no_existing_bytes | export | script | export | not written
+a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_reader | export | unit | G3: frames, hours and memory of a job | -
+an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup | data-states | script | data-states | not written
+a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken | export | script | export | not written
+a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_starts_an_encoder | export | script | export | not written
+a_2160p_page_video_through_media_foundation_peaks_within_what_its_admission_counts | export | unit | G3: frames, hours and memory of a job | -
+a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_the_same_keys | export | unit | G3: frames, hours and memory of a job | -
+a_preview_shows_the_exact_hour_asked_for_when_the_video_steps_over_it | export | unit | G3: frames, hours and memory of a job | -
+a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes | export | script | export | not written
+a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line | export | script | export | not written
+
+[export_map.rs]
+a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what_it_refuses | export | unit | G3: no frame while the map is not whole | -
+a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade | export | path | export | not written
+a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing_when_it_could | export | path | export | not written
+a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map | export | path | export | not written
+a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame | export | path | export | not written
+a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in | export | path | export | not written
+the_export_preview_zooms_with_the_crop_once_its_map_is_open | export | script | export | not written
+a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does | export | path | export | not written
+
+[export_sinks.rs]
+child_role_entry | export | dropped | no test: the encoder that the export tests start as a program of their own | -
+gpu_bt709_nv12_matches_the_cpu_reference_and_its_row_pitch | export | unit | G3: colours, encoders and what a failure leaves | -
+cancellation_and_injected_disk_failure_preserve_existing_output_and_recording_bytes | export | unit | G3: colours, encoders and what a failure leaves | -
+gpu_nv12_frames_encode_through_an_owned_encoder_and_publish_over_the_existing_file | export | unit | G3: colours, encoders and what a failure leaves | -
+cancelling_a_running_encode_preserves_the_existing_output | export | unit | G3: colours, encoders and what a failure leaves | -
+uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation | export | unit | G3: colours, encoders and what a failure leaves | -
+a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one_repeats_its_first_frame | export | unit | X8: a loop as WebP | -
+
+[fact_windows.rs]
+a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_engagement_and_ships | windows-facts | script | windows-facts | not written
+a_faction_window_dates_its_members_by_the_day_and_keeps_former_members_apart | windows-facts | script | windows-facts | not written
+
+[form_rows.rs]
+a_points_form_kept_by_row_shows_at_every_hour_exactly_the_rows_its_stored_form_shows_and_a_key_prefix_finds_exactly_its_rows | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_dashboard_answer_asked_for_the_rows_under_a_key_prefix_is_made_from_the_rows_file_and_shows_exactly_those_rows_of_the_whole_answer | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_dashboard_answer_stepped_from_another_hour_of_a_finished_recording_is_the_answer_read_afresh_and_no_fold_starts_over_to_make_it | commands | unit | F1: an answer from another hour, and one country out of a table | -
+one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_beside_it_being_made_or_already_held | commands | unit | F1: an answer from another hour, and one country out of a table | -
+
+[game_clock.rs]
+every_hour_of_a_day_reads_as_the_games_top_bar_clock_with_the_last_hour_as_24_00_on_the_same_day | commands | unit | B1: the game's clock | -
+
+[identity.rs]
+a_row_that_moves_keeps_its_node_id_so_an_activation_reaches_it_and_not_the_row_now_in_its_place | spoken | unit | X2: nodes and what is done to them | -
+an_activation_of_a_node_published_from_a_page_that_has_changed_since_is_refused | spoken | unit | X2: nodes and what is done to them | -
+a_fully_clipped_row_has_no_node_and_its_visible_child_moves_up_to_the_widget | spoken | unit | X2: nodes and what is done to them | -
+every_actionable_role_offers_click_and_focus_and_focus_moves_to_the_widget | spoken | unit | X2: nodes and what is done to them | -
+the_map_viewers_tree_is_grafted_under_the_map_region_and_its_actions_go_back_to_the_viewer | spoken | unit | A7: the map's nodes below its region | -
+
+[live_charts.rs]
+a_stockpile_chart_says_at_every_hour_what_its_table_says | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+a_stockpile_chart_shows_an_amount_that_changes_where_its_hourly_points_begin | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+two_countries_stockpile_charts_are_kept_on_disk_apart | widgets-charts | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_chart_read_over_a_range_says_at_every_hour_what_it_says_for_that_hour_alone | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+the_sides_of_a_war_change_at_the_hour_it_ends_though_nothing_else_moves | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+what_factories_made_in_a_day_is_not_said_from_a_running_total_that_is_itself_incomplete | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+a_figure_shown_in_spite_of_missing_hours_is_the_true_one | widgets-charts | unit | F1: a chart over a range against every hour alone | -
+
+[map_sweep.rs]
+the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time | map-modes | path | map-modes | not written
+land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours | map-modes | path | map-modes | not written
+leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_as_it_stood | cameras | path | cameras | not written
+a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users | commands | path | commands | not written
+map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing | cameras | path | cameras | not written
+a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map | cameras | path | cameras | not written
+a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends | cameras | path | cameras | not written
+a_map_opened_while_time_plays_shows_a_picture_before_it_stops | cameras | path | cameras | not written
+the_open_map_stays_when_the_analytics_finish | cameras | path | cameras | not written
+closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window | cameras | path | cameras | not written
+a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work | cameras | path | cameras | not written
+
+[mod_stack.rs]
+a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_and_needs_no_installation_to_do_so | data-states | path | data-states | not written
+the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached | data-states | path | data-states | not written
+a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone | data-states | path | data-states | not written
+one_running_server_notices_a_mod_that_goes_comes_back_and_is_edited | data-states | path | data-states | not written
+what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back | data-states | path | data-states | not written
+a_file_that_another_program_holds_for_a_moment_leaves_no_result_that_stays | data-states | path | data-states | not written
+choosing_the_game_folder_shows_what_a_campaign_opened_with_it_shows_even_when_an_export_comes_between | data-states | path | data-states | not written
+the_header_names_a_country_again_once_the_game_is_back | data-states | unit | H2: names and pictures after the game's folder changed | -
+a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomplete_among_the_complete_results | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_after_that | data-states | unit | H2: names and pictures after the game's folder changed | -
+what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_opened_again | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_dataset_that_says_it_reads_no_content_is_not_handed_any | data-states | unit | F1: a dataset that reads no content gets none | -
+a_design_shows_a_picture_that_only_the_installed_game_holds | data-states | path | data-states | not written
+content_read_again_is_refused_only_when_its_files_changed | data-states | unit | C1: a file that changed under a mount | -
+a_mod_file_changed_behind_the_same_size_and_date_is_noticed | data-states | unit | C1: a file that changed under a mount | -
+a_second_load_names_the_files_a_visual_mod_supplied_like_the_first | data-states | unit | C1: a file that changed under a mount | -
+a_file_still_being_written_is_never_read_as_the_file_it_was | data-states | unit | C1: a file that changed under a mount | -
+a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now | data-states | unit | C1: a file that changed under a mount | -
+campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_nothing_else_does | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+two_installations_keep_what_the_other_one_uses | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+nothing_is_saved_or_read_without_the_lock | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+nothing_is_removed_where_a_link_leads_elsewhere | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaign_finds | data-states | path | data-states | not written
+layers_of_no_recording_keep_one_file_that_the_next_one_replaces | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+a_load_saves_nothing_until_its_end_has_stood | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_load_is_kept | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
+a_load_that_takes_the_files_as_they_stand_reads_what_is_there_and_saves_nothing | data-states | unit | C1: a file that changed under a mount | -
+a_campaign_that_stays_open_reads_the_files_updated_under_it | data-states | unit | H2: names and pictures after the game's folder changed | -
+a_file_with_an_impossible_date_leaves_its_mod_mounted | data-states | unit | C1: a file that changed under a mount | -
+
+[recording_lifecycle.rs]
+a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_recording_answers_as_if_it_never_stopped | data-states | path | data-states | not written
+a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized | data-states | path | data-states | not written
+a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers_to_every_whole_hour_and_names_the_stop | data-states | path | data-states | not written
+a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_the_name_it_was_given | recorder-panel | unit | Q5: where a recording is published | -
+a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_left_alone | data-states | path | data-states | not written
+discarding_what_is_unsaved_takes_along_what_already_waited_before_the_session | recorder-panel | unit | Q5: where a recording is published | -
+a_recording_that_is_opened_again_after_a_failed_journal_is_the_moved_one_but_not_a_deleted_one | recorder-panel | unit | Q5: where a recording is published | -
+a_recording_tightened_after_play_answers_as_it_did_before | data-states | unit | Q4: the same answers after tightening | -
+closing_a_campaign_while_it_is_derived_keeps_what_was_shown_and_a_cut_file_is_never_believed | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_page_that_changes_takes_its_form_out_of_a_running_dataset_even_with_one_processor | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_dataset_shown_before_its_file_has_a_name_reads_the_same_when_more_arrive_and_when_opened_again | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_recording_that_carries_analytics_still_answers_across_a_reload_when_more_are_attached | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+a_dataset_whose_file_cannot_be_kept_is_still_shown_and_costs_no_other | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_what_reads_it | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
+packed_log_blocks_from_one_table_keep_distinct_cached_rows | data-states | unit | R5: packed blocks of a log | -
+dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seeks | data-states | unit | R3: rows of bytes over edits and seeks | -
+a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_and_leaves_nothing_behind | recorder-panel | path | recorder-panel | not written
+hours_nobody_decided_on_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them | data-states | path | data-states | not written
+a_second_copy_of_a_module_is_never_taken_for_the_one_in_use | recorder-panel | unit | B1: a module in the game's process | -
+a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_later_start_too | recorder-panel | path | recorder-panel | not written
+after_a_refusal_auto_save_leaves_a_recording_alone_that_the_session_has_no_hours_of | recorder-panel | unit | Q1: what is saved by itself after a refusal; the test plays the recorder in its own process | -
+the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause | recorder-panel | unit | B1: a module in the game's process | -
+
+[shutdown.rs]
+dirty_state_prompt_queued_event_and_uncommitted_write_never_produce_y_on_control_pipe | shell | unit | A7: closing for setup and at the end of a session of Windows | -
+a_timed_out_setup_close_leaves_the_app_running_when_the_frame_resumes | shell | unit | A7: closing for setup and at the end of a session of Windows | -
+setup_close_saves_the_playhead_and_can_be_retried_when_it_is_saved | shell | unit | A7: closing for setup and at the end of a session of Windows | -
+clean_state_returns_idle_then_commits_exit_on_close_and_acknowledges_repeat_close | shell | unit | A7: closing for setup and at the end of a session of Windows | -
+update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on_failed_restart | setup | unit | A7: a restart to update | -
+dirty_restart_prompts_user_and_only_installs_after_explicit_discard | setup | unit | A7: a restart to update | -
+a_restart_to_update_asks_first_and_then_waits_until_a_chosen_folder_is_saved_and_a_campaign_flag_is_changed | setup | unit | A7: a restart to update | -
+a_restart_to_update_goes_back_to_the_app_when_something_fails_or_takes_too_long | setup | unit | A7: a restart to update | -
+shared_channel_preference_writes_through_admitted_exit_and_refuses_after_seal | setup | unit | G2: channel and builds of developers | -
+windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession | shell | unit | A7: closing for setup and at the end of a session of Windows | -
+development_builds_explain_disabled_updates_by_name | setup | unit | G2: channel and builds of developers | -
+
+[special_project_window.rs]
+a_special_project_window_reads_once_through_its_own_reader_opens_technology_and_entity_windows_inside_it_and_each_closes_leaving_no_interest | windows-facts | script | windows-facts | not written
+
+[truncated_hour.rs]
+the_map_draws_an_hour_whose_country_links_are_truncated_and_names_the_table | data-states | path | data-states | not written
+the_map_close_enough_for_unit_models_draws_an_hour_whose_country_links_are_truncated | data-states | path | data-states | not written
+the_map_settles_on_each_of_two_hours_without_country_links_while_a_province_changes_hands | data-states | path | data-states | not written
+
+[unrecognised_build.rs]
+a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_state_templates_and_without_scripts_or_raids | data-states | path | data-states | not written
+a_build_whose_keyword_table_does_not_verify_refuses_the_map_by_that_table | data-states | path | data-states | not written
+a_build_whose_auxiliary_tables_do_not_verify_loads_the_map_without_its_equipment_database | data-states | path | data-states | not written
+a_build_whose_variable_names_do_not_verify_loads_the_map | data-states | path | data-states | not written
+an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_nothing | data-states | path | data-states | not written
+a_recording_without_executable_tables_refuses_the_map_by_the_keyword_table | data-states | path | data-states | not written
+
+[widgets_sweep.rs]
+playback_time_charts_and_rings_accept_their_legend_selection | widgets-charts | script | widgets-charts | not written
+a_legend_shows_only_when_the_end_labels_do_not_name_the_lines | widgets-charts | script | widgets-charts | not written
+pictured_lines_drop_their_names_only_when_too_many_to_label | widgets-charts | script | widgets-charts | not written
+compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry | widgets-charts | script | widgets-charts | not written
+chart_icons_stay_with_their_legend_labels_readings_and_hover_values | widgets-charts | script | widgets-charts | not written
+a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest | widgets-charts | script | widgets-charts | not written
+a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short | widgets-tables | script | widgets-tables | not written
+a_table_hides_a_date_before_it_cuts_the_equipment_named_between_two_countries | widgets-tables | script | widgets-tables | not written
+chart_end_labels_draw_the_name_and_number_on_one_baseline | widgets-charts | script | widgets-charts | not written
+playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie | widgets-charts | script | widgets-charts | not written
+expanded_ring_uses_the_height_and_keeps_small_shares_selectable | widgets-shares | script | widgets-shares | not written
+expanded_ring_labels_and_slices_work_without_a_list | widgets-shares | script | widgets-shares | not written
+expanded_ring_filters_children_and_keeps_restoration_available_at_zero | widgets-shares | script | widgets-shares | not written
+civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts | widgets-shares | script | widgets-shares | not written
+civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads | widgets-shares | script | widgets-shares | not written
+air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded | widgets-shares | script | widgets-shares | not written
+military_factory_ring_uses_recorded_ic_when_one_domain_is_missing | widgets-shares | script | widgets-shares | not written
+a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals | widgets-shares | script | widgets-shares | not written
+equipment_losses_keep_ring_shares_when_a_merge_credits_equipment | widgets-shares | script | widgets-shares | not written
+expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill | widgets-shares | script | widgets-shares | not written
+drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories | widgets-shares | script | widgets-shares | not written
+army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_year | widgets-shares | script | widgets-shares | not written
+yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals | widgets-shares | script | widgets-shares | not written
+drilled_headers_months_use_a_fresh_scale_for_each_selected_year | widgets-shares | script | widgets-shares | not written
+expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place | widgets-shares | script | widgets-shares | not written
+hovering_a_ring_slice_opens_a_card_only_for_what_the_ring_does_not_show | widgets-shares | script | widgets-shares | not written
+a_ring_slices_card_stays_out_of_the_middle_of_the_ring_and_in_the_window | widgets-shares | script | widgets-shares | not written
+expanded_ring_restores_its_scale_after_a_dense_drill_down | widgets-shares | script | widgets-shares | not written
+drilled_headers_keep_the_measure_readable_when_it_fits | widgets-shares | script | widgets-shares | not written
+one_country_production_counts_new_units_and_separates_rework_costs | widgets-shares | script | widgets-shares | not written
+ships_outside_the_named_groups_are_split_by_their_own_type | widgets-shares | script | widgets-shares | not written
+ship_designs_filters_by_country_and_links_to_the_recorded_ships | widgets-tables | script | widgets-tables | not written
+a_new_agency_is_compared_before_it_has_an_upgrade_or_an_operative | widgets-tables | script | widgets-tables | not written
+equipment_losses_keep_factory_and_dockyard_costs_separate | widgets-shares | script | widgets-shares | not written
+equipment_losses_distinguish_an_unread_interval_from_zero | widgets-shares | script | widgets-shares | not written
+equipment_losses_keep_ship_pins_and_incomplete_naval_totals | widgets-shares | script | widgets-shares | not written
+equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs | widgets-shares | script | widgets-shares | not written
+occupation_race_keeps_both_legend_targets_when_measures_are_hidden | widgets-charts | script | widgets-charts | not written
+trend_hover_keeps_equal_state_counts_with_their_own_percentages | widgets-charts | script | widgets-charts | not written
+lend_lease_labels_completed_equipment_once_and_preserves_active_rates | widgets-bars | script | widgets-bars | not written
+a_ship_lost_without_a_battle_opens_none_and_a_long_name_leaves_room_for_the_flags | widgets-tables | script | widgets-tables | not written
+naval_battles_rank_combined_ic_before_paging_and_keep_results_in_the_expanded_table | widgets-tables | script | widgets-tables | not written
+battle_hovers_keep_both_sides_and_only_show_distinct_times | widgets-tables | script | widgets-tables | not written
+division_template_rules_are_opt_in_even_when_expanded | widgets-tables | script | widgets-tables | not written
+division_counters_use_the_media_slot_and_clear_the_name_and_row_edges | widgets-tables | script | widgets-tables | not written
+trait_dates_are_specific_to_the_icon_column | widgets-tables | script | widgets-tables | not written
+compact_hovers_keep_skill_art_and_colour_only_directional_figures | widgets-tables | script | widgets-tables | not written
+expanded_clock_groups_the_readings_and_restores_the_custom_scale | widgets-bars | script | widgets-bars | not written
+active_research_shows_a_separate_bank_for_each_slot_using_the_recorded_limit | widgets-bars | script | widgets-bars | not written
+national_focus_keeps_the_same_track_and_history_while_saving_days | widgets-bars | script | widgets-bars | not written
+active_and_completed_focus_art_survives_narrow_and_expanded_cards | widgets-bars | script | widgets-bars | not written
+expanded_sections_fold_independently_and_reopen_on_the_next_expand | widgets-tables | script | widgets-tables | not written
+expanded_matrix_keeps_the_totals_clear_of_the_rule_and_uses_spare_height | widgets-shares | script | widgets-shares | not written
+expanded_tables_compare_panes_beside_each_other_only_when_all_columns_fit | widgets-tables | script | widgets-tables | not written
+faction_members_leave_room_for_the_timeline_and_keep_role_labels_inside_their_bars | widgets-bars | script | widgets-bars | not written
+template_comparison_pairs_recorded_details_with_exact_differences | widgets-tables | script | widgets-tables | not written
+national_focus_reselects_scripted_art_after_a_leader_change_and_rewind | widgets-tables | script | widgets-tables | not written
+division_template_stats_use_the_composition_country_for_shared_local_battalions | widgets-tables | unit | F4: the values of a template | -
+division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour | designer-behaviour | script | designer-behaviour | not written
+template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats | widgets-tables | script | widgets-tables | not written
+comparison_headers_keep_tools_at_the_trailing_edge | widgets-tables | script | widgets-tables | not written
+trade_resource_icons_fit_beside_the_heading_and_sort_arrow | widgets-tables | script | widgets-tables | not written
+commander_skill_icons_stay_next_to_their_own_values | widgets-tables | script | widgets-tables | not written
+flags_fill_their_slots_when_a_square_sprite_is_cached | widgets-tables | script | widgets-tables | not written
+event_feed_centres_the_event_and_date_independently | widgets-tables | script | widgets-tables | not written
+event_feed_shows_a_single_news_recipient_by_flag_and_name | widgets-tables | script | widgets-tables | not written
+event_feed_groups_both_flags_ahead_of_the_event | widgets-tables | script | widgets-tables | not written
+compact_event_tables_keep_the_picture_and_the_source_and_target_flags | widgets-tables | script | widgets-tables | not written
+table_icons_use_more_of_the_row_without_moving_the_label | widgets-tables | script | widgets-tables | not written
+a_trade_flow_writes_every_figure_of_a_side_the_same_way_and_keeps_its_lower_bounds | widgets-bars | script | widgets-bars | not written
+a_bar_legend_keeps_its_row_height_at_every_width | widgets-bars | script | widgets-bars | not written
+only_widgets_that_draw_flags_offer_country_names | widgets-tables | script | widgets-tables | not written
+an_alliance_that_does_not_fit_drops_whole_names_and_counts_them | widgets-tables | script | widgets-tables | not written
+a_mix_shows_flags_alone_until_it_is_expanded_and_never_cuts_a_figure | widgets-shares | script | widgets-shares | not written
+mosaic_tiles_show_whole_names_or_none | widgets-shares | script | widgets-shares | not written
+a_timeline_detail_drops_whole_parts_before_it_is_cut | widgets-bars | script | widgets-bars | not written
+expanded_factors_start_under_their_section_titles | widgets-tables | script | widgets-tables | not written
+the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance | widgets-tables | script | widgets-tables | not written
+playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through_its_heading | widgets-tables | script | widgets-tables | not written
+playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_values | widgets-tables | script | widgets-tables | not written
+race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line | widgets-charts | script | widgets-charts | not written
+playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes | widgets-bars | script | widgets-bars | not written
+playback_rankings_retarget_during_a_pass_and_settle_on_pause_seek_or_reduced_motion | widgets-bars | script | widgets-bars | not written
+playback_counts_in_place_retargets_and_shows_the_exact_reading_at_rest | widgets-tables | script | widgets-tables | not written
+playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_reduced | widgets-tables | script | widgets-tables | not written
+war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices | widgets-bars | script | widgets-bars | not written
+a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the_names_are_new | widgets-tables | script | widgets-tables | not written
+playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source | widgets-tables | script | widgets-tables | not written
+playback_ring_slices_keep_their_order_as_their_shares_cross | widgets-shares | script | widgets-shares | not written
+every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time | widgets-tables | path | widgets-tables | not written
+
+[#2060 naval_simulator.rs] 50
+a_stronger_fleet_wins_clearly_the_same_way_twice_and_loses_what_its_sunk_ships_cost | naval-simulator | path | naval-simulator | not written
+the_same_fleet_on_both_sides_is_a_fair_fight | naval-simulator | path | naval-simulator | not written
+every_game_setting_typed_back_as_it_is_shown_changes_nothing | naval-simulator | path | naval-simulator | not written
+damage_from_planes_counts_for_the_carrier_and_the_side_that_sent_them | naval-simulator | path | naval-simulator | not written
+advisors_and_country_spirits_count_from_a_start_and_from_a_recording | naval-simulator | path | naval-simulator | not written
+what_a_sea_does_to_every_ship_counts_for_each_of_them | naval-simulator | path | naval-simulator | not written
+crews_learn_while_they_fight | naval-simulator | path | naval-simulator | not written
+a_fleet_short_of_crew_hits_less_often | naval-simulator | path | naval-simulator | not written
+an_admiral_who_levels_up_in_a_long_battle_makes_the_fleet_fight_better | naval-simulator | path | naval-simulator | not written
+a_ships_armour_follows_its_own_admiral_and_not_the_battles_commander | naval-simulator | path | naval-simulator | not written
+an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing | naval-simulator | path | naval-simulator | not written
+an_admiral_new_to_the_fleet_or_over_the_limit_still_holds_the_enemy_and_brings_more_ships_at_once | naval-simulator | path | naval-simulator | not written
+an_admiral_new_to_the_fleet_helps_the_hunt_from_the_hour_they_count | naval-simulator | path | naval-simulator | not written
+the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins | naval-simulator | path | naval-simulator | not written
+medals_headquarters_and_support_ships_each_make_a_fleet_fight_better | naval-simulator | path | naval-simulator | not written
+a_task_force_ordered_out_turns_to_flee_at_that_hour_and_no_other_does | naval-simulator | path | naval-simulator | not written
+a_side_that_disengages_flees_at_once_and_its_ships_on_the_way_go_home | naval-simulator | path | naval-simulator | not written
+ships_recover_until_they_engage_and_tire_when_their_course_leads_away | naval-simulator | path | naval-simulator | not written
+small_wings_strike_together_and_bad_weather_spoils_their_aim | naval-simulator | path | naval-simulator | not written
+wings_in_groups_of_their_own_each_pick_a_target | naval-simulator | path | naval-simulator | not written
+doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price | naval-simulator | path | naval-simulator | not written
+a_spirit_and_a_doctrine_each_improve_the_planes_they_name | naval-simulator | path | naval-simulator | not written
+a_spirit_aimed_at_one_country_counts_only_against_that_country | naval-simulator | path | naval-simulator | not written
+a_side_that_controls_the_sea_saves_some_of_its_ships_from_sinking | naval-simulator | path | naval-simulator | not written
+a_sea_that_slows_a_kind_of_ship_does_not_slow_the_hunt | naval-simulator | path | naval-simulator | not written
+carrier_bonuses_strengthen_strikes_from_carriers_only_and_fighters_over_the_region_stop_them | naval-simulator | path | naval-simulator | not written
+a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_in_the_dark | naval-simulator | path | naval-simulator | not written
+planes_strike_in_the_order_they_entered_the_battle_so_carriers_there_from_the_start_go_first | naval-simulator | path | naval-simulator | not written
+a_raid_that_does_damage_can_make_a_flying_ace_of_one_of_its_pilots | naval-simulator | path | naval-simulator | not written
+at_a_place_on_the_map_an_hour_can_be_partly_dark | naval-simulator | path | naval-simulator | not written
+each_hour_of_the_typical_battle_counts_only_what_is_there | naval-simulator | path | naval-simulator | not written
+whoever_attacks_first_has_the_edge_between_identical_fleets | naval-simulator | path | naval-simulator | not written
+a_mod_that_doubles_gun_damage_changes_the_battle_and_its_new_gun_is_offered | naval-simulator | path | naval-simulator | not written
+without_the_recordings_mods_its_ships_still_fight_and_starting_navies_say_what_is_missing | naval-simulator | path | naval-simulator | not written
+raiders_look_out_for_convoys_once_an_hour_however_many_countries_sail_them | naval-simulator | path | naval-simulator | not written
+raiders_close_in_faster_on_troops_and_faster_still_on_an_invasion_and_catch_all_of_them | naval-simulator | path | naval-simulator | not written
+convoys_taken_away_again_leave_nothing_to_hunt | naval-simulator | path | naval-simulator | not written
+a_weak_patrol_on_low_risk_declines_and_on_always_engage_fights | naval-simulator | path | naval-simulator | not written
+the_search_keeps_to_its_limits_and_its_best_fleet_is_no_worse_than_the_start | naval-simulator | path | naval-simulator | not written
+a_search_that_fits_new_parts_also_researches_them | naval-simulator | path | naval-simulator | not written
+codes_carry_a_battle_a_fleet_and_a_design_and_a_bad_code_says_why_it_is_refused | naval-simulator | path | naval-simulator | not written
+a_command_that_cannot_do_what_is_asked_says_which_part_it_cannot_use | naval-simulator | path | naval-simulator | not written
+with_a_recording_open_the_page_starts_with_two_starting_navies_already_fighting | naval-simulator | path | naval-simulator | not written
+every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves | naval-simulator | path | naval-simulator | not written
+the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fleet_out | naval-simulator | path | naval-simulator | not written
+the_page_fights_edits_undoes_saves_and_shares_a_battle_and_keeps_it_through_a_restart | naval-simulator | path | naval-simulator | not written
+an_ally_without_an_admiral_does_not_fight_under_the_host | naval-simulator | path | naval-simulator | not written
+the_page_sends_patrols_out_and_a_search_finds_a_fleet_to_use | naval-simulator | path | naval-simulator | not written
+a_recorded_battle_can_be_chosen_and_fought_again | naval-simulator | path | naval-simulator | not written
+a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes | naval-simulator | path | naval-simulator | not written
+
+[#1949] 8
+low_graphics_draws_terrain_without_the_light_grid | map-modes | path | map-modes | not written
+record_status_finds_the_steam_tool_in_both_proton_prefix_layouts | recorder-panel | path | recorder-panel | not written
+a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture | recorder-panel | path | recorder-panel | not written
+government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval | commands | path | commands | not written
+equipment_losses_explain_missing_sources_after_a_partial_first_hour | commands | path | commands | not written
+reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks | commands | path | commands | not written
+inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands | not written
+the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | data-states | not written
