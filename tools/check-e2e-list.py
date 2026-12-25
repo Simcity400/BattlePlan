@@ -35,7 +35,7 @@ LIST = "blood/e2e/tests.txt"
 FATES = ("path", "script", "unit", "dropped")
 STATES = ("not written", "written, not yet run against Rust", "passes Rust", "passes both")
 TEST = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))? )?fn (\$?\w+)")
-MACRO = re.compile(r"(?m)^\s*(\w+) => \"[^\"]*\",$")
+MACRO = re.compile(r"(?m)^\s*([a-z]\w+) => \"[^\"]*\",$")
 VIEW = re.compile(r"(?m)^## ([\w-]+/[\w-]+) \|")
 
 
