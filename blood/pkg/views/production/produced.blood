@@ -90,7 +90,7 @@ priv fn Produced.add_country(mut own: Produced, answer: facts.kit.Answer, row: u
     let country = ProducedCountry { slot, lines_ic: 0, lines_units: 0, sites_ic: 0, sites_units: 0, is_recorded: flags & facts.production.WAS_RECORDED != 0, lacks_categories: false, missed: .None }
     if flags & facts.production.MISSED_A_LOAD != 0 {
         let told = answer.figure(facts.production.MODEL_FLAGS, row)
-        country.missed = .Some(if told.reason() is .Some(why) { why.clone() } else { value.Reason.of(MISSED) })
+        country.missed = .Some(if told.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(MISSED) })
     }
     // 0: all production lines, 1: the country's own rocket sites, 2: all rocket sites.
     let coverages: Vec<Option<game.model.production_detail.ProductionCoverage>> = [facts.production.model_coverage(answer, row, of) for of in 0..3u64]

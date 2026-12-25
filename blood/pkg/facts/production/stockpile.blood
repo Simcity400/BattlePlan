@@ -117,7 +117,7 @@ priv fn why_unavailable(tables: facts.kit.Tables, token: u32) -> Option<str> nee
         let mask: u64 = match facts.kit.Content.unit_category_mask(category) {
             .Ok(.Some(own)) => own
             .Ok(.None) => return .Some("The recording's equipment categories have no $category category")
-            .Err(why) => return .Some(why)
+            .Err(why) => return .Some("$why")
         }
         if kind.category & mask != 0 { return .Some("The available ${category}s were not recorded with the logistics balance") }
     }
@@ -209,7 +209,7 @@ priv fn StockHour.at(tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     let linked: Option<str> = if links.complete() { .None } else { .Some(links.refusal().why) }
     let is_linked = linked is .None
-    let hour = StockHour { lines: [], needs: [], pools: [], convoys, lines_why: linked.clone(), needs_why: linked, stock_why: .None }
+    let hour = StockHour { lines: [], needs: [], pools: [], convoys: convoys.clone(), lines_why: linked.clone(), needs_why: linked, stock_why: .None }
     let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
     let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
@@ -440,7 +440,8 @@ pub fn stockpile_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer
         let tag: Option<str> = if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
         let (name, art) = stock_type_name(tables, token, tag)
         let is_part = number_in(answer.ids[at + 3]) != 0
-        names.texts[STOCK_NAME].push(.Some(if is_part && name is .Known(text) { value.Value.Part { value: text, reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name }))
+        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Part { value: text.to_owned(), reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name.clone() }
+        names.texts[STOCK_NAME].push(.Some(told))
         names.arts[STOCK_ART].push(.Some(art))
     }
     names

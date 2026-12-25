@@ -89,8 +89,8 @@ priv const HOURS_A_STEP: i32 = 24
 
 /// What was put in by an hour that is not before the one of the entry.
 fn FoundProjectOutput.at(output: FoundProjectOutput, hour: i32) -> Option<i64> {
-    let .Some(value) = output.value else { return .None }
-    .Some(value.saturating_add(output.step.saturating_mul(((hour - output.hour) / HOURS_A_STEP).to_i64())))
+    let .Some(units) = output.value else { return .None }
+    .Some(units.saturating_add(output.step.saturating_mul(((hour - output.hour) / HOURS_A_STEP).to_i64())))
 }
 
 /// A project that stands in the table. `outputs`: its last entries, for new levels and for repairs.
@@ -192,7 +192,7 @@ priv fn ProjectSweep.leave(mut sweep: ProjectSweep, row: u32, hour: i32, unseen:
     let .Some(own) = sweep.standing.get_cloned(row) else { return }
     sweep.found.projects[own.project.to_u64()].left = hour
     sweep.found.projects[own.project.to_u64()].unseen = unseen
-    sweep.standing.remove(row)
+    let _ = sweep.standing.remove(row)
 }
 /// Notes what is another in a row than it was, or everything of a project that is new.
 priv fn ProjectSweep.look(mut sweep: ProjectSweep, tables: facts.kit.Tables, row: u32, hour: i32) {
@@ -241,5 +241,6 @@ priv fn ProjectSweep.name_building(mut sweep: ProjectSweep, tables: facts.kit.Ta
     let .Some(literal) = words.bytes(facts.shared.LITERAL, row) else { return }
     if literal.is_empty() { return }
     let _ = sweep.buildings.insert(token)
-    sweep.found.buildings.push(FoundBuilding { token, word: literal.to_vec(), is_text: std.text.from_utf8_slice(literal) is .Ok(_) })
+    let is_text = (try std.text.from_utf8_slice(literal)).is_ok()
+    sweep.found.buildings.push(FoundBuilding { token, word: literal.to_vec(), is_text })
 }

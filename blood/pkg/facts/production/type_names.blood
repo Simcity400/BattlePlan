@@ -48,7 +48,7 @@ impl facts.sweep.Sweep for TypeNameSweep {
             let token = small_token(definitions.number(ARCHETYPE, row))
             if token == 0 || !looked.insert(token) { continue }
             let .Ok(.Some(word)) = facts.shared.spelling(past.tables, token) else { continue }
-            if sweep.seen.get_cloned(token) == .Some(word) { continue }
+            if sweep.seen.get_cloned(token) == .Some(word.clone()) { continue }
             sweep.found.names.push(FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word) })
             sweep.seen.insert(token, word)
         }

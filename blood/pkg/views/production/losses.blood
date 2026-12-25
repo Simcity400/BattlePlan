@@ -28,7 +28,7 @@ enum Lost { LandAndAir, Land, Air, Naval }
 priv fn Lost.nothing(lost: Lost) -> str { match lost { .LandAndAir => "No Equipment Losses", .Land => "No Land Equipment Losses", .Air => "No Air Equipment Losses", .Naval => "No Naval Equipment Losses" } }
 /// As the Rust app tells one breakdown from another.
 priv fn Lost.word(lost: Lost) -> str { match lost { .LandAndAir => "None", .Land => "Some(Land)", .Air => "Some(Air)", .Naval => "Some(Naval)" } }
-priv fn Lost.takes(lost: Lost, branch: Lost) -> bool { if lost == .LandAndAir { branch != .Naval } else { lost == branch } }
+fn Lost.takes(lost: Lost, branch: Lost) -> bool { if lost == .LandAndAir { branch != .Naval } else { lost == branch } }
 /// What the option of Equipment Losses says.
 fn lost_branch(options: views.shared.Options) -> Lost { match options.choice(BRANCH) { "land" => .Land, "air" => .Air, _ => .LandAndAir } }
 /// The branch of a lost design, by what it was lost to and the key of its category.
@@ -108,7 +108,7 @@ fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form
         let above = facts.shared.part_above(answer, row) ?? ""
         let lost_units = answer.figure(facts.production.LOST_UNITS, row)
         let .Some(units) = lost_units.figure() else {
-            if above.is_empty() && is_missed(own, lost, options.choice(LAND_SOURCE)) { if lost_units.reason() is .Some(why) { missing = .Some(why.clone()) } }
+            if above.is_empty() && is_missed(own, lost, options.choice(LAND_SOURCE)) { if lost_units.reason() is .Some(why) { missing = .Some(why.to_owned()) } }
             continue
         }
         if units.is_zero() { continue }
@@ -187,7 +187,7 @@ fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form
     views.shared.breakdown_of(on, options, look, move tree)?
 }
 /// The rows with the wholes of these slots.
-fn wholes_of(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.shared.part_depth(answer.keys[row]) == 0 && slots.contains(facts.production.slot_in(answer.keys[row]))] }
+fn wholes_of(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.shared.part_depth(answer.keys[row]) == 0 && slots.any({ slot => slot == facts.production.slot_in(answer.keys[row]) })] }
 /// Whether a part that could not be read lacks something that the view would show.
 priv fn is_missed(part: str, lost: Lost, source: str) -> bool {
     if part == SUNK_SHIPS || part == SUNK_CONVOYS { return lost == .Naval }

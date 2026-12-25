@@ -125,13 +125,13 @@ fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut tar
     while at < targets[0].designs.len() && targets[0].designs[at].archetype == token {
         let one = targets[0].designs[at]
         at += 1
-        let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown); continue }
+        let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }
         match facts.kit.Content.equipment_reworkable(own, .Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() }) {
             .Ok(.Some(yes)) => if yes { return .Known(1) }
-            .Ok(.None) => lacking = .Some(unknown)
+            .Ok(.None) => lacking = .Some(unknown.clone())
             .Err(why) => lacking = .Some(why)
         }
     }
-    if targets[0].has_unknown { lacking = .Some(unknown) }
+    if targets[0].has_unknown { lacking = .Some(unknown.clone()) }
     if lacking is .Some(why) { facts.kit.Figure.missing(why) } else { .Known(0) }
 }

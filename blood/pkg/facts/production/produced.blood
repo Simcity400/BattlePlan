@@ -83,9 +83,9 @@ priv fn value_code(total: Option<i64>) -> u8 {
 
 /// A count that a line has at an hour: units as recorded or IC, or the number of the reason why it is not known.
 @derive(Copy, Eq)
-priv struct Produced { units: game.number.Wide, unknown: u8 }
-priv fn Produced.known(units: i64) -> Produced { Produced { units: game.number.Wide.from_i64(units), unknown: 0 } }
-priv fn Produced.not(code: u8) -> Produced { Produced { units: game.number.Wide.ZERO, unknown: code } }
+struct Produced { units: game.number.Wide, unknown: u8 }
+fn Produced.known(units: i64) -> Produced { Produced { units: game.number.Wide.from_i64(units), unknown: 0 } }
+fn Produced.not(code: u8) -> Produced { Produced { units: game.number.Wide.ZERO, unknown: code } }
 /// What is counted: units or IC, with refits and conversions or without.
 @derive(Copy)
 struct Counting { is_units: bool, refits: bool }

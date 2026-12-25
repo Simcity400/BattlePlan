@@ -41,9 +41,9 @@ fn design_row(key: str) -> Option<facts.kit.RowKey> {
     let mark = std.bytes.find_byte(key, 0, key.len(), '#')
     let end = std.bytes.find_byte(key, 0, key.len(), '/')
     if mark >= end || end == key.len() { return .None }
-    let .Ok(slot) = try std.num.parse_u32(key[mark + 1..end]) else { return .None }
-    let .Ok(design) = try std.num.parse_u64(key[end + 1..]) else { return .None }
-    .Some(facts.kit.RowKey { high: slot.to_u64() << 32, low: design })
+    let slot: Option<u32> = try std.num.parse_u32(key[mark + 1..end])
+    let design: Option<u64> = try std.num.parse_u64(key[end + 1..])
+    if slot is .Some(own_slot) && design is .Some(own_design) { .Some(facts.kit.RowKey { high: own_slot.to_u64() << 32, low: own_design }) } else { .None }
 }
 
 /// The two designs that the country made most of, of the type that it made most of. Only what was built new counts.
@@ -57,7 +57,7 @@ fn most_produced(lead: views.shared.Leading) -> views.shared.Leads {
     let counts: [game.model.production_detail.DesignRow; 4] = [game.model.production_detail.DesignRow { purpose: 0, units: 0, inexact_rows: 0, spent: .None, spent_reason: 0 }; 4]
     for at in 0..models.keys.len() {
         let .Design(design) = facts.production.model_row(models, at) else { continue }
-        if !lead.slots.contains(facts.production.slot_in(models.keys[at])) { continue }
+        if !lead.slots.any({ slot => slot == facts.production.slot_in(models.keys[at]) }) { continue }
         let kind = facts.production.model_type(models, at)
         if kind == 0 || models.figures[facts.production.MODEL_FLAGS].units[at] & facts.production.KNOWN_TYPE == 0 { continue }
         let .Some(row) = rows.get_cloned(design) else { continue }

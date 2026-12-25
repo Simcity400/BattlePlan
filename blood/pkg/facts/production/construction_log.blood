@@ -376,10 +376,10 @@ priv fn state_told(id: facts.kit.NameId) -> Option<value.Value<value.Text>> need
 }
 /// The state that a project builds in, or both ends of a railway.
 priv fn place_told(from: Option<value.Value<value.Text>>, to: Option<value.Value<value.Text>>, railway: bool) -> value.Value<value.Text> {
-    let .Some(first) = from else { return to ?? unrecorded(NO_PLACE) }
-    let .Some(last) = to else { return first }
-    if !railway || first == last { return first }
-    let .Some(a) = first.measured() else { return first }
-    let .Some(b) = last.measured() else { return last }
-    if (try value.Text.of("${a.text()} \u{2013} ${b.text()}")) is .Ok(both) { .Known(both) } else { first }
+    let .Some(first) = from else { return to.clone() ?? unrecorded(NO_PLACE) }
+    let .Some(last) = to else { return first.clone() }
+    if !railway || first == last { return first.clone() }
+    let .Some(a) = first.measured() else { return first.clone() }
+    let .Some(b) = last.measured() else { return last.clone() }
+    if (try value.Text.of("${a.text()} \u{2013} ${b.text()}")) is .Ok(both) { .Known(both) } else { first.clone() }
 }

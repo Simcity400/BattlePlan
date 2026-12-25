@@ -188,7 +188,7 @@ priv fn FoundLossCount.unread_why(count: FoundLossCount, source: u8) -> str { if
 priv fn LostTotals.is_paused_at(before: LostTotals, hour: i32) -> bool { before.seam is .Some(seam) && seam.first == hour && seam.reads_again() }
 
 /// Which part a source of losses is, or nothing for one that this source of land losses leaves out.
-priv fn LossSource.part_of(source: LossSource, code: u8) -> Option<u64> {
+fn LossSource.part_of(source: LossSource, code: u8) -> Option<u64> {
     if code <= 3 { return if source == .CombatLog { .Some(COMBAT_LOG_PARTS + code.to_u64()) } else { .None } }
     if code == record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS { return .Some(SUNK_CONVOYS_PART) }
     if code == record.tables.derived.EquipmentLossTotalRow.LEND_LEASE + 1 { return .Some(LEND_LEASE_SUNK_PART) }
@@ -205,7 +205,7 @@ priv fn is_of_any_kind(cause: u64) -> bool { cause == 0 || cause == STOCKPILE_CA
 /// What a design costs on average: `spent` for `units`, or why nobody knows (`missing`), or why it is only a part (`partial`), each a
 /// number of `Whys`, or 0.
 @derive(Copy)
-priv struct LostPrice { units: i64, spent: i64, partial: u16, missing: u16 }
+struct LostPrice { units: i64, spent: i64, partial: u16, missing: u16 }
 /// The prices of an hour. Each design is priced once for an answer: every country lost some of the same.
 priv struct LostPrices { known: Map<u32, LostPrice>, convoys: Option<LostPrice>, unread: u16, missed: u16, in_part: u16 }
 priv fn LostPrices.at(tables: facts.kit.Tables, before: LostTotals, mut whys: Whys, mut held: record.hour.Held) -> LostPrices {
@@ -253,7 +253,8 @@ priv fn LostPrices.of_convoys(mut prices: LostPrices, tables: facts.kit.Tables, 
     if prices.convoys is .Some(price) { return price }
     let (made, first): ([i64; 4], (i64, i64)) = ([0i64; 4], (0, 0))
     let any = false
-    for (hour, design) in found.convoys {
+    for own_design in found.convoys {
+        let (hour, design) = (own_design.hour, own_design.design)
         turns(mut held, tables.hour, hour)
         if hour > tables.hour { break }
         any = true
@@ -266,7 +267,7 @@ priv fn LostPrices.of_convoys(mut prices: LostPrices, tables: facts.kit.Tables, 
     own
 }
 /// What so much of something cost, in hundred-thousandths of an IC, rounded, halves away from nothing.
-priv fn LostPrice.cost(price: LostPrice, lost: Amount) -> Amount {
+fn LostPrice.cost(price: LostPrice, lost: Amount) -> Amount {
     if lost.told == .Missing { return lost }
     if price.missing != 0 { return Amount.missing(price.missing) }
     let below = wide(price.units).wrapping_mul(wide(100_000))

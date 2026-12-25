@@ -59,8 +59,8 @@ pub fn MonthEntry.first(from: i32) -> MonthEntry { MonthEntry { from, month: .No
 
 /// The month that an hour lies in, and from what it counts. `base`: why nobody knows what had been spent when it began, or an empty text.
 /// `blind`: why nobody's spending is known at the hour, or an empty text. `is_carried`: it began in a run before.
-priv struct MonthHour { hour: i32, month: i32, first: i32, how: u8, since: Option<i32>, is_carried: bool, base: str, blind: str }
-priv fn MonthHour.at(found: SpentMonths, entry: MonthEntry, hour: i32, blind: Option<str>) -> MonthHour {
+struct MonthHour { hour: i32, month: i32, first: i32, how: u8, since: Option<i32>, is_carried: bool, base: str, blind: str }
+fn MonthHour.at(found: SpentMonths, entry: MonthEntry, hour: i32, blind: Option<str>) -> MonthHour {
     let month = game.time.month_index(hour)
     let counting = found.counting_at(hour)
     let base: str = if counting.how == NO_MONTH_BEFORE { MONTH_BASE_MISSING } else if counting.how == FROM_BEFORE_THE_RUN { MONTH_BEFORE_THE_RUN } else if counting.how == COUNTED_ANEW { MONTH_RESTARTED } else { "" }
@@ -79,7 +79,7 @@ priv fn MonthSum.add(mut sum: MonthSum, units: game.number.Wide, why: str) {
     sum.units = sum.units.wrapping_add(units)
     if sum.why.is_empty() && !why.is_empty() { sum.why = why.clone() }
 }
-priv fn MonthSum.reading(sum: MonthSum) -> Result<i64, str> {
+fn MonthSum.reading(sum: MonthSum) -> Result<i64, str> {
     if !sum.why.is_empty() { return .Err(sum.why.clone()) }
     if (try sum.units.to_i64()) is .Ok(units) { .Ok(units) } else { .Err(MONTH_TOO_LARGE) }
 }
@@ -92,7 +92,7 @@ priv fn add_spent(mut parts: Vec<MonthSum>, scope: MonthScope, month: MonthHour,
     for unresolved in [false, true] {
         for group in groups {
             if (group.kind == KIND_UNKNOWN) != unresolved || (group.kind != kind && !unresolved) { continue }
-            let (units, why) = (group.units, if !month.blind.is_empty() { month.blind } else if !group.why.is_empty() { group.why } else { month.base })
+            let (units, why): (game.number.Wide, str) = (group.units, if !month.blind.is_empty() { month.blind.clone() } else if !group.why.is_empty() { group.why.clone() } else { month.base.clone() })
             if why.is_empty() && month.how == FROM_MONTH_BEFORE && found.spent_by(country, group.kind, group.purpose, month.first.saturating_sub(1)) is .Some(before) {
                 if before.why != 0 { why = MONTH_BASE_MISSING }
                 units = units.wrapping_sub(wide(before.spent))
@@ -202,7 +202,7 @@ pub fn MonthEntry.handed_on(entry: MonthEntry, tables: facts.kit.Tables, over: f
     // A month with hours that nobody recorded begins anew, as if the line did.
     if !over.joined || over.seam is .None { return MonthEntry { uncounted, ..MonthEntry.first(over.from) } }
     let refused = months_refused(tables)
-    let blind: Option<str> = if refused is .Some(why) { .Some(why.why) } else { spending_blind(tables).0 }
+    let blind: Option<str> = if refused is .Some(why) { .Some(why.why.clone()) } else { spending_blind(tables).0 }
     let month = MonthHour.at(found, entry, over.at.hour, blind)
     let why: str = if month.is_carried && !entry.why.is_empty() { entry.why.clone() } else if month.blind.is_empty() { month.base.clone() } else { month.blind.clone() }
     let next = MonthEntry { from: over.from, month: .Some(month.month), spent: [], repairs: [], repairs_lost: (month.is_carried && entry.repairs_lost) || found.unrepaired.any({ dark => dark.first <= month.hour && dark.last >= std.num.max(month.first, entry.from) }), why, since: month.since, uncounted }
@@ -211,7 +211,10 @@ pub fn MonthEntry.handed_on(entry: MonthEntry, tables: facts.kit.Tables, over: f
     if month.is_carried { for one in entry.spent { countries.push(one.country) } }
     countries.sort()
     countries.dedup()
-    for country in countries { next.carry_country(month, found, entry, country, if refused is .Some(_) { [] } else { spent_groups(tables, country, mut kinds) }) }
+    for country in countries {
+        let groups: Vec<SpentGroup> = if refused is .Some(_) { [] } else { spent_groups(tables, country, mut kinds) }
+        next.carry_country(month, found, entry, country, groups)
+    }
     let repairers: Vec<u32> = [one.country for one in found.repairing]
     if month.is_carried { for one in entry.repairs { repairers.push(one.country) } }
     repairers.sort()
@@ -225,7 +228,7 @@ priv fn MonthEntry.carry_country(mut next: MonthEntry, month: MonthHour, found: 
     let (low, high) = entry.carried_range(month, country)
     let own: Vec<CarriedSpent> = [entry.spent[at].clone() for at in low..high]
     for group in groups {
-        let (units, why) = (group.units, if !month.blind.is_empty() { month.blind } else if !group.why.is_empty() { group.why } else { month.base })
+        let (units, why): (game.number.Wide, str) = (group.units, if !month.blind.is_empty() { month.blind.clone() } else if !group.why.is_empty() { group.why.clone() } else { month.base.clone() })
         if why.is_empty() && month.how == FROM_MONTH_BEFORE && found.spent_by(country, group.kind, group.purpose, month.first.saturating_sub(1)) is .Some(before) {
             if before.why != 0 { why = MONTH_BASE_MISSING }
             units = units.wrapping_sub(wide(before.spent))
@@ -236,7 +239,7 @@ priv fn MonthEntry.carry_country(mut next: MonthEntry, month: MonthHour, found: 
         } else { own.push(CarriedSpent { country, kind: group.kind, purpose: group.purpose, units, why }) }
     }
     own.sort_by_key { one => (one.kind, one.purpose) }
-    for one in own { next.spent.push(one) }
+    for one in own { next.spent.push(one.clone()) }
 }
 /// Why hours of the month are missing in what was spent, or an empty text.
 priv fn MonthEntry.short(entry: MonthEntry, month: MonthHour) -> str { if entry.uncounted.since(month.first) is .Some(why) { why } else { "" } }
@@ -381,7 +384,7 @@ priv fn MonthsDrawing.add_known(drawing: MonthsDrawing, now: MonthHour, countrie
     let there: [bool; 5] = [false; 5]
     for country in countries {
         if drawing.of_country.get_view(country) is .Some(own) {
-            for at in own {
+            for at in own.view_of() {
                 let group = drawing.groups[at.to_u64()]
                 if group.kind == KIND_UNKNOWN || group.is_lost || group.unknown > 0 { return false }
                 if group.kind != kind { continue }
