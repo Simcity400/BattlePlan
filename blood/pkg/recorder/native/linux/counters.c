@@ -1,4 +1,10 @@
 #define _GNU_SOURCE
+#include <features.h>
+// glibc 2.38 has scanf and strtoul under new names that older systems lack.
+#ifdef __GLIBC_USE_C2X_STRTOL
+#undef __GLIBC_USE_C2X_STRTOL
+#define __GLIBC_USE_C2X_STRTOL 0
+#endif
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>
