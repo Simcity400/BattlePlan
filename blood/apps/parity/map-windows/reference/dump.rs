@@ -8,7 +8,15 @@ fn quads(batch: &Batch, out: &mut Vec<String>) {
     let teller = tell::Teller { images: &[], shift: 0 };
     out.extend(teller.batch(batch));
 }
-fn whole(drawn: &combat::Drawn, out: &mut Vec<String>) { out.extend(drawn.told()); quads(&drawn.batch, out) }
+/// Has the shaders of a window compiled, as its first picture on the screen does: until then the app draws each letter of a text by itself.
+fn warm(batch: &Batch) {
+    fn one(own: &viewer_native_gui::native_shader::draw::Quad) {
+        own.effect.asset.warm();
+        if let Some(bake) = &own.bake { bake.draws.iter().for_each(one) }
+    }
+    for quad in &batch.quads { if let Some(native) = quad.exact.as_ref().and_then(|exact| exact.native.as_ref()) { one(native) } }
+}
+fn whole(drawn: &combat::Drawn, out: &mut Vec<String>) { warm(&drawn.batch); out.extend(drawn.told()); quads(&drawn.batch, out) }
 fn control(own: &viewer_combat::picker::Placed) -> String { format!("control {} {:?} {}", word(&format!("{:?}", own.control)), own.rect, u8::from(own.disabled)).replace(", ", "/") }
 
 pub fn run(document: &mut document::Document, options: &Options, ui_scale: f32) -> Result<(), Box<dyn std::error::Error>> {
@@ -18,6 +26,8 @@ pub fn run(document: &mut document::Document, options: &Options, ui_scale: f32) 
         let words: Vec<&str> = line.split_whitespace().collect();
         let mut out = vec![format!("case {line}")];
         let began = std::time::Instant::now();
+        let _ = one(document, options, ui_scale, &words[1..], &mut out);
+        out.truncate(1);
         if let Err(error) = one(document, options, ui_scale, &words[1..], &mut out) { out.push(format!("failed {}", word(&error.to_string()))) }
         println!("{line}: {} lines in {:.1} ms", out.len(), began.elapsed().as_secs_f64() * 1e3);
         std::fs::write(Path::new(&folder).join(format!("{}.txt", words[0])), out.join("\n") + "\n")?;
