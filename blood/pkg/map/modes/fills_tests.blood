@@ -1,0 +1,93 @@
+namespace map.modes
+
+priv const FIELD: map.base.FieldDefines = map.base.FieldDefines {
+    center: 2.0f32, country_thickness: [4.0f32, 20.0f32], country_area: [100.0f32, 1100.0f32], strategic_thickness: 10.0f32, optimization_range: 30.0f32, navy_neutral: [1, 2, 3], mode_thickness_max: 12.0f32
+}
+
+test "the cells of a province are those that its pixels lie in" {
+    let land = made_land()
+    let grid = Grid.of(land.width, land.height, land.province_ids)
+    assert grid.columns == 4 && grid.rows == 2 && grid.cells() == 8 && grid.pixels == [0u32, 288, 288, 288, 288, 288, 288, 320]
+    assert grid.boxes[1] == CellBox { left: 0, top: 0, right: 0, bottom: 1 } && grid.boxes[2] == CellBox { left: 0, top: 0, right: 1, bottom: 1 } && grid.boxes[7] == CellBox { left: 3, top: 0, right: 3, bottom: 1 }
+    assert packed_pairs([1, 2, 3]) == [1u32 | 2u32 << 16, 3]
+    let odd = Grid.of(18, 1, Vec.filled(18, 1u32))
+    assert odd.columns == 2 && odd.rows == 1 && odd.boxes[1] == CellBox { left: 0, top: 0, right: 1, bottom: 0 }
+}
+
+/// Every cell around a box, looked at one by one.
+priv fn slowly(columns: u32, rows: u32, own: CellBox, halo: u32) -> Vec<u32> {
+    let cells: Vec<u32> = []
+    for row in 0..rows { for column in 0..columns {
+        let high = row + halo >= own.top && row <= own.bottom + halo
+        let near = false
+        for at in own.left..own.right + 1 {
+            let apart = if column > at { column - at } else { at - column }
+            if std.num.min(apart, columns - apart) <= halo { near = true }
+        }
+        if high && near { cells.push(row * columns + column) }
+    } }
+    cells
+}
+
+test "marked cells go round the map from east to west" {
+    for (columns, rows) in [(352u32, 5u32), (64, 3), (65, 4), (7, 6)] {
+        let grid = Grid { width: columns * 16, height: rows * 16, columns, rows, pixels: [], boxes: [] }
+        let marks = CellMarks.of(grid)
+        for (left, right) in [(0u32, 0u32), (columns - 1, columns - 1), (3, 5), (columns / 2, columns - 1), (0, columns - 1)] {
+            for halo in [0u32, 1, 2, 9, 400] {
+                let own = CellBox { left, top: 1, right, bottom: 2 }
+                marks.clear()
+                marks.around(own, halo)
+                let list: Vec<u32> = []
+                marks.list(mut list)
+                assert list == slowly(columns, rows, own, halo)
+            }
+        }
+        marks.clear()
+        marks.around(CellBox { left: std.u32.MAX, top: std.u32.MAX, right: 0, bottom: 0 }, 3)
+        let none: Vec<u32> = [7]
+        marks.list(mut none)
+        assert none.is_empty()
+    }
+}
+
+/// The strength at a square of a distance, in a table behind one word.
+priv fn strength_at(words: [u32], square: u64) -> u32 { words[1 + square / 4] >> (8 * (square % 4)).to_u32() & 255 }
+
+test "a band is strong at the border and ends where it is told to" {
+    let grid = Grid { width: 5632, height: 2048, columns: 352, rows: 128, pixels: [], boxes: [] }
+    // The root of 22 is 4.69; three times that is less than a cell of 16 pixels.
+    assert search_radius(grid, 20.0f32, 2.0f32) == 1 && search_radius(grid, 1_000_000.0f32, 0.0f32) == 188 && search_radius(Grid { width: 64, height: 32, columns: 4, rows: 2, pixels: [], boxes: [] }, 1_000_000.0f32, 0.0f32) == 4
+    assert widest_country(FIELD) == 20.0f32 && country_thickness(FIELD, 0) == 4.0f32 && country_thickness(FIELD, 600) == 12.0f32 && country_thickness(FIELD, 5_000) == 20.0f32
+    let reach = Reach.of(grid, FIELD, 20.0f32)
+    // Thirty pixels far, two more squares, and up to a multiple of four.
+    assert reach == Reach { cap: 2, stride: 904 }
+    let words: Vec<u32> = [9]
+    put_band(FIELD, 20.0f32, 2.0f32, reach.stride, mut words)
+    assert words.len() == 1 + 226 && words[0] == 9
+    // On the border 255 less 8, four pixels away a tenth less, and nothing any more where the band ends.
+    assert strength_at(words, 0) == 247 && strength_at(words, 4) == 245 && strength_at(words, 16) == 220 && strength_at(words, 900) == 0
+    let last = 247u32
+    for square in 5u64..900 {
+        assert strength_at(words, square) <= last
+        last = strength_at(words, square)
+    }
+    let none: Vec<u32> = []
+    put_band(FIELD, 0.0f32, 0.0f32, 16, mut none)
+    assert none == [0u32, 0, 0, 0]
+}
+
+test "the card is told how many cells there are" {
+    let grid = Grid { width: 5632, height: 2048, columns: 352, rows: 128, pixels: [], boxes: [] }
+    assert fill_params(grid, true, 3, 77, 0x03_0201, 0) == [5632u32, 2048, 352, 128, 2816, 1, 77, 65_535, 0, 0x03_0201, 3, 0]
+    assert fill_params(Grid { width: 66, height: 2, columns: 5, rows: 1, pixels: [], boxes: [] }, false, 2, 0, 0, 255)[4] == 64
+    assert fill_counts(grid, 0) == [0u32; 8] && fill_counts(grid, 5) == [5u32, 1, 1, 0, 44, 16, 1, 0] && fill_counts(grid, 65_536) == [65_535u32, 2, 1, 0, 44, 16, 1, 0]
+}
+
+test "each half has a layer of its own" {
+    assert layers_of([.Strategic, .Country]) == [SEAS, COUNTRIES] && layers_of([.Mode, .Country]) == [MODES, COUNTRIES] && layers_of([.Mode, .Empty]) == [MODES, COUNTRIES]
+    assert layers_of([.Country, .Empty]) == [COUNTRIES, MODES] && layers_of([.Empty, .Empty]) == [MODES, MODES] && layers_of([.Mode, .Second]) == [MODES, COUNTRIES] && layers_of([.Strategic, .Empty]) == [SEAS, MODES]
+    let style = record.derive.Style { color: [1, 2, 3, 4], pulse: false, fill: 1.0f32 }
+    let styles = [record.derive.StyleOf { key: 3, style }, record.derive.StyleOf { key: 8, style }]
+    assert style_at(styles, 8) == .Some(style) && style_at(styles, 5) is .None && style_at([], 5) is .None
+}

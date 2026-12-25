@@ -9,22 +9,458 @@ pub struct Stripes {
     pub any: bool
     /// Why something has no stripe, and how often, by the reason.
     pub refused: Vec<(str, u64)>
+    priv ground: Ground
+    priv ties: ColourTies
+    /// By number of a country the stripe of its land, `NO_SHADE` for none and `STRAY_SHADE` without a link.
+    priv shades: Vec<u32>
+    priv palette: Vec<(u32, u32)>
+    /// The occupied states that have a stripe: whose land it was, and where its provinces end in `eligible`.
+    priv admitted: Vec<(u32, u32)>
+    priv eligible: Vec<u32>
+    priv rows: Vec<u32>
+    priv text: Vec<u8>
 }
 
-pub fn Stripes.nothing() -> Stripes { sys.missing() }
+/// What the game's files say of the stripes, read once.
+struct StripeRules {
+    air: Result<AirStripes, str>
+    occupation_alpha: Result<f32, str>
+    navy: Result<NavyStripes, str>
+    range: Result<map.reads.air.RangeDefines, str>
+    /// Where the provinces lie as the game reckons it, and by the place of a region where that one lies and whether enough of it is sea.
+    geometry: Result<content.map.province_geometry.ProvinceGeometry, str>
+    shapes: Vec<map.reads.air.AreaGeometry>
+    is_naval: Vec<bool>
+}
+
+@derive(Copy)
+struct AirStripes {
+    allowed: u32
+    blocked: u32
+    /// Enemies, allies and ourselves, where no wing is chosen.
+    fallback: [u32; 3]
+    country_alpha: u32
+    has_fallback: bool
+}
+
+@derive(Copy)
+struct NavyStripes { neutral: [f32; 4], active: [f32; 4], hold: [f32; 4], fade: f32 }
+
+/// A colour byte as the C library of the game cuts it off.
+priv fn cut_channel(value: f32) -> u32 { content.parser.truncate_f32(value * 255.0f32).to_u8().to_u32() }
+
+fn cut_color(color: [f32; 4]) -> u32 { cut_channel(color[0]) | cut_channel(color[1]) << 8 | cut_channel(color[2]) << 16 | cut_channel(color[3]) << 24 }
+
+priv fn four(rules: content.defines_values.Defines, section: str, name: str, words: str) -> [f32; 4] fails { content.Failure } {
+    let held = rules.numbers(section, name)?
+    if held.len() < 4 { fail content.Failure.invalid("$name $words four components") }
+    [held[0].to_f32(), held[1].to_f32(), held[2].to_f32(), held[3].to_f32()]
+}
+
+fn AirStripes.load(rules: content.defines_values.Defines) -> AirStripes fails { content.Failure } {
+    let enemy = four(rules, "NMapMode", "STRATEGIC_MODE_ENEMY_STRIPES_COLOR", "requires")?
+    let ally = four(rules, "NMapMode", "STRATEGIC_MODE_ALLY_STRIPES_COLOR", "requires")?
+    let own = four(rules, "NMapMode", "STRATEGIC_MODE_OUR_STRIPES_COLOR", "requires")?
+    let alpha = rules.number("NMapMode", "STRATEGIC_MODE_COUNTRY_COLOR_STRIPES_TRANSP")?.to_f32()
+    AirStripes {
+        fallback: [cut_color(enemy), cut_color(ally), cut_color(own)], country_alpha: cut_channel(alpha)
+        has_fallback: alpha > 0.0f32 || enemy[3] > 0.0f32 || ally[3] > 0.0f32 || own[3] > 0.0f32
+        allowed: cut_color(four(rules, "NMapMode", "AIR_RANGE_CAN_ASSIGN_MISSION_STRIPES_COLOR", "requires")?)
+        blocked: cut_color(four(rules, "NMapMode", "AIR_RANGE_CANNOT_ASSIGN_MISSION_STRIPES_COLOR", "requires")?)
+    }
+}
+
+fn NavyStripes.load(rules: content.defines_values.Defines) -> NavyStripes fails { content.Failure } {
+    NavyStripes {
+        neutral: four(rules, "NGraphics", "STRATEGIC_NAVY_COLOR_NEUTRAL", "needs")?, active: four(rules, "NGraphics", "STRATEGIC_NAVY_COLOR_NEUTRAL_HIGHLIGHTED", "needs")?
+        hold: four(rules, "NGraphics", "STRATEGIC_NAVY_COLOR_ON_HOLD_HIGHLIGHTED", "needs")?, fade: rules.number("NMapMode", "NAVAL_REGION_FADE_WHEN_FLEET_SELECTED")?.to_f32()
+    }
+}
+
+priv fn alpha_in(rules: content.defines_values.Defines) -> f32 fails { content.Failure } {
+    let value = rules.number("NMapMode", "OCCUPATION_MAP_MODE_COUNTRY_STRIPE_ALPHA")?.to_f32()
+    if value.is_nan() { 0.0f32 } else { clamped(value) }
+}
+
+priv fn range_in(rules: content.defines_values.Defines) -> map.reads.air.RangeDefines fails { content.Failure } {
+    map.reads.air.RangeDefines { map_scale: rules.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?, ace_wing_size: rules.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: rules.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
+}
+
+/// The reason of a failure in place of the failure.
+priv fn reason<T>(move read: Result<T, content.Failure>) -> Result<T, str> {
+    match move read {
+        .Ok(value) => .Ok(value)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+fn StripeRules.read(basis: map.world.Basis) -> StripeRules needs { map.world.Loading } {
+    let layers = basis.layers()
+    let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
+    let geometry = reason(try content.map.province_geometry.ProvinceGeometry.read(layers))
+    let (shapes, is_naval): (Vec<map.reads.air.AreaGeometry>, Vec<bool>) = ([], [])
+    if geometry is .Ok(land) {
+        basis.regions.for_each { _, area =>
+            shapes.push(map.reads.air.AreaGeometry.of(land, area.provinces))
+            is_naval.push(naval_share(land, area.provinces) >= 1_000)
+        }
+    }
+    StripeRules {
+        air: reason(layers.graphics_define("Air assignment stripes", shown, basis.rules, { rules => try AirStripes.load(rules) }))
+        occupation_alpha: reason(layers.graphics_define("occupation country stripes", shown, basis.rules, { rules => try alpha_in(rules) }))
+        navy: reason(layers.graphics_define("Navy local selection colours", shown, basis.rules, { rules => try NavyStripes.load(rules) }))
+        range: reason(try range_in(basis.rules)), geometry, shapes, is_naval
+    }
+}
+
+/// How much of a region is sea, in steps of a hundred thousandth.
+fn naval_share(land: content.map.province_geometry.ProvinceGeometry, members: [u32]) -> i64 {
+    let (total, sea): (i64, i64) = (0, 0)
+    for province in members {
+        let .Some(flags) = land.kind_flags(province) else { continue }
+        total += 1
+        if flags & 3 == 0 { sea += 1 }
+    }
+    if total < 1 { 0 } else { sea * 10_000_000_000 / (total * 100_000) }
+}
+
+pub fn Stripes.nothing() -> Stripes {
+    Stripes {
+        colors: [], any: false, refused: [], ground: Ground.nothing(), ties: ColourTies.nothing(), shades: [], palette: [], admitted: [], eligible: [], rows: [], text: []
+    }
+}
+
+priv const RELATION_OTHER: map.hour.NumberColumn = map.hour.number(.AirCountryRelations, "other")
+priv const HELD_STATES: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "controlled_states")
+priv const PROVINCE_HELD_BY: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+priv const FORCE_MISSION: map.hour.NumberColumn = map.hour.number(.TaskForces, "mission")
+priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+priv const FORCE_FLEET: map.hour.NumberColumn = map.hour.number(.TaskForces, "fleet")
+priv const FORCE_REGIONS: map.hour.ByteColumn = map.hour.bytes(.TaskForceMissions, "regions")
+priv const FLEET_REGIONS: map.hour.ByteColumn = map.hour.bytes(.FleetCounterInputs, "mission_regions")
+priv const LEDGER_FORCES: map.hour.ByteColumn = map.hour.bytes(.NavalMissionLedgers, "task_forces")
 
 /// Adds the columns that the stripes of this mode read. Three modes have some: `.StrategicAir`, `.StrategicNavy`, and `.Resistance` with
 /// `.Compliance`. The columns of wings, their bases and ships are only wanted `with_choice`, when wings or fleets are chosen.
-pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Wanted) { sys.missing() }
+pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Wanted) {
+    if mode.is(.StrategicAir) {
+        for column in [RELATION_OTHER, LOOK_RED, LOOK_GREEN, LOOK_BLUE, PROVINCE_HELD_BY] { wanted.number(column) }
+        if with_choice {
+            wanted.add_reads(map.reads.air.RANGE_READS)
+            wanted.add_reads(record.derive.air.BASE_READS)
+            for column in [SHIP_FORCE, FORCE_MISSION, FORCE_PROVINCE] { wanted.number(column) }
+        }
+    }
+    if mode.is(.Resistance) || mode.is(.Compliance) {
+        wanted.bytes(HELD_STATES)
+        wanted.bytes(AUTONOMY_STATE)
+        for column in [PROVINCE_HELD_BY, OCCUPIED_COUNTRY, LOOK_RED, LOOK_GREEN, LOOK_BLUE, SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL] { wanted.number(column) }
+    }
+    if mode.is(.StrategicNavy) && with_choice {
+        for column in [FORCE_MISSION, FORCE_FLEET] { wanted.number(column) }
+        for column in [FORCE_REGIONS, FLEET_REGIONS, LEDGER_FORCES] { wanted.bytes(column) }
+        wanted.table(.Fleets)
+    }
+}
 
 /// Takes every stripe away, for a mode without any.
-pub fn Stripes.clear(mut stripes: Stripes) { sys.missing() }
+pub fn Stripes.clear(mut stripes: Stripes) {
+    if stripes.any { map.reads.fill(mut stripes.colors, stripes.colors.len(), 0u32) }
+    stripes.any = false
+    stripes.refused.clear()
+}
+
+/// No stripe yet, and room for all provinces.
+fn Stripes.begin(mut stripes: Stripes, provinces: u64) {
+    map.reads.fill(mut stripes.colors, provinces, 0u32)
+    stripes.refused.clear()
+    stripes.any = false
+}
+
+fn Stripes.settle(mut stripes: Stripes) {
+    stripes.any = stripes.colors.any({ color => color != 0 })
+    stripes.refused.sort()
+}
+
+/// Notes a reason for `times` provinces or regions.
+fn Stripes.refuse(mut stripes: Stripes, why: str, times: u64) {
+    if stripes.refused.find_index({ held => held.0 == why }) is .Some(at) { stripes.refused[at].1 += times } else { stripes.refused.push((why.clone(), times)) }
+}
+
+@inline
+priv fn Stripes.paint(mut stripes: Stripes, province: u32, color: u32) { if province.to_u64() < stripes.colors.len() { stripes.colors[province.to_u64()] = color } }
 
 /// For the air mode: the regions that one of the chosen `wings` reaches, or without wings the land of friends and enemies.
-pub fn Stripes.of_air(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
+pub fn Stripes.of_air(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    stripes.begin(modes.areas.region_of.len())
+    let done = if wings.is_empty() { try stripes.lay_countries(hour, viewer, modes) } else { try stripes.lay_reach(hour, viewer, wings, modes, basis) }
+    if done is .Err(map.hour.Withheld { why }) { stripes.refuse(why, 1) }
+    stripes.settle()
+}
+
+/// Countries without a stripe, and numbers without a country. As colours both would be black with an alpha of 0, which nobody sees.
+priv const NO_SHADE: u32 = 1
+priv const STRAY_SHADE: u32 = 2
+const STRAY_COUNTRY:str = "Air country stripe controller or relation country is unresolved"
+
+/// The slot of a number in the words of the air mode.
+priv fn air_slot(viewer: map.reads.Viewer, number: u32) -> u32 fails { map.hour.Withheld } {
+    if number == 0 { return 0 }
+    let .Some(slot) = viewer.slot(number) else { fail map.hour.Withheld { why: STRAY_COUNTRY.clone() } }
+    slot
+}
+
+/// Stripes on the land of friends and enemies in war, or on every country's land in its own colour in peace.
+fn Stripes.lay_countries(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes) fails { map.hour.Withheld } {
+    let looks = lent(modes.stripes.air)?
+    if !looks.has_fallback { return }
+    let relations = whole_at(hour, .AirCountryRelations)?
+    let .Some(rows) = relations.rows() else { return }
+    let others = relations.numbers(RELATION_OTHER)?
+    stripes.palette.clear()
+    let at_war = false
+    // First the enemies, then the allies: a country that is both wears the colour of the allies.
+    for (kind, color) in [(record.tables.domains.air.AirCountryRelationRow.ENEMY, looks.fallback[0]), (record.tables.domains.air.AirCountryRelationRow.ALLY, looks.fallback[1])] {
+        let first = record.file.Key { high: (viewer.ours >> 30).to_u64(), low: viewer.ours.to_u64() << 34 | kind.to_u64() << 32 }
+        let place = map.reads.first_place(rows, first)
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != first.high || key.low >> 32 != first.low >> 32 { break }
+            place += 1
+            if !relations.holds(row) { continue }
+            if kind == record.tables.domains.air.AirCountryRelationRow.ENEMY { at_war = true }
+            stripes.palette.push((air_slot(viewer, (others.value(row) ?? 0).to_u32())?, color))
+        }
+        if !at_war { break }
+    }
+    if at_war { stripes.palette.push((viewer.ours, looks.fallback[2])) } else if looks.country_alpha != 0 { stripes.read_country_colors(hour, viewer, looks.country_alpha)? }
+    let wants_all = !at_war && looks.country_alpha != 0
+    stripes.mix_shades(viewer)
+    let provinces = whole_at(hour, .Provinces)?
+    let .Some(lands) = provinces.rows() else { return }
+    let holders = provinces.numbers(PROVINCE_HELD_BY)?
+    for place in 0..lands.len() {
+        let row = lands.by_key(place)
+        if !provinces.holds(row) { continue }
+        let province = lands.key(row).low.to_u32()
+        let holder = (holders.value(row) ?? 0).to_u32()
+        if province == 0 || holder == 0 { continue }
+        let shade = if holder.to_u64() < stripes.shades.len() { stripes.shades[holder.to_u64()] } else { stripes.shade_of(viewer, holder) }
+        if shade == STRAY_SHADE { fail map.hour.Withheld { why: STRAY_COUNTRY.clone() } }
+        if shade != NO_SHADE { stripes.paint(province, shade) } else if wants_all { fail map.hour.Withheld { why: "Air country stripe controller ${viewer.slot(holder) ?? 0} has no CountryAppearance row" } }
+    }
+}
+
+/// Every country in its own colour, by its slot.
+priv fn Stripes.read_country_colors(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, alpha: u32) fails { map.hour.Withheld } {
+    let table = whole_at(hour, .CountryAppearance)?
+    let .Some(rows) = table.rows() else { return }
+    let (red, green, blue) = (table.numbers(LOOK_RED)?, table.numbers(LOOK_GREEN)?, table.numbers(LOOK_BLUE)?)
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !table.holds(row) { continue }
+        let color = byte_of(red.value(row) ?? 0) | byte_of(green.value(row) ?? 0) << 8 | byte_of(blue.value(row) ?? 0) << 16 | alpha << 24
+        stripes.palette.push((air_slot(viewer, rows.key(row).low.to_u32())?, color))
+    }
+}
+
+/// The stripe of each country by its number. Of two colours for one slot the later one counts.
+priv fn Stripes.mix_shades(mut stripes: Stripes, viewer: map.reads.Viewer) {
+    map.reads.fill(mut stripes.shades, viewer.slot_by_number.len(), STRAY_SHADE)
+    for pair in viewer.pairs { if pair.0.to_u64() < stripes.shades.len() { stripes.shades[pair.0.to_u64()] = NO_SHADE } }
+    // In peace every country stands in the palette: each goes to its own numbers, and nobody looks through all of it.
+    for one in stripes.palette {
+        for number in viewer.numbers_of(one.0) { if number.to_u64() < stripes.shades.len() { stripes.shades[number.to_u64()] = one.1 } }
+    }
+}
+
+priv fn Stripes.shade_of(stripes: Stripes, viewer: map.reads.Viewer, number: u32) -> u32 {
+    let .Some(slot) = viewer.slot(number) else { return STRAY_SHADE }
+    let shade = NO_SHADE
+    for one in stripes.palette { if one.0 == slot { shade = one.1 } }
+    shade
+}
+
+/// One base with the wing on it that flies the farthest.
+@derive(Copy)
+struct Flight { base: u64, wing: u64, range: i64 }
+
+/// Of the chosen wings one for each base: the first of those that fly the farthest. `range` is none for a wing without a base that is there.
+fn farthest(wings: [u64], range: (u64) -> Option<(u64, i64)> fails E) -> Vec<Flight> fails E {
+    let flights: Vec<Flight> = []
+    for wing in wings {
+        let .Some(found) = range(wing)? else { continue }
+        let place = flights.find_index({ held => held.base == found.0 })
+        if place is .Some(at) {
+            if flights[at].range < found.1 { flights[at] = Flight { base: found.0, wing, range: found.1 } }
+        } else { flights.push(Flight { base: found.0, wing, range: found.1 }) }
+    }
+    flights
+}
+
+/// Stripes on every region: whether one of the chosen wings can be sent there.
+priv fn Stripes.lay_reach(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    let reads: Vec<record.derive.Reads> = []
+    for read in map.reads.air.RANGE_READS { reads.push(read.clone()) }
+    for read in record.derive.air.BASE_READS { reads.push(read.clone()) }
+    let _ = whole_at(hour, .AirWings)?
+    let frame = map.reads.frame_of(hour, reads)?
+    let found = said_once(try record.derive.air.AirRegistry.read(frame))?
+    let .Some(registry) = found else { fail map.hour.withheld("Air assignment base registry is unavailable") }
+    let sources = said_once(try map.reads.air.FrameSources.read(frame))?
+    let defines = lent(modes.stripes.range)?
+    let flights = farthest(wings, { handle => base_and_range(handle, frame, registry, defines, sources)? })?
+    if flights.is_empty() { return stripes.lay_countries(hour, viewer, modes)? }
+    let looks = lent(modes.stripes.air)?
+    let land = lent(modes.stripes.geometry)?
+    let (starts, unknown): (Vec<(map.reads.air.Origin, i64)>, Vec<str>) = ([], [])
+    for flight in flights {
+        match (try start_of(hour, frame, registry, flight, land, basis)) {
+            .Ok(.Some(origin)) => starts.push((origin, flight.range))
+            .Ok(.None) => {}
+            .Err(map.hour.Withheld { why }) => unknown.push(why.clone())
+        }
+    }
+    for place in 0..modes.areas.regions.len() {
+        let id = modes.areas.regions[place]
+        if id == 0 { continue }
+        let .Some(area) = basis.regions.get_view(id) else { continue }
+        let allowed = starts.any({ start => modes.stripes.shapes[place].is_reached(land, area.provinces, start.0, start.1) })
+        if !allowed && !unknown.is_empty() {
+            for why in unknown { stripes.refuse(why, 1) }
+            continue
+        }
+        for province in area.provinces { if province != 0 { stripes.paint(province, if allowed { looks.allowed } else { looks.blocked }) } }
+    }
+}
+
+/// The base of a wing and how far it flies, or none for one that is not there or has no base.
+priv fn base_and_range(handle: u64, frame: record.derive.Frame, registry: record.derive.air.AirRegistry, defines: map.reads.air.RangeDefines, sources: map.reads.air.FrameSources) -> Option<(u64, i64)> fails { map.hour.Withheld } {
+    let own: Option<record.tables.domains.air.AirWingRow> = said_once(try frame.find_by(handle))?
+    let .Some(wing) = own else { return .None }
+    if wing.air_base == 0 || !registry.bases.contains(wing.air_base) { return .None }
+    .Some((wing.air_base, said_once(try map.reads.air.wing_range(wing, defines, sources))?))
+}
+
+/// From where the wings of a base start, or none when they cannot be sent anywhere now.
+priv fn start_of(hour: map.hour.Hour, frame: record.derive.Frame, registry: record.derive.air.AirRegistry, flight: Flight, land: content.map.province_geometry.ProvinceGeometry, basis: map.world.Basis) -> Option<map.reads.air.Origin> fails { map.hour.Withheld } {
+    let .Some(base) = registry.bases.get_view(flight.base) else { return .None }
+    // Without a ship the base stands on land. One whose ships belong to no task force has no owner that anybody can tell.
+    let .Some(owner) = registry.host_owner(flight.base) else { fail map.hour.withheld("Air assignment host has a null task force") }
+    let host: Option<(i64, i64)> = if owner == 0 { .None } else { .Some(host_of(hour, base.host)?) }
+    if host is .Some(force) && force.0 != 0 { return .None }
+    let own: Option<record.tables.domains.air.AirWingRow> = said_once(try frame.find_by(flight.wing))?
+    let .Some(wing) = own else { return .None }
+    let told: Option<bool> = if wing.assigned_to_raid() is .Some(flag) { .Some(flag) } else if wing.raid_reference is .Value(.Some(reference)) { .Some(reference.resolves) } else { .None }
+    let .Some(is_raiding) = told else { fail map.hour.withheld("Air assignment representative raid resolution is unavailable") }
+    if is_raiding || wing.mission_mask & 1u32 << 11 != 0 { return .None }
+    if host is .Some(force) { return .Some(.Host(land.centroids.get_cloned(force.1.to_u32()) ?? [0, 0])) }
+    let .Some(state) = base.state else { return .None }
+    let .Some(definition) = basis.states.get(state) else { fail map.hour.withheld("Air assignment base state is absent from content") }
+    .Some(.State(land.state_centre(definition.provinces) ?? [0, 0]))
+}
+
+/// The mission and the province of the task force that a ship belongs to.
+priv fn host_of(hour: map.hour.Hour, ship: u64) -> (i64, i64) fails { map.hour.Withheld } {
+    let ships = whole_at(hour, .Ships)?
+    let .Some(at) = ships.find(record.file.Key { high: 0, low: ship }) else { fail map.hour.withheld("Air assignment resolved host is absent from Ships") }
+    let forces = whole_at(hour, .TaskForces)?
+    let force = (ships.numbers(SHIP_FORCE)?.value(at) ?? 0).to_u64()
+    let .Some(row) = forces.find(record.file.Key { high: 0, low: force }) else { fail map.hour.withheld("Air assignment host task force is absent") }
+    (forces.numbers(FORCE_MISSION)?.value(row) ?? 0, forces.numbers(FORCE_PROVINCE)?.value(row) ?? 0)
+}
 
 /// For the resistance and compliance modes: the colour of the country whose land it was.
-pub fn Stripes.of_occupation(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
+pub fn Stripes.of_occupation(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    stripes.begin(modes.areas.region_of.len())
+    let done = try stripes.lay_occupied(hour, viewer, modes, basis)
+    if done is .Err(map.hour.Withheld { why }) {
+        stripes.begin(modes.areas.region_of.len())
+        stripes.refuse(why, 1)
+    }
+    stripes.settle()
+}
+
+priv fn Stripes.lay_occupied(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    let .Some(own) = place_of_slot(viewer.slots, viewer.ours) else { fail map.hour.Withheld { why: "Occupation stripe viewer slot ${viewer.ours} has no Countries row" } }
+    let inputs = whole_at(hour, .CountryCounterInputs)?
+    let .Some(input) = inputs.find(record.file.Key { high: 0, low: viewer.numbers[own].to_u64() }) else { fail map.hour.withheld("Occupation stripe viewing country has no CountryCounterInputs row") }
+    let cells = inputs.bytes(HELD_STATES)?
+    if cells.state(input) == .Unrecorded { fail map.hour.withheld("Occupation stripe controlled-state roster not recorded") }
+    let at: u64 = 0
+    let read: Result<Option<Vec<u32>>, record.Invalid> = if cells.value(input, mut stripes.text) is .Some(bytes) { try record.rows.Value.take(bytes, mut at) } else { .Ok(.None) }
+    let .Some(roster) = said_once(move read)? else { fail map.hour.withheld("Occupation stripe controlled-state roster is unavailable") }
+    if roster.is_empty() { return }
+    stripes.admit(hour, viewer, basis, roster)?
+    if stripes.admitted.is_empty() { return }
+    let alpha = match modes.stripes.occupation_alpha {
+        .Ok(held) => held
+        .Err(why) => {
+            stripes.refuse(why, stripes.eligible.len())
+            return
+        }
+    }
+    stripes.ground.follow(basis.provinces)
+    stripes.ties.read(hour, viewer, mut stripes.ground, mut stripes.rows, mut stripes.text)?
+    let looks = whole_at(hour, .CountryAppearance)?
+    let channels = [looks.numbers(LOOK_RED)?, looks.numbers(LOOK_GREEN)?, looks.numbers(LOOK_BLUE)?]
+    let start: u64 = 0
+    for one in 0..stripes.admitted.len() {
+        let (occupied, end) = (stripes.admitted[one].0, stripes.admitted[one].1.to_u64())
+        match (try stripes.occupied_color(viewer, looks, channels, occupied)) {
+            .Ok(color) => for place in start..end { stripes.paint(stripes.eligible[place], color | packed_channel(alpha) << 24) }
+            .Err(map.hour.Withheld { why }) => stripes.refuse(why, end - start)
+        }
+        start = end
+    }
+}
+
+/// Finds the occupied states of the roster and which of their provinces the viewer controls.
+priv fn Stripes.admit(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, basis: map.world.Basis, roster: [u32]) fails { map.hour.Withheld } {
+    stripes.admitted.clear()
+    stripes.eligible.clear()
+    let provinces = whole_at(hour, .Provinces)?
+    let resistance = whole_at(hour, .StateResistance)?
+    let (holders, countries) = (provinces.numbers(PROVINCE_HELD_BY)?, resistance.numbers(OCCUPIED_COUNTRY)?)
+    for state in roster {
+        let .Some(row) = resistance.find(record.file.Key { high: 0, low: state.to_u64() }) else {
+            stripes.refuse("Occupation stripe state $state has no StateResistance row", 1)
+            continue
+        }
+        let occupied = countries.value(row) ?? 0
+        if occupied.to_i32() <= 0 { continue }
+        let .Some(definition) = basis.states.get(state) else {
+            stripes.refuse("Occupation stripe state $state has no content province roster", 1)
+            continue
+        }
+        let before = stripes.eligible.len()
+        for province in definition.provinces {
+            let .Some(land) = provinces.find(record.file.Key { high: 0, low: province.to_u64() }) else {
+                stripes.refuse("Occupation stripe province $province has no Provinces row", 1)
+                continue
+            }
+            let holder = (holders.value(land) ?? 0).to_u32()
+            if holder == 0 { continue }
+            let slot = viewer.slot_or_none(holder)
+            if slot == viewer.ours { stripes.eligible.push(province) } else if slot == map.reads.NO_SLOT { stripes.refuse("Occupation stripe controller $holder has no CountryLinks row", 1) }
+        }
+        if stripes.eligible.len() > before { stripes.admitted.push((occupied.to_u32(), stripes.eligible.len().to_u32())) }
+    }
+}
+
+/// The colour of the country whose land it was, or of its overlord where it wears his.
+priv fn Stripes.occupied_color(stripes: Stripes, viewer: map.reads.Viewer, looks: map.hour.TableAt, channels: [map.hour.Numbers], occupied: u32) -> u32 fails { map.hour.Withheld } {
+    let .Some(slot) = viewer.slot(occupied) else { fail map.hour.Withheld { why: "Occupation stripe occupied country $occupied has no CountryLinks row" } }
+    let source = stripes.ties.told_source(slot)?
+    let .Some(place) = place_of_slot(viewer.slots, source) else { fail map.hour.Withheld { why: "Occupation stripe colour source slot $source has no Countries row" } }
+    let number = viewer.numbers[place]
+    let .Some(row) = looks.find(record.file.Key { high: 0, low: number.to_u64() }) else { fail map.hour.Withheld { why: "Occupation stripe colour source country $number has no CountryAppearance row" } }
+    let color: u32 = 0
+    for at in 0u64..3 { color = color | packed_channel(std.f32.from_bits((channels[at].value(row) ?? 0).to_u32())) << (8 * at).to_u32() }
+    color
+}
 
 /// What chosen fleets and task forces change on the naval mode.
 pub struct FleetChoice {
@@ -32,9 +468,138 @@ pub struct FleetChoice {
     /// How single seas look instead, by their key (the region's number plus one), rising. `FillsView.prepare` takes them. Empty without a
     /// choice.
     pub seas: Vec<record.derive.StyleOf>
+    /// By place of a region: how many of the chosen have a mission there, and whether one of those holds its place or sails.
+    priv counts: Vec<i32>
+    priv holds: Vec<bool>
+    priv sails: Vec<bool>
+    /// Regions that the files do not have.
+    priv stray: Vec<(u32, i32)>
+    priv forces: Vec<u64>
+    priv text: Vec<u8>
 }
 
-pub fn FleetChoice.nothing() -> FleetChoice { sys.missing() }
+pub fn FleetChoice.nothing() -> FleetChoice { FleetChoice { stripes: Stripes.nothing(), seas: [], counts: [], holds: [], sails: [], stray: [], forces: [], text: [] } }
 
 /// `units` may hold others than task forces, which count for nothing here. With nothing chosen it reads nothing.
-pub fn FleetChoice.read(mut choice: FleetChoice, hour: map.hour.Hour, viewer: map.reads.Viewer, units: [map.base.Unit], fleets: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
+pub fn FleetChoice.read(mut choice: FleetChoice, hour: map.hour.Hour, viewer: map.reads.Viewer, units: [map.base.Unit], fleets: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    choice.forces.clear()
+    for unit in units { if unit is .TaskForce(id) { choice.forces.push(id) } }
+    choice.forces.sort()
+    choice.forces.dedup()
+    choice.seas.clear()
+    if choice.forces.is_empty() && fleets.is_empty() {
+        choice.stripes.clear()
+        return
+    }
+    choice.stripes.begin(modes.areas.region_of.len())
+    let done = try choice.lay(hour, viewer, fleets, modes, basis)
+    if done is .Err(map.hour.Withheld { why }) {
+        choice.stripes.begin(modes.areas.region_of.len())
+        choice.seas.clear()
+        choice.stripes.refuse(why, 1)
+    }
+    choice.stripes.settle()
+}
+
+/// A stripe between dark and bright green by how many of the chosen sail there.
+fn fleet_stripe(count: i32, sources: i32) -> u32 {
+    let ratio = clamped(count.to_f32() / sources.to_f32())
+    let (dim, bright) = (cut_channel(ratio * (0.2f32 - 0.0f32) + 0.0f32), cut_channel(ratio * (1.0f32 - 0.5f32) + 0.5f32))
+    dim | bright << 8 | dim << 16 | 47u32 << 24
+}
+
+priv fn FleetChoice.count(mut choice: FleetChoice, modes: Modes, id: u32) {
+    if place_of_slot(modes.areas.regions, id) is .Some(place) { choice.counts[place] = choice.counts[place].wrapping_add(1) } else if choice.stray.find_index({ held => held.0 == id }) is .Some(at) { choice.stray[at].1 = choice.stray[at].1.wrapping_add(1) } else { choice.stray.push((id, 1)) }
+}
+
+/// The numbers of a list of four bytes each, or of eight.
+@inline
+priv fn word_at(list: [u8], at: u64) -> u32 { std.bytes.load_u32_le(list, 4 * at) }
+
+priv fn FleetChoice.lay(mut choice: FleetChoice, hour: map.hour.Hour, viewer: map.reads.Viewer, fleets: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } {
+    let looks = lent(modes.stripes.navy)?
+    let forces = whole_at(hour, .TaskForces)?
+    let (missions_of, fleets_of) = (forces.numbers(FORCE_MISSION)?, forces.numbers(FORCE_FLEET)?)
+    if !fleets.is_empty() {
+        let _ = whole_at(hour, .Fleets)?
+        let _ = whole_at(hour, .FleetCounterInputs)?
+    }
+    let missions = whole_at(hour, .TaskForceMissions)?
+    let ledgers = whole_at(hour, .NavalMissionLedgers)?
+    let regions = modes.areas.regions.len()
+    map.reads.fill(mut choice.counts, regions, 0i32)
+    map.reads.fill(mut choice.holds, regions, false)
+    map.reads.fill(mut choice.sails, regions, false)
+    choice.stray.clear()
+    let (sources, any): (i32, bool) = (0, false)
+    let areas_of = missions.bytes(FORCE_REGIONS)?
+    for i in 0..choice.forces.len() {
+        let key = record.file.Key { high: 0, low: choice.forces[i] }
+        if forces.find(key) is .None { continue }
+        any = true
+        let .Some(row) = missions.find(key) else { continue }
+        let list: [u8] = areas_of.value(row, mut choice.text) ?? []
+        let ids = [word_at(list, at) for at in 0..list.len() / 4]
+        if !ids.is_empty() { sources = sources.wrapping_add(1) }
+        for id in ids { choice.count(modes, id) }
+    }
+    for id in fleets {
+        let key = record.file.Key { high: 0, low: id }
+        let held = hour.whole(.Fleets)?
+        if held.find(key) is .None { continue }
+        any = true
+        let counters = hour.whole(.FleetCounterInputs)?
+        let .Some(row) = counters.find(key) else { fail map.hour.withheld("selected fleet region membership is absent") }
+        let cells = counters.bytes(FLEET_REGIONS)?
+        if cells.state(row) == .Unrecorded { fail map.hour.withheld("selected fleet mission regions not recorded") }
+        let at: u64 = 0
+        let read: Result<Option<Vec<u32>>, record.Invalid> = if cells.value(row, mut choice.text) is .Some(bytes) { try record.rows.Value.take(bytes, mut at) } else { .Ok(.None) }
+        let .Some(ids) = said_once(move read)? else { fail map.hour.withheld("selected fleet region membership is uncertified") }
+        if !ids.is_empty() { sources = sources.wrapping_add(1) }
+        for own in ids { choice.count(modes, own) }
+    }
+    if !any { return }
+    if sources > 0 { choice.lay_stripes(modes, basis, sources)? }
+    // Which regions a chosen force has a mission in, and whether it only holds there.
+    let .Some(rows) = ledgers.rows() else { return }
+    let members = ledgers.bytes(LEDGER_FORCES)?
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !ledgers.holds(row) { continue }
+        let key = rows.key(row).low
+        if viewer.slot_or_none((key >> 32).to_u32()) != viewer.ours { continue }
+        let .Some(at) = place_of_slot(modes.areas.regions, key.to_u32()) else { continue }
+        if at >= modes.stripes.is_naval.len() || !modes.stripes.is_naval[at] { continue }
+        let list: [u8] = members.value(row, mut choice.text) ?? []
+        for i in 0..list.len() / 8 {
+            let id = word_at(list, 2 * i).to_u64() | word_at(list, 2 * i + 1).to_u64() << 32
+            let .Some(force) = forces.find(record.file.Key { high: 0, low: id }) else { fail map.hour.withheld("naval mission registration has no task force") }
+            let fleet = (fleets_of.value(force) ?? 0).to_u64()
+            if !choice.forces.contains(id) && !std.slice.any(fleets, { own => own == fleet }) { continue }
+            if (missions_of.value(force) ?? 0).to_u32() & ~8u32 == 0 { choice.holds[at] = true } else { choice.sails[at] = true }
+        }
+    }
+    for at in 0..regions {
+        if at >= modes.stripes.is_naval.len() || !modes.stripes.is_naval[at] { continue }
+        let color = if choice.sails[at] { looks.active } else if choice.holds[at] { looks.hold } else { looks.neutral }
+        let fade = if choice.counts[at] != 0 { 1.0f32 } else { looks.fade }
+        if fade != 1.0f32 { color[3] = fade }
+        let style = record.derive.Style { color: [packed_channel(color[0]).to_u8(), packed_channel(color[1]).to_u8(), packed_channel(color[2]).to_u8(), packed_channel(color[3]).to_u8()], pulse: false, fill: fade }
+        choice.seas.push(record.derive.StyleOf { key: modes.areas.regions[at].wrapping_add(1), style })
+    }
+}
+
+/// Paints the regions in which the chosen have missions, by their numbers: of two on one province the later one shows.
+priv fn FleetChoice.lay_stripes(mut choice: FleetChoice, modes: Modes, basis: map.world.Basis, sources: i32) fails { map.hour.Withheld } {
+    if !choice.stray.is_empty() {
+        let lowest = choice.stray[0].0
+        for one in choice.stray { lowest = std.num.min(lowest, one.0) }
+        fail map.hour.Withheld { why: "selected naval region $lowest is undefined" }
+    }
+    for place in 0..modes.areas.regions.len() {
+        if choice.counts[place] == 0 { continue }
+        let .Some(area) = basis.regions.get_view(modes.areas.regions[place]) else { continue }
+        let color = fleet_stripe(choice.counts[place], sources)
+        for province in area.provinces { choice.stripes.paint(province, color) }
+    }
+}
