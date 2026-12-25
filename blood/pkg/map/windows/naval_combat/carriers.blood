@@ -59,11 +59,11 @@ fn sortie_of(own: record.tables.domains.land.NavalCombatAirEfficiency) -> Sortie
 
 /// What the ships around a carrier add to its sorties. `lane` 0 is for all planes, 1 for fighters.
 fn sortie_screening(part: NavalCombat, carrier: record.tables.domains.land.NavalCombatShipRow, pool: u64, plane: record.tables.domains.land.NavalCombatPlane, side: record.tables.domains.land.NavalCombatSideDetails, lane: u64) -> Option<i64> {
-    let box = column_of(carrier, pool)
-    if !(box is .Some(.Battle) | .Some(.Carrier)) { return .Some(0) }
+    let column = column_of(carrier, pool)
+    if !(column is .Some(.Battle) | .Some(.Carrier)) { return .Some(0) }
     let sum = 0i64
     if side.capital_screening > 0 { sum = times(side.capital_screening, plane_modifier(plane.efficiency, 2 + lane, part.sortie_screening[lane]?)?) }
-    if box is .Some(.Carrier) {
+    if column is .Some(.Carrier) {
         let combined = recorded_combined(side)
         if combined > 0 { sum = sum.wrapping_add(times(plane_modifier(plane.efficiency, 2 + lane, part.sortie_screening[2 + lane]?)?, combined)) }
     }

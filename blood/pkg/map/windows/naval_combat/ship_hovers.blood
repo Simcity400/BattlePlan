@@ -9,7 +9,7 @@ pub fn bind_ship_hovers(mut out: map.windows.land_combat.host.Bindings, desk: ma
     if (try hover_ships(mut out, desk, battle)) is .Err(refusal) { out.refuse("Naval combat $battle ship box hovers are withheld: ${refusal.why}.") }
 }
 priv fn hover_ships(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
-    if !out.naval_entries.any({ own => !own.battle_slots.is_empty() }) { return }
+    if !std.slice.any(out.naval_entries, { own => !own.battle_slots.is_empty() }) { return }
     let sea = Sea.of(desk)?
     let teller = ShipTeller { sea, battle: sea.ships(id)?, detail: [], trees: Trees.read(sea) }
     let found: Option<record.tables.domains.land.NavalCombatDetailsRow> = sea.row(id)?
@@ -165,13 +165,13 @@ priv fn ShipTeller.escape_text(teller: ShipTeller, row: record.tables.domains.la
 }
 /// What the ships in front give to one that flees. Only capital ships and carriers get anything.
 priv fn Sea.escape_screening(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow, side: record.tables.domains.land.NavalCombatSideDetails, lane: u64, trees: Trees) -> i64 fails { content.Refused } {
-    let box = column_of(row, recorded_pool(row))
-    if !(box is .Some(.Battle) | .Some(.Carrier)) { return 0 }
+    let column = column_of(row, recorded_pool(row))
+    if !(column is .Some(.Battle) | .Some(.Carrier)) { return 0 }
     let key = record.derive.hex(ESCAPE_KEYS[lane].to_u64())
     let definition = trees.definition(ESCAPE_KEYS[lane]) catch { content.Refused { .. } => fail content.Refused { why: "state-8 modifier $key has no recorded definition" } }
     let sum = 0i64
     if side.capital_screening > 0 { sum = times(side.capital_screening, escape_bonus(lent(sea.part.escape_screening[lane])?.to_owned(), definition, side)?) }
-    if box is .Some(.Carrier) {
+    if column is .Some(.Carrier) {
         let combined = recorded_combined(side)
         if combined > 0 { sum = sum.wrapping_add(times(combined, escape_bonus(lent(sea.part.escape_screening[4 + lane])?.to_owned(), definition, side)?)) }
     }

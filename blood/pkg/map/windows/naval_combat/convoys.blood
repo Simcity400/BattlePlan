@@ -91,7 +91,7 @@ priv fn modules_change_weapons(database: content.names.equipment.Database, equip
     while changed {
         changed = false
         for module in modules {
-            if !reachable.contains(module.name) && !slots.any({ own => own.1.contains(module.design.category) }) { continue }
+            if !reachable.contains(module.name) && !std.slice.any(slots, { own => own.1.contains(module.design.category) }) { continue }
             if changes_weapons(module.stats, stats) { return true }
             if reachable.insert(module.name.clone()) { changed = true }
             for (slot, category) in module.design.allowed_module_categories {
@@ -597,7 +597,7 @@ fn Sea.convoy_bound(sea: Sea) -> [i64; 2] fails { content.Refused } {
         let id = tokens.keys()[place].low
         let token = tokens.number(place).to_u32()
         if !kinds.contains(token) { kinds.insert(token, sea.convoy_kind(database, id, token)?) }
-        let (at, is_convoy) = kinds.get_cloned(token) ?? (0, false)
+        let (at, is_convoy) = kinds.get_cloned(token) ?? (0u64, false)
         if !is_convoy && bits.number(place) & 1 == 0 { continue }
         range = widened(range, sea.design_range(database, database.equipment[at], id, stats)?)
     }

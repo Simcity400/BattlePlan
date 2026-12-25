@@ -81,7 +81,7 @@ priv fn Sea.plane_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings
         out.refuse("$what is omitted: $why.")
         return
     } }
-    if tag.contains("\0") {
+    if std.bytes.of_str(tag).contains(0) {
         out.refuse("$what is omitted: country ${first.country} tag contains NUL.")
         return
     }

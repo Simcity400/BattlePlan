@@ -144,13 +144,15 @@ priv fn Sea.first_sprite(sea: Sea, names: [str]) -> Option<str> {
     for name in names { if sea.desk.has_sprite(name) { return .Some(name.clone()) } }
     .None
 }
+/// What the recording calls a battle at sea among those of a province.
+priv const SEA_BATTLE: u8 = 2
 /// Whether the country that looks is told of a battle in the province, or why nobody knows.
 priv fn Sea.is_fought_in(sea: Sea, province: u32) -> Result<bool, str> {
     let row = (try sea.frame().find_available<record.tables.domains.weather.NavalProvinceCombatRow>(province.to_u64())).ok() ?? .None
     let .Some(own) = row else { return if sea.is_whole(.NavalProvinceCombats) { .Ok(false) } else { .Err("the battle province's combat vector is unknown (the NavalProvinceCombats table is incomplete)") } }
     if sea.desk.engagements.tells_of(own.combats, own.kinds, 1) is .Some(ongoing) { return .Ok(ongoing) }
     for at in 0..std.num.min(own.combats.len(), own.kinds.len()) {
-        let engaged = if own.kinds[at] == map.reads.NAVAL_BATTLE { sea.desk.engagements.naval(own.combats[at]) } else { sea.desk.engagements.land(own.combats[at]) }
+        let engaged = if own.kinds[at] == SEA_BATTLE { sea.desk.engagements.naval(own.combats[at]) } else { sea.desk.engagements.land(own.combats[at]) }
         if engaged is .Ambiguous(cause) { return .Err(cause.reason()) }
     }
     .Err("an engaged flag in the battle province's combat vector is unknown")

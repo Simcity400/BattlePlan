@@ -65,8 +65,7 @@ pub fn NavalCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploa
     let refused_sorties: u64 = 0
     for own in sortie_screening { if own is .None { refused_sorties += 1 } }
     if refused_sorties > 0 { notes.push("Static modifiers: $refused_sorties of ${sortie_screening.len()} screening sortie values refused.") }
-    let units = basis.names.names.sub_units
-    let seas: Result<Seas, str> = if units is .Some(own) { (try Seas.of(own, basis.rules)).map_err({ move refusal => refusal.why }) } else { .Err("the sub-unit files are unavailable") }
+    let seas: Result<Seas, str> = if kinds_of_units(basis) is .Some(own) { (try Seas.of(own, basis.rules)).map_err({ move refusal => refusal.why }) } else { .Err("the sub-unit files are unavailable") }
     NavalCombat {
         defines, escape: (try EscapeDefines.read(basis.rules)).map_err({ move failure => failure.why }), escape_screening, sortie_screening, screening: move blocks.screening, weathers: move blocks.weathers
         custom_sea: move blocks.custom_sea, seas, convoy_bound, pride: (try pride_color(basis.rules)).map_err({ move refusal => refusal.why }), modifier_names

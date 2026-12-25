@@ -22,9 +22,11 @@ fn Sea.equipment(sea: Sea) -> view content.names.equipment.Database from { sea }
     if database.lost is .Some(_) { fail refused("the stacked equipment database is unavailable") }
     database
 }
+/// The kinds of units of the game's files. They are lent, because a look into the option itself would copy all of them.
+fn kinds_of_units(basis: map.world.Basis) -> Option<view content.script.sub_units.SubUnits> from { basis } { if basis.names.names.sub_units is .Some(own) { .Some(own) } else { .None } }
 /// The name of a kind of unit by its number (Rust: `SubUnits::name`). None: there are not so many.
 fn Sea.unit_kind(sea: Sea, index: u32) -> Option<str> fails { content.Refused } {
-    let .Some(units) = sea.basis().names.names.sub_units else { fail refused("the sub-unit files are unavailable") }
+    let .Some(units) = kinds_of_units(sea.basis()) else { fail refused("the sub-unit files are unavailable") }
     let .Some(named) = units.name(index) else { return .None }
     match named {
         .Ok(name) => .Some(name.clone())

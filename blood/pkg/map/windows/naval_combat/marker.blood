@@ -42,7 +42,7 @@ priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails
     let headquarters = 0i32
     for side in 0u64..2 {
         if !sea.takes_part(detail.sides[side].summary.countries, ours)? { continue }
-        if members.any({ own => own.side.to_u64() == side && own.live_ship != 0 }) { headquarters = sea.headquarters(members, side, ours)? }
+        if std.slice.any(members, { own => own.side.to_u64() == side && own.live_ship != 0 }) { headquarters = sea.headquarters(members, side, ours)? }
         break
     }
     let member: [bool; 2] = [false, false]

@@ -250,16 +250,16 @@ priv fn adjusts(own: content.script.terrain.TerrainAdjuster) -> bool { own.movem
 /// ```
 pub fn sky_text(words: map.windows.land_combat.texts.Wording, prefix: str, weather: map.windows.land_combat.texts.Block, night: map.windows.land_combat.texts.Block, active: [str], definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
     let listed = map.windows.land_combat.texts.Describing { prefix: LISTED, mask: 1 }
-    let region = weather.describe(definitions, words, listed)?
-    let province = night.describe(definitions, words, listed)?
+    let by_weather = weather.describe(definitions, words, listed)?
+    let by_night = night.describe(definitions, words, listed)?
     let names: Vec<str> = []
     for name in active { names.push(words.token(name, [])?) }
     if active.is_empty() { names.push(words.token("weather_none", [])?) }
     let heading = words.say("WEATHER_MODIFIERS", [("WEA", .Text(std.text.join(names, ", ")))])?
     let text = "${map.base.with_newlines(prefix, 2)}\u{11}H$heading\u{11}!\n"
-    if !region.is_empty() { text.push("$LISTED${without_marks(region)}") }
-    if !province.is_empty() {
-        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$LISTED${without_marks(province)}"
+    if !by_weather.is_empty() { text.push("$LISTED${without_marks(by_weather)}") }
+    if !by_night.is_empty() {
+        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$LISTED${without_marks(by_night)}"
     }
     text
 }
