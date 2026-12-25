@@ -175,5 +175,173 @@
  },
  "pages-2": {
   "by": "a document: the same at version 2"
+ },
+ "hotjoin": {
+  "by": "a recording: the recording of agent_cli.rs dev_commands_reports_hotjoin_evidence_without_changing_player_rates"
+ },
+ "rehost": {
+  "by": "a recording: `rehost` of agent_cli.rs campaign_clock_and_changes_follow_the_selected_history_across_a_reload"
+ },
+ "rewind": {
+  "by": "a recording: `rewind` of the same test"
+ },
+ "waiting-0": {
+  "by": "a recording: `waiting_0` of the same test"
+ },
+ "waiting-1": {
+  "by": "a recording: `waiting_1` of the same test"
+ },
+ "joined": {
+  "by": "a recording: `joined` of the same test"
+ },
+ "reload-totals-1": {
+  "by": "a recording: number 1 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-2": {
+  "by": "a recording: number 2 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-3": {
+  "by": "a recording: number 3 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-4": {
+  "by": "a recording: number 4 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-5": {
+  "by": "a recording: number 5 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-6": {
+  "by": "a recording: number 6 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-7": {
+  "by": "a recording: number 7 of the cases (matched, carried, extra_ic, sample) of agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"
+ },
+ "reload-totals-damaged": {
+  "by": "a recording: the first of them after `damage(path, TableId::SunkConvoys)` of agent_cli.rs"
+ },
+ "power-11-100": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 11, 100, 2, true)"
+ },
+ "power-13-100": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 2, true)"
+ },
+ "power-13-80": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 80, 2, true)"
+ },
+ "power-13-later": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 3, true)"
+ },
+ "power-13-cut": {
+  "by": "agent_cli.rs reloaded_power_spending(path, 13, 100, 2, false)"
+ },
+ "power-damaged": {
+  "by": "power-13-100 after `damage(path, TableId::PoliticsCaptureCoverage)` of agent_cli.rs"
+ },
+ "power-packed": {
+  "by": "power-13-100 after replay::campaign::tighten::tighten(path, ..)"
+ },
+ "focus-power": {
+  "by": "a recording: the recording of agent_cli.rs a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back"
+ },
+ "scaled-dashboard": {
+  "by": "dashboard_base::test_fixtures::fixture_faction_recording(path, b\"scaled-dashboard\", 48, 30)"
+ },
+ "four-hours": {
+  "by": "common::cached_fixture_recording(path, b\"refresh-folders\", 4)"
+ },
+ "session-follow": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"session-follow\", &[(0..21, 0), (5..16, 1), (40..51, 2)])"
+ },
+ "session-follow-later": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"session-follow\", &[(0..21, 0), (5..16, 1), (40..52, 2)])"
+ },
+ "unrelated": {
+  "by": "common::cached_fixture_recording(path, b\"unrelated\", 48)"
+ },
+ "agent-history": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"agent-history\", &[(0..21, 0), (5..16, 1), (40..51, 2)])"
+ },
+ "agent-switch": {
+  "by": "common::cached_fixture_recording(path, b\"agent-switch\", 48)"
+ },
+ "expand-play": {
+  "by": "common::cached_fixture_recording(path, b\"widgets-expand-play\", 96)"
+ },
+ "rich": {
+  "by": "common::rich::recording(path, b\"datasets-sweep-campaign\")"
+ },
+ "designs": {
+  "by": "a recording: the recording of datasets_sweep.rs a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed"
+ },
+ "map-world": {
+  "by": "a folder: common::map::world(DIR/map.battleplan), its installation as DIR/game and DIR/user, and DIR/second.battleplan by common::map::another_campaign"
+ },
+ "map-world-find": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with interface/zz_find.gui of agent_changes.rs), its installation as DIR/game and DIR/user"
+ },
+ "map-world-no-constants": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the first set of shaders of map_sweep.rs land_and_water_shaders_that_read_few_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-no-light-grid": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the second set of shaders of the same test), its installation as DIR/game and DIR/user"
+ },
+ "map-world-truncated": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, truncated as in truncated_hour.rs draws_the_truncated_hour), its installation as DIR/game and DIR/user"
+ },
+ "map-world-truncated-models": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, the same with common/defines/zz_unit_models.lua), its installation as DIR/game and DIR/user"
+ },
+ "map-world-unavailable": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, unavailable as in truncated_hour.rs the_map_settles_on_each_of_two_hours_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-registries": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_registries_and_cursors_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-keywords": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_keyword_table_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-auxiliary": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_auxiliary_tables_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-variables": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_build_whose_variable_names_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-unrecorded": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, withheld as in unrecognised_build.rs a_recording_without_executable_tables_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-names": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs a_map_film_made_twice_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-far-names": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs a_film_that_zooms_out_..), its installation as DIR/game and DIR/user"
+ },
+ "map-world-sprawl-unread": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with the files of export_map.rs undrawn_city_sprawl for map/default.map), its installation as DIR/game and DIR/user"
+ },
+ "map-world-sprawl": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, the same for map/trees.bmp), its installation as DIR/game and DIR/user"
+ },
+ "map-world-town": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with export_map.rs Town::new()), its installation as DIR/game and DIR/user"
+ },
+ "map-world-slow-town": {
+  "by": "a folder: common::map::world_with(DIR/map.battleplan, with export_map.rs Town::there_at_once_with_a_shader_that_takes_long_to_build()), its installation as DIR/game and DIR/user"
+ },
+ "mod-stack": {
+  "by": "a folder: common::recorder::Campaign::modded(DIR) with DIR/game; DIR/modded.battleplan by uninterrupted(.., 0..2) and DIR/events.battleplan by with_events(.., 0..2)"
+ },
+ "mod-stack-bare": {
+  "by": "a folder: common::recorder::Campaign::relying_on_the_installation(DIR) with DIR/game; DIR/quiet.battleplan by without_a_fight(.., first..first + 48) from 1936.1.31 and DIR/busy.battleplan by uninterrupted(.., 0..2)"
+ },
+ "mod-stack-picture": {
+  "by": "a folder: DIR/pictures.battleplan and DIR/game of mod_stack.rs a_design_shows_a_picture_that_only_the_installed_game_holds"
+ },
+ "session-ended": {
+  "by": "a folder: common::recorder::Campaign::new(DIR): spool(DIR/recordings, 0..48, true), and DIR/whole.battleplan by uninterrupted(.., 0..48)"
+ },
+ "session-stopped": {
+  "by": "a folder: the same after recorder_replay's Live wrote 30 steps of it, as in recording_lifecycle.rs a_recorder_stopped_mid_session_.."
+ },
+ "session-torn": {
+  "by": "a folder: the same with spool(.., 0..49, false) and its journal cut by one byte, as in recording_lifecycle.rs a_collector_that_died_mid_hour_.."
  }
 }

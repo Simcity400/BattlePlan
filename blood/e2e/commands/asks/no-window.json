@@ -1,0 +1,8 @@
+{
+ "about": "Without a window of the user a command for it is refused by name. Who may use the window, and that Stop ends it, is held by A6's comparison: nobody drives the user's own window here",
+ "from": ["agent_contract.rs the_window_is_leased_to_one_agent_and_stop_ends_it"],
+ "steps": [
+  {"folder": "$(run)/data"},
+  [["app", "click", "Play", "--session", "window", "--data", "$(run)/data"], "fails window.notOpen"]
+ ]
+}

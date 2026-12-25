@@ -1,0 +1,15 @@
+{
+ "about": "What is worked out of the game for a map is kept in the data folder that was given, not in the user's",
+ "from": ["map_sweep.rs a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users"],
+ "drawn": true,
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  {"run": ["render", "$(world)/map.battleplan", "--target", "map", "--hour", "0", "--size", "640x360", "--out", "$(run)/map.png", "--data", "$(run)/profile"], "env": {"BATTLEPLAN_CLI_SHIM": "1", "APPDATA": "$(run)/users", "LOCALAPPDATA": "$(run)/users", "XDG_CONFIG_HOME": "$(run)/users", "XDG_DATA_HOME": "$(run)/users", "XDG_CACHE_HOME": "$(run)/users"},
+   "so": [
+    "exit == 0 and exists(run + '/map.png')"]},
+  {"check": ["any('cache' in name for name in below(run + '/profile'))", "not exists(run + '/users') or not any('map-cache' in name for name in below(run + '/users'))"]}
+ ]
+}

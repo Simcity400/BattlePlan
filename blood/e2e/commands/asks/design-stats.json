@@ -1,0 +1,16 @@
+{
+ "about": "A design whose values alone changed is read over a range as at each hour alone",
+ "from": ["datasets_sweep.rs a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed"],
+ "recordings": {"campaign": "designs"},
+ "steps": [
+  [["data", "read", "$(campaign)", "production.designs", "--hour", "1", "--columns", "speed", "--limit", "0"], "len(it.readings[0].rows) == 200"],
+  [["data", "read", "$(campaign)", "production.designs", "--hour", "1", "--keys", "ZZA#7/1", "--columns", "speed", "--limit", "0"], "it.readings[0].rows[0][2] == 20"],
+  [["data", "read", "$(campaign)", "production.designs", "--hour", "4", "--keys", "ZZA#7/1", "--columns", "speed", "--limit", "0"], "it.readings[0].rows[0][2] == 25"],
+  {"for": "dataset", "in": ["production.designs", "production.design-stats"], "do": [
+    {"check": ["alone = []"]},
+    {"for": "hour", "in": [1, 2, 3, 4], "do": [
+      [["data", "read", "$(campaign)", "$(dataset)", "--hour", "$(hour)", "--keys", "ZZA#7/1", "--limit", "0"], "alone = [*alone, it.readings[0].rows]"]]},
+    {"check": ["alone[0] != alone[3]"]},
+    [["data", "read", "$(campaign)", "$(dataset)", "--from", "1", "--to", "4", "--keys", "ZZA#7/1", "--limit", "0"], "[reading.rows for reading in it.readings] == alone"]]}
+ ]
+}

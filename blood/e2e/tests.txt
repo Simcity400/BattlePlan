@@ -292,23 +292,23 @@ a_page_is_made_filled_arranged_copied_ordered_and_deleted | pages | path | pages
 a_widget_compares_another_campaign_and_goes_back_to_the_one_shown | widgets-menus | path | widgets-menus/compare | written, not yet run against Rust
 a_recording_is_renamed_and_its_flag_is_set | library | path | library/rename | written, not yet run against Rust
 a_file_window_never_opens_and_takes_the_file_it_is_given | settings | path | settings/file-window | written, not yet run against Rust
-the_map_is_framed_read_and_moved_by_hand | map-controls | path | map-controls | not written
+the_map_is_framed_read_and_moved_by_hand | map-controls | path | map-controls/commands | written, not yet run against Rust
 a_reply_waits_until_the_window_it_opened_is_filled | windows-facts | path | windows-facts/filled | written, not yet run against Rust
 a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was | commands | path | commands/settling | written, not yet run against Rust
-everything_the_app_does_names_the_command_that_does_it | commands | path | commands | not written
+everything_the_app_does_names_the_command_that_does_it | commands | unit | A6: the table that names a command or a setting for everything the app does | -
 everything_that_takes_a_click_has_a_name_an_agent_can_find | spoken | path | spoken/named | written, not yet run against Rust
 
 [agent_cli.rs]
-a_build_for_tests_never_takes_the_users_own_folders | commands | path | commands | not written
-dev_commands_reports_hotjoin_evidence_without_changing_player_rates | commands | path | commands | not written
-campaign_clock_and_changes_follow_the_selected_history_across_a_reload | commands | path | commands | not written
-reloaded_totals_need_evidence_for_each_measurement | commands | path | commands | not written
-power_spending_checks_the_saved_hour_and_the_pause_independently | commands | path | commands | not written
-a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back | commands | path | commands | not written
-a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer | commands | path | commands | not written
+a_build_for_tests_never_takes_the_users_own_folders | commands | dropped | no test of the app that is given out: only a debug build of the Rust app refuses the user's own folders | -
+dev_commands_reports_hotjoin_evidence_without_changing_player_rates | commands | path | commands/hot-join | written, not yet run against Rust
+campaign_clock_and_changes_follow_the_selected_history_across_a_reload | commands | path | commands/clock-after-reload | written, not yet run against Rust
+reloaded_totals_need_evidence_for_each_measurement | commands | path | commands/totals-after-reload | written, not yet run against Rust
+power_spending_checks_the_saved_hour_and_the_pause_independently | commands | path | commands/power-after-reload | written, not yet run against Rust
+a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back | commands | path | commands/focus-costs | written, not yet run against Rust
+a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer | commands | path | commands/power-after-reload | written, not yet run against Rust
 a_headless_wait_advances_the_clock_once_including_a_fractional_frame | commands | path | commands/wait-clock | written, not yet run against Rust
 every_command_answers_its_help_and_the_schema_lists_it | commands | path | commands/schema | written, not yet run against Rust
-the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope | commands | path | commands | not written
+the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope | commands | path | commands/mcp-session | written, not yet run against Rust
 kept_session_output_survives_reuse_until_explicit_cleanup | commands | path | commands/kept-output | written, not yet run against Rust
 a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself | commands | path | commands/session | written, not yet run against Rust
 widget_requests_stay_on_their_named_page | commands | path | commands/named-page | written, not yet run against Rust
@@ -316,19 +316,19 @@ compact_state_tracks_detail_windows_as_they_open_stack_and_close | windows-facts
 only_a_published_ui_listing_refreshes_stale_refs | commands | path | commands/stale-refs | written, not yet run against Rust
 scrolling_past_the_end_of_the_ui_leaves_the_session_usable | commands | path | commands/ui-cursor | written, not yet run against Rust
 a_session_takes_its_name_while_the_one_that_had_it_is_still_ending | commands | unit | G2: a name of a session on Linux | -
-scaled_dashboard_targets_and_crops_match_the_visible_widget | commands | path | commands | not written
-invalid_shot_regions_are_refused_before_resizing_the_image | commands | path | commands | not written
-a_data_export_protects_both_the_session_and_the_callers_folders | commands | path | commands | not written
-analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_actual_replacements | commands | path | commands | not written
-a_session_render_uses_its_own_pages_even_with_a_different_caller_profile | commands | path | commands | not written
-a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets | commands | path | commands | not written
+scaled_dashboard_targets_and_crops_match_the_visible_widget | commands | path | commands/scaled | written, not yet run against Rust
+invalid_shot_regions_are_refused_before_resizing_the_image | commands | path | commands/shot-regions | written, not yet run against Rust
+a_data_export_protects_both_the_session_and_the_callers_folders | commands | path | commands/export-guarded | written, not yet run against Rust
+analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_actual_replacements | commands | path | commands/recording-untouched | written, not yet run against Rust
+a_session_render_uses_its_own_pages_even_with_a_different_caller_profile | commands | path | commands/session-render | written, not yet run against Rust
+a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets | commands | path | commands/session-follows | written, not yet run against Rust
 a_size_limited_export_reports_the_dimensions_encoded_in_the_file | export | path | export/size-limit | written, not yet run against Rust
-app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours | commands | path | commands | not written
+app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours | commands | path | commands/open-history | written, not yet run against Rust
 app_open_checks_only_its_requested_recording_and_retries_a_repaired_file | commands | path | commands/open-retry | written, not yet run against Rust
 a_crashed_session_is_listed_gone_and_cleaned_by_stop | commands | path | commands/crash | written, not yet run against Rust
 headless_widget_switches_restore_the_title_and_skip_settling | commands | path | commands/widget-switches | written, not yet run against Rust
 playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends | commands | path | commands/steps | written, not yet run against Rust
-dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size | commands | path | commands | not written
+dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size | commands | path | commands/widget-pictures | written, not yet run against Rust
 
 [agent_contract.rs]
 every_stable_command_argument_and_error_is_exercised_by_name | commands | unit | tools/check-e2e-list.py --left: the commands, arguments and refusals that no script uses | -
@@ -344,13 +344,13 @@ pointer_and_key_commands_say_when_they_reach_nothing | commands | path | command
 a_click_on_bare_text_and_a_title_two_widgets_share_are_refused | commands | path | commands/bare-text | written, not yet run against Rust
 typed_text_reaches_the_field_that_was_clicked | commands | path | commands/typed | written, not yet run against Rust
 a_session_that_dies_mid_command_says_so_and_the_next_default_says_it_is_new | commands | path | commands/session-dies | written, not yet run against Rust
-the_window_is_leased_to_one_agent_and_stop_ends_it | commands | path | commands | not written
-recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing | commands | path | commands | not written
+the_window_is_leased_to_one_agent_and_stop_ends_it | commands | path | commands/no-window | written, not yet run against Rust
+recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing | commands | path | commands/record | written, not yet run against Rust
 the_mcp_server_survives_malformed_input_and_says_what_was_wrong | commands | path | commands/mcp-input | written, not yet run against Rust
 every_mcp_tool_describes_every_argument_and_advises_in_its_own_words | commands | path | commands/mcp-words | written, not yet run against Rust
 every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak | commands | path | commands/mcp-version | written, not yet run against Rust
 a_tool_that_writes_a_file_just_writes_it | commands | path | commands/mcp-writes | written, not yet run against Rust
-a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate | commands | path | commands | not written
+a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate | commands | path | commands/mcp-cancelled | written, not yet run against Rust
 
 [aircraft_picker.rs]
 aircraft_picker_popover_filters_selects_and_reports_missing_art | cameras | script | cameras | not written
@@ -384,10 +384,10 @@ recordings_read_in_turn_from_one_data_folder_keep_their_own_names | commands | p
 
 [datasets_sweep.rs]
 pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes | commands | unit | F6: changes of the clock | -
-every_dataset_answers_and_answers_the_same_as_last_time | commands | path | commands | not written
+every_dataset_answers_and_answers_the_same_as_last_time | commands | path | commands/every-dataset | written, not yet run against Rust
 every_dataset_form_is_declared_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 every_form_group_and_version_is_the_same_as_last_time | commands | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
-a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed | commands | path | commands | not written
+a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed | commands | path | commands/design-stats | written, not yet run against Rust
 an_answer_kept_from_hour_to_hour_is_a_new_answer_whichever_column_changed | commands | unit | F1: an answer after any of its columns changed | -
 a_war_led_by_the_players_subject_is_named_as_an_allys_war_at_every_hour_it_is_a_subject | commands | unit | F9: a war that a subject leads | -
 
@@ -428,13 +428,13 @@ a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_ma
 
 [export_map.rs]
 a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what_it_refuses | export | unit | G3: no frame while the map is not whole | -
-a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade | export | path | export | not written
-a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing_when_it_could | export | path | export | not written
-a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map | export | path | export | not written
-a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame | export | path | export | not written
-a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in | export | path | export | not written
-the_export_preview_zooms_with_the_crop_once_its_map_is_open | export | script | export | not written
-a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does | export | path | export | not written
+a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade | export | path | export/film-of-names | written, not yet run against Rust
+a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing_when_it_could | export | path | export/picture-warns | written, not yet run against Rust
+a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map | export | path | export/film-camera | written, not yet run against Rust
+a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame | export | path | export/film-of-a-town | written, not yet run against Rust
+a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in | export | path | export/film-of-a-town | written, not yet run against Rust
+the_export_preview_zooms_with_the_crop_once_its_map_is_open | export | script | export/preview-crop | written, not yet run against Rust
+a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does | export | path | export/film-of-names | written, not yet run against Rust
 
 [export_sinks.rs]
 child_role_entry | export | dropped | no test: the encoder that the export tests start as a program of their own | -
@@ -475,32 +475,32 @@ what_factories_made_in_a_day_is_not_said_from_a_running_total_that_is_itself_inc
 a_figure_shown_in_spite_of_missing_hours_is_the_true_one | widgets-charts | unit | F1: a chart over a range against every hour alone | -
 
 [map_sweep.rs]
-the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time | map-modes | path | map-modes | not written
-land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours | map-modes | path | map-modes | not written
-leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_as_it_stood | cameras | path | cameras | not written
-a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users | commands | path | commands | not written
-map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing | cameras | path | cameras | not written
-a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map | cameras | path | cameras | not written
-a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends | cameras | path | cameras | not written
-a_map_opened_while_time_plays_shows_a_picture_before_it_stops | cameras | path | cameras | not written
-the_open_map_stays_when_the_analytics_finish | cameras | path | cameras | not written
-closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window | cameras | path | cameras | not written
-a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work | cameras | path | cameras | not written
+the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_time | map-modes | path | map-modes/made-up-world | written, not yet run against Rust
+land_and_water_shaders_that_read_few_of_the_maps_constants_run_as_written_and_show_their_own_colours | map-modes | path | map-modes/own-shaders | written, not yet run against Rust
+leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_as_it_stood | cameras | path | cameras/parked | written, not yet run against Rust
+a_map_rendered_with_a_data_folder_keeps_its_map_data_there_and_not_in_the_users | commands | path | commands/map-data | written, not yet run against Rust
+map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing | cameras | path | cameras/while-time-moves | written, not yet run against Rust
+a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map | cameras | path | cameras/battle-map | written, not yet run against Rust
+a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends | cameras | path | cameras/while-time-moves | written, not yet run against Rust
+a_map_opened_while_time_plays_shows_a_picture_before_it_stops | cameras | path | cameras/while-time-moves | written, not yet run against Rust
+the_open_map_stays_when_the_analytics_finish | cameras | path | cameras/while-time-moves | written, not yet run against Rust
+closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window | cameras | path | cameras/ended-while-loading | written, not yet run against Rust
+a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work | cameras | path | cameras/ended-while-loading | written, not yet run against Rust
 
 [mod_stack.rs]
-a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_and_needs_no_installation_to_do_so | data-states | path | data-states | not written
-the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached | data-states | path | data-states | not written
-a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone | data-states | path | data-states | not written
-one_running_server_notices_a_mod_that_goes_comes_back_and_is_edited | data-states | path | data-states | not written
-what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back | data-states | path | data-states | not written
-a_file_that_another_program_holds_for_a_moment_leaves_no_result_that_stays | data-states | path | data-states | not written
-choosing_the_game_folder_shows_what_a_campaign_opened_with_it_shows_even_when_an_export_comes_between | data-states | path | data-states | not written
+a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_and_needs_no_installation_to_do_so | data-states | path | data-states/mod | written, not yet run against Rust
+the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached | data-states | path | data-states/mod | written, not yet run against Rust
+a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone | data-states | path | data-states/mod-goes | written, not yet run against Rust
+one_running_server_notices_a_mod_that_goes_comes_back_and_is_edited | data-states | path | data-states/mod-noticed | written, not yet run against Rust
+what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back | data-states | path | data-states/mod-goes | written, not yet run against Rust
+a_file_that_another_program_holds_for_a_moment_leaves_no_result_that_stays | data-states | path | data-states/mod-held | written, not yet run against Rust
+choosing_the_game_folder_shows_what_a_campaign_opened_with_it_shows_even_when_an_export_comes_between | data-states | path | data-states/folder-chosen | written, not yet run against Rust
 the_header_names_a_country_again_once_the_game_is_back | data-states | unit | H2: names and pictures after the game's folder changed | -
 a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomplete_among_the_complete_results | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_after_that | data-states | unit | H2: names and pictures after the game's folder changed | -
 what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_opened_again | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 a_dataset_that_says_it_reads_no_content_is_not_handed_any | data-states | unit | F1: a dataset that reads no content gets none | -
-a_design_shows_a_picture_that_only_the_installed_game_holds | data-states | path | data-states | not written
+a_design_shows_a_picture_that_only_the_installed_game_holds | data-states | path | data-states/installed-picture | written, not yet run against Rust
 content_read_again_is_refused_only_when_its_files_changed | data-states | unit | C1: a file that changed under a mount | -
 a_mod_file_changed_behind_the_same_size_and_date_is_noticed | data-states | unit | C1: a file that changed under a mount | -
 a_second_load_names_the_files_a_visual_mod_supplied_like_the_first | data-states | unit | C1: a file that changed under a mount | -
@@ -511,7 +511,7 @@ what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_noth
 two_installations_keep_what_the_other_one_uses | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
 nothing_is_saved_or_read_without_the_lock | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
 nothing_is_removed_where_a_link_leads_elsewhere | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
-after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaign_finds | data-states | path | data-states | not written
+after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaign_finds | data-states | path | data-states/after-update | written, not yet run against Rust
 layers_of_no_recording_keep_one_file_that_the_next_one_replaces | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
 a_load_saves_nothing_until_its_end_has_stood | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
 a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_load_is_kept | data-states | dropped | decision of 24 December, 07:02: the old readers keep nothing on disk; M1 keeps its own map files, named by digest | -
@@ -520,11 +520,11 @@ a_campaign_that_stays_open_reads_the_files_updated_under_it | data-states | unit
 a_file_with_an_impossible_date_leaves_its_mod_mounted | data-states | unit | C1: a file that changed under a mount | -
 
 [recording_lifecycle.rs]
-a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_recording_answers_as_if_it_never_stopped | data-states | path | data-states | not written
-a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized | data-states | path | data-states | not written
-a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers_to_every_whole_hour_and_names_the_stop | data-states | path | data-states | not written
+a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_recording_answers_as_if_it_never_stopped | data-states | path | data-states/taken-up | written, not yet run against Rust
+a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized | data-states | path | data-states/truncated-session | written, not yet run against Rust
+a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers_to_every_whole_hour_and_names_the_stop | data-states | path | data-states/taken-up | written, not yet run against Rust
 a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_the_name_it_was_given | recorder-panel | unit | Q5: where a recording is published | -
-a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_left_alone | data-states | path | data-states | not written
+a_recording_moved_away_while_it_is_written_is_followed_and_an_older_copy_is_left_alone | data-states | unit | Q5: where a recording is published; the test plays the recorder in its own process | -
 discarding_what_is_unsaved_takes_along_what_already_waited_before_the_session | recorder-panel | unit | Q5: where a recording is published | -
 a_recording_that_is_opened_again_after_a_failed_journal_is_the_moved_one_but_not_a_deleted_one | recorder-panel | unit | Q5: where a recording is published | -
 a_recording_tightened_after_play_answers_as_it_did_before | data-states | unit | Q4: the same answers after tightening | -
@@ -537,10 +537,10 @@ deriving_makes_what_the_page_wants_on_its_own_and_a_damaged_table_costs_only_wha
 analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away | data-states | dropped | decision 7: no form files beside a recording; findings lie in the .battleplan file | -
 packed_log_blocks_from_one_table_keep_distinct_cached_rows | data-states | unit | R5: packed blocks of a log | -
 dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seeks | data-states | unit | R3: rows of bytes over edits and seeks | -
-a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_and_leaves_nothing_behind | recorder-panel | path | recorder-panel | not written
-hours_nobody_decided_on_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them | data-states | path | data-states | not written
+a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_and_leaves_nothing_behind | recorder-panel | unit | Q1: a recorder whose collector cannot start, with a program that stands for the game | -
+hours_nobody_decided_on_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them | data-states | unit | Q1: hours that nobody decided on, with a program that stands for the game | -
 a_second_copy_of_a_module_is_never_taken_for_the_one_in_use | recorder-panel | unit | B1: a module in the game's process | -
-a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_later_start_too | recorder-panel | path | recorder-panel | not written
+a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_later_start_too | recorder-panel | unit | Q1: a campaign that is refused in the game, with a program that stands for the game | -
 after_a_refusal_auto_save_leaves_a_recording_alone_that_the_session_has_no_hours_of | recorder-panel | unit | Q1: what is saved by itself after a refusal; the test plays the recorder in its own process | -
 the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause | recorder-panel | unit | B1: a module in the game's process | -
 
@@ -561,17 +561,17 @@ development_builds_explain_disabled_updates_by_name | setup | unit | G2: channel
 a_special_project_window_reads_once_through_its_own_reader_opens_technology_and_entity_windows_inside_it_and_each_closes_leaving_no_interest | windows-facts | script | windows-facts | not written
 
 [truncated_hour.rs]
-the_map_draws_an_hour_whose_country_links_are_truncated_and_names_the_table | data-states | path | data-states | not written
-the_map_close_enough_for_unit_models_draws_an_hour_whose_country_links_are_truncated | data-states | path | data-states | not written
-the_map_settles_on_each_of_two_hours_without_country_links_while_a_province_changes_hands | data-states | path | data-states | not written
+the_map_draws_an_hour_whose_country_links_are_truncated_and_names_the_table | data-states | path | data-states/cut-hours | written, not yet run against Rust
+the_map_close_enough_for_unit_models_draws_an_hour_whose_country_links_are_truncated | data-states | path | data-states/cut-hours | written, not yet run against Rust
+the_map_settles_on_each_of_two_hours_without_country_links_while_a_province_changes_hands | data-states | path | data-states/cut-hours | written, not yet run against Rust
 
 [unrecognised_build.rs]
-a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_state_templates_and_without_scripts_or_raids | data-states | path | data-states | not written
-a_build_whose_keyword_table_does_not_verify_refuses_the_map_by_that_table | data-states | path | data-states | not written
-a_build_whose_auxiliary_tables_do_not_verify_loads_the_map_without_its_equipment_database | data-states | path | data-states | not written
-a_build_whose_variable_names_do_not_verify_loads_the_map | data-states | path | data-states | not written
-an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_nothing | data-states | path | data-states | not written
-a_recording_without_executable_tables_refuses_the_map_by_the_keyword_table | data-states | path | data-states | not written
+a_build_whose_registries_and_cursors_do_not_verify_loads_the_map_with_its_state_templates_and_without_scripts_or_raids | data-states | path | data-states/unknown-build | written, not yet run against Rust
+a_build_whose_keyword_table_does_not_verify_refuses_the_map_by_that_table | data-states | path | data-states/unknown-build | written, not yet run against Rust
+a_build_whose_auxiliary_tables_do_not_verify_loads_the_map_without_its_equipment_database | data-states | path | data-states/unknown-build | written, not yet run against Rust
+a_build_whose_variable_names_do_not_verify_loads_the_map | data-states | path | data-states/unknown-build | written, not yet run against Rust
+an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_nothing | data-states | path | data-states/unknown-build | written, not yet run against Rust
+a_recording_without_executable_tables_refuses_the_map_by_the_keyword_table | data-states | path | data-states/unknown-build | written, not yet run against Rust
 
 [widgets_sweep.rs]
 playback_time_charts_and_rings_accept_their_legend_selection | widgets-charts | script | widgets-charts | not written

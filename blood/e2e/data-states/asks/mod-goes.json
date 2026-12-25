@@ -1,0 +1,42 @@
+{
+ "about": "What needs a mod or the game is answered from the files as they are now: without the mod once it is gone, with it once it is back, and nothing that was worked out in between stays",
+ "from": ["mod_stack.rs a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone", "mod_stack.rs what_was_worked_out_without_the_game_is_worked_out_again_once_it_is_back"],
+ "folders": {"stack": "mod-stack-bare"},
+ "steps": [
+  {"write": "$(stack)/game/user/mod/zz.mod", "text": "name=\"zz\"\npath=\"$(stack.replace('\\\\', '/'))/game/mods/zz\"\n"},
+  {"fresh": "used"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"fresh": "new"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  [["recording", "info", "$(stack)/quiet.battleplan"], "late = it.span.last.hour"],
+  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/used"], "with_mod = it.readings[0].rows"],
+  {"rename": ["$(stack)/game/mods/zz", "$(run)/removed"]},
+  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/new"], "without = it.readings[0].rows"],
+  {"check": ["without != with_mod"]},
+  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/used"], "it.readings[0].rows == without"],
+  {"rename": ["$(run)/removed", "$(stack)/game/mods/zz"]},
+  [["data", "read", "$(stack)/quiet.battleplan", "land.losses-month-totals", "--hour", "$(late)", "--data", "$(run)/used"], "it.readings[0].rows == with_mod"],
+  {"fresh": "returns"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/away')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/away' + '/user'))"}},
+  {"check": ["gone = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/returns"], "gone = [*gone, it.readings]"]]},
+  {"fresh": "always"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"check": ["there = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/always"], "there = [*there, it.readings]"]]},
+  {"check": ["gone != there"]},
+  {"fresh": "returns"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  {"check": ["back = []"]},
+  {"for": "dataset", "in": ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"], "do": [
+    [["data", "read", "$(stack)/busy.battleplan", "$(dataset)", "--hour", "1", "--data", "$(run)/returns"], "back = [*back, it.readings]"]]},
+  {"check": ["back == there"]}
+ ]
+}

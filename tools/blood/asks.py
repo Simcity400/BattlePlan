@@ -54,13 +54,19 @@ The other steps:
     {"hold": PATH, "share": "read" | "none"}          another program has the file open; {"release": PATH}
     {"begin": WORDS, "as": NAME}                      a command that goes on beside the next steps
     {"ended": NAME, "so": [...]}                      waits for its answer
-    {"until": WORDS, "so": [...]}                     asks again until all is true, at most 300 times
+    {"until": WORDS, "so": [...], "between": WORDS}   asks again until all is true, at most 300 times, and "between" before each time but the first
+    {"kept": NAME, "is": {TITLE: VALUE, ..}}          every value is what it was when the Rust program answered: asks/kept/NAME.json, which
+                                                      --freeze writes with --program rust. "digest": true keeps only a hash of each
+    {"recorder": {COMMAND: RESULT}, "times": N}       stands in for the recorder: a pipe that answers N requests, takes one more without a
+                                                      word and is gone. It has the name in BATTLEPLAN_RECORDER_PIPE, which only our program
+                                                      looks at: such a table says "ours": true and is left out against the Rust program
     {"crash": PID}                                    ends a program without a word
     {"serve": NAME, "words": [...]}                   starts `mcp` with these words
     {"tell": NAME, "message": {...} | "line": TEXT | "hex": ...}
                                                       a request gets the version and the capabilities every request carries, but for
                                                       "bare": true; "answered": false says that no answer is due
-    {"answer": NAME, "so": [...]}                     the next message: `it` is the whole message, `told` the envelope of a tool's answer
+    {"answer": NAME, "so": [...]}                     the next message: `it` is the whole message, `told` the envelope of a tool's answer.
+                                                      "id": N passes over the messages before the one with this id; they are `notes`
     {"close": NAME}                                   ends its input; the program has to end well
     {"run": [WORDS], "so": [...]}                     the program itself, as a link or a shell starts it and not as battleplan-cli: `out`,
                                                       `err`, `exit` and its number `pid`. "in": FOLDER is where it is started, "env" what it
@@ -91,6 +97,7 @@ game: each comes as a fresh copy too, under its name. `program` is the program t
 import argparse
 import ast
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,11 +126,11 @@ CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcon
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 SPREAD = re.compile(r"\$\*\((.+)\)")
 PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
-GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid"}
+GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid", "notes"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
-           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so"},
+           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
            "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
-           "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so"}, "close": set(),
+           "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so", "id"}, "close": set(),
            "run": {"so", "in", "env", "unread"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
            "hears": {"line", "error"}, "nudge": set(), "played": {"so"}}
 PLAYED = {"app", "frames", "wait", "settle", "release-caches", "shot", "popout-shot", "snapshot", "hide", "unhide", "device-lost", "popout-lost", "click", "key", "text",
@@ -140,7 +147,7 @@ APP = "BattlePlan" if os.name == "nt" else "battleplan"
 POINTS = str(round(1 / shown.INTERFACE, 7))
 FRAME = 1 / 60
 KINDS = {"recordings": ".battleplan", "documents": ".json", "folders": ""}
-HEAD = {"about", "from", "recordings", "documents", "folders", "session", "drawn", "only", "steps"}
+HEAD = {"about", "from", "recordings", "documents", "folders", "session", "drawn", "only", "ours", "steps"}
 
 
 class Wrong(Exception):
@@ -472,9 +479,11 @@ def held(path, share):
 class Table:
     """One table in a folder of its own."""
 
-    def __init__(self, script, program, folder, environment, recording, schema=None):
+    def __init__(self, script, program, folder, environment, recording, schema=None, place="", freezing=False):
         self.script, self.program, self.folder = script, program, folder
-        self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
+        self.place, self.freezing, self.recorder = place, freezing, None
+        pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
+        self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
         self.names = {"run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
@@ -685,6 +694,8 @@ class Table:
 
     def do_until(self, step):
         for left in reversed(range(TRIES)):
+            if left < TRIES - 1 and "between" in step:
+                self.call(self.words(step["between"]))
             words = self.words(step["until"])
             try:
                 return self.expect(step["so"], words, self.call(words))
@@ -706,13 +717,37 @@ class Table:
         else:
             server.tell(bytes.fromhex(step["hex"]) if "hex" in step else self.filled(step["line"]).encode())
 
+    def do_kept(self, step):
+        path = SCRIPTS / self.place / "asks" / "kept" / f"{step['kept']}.json"
+        text = json.dumps(self.filled(step["is"]), ensure_ascii=False, sort_keys=True)
+        for form in {str(self.folder), self.folder.as_posix(), json.dumps(str(self.folder))[1:-1]}:
+            text = text.replace(form, "<run>")
+        now = {title: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest() if step.get("digest") else value for title, value in json.loads(text).items()}
+        if self.freezing:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(now, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            return
+        if not path.is_file():
+            raise Wrong(f"{path} is missing: --freeze --program rust writes it")
+        was = json.loads(path.read_text(encoding="utf-8"))
+        if other := [title for title in sorted({*was, *now}) if was.get(title) != now.get(title)]:
+            title = other[0]
+            raise Wrong(f"{len(other)} of {len(now)} are not what they were, first {title}:\n    was {json.dumps(was.get(title), ensure_ascii=False)[:1500]}\n    is  {json.dumps(now.get(title), ensure_ascii=False)[:1500]}")
+
+    def do_recorder(self, step):
+        import standin
+
+        self.recorder = standin.Recorder(self.environment["BATTLEPLAN_RECORDER_PIPE"], self.schema["schemaVersion"], self.filled(step["recorder"]), step["times"])
+
     def do_answer(self, step):
-        message = self.servers[step["answer"]].next()
+        server, notes = self.servers[step["answer"]], []
+        while (message := server.next()).id != step.get("id", message.id):
+            notes.append(message)
         content = ((message.result or Fields()).content or [None])[0]
         told = fields(json.loads(content["text"])) if content else None
         if told is not None and told.ok is not None:
             self.declared(told)
-        self.true(step["so"], "mcp", it=message, told=told)
+        self.true(step["so"], "mcp", it=message, told=told, notes=notes)
 
     def do_close(self, step):
         self.servers.pop(step["close"]).close()
@@ -809,7 +844,7 @@ class Table:
         self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=child.returncode, out=out, err=beside, said=said, report=fields(json.loads(measured)).steps or Fields())
 
     def end(self):
-        for release in self.holds.values():
+        for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
             release()
         for server in self.servers.values():
             server.child.kill()
@@ -872,7 +907,10 @@ def main(argv):
     parser.add_argument("--program", default="blood", help="blood, rust, or the path of a battleplan program")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--defaults", action="store_true", help="write blood/e2e/defaults.json anew, with --program rust")
+    parser.add_argument("--freeze", action="store_true", help="write what the steps called \"kept\" compare with, with --program rust")
     asked = parser.parse_args(argv)
+    if (asked.defaults or asked.freeze) and asked.program != "rust":
+        raise reference.Refused("What the tables start from and compare with comes from the Rust program: --program rust")
     chosen_tables = tables(asked.names)
     if asked.list:
         for name, path in chosen_tables.items():
@@ -885,20 +923,18 @@ def main(argv):
     around = lambda folder: {**reference.private(folder / "private"), "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
                              "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "BATTLEPLAN_TEST_SHADER_CACHE": str(Path(tempfile.gettempdir()) / "battleplan-test-shaders")}
     if asked.defaults:
-        if asked.program != "rust":
-            raise reference.Refused("What a view starts with comes from the Rust program: --defaults --program rust")
         write_defaults(program, around)
         return 0
     here, failed, left_out = "windows" if os.name == "nt" else "linux", [], []
     for name, path in chosen_tables.items():
         script = json.loads(path.read_text(encoding="utf-8"))
-        if script.get("only", here) != here:
+        if script.get("only", here) != here or script.get("ours") and asked.program == "rust":
             left_out.append(name)
             continue
         with blood.ticket(["card"] if script.get("drawn") else ["light"], f"asks {name}"), tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
             table = None
             try:
-                table = Table(script, program, Path(folder), around(Path(folder)), recording)
+                table = Table(script, program, Path(folder), around(Path(folder)), recording, place=name.split("/")[0], freezing=asked.freeze)
                 table.run(script["steps"])
                 print(f"pass {name}", flush=True)
             except (Wrong, reference.Refused, subprocess.TimeoutExpired) as trouble:

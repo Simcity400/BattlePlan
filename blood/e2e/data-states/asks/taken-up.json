@@ -1,0 +1,52 @@
+{
+ "about": "A session whose recorder stopped, or whose collector died in the middle of an hour, is finished by dev finalize: every whole hour is there once and every dataset answers as if nothing had happened",
+ "from": ["recording_lifecycle.rs a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_recording_answers_as_if_it_never_stopped", "recording_lifecycle.rs a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers_to_every_whole_hour_and_names_the_stop"],
+ "folders": {"stopped": "session-stopped", "torn": "session-torn"},
+ "only": "windows",
+ "steps": [
+  {"check": ["here = stopped"]},
+  {"write": "$(here)/recordings/sessions/session-1/bin/collector.json", "json": "$({**read_json(here + '/recordings/sessions/session-1/bin/collector.json'), 'output_dir': native(here + '/recordings/sessions/session-1'), 'replay_dir': native(here + '/recordings')})"},
+  {"check": ["not any(name.endswith('.battleplan') for name in listing(here + '/recordings'))"]},
+  [["dev", "finalize", "$(here)/recordings/sessions/session-1", "--out", "$(here)/recordings"],
+    "reply is None or reply.ok is not False",
+    "published = [name for name in listing(here + '/recordings') if name.endswith('.battleplan')]",
+    "len(published) == 1",
+    "recovered = here + '/recordings/' + published[0]"],
+  [["recording", "info", "$(recovered)"], "it.span.first.hour == 0 and it.span.last.hour == 47"],
+  [["data", "datasets"], "datasets = it.datasets"],
+  {"check": ["valued = 0"]},
+  {"serve": "mcp", "words": ["--groups", "data"]},
+  {"for": "entry", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"answer": "mcp",
+     "so": [
+      "wanted = bare({'result': told.result, 'error': told.error}, 'recording')",
+      "valued = valued + int(told.ok is True and any(isinstance(cell_, (int, float)) for reading in told.result.readings or [] for row in reading.rows or [] for cell_ in row[2:]))"]},
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"answer": "mcp", "so": ["bare({'result': told.result, 'error': told.error}, 'recording') == wanted"]}]},
+  {"close": "mcp"},
+  {"check": ["valued >= 20"]},
+  {"check": ["here = torn"]},
+  {"write": "$(here)/recordings/sessions/session-1/bin/collector.json", "json": "$({**read_json(here + '/recordings/sessions/session-1/bin/collector.json'), 'output_dir': native(here + '/recordings/sessions/session-1'), 'replay_dir': native(here + '/recordings')})"},
+  [["dev", "finalize", "$(here)/recordings/sessions/session-1", "--out", "$(here)/recordings"],
+    "reply is None or reply.ok is not False",
+    "published = [name for name in listing(here + '/recordings') if name.endswith('.battleplan')]",
+    "len(published) == 1",
+    "recovered = here + '/recordings/' + published[0]"],
+  [["recording", "info", "$(recovered)"], "it.span.first.hour == 0 and it.span.last.hour == 47"],
+  [["dev", "inspect", "$(recovered)"], "'the collector ended before finishing' in out"],
+  [["data", "datasets"], "datasets = it.datasets"],
+  {"check": ["valued = 0"]},
+  {"serve": "mcp", "words": ["--groups", "data"]},
+  {"for": "entry", "in": "$(datasets)", "do": [
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': here + '/whole.battleplan', 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"answer": "mcp",
+     "so": [
+      "wanted = bare({'result': told.result, 'error': told.error}, 'recording')",
+      "valued = valued + int(told.ok is True and any(isinstance(cell_, (int, float)) for reading in told.result.readings or [] for row in reading.rows or [] for cell_ in row[2:]))"]},
+    {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': recovered, 'dataset': entry.name, 'limit': 0, **({'hour': 47} if entry.kind in ('log', 'history') else {'from': 0, 'to': 47, 'every': 1})})"}}},
+    {"answer": "mcp", "so": ["bare({'result': told.result, 'error': told.error}, 'recording') == wanted"]}]},
+  {"close": "mcp"},
+  {"check": ["valued >= 20"]}
+ ]
+}

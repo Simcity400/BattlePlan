@@ -12,7 +12,10 @@ app-shell/tests/integration/acceptance.rs for the same things. SEEN is always a 
     covers(OUTER, INNER)  overlap(A, B)  scaled(SEEN, BOX)      scaled: in pixels of the picture
     share("1/3")                                  a share of the page as a number that is compared exactly
     picture(PATH)                                 .width .height .size, == another; .part(BOX, inside=0) the texels of a box in pixels
+    film(PATH)                                    the pictures of a GIF, each with the millisecond at which it ends
+    longest(MASK)                                 the longest stretch of true texels in any row
     apart(PART, PART)                             how far two parts of the same size are from each other, 0 to 255
+    bare(VALUE, NAME, ..)                         a copy without the fields of these names, however deep
     changed(VALUE, "a.0.b", NEW)  without(VALUE, "a.0.b")       a copy with one place in it changed, or gone
 """
 import fractions
@@ -125,10 +128,100 @@ class Picture:
         return self.texels[top + inside:bottom - inside, left + inside:right - inside]
 
 
+def unpacked(least, data):
+    """The places in the palette that one picture of a GIF holds, out of its LZW codes."""
+    clear, end = 1 << least, (1 << least) + 1
+    start = [bytes([place]) for place in range(clear)] + [b"", b""]
+    table, wide, held, bits, before, out = list(start), least + 1, 0, 0, None, bytearray()
+    for byte in data:
+        held |= byte << bits
+        bits += 8
+        while bits >= wide:
+            code = held & (1 << wide) - 1
+            held >>= wide
+            bits -= wide
+            if code == clear:
+                table, wide, before = list(start), least + 1, None
+                continue
+            if code == end:
+                return out
+            entry = table[code] if code < len(table) else before + before[:1]
+            out += entry
+            if before is not None and len(table) < 4096:
+                table.append(before + entry[:1])
+                if len(table) == 1 << wide and wide < 12:
+                    wide += 1
+            before = entry
+    return out
+
+
+def film(path):
+    import numpy
+
+    data = Path(path).read_bytes()
+    if data[:3] != b"GIF":
+        raise ValueError(f"{path} is no GIF")
+    number = lambda place: int.from_bytes(data[place:place + 2], "little")
+    colours = lambda place, packed: numpy.frombuffer(data, numpy.uint8, 6 << (packed & 7), place).reshape(-1, 3)
+    canvas, place = numpy.zeros((number(8), number(6), 4), numpy.uint8), 13
+    shared = None
+    if data[10] & 0x80:
+        shared = colours(place, data[10])
+        place += shared.size
+    out, now, how, wait, clear = [], 0, 0, 0, None
+
+    def blocks(place):
+        body = bytearray()
+        while size := data[place]:
+            body += data[place + 1:place + 1 + size]
+            place += 1 + size
+        return body, place + 1
+
+    while data[place] != 0x3B:
+        if data[place] == 0x21:
+            body, after = blocks(place + 2)
+            if data[place + 1] == 0xF9:
+                how, wait, clear = body[0] >> 2 & 7, body[1] + 256 * body[2], body[3] if body[0] & 1 else None
+            place = after
+            continue
+        left, top, wide, high, packed = number(place + 1), number(place + 3), number(place + 5), number(place + 7), data[place + 9]
+        place += 10
+        palette = shared
+        if packed & 0x80:
+            palette = colours(place, packed)
+            place += palette.size
+        body, after = blocks(place + 1)
+        places = numpy.frombuffer(bytes(unpacked(data[place], body)[:wide * high]), numpy.uint8).reshape(high, wide)
+        if packed & 0x40:
+            order = numpy.concatenate([numpy.arange(high)[first::step] for first, step in ((0, 8), (4, 8), (2, 4), (1, 2))])
+            places = places[numpy.argsort(order)]
+        before, part = canvas.copy(), canvas[top:top + high, left:left + wide]
+        seen = places != clear if clear is not None else numpy.ones_like(places, bool)
+        part[seen, :3], part[seen, 3] = palette[places[seen]], 255
+        now += 10 * wait
+        out.append((now, canvas.copy()))
+        if how == 2:
+            part[:] = 0
+        elif how == 3:
+            canvas = before
+        place = after
+    return out
+
+
+def longest(mask):
+    return max((len(stretch) for row in mask for stretch in "".join("x" if part else " " for part in row).split()), default=0)
+
+
 def apart(one, other):
     if one.shape != other.shape or not one.size:
         raise ValueError(f"parts of {one.shape} and {other.shape} texels are not compared")
     return int(abs(one.astype(int) - other.astype(int)).max())
+
+
+def bare(value, *names):
+    if isinstance(value, dict):
+        return type(value)({name: bare(part, *names) for name, part in value.items() if name not in names})
+    return [bare(part, *names) for part in value] if isinstance(value, list) else value
 
 
 def reached(value, path):
@@ -159,4 +252,4 @@ def without(value, path):
     return whole
 
 
-FUNCTIONS = {part.__name__: part for part in (widget, entry, parts, values, cell, node, on, nodes, words, notices, focused, box, middle, at, size, covers, overlap, scaled, share, apart, changed, without)} | {"picture": Picture}
+FUNCTIONS = {part.__name__: part for part in (widget, entry, parts, values, cell, node, on, nodes, words, notices, focused, box, middle, at, size, covers, overlap, scaled, share, longest, apart, bare, changed, without)} | {"picture": Picture, "film": film}

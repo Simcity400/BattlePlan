@@ -1,0 +1,24 @@
+{
+ "about": "A table is written into none of the game and Paradox folders, neither those of the session nor those of who asks",
+ "from": ["agent_cli.rs a_data_export_protects_both_the_session_and_the_callers_folders"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"fresh": "source"},
+  {"folder": "$(run)/source-game"},
+  {"folder": "$(run)/source-user"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/source-game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/source-user'))"}},
+  {"fresh": "caller"},
+  {"folder": "$(run)/caller-game"},
+  {"folder": "$(run)/caller-user"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/caller-game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/caller-user'))"}},
+  [["session", "start", "guarded", "--data", "$(run)/source", "--from-profile"]],
+  {"for": "place", "in": ["source-game", "caller-game", "source-user", "caller-user"], "do": [
+    {"write": "$(run)/$(place)/prior.csv", "text": "prior contents"},
+    [["data", "export", "$(campaign)", "world.factories", "--hour", "20", "--out", "$(run)/$(place)/prior.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"],
+      "fails path.protected",
+      "listing(run + '/' + place) == ['prior.csv'] and text(run + '/' + place + '/prior.csv') == 'prior contents'"]]},
+  [["data", "export", "$(campaign)", "world.factories", "--hour", "20", "--out", "$(run)/allowed.csv", "--session", "guarded", "--data", "$(run)/caller", "--overwrite"]]
+ ]
+}

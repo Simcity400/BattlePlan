@@ -1,0 +1,36 @@
+{
+ "about": "A campaign that was opened without the game shows, once its folder is chosen, what one shows that always had it, row by row and never blank, also when the export was opened in between",
+ "from": ["mod_stack.rs choosing_the_game_folder_shows_what_a_campaign_opened_with_it_shows_even_when_an_export_comes_between"],
+ "folders": {"stack": "mod-stack-bare"},
+ "steps": [
+  {"write": "$(stack)/game/user/mod/zz.mod", "text": "name=\"zz\"\npath=\"$(stack.replace('\\\\', '/'))/game/mods/zz\"\n"},
+  {"fresh": "profile-always"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(stack + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(stack + '/game' + '/user'))"}},
+  [["session", "start", "always", "--from-profile", "--data", "$(run)/profile-always"]],
+  [["app", "open", "$(stack)/busy.battleplan", "--hour", "1", "--session", "always"]],
+  [["app", "page", "--new", "Mine", "--session", "always"]],
+  [["app", "page", "Mine", "--add", "subjects/default", "--add", "agency-comparison/default", "--session", "always"]],
+  [["app", "show", "page:Mine", "--session", "always"]],
+  [["app", "wait", "--pictured", "--timeout", "120", "--session", "always"]],
+  [["app", "ui", "--session", "always"], "wanted = [[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')]"],
+  {"fresh": "profile-changed"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/away')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(run + '/away' + '/user'))"}},
+  [["session", "start", "changed", "--from-profile", "--data", "$(run)/profile-changed"]],
+  [["app", "open", "$(stack)/busy.battleplan", "--hour", "1", "--session", "changed"]],
+  [["app", "page", "--new", "Mine", "--session", "changed"]],
+  [["app", "page", "Mine", "--add", "subjects/default", "--add", "agency-comparison/default", "--session", "changed"]],
+  [["app", "show", "page:Mine", "--session", "changed"]],
+  [["app", "wait", "--pictured", "--timeout", "120", "--session", "changed"]],
+  [["app", "ui", "--session", "changed"],
+    "before = [[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')]",
+    "0 < len(before) == len(wanted) and before != wanted"],
+  [["app", "settings", "--set", "folders.game=$(native(stack + '/game'))", "--session", "changed"]],
+  [["app", "click", "Export Page", "--session", "changed"]],
+  [["app", "key", "Escape", "--session", "changed"]],
+  {"until": ["app", "ui", "--session", "changed"], "between": ["app", "wait", "--seconds", "0.25", "--session", "changed"],
+   "so": [
+    "[[part.name, part['value']] for part in it.nodes if part.role in ('row', 'list-item')] == wanted"]}
+ ]
+}
