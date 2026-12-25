@@ -128,7 +128,7 @@ test "a prefix is read in both layouts, and refused for what it lacks" {
     }
 }
 
-test "the three files are copied once, and again when one of them has changed" {
+test "the Windows files are copied once, and again when one of them has changed" {
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
         let home = std.r#test.TempDir.with_prefix("files")?.keep()
@@ -157,7 +157,7 @@ test "the three files are copied once, and again when one of them has changed" {
         assert absent is .Err(refused) && refused.why == "Cannot prepare the Proton recorder in $cache: $source/battleplan.exe: No such file or directory (os error 2)"
         assert first.starts_with("$cache/proton/") && first.len() == cache.len() + 72 && again == first && mended == first && unnoted == first
         assert copied == "one collector.dll" && whole_again == copied && own is .File && rights == 0o700
-        assert second != first && newer == "two battleplan.exe" && left == 3 && in_it == 3
+        assert second != first && newer == "two battleplan.exe" && left == 3 && in_it == WINDOWS_FILES.len()
     }
 }
 
