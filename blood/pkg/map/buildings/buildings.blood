@@ -1,0 +1,515 @@
+/// The figures of buildings, and where each stands. Unit M7 writes it.
+///
+/// `Buildings` knows every place at which a building may stand. An hour says what is built there and what the viewing country sees of it
+/// (`BuildingsHour`). A view shows of that what its camera sees (`BuildingsShown`).
+namespace map.buildings
+
+/// What it holds of the game's files, and on the card.
+pub struct Buildings {
+    pub library: map.models.Library
+    pub art: map.models.Art
+    /// The kinds of buildings in the order in which the files declare them. Everything here names a kind by its place in it.
+    pub kinds: Vec<content.names.buildings.BuildingType>
+    rules: BuildingRules
+    /// The names of the kinds, and by name its place.
+    keys: content.tables.table_access.TokenKeys
+    kind_places: std.BTreeMap<str, u32>
+    /// By kind the models that it is drawn with.
+    looks: Vec<KindLooks>
+    /// By kind and location its lot, `NO_ROW` where there is none.
+    lots: Vec<Vec<u32>>
+    lot_count: u32
+    /// The places: those of buildings by location, name and line in the file, and behind them the floating harbours.
+    stands: Vec<Stand>
+    ordinary: u64
+    /// Which kinds may stand at a place, each with its lot there: a stretch for each place.
+    choices: Vec<Choice>
+    /// All places by the square of the map that they stand on, as they are drawn, and by place where it stands there.
+    drawn_order: Vec<u32>
+    drawn_rank: Vec<u32>
+    /// The provinces with places, rising, and the places of each in the order of the file.
+    groups: Vec<PlaceGroup>
+    grouped: Vec<u32>
+    watched: Vec<u32>
+    seas: Vec<u32>
+    site_flags: Map<(u32, u32), [bool; 3]>
+    /// The model of a floating harbour.
+    harbour_model: Option<u32>
+    /// The kinds that decide how the houses of a town stand, or why nobody can tell which they are.
+    town_kinds: Result<Vec<u32>, str>
+}
+
+/// What the game's rules say of buildings on the map.
+@derive(Copy, Eq)
+struct BuildingRules {
+    /// From which height of the camera on they are not drawn.
+    shrink_distance: f32
+    popup_speed: f32
+    /// At most this healthy one is a ruin, and up to the second it stays one.
+    destroyed: i64
+    recovered: i64
+    damaged: i64
+    max_levels: i32
+}
+
+priv fn BuildingRules.read(rules: content.defines_values.Defines) -> BuildingRules fails { content.Failure } {
+    let max_levels = rules.int32("NBuildings", "MAX_BUILDING_LEVELS")?
+    if max_levels <= 0 { fail content.Failure.invalid("NDefines.NBuildings.MAX_BUILDING_LEVELS $max_levels is not positive") }
+    BuildingRules {
+        shrink_distance: rules.number("NGraphics", "MAP_BUILDINGS_SHRINK_DISTANCE")?.to_f32(), popup_speed: rules.number("NGraphics", "MESH_POPUP_SCALE_UP_SPEED")?.to_f32()
+        destroyed: rules.fixed5("NGraphics", "MAP_BUILDINGS_DESTROYED_STATUS")?, recovered: rules.fixed5("NGraphics", "MAP_BUILDINGS_DESTROYED_DEAD_ZONE")?
+        damaged: rules.fixed5("NGraphics", "MAP_BUILDINGS_DAMAGED_THRESHOLD")?, max_levels
+    }
+}
+
+/// By size the model of a kind, and the one of its ruin.
+struct KindLooks {
+    whole: Vec<Option<u32>> = []
+    ruin: Option<u32> = .None
+}
+
+/// A place as the map's file of buildings has it.
+@derive(Copy, Eq)
+struct Stand {
+    position: [f32; 3]
+    rotation: f32
+    province: u32
+    /// How many of the same location and name come before it.
+    ordinal: u32
+    /// Its stretch of `Buildings.choices`.
+    first: u32
+    count: u32
+    /// Where the province whose fog lies over it stands in `Buildings.provinces`.
+    watched: u32
+    /// For a floating harbour where its sea stands in `Buildings.harbour_seas`, else `NO_ROW`.
+    sea: u32
+    /// Whether a town may spread there. A supply hub there is a part of the town.
+    is_in_town: bool
+}
+
+@derive(Copy)
+priv struct Choice { kind: u32, lot: u32 }
+
+/// The places of a province: a stretch of `Buildings.grouped`.
+@derive(Copy)
+struct PlaceGroup { province: u32, bounds: [f32; 4], first: u32, count: u32 }
+
+priv const HARBOUR_ENTITY: str = "floating_harbor_entity"
+
+pub fn Buildings.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Buildings needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let read = layers.artwork("map buildings") { stack => try read_part(basis, stack) }
+    let buildings: Buildings = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    errdefer buildings.release()
+    let every = Vec.from_fn(buildings.library.models.len()) { at => at.to_u32() }
+    buildings.art.bring(mut buildings.library, layers.presentation(), basis.decode, given.card, mut uploads, "map buildings", every)?
+    buildings
+}
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Buildings.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let read = basis.layers().artwork("map buildings") { stack => try read_part(basis, stack) }
+    match move read {
+        .Ok(own) => own.library.programs(.Plain)
+        .Err(failure) => fail failure
+    }
+}
+
+/// Gives back what it holds on the card.
+pub fn Buildings.release(part: Buildings) needs { wgpu.Gpu } { part.art.release() }
+
+/// All of it but what lies on the card. What is wrong with single places and models nobody is told, as in the Rust app.
+priv fn read_part(basis: map.world.Basis, stack: content.layers.Layers) -> Buildings needs { map.world.Loading } fails { content.Failure } {
+    let rules = BuildingRules.read(basis.rules_for(stack))?
+    let .Some(types) = basis.names.buildings else { fail content.Failure.content("the game's kinds of buildings cannot be read") }
+    let shelf = map.models.Shelf.of(basis, stack)?
+    let roster: view content.map.mesh.descriptors.Roster = shelf.models.roster
+    let found = PlacesRead.of(content.map.positions.read_buildings(stack)?, types, basis, roster)
+    let kinds: Vec<content.names.buildings.BuildingType> = []
+    for name in types.declaration_order { if types.types.get_view(name) is .Some(own) { kinds.push(own.to_owned()) } }
+    let names: Vec<str> = []
+    for own in kinds {
+        if !(own.show_on_map is .Some(shown) && shown > 0) { continue }
+        for name in own.entity_names() { names.push(name.clone()) }
+        let ruin = own.destroyed_entity_name()
+        if roster.has_entity(ruin) { names.push(ruin) }
+    }
+    if !found.harbours.is_empty() { names.push(HARBOUR_ENTITY.clone()) }
+    let library = map.models.Library.new()
+    let unsaid: Vec<str> = []
+    library.add(shelf, names, mut unsaid)?
+    let looks: Vec<KindLooks> = []
+    for own in kinds {
+        let is_shown = own.show_on_map is .Some(shown) && shown > 0
+        looks.push(if is_shown { KindLooks { whole: [library.place(name) for name in own.entity_names()], ruin: library.place(own.destroyed_entity_name()) } } else { KindLooks {} })
+    }
+    let harbour_model = library.place(HARBOUR_ENTITY)
+    let states: Vec<u32> = []
+    basis.states.definitions().for_each { state, _ => states.push(state) }
+    let boxes = map.base.province_boxes(map.base.ProvinceMap.of(basis.provinces))
+    let buildings = Buildings.put_together(kinds, types, rules, found, states, boxes, { x, z => is_in_town(basis, x, z) })
+    buildings.library = library
+    buildings.looks = looks
+    buildings.harbour_model = harbour_model
+    buildings
+}
+
+priv fn is_in_town(basis: map.world.Basis, x: f32, z: f32) -> bool {
+    let .Some(at) = map.base.pixel(basis.provinces.width, basis.provinces.height, x, z) else { return false }
+    basis.bitmaps.spawn_city.get(at) ?? false
+}
+
+/// A line of the file that the game takes: its place in the file, the province or state that it counts for, and its bucket, by place in
+/// `PlacesRead.buckets`. `province` is where it stands.
+@derive(Copy)
+struct TakenPlace { line: u32, location: u32, bucket: u32, province: u32, state: u32, position: [f32; 3], rotation: f32 }
+
+/// The lines of the map's file of buildings, sorted into places of buildings and floating harbours.
+struct PlacesRead {
+    /// The names of the places on the map, sorted.
+    buckets: Vec<str> = []
+    taken: Vec<TakenPlace> = []
+    /// `location` is the sea beside the harbour, `province` where it stands.
+    harbours: Vec<TakenPlace> = []
+}
+
+priv fn PlacesRead.of(lines: Vec<content.map.positions.BuildingPosition>, types: content.names.buildings.Buildings, basis: map.world.Basis, roster: content.map.mesh.descriptors.Roster) -> PlacesRead {
+    let land = map.base.ProvinceMap.of(basis.provinces)
+    let out = PlacesRead {}
+    // The file names a kind of place on tens of thousands of lines, so each is looked up once.
+    let spawns: Vec<content.names.buildings.SpawnPoint> = []
+    let known: Map<str, u32> = Map.new()
+    let found: Vec<TakenPlace> = []
+    for number in 0..lines.len() {
+        let own: view content.map.positions.BuildingPosition = lines[number]
+        let province = land.at(own.x, own.z)
+        let place = TakenPlace { line: number.to_u32(), location: own.state, bucket: 0, province: province ?? 0, state: own.state, position: [own.x, own.y, own.z], rotation: own.rotation }
+        if map.base.is_floating_harbor_slot(own.kind) {
+            if province is .Some(_) && basis.states.get(own.state) is .Some(_) { out.harbours.push(TakenPlace { location: own.adjacent_sea, ..place }) }
+            continue
+        }
+        let seen = known.lookup(own.kind)
+        let bucket = seen ?? NO_ROW
+        if seen is .None {
+            if types.slot(own.kind) is .Some(slot) && slot is .Bucket(spawn) {
+                bucket = (std.slice.find_index(spawns, { held => held.name == spawn.name }) ?? spawns.len()).to_u32()
+                if bucket.to_u64() == spawns.len() { spawns.push(spawn.clone()) }
+            }
+            let _ = known.insert(own.kind.clone(), bucket)
+        }
+        if bucket == NO_ROW { continue }
+        let spawn: view content.names.buildings.SpawnPoint = spawns[bucket.to_u64()]
+        if map.base.admit_slot(spawn, own, province, basis.provinces, basis.states, { name => roster.has_entity(name) }) != .Admitted { continue }
+        found.push(TakenPlace { location: if spawn.provincial { province ?? 0 } else { own.state }, bucket, ..place })
+    }
+    // Places are numbered by location, then by name, then as the file has them.
+    let names = [own.name.clone() for own in spawns]
+    names.sort()
+    let ranks = [(std.slice.find_index(names, { name => name == own.name }) ?? 0).to_u32() for own in spawns]
+    for own in found { out.taken.push(TakenPlace { bucket: ranks[own.bucket.to_u64()], ..own }) }
+    out.taken.sort_by { a, b => if a.location != b.location { a.location.cmp(b.location) } else if a.bucket != b.bucket { a.bucket.cmp(b.bucket) } else { a.line.cmp(b.line) } }
+    out.buckets = names
+    out
+}
+
+/// Numbers everything that is asked for in a frame. The library is still empty.
+fn Buildings.put_together(kinds: Vec<content.names.buildings.BuildingType>, types: content.names.buildings.Buildings, rules: BuildingRules, found: PlacesRead, states: Vec<u32>, boxes: Vec<Option<[f32; 4]>>, is_town: (f32, f32) -> bool) -> Buildings {
+    let kind_places: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let names: Vec<str> = []
+    for at in 0..kinds.len() {
+        kind_places.insert(kinds[at].name.clone(), at.to_u32())
+        names.push(kinds[at].name.clone())
+    }
+    // Two names of one word are told in this order.
+    names.sort()
+    let out = Buildings {
+        library: map.models.Library.new(), art: map.models.Art {}, kinds: kinds.clone(), rules, keys: content.tables.table_access.TokenKeys.new(names), kind_places, looks: [KindLooks {} for _ in kinds], lots: [[] for _ in kinds], lot_count: 0
+        stands: [], ordinary: found.taken.len(), choices: [], drawn_order: [], drawn_rank: [], groups: [], grouped: [], watched: [], seas: [], site_flags: Map.new(), harbour_model: .None, town_kinds: town_kinds_of(kinds)
+    }
+    // By bucket the kinds that may stand there, in the order of the files.
+    let candidates: Vec<Vec<u32>> = []
+    for bucket in found.buckets {
+        let own: Vec<u32> = []
+        for kind in types.slot_candidates(bucket) { if out.kind_places.get_cloned(kind.name) is .Some(at) { own.push(at) } }
+        candidates.push(own)
+    }
+    for own in found.harbours { if is_sea(own.location) { out.seas.push(own.location) } }
+    out.seas.sort()
+    out.seas.dedup()
+    for own in found.taken { out.watched.push(own.province) }
+    for sea in out.seas { out.watched.push(sea) }
+    out.watched.sort()
+    out.watched.dedup()
+    let ordinal: u32 = 0
+    for at in 0..found.taken.len() {
+        let own: view TakenPlace = found.taken[at]
+        ordinal = if at > 0 && found.taken[at - 1].location == own.location && found.taken[at - 1].bucket == own.bucket { ordinal + 1 } else { 0 }
+        let first = out.choices.len().to_u32()
+        let flags: [bool; 3] = out.site_flags.lookup((own.state, own.province)) ?? [false, false, false]
+        for kind in candidates[own.bucket.to_u64()] {
+            let building: view content.names.buildings.BuildingType = kinds[kind.to_u64()]
+            let lot = out.make_lot(kind, if building.provincial() { own.province } else { own.state })
+            out.choices.push(Choice { kind, lot })
+            flags = [flags[0] || building.air_base, flags[1] || building.rocket_launch_capacity > 0, flags[2] || building.gun_emplacement]
+        }
+        let _ = out.site_flags.insert((own.state, own.province), flags)
+        out.stands.push(Stand {
+            position: own.position, rotation: own.rotation, province: own.province, ordinal, first, count: out.choices.len().to_u32() - first, watched: place_in(out.watched, own.province), sea: NO_ROW, is_in_town: is_town(own.position[0], own.position[2])
+        })
+    }
+    for own in found.harbours {
+        let (watched, sea) = if is_sea(own.location) { (place_in(out.watched, own.location), place_in(out.seas, own.location)) } else { (NO_ROW, NO_ROW) }
+        out.stands.push(Stand { position: own.position, rotation: own.rotation, province: own.province, ordinal: 0, first: 0, count: 0, watched, sea, is_in_town: false })
+    }
+    for kind in 0..kinds.len() {
+        // A town asks for its buildings wherever it is, whether the map has a place for them or not.
+        if !(out.town_kinds is .Ok(towns) && towns.contains(kind.to_u32())) { continue }
+        if kinds[kind].provincial() { for province in 1..boxes.len() { let _ = out.make_lot(kind.to_u32(), province.to_u32()) } } else { for state in states { let _ = out.make_lot(kind.to_u32(), state) } }
+    }
+    out.group(found, boxes)
+    out.sort_drawn()
+    out
+}
+
+/// The game's numbers of provinces end at 65,535, and 0 is none.
+priv fn is_sea(province: u32) -> bool { province > 0 && province <= 65535 }
+
+/// Where a number stands in a rising list that has it.
+priv fn place_in(rising: Vec<u32>, number: u32) -> u32 { std.slice.partition_point(rising, { own => own < number }).to_u32() }
+
+/// The lot of a kind at a location, a new one where there was none.
+priv fn Buildings.make_lot(mut buildings: Buildings, kind: u32, location: u32) -> u32 {
+    let at = location.to_u64()
+    // A state's number comes out of a file. Beyond this the game has none.
+    if at > 65535 { return NO_ROW }
+    while buildings.lots[kind.to_u64()].len() <= at { buildings.lots[kind.to_u64()].push(NO_ROW) }
+    if buildings.lots[kind.to_u64()][at] == NO_ROW {
+        buildings.lots[kind.to_u64()][at] = buildings.lot_count
+        buildings.lot_count += 1
+    }
+    buildings.lots[kind.to_u64()][at]
+}
+
+/// The two kinds that a town goes by: any that is called infrastructure, whatever its letters, and `industrial_complex`.
+priv fn town_kinds_of(kinds: Vec<content.names.buildings.BuildingType>) -> Result<Vec<u32>, str> {
+    let (roads, works, complexes): (Vec<u32>, Vec<u32>, u64) = ([], [], 0)
+    for at in 0..kinds.len() {
+        let name = std.text.ascii_lower_str(kinds[at].name)
+        if name == "infrastructure" { roads.push(at.to_u32()) }
+        if name == "industrial_complex" { complexes += 1 }
+        if kinds[at].name == "industrial_complex" { works.push(at.to_u32()) }
+    }
+    if roads.len() > 1 { return .Err("infrastructure: ${roads.len()} ambiguous city-damage templates") }
+    if !works.is_empty() && complexes > 1 { return .Err("industrial_complex: $complexes ambiguous city-damage templates") }
+    for at in works { roads.push(at) }
+    .Ok(roads)
+}
+
+/// Lists the places of each province in the order of the file.
+priv fn Buildings.group(mut buildings: Buildings, found: PlacesRead, boxes: Vec<Option<[f32; 4]>>) {
+    let order: Vec<(u32, u32, u32)> = []
+    for at in 0..found.taken.len() { order.push((found.taken[at].province, found.taken[at].line, at.to_u32())) }
+    for at in 0..found.harbours.len() { order.push((found.harbours[at].province, found.harbours[at].line, (buildings.ordinary + at).to_u32())) }
+    order.sort()
+    for (province, _, place) in order {
+        let box: Option<[f32; 4]> = if province.to_u64() < boxes.len() { boxes[province.to_u64()] } else { .None }
+        let .Some(bounds) = box else { continue }
+        let last = buildings.groups.len()
+        if last == 0 || buildings.groups[last - 1].province != province {
+            buildings.groups.push(PlaceGroup { province, bounds, first: buildings.grouped.len().to_u32(), count: 1 })
+        } else {
+            buildings.groups[last - 1].count = buildings.groups[last - 1].count + 1
+        }
+        buildings.grouped.push(place)
+    }
+}
+
+/// The side of the squares by which figures are drawn and left out.
+const BUILDING_TILE: f32 = 128.0f32
+fn tile_of(value: f32) -> i32 { (value / BUILDING_TILE).floor().to_i32() }
+
+/// Buildings are drawn square by square, from the west to the east and from the south to the north, and in a square by their numbers.
+priv fn Buildings.sort_drawn(mut buildings: Buildings) {
+    let order: Vec<(i32, i32, u32)> = []
+    for at in 0..buildings.stands.len() { order.push((tile_of(buildings.stands[at].position[0]), tile_of(buildings.stands[at].position[2]), at.to_u32())) }
+    order.sort()
+    buildings.drawn_order = [own.2 for own in order]
+    buildings.drawn_rank = Vec.filled(order.len(), 0u32)
+    for rank in 0..order.len() { buildings.drawn_rank[order[rank].2.to_u64()] = rank.to_u32() }
+}
+
+/// What a recorded word for a building stands for.
+@derive(Eq)
+pub enum TokenKind {
+    Kind(u32)
+    /// `is_unnamed` when the word itself is not known, which also withholds the state of the towns.
+    Refused { why: str, is_unnamed: bool }
+}
+
+/// Finds the kind that a word stands for. `has_row` says whether LexicalTokens has the word, `literal` what stands there, `names_are_whole`
+/// whether that table is. It compares texts, so ask it once for each word and not for each row. Leave out rows with the word 0 before, and
+/// count them nowhere, as the Rust app does.
+pub fn Buildings.kind_of(buildings: Buildings, token: u32, has_row: bool, literal: Option<[u8]>, names_are_whole: bool) -> TokenKind {
+    if token == 0 { return unnamed(.Rejected) }
+    if !has_row { return unnamed(if names_are_whole { .Absent(token) } else { .Missing(token) }) }
+    let .Some(bytes) = literal else { return unnamed(.NotText(token)) }
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() { return unnamed(.NotText(token)) }
+    let spelling = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => return unnamed(.NotText(token)) }
+    let known = buildings.keys.resolve(spelling) catch { content.Refused { why } => return .Refused { why, is_unnamed: false } }
+    if known is .Some(name) && buildings.kind_places.get_cloned(name) is .Some(kind) { return .Kind(kind) }
+    .Refused { why: "token $token ($spelling) names no authored building type", is_unnamed: false }
+}
+priv fn unnamed(fault: content.tables.table_access.TokenError) -> TokenKind { .Refused { why: fault.text(), is_unnamed: true } }
+
+/// The number under which an hour gives what is built: a kind in a province, or in a state for a kind that belongs to states. None where
+/// the map has no place for it and no town asks for it. Two looks into tables.
+///
+/// Rows of ProvinceBuildings count for kinds with `kinds[kind].provincial()`, rows of StateBuildings for all others; leave the rest out.
+pub fn Buildings.lot(buildings: Buildings, kind: u32, location: u32) -> Option<u32> {
+    let own: [u32] = buildings.lots[kind.to_u64()]
+    if location.to_u64() < own.len() && own[location.to_u64()] != NO_ROW { .Some(own[location.to_u64()]) } else { .None }
+}
+
+/// Whether a kind is shown only to those who know of it, so that `BuildingRow.is_known` counts.
+pub fn Buildings.is_hidden_kind(buildings: Buildings, kind: u32) -> bool { buildings.kinds[kind.to_u64()].need_detection && !buildings.kinds[kind.to_u64()].always_shown }
+
+/// Whether a kind has a specialization, which makes it a facility. A look.
+pub fn Buildings.is_facility(buildings: Buildings, kind: u32) -> bool { !buildings.kinds[kind.to_u64()].specialization.is_empty() }
+
+/// The provinces with places for buildings and the seas with floating harbours, rising. The hour says of each what is seen there.
+pub fn Buildings.provinces(buildings: Buildings) -> [u32] from { buildings } { buildings.watched }
+
+/// The seas at which floating harbours may lie, rising.
+pub fn Buildings.harbour_seas(buildings: Buildings) -> [u32] from { buildings } { buildings.seas }
+
+/// Whether a province of a state has places for an air base, a launch site and a gun emplacement, for its tooltip.
+pub fn Buildings.sites(buildings: Buildings, state: u32, province: u32) -> [bool; 3] { buildings.site_flags.lookup((state, province)) ?? [false, false, false] }
+
+/// How many places there are: those of buildings first, the floating harbours behind them.
+pub fn Buildings.places(buildings: Buildings) -> u64 { buildings.stands.len() }
+
+/// One of the two ways in which a place can look.
+@derive(Copy, Eq)
+pub struct BuildingLook {
+    pub is_admitted: bool
+    /// The entity that is drawn, and the one that it is a state of.
+    pub model: u32
+    pub definition: u32
+    pub variant: u64
+}
+
+/// What stands at a place at an hour.
+@derive(Copy, Eq)
+pub struct BuildingFigure {
+    pub whole: BuildingLook
+    pub ruined: BuildingLook
+    pub is_destroyed: bool
+    /// Between the two thresholds of ruin: then it stays what it was in this view.
+    pub is_uncertain: bool
+    pub is_damaged: bool
+    pub grows: bool
+    pub instance: map.models.Instance
+}
+
+@derive(Copy, Eq)
+pub struct PlaceShown {
+    /// The kind that is built there, or none.
+    pub kind: Option<u32>
+    /// Whether it stays in the picture from high above, once the hour says so.
+    pub drawn_at_distance: Option<bool>
+    pub figure: Option<BuildingFigure>
+}
+
+/// The figure of a place without how it stands there, which never changes.
+@derive(Copy, Eq)
+struct Judged { whole: BuildingLook, ruined: BuildingLook, is_destroyed: bool, is_uncertain: bool, is_damaged: bool, grows: bool }
+
+/// What is built at a place.
+@derive(Copy)
+struct BuiltHere { kind: u32, row: BuildingRow }
+
+/// What a place shows at an hour: a plain function of the two. `BuildingsShown` asks it for the places in view, a comparison for all.
+pub fn Buildings.at(buildings: Buildings, hour: BuildingsHour, place: u32) -> PlaceShown {
+    let stand = buildings.stands[place.to_u64()]
+    let figure: Option<BuildingFigure> = if buildings.judge(hour, place) is .Some(own) {
+        .Some(BuildingFigure {
+            whole: own.whole, ruined: own.ruined, is_destroyed: own.is_destroyed, is_uncertain: own.is_uncertain, is_damaged: own.is_damaged, grows: own.grows
+            instance: map.models.Instance { position: stand.position, rotation: stand.rotation, scale: 1.0f32, seed: place }
+        })
+    } else { .None }
+    if place.to_u64() >= buildings.ordinary { return PlaceShown { kind: .None, drawn_at_distance: .Some(false), figure } }
+    let .Some(built) = buildings.built_at(hour, stand) else { return PlaceShown { kind: .None, drawn_at_distance: .None, figure } }
+    PlaceShown { kind: .Some(built.kind), drawn_at_distance: .Some(buildings.kinds[built.kind.to_u64()].drawn_at_distance), figure }
+}
+
+/// The first kind of those that may stand at a place of which something is built there.
+fn Buildings.built_at(buildings: Buildings, hour: BuildingsHour, stand: Stand) -> Option<BuiltHere> {
+    for at in stand.first..stand.first + stand.count {
+        let choice = buildings.choices[at.to_u64()]
+        if hour.built(choice.lot) is .Some(row) { return .Some(BuiltHere { kind: choice.kind, row }) }
+    }
+    .None
+}
+
+/// The figure at a place, if one may be drawn there.
+fn Buildings.judge(buildings: Buildings, hour: BuildingsHour, place: u32) -> Option<Judged> {
+    let stand = buildings.stands[place.to_u64()]
+    if place.to_u64() >= buildings.ordinary { return buildings.judge_harbour(hour, stand) }
+    let built = buildings.built_at(hour, stand)?
+    let row = built.row
+    let kind: view content.names.buildings.BuildingType = buildings.kinds[built.kind.to_u64()]
+    let is_in_order = is_filled(kind, stand.ordinal, row.level, buildings.rules.max_levels)
+    let whole_admitted = kind.show_on_map_meshes >= 2 || is_in_order
+    let ruin_admitted = !kind.has_destroyed_mesh && kind.show_on_map_meshes >= 2 || is_in_order
+    if !whole_admitted && !ruin_admitted { return .None }
+    if !kind.always_shown {
+        // Where nobody can tell what is seen, the building is drawn.
+        if hour.sight(stand.watched) & (FOG_KNOWN | FOG_SHOWS) == FOG_KNOWN { return .None }
+        if kind.need_detection && row.is_known == .Some(false) { return .None }
+    }
+    // Another layer draws a hub that is a port or a part of a town.
+    if kind.supply_node && (stand.is_in_town || hour.has_port(stand.province)) { return .None }
+    let (is_destroyed, is_damaged, is_uncertain) = buildings.rules.health_state(row)
+    let looks: view KindLooks = buildings.looks[built.kind.to_u64()]
+    let variant = kind.variant_for_level(row.level.to_i32(), buildings.rules.max_levels)
+    let ruin_variant: u64 = if kind.has_destroyed_mesh { 0 } else { variant }
+    let normal = looks.model(variant)
+    let ruin = if looks.ruin is .Some(_) { looks.ruin } else { looks.model(ruin_variant) }
+    let any: u32 = if normal is .Some(own) { own } else if ruin is .Some(own) { own } else { return .None }
+    .Some(Judged {
+        whole: BuildingLook { is_admitted: whole_admitted && normal is .Some(_), model: normal ?? any, definition: normal ?? any, variant }
+        ruined: BuildingLook { is_admitted: ruin_admitted && ruin is .Some(_), model: ruin ?? any, definition: ruin ?? any, variant: ruin_variant }
+        is_destroyed, is_uncertain, is_damaged, grows: !kind.disable_grow_animation
+    })
+}
+
+/// A floating harbour is seen where the sea beside it is, and drawn where one lies.
+priv fn Buildings.judge_harbour(buildings: Buildings, hour: BuildingsHour, stand: Stand) -> Option<Judged> {
+    if stand.sea == NO_ROW || hour.sight(stand.watched) & FOG_SHOWS_HARBOURS == 0 || hour.deployed(stand.sea) != .Some(true) { return .None }
+    let model = buildings.harbour_model?
+    let look = BuildingLook { is_admitted: true, model, definition: model, variant: 0 }
+    .Some(Judged { whole: look, ruined: look, is_destroyed: false, is_uncertain: false, is_damaged: false, grows: true })
+}
+
+priv fn KindLooks.model(looks: KindLooks, variant: u64) -> Option<u32> { if variant < looks.whole.len() { looks.whole[variant] } else { .None } }
+
+/// Whether the place that comes `ordinal`th is one of those that a kind fills at a level.
+fn is_filled(kind: content.names.buildings.BuildingType, ordinal: u32, level: i16, max_levels: i32) -> bool {
+    let shown = std.num.max(kind.show_on_map ?? 0, 0).to_u32()
+    if ordinal >= shown || level <= 0 { return false }
+    let share = level.to_f32() / max_levels.to_f32()
+    ordinal.to_f32() / shown.to_f32() < share || share >= 1.0f32
+}
+
+/// Whether a building is a ruin, whether it is damaged, and whether nobody can say if it still is a ruin.
+fn BuildingRules.health_state(rules: BuildingRules, row: BuildingRow) -> (bool, bool, bool) {
+    let total = (row.healthy_level.to_i64() * 10000000).wrapping_add(row.partial_health)
+    let is_destroyed = total <= rules.destroyed
+    let is_damaged = row.level > 0 && average_health(row.level, row.healthy_level, row.partial_health) < rules.damaged
+    (is_destroyed, is_damaged, !is_destroyed && total <= rules.recovered)
+}

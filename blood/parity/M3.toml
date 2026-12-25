@@ -1,0 +1,59 @@
+unit = "M3"
+folders = ["pkg/map/hour", "pkg/map/layers/run"]
+compare = "python blood/parity/M3/compare.py cells|standings|walk|layers PROGRAM RECORDING .., and python blood/parity/M3/reads.py --check"
+reference = "`reference cells` of the exporter at 7270d3776a, for the hours that blood/parity/M3/hours.py picks, and blood/parity/R3/lines.rs"
+
+# What it costs beside the Rust app. `parity_m3.main steps` and crates/viewer-layer-core/examples/m3_hours.rs (blood/M3-reference, af942fcad8), which
+# steps the app's own HourTables, in turn on one Boat machine that others use as well, the order swapped each round. Work is the processor time of all
+# threads in ms an hour, the middle of five rounds; ratio is Rust : ours, middle, smallest and largest round. Both have the same rows in the last hour.
+# The steps were timed with the program of 84a6ce2ac9, the runner with 46a4d5b9ee, the hours behind the first picture (`opening`) with 5bcde35f6c.
+# far: 98 columns of a high camera. all: 359 columns, those near the ground included.
+[[cost]]
+what = "the next hour, far"
+long8 = "0.28 against 2.83, ratio 16.1 (4.3 to 19.0)"
+uk8 = "0.93 against 4.43, ratio 4.8 (2.4 to 5.9)"
+loads8 = "below a step of the clock on both sides, time passed 9.4 (3.4 to 143)"
+[[cost]]
+what = "the next hour, all"
+long8 = "1.05 against 454, ratio 432 (317 to 737)"
+[[cost]]
+what = "an hour back, far"
+long8 = "0.40 against 19.6, ratio 47.5 (35.5 to 230)"
+uk8 = "0.95 against 25.3, ratio 26.6 (17.7 to 50.6)"
+[[cost]]
+what = "a far jump, far"
+long8 = "0.55 against 60.0, ratio 144 (86 to 509)"
+uk8 = "1.35 against 59.9, ratio 43.7 (26.6 to 54.5)"
+loads8 = "0.15 against 30.8, ratio 135 (109 to 205)"
+[[cost]]
+what = "a far jump, all"
+long8 = "1.80 against 160, ratio 89.1 (82.8 to 161)"
+[[cost]]
+what = "which provinces have others, on top of a step or a far jump"
+ours = "a step: nothing that shows; a jump: 0.5 to 0.9 on long8, 0.4 on uk8. For all 98 columns 8 to 9 behind a jump: nobody should ask for that"
+[[cost]]
+what = "a log without rows (NuclearStrikes)"
+long8 = "0.004 to 0.02 passed on both sides"
+[[cost]]
+what = "the runner alone, 27 layers near the ground"
+ours = "a still picture 0.003 to 0.007, the next hour 0.018, other layers taken on 0.2, no allocation for a still picture"
+[[cost]]
+what = "from the start of the opening to the first exact hour, straight from the file (History.at_first), ms passed; nine rounds in turn with the program of aa3c7515d8"
+long8 = "far 82 against 98, ratio ours : Rust 0.83 (0.63 to 0.97); all 250 against 176, 1.39 (0.54 to 2.02). NEAR THE GROUND SLOWER THAN RUST"
+uk8 = "far, seven rounds with 5bcde35f6c, 373 against 384, 0.86 (0.54 to 2.70); all 315 against 391, 0.89 (0.70 to 1.08)"
+work = "of all threads, ratio: long8 far 0.85, all 1.41 (430 against 310 ms); uk8 all 1.09. What the near columns of long8 spend it on was not looked into"
+note = "the repair of the third round changed nothing here: against the program before it (a29678fa06) 0.96, 0.98 and 0.95 of the time passed. That one took 1.30 of Rust's time for long8 all in the same rounds, not the 1.09 that three rounds had told"
+[[cost]]
+what = "each hour behind the first picture, as long as nothing else is in memory, ms passed, middle of seven rounds and eight hours. SLOWER THAN RUST, whose step costs 3 to 6: P2 and H1"
+long8 = "far 43 to 54, all 130 to 173. In a session that the history does not know: the first hour 50, then 23 to 38; all 80, then 49 to 66"
+uk8 = "far 29 to 54, all 79 to 150. Of tables that the history does not know: the first hour 58, then 33 to 38; all 160, then 73 to 124"
+note = "before this round such an hour was refused, and the layer kept the refusal"
+[[cost]]
+what = "until all columns are in memory, which Rust never has, ms passed, on a machine with less to do (a29678fa06)"
+long8 = "far 613, six times Rust's first hour; all 2,603"
+uk8 = "far 809, five times; all 2,317"
+[[cost]]
+what = "the next hour, far, as the third reader measured it: four rounds in turn on one machine, work of all threads. LESS THAN TEN TIMES"
+long8 = "0.33 against 2.54, ratio 7.9 (5.3 to 10.1)"
+uk8 = "0.91 against 3.21, ratio 3.4 (2.9 to 4.8)"
+why = "for each of 98 columns one state is copied and up to a state's worth of changes replayed, whatever hour was shown before"

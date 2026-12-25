@@ -1,0 +1,359 @@
+/// The pipelines of a view, made beside the pictures so that no picture waits for the driver.
+///
+/// The same three calls serve the first picture, a part of the map that arrives later, and other settings:
+///
+/// ```blood
+/// let steps = view_.lacks(world, shape)
+/// if !steps.is_empty() {
+///     let made = map.view.PassSet.open(world, opening, format, steps)?         // on another thread
+///     view_.take(move made)                                                    // between two pictures
+/// }
+/// ```
+///
+/// Until then the view draws without those parts, or goes on in the quality that it has.
+namespace map.view
+
+/// What belongs to one view: the states of the passes of some parts, for one quality. A list holds its view state once it is open, or nothing.
+pub linear struct PassSet {
+    pub quality: map.ground.Quality
+    pub steps: Vec<map.world.Step>
+    ground: Vec<map.ground.GroundView> = []
+    trees: Vec<map.ground.TreesView> = []
+    weather: Vec<map.ground.WeatherView> = []
+    lines: map.lines.LinesView
+    bands: Vec<map.aircraft.BandsView> = []
+    /// Radar, how far planes reach, and planes on their way to another base.
+    signs: [Vec<map.aircraft.SymbolsView>; 3] = [[], [], []]
+    moving: Vec<MovingArrows> = []
+    /// The words beside the arrows of plans.
+    labels: Vec<map.names.PlanLabelsView> = []
+    names: Vec<map.names.NamesView> = []
+    texts: Vec<map.names.FloatingTextsView> = []
+    finish: Vec<FinishView> = []
+    // These do not depend on the quality.
+    snow: Vec<map.ground.SnowShown> = []
+    fills: Vec<map.modes.FillsView> = []
+    stripes: Vec<map.modes.StripesView> = []
+    fog: Vec<map.layers.infrastructure.IntelShown> = []
+}
+
+fn PassSet.nothing(quality: map.ground.Quality) -> PassSet { PassSet { quality, steps: [], lines: map.lines.LinesView.new() } }
+
+/// What is opened by itself.
+@derive(Copy, Eq)
+priv enum PassJob {
+    Ground, Trees, Weather, Borders, Rivers, Rails, Bands, Radar, AirRange, AirTransfer, Moving, Labels, Names, Texts, Finish, Snow, Fills, Stripes, Fog
+    /// The pipelines of the models of a part.
+    Models(FigureKind)
+}
+
+/// Which passes are made from a part. The models of units and planes get theirs when they are read (`ModelsAsked.read`), the interface from its painter.
+priv fn jobs_of(step: map.world.Step) -> Vec<PassJob> {
+    match step {
+        .Ground => [PassJob.Ground]
+        .Trees => [PassJob.Trees]
+        .Weather => [PassJob.Weather]
+        .Borders => [PassJob.Borders]
+        .Rivers => [PassJob.Rivers]
+        .Rails => [PassJob.Rails, PassJob.Models(.Bridges)]
+        .Trains => [PassJob.Models(.Trains)]
+        .Buildings => [PassJob.Models(.Buildings)]
+        .Sprawl => [PassJob.Models(.Sprawl)]
+        .Table => [PassJob.Models(.Table)]
+        .Arrows => [PassJob.Bands, PassJob.Radar, PassJob.AirRange, PassJob.AirTransfer, PassJob.Moving, PassJob.Labels]
+        .Letters => [PassJob.Names, PassJob.Texts]
+        .Finish => [PassJob.Finish]
+        .Snow => [PassJob.Snow]
+        .Fills => [PassJob.Fills, PassJob.Stripes]
+        .Intel => [PassJob.Fog]
+        _ => []
+    }
+}
+
+/// Whether a view needs passes for a part, and whether they are others in another quality.
+fn has_passes(step: map.world.Step) -> bool { !jobs_of(step).is_empty() }
+fn follows_quality(step: map.world.Step) -> bool { has_passes(step) && !(step is .Snow | .Fills | .Intel) }
+
+/// What a job made.
+priv enum OpenedPass {
+    Ground(map.ground.GroundView)
+    Trees(map.ground.TreesView)
+    Weather(map.ground.WeatherView)
+    Borders(map.lines.BordersView)
+    Rivers(map.lines.RiversView)
+    Rails(map.lines.RailsView)
+    Bands(map.aircraft.BandsView)
+    Signs(u64, map.aircraft.SymbolsView)
+    Moving(MovingArrows)
+    Labels(map.names.PlanLabelsView)
+    Names(map.names.NamesView)
+    Texts(map.names.FloatingTextsView)
+    Finish(FinishView)
+    Snow(map.ground.SnowShown)
+    Fills(map.modes.FillsView)
+    Stripes(map.modes.StripesView)
+    Fog(map.layers.infrastructure.IntelShown)
+    /// Pipelines that lie in `shade.Passes` now. The view finds them there when it takes the set.
+    Kept
+}
+
+/// Compiles what no cache holds and makes the pipelines of these parts, several side by side. 20 to 300 ms with the shaders in the installation's cache.
+/// A pass that its shader refuses is left out and named in `View.told`; it fails only when the card does. A part that is not there is passed over.
+///
+/// `opening.quality` counts, and `format` is that of the picture which `View.paint` draws into. The still map is only lent, so what arrives of it
+/// meanwhile waits until this is done.
+pub fn PassSet.open(world: map.world.World, opening: map.ground.Opening, format: wgpu.TextureFormat, steps: [map.world.Step]) -> PassSet needs { map.world.Loading, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let jobs: Vec<PassJob> = []
+    for step in steps { for job in jobs_of(step) { jobs.push(job) } }
+    let made = std.tasks.par_map_dynamic(jobs, 1) { job => try opened(world, opening, format, job) }
+    let out = PassSet.nothing(opening.quality)
+    let fault: Option<wgpu.CardFault> = .None
+    for one in move made {
+        match move one {
+            .Ok(.Some(own)) => out.add(own)
+            .Ok(.None) => {}
+            .Err(refused) => { fault = .Some(refused) }
+        }
+    }
+    if fault is .Some(refused) {
+        out.release()
+        fail refused.clone()
+    }
+    for step in steps { out.steps.push(step) }
+    out
+}
+
+/// None for a part that the still map does not have.
+priv fn opened(world: map.world.World, opening: map.ground.Opening, format: wgpu.TextureFormat, job: PassJob) -> Option<OpenedPass> needs { map.world.Loading } fails { wgpu.CardFault } {
+    // Whatever stands on the ground reads its pictures.
+    let relief = try world.relief()
+    let .Ok(ground) = relief else { return .None }
+    match job {
+        .Ground => if (try world.ground()) is .Ok(part) { .Some(.Ground(map.ground.GroundView.open(part, ground, opening)?)) } else { .None }
+        .Trees => if (try world.trees()) is .Ok(part) { .Some(.Trees(map.ground.TreesView.open(part, ground, opening))) } else { .None }
+        .Weather => if (try world.weather()) is .Ok(part) { .Some(.Weather(map.ground.WeatherView.open(part, ground, opening))) } else { .None }
+        .Borders => if (try world.borders()) is .Ok(part) { .Some(.Borders(map.lines.BordersView.open(part, ground, opening)?)) } else { .None }
+        .Rivers => if (try world.rivers()) is .Ok(part) { .Some(.Rivers(map.lines.RiversView.open(part, ground, opening)?)) } else { .None }
+        .Rails => if (try world.rails()) is .Ok(part) { .Some(.Rails(map.lines.RailsView.open(part, ground, opening)?)) } else { .None }
+        .Bands => if (try world.arrows()) is .Ok(part) { .Some(.Bands(map.aircraft.BandsView.open(opening, ground, part)?)) } else { .None }
+        .Radar => if (try world.arrows()) is .Ok(part) { .Some(.Signs(0, map.aircraft.SymbolsView.open(opening, ground, part, .Radar)?)) } else { .None }
+        .AirRange => if (try world.arrows()) is .Ok(part) { .Some(.Signs(1, map.aircraft.SymbolsView.open(opening, ground, part, .AirRange)?)) } else { .None }
+        .AirTransfer => if (try world.arrows()) is .Ok(part) { .Some(.Signs(2, map.aircraft.SymbolsView.open(opening, ground, part, .AirTransfer)?)) } else { .None }
+        .Moving => if (try world.arrows()) is .Ok(part) { .Some(.Moving(MovingArrows.open(part.moving, opening))) } else { .None }
+        .Labels => if (try world.arrows()) is .Ok(part) { .Some(.Labels(map.names.PlanLabelsView.open(part.effect, part.types.text_technique, opening))) } else { .None }
+        .Names => if (try world.letters()) is .Ok(part) { .Some(.Names(map.names.NamesView.open(part, opening))) } else { .None }
+        .Texts => if (try world.letters()) is .Ok(part) { .Some(.Texts(map.names.FloatingTextsView.open(part, opening))) } else { .None }
+        .Finish => if (try world.finish()) is .Ok(part) { .Some(.Finish(FinishView.open(part, opening, format)?)) } else { .None }
+        .Snow => if (try world.snow()) is .Ok(part) { .Some(.Snow(map.ground.SnowShown.open(part, opening.card)?)) } else { .None }
+        .Fills => if (try world.fills()) is .Ok(part) { .Some(.Fills(map.modes.FillsView.open(part, opening.card)?)) } else { .None }
+        .Stripes => if (try world.fills()) is .Ok(part) { .Some(.Stripes(map.modes.StripesView.open(part, opening.card)?)) } else { .None }
+        .Fog => if (try world.intel()) is .Ok(part) { .Some(.Fog(map.layers.infrastructure.IntelShown.open(part, opening.card)?)) } else { .None }
+        .Models(kind) => {
+            keep_models(world, ground, opening, kind)
+            .Some(.Kept)
+        }
+    }
+}
+
+/// Makes the pipelines of a part's models, so that `ModelsView.open` finds them in `opening.passes`.
+priv fn keep_models(world: map.world.World, relief: map.world.Relief, opening: map.ground.Opening, kind: FigureKind) needs { map.world.Loading } {
+    let parts: view map.world.Parts = world.parts
+    match kind {
+        .Table => for part in parts.table { keep_library(relief, opening, part.library, part.art, kind) }
+        .Sprawl => for part in parts.sprawl { keep_library(relief, opening, part.library, part.art, kind) }
+        .Buildings => for part in parts.buildings { keep_library(relief, opening, part.library, part.art, kind) }
+        .Bridges => for part in parts.rails { keep_library(relief, opening, part.library, part.art, kind) }
+        .Trains => for part in parts.trains { keep_library(relief, opening, part.library, part.art, kind) }
+        .Units | .Aircraft => {}
+    }
+}
+fn keep_library(relief: map.world.Relief, opening: map.ground.Opening, library: map.models.Library, art: map.models.Art, kind: FigureKind) needs { map.world.Loading } {
+    let (models, ways) = (map.models.ModelsView {}, map.models.Ways.new(kind.shaders()))
+    models.open(opening, relief, library, art, mut ways, library.own_models())
+    models.release()
+}
+
+priv fn PassSet.add(mut set: PassSet, move own: OpenedPass) {
+    match move own {
+        .Ground(view_) => set.ground.push(view_)
+        .Trees(view_) => set.trees.push(view_)
+        .Weather(view_) => set.weather.push(view_)
+        .Borders(view_) => set.lines.borders.push(view_)
+        .Rivers(view_) => set.lines.rivers.push(view_)
+        .Rails(view_) => set.lines.rails.push(view_)
+        .Bands(view_) => set.bands.push(view_)
+        .Signs(kind, view_) => set.signs[kind].push(view_)
+        .Moving(view_) => set.moving.push(view_)
+        .Labels(view_) => set.labels.push(view_)
+        .Names(view_) => set.names.push(view_)
+        .Texts(view_) => set.texts.push(view_)
+        .Finish(view_) => set.finish.push(view_)
+        .Snow(view_) => set.snow.push(view_)
+        .Fills(view_) => set.fills.push(view_)
+        .Stripes(view_) => set.stripes.push(view_)
+        .Fog(view_) => set.fog.push(view_)
+        .Kept => {}
+    }
+}
+
+/// Takes over the passes of another set of the same quality. Those of its parts that were there before go.
+fn PassSet.merge(mut set: PassSet, move other: PassSet) needs { wgpu.Gpu } {
+    let PassSet { steps, ground, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, .. } = move other
+    for step in steps {
+        set.let_go(step)
+        if !set.steps.contains(step) { set.steps.push(step) }
+    }
+    for own in move ground { set.ground.push(own) }
+    for own in move trees { set.trees.push(own) }
+    for own in move weather { set.weather.push(own) }
+    let map.lines.LinesView { borders, rivers, rails } = move lines
+    for own in move borders { set.lines.borders.push(own) }
+    for own in move rivers { set.lines.rivers.push(own) }
+    for own in move rails { set.lines.rails.push(own) }
+    for own in move bands { set.bands.push(own) }
+    for kind in 0..3 {
+        let taken = std.mem.replace(mut signs[kind], [])
+        for own in move taken { set.signs[kind].push(own) }
+    }
+    for own in move moving { set.moving.push(own) }
+    for own in move labels { set.labels.push(own) }
+    for own in move names { set.names.push(own) }
+    for own in move texts { set.texts.push(own) }
+    for own in move finish { set.finish.push(own) }
+    for own in move snow { set.snow.push(own) }
+    for own in move fills { set.fills.push(own) }
+    for own in move stripes { set.stripes.push(own) }
+    for own in move fog { set.fog.push(own) }
+}
+
+/// Hands the passes that are the same in every quality on to the set that takes the place of this one, unless it has its own.
+fn PassSet.keep_plain(mut set: PassSet, mut next: PassSet) {
+    if set.steps.contains(.Snow) && !next.steps.contains(.Snow) {
+        std.mem.swap(mut set.snow, mut next.snow)
+        next.steps.push(.Snow)
+    }
+    if set.steps.contains(.Fills) && !next.steps.contains(.Fills) {
+        std.mem.swap(mut set.fills, mut next.fills)
+        std.mem.swap(mut set.stripes, mut next.stripes)
+        next.steps.push(.Fills)
+    }
+    if set.steps.contains(.Intel) && !next.steps.contains(.Intel) {
+        std.mem.swap(mut set.fog, mut next.fog)
+        next.steps.push(.Intel)
+    }
+}
+
+/// Gives the passes of a part back.
+priv fn PassSet.let_go(mut set: PassSet, step: map.world.Step) needs { wgpu.Gpu } {
+    match step {
+        .Ground => {
+            for own in mut set.ground { own.release() }
+            set.ground.clear()
+        }
+        .Trees => {
+            for own in mut set.trees { own.release() }
+            set.trees.clear()
+        }
+        .Weather => {
+            for own in mut set.weather { own.release() }
+            set.weather.clear()
+        }
+        .Borders => {
+            for own in mut set.lines.borders { own.release() }
+            set.lines.borders.clear()
+        }
+        .Rivers => {
+            for own in mut set.lines.rivers { own.release() }
+            set.lines.rivers.clear()
+        }
+        .Rails => {
+            for own in mut set.lines.rails { own.release() }
+            set.lines.rails.clear()
+        }
+        .Arrows => {
+            for own in mut set.bands { own.release() }
+            set.bands.clear()
+            for kind in mut set.signs {
+                for own in mut kind { own.release() }
+                kind.clear()
+            }
+            for own in mut set.moving { own.release() }
+            set.moving.clear()
+            for own in mut set.labels { own.release() }
+            set.labels.clear()
+        }
+        .Letters => {
+            for own in mut set.names { own.release() }
+            set.names.clear()
+            for own in mut set.texts { own.release() }
+            set.texts.clear()
+        }
+        .Finish => {
+            for own in mut set.finish { own.release() }
+            set.finish.clear()
+        }
+        .Snow => {
+            for own in set.snow { own.release() }
+            set.snow.clear()
+        }
+        .Fills => {
+            for own in set.fills { own.release() }
+            set.fills.clear()
+            for own in set.stripes { own.release() }
+            set.stripes.clear()
+        }
+        .Intel => {
+            for own in set.fog { own.release() }
+            set.fog.clear()
+        }
+        _ => {}
+    }
+}
+
+/// Lets go of the pictures that a view is drawn into. One call for every pass that reads one, before they are released: a picture that is made later may get
+/// the number of one that is gone, and nobody could tell the two apart.
+fn PassSet.untie(mut set: PassSet) needs { wgpu.Gpu } {
+    for own in mut set.ground { own.untie() }
+    for own in mut set.trees { own.untie() }
+    for own in mut set.weather { own.untie() }
+    set.lines.untie()
+    for own in mut set.bands { own.untie() }
+    for kind in mut set.signs { for own in mut kind { own.untie() } }
+    for own in mut set.finish { own.untie() }
+}
+
+/// What was prepared last never reached the card: the next picture brings everything.
+fn PassSet.lost(mut set: PassSet) {
+    for own in mut set.ground { own.lost() }
+    set.lines.lost()
+    for own in mut set.bands { own.lost() }
+    for kind in mut set.signs { for own in mut kind { own.lost() } }
+    for own in mut set.moving { own.lost() }
+    for own in mut set.labels { own.lost() }
+    for own in mut set.names { own.lost() }
+    for own in mut set.texts { own.lost() }
+    for own in mut set.finish { own.lost() }
+    for own in mut set.snow { own.lost() }
+    for own in mut set.fills { own.lost() }
+    for own in mut set.stripes { own.lost() }
+    for own in mut set.fog { own.lost() }
+}
+
+pub fn PassSet.release(move set: PassSet) needs { wgpu.Gpu } {
+    let PassSet { ground, trees, weather, lines, bands, signs, moving, labels, names, texts, finish, snow, fills, stripes, fog, .. } = move set
+    for own in mut ground { own.release() }
+    for own in mut trees { own.release() }
+    for own in mut weather { own.release() }
+    if !lines.borders.is_empty() || !lines.rivers.is_empty() || !lines.rails.is_empty() { lines.release() }
+    for own in mut bands { own.release() }
+    for kind in mut signs { for own in mut kind { own.release() } }
+    for own in mut moving { own.release() }
+    for own in mut labels { own.release() }
+    for own in mut names { own.release() }
+    for own in mut texts { own.release() }
+    for own in mut finish { own.release() }
+    for own in snow { own.release() }
+    for own in fills { own.release() }
+    for own in stripes { own.release() }
+    for own in fog { own.release() }
+}

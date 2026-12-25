@@ -1,0 +1,120 @@
+unit = "M1"
+folders = ["pkg/map/base", "pkg/map/world"]
+compare = "python blood/apps/parity/M1/compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK --dxc DXC [--recording FILE --hours FILE --names FILE] KIND .."
+rust = "the example m1 of crates/viewer-playback out of blood/apps/parity/M1/reference (python blood/apps/parity/M1/reference.py TREE OUT)"
+build = "python tools/blood.py build apps/parity/M1 -o OURS"
+wrong = "python blood/apps/parity/M1/wrong.py"
+inputs = """
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign), the mod of uk8 (uk) and
+another large mod (modded). The stacks odd, torn, pow2, broken, typo, visual and moving are made by compare.py, whose head says what is in
+them. DXC is the app's own compiler. HOURS are twenty hours of a recording each, NAMES the names of the game's modifiers as R7's reference
+writes them. Relief, beside, uploads and load need a card. Basis is compared on Windows: under Wine 370 of the
+2,310,600 bytes of the camera's views differ, on Windows none, most likely because the system's sines are others there."""
+
+[cost]
+how = "python blood/apps/parity/M1/cost.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK [--recording FILE --hours FILE --names FILE] opening:STACK hours:STACK. Both programs in turn on one machine; the reader's or the rule's own work only; fifteen times each hour, of which the shortest and the first are told. Both sides must give the same number behind each line"
+reuse = """
+What the Rust app keeps, and where ours has it:
+- the sight of an hour by hour and viewer (cached_vision, perspective/incremental): M4's `map.reads.Vision`, filled once an hour from the hour's columns; `Vision.read` here is the rule it is held to
+- arrival times of all divisions of an hour (EtaCache, WorkerEtas): none. `HourTerms.read` once an hour, then only the division that somebody asks for
+- who sees what whom sees, by pairs: `Between` (`Shared` and `Intel`), once an hour
+- the rows of the resource tables by state (resource_origins::Hour): the columns themselves, looked up; the names of the game's files among the recorded words: `ResourceWords`, kept until that table changes, for one run
+- the texts of shaders (the app's shader cache in memory): the store is asked once for each part (`Store.missing`), and the part takes the answers
+- held cameras (Hold): the same here
+- products of the mod stack in memory (defines, names of keys, model descriptors, index of textures): the basis has each once
+- products on the disk (disk_cache): provinces, regions, texts, states, movement in `map/world/kept.blood`; rules, names, land and models are read anew and were faster so than in Rust"""
+hours = """
+Boat, Wine 9, both programs in turn on one machine, three rounds, other work beside it. Microseconds Rust / ours = how many times faster ours
+is, by the medians of the shortest of fifteen, at two hours of long8 and two of uk8, the second of each a late one
+country index                  147 / 41 = 3.6       124 / 51 = 2.5        135 / 54 = 2.5       134 / 56 = 2.4
+sight with fog                 4133 / 705 = 5.9     15450 / 821 = 18.8    5844 / 1065 = 5.5    9595 / 1499 = 6.4
+sight without fog              386 / 161 = 2.4      401 / 164 = 2.4       514 / 258 = 2.0      764 / 452 = 1.7
+wars and sides                 65 / 36 = 1.8        99 / 50 = 2.0         112 / 62 = 1.8       321 / 133 = 2.4
+overlords                      2.7 / 4.1 = 0.7      1.8 / 2.8 = 0.6       6.7 / 12.1 = 0.6     9.2 / 19.9 = 0.5
+arrivals of all that move      280 / 377 = 0.7      2150 / 1892 = 1.1     925 / 1024 = 0.9     7734 / 5724 = 1.4
+resources of all states        82436 / 381 = 217    60562 / 479 = 127     69011 / 416 = 166    68754 / 438 = 157
+templates of four countries    187 / 42 = 4.4       202 / 58 = 3.5        293 / 65 = 4.5       614 / 150 = 4.1
+sixteen lines of a division    2.6 / 5.7 = 0.4      7.8 / 16.0 = 0.5      2.5 / 6.8 = 0.4      4.2 / 10.8 = 0.4
+border of four states          2485 / 24 = 106      2972 / 28 = 106       2718 / 24 = 113      3042 / 24 = 130
+The words of the resources, read again only when their table changes: ours alone 194 to 224.
+Measured again after the columns changed (program of a287a7a91e, three rounds in turn, on a Boat machine shared with others:
+both sides up to three times slower than above, and the rounds far apart). How many times faster ours is, by the medians, at the same four hours;
+in brackets the slowest and the fastest round of all four
+country index 2.9, 3.5, 2.7, 3.1 (1.7 to 4.2)           sight with fog 6.3, 7.9, 8.0, 7.6 (1.6 to 12.2)       sight without fog 1.9, 1.1, 2.1, 1.9 (1.0 to 3.3)
+wars and sides 1.9, 1.2, 1.8, 2.6 (1.2 to 3.7)          overlords 0.7, 0.4, 0.6, 0.8 (0.4 to 1.1)             arrivals 1.1, 0.8, 1.7, 1.3 (0.3 to 3.2)
+resources 91, 63, 161, 97 (41 to 185)                   templates 2.9, 5.2, 3.9, 4.6 (2.6 to 6.1)             border 118, 144, 109, 98 (64 to 418)
+sixteen lines of a division 0.4 in all four (0.3 to 0.6): 6.5 to 40 microseconds against 2.5 to 16
+Whether the change made anything slower cannot be read from this: the spread between rounds is larger than the difference to the first table.
+NOT TEN TIMES: most rows. Overlords and the sixteen lines are slower than Rust: at most 20 microseconds above, 40 on the fuller machine. Arrivals of all divisions
+are level with Rust, at two of the four hours a tenth of a millisecond slower. The Rust app works all of them out when somebody
+points at one; ours works out the one. Whoever asks for every division in sight (counters) pays about as much as in Rust for each:
+by a profile taken one small change earlier, a fifth of that goes into finding rows by their key and an eighth into laying out their cells"""
+opening = """
+On Windows, full computer, three rounds in turn, the campaign's mods; each reader alone. Milliseconds from its first to its last work, Rust / ours
+                               empty caches               full caches
+rules and names                452 / 501 = 0.9            462 / 373 = 1.2
+provinces with their colours   887 / 609 = 1.5            564 / 141 = 4.0
+regions                        1104 / 1279 = 0.9          1124 / 0.8 = 1347
+land                           209 / 60 = 3.5             125 / 93 = 1.3
+texts                          2573 / 2368 = 1.1          2348 / 23 = 102
+models                         1053 / 1068 = 1.0          1109 / 720 = 1.5
+states                         693 / 951 = 0.7            725 / 4.2 = 173
+movement                       379 / 385 = 1.0            440 / 13 = 35
+building sites                 1312 / 150 = 8.7           1615 / 102 = 16
+shader files                   339 / 32 = 10.7            426 / 70 = 6.0
+all of it                      9204 / 7870 = 1.2          10405 / 1538 = 6.8
+processor time of all of it    10406 / 7781 = 1.3         10797 / 2094 = 5.2
+On Boat, one round: 9.7 times with empty caches, 5.0 with full ones, no reader slower than Rust's.
+NOT TEN TIMES: a first opening after the game or a mod changed is held up by reading some thousands of files, as in Rust. The states were slower
+there in all three rounds on Windows (0.6 to 0.9), and 4.5 times faster on Boat; in processor time both are level (1.67 / 1.56 s)
+THE MOUNT is C1's (content.layers.gather), not in the sums above: full caches 2522 / 2636 ms = 1.0 (0.7 to 1.2), processor time 1594 / 4391 ms = 0.4;
+empty caches 4596 / 7346 = 0.6; on Boat with full caches 1519 / 7073 = 0.2. The tables of the game's program are 0.23 s of ours"""
+camera = """
+One view, picks, the ground in sight, a held camera: 0.1 to 17 microseconds each, 0.7 to 21 times as fast as Rust; ten thousand boxes against
+the view 65 to 100 microseconds, 1.5 to 2.0 times"""
+shaders = """
+What a start with a filled cache pays for the 71 techniques of the map's 17 files, one thread, ours alone (`parity_m1 shaders`), on Windows, full computer.
+Million ticks for the load's question and the part's answers together: 355, 66, 68; for the answers without a question: 74, 162, 67. In
+the quiet rounds the question costs nothing that the part would not pay itself. Before, each text was put together twice: 390 to 1,958 for the second time (its reader's
+figure, 86 techniques). X4 compares a start with the Rust app."""
+memory = "the most that the whole program held in four runs of the comparison (facts of two stacks, hours with typo twice): ours 422,536 to 506,536 kilobytes, the Rust one 626,672 to 656,200"
+
+[[case]]
+name = "basis"
+kind = "bytes"
+what = "what several parts read: provinces with their neighbours, middles, sizes and boxes, regions, height, rivers, trees, terrain, snow and town masks, camera defines, the audit of the shader files, warnings with those of states and movement, the heights at which layers stop, the settings, every text, crossings, names of files, which shader file is shown for 21 names, the models, the sentences that hold for every map; and 4,000 made-up cameras: views, projections, picking rays, 16,000 picks, admission, held cameras, pages of cells. For vanilla, campaign, modded, odd, pow2, broken (faults that cost one feature), typo (a province number of nine digits) and visual (a mod that is only shown), from an empty and from a filled cache"
+
+[[case]]
+name = "relief"
+kind = "bytes"
+what = "the ground's pictures as they lie on the card, every layer and size read back, made through the load list; three qualities, odd sizes and forms, sides of powers of two, a mod that is only shown, and a torn file that both refuse in the same words"
+
+[[case]]
+name = "beside"
+kind = "bytes"
+what = "the same pictures, loaded on another thread with a hand of its own on the card while this one sends pictures all the time, as the map opens; and what a part says of itself reaches the list of what a person should hear"
+
+[[case]]
+name = "uploads"
+kind = "bytes"
+what = "sixty made-up pictures of all seven forms, flat and cubes, with sides that are no multiple of four, in both colour spaces"
+
+[[case]]
+name = "facts"
+kind = "texts"
+what = "the rules that need only the files: names of victory points, hover texts of every 151st key, recorded texts in another language, the sheet of counter pictures, the sites of all buildings, who lies beside whom, the speeds of ships by terrain, 20,000 rounds of guesses, shares, missions, intelligence and visibility, and 3,000 sorts with the number of questions asked"
+
+[[case]]
+name = "hours"
+kind = "texts"
+what = "the rules about an hour at 20 hours of long8 (stack campaign) and of uk8 (stack uk), and at three with the stack typo, each rule asked with a frame of its own lists and nothing else: countries, allegiance, colours of subjects, five viewers with every province, unit and base they see, the division panel, border conflicts, known templates, arrival times, resources, and what lent columns tell of amounts that are recorded in steps and of cells without a value. Then the panel once more with doctrine levels, conflicts, strengths and attrition that no recording holds, made up alike on both sides"
+
+[[case]]
+name = "load"
+kind = "order"
+what = "ours alone: 33 made-up parts that draw with the game's 17 shader files and one that only other files name, through the load list. Every part comes once, none before its shaders, each text is compiled once, a second start with a store and a basis of its own compiles nothing, and when nobody takes any more the load ends with nothing handed over"
+
+[[case]]
+name = "changed"
+kind = "lines"
+what = "ours alone: a game file is written behind the basis, between mount and basis, and before the cache is written; a load that nobody wants any more. compare.py holds the lines that have to come out"

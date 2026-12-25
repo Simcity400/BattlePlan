@@ -1,0 +1,112 @@
+/// Who belongs to whom and who fights whom at the hour, worked out once for every layer. Each slot has a row of bits for all others.
+namespace map.reads
+
+/// The slots that are held in bit rows. A campaign with more countries goes the long way.
+priv const MOST_SLOTS: u64 = 4_096
+
+priv const FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+
+pub struct Ties {
+    /// Whether every table was whole and every country in it is known. Otherwise nothing here counts, and the rules of
+    /// `record.derive.visibility` have the words for what is missing.
+    pub are_known: bool
+    /// The same of the wars alone, and of factions and subjects alone.
+    pub wars_are_known: bool
+    pub families_are_known: bool
+    /// One more than the highest slot.
+    slots: u64
+    /// How many words a row of bits has.
+    words: u64
+    /// By slot the faction, 0 for none.
+    faction: Vec<i64>
+    wars: Vec<u64>
+    subjects: Vec<u64>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+}
+
+fn Ties.new() -> Ties { Ties { are_known: false, wars_are_known: false, families_are_known: false, slots: 0, words: 0, faction: [], wars: [], subjects: [], rows: [], values: [] } }
+
+/// Reads them for the countries whose slots end before `slots`. A country without a number has the slot 0 to itself.
+fn Ties.read(mut ties: Ties, hour: map.hour.Hour, slots: u64, slot_of: u32 -> u32) fails { map.hour.Withheld } {
+    ties.are_known = false
+    ties.wars_are_known = false
+    ties.families_are_known = false
+    if slots > MOST_SLOTS { return }
+    ties.slots = std.num.max(slots, 1)
+    ties.words = (ties.slots + 63) / 64
+    fill(mut ties.faction, ties.slots, 0i64)
+    fill(mut ties.wars, ties.slots * ties.words, 0u64)
+    fill(mut ties.subjects, ties.slots * ties.words, 0u64)
+    let factions = ties.read_factions(hour, { number => slot_of(number) })?
+    let wars = ties.read_pairs(hour, .WarRelations, { number => slot_of(number) })?
+    let subjects = ties.read_pairs(hour, .Subjects, { number => slot_of(number) })?
+    ties.wars_are_known = wars
+    ties.families_are_known = factions && subjects
+    ties.are_known = wars && factions && subjects
+}
+
+/// Whether both tell the same of everybody.
+fn Ties.are_same(ties: Ties, other: Ties) -> bool {
+    ties.are_known == other.are_known && ties.wars_are_known == other.wars_are_known && ties.families_are_known == other.families_are_known && ties.slots == other.slots && ties.faction == other.faction && ties.wars == other.wars && ties.subjects == other.subjects
+}
+
+priv fn Ties.read_factions(mut ties: Ties, hour: map.hour.Hour, slot_of: u32 -> u32) -> bool fails { map.hour.Withheld } {
+    if hour.seen(.FactionMembers)? != .Complete { return false }
+    let members = hour.whole(.FactionMembers)?
+    let rows = members.there(mut ties.rows)
+    let factions = members.numbers(FACTION)?.of_rows(rows, 0, mut ties.values)
+    for at in 0..rows.len() {
+        let number = members.key(rows[at].to_u64()).low.to_u32()
+        let slot = if number == 0 { 0u32 } else { slot_of(number) }
+        if slot.to_u64() >= ties.slots || factions[at] == 0 { return false }
+        let before = ties.faction[slot.to_u64()]
+        if before != 0 && before != factions[at] { return false }
+        ties.faction[slot.to_u64()] = factions[at]
+    }
+    true
+}
+
+/// The wars, or who is whose subject: tables whose keys are two countries.
+priv fn Ties.read_pairs(mut ties: Ties, hour: map.hour.Hour, table: record.tables.Table, slot_of: u32 -> u32) -> bool fails { map.hour.Withheld } {
+    if hour.seen(table)? != .Complete { return false }
+    let pairs = hour.whole(table)?
+    for row in pairs.there(mut ties.rows) {
+        let key = pairs.key(row.to_u64()).low
+        let (a, b) = (slot_of((key >> 32).to_u32()).to_u64(), slot_of(key.to_u32()).to_u64())
+        if a >= ties.slots || b >= ties.slots { return false }
+        if table == .WarRelations { set_pair(mut ties.wars, ties.words, a, b) } else { set_pair(mut ties.subjects, ties.words, a, b) }
+    }
+    true
+}
+
+priv fn set_pair(mut rows: Vec<u64>, words: u64, a: u64, b: u64) {
+    rows[a * words + b / 64] = rows[a * words + b / 64] | 1u64 << (b % 64)
+    rows[b * words + a / 64] = rows[b * words + a / 64] | 1u64 << (a % 64)
+}
+
+@inline
+priv fn is_set(rows: [u64], words: u64, a: u32, b: u32) -> bool { rows[a.to_u64() * words + b.to_u64() / 64] >> (b.to_u64() % 64) & 1 == 1 }
+
+@inline
+priv fn Ties.hold(ties: Ties, a: u32, b: u32) -> bool { a.to_u64() < ties.slots && b.to_u64() < ties.slots }
+
+/// Whether two countries are at war.
+@inline
+pub fn Ties.at_war(ties: Ties, a: u32, b: u32) -> bool { a != b && ties.hold(a, b) && is_set(ties.wars, ties.words, a, b) }
+
+/// Whether one of two countries is the other's subject.
+@inline
+pub fn Ties.are_bound(ties: Ties, a: u32, b: u32) -> bool { ties.hold(a, b) && is_set(ties.subjects, ties.words, a, b) }
+
+/// The faction of a country, or 0.
+@inline
+pub fn Ties.faction_of(ties: Ties, slot: u32) -> i64 { if slot.to_u64() < ties.slots { ties.faction[slot.to_u64()] } else { 0 } }
+
+/// Whether two countries are the same, bound to each other or in one faction.
+@inline
+pub fn Ties.family(ties: Ties, a: u32, b: u32) -> bool { a == b || ties.are_bound(a, b) || (ties.faction_of(a) != 0 && ties.faction_of(a) == ties.faction_of(b)) }
+
+/// Whether two countries see what the other sees.
+@inline
+pub fn Ties.shared(ties: Ties, a: u32, b: u32) -> bool { a == b || (ties.family(a, b) && !ties.at_war(a, b)) }

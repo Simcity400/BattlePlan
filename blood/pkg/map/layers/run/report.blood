@@ -1,0 +1,222 @@
+/// What the map says it does not show, or shows from less than the game knew: the lines under "Map limitations"
+/// (crates/viewer-playback/src/limitations.rs).
+namespace map.layers.run
+
+priv const NOT_GIVEN: str = "Map limitations: not given at the playback head: "
+
+/// The lines of one layer.
+pub struct Notes {
+    pub first: Vec<str>
+    /// Only the vision has some that stand behind the line about the fog, and says whether fog is drawn at all.
+    pub last: Vec<str>
+    pub fog: bool = false
+}
+
+pub fn Notes.nothing() -> Notes { Notes { first: [], last: [] } }
+
+/// What the rows of the hour say about themselves. `map.base` has the sentences that go with it.
+@derive(Eq)
+pub struct RowFacts {
+    pub unreadable_naval_bases: u64
+    pub divisions: bool
+    pub task_forces: bool
+    pub unreadable_templates: u64
+    /// Whether every ship says which counter it has. None without ships.
+    pub ship_counters: Option<bool>
+    pub weather: bool
+    /// Of the recorded look of the weather: why it is not there, or nothing when it is. None when no row has it.
+    pub weather_display: Option<Option<str>>
+}
+
+priv const BASES_UNREADABLE: map.hour.NumberColumn = map.hour.number(.NavalBases, "countries_unreadable")
+priv const MODEL_UNREADABLE: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "model_unreadable")
+priv const SHIP_COUNTER: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "counter")
+priv const RAINS: [map.hour.NumberColumn; 5] = [
+    map.hour.number(.WeatherRegions, "light_rain"), map.hour.number(.WeatherRegions, "heavy_rain"), map.hour.number(.WeatherRegions, "snow")
+    map.hour.number(.WeatherRegions, "blizzard"), map.hour.number(.WeatherRegions, "sandstorm")
+]
+priv const DISPLAY: map.hour.ByteColumn = map.hour.bytes(.WeatherProvinces, "display")
+
+/// The columns that a full report needs besides those of the layers (`MapOptions.report`). Without them it says that they were not given.
+pub fn report_reads() -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    wanted.number(BASES_UNREADABLE)
+    wanted.number(MODEL_UNREADABLE)
+    wanted.bytes(SHIP_COUNTER)
+    for column in RAINS { wanted.number(column) }
+    wanted.bytes(DISPLAY)
+    wanted.table(.Divisions)
+    wanted.table(.TaskForces)
+    wanted
+}
+
+/// The rows of a table that is whole at the hour. The report has one word for everything else.
+priv fn rows_of(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    hour.whole(table) catch { _ => fail map.hour.Withheld { why: "not read by the map's layers here" } }
+}
+
+priv fn has_rows(table: map.hour.TableAt) -> bool {
+    for row in 0..table.count { if table.holds(row) { return true } }
+    false
+}
+
+/// How many rows have something else than 0 in the column.
+priv fn count_set(hour: map.hour.Hour, table: record.tables.Table, column: map.hour.NumberColumn) -> u64 fails { map.hour.Withheld } {
+    let rows = rows_of(hour, table)?
+    let cells = rows.numbers(column) catch { _ => fail map.hour.Withheld { why: "not read by the map's layers here" } }
+    let count: u64 = 0
+    for row in 0..rows.count { if rows.holds(row) && (cells.value(row) ?? 0) != 0 { count += 1 } }
+    count
+}
+
+/// Whether every ship has a counter, or nothing without ships. One that cannot be read is told, also behind a ship without a counter.
+priv fn ship_counters(hour: map.hour.Hour) -> Option<bool> fails { map.hour.Withheld } {
+    let ships = rows_of(hour, .ShipModels)?
+    let cells = ships.bytes(SHIP_COUNTER) catch { _ => fail map.hour.Withheld { why: "not read by the map's layers here" } }
+    if !has_rows(ships) { return .None }
+    let every = true
+    for row in 0..ships.count {
+        if !ships.holds(row) { continue }
+        let counter = decoded<Option<record.tables.domains.presentation.ShipCounterInputs>>(cells, row) catch { invalid =>
+            fail map.hour.Withheld { why: "ShipModels.counter could not be read: ${invalid.why}" }
+        }
+        every = every && counter is .Some(_)
+    }
+    .Some(every)
+}
+
+/// The look of the weather lies in the first row of all.
+priv fn weather_display(hour: map.hour.Hour) -> Option<Option<str>> fails { map.hour.Withheld } {
+    let provinces = rows_of(hour, .WeatherProvinces)?
+    let cells = provinces.bytes(DISPLAY) catch { _ => fail map.hour.Withheld { why: "not read by the map's layers here" } }
+    if !has_rows(provinces) { return .None }
+    let .Some(row) = provinces.find(record.file.Key { high: 0, low: 0 }) else { return .Some(.Some("unavailable")) }
+    let display = try decoded<record.rows.Recorded<Option<record.tables.domains.weather.WeatherDisplay>>>(cells, row)
+    match display {
+        .Ok(recorded) => match recorded {
+            .Value(held) => .Some(if held is .Some(_) { .None } else { .Some("unavailable") })
+            .NotRecorded => .Some(.Some("not recorded"))
+        }
+        .Err(_) => .Some(.Some("unavailable"))
+    }
+}
+
+/// A nested value of a cell. A cell without a value stands for what the type says when its bytes are not there.
+priv fn decoded<T: record.rows.Value>(cells: map.hour.Bytes, row: u64) -> T from {} fails { record.Invalid } {
+    let room: Vec<u8> = []
+    let .Some(bytes) = cells.value(row, mut room) else { return T.lacking()? }
+    let at: u64 = 0
+    let held: T = T.take(bytes, mut at)?
+    if at != bytes.len() { fail record.Invalid { why: "a nested value has bytes behind it" } }
+    held
+}
+
+/// What the rows say about themselves, and a line for everything that nobody read for this hour.
+pub fn row_facts(hour: map.hour.Hour) -> (RowFacts, Vec<str>) {
+    let missing: Vec<str> = []
+    let facts = RowFacts { unreadable_naval_bases: 0, divisions: false, task_forces: false, unreadable_templates: 0, ship_counters: .None, weather: false, weather_display: .None }
+    let told_1 = try count_set(hour, .NavalBases, BASES_UNREADABLE)
+    match told_1 {
+        .Ok(count) => { facts.unreadable_naval_bases = count }
+        .Err(why) => missing.push("${NOT_GIVEN}Field Naval base access lists: ${why.why}")
+    }
+    let told_2 = try count_set(hour, .DivisionTemplateIcons, MODEL_UNREADABLE)
+    match told_2 {
+        .Ok(count) => { facts.unreadable_templates = count }
+        .Err(why) => missing.push("${NOT_GIVEN}Field Division template model inputs: ${why.why}")
+    }
+    let told_3 = try ship_counters(hour)
+    match told_3 {
+        .Ok(counters) => { facts.ship_counters = counters }
+        .Err(why) => missing.push("${NOT_GIVEN}Field ShipModels formation: ${why.why}")
+    }
+    let rains: u64 = 0
+    let unread: Option<str> = .None
+    for column in RAINS {
+        let told_4 = try count_set(hour, .WeatherRegions, column)
+        match told_4 {
+            .Ok(count) => { rains += count }
+            .Err(why) => { unread = .Some(why.why) }
+        }
+    }
+    if unread is .Some(why) { missing.push("${NOT_GIVEN}Field weather particle presentation: $why") }
+    facts.weather = rains > 0 && unread is .None
+    let display = try weather_display(hour)
+    if display is .Err(why) {
+        missing.push("${NOT_GIVEN}Field WeatherProvinces.display: ${why.why}")
+        missing.push("${NOT_GIVEN}Field Winter grading: it requires the recording's WeatherProvinces.display")
+    }
+    facts.weather_display = display.ok() ?? .None
+    for (table, line) in [(record.tables.Table.Divisions, "Field Counter presentation"), (record.tables.Table.TaskForces, "Field Naval counter presentation")] {
+        let told_5 = try rows_of(hour, table)
+        match told_5 {
+            .Ok(rows) => if table == .Divisions { facts.divisions = has_rows(rows) } else { facts.task_forces = has_rows(rows) }
+            .Err(why) => missing.push("$NOT_GIVEN$line: ${why.why}")
+        }
+    }
+    (facts, missing)
+}
+
+/// All lines of the report in the order of the app. `tables` are the sentences that go with the tables and with `row_facts`. The layers
+/// must have been chosen for it (`MapOptions.report`), or a high camera leaves out who looks at the map and what is hidden from him.
+/// `world` is for the intel layer, whose line counts cells of the still map.
+pub fn Layers.report(layers: Layers, hour: map.hour.Hour, world: map.world.World, tables: [str], missing: [str]) -> Vec<str> {
+    let notes: Vec<Notes> = Vec.from_fn(LAYER_COUNT) { at => layers.notes_of(Layer.of(at), hour, world) }
+    let lines: Vec<str> = []
+    for line in tables { lines.push(line.clone()) }
+    for line in missing { lines.push(line.clone()) }
+    layers.put_lines(notes, mut lines)
+    lines
+}
+
+/// What the layers say, and what is refused. `notes` has the lines of every layer by its number.
+fn Layers.put_lines(layers: Layers, notes: [Notes], mut lines: Vec<str>) {
+    for layer in [Layer.Trains, Layer.Aircraft, Layer.Units, Layer.Strikes] { lines.append_cloned(notes[layer.index()].first) }
+    // Who looks at the map is a layer of its own here. In the app it is the first thing the vision settles, and fails with it.
+    if layers.refusal_of(.Vision) is .Some(why) { lines.push("${NOT_GIVEN}Viewing country: the vision layer refuses the hour: $why") } else { lines.append_cloned(notes[Layer.Viewer.index()].first) }
+    for layer in [Layer.Orders, Layer.Scripts, Layer.Vision] { lines.append_cloned(notes[layer.index()].first) }
+    if notes[Layer.Vision.index()].fog {
+        if layers.is_drawn(.Intel) { lines.append_cloned(notes[Layer.Intel.index()].first) } else { lines.push("${NOT_GIVEN}Fog of war: the map cells it covers are counted by the intel layer, which is not drawn") }
+    }
+    lines.append_cloned(notes[Layer.Vision.index()].last)
+    lines.append_cloned(notes[Layer.Labels.index()].first)
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        if layer == .Viewer && layers.slot(.Vision) is .Some(_) { continue }
+        if layers.refusal_of(layer) is .Some(why) { lines.push("Layer ${layer.name()} is refused: $why") }
+    }
+}
+
+/// Why a layer shows nothing. The vision tells what kept it from knowing whose it is. The political map has its seas also at an hour without
+/// countries, so what it refuses stands in its result.
+priv fn Layers.refusal_of(layers: Layers, layer: Layer) -> Option<str> {
+    if layer == .Vision && layers.slot(.Viewer) is .Some(viewer) && viewer.fault is .Some(why) { return .Some(why.why.clone()) }
+    if layer == .Political && layers.is_drawn(layer) && layers.slot(layer) is .Some(drawn) && drawn.out.political[0].refused is .Some(why) { return .Some(why.clone()) }
+    if layers.slot(layer) is .Some(slot) && slot.fault is .Some(why) { .Some(why.why.clone()) } else { .None }
+}
+
+/// Whether the layer has a result.
+fn Layers.is_drawn(layers: Layers, layer: Layer) -> bool { layers.slot(layer) is .Some(slot) && slot.fault is .None && slot.stands is .Some(_) }
+
+/// The lines of a layer that is drawn.
+priv fn Layers.notes_of(layers: Layers, layer: Layer, hour: map.hour.Hour, world: map.world.World) -> Notes {
+    if !layers.is_drawn(layer) { return Notes.nothing() }
+    let .Some(slot) = layers.slot(layer) else { return Notes.nothing() }
+    match layer {
+        .Viewer => slot.out.viewer[0].notes(hour)
+        .Trains => slot.out.trains[0].notes(hour)
+        .Aircraft => slot.out.aircraft[0].notes(hour)
+        .Units => slot.out.units[0].notes(hour)
+        .Strikes => slot.out.strikes[0].notes(hour)
+        .Vision => slot.out.vision[0].notes(hour)
+        .Orders => slot.out.orders[0].notes(hour)
+        .Scripts => slot.out.scripts[0].notes(hour)
+        .Intel => {
+            let read = try world.intel()
+            let cells: Option<view map.layers.infrastructure.IntelCells> = if read is .Ok(own) { .Some(own) } else { .None }
+            slot.out.intel[0].notes(hour, cells)
+        }
+        .Labels => slot.out.labels[0].notes(hour)
+        _ => Notes.nothing()
+    }
+}

@@ -1,0 +1,107 @@
+/// The names of models that the game makes out of a unit, its equipment and its country, each with the weight by which it is chosen
+/// (Rust: `equipment_graphics::legacy`).
+namespace map.units
+
+/// From what a name was made.
+@derive(Copy, Eq)
+enum NameSource {
+    /// A design in the list, or the best one of them.
+    Listed(u64)
+    Best(u64)
+    Subunit
+}
+
+/// For whom names are made.
+struct NameGiven {
+    tag: str
+    cosmetic: str
+    culture: str
+    key: str
+    sprite: str
+    /// The kind of unit, one bit each.
+    category: u64
+    /// The design that it shows, if one was chosen.
+    selected: Option<Listed>
+}
+
+/// Kinds of units whose models go by the rank of their equipment instead of its age.
+priv const BY_PRIORITY: u64 = 0x80_0040_03c1
+
+/// What is made while the names of one unit are tried.
+priv struct NameMaker { source: NameSource, sources: Vec<(str, NameSource)> }
+
+/// Tries all names and puts those that the files declare among `candidates`, the heaviest first. Answers what each new one was made from.
+fn add_named(given: NameGiven, lineup: Lineup, rules: ModelRules, base: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> Vec<(str, NameSource)> fails { content.Refused } {
+    let variants = lineup.listed.clone()
+    let best = lineup.best
+    if given.selected is .Some(own) {
+        if !variants.any({ held => held.design == own.design }) { variants.push(own) }
+        if best is .None { best = .Some(own) }
+    }
+    let maker = NameMaker { source: .Subunit, sources: [] }
+    if given.selected is .Some(own) && !rules.arms[own.arm.to_u64()].sprite.is_empty() {
+        let sprite = rules.arms[own.arm.to_u64()].sprite.clone()
+        maker.stem(given, rules, sprite, base.wrapping_add(1000), variants, best, exists, mut candidates)?
+    }
+    maker.stem(given, rules, given.sprite, base, variants, best, exists, mut candidates)?
+    if given.key != given.sprite { maker.stem(given, rules, given.key, base, variants, best, exists, mut candidates)? }
+    maker.sources
+}
+
+priv fn NameGiven.level(given: NameGiven, rules: ModelRules, own: Listed) -> i32 { if given.category & BY_PRIORITY == 0 { rules.arms[own.arm.to_u64()].visual_level } else { rules.arms[own.arm.to_u64()].priority } }
+priv fn NameGiven.bonus(given: NameGiven, own: Listed) -> i32 { if given.selected is .Some(chosen) && chosen.design == own.design { 30 } else { 0 } }
+
+priv fn NameMaker.stem(mut maker: NameMaker, given: NameGiven, rules: ModelRules, stem: str, base: i32, variants: [Listed], best: Option<Listed>, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) fails { content.Refused } {
+    let best_has_model = false
+    for own in variants {
+        let level = given.level(rules, own)
+        let is_best = if best is .Some(first) { first.design == own.design } else { false }
+        let rank = base.wrapping_add(level).wrapping_add(given.bonus(own)).wrapping_add(if is_best { 20 } else { 0 }).wrapping_add(5)
+        let numbered = "${stem}_$level"
+        maker.source = .Listed(own.design)
+        let found = maker.prefixes(given, "${numbered}_entity", rank, exists, mut candidates)?
+        let others = maker.alternatives(given, numbered, rank, exists, mut candidates)?
+        if is_best && (found || others) { best_has_model = true }
+    }
+    if !best_has_model && best is .Some(first) {
+        let rank = base.wrapping_add(given.level(rules, first)).wrapping_add(given.bonus(first)).wrapping_add(28)
+        maker.source = .Best(first.design)
+        let _ = maker.prefixes(given, "${stem}_entity", rank, exists, mut candidates)?
+        let _ = maker.alternatives(given, "${given.tag}_$stem", rank, exists, mut candidates)?
+    }
+    maker.source = .Subunit
+    let _ = maker.prefixes(given, "${stem}_entity", base, exists, mut candidates)?
+    let _ = maker.alternatives(given, stem, base, exists, mut candidates)?
+}
+
+priv fn NameMaker.alternatives(mut maker: NameMaker, given: NameGiven, stem: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
+    let found: i32 = 0
+    for alternative in 0u32..4 { if maker.prefixes(given, "${stem}_alt_${alternative}_entity", rank.wrapping_sub(1).wrapping_sub(found), exists, mut candidates)? { found += 1 } }
+    found != 0
+}
+
+priv fn NameMaker.prefixes(mut maker: NameMaker, given: NameGiven, suffix: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
+    let found = false
+    if !given.cosmetic.is_empty() && maker.series("${given.cosmetic}_$suffix", rank.wrapping_add(4), exists, mut candidates)? { found = true }
+    if maker.series("${given.tag}_$suffix", rank.wrapping_add(3), exists, mut candidates)? { found = true }
+    if !given.culture.is_empty() && maker.series("${given.culture}_$suffix", rank.wrapping_add(2), exists, mut candidates)? { found = true }
+    if maker.series(suffix, rank.wrapping_add(1), exists, mut candidates)? { found = true }
+    found
+}
+
+/// The name, and the same with 2, 3 and so on behind it, as far as the files go.
+priv fn NameMaker.series(mut maker: NameMaker, first: str, rank: i32, exists: str -> bool, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> bool fails { content.Refused } {
+    let (number, found): (i32, bool) = (1, false)
+    let entity = first.clone()
+    while exists(entity) {
+        let weight = rank.wrapping_mul(10).wrapping_sub(number).to_i64() * 100_000
+        if content.graphics.equipment_graphics.insert_legacy(mut candidates, content.graphics.equipment_graphics.Candidate { entity: entity.clone(), weight }) {
+            maker.sources.push((entity.clone(), maker.source))
+            found = true
+        }
+        if number == std.i32.MAX { fail content.Refused { why: "equipment model numbered-entity sequence exceeds the native signed index" } }
+        number += 1
+        entity = "${first}_$number"
+    }
+    found
+}

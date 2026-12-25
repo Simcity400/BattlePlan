@@ -29,6 +29,7 @@ pub fn Auxiliary.missing(withheld: exe.Withheld) -> Auxiliary {
         order_types: .Err(withheld.clone())
         selectors: .Err(withheld.clone())
         category_families: .Err(withheld.clone())
+        air_detection_override_prefix: .Err(withheld.clone())
     }
 }
 pub struct Auxiliary {
@@ -44,6 +45,8 @@ pub struct Auxiliary {
     pub order_types: Result<Vec<(str, u32)>, exe.Withheld>
     pub selectors: Result<Vec<(str, u32)>, exe.Withheld>
     pub category_families: Result<CategoryFamilies, exe.Withheld>
+    /// What the game writes before a detection in the air that its console has set.
+    pub air_detection_override_prefix: Result<str, exe.Withheld>
 }
 /// The categories of each family, and those that the designers build.
 @derive(Copy, Eq)
@@ -90,6 +93,7 @@ priv fn auxiliary_of(own: exe.auxiliary.Tables) -> Auxiliary {
         order_types: names_of(own.order_types)
         selectors: names_of(own.selectors)
         category_families: families
+        air_detection_override_prefix: match (try own.air_detection_override_prefix.get_view()) { .Ok(prefix) => .Ok(prefix.clone()), .Err(withheld) => .Err(withheld.clone()) }
     }
 }
 priv fn names_of(part: exe.Part<Vec<(str, u32)>>) -> Result<Vec<(str, u32)>, exe.Withheld> { match (try part.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) } }
@@ -133,6 +137,7 @@ pub fn Vocabulary.registry(words: Vocabulary) -> view exe.registries.RegistryTab
 /// The number of the trigger, if it is one; letters may differ in case.
 pub fn Vocabulary.trigger(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {
     let _ = words.registry()?
+    if content.script.native.is_small(name) && (try std.text.from_utf8_slice(name)) is .Ok(word) { return words.triggers.lookup(word) }
     words.triggers.lookup(content.script.native.fold_word(name))
 }
 pub fn Vocabulary.effect(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {
@@ -167,6 +172,11 @@ pub fn Vocabulary.effect_identity(words: Vocabulary, token: u32) -> Option<(str,
     if at < rows.len() && rows[at].0 == token { .Some((rows[at].1.clone(), rows[at].2)) } else { .None }
 }
 pub fn Vocabulary.counts_equipment(words: Vocabulary, folded: str) -> bool { words.counted_equipment.contains(folded) }
+
+/// What the game writes before a detection in the air that its console has set.
+pub fn Vocabulary.air_detection_override_prefix(words: Vocabulary) -> str fails { content.Refused } {
+    match words.auxiliary.air_detection_override_prefix { .Ok(prefix) => prefix.clone(), .Err(withheld) => fail refused(withheld) }
+}
 
 /// The number of a word that our code relies on, if this build spells it as the reference does.
 pub fn Vocabulary.fixed(words: Vocabulary, token: game.values.fixed_tokens.FixedToken) -> u32 fails { content.Refused } {

@@ -1,0 +1,182 @@
+/// The world that the game's scripts see at an hour: offers of raids and the chances of songs hang on it. It is read from 80 tables of the file, which takes
+/// longer than a picture may, so a view asks for it and shows what it has meanwhile (Rust: viewer-layers-political/src/scripts.rs).
+///
+/// ```blood
+/// if view_.asks_scripts(source, given) is .Some(asked) {
+///     let stop = content.layers.Stop.new()
+///     let read = asked.read(on, given, stop)               // on another thread
+///     // meanwhile behind each `go`: if view_.has_left_scripts() { stop.request() }
+///     view_.receive_scripts(move read)                     // between two pictures
+/// }
+/// ```
+///
+/// One at a time: until the answer is there the view asks for nothing more. A film and a picture by itself repeat it until nothing is asked for, and draw
+/// then.
+///
+/// While the hour stands the same thread works out which raids could be started, which may take seconds. Offers are those of the shown hour, all of them, or
+/// there are none: the Rust app works out some an hour and shows the others as they were.
+namespace map.view
+
+/// The worlds of a view: the one that its layers are lent, and the one before, of which the next one takes over what has not changed.
+struct ScriptsHeld {
+    now: Vec<script.triggers.World> = []
+    spare: Vec<script.triggers.World> = []
+    /// Of which run and hour the first one is, and another number for each that came.
+    at: Option<record.file.RunHour> = .None
+    version: u64 = 0
+    /// What is being read, since when by the clock of what glides, and how long the last one took.
+    asked: Option<record.file.RunHour> = .None
+    asked_at: Option<f32> = .None
+    took: f32 = 0.0f32
+    /// A world that has read nothing, for questions that hang on the campaign alone, and the place for the blocks of whoever asks.
+    nothing: script.triggers.World
+    code: script.triggers.Code
+    /// The raids that could be started, as they were worked out last. They say themselves for which hour and country they hold.
+    offers: map.raids.RaidOffers
+    /// For which country they are being worked out, together with the world that is being read.
+    offers_for: Option<u32> = .None
+    /// One, or none while whoever reads has it.
+    desks: Vec<OfferDesk> = []
+}
+
+/// What stays from answer to answer with whoever works out offers: how far it is between provinces, and the blocks of the scripts.
+struct OfferDesk { room: map.raids.OfferRoom, code: script.triggers.Code }
+
+fn ScriptsHeld.new() -> ScriptsHeld { ScriptsHeld { nothing: script.triggers.World.of_held(0, []), code: script.triggers.Code.new(.Caller), offers: map.raids.RaidOffers.nothing() } }
+
+/// The world of exactly this run and hour, or none.
+fn ScriptsHeld.given(held: ScriptsHeld, given: MapGiven, at: Option<record.file.RunHour>) -> Option<script.triggers.Given> from { held, given } {
+    if held.now.is_empty() || at is .None || held.at != at { return .None }
+    asked_around(held.now[0], given, held.code)
+}
+fn ScriptsHeld.campaign(held: ScriptsHeld, given: MapGiven) -> Option<script.triggers.Given> from { held, given } { asked_around(held.nothing, given, held.code) }
+
+/// A world with everything else that scripts are asked with.
+priv fn asked_around(world: script.triggers.World, given: MapGiven, code: script.triggers.Code) -> Option<script.triggers.Given> from { world, given, code } {
+    let .Some(facts) = given.facts else { return .None }
+    let basis = given.world.basis()
+    .Some(script.triggers.Given { world, facts, words: basis.words(), battle: .None, code, texts: .Some(basis.texts) })
+}
+
+/// Whether the world of an hour is there, and the offers for a country when somebody wants them.
+fn ScriptsHeld.has(held: ScriptsHeld, at: record.file.RunHour, offers_for: Option<u32>) -> bool {
+    if held.at != .Some(at) { return false }
+    let .Some(country) = offers_for else { return true }
+    held.offers.at == .Some(at) && held.offers.country == country
+}
+
+/// What has to be read, a plain value: it borrows nothing of the view.
+pub struct ScriptsAsked {
+    at: record.file.RunHour
+    /// The first hour whose values the run read on this line.
+    floor: i32
+    before: Vec<script.triggers.World>
+    /// For which country offers of raids are wanted.
+    offers_for: Option<u32>
+    desks: Vec<OfferDesk>
+}
+
+pub struct ScriptsRead {
+    world: script.triggers.World
+    /// One, or none when nobody wants them or somebody stopped it.
+    offers: Vec<map.raids.RaidOffers>
+    desks: Vec<OfferDesk>
+}
+
+/// Songs alone are asked for no more often than this, in seconds.
+priv const SONGS_WAIT: f32 = 0.25f32
+
+/// When the scripts of an hour are to be read.
+@derive(Copy)
+struct ScriptsTurn {
+    hour: i32
+    /// Hours a second while the campaign plays.
+    rate: Option<f64>
+    /// Whether the picture was a step of a drag: another hour than the one before, and nothing glides.
+    is_dragged: bool
+    /// Whether a layer that shows something asks for them, or only songs do.
+    is_seen: bool
+    clock: f32
+}
+
+/// For which hour the world is wanted. While the campaign plays that is the hour that will be shown when it has been read.
+fn ScriptsHeld.wants(held: ScriptsHeld, turn: ScriptsTurn) -> Option<i32> {
+    if held.asked is .Some(_) || turn.is_dragged { return .None }
+    if !turn.is_seen && held.asked_at is .Some(last) && turn.clock >= last && turn.clock - last < SONGS_WAIT { return .None }
+    let .Some(rate) = turn.rate else { return .Some(turn.hour) }
+    .Some(turn.hour + std.num.max((rate * held.took.to_f64()).ceil().to_i32(), 1))
+}
+
+/// How many hours a second go by while somebody waits for an answer. A film waits with its picture until the answer is there, so it asks for the very hour
+/// that it draws.
+fn Pace.runs_ahead(pace: Pace) -> Option<f64> { if pace is .Runs(rate) { .Some(rate) } else { .None } }
+
+/// Which scripts the view lacks for what it was last asked to show. It asks when the hour stands, and while playing for an hour ahead, never for a step of
+/// a drag, and for songs alone at most four times a second. Offers of raids are asked for with an hour that stands, once the still part of raids is there.
+pub fn View.asks_scripts(mut view_: View, source: Source, given: MapGiven) -> Option<ScriptsAsked> {
+    if given.facts is .None || view_.slot.layers.slot(.Scripts) is .None || view_.asked.len() != 1 { return .None }
+    let .Some((clocks, pace)) = view_.before else { return .None }
+    let graphics = view_.asked[0].options.graphics
+    let is_seen = graphics.counter(graphics.raid_icons)
+    let turn = ScriptsTurn { hour: view_.asked[0].hour, rate: pace.runs_ahead(), is_dragged: pace.jumps() && view_.is_dragged, is_seen, clock: clocks.gliding }
+    let .Some(hour) = view_.scripts.wants(turn) else { return .None }
+    let moment = try map.hour.Moment.of(source.line, hour)
+    let .Ok(at) = moment else { return .None }
+    let looker: Option<u32> = if view_.slot.shown is .Some(shown) { shown.viewer } else { .None }
+    let offers_for: Option<u32> = if turn.rate is .None && is_seen && !given.world.parts.raids.is_empty() { looker } else { .None }
+    if view_.scripts.has(at.at, offers_for) { return .None }
+    view_.scripts.asked = .Some(at.at)
+    view_.scripts.asked_at = .Some(clocks.gliding)
+    view_.scripts.offers_for = offers_for
+    .Some(ScriptsAsked { at: at.at, floor: at.read_from, before: std.mem.replace(mut view_.scripts.spare, []), offers_for, desks: std.mem.replace(mut view_.scripts.desks, []) })
+}
+
+/// Whether offers are being worked out for an hour or a country that is not shown any more. Ask it behind each `go` and call `Stop.request` then: the world
+/// is of use all the same, and the offers are asked for once more when the hour stands.
+pub fn View.has_left_scripts(view_: View) -> bool {
+    if view_.scripts.offers_for is .None { return false }
+    let .Some(at) = view_.scripts.asked else { return false }
+    let .Some(shown) = view_.slot.shown else { return true }
+    shown.hour != at.hour || shown.viewer != view_.scripts.offers_for
+}
+
+/// Reads the hour's rows, and the files in which commanders got their roles while the game ran. Tens of milliseconds for the first one, then only what has
+/// changed since the one before. Offers of raids come behind it and take from milliseconds to seconds, unless `stop` is asked for.
+pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, given: MapGiven, stop: content.layers.Stop) -> ScriptsRead needs { record.file.Reading, content.Reading, std.tasks.Tasks } {
+    let ScriptsAsked { at, floor, before, offers_for, desks } = move asked
+    let layers = given.world.basis().layers()
+    let kept = record.hour.Kept.nothing()
+    let world = script.triggers.World.of_held(at.hour, [])
+    if before.is_empty() { world = script.triggers.World.read(on, kept, at, floor) } else { for own in move before { world = script.triggers.World.after(move own, on, kept, at, floor) } }
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+    let .Some(country) = offers_for else { return ScriptsRead { world, offers: [], desks } }
+    let desk = OfferDesk { room: map.raids.OfferRoom.new(), code: script.triggers.Code.new(.Caller) }
+    for own in move desks { desk = move own }
+    let OfferDesk { room, code } = move desk
+    let offers: Vec<map.raids.RaidOffers> = []
+    if asked_around(world, given, code) is .Some(scripts) {
+        if room.work(on, kept, at, given.world, scripts, country, stop) is .Some(found) { offers.push(found) }
+    }
+    ScriptsRead { world, offers, desks: [OfferDesk { room, code }] }
+}
+
+/// Takes the world in. The layers that asked for it are made anew with the next picture that shows its hour.
+pub fn View.receive_scripts(mut view_: View, move read: ScriptsRead) {
+    let ScriptsRead { world, offers, desks } = move read
+    let held = std.mem.replace(mut view_.scripts.now, [])
+    if !held.is_empty() { view_.scripts.spare = move held }
+    view_.scripts.now.push(move world)
+    view_.scripts.at = view_.scripts.asked
+    view_.scripts.asked = .None
+    view_.scripts.version += 1
+    for own in move offers {
+        // Whoever compares versions has to see that others are there now.
+        own.version = std.num.max(own.version, view_.scripts.offers.version + 1)
+        view_.scripts.offers = move own
+    }
+    if !desks.is_empty() { view_.scripts.desks = move desks }
+    // How long offers take says nothing about how far ahead playing has to ask.
+    if view_.scripts.offers_for is .None && view_.scripts.asked_at is .Some(from_) && view_.before is .Some((clocks, _)) { view_.scripts.took = (clocks.gliding - from_).max(0.0f32) }
+    view_.scripts.offers_for = .None
+}

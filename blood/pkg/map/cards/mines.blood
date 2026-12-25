@@ -1,0 +1,229 @@
+/// The mines of a sea region: who laid how many, what they did, and how much those of our enemies hinder us.
+namespace map.cards
+
+/// What this file looks at besides the names of countries (`record.derive.names.READS`), `record.derive.naval.CONTROL_READS` and `record.derive.wars.READS`.
+pub const MINE_CARD_READS: [record.derive.Reads; 11] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Capitulation, columns: "capitulated" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "owned_state_count mines_effect_reduction co_belligerents zero_war forward_visibility" }
+    record.derive.Reads { table: .CountryIntel, columns: "navy" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .NavalAccidentReports, columns: "*" }
+    record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .AirCountryRelations, columns: "other" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+]
+/// The columns of `enemy_mine_share` alone, besides `record.derive.naval.CONTROL_READS`, which the lists of allies and enemies are read with.
+pub const MINE_SHARE_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Capitulation, columns: "capitulated" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "owned_state_count mines_effect_reduction" }
+    record.derive.Reads { table: .CountryIntel, columns: "navy" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+const MINE_SHARE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(MINE_SHARE_READS)
+
+/// How much enemy mines hinder us in a region, in hundred thousandths, for the bar of the window.
+pub fn enemy_mine_share(given: RowsGiven, viewer: u32, area: u32) -> i64 fails { content.Refused } {
+    told(try given.frame.check_reads(MINE_SHARE_NEEDS))?
+    let field = MineField { given, viewer, area }
+    let levels = told(try record.derive.naval.MineLevels.read(given.frame, given.links))?
+    let enemies = told(try record.derive.naval.raw_roster(given.frame, viewer, record.tables.domains.air.AirCountryRelationRow.ENEMY))?
+    field.penalty(field.raw()?, enemies, levels)?
+}
+
+/// The region as one country sees it.
+@derive(Copy)
+struct MineField { given: RowsGiven, viewer: u32, area: u32 }
+
+/// What one side has there: its mines, and the ships that they damaged and sank.
+@derive(Copy, Eq, Default)
+struct MineSide { mines: i64, damaged: i32, sunk: i32 }
+fn MineSide.casualty(mut side: MineSide, sunk: u8) { if sunk == 0 { side.damaged = side.damaged.wrapping_add(1) } else { side.sunk = side.sunk.wrapping_add(1) } }
+fn MineSide.shown(side: MineSide) -> bool { side.mines > 0 || side.damaged != 0 || side.sunk != 0 }
+
+const NO_MINE_LINK: str = "mine summary country link is unavailable"
+priv fn MineField.known_slot(field: MineField, raw: u32) -> Option<u32> { if raw == 0 { .Some(0) } else { field.given.links.slot(raw) } }
+priv fn MineField.slot(field: MineField, raw: u32) -> u32 fails { content.Refused } { present(field.known_slot(raw), NO_MINE_LINK)? }
+/// The number of the viewing country.
+fn MineField.raw(field: MineField) -> u32 fails { content.Refused } {
+    let slots = told(try field.given.frame.column(.Countries, "canonical_slot"))?
+    for at in 0..slots.len() { if slots.number(at) == field.viewer.to_i64() { return slots.keys()[at].low.to_u32() } }
+    fail refused("mine summary viewing country is unavailable")
+}
+/// The place of the first row whose country is the one with this number.
+priv fn MineField.place_in(field: MineField, keys: [record.file.Key], raw: u32) -> Option<u64> {
+    let wanted = field.known_slot(raw)
+    for at in 0..keys.len() { if field.known_slot(keys[at].low.to_u32()) == wanted { return .Some(at) } }
+    .None
+}
+priv fn MineField.has_states(field: MineField, raw: u32) -> bool fails { content.Refused } {
+    let counts = told(try field.given.frame.column(.CountryCounterInputs, "owned_state_count"))?
+    counts.number(present(field.place_in(counts.keys(), raw), "mine summary owned-state count is unavailable")?) > 0
+}
+
+/// How much a country's fleet knows of another's.
+priv fn MineField.intel(field: MineField, source: u32, target: u32) -> i64 fails { content.Refused } {
+    if source.to_i32() <= 0 || target.to_i32() <= 0 { return 0 }
+    let (owner, wanted) = (field.slot(source)?, field.slot(target)?)
+    let navy = told(try field.given.frame.column(.CountryIntel, "navy"))?
+    let (count, value): (u64, i64) = (0, 0)
+    // The rows of a country lie together, so its first and its last one say how many it has.
+    let at: u64 = 0
+    while at < navy.len() {
+        let raw = (navy.keys()[at].low >> 32).to_u32()
+        let end = if raw == std.u32.MAX { navy.len() } else { navy.first_from((raw.to_u64() + 1) << 32) }
+        if field.slot(raw)? == owner {
+            count = std.num.max(count, navy.keys()[end - 1].low.to_u32().to_u64() + 1)
+            if navy.find(raw.to_u64() << 32 | wanted.to_u64()) is .Some(place) { value = navy.number(place) }
+        }
+        at = end
+    }
+    if wanted.to_u64() < count { value } else { 0 }
+}
+
+/// How much the mines of `enemies` hinder the country with the number `raw`.
+fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.derive.naval.MineLevels) -> i64 fails { content.Refused } {
+    let (amount, weighted): (i64, i64) = (0, 0)
+    for enemy in enemies {
+        if enemy.to_i32() <= 0 || !field.has_states(enemy)? { continue }
+        let fallen = told(try field.given.frame.column(.Capitulation, "capitulated"))?
+        if fallen.number(present(field.place_in(fallen.keys(), enemy), "mine penalty enemy capitulation is unavailable")?) != 0 { continue }
+        let mines = told(try levels.amount(field.given.links, enemy, field.area))?
+        amount = amount.wrapping_add(mines)
+        let difference = field.intel(raw, enemy)?.wrapping_sub(field.intel(enemy, raw)?)
+        weighted = weighted.wrapping_add(mines.wrapping_mul(difference) / ONE)
+    }
+    let navy: view NavyDefines = cards_of(field.given.world)?.navy
+    let factor = density(amount, lent(navy.mine_max)?.to_owned())
+    if factor == 0 { return 0 }
+    let reduction = field.reduction(raw)?
+    let lower = lent(navy.mine_intel_low)?.to_owned()
+    let excess = guarded_fraction(weighted, amount, 0).wrapping_sub(lower)
+    if excess > 0 {
+        let width = lent(navy.mine_intel_high)?.to_owned().wrapping_sub(lower)
+        let bonus = std.num.min(excess, width).wrapping_mul(lent(navy.mine_intel_factor)?.to_owned()) / ONE
+        reduction = reduction.wrapping_add(guarded_fraction(bonus, width, 0))
+    }
+    if reduction == 0 { return factor }
+    std.num.clamp(ONE.wrapping_sub(reduction).wrapping_mul(factor) / ONE, 0, ONE)
+}
+/// What the country's own modifiers take off.
+priv fn MineField.reduction(field: MineField, raw: u32) -> i64 fails { content.Refused } {
+    let frame = field.given.frame
+    let inputs = told(try frame.loose_column(.CountryCounterInputs, "mines_effect_reduction"))?
+    let place = present(field.place_in(inputs.keys(), raw), "mine penalty country accumulator is unavailable")?
+    let recorded: record.rows.Recorded<Option<Option<i64>>> = told(try inputs.nested(place))?
+    let read = told(try recorded.require("CountryCounterInputs.mines_effect_reduction"))?
+    let .Some(own) = read else { fail refused("mine reduction accumulator census was refused") }
+    if own is .None { return 0 }
+    let row = told(try frame.find_by<record.tables.domains.politics.ModifierDefinitionRow>(game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION.to_u64()))?
+    let definition = present(row, "mine reduction modifier definition is unavailable")?
+    let features = told(try frame.complete<record.tables.domains.presentation.SimulationFeatureRow>())?
+    let mask: Option<u32> = if features.is_empty() { .None } else { .Some(features[0].dlc_mask) }
+    told(try record.derive.modifiers.effective(definition, mask, own))?
+}
+fn density(amount: i64, maximum: i64) -> i64 { guarded_fraction(if amount < 0 { 0 } else if maximum < amount { maximum } else { amount }, maximum, NO_QUOTIENT) }
+fn guarded_fraction(value: i64, divisor: i64, empty: i64) -> i64 {
+    if divisor == 0 { return empty }
+    if !map.reads.air.is_finite(value) { return NO_QUOTIENT }
+    let scaled = value.wrapping_mul(ONE)
+    if divisor == -1 { 0i64.wrapping_sub(scaled) } else { scaled / divisor }
+}
+
+/// The text of the mines of a region, and why the penalty behind it is missing.
+struct MineSummary { text: str, penalty_refused: Option<str> }
+
+/// `has_effect` says whether the files have the modifier of mines, and `effect` tells what a penalty of a size does, in the game's words. It is asked once, and only
+/// where there is a penalty: what it cannot tell must not spoil a region without enemy mines.
+fn MineField.summary(field: MineField, mut names: CountryWords, with_neutral: bool, has_effect: Result<bool, str>, effect: i64 -> Result<str, str>) -> MineSummary fails { content.Refused } {
+    let nothing = MineSummary { text: "", penalty_refused: .None }
+    let (frame, links, texts) = (field.given.frame, field.given.links, field.given.texts())
+    let raw = field.raw()?
+    if !field.has_states(raw)? { return nothing }
+    if !told(try map.base.sight.has_naval_mines(frame))? { return nothing }
+    let levels = told(try record.derive.naval.MineLevels.read(frame, links))?
+    let enemies = told(try record.derive.naval.raw_roster(frame, field.viewer, record.tables.domains.air.AirCountryRelationRow.ENEMY))?
+    let allies = told(try record.derive.naval.raw_roster(frame, field.viewer, record.tables.domains.air.AirCountryRelationRow.ALLY))?
+    // Only accidents with mines in this region count.
+    let every = told(try frame.complete<record.tables.domains.naval.NavalAccidentReportRow>())?
+    let incidents: Vec<record.tables.domains.naval.NavalAccidentReportRow> = []
+    for row in every { if row.kind == 1 && row.area == field.area { incidents.push(row) } }
+    let grouping = told(try map.base.sight.NativeRelations.read(frame, links))?
+    let ours = MineSide { mines: told(try levels.amount(links, raw, field.area))?, ..MineSide.default() }
+    let (friends, hostile) = (MineSide.default(), MineSide.default())
+    let own = field.known_slot(raw)
+    for report in incidents { if field.known_slot(report.country) == own { hostile.casualty(report.sunk) } }
+    for enemy in enemies {
+        if enemy.to_i32() > 0 { hostile.mines = hostile.mines.wrapping_add(told(try levels.amount(links, enemy, field.area))?) }
+        let slot = field.known_slot(enemy)
+        for report in incidents {
+            if field.known_slot(report.country) != slot { continue }
+            let owner = field.slot(report.owner)?
+            if owner == field.viewer { ours.casualty(report.sunk) } else if told(try grouping.is_co_belligerent(field.viewer, owner))? { friends.casualty(report.sunk) }
+        }
+    }
+    for ally in allies { if ally.to_i32() > 0 { friends.mines = friends.mines.wrapping_add(told(try levels.amount(links, ally, field.area))?) } }
+    // Who fights whom is read once, and only where a ship was hit.
+    let wars: Option<record.derive.wars.Owners> = .None
+    for enemy in enemies {
+        if enemy.to_i32() <= 0 { continue }
+        let slot = field.known_slot(enemy)
+        for report in incidents {
+            if field.known_slot(report.country) != slot { continue }
+            if wars is .None { wars = .Some(told(try record.derive.wars.Owners.read(frame))?) }
+            if wars is .Some(owners) && fights(owners, frame, raw, enemy)? && fights(owners, frame, report.owner, enemy)? { hostile.casualty(report.sunk) }
+        }
+    }
+    let neutral = if with_neutral { field.neutral(enemies, allies, levels)? } else { [] }
+    if !ours.shown() && !friends.shown() && !hostile.shown() && neutral.is_empty() { return nothing }
+    let text = say(texts, "NAVAL_MINES_IN_REGION_HEADER", [])?
+    let sides: [(str, MineSide); 3] = [("NAVAL_MINES_IN_REGION_BY_US", ours), ("NAVAL_MINES_IN_REGION_BY_FRIENDS", friends), ("NAVAL_MINES_IN_REGION_BY_ENEMIES", hostile)]
+    for (key, side) in sides {
+        if side.shown() { text = "$text${say(texts, key, [("COUNT", .Fixed5(side.mines)), ("COUNT_DAMAGED", .Int32(side.damaged)), ("COUNT_SUNK", .Int32(side.sunk))])?}" }
+    }
+    for (slot, amount) in neutral {
+        let name = names.marked(frame, texts, slot, "mine neutral country naming operands are unavailable")?
+        text = "$text${say(texts, "NAVAL_MINES_IN_REGION_BY_NEUTRAL", [("COUNTRY", .Text(name)), ("COUNT", .Fixed5(amount))])?}"
+    }
+    match (try field.penalty_text(raw, enemies, levels, has_effect, effect)) {
+        .Ok(more) => MineSummary { text: "$text$more", penalty_refused: .None }
+        .Err(refusal) => MineSummary { text, penalty_refused: .Some(refusal.why.clone()) }
+    }
+}
+/// Whether a country keeps another among those that it fights.
+priv fn fights(owners: record.derive.wars.Owners, frame: record.derive.Frame, receiver: u32, target: u32) -> bool fails { content.Refused } {
+    let owner = told(try owners.owner(frame, receiver))?
+    told(try owners.pointer_active(owner, target))?
+}
+/// The mines of those who are neither with us nor against us, by slot.
+priv fn MineField.neutral(field: MineField, enemies: [u32], allies: [u32], levels: record.derive.naval.MineLevels) -> Vec<(u32, i64)> fails { content.Refused } {
+    let near: std.BTreeSet<u32> = std.BTreeSet.new()
+    for raw in enemies { near.insert(field.slot(raw)?) }
+    for raw in allies { near.insert(field.slot(raw)?) }
+    let slots = told(try field.given.frame.column(.Countries, "canonical_slot"))?
+    let countries: Vec<(u32, u32)> = [(slots.number(at).to_u32(), slots.keys()[at].low.to_u32()) for at in 0..slots.len()]
+    countries.sort_by_key { own => own.0 }
+    let out: Vec<(u32, i64)> = []
+    for (slot, raw) in countries {
+        if raw.to_i32() <= 0 || !field.has_states(raw)? { continue }
+        let amount = told(try levels.amount(field.given.links, raw, field.area))?
+        if amount > 0 && !near.contains(slot) { out.push((slot, amount)) }
+    }
+    out
+}
+priv fn MineField.penalty_text(field: MineField, raw: u32, enemies: [u32], levels: record.derive.naval.MineLevels, has_effect: Result<bool, str>, effect: i64 -> Result<str, str>) -> str fails { content.Refused } {
+    // Without the modifier in the files nobody asks how large the penalty is.
+    if has_effect is .Err(why) { fail refused(why) }
+    if has_effect is .Ok(false) { return "" }
+    let scale = field.penalty(raw, enemies, levels)?
+    if scale <= 0 { return "" }
+    let told_effect = effect(scale)
+    let body = answered(told_effect)?
+    if body.is_empty() { return "" }
+    "${say(field.given.texts(), "NAVAL_MINES_PENALTIES_FROM_ENEMY", [])?}$body"
+}

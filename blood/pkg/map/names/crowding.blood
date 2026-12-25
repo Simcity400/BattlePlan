@@ -1,0 +1,109 @@
+/// Which names have room beside each other. The marks of labels and the names that come before are in the way of a name.
+namespace map.names
+
+/// A label: the sides of its name, if one is to be shown, and those of its mark. The one under the pointer comes first, then the higher
+/// priority, then the lower shape, then the lower province.
+@derive(Copy)
+struct Crowding {
+    name: Option<[f32; 4]>
+    dot: Option<[f32; 4]>
+    /// Whether its name was shown before. Such a one may touch others a little, a new one has to keep away from them.
+    before: bool
+    is_pointed: bool
+    priority: i8
+    shape: i32
+    province: u32
+}
+
+/// Works that out for the labels of a picture, with lists that it keeps.
+struct Crowd {
+    all: Vec<Crowding>
+    order: Vec<u32>
+    rooms: Vec<bool>
+    /// What is taken lies in cells, for each a chain: its first place in `taken` plus one.
+    heads: Vec<u32>
+    taken: Vec<Taken>
+    across: u64
+    down: u64
+}
+@derive(Copy)
+priv struct Taken { owner: u32, next: u32, sides: [f32; 4] }
+
+priv const CROWDING_GAP: f32 = 2.0f32
+priv const CROWDING_CELL: f32 = 128.0f32
+/// How many cells there are around the picture. What lies farther out lies in the outermost ones.
+priv const CELLS_BESIDE: u64 = 4
+
+fn Crowd.new() -> Crowd { Crowd { all: [], order: [], rooms: [], heads: [], taken: [], across: 0, down: 0 } }
+
+fn Crowd.begin(mut crowd: Crowd, viewport: [i32; 2]) {
+    crowd.all.clear()
+    crowd.across = cells_for(viewport[0])
+    crowd.down = cells_for(viewport[1])
+}
+priv fn cells_for(side: i32) -> u64 { std.num.max(side, 1).to_u64() / CROWDING_CELL.to_u64() + 1 + 2 * CELLS_BESIDE }
+
+fn Crowd.add(mut crowd: Crowd, own: Crowding) { crowd.all.push(own) }
+
+/// Whether the name of the label that was added as this one has room, or it has no name whose sides are known.
+fn Crowd.has_room(crowd: Crowd, at: u64) -> bool { crowd.rooms[at] }
+
+fn Crowd.settle(mut crowd: Crowd) {
+    crowd.order.clear()
+    crowd.rooms.clear()
+    crowd.taken.clear()
+    crowd.heads.clear()
+    for _ in 0..crowd.across * crowd.down { crowd.heads.push(0) }
+    for at in 0..crowd.all.len() {
+        crowd.order.push(at.to_u32())
+        crowd.rooms.push(true)
+    }
+    let all: view Vec<Crowding> = crowd.all
+    crowd.order.sort_unstable_by { a, b => comes_before(all[a.to_u64()], all[b.to_u64()]) }
+    for place in 0..crowd.order.len() {
+        let at = crowd.order[place]
+        let own = crowd.all[at.to_u64()]
+        if own.name is .Some(sides) {
+            let gap = if own.before { -CROWDING_GAP } else { CROWDING_GAP }
+            if crowd.is_taken(at, [sides[0] - gap, sides[1] - gap, sides[2] + gap, sides[3] + gap]) { crowd.rooms[at.to_u64()] = false } else { crowd.take(at, sides) }
+        }
+        if own.dot is .Some(sides) { crowd.take(at, sides) }
+    }
+}
+priv fn comes_before(a: Crowding, b: Crowding) -> Ordering { b.is_pointed.cmp(a.is_pointed).then(b.priority.cmp(a.priority)).then(a.shape.cmp(b.shape)).then(a.province.cmp(b.province)) }
+
+/// The first and the last cell between two sides.
+priv fn cells_between(low: f32, high: f32, count: u64) -> (u64, u64) { (cell_of(low, count), cell_of(high, count)) }
+priv fn cell_of(at: f32, count: u64) -> u64 {
+    let cell = (at / CROWDING_CELL).floor() + CELLS_BESIDE.to_f32()
+    if cell >= (count - 1).to_f32() { count - 1 } else if cell > 0.0f32 { cell.to_u64() } else { 0 }
+}
+
+priv fn Crowd.take(mut crowd: Crowd, owner: u32, sides: [f32; 4]) {
+    let (left, right) = cells_between(sides[0], sides[2], crowd.across)
+    let (top, bottom) = cells_between(sides[1], sides[3], crowd.down)
+    for x in left..right + 1 {
+        for y in top..bottom + 1 {
+            let cell = y * crowd.across + x
+            crowd.taken.push(Taken { owner, next: crowd.heads[cell], sides })
+            crowd.heads[cell] = crowd.taken.len().to_u32()
+        }
+    }
+}
+
+/// Whether somebody else has taken a part of it.
+priv fn Crowd.is_taken(crowd: Crowd, at: u32, own: [f32; 4]) -> bool {
+    let (left, right) = cells_between(own[0], own[2], crowd.across)
+    let (top, bottom) = cells_between(own[1], own[3], crowd.down)
+    for x in left..right + 1 {
+        for y in top..bottom + 1 {
+            let next = crowd.heads[y * crowd.across + x]
+            while next != 0 {
+                let other = crowd.taken[next.to_u64() - 1]
+                if other.owner != at && own[0] < other.sides[2] && other.sides[0] < own[2] && own[1] < other.sides[3] && other.sides[1] < own[3] { return true }
+                next = other.next
+            }
+        }
+    }
+    false
+}

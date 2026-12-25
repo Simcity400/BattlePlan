@@ -1,0 +1,375 @@
+/// Which scenes fly over a region: how many planes of which wing, alone or against whom, and how it ends (Rust: scenarios.rs). Chance is asked
+/// in the game's order, so nothing here may be asked earlier, later or not at all.
+namespace map.aircraft
+
+/// A wing that may be seen over a region.
+@derive(Copy)
+struct FlyingWing {
+    /// Its rows in AirWings and AirMissionInputs.
+    row: u64
+    input: u64
+    id: u64
+    /// The number of the country that it obeys, the slot of that one, and the slot of the one whose supplies it uses.
+    owner: u32
+    country: u32
+    mission_slot: u32
+    area: u32
+    /// 0 for us and our friends, 1 for the others.
+    side: u8
+    group: u8
+    /// Its place among the bases of the hour.
+    base: u32
+    planes: i32
+    mask: u32
+    flags: u64
+    last_target: i32
+    /// The provinces that it reaches: a stretch of `FlightRooms.reached`.
+    reached: map.units.Span
+}
+
+/// The kinds of wings, as the game keeps them apart.
+const BOMBERS: u64 = 0
+const FIGHTERS: u64 = 1
+const MISSILES: u64 = 2
+const TRANSPORTS: u64 = 3
+const SCOUTS: u64 = 4
+
+/// Scenes that are equal: a wing over one province, against another one or alone.
+@derive(Copy, Eq)
+struct SceneDraw {
+    /// Those of one batch fly over the same province.
+    batch: u32
+    attacker: u32
+    defender: Option<u32>
+    kind: u8
+    outcome: u8
+    province: Option<u32>
+    count: u64
+}
+/// A base that sends its missile off again and again. `is_aimed`: where it comes down is seen.
+@derive(Copy, Eq)
+struct LaunchAsk { wing: u32, is_aimed: bool }
+
+@derive(Copy)
+struct SceneGiven {
+    wings: [FlyingWing]
+    rules: view FlightDefines
+    /// Whether the hour has what says where fighters on patrol at sea meet somebody.
+    has_patrols: bool
+}
+
+struct Scheduler {
+    area: u32
+    /// By `scene_place` how many scenes of the region there are.
+    counts: Vec<u64>
+    draws: Vec<SceneDraw> = []
+    launches: Vec<LaunchAsk> = []
+    next_batch: u32 = 0
+    /// Whether nobody knows which fighters are left.
+    fighters_uncertain: bool = false
+}
+fn Scheduler.new(area: u32) -> Scheduler { Scheduler { area, counts: Vec.filled(SCENE_KINDS.to_u64() * 4, 0u64) } }
+
+priv const LAUNCH_MISSION: u32 = 1 << 17
+priv const LAUNCH_DEFINITION: u64 = 1 << 33
+/// Missions that support an army.
+priv const SUPPORTS: u32 = 0x202
+
+/// Takes one out by chance; the last one takes its place.
+fn draw_out(mut wings: Vec<u32>, mut random: map.models.Random) -> u32 {
+    let at = random.next_word().to_u64() % wings.len()
+    let own = wings[at]
+    drop_at(mut wings, at)
+    own
+}
+priv fn drop_at(mut wings: Vec<u32>, at: u64) {
+    let last = wings.len() - 1
+    wings[at] = wings[last]
+    wings.truncate(last)
+}
+/// Chooses one by chance and puts the last one in its place, which stays at the end too until it is dropped.
+fn choose(mut wings: Vec<u32>, mut random: map.models.Random) -> u32 {
+    let at = random.next_word().to_u64() % wings.len()
+    let own = wings[at]
+    wings[at] = wings[wings.len() - 1]
+    own
+}
+priv fn drop_last(mut wings: Vec<u32>) { wings.truncate(wings.len() - 1) }
+
+priv fn planes_of(given: SceneGiven, wing: u32, mut told: Vec<str>, count: (u32) -> Result<i32, str>) -> Option<i32> {
+    match count(wing) {
+        .Ok(planes) => .Some(planes)
+        .Err(why) => {
+            told.push("wing ${given.wings[wing.to_u64()].id} scenario count omitted: $why")
+            .None
+        }
+    }
+}
+
+priv fn Scheduler.has_room(plan: Scheduler, kind: u8, outcome: u8, limit: u64) -> bool { plan.counts[scene_place(kind, outcome)] < limit }
+priv fn Scheduler.emit(mut plan: Scheduler, draw: SceneDraw, count: u64) {
+    let batch = plan.next_batch
+    plan.next_batch = batch + 1
+    let place = scene_place(draw.kind, draw.outcome)
+    plan.counts[place] = plan.counts[place] + count
+    if count > 0 { plan.draws.push(SceneDraw { batch, count, ..draw }) }
+}
+priv fn alone(wing: u32, kind: u8, outcome: u8, province: Option<u32>) -> SceneDraw { SceneDraw { batch: 0, attacker: wing, defender: .None, kind, outcome, province, count: 0 } }
+priv fn SceneGiven.target(given: SceneGiven, wing: u32) -> Option<u32> { .Some(given.wings[wing.to_u64()].last_target.to_u32()) }
+
+/// Scouts and transports. `kinds` are the scenes of one plane and of three.
+priv fn Scheduler.stepped(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, family: Stepped, kinds: [u8; 2], by_wings: bool, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>) {
+    while !wings.is_empty() {
+        let before = wings.len()
+        let wing = draw_out(mut wings, mut random)
+        let .Some(planes) = planes_of(given, wing, mut told, count) else { continue }
+        let units = family.sizing.units(planes)
+        let is_triple = units >= family.sizing.triple
+        if !is_triple && (if by_wings { before < family.single.to_u64() } else { units < family.single }) { break }
+        let kind = kinds[if is_triple { 1u64 } else { 0u64 }]
+        if !plan.has_room(kind, PLAIN, family.sizing.limit) { break }
+        let province: Option<u32> = if kind >= 19 { given.target(wing) } else { .None }
+        plan.emit(alone(wing, kind, PLAIN, province), (units / (if is_triple { family.sizing.triple } else { family.single })).to_u64())
+    }
+}
+
+priv fn Scheduler.missiles(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, is_opposed: bool, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>) {
+    if given.rules.missile is .Err(why) {
+        if !wings.is_empty() { told.push("region ${plan.area} omits ${wings.len()} base-equipment wings' missile scenarios and launch effects: $why") }
+        return
+    }
+    let .Ok(family) = given.rules.missile else { return }
+    while !wings.is_empty() {
+        if !plan.has_room(MISSILE_KIND, PLAIN, family.limit) { break }
+        let wing = draw_out(mut wings, mut random)
+        let .Some(planes) = planes_of(given, wing, mut told, count) else { continue }
+        if planes <= 0 { continue }
+        let own = given.wings[wing.to_u64()]
+        if own.mask & LAUNCH_MISSION != 0 {
+            if is_opposed { plan.launches.push(LaunchAsk { wing, is_aimed: false }) }
+            continue
+        }
+        if own.flags & LAUNCH_DEFINITION != 0 {
+            plan.launches.push(LaunchAsk { wing, is_aimed: true })
+            continue
+        }
+        // Each missile has a province of its own.
+        for _ in 0..family.units(planes) { plan.emit(alone(wing, MISSILE_KIND, PLAIN, if own.last_target != 0 { .Some(own.last_target.to_u32()) } else { .None }), 1) }
+    }
+}
+
+/// `patrol` answers for a wing and a word of chance which province it flies over, and how that ends.
+priv fn Scheduler.fighters(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, side: u8, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>, patrol: (u32, u32) -> Result<(u32, u8), str>) {
+    let family = given.rules.fighter
+    while !wings.is_empty() {
+        let before = wings.len()
+        let wing = choose(mut wings, mut random)
+        let .Some(planes) = planes_of(given, wing, mut told, count) else {
+            plan.fighters_uncertain = true
+            drop_last(mut wings)
+            continue
+        }
+        let own = given.wings[wing.to_u64()]
+        let units = family.sizing.units(planes)
+        let is_triple = units >= family.sizing.triple
+        let is_naval = side == 0 && own.mask & 0x80 != 0
+        let province: Option<u32> = .None
+        let outcome = PLAIN
+        if is_naval {
+            let answer: Result<(u32, u8), str> = .Err("no reached province to anchor its scenario")
+            if own.reached.count > 0 { answer = .Err("complete naval task-force combats and histories are required") }
+            if own.reached.count > 0 && given.has_patrols {
+                let word = random.next_word()
+                answer = patrol(wing, word)
+            }
+            match answer {
+                .Ok(chosen) => {
+                    province = .Some(chosen.0)
+                    outcome = chosen.1
+                }
+                .Err(why) => {
+                    told.push("wing ${own.id} naval-patrol scenario omitted: $why")
+                    plan.fighters_uncertain = true
+                    drop_last(mut wings)
+                    continue
+                }
+            }
+        }
+        if !is_triple && (if side == 0 && !is_naval { before < family.single.to_u64() } else { units < family.single }) { break }
+        drop_last(mut wings)
+        let kind: u8 = (if is_naval { 16u8 } else { 0u8 }) + (if is_triple { 1u8 } else { 0u8 })
+        if !plan.has_room(kind, outcome, family.sizing.limit) { break }
+        plan.emit(alone(wing, kind, outcome, province), (units / (if is_triple { family.sizing.triple } else { family.single })).to_u64())
+    }
+}
+
+/// What a wing drops: 4 to 11. `stat` answers how well it bombs factories, where the hour knows.
+priv fn bomber_kind(mask: u32, units: i32, rules: FlightDefines, stat: Option<i64>) -> Result<u8, str> {
+    let triple: u8 = if units >= rules.bomber.triple { 1 } else { 0 }
+    if mask & SUPPORTS != 0 { return .Ok(4u8 + triple) }
+    if mask & 8 != 0 {
+        let .Some(own) = stat else { return .Err("selected strategic-bombing stat is unavailable") }
+        if own >= rules.fire_threshold { return .Ok(10u8 + triple) }
+        if own >= rules.carpet_threshold { return .Ok(8u8 + triple) }
+    }
+    .Ok(6u8 + triple)
+}
+priv fn Scheduler.bombers(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, mut random: map.models.Random, mut told: Vec<str>, bombing: (u32) -> Option<i64>) {
+    let family = given.rules.bomber
+    while !wings.is_empty() {
+        let wing = draw_out(mut wings, mut random)
+        let own = given.wings[wing.to_u64()]
+        if own.planes <= 0 { continue }
+        match bomber_kind(own.mask, family.units(own.planes), given.rules, bombing(wing)) {
+            .Err(why) => told.push("wing ${own.id} bombing scenario omitted: $why")
+            .Ok(kind) => if plan.has_room(kind, PLAIN, family.limit) { plan.emit(alone(wing, kind, PLAIN, given.target(wing)), 1) }
+        }
+    }
+}
+
+/// The chance that a mission supports an army, by the planes of all that may.
+@overflow(wrap)
+fn cas_ratio(weighted: i64, planes: i32) -> i64 {
+    let whole = planes.to_i64() * 100000
+    if whole == 0 { return 0 }
+    if !map.reads.air.is_finite(weighted) { return 0xffff_ffff }
+    weighted * 100000 / whole
+}
+/// Some of the bombers may support an army instead of meeting fighters. No when nobody can tell how likely that is.
+@overflow(wrap)
+priv fn Scheduler.divert(mut plan: Scheduler, given: SceneGiven, mut bombers: Vec<u32>, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>, support: (u32) -> Option<i64>) -> bool {
+    let candidates: Vec<u32> = []
+    let (weighted, sum): (i64, i32) = (0, 0)
+    for wing in bombers {
+        if given.wings[wing.to_u64()].mask & SUPPORTS == 0 { continue }
+        let .Some(planes) = planes_of(given, wing, mut told, count) else { return false }
+        if planes / given.rules.bomber.factor < given.rules.bomber_single { continue }
+        let .Some(ratio) = support(wing) else {
+            told.push("wing ${given.wings[wing.to_u64()].id} opposing bomber scenarios omitted: CAS mission probability is unavailable")
+            return false
+        }
+        candidates.push(wing)
+        weighted = weighted + planes.to_i64() * 100000 * ratio / 100000
+        sum = sum + planes
+    }
+    if (random.next_word() % 100000).to_i64() > cas_ratio(weighted, sum) { return true }
+    while !candidates.is_empty() {
+        if !plan.has_room(4, PLAIN, given.rules.bomber.limit) { break }
+        let wing = draw_out(mut candidates, mut random)
+        let input = given.wings[wing.to_u64()].input
+        leave_out(mut bombers, given, input)
+        plan.emit(alone(wing, 4, PLAIN, given.target(wing)), 1)
+    }
+    true
+}
+
+/// Takes the wings with this mission out of a list.
+priv fn leave_out(mut wings: Vec<u32>, given: SceneGiven, input: u32) { wings.retain({ own => given.wings[own.to_u64()].input != input }) }
+
+/// Fighters against bombers or transports.
+priv fn Scheduler.opposed(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, fighters: [u32], kind: u8, outcome: u8, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>) {
+    let family = if kind == 12 { given.rules.bomber } else { given.rules.transport.sizing }
+    while !wings.is_empty() && !fighters.is_empty() {
+        if !plan.has_room(kind, outcome, family.limit) { break }
+        let wing = draw_out(mut wings, mut random)
+        let fighter = fighters[random.next_word().to_u64() % fighters.len()]
+        let .Some(planes) = planes_of(given, wing, mut told, count) else { continue }
+        plan.emit(SceneDraw { batch: 0, attacker: fighter, defender: .Some(wing), kind, outcome, province: given.target(wing), count: 0 }, family.units(planes).to_u64())
+    }
+}
+
+priv fn Scheduler.dogfights(mut plan: Scheduler, given: SceneGiven, mut a: Vec<u32>, mut b: Vec<u32>, outcome: u8, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>) {
+    let family = given.rules.dogfight
+    while !a.is_empty() && !b.is_empty() {
+        let attacker = choose(mut a, mut random)
+        let defender = choose(mut b, mut random)
+        // Of the second nobody asks when the first is unknown.
+        let first = planes_of(given, attacker, mut told, count)
+        let second: Option<i32> = if first is .Some(_) { planes_of(given, defender, mut told, count) } else { .None }
+        let (.Some(ours), .Some(theirs)) = (first, second) else {
+            plan.fighters_uncertain = true
+            drop_last(mut a)
+            drop_last(mut b)
+            continue
+        }
+        let (units, against) = (family.sizing.units(ours), family.sizing.units(theirs))
+        let is_triple = units >= family.sizing.triple && against >= family.sizing.triple
+        if !is_triple && (a.len() < family.single.to_u64() || b.len() < family.single.to_u64()) { break }
+        drop_last(mut a)
+        drop_last(mut b)
+        let kind: u8 = if is_triple { 14 } else { 13 }
+        if !plan.has_room(kind, outcome, family.sizing.limit) { break }
+        plan.emit(SceneDraw { batch: 0, attacker, defender: .Some(defender), kind, outcome, province: .None, count: 0 }, (std.num.min(units, against) / (if is_triple { family.sizing.triple } else { family.single })).to_u64())
+    }
+}
+
+/// Who won the last days, when one lost a tenth more than the other.
+@overflow(wrap)
+fn dogfight_outcome(a: i64, b: i64) -> u8 { if a * 110000 / 100000 < b { 2 } else if b * 110000 / 100000 < a { 3 } else { 1 } }
+priv fn won(is_better: bool) -> u8 { if is_better { 2 } else { 1 } }
+
+/// Draws the scenes of a region. `groups` are the wings by side and kind; they are used up. `history` is what both lost there in the last days.
+fn Scheduler.generate(mut plan: Scheduler, given: SceneGiven, mut groups: [[Vec<u32>; 5]; 2], history: Result<[i64; 8], str>, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>, patrol: (u32, u32) -> Result<(u32, u8), str>, bombing: (u32) -> Option<i64>, support: (u32) -> Option<i64>) {
+    let present = [false, false]
+    for side in 0u64..2 { for kind in 0u64..4 { if !groups[side][kind].is_empty() { present[side] = true } } }
+    let (bombers_a, bombers_b) = (std.mem.replace(mut groups[0][BOMBERS], []), std.mem.replace(mut groups[1][BOMBERS], []))
+    let (fighters_a, fighters_b) = (std.mem.replace(mut groups[0][FIGHTERS], []), std.mem.replace(mut groups[1][FIGHTERS], []))
+    let (transports_a, transports_b) = (std.mem.replace(mut groups[0][TRANSPORTS], []), std.mem.replace(mut groups[1][TRANSPORTS], []))
+    plan.stepped(given, mut groups[0][SCOUTS], given.rules.scout, [2, 3], true, mut random, mut told, count)
+    plan.missiles(given, mut groups[0][MISSILES], present[1], mut random, mut told, count)
+    plan.missiles(given, mut groups[1][MISSILES], present[0], mut random, mut told, count)
+    if bombers_a.is_empty() && fighters_a.is_empty() {
+        plan.fighters(given, mut fighters_b, 1, mut random, mut told, count, patrol)
+        plan.bombers(given, mut bombers_b, mut random, mut told, bombing)
+    } else if bombers_b.is_empty() && fighters_b.is_empty() {
+        plan.fighters(given, mut fighters_a, 0, mut random, mut told, count, patrol)
+        plan.bombers(given, mut bombers_a, mut random, mut told, bombing)
+    } else {
+        let .Ok(lost) = history else {
+            if history is .Err(why) { told.push("region ${plan.area} opposing aircraft scenarios omitted: $why") }
+            return
+        }
+        let (a, b) = (lost[0].wrapping_add(lost[1]), lost[3].wrapping_add(lost[4]))
+        if !bombers_a.is_empty() && !fighters_b.is_empty() && plan.divert(given, mut bombers_a, mut random, mut told, count, support) { plan.opposed(given, mut bombers_a, fighters_b, 12, won(b < a), mut random, mut told, count) }
+        if bombers_b.is_empty() || !fighters_a.is_empty() {
+            if !bombers_b.is_empty() && plan.divert(given, mut bombers_b, mut random, mut told, count, support) { plan.opposed(given, mut bombers_b, fighters_a, 12, won(a < b), mut random, mut told, count) }
+            plan.dogfights(given, mut fighters_a, mut fighters_b, dogfight_outcome(lost[2], lost[5]), mut random, mut told, count)
+        }
+    }
+    if plan.fighters_uncertain {
+        told.push("region ${plan.area} transport scenarios omitted: residual fighter arrays are unavailable")
+        return
+    }
+    if transports_a.is_empty() && fighters_a.is_empty() {
+        plan.stepped(given, mut transports_b, given.rules.transport, [19, 20], false, mut random, mut told, count)
+    } else if transports_b.is_empty() && fighters_b.is_empty() {
+        plan.stepped(given, mut transports_a, given.rules.transport, [19, 20], false, mut random, mut told, count)
+    } else {
+        let .Ok(lost) = history else {
+            if history is .Err(why) { told.push("region ${plan.area} opposing transport scenarios omitted: $why") }
+            return
+        }
+        plan.opposed(given, mut transports_a, fighters_b, 18, won(lost[7] < lost[6]), mut random, mut told, count)
+        plan.opposed(given, mut transports_b, fighters_a, 18, won(lost[6] < lost[7]), mut random, mut told, count)
+    }
+}
+
+/// The game takes no more wings of a kind into a region than this.
+const GROUP_ROOM: u64 = 50
+
+/// Which wings still find a place among those of their region (Rust: `Groups`).
+struct Crowding { area: Option<u32> = .None, call: u64 = 0, is_open: bool = false, counts: [[u64; 5]; 2] = [[0; 5]; 2] }
+/// `call` counts the countries that are asked, over all regions, from 1 on.
+fn Crowding.admit(mut crowding: Crowding, area: u32, call: u64, side: u8, group: u64, mask: u32, last_target: i32) -> bool {
+    if crowding.area != .Some(area) { crowding = Crowding { area: .Some(area) } }
+    let at = side.to_u64()
+    if crowding.call != call {
+        crowding.call = call
+        crowding.is_open = false
+        for kind in 0u64..4 { if crowding.counts[at][kind] < GROUP_ROOM { crowding.is_open = true } }
+    }
+    let is_free = group == MISSILES && mask & LAUNCH_MISSION != 0 && (mask & 0x1_f7fa == 0 || mask & 0x80 != 0 || last_target == 0)
+    if !crowding.is_open || !is_free && crowding.counts[at][group] >= GROUP_ROOM { return false }
+    crowding.counts[at][group] = crowding.counts[at][group] + 1
+    true
+}

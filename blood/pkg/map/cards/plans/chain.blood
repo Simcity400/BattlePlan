@@ -1,0 +1,235 @@
+/// The curve of a front: along the borders between its pairs of provinces, moved aside where several fronts share a border.
+namespace map.cards.plans
+
+const SCALE: i64 = map.view.ribbons.SCALE
+
+/// What curves run over: the still map, and who holds each province at the hour.
+struct Land {
+    geometry: view map.base.ProvinceGeometry
+    provinces: view content.map.MapData
+    ways: view content.map.movement.MovementMap
+    heights: map.base.HeightField
+    links: view record.derive.Links
+    holders: view map.hour.TableAt
+    controllers: map.hour.Numbers
+}
+fn Land.point(land: Land, province: u32) -> Option<[i64; 2]> { if land.geometry.map_position(province) is .Some(at) { .Some(map.view.ribbons.from_pixel(at)) } else { .None } }
+/// The province at a pixel, 0 outside of the map.
+fn Land.province_at(land: Land, x: i64, z: i64) -> u32 {
+    let (width, height) = (land.provinces.width.to_i64(), land.provinces.height.to_i64())
+    if x < 0 || z < 0 || x >= width || z >= height { return 0 }
+    land.provinces.province_ids[((height - 1 - z) * width + x).to_u64()]
+}
+priv fn Land.controller(land: Land, province: u32) -> Option<u32> {
+    let row = land.holders.find(record.file.Key { high: 0, low: province.to_u64() })?
+    if !land.holders.holds(row) { return .None }
+    let own = land.controllers.value(row)?
+    .Some(own.to_u32())
+}
+/// Whether the point lies in a province of whoever holds `source`.
+priv fn Land.same_controller(land: Land, source: u32, point: [i64; 2]) -> bool {
+    let target = land.province_at(point[0] / SCALE, point[1] / SCALE)
+    if target == 0 { return false }
+    let (.Some(a), .Some(b)) = (land.controller(source), land.controller(target)) else { return false }
+    a.to_i32() > 0 && b.to_i32() > 0 && (a == b || (land.links.slot(a) ?? a) == (land.links.slot(b) ?? b))
+}
+
+/// Two neighbours, and by how many widths the front between them is moved aside.
+@derive(Copy, Eq)
+struct Pair { source: u32, target: u32, units: u8 }
+
+@derive(Copy)
+struct ChainRules { subdivided: bool, smoothing: map.view.ribbons.Smoothing, more_units: u8, offset: i64, most_tests: i32, asks_teeth: bool }
+
+/// `side` says on which side of the curve the source lies, where somebody asked and it could be told.
+@derive(Eq)
+struct Chain { points: Vec<[i64; 2]>, side: Option<i32>, moved: bool }
+
+priv fn steps_between(a: [i32; 2], b: [i32; 2]) -> i32 { (a[0] - b[0]).abs() + (a[1] - b[1]).abs() }
+priv fn pixel(raw: [u16; 2]) -> [i32; 2] { [raw[0].to_i32(), raw[1].to_i32()] }
+
+@overflow(wrap)
+fn chain_of(pairs: [Pair], land: Land, rules: ChainRules) -> Chain needs { sys.maths.C } {
+    let chain = Chain { points: [], side: .None, moved: false }
+    let ends: Option<([i32; 2], [i32; 2])> = .None
+    let oriented = false
+    let kept: Vec<[i32; 2]> = []
+    for pair in pairs {
+        let .Some(beyond) = land.ways.front_border_target(pair.source, pair.target) else { continue }
+        let .Some(raw) = land.geometry.borders.get(pair.source, beyond) else { continue }
+        if raw.is_empty() { continue }
+        let (first, last) = (pixel(raw[0]), pixel(raw[raw.len() - 1]))
+        let backwards = false
+        if !chain.points.is_empty() && ends is .Some((start, end)) {
+            let from_start = std.num.min(steps_between(start, first), steps_between(start, last))
+            let from_end = std.num.min(steps_between(end, first), steps_between(end, last))
+            backwards = if from_start < from_end { from_start == steps_between(start, last) } else { from_end == steps_between(end, last) }
+            if !oriented {
+                oriented = true
+                if from_start < from_end { chain.points.reverse() }
+            }
+        }
+        ends = .Some(if backwards { (last, first) } else { (first, last) })
+        // Only the pixels that hang together: the border may jump over a lake.
+        kept.clear()
+        for at in 0..raw.len() {
+            let own = pixel(raw[if backwards { raw.len() - 1 - at } else { at }])
+            if at > 0 {
+                let before = kept[kept.len() - 1]
+                if (own[0] - before[0]).abs() >= 4 || (own[1] - before[1]).abs() >= 4 { continue }
+            }
+            kept.push(own)
+        }
+        if rules.asks_teeth && chain.side is .None && kept.len() > 1 && (pairs.len() == 1 || oriented) { chain.side = teeth_side(land, kept, pair.source, pair.target) }
+        let units = pair.units.to_i32() + rules.more_units.to_i32()
+        if units == 0 || kept.len() < 2 { for own in kept { chain.points.push(map.view.ribbons.from_pixel(own)) } } else {
+            chain.moved = true
+            push_moved(kept, pair.source, units, rules.offset, land, mut chain.points)
+        }
+    }
+    if !chain.points.is_empty() {
+        map.view.ribbons.curve(mut chain.points, 0, rules.smoothing, rules.subdivided)
+        if chain.moved { chain.points = spaced(chain.points, .Some(rules.most_tests)) }
+    }
+    chain
+}
+
+/// On which side of the border the source lies: 1 to the right of the way, -1 to the left.
+@overflow(wrap)
+priv fn teeth_side(land: Land, kept: [[i32; 2]], source: u32, target: u32) -> Option<i32> needs { sys.maths.C } {
+    let angle = std.f32.from_bits(0xbfc9_0fdb)
+    let (sine, cosine) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+    for at in 1..kept.len() {
+        let (x, z) = (kept[at - 1][0].to_i64(), kept[at - 1][1].to_i64())
+        if land.province_at(x, z) != source { continue }
+        let (ahead, up) = ((kept[at][0] - kept[at - 1][0]).to_f32(), (kept[at][1] - kept[at - 1][1]).to_f32())
+        let (dx, dz) = ((ahead * cosine - sine * up).to_i64(), (ahead * sine + cosine * up).to_i64())
+        let (plus, minus) = (land.province_at(x + dx, z + dz), land.province_at(x - dx, z - dz))
+        if plus == source && minus == target { return .Some(-1) }
+        if minus == source && plus == target { return .Some(1) }
+    }
+    .None
+}
+
+/// The border moved into the land of whoever holds the source.
+@overflow(wrap)
+priv fn push_moved(kept: [[i32; 2]], source: u32, units: i32, offset: i64, land: Land, mut out: Vec<[i64; 2]>) {
+    let (probe, distance) = (offset * 150_000 / SCALE, units.to_i64() * SCALE * offset / SCALE)
+    let first = out.len()
+    for own in kept { out.push(map.view.ribbons.from_pixel(own)) }
+    let count = kept.len()
+    let hits: u64 = 0
+    for at in 0..count { if land.same_controller(source, beside(out, first, at, probe)) { hits += 1 } }
+    let far = if hits > count / 2 { distance } else { -distance }
+    // Each point goes along the normal of the points as they were, so the one before is kept.
+    let normals: Vec<[i64; 2]> = Vec.with_capacity(count)
+    for at in 0..count { normals.push(normal_at(out, first, at)) }
+    for at in 0..count { out[first + at] = [out[first + at][0] + normals[at][0] * far / SCALE, out[first + at][1] + normals[at][1] * far / SCALE] }
+}
+@overflow(wrap)
+priv fn normal_at(points: [[i64; 2]], first: u64, at: u64) -> [i64; 2] {
+    let own = points[first + at]
+    let (has_before, has_after) = (at > 0, first + at + 1 < points.len())
+    let before: [i64; 2] = if has_before { [own[0] - points[first + at - 1][0], own[1] - points[first + at - 1][1]] } else { [0, 0] }
+    let after: [i64; 2] = if has_after { [points[first + at + 1][0] - own[0], points[first + at + 1][1] - own[1]] } else { [0, 0] }
+    let along: [i64; 2] = if has_before && has_after { [(before[0] + after[0]) / 2, (before[1] + after[1]) / 2] } else if has_before { before } else { after }
+    let way = map.view.ribbons.unit_way(along)
+    [-way[1], way[0]]
+}
+@overflow(wrap)
+priv fn beside(points: [[i64; 2]], first: u64, at: u64, far: i64) -> [i64; 2] {
+    let normal = normal_at(points, first, at)
+    [points[first + at][0] + normal[0] * far / SCALE, points[first + at][1] + normal[1] * far / SCALE]
+}
+
+/// How many points a curve has at the most.
+priv const MOST_POINTS: u64 = 0x2000
+
+@overflow(wrap)
+priv fn squared(a: [i64; 2], b: [i64; 2]) -> i64 {
+    let (x, z) = (a[0] - b[0], a[1] - b[1])
+    x * x / SCALE + z * z / SCALE
+}
+@overflow(wrap)
+priv fn part_of(value: i64, steps: i32) -> i64 {
+    let whole = steps.to_i64() * SCALE
+    if whole == 0 || !map.reads.air.is_finite(value) { 0xffff_ffff } else { value * SCALE / whole }
+}
+/// As the processor turns a float into a number: what does not fit is the lowest one.
+priv fn truncated(value: f32) -> i32 { if value >= -2147483648.0f32 && value < 2147483648.0f32 { value.to_i32() } else { std.i32.MIN } }
+
+/// The points at even distances, which grow along the curve. With `tests` loops are cut out, looking so many points back.
+@overflow(wrap)
+fn spaced(points: [[i64; 2]], tests: Option<i32>) -> Vec<[i64; 2]> {
+    let out: Vec<[i64; 2]> = []
+    for point in points {
+        let count = out.len()
+        if count >= MOST_POINTS { continue }
+        if count < 2 {
+            out.push(point)
+            out.push(point)
+            continue
+        }
+        let threshold = std.num.min(count.to_i64() * 10_000_000_000 / 4_000_000, SCALE) * 300_000 / SCALE + 800
+        let steps: i32 = 1
+        if squared(point, out[count - 2]) > threshold {
+            let last = out[count - 1]
+            steps = truncated((squared(point, last).to_f32() / 100000.0f32).sqrt() / (threshold.to_f32() / 100000.0f32).sqrt())
+            let more = steps - 1
+            if more > 0 {
+                let step: [i64; 2] = [part_of(point[0] - last[0], steps), part_of(point[1] - last[1], steps)]
+                let own = last
+                for _ in 0..more {
+                    own = [own[0] + step[0], own[1] + step[1]]
+                    out.push(own)
+                    if out.len() >= MOST_POINTS - 1 { break }
+                }
+            }
+            out.push(point)
+        } else { out[count - 1] = point }
+        if tests is .Some(limit) { cut_loop(mut out, threshold, steps, limit) }
+    }
+    out
+}
+
+priv fn cross_each_other(a: [i64; 2], b: [i64; 2], c: [i64; 2], d: [i64; 2]) -> bool {
+    let (from_, to, start, end) = (map.view.ribbons.to_world(a), map.view.ribbons.to_world(b), map.view.ribbons.to_world(c), map.view.ribbons.to_world(d))
+    let (ab, cd): ([f32; 2], [f32; 2]) = ([to[0] - from_[0], to[1] - from_[1]], [end[0] - start[0], end[1] - start[1]])
+    let whole = cd[1] * ab[0] - cd[0] * ab[1]
+    if whole == 0.0f32 { return false }
+    let ca: [f32; 2] = [start[0] - from_[0], start[1] - from_[1]]
+    let t = (ca[0] * cd[1] - ca[1] * cd[0]) / whole
+    let u = (ca[0] * ab[1] - ca[1] * ab[0]) / whole
+    t >= 0.0f32 && t <= 1.0f32 && u >= 0.0f32 && u <= 1.0f32
+}
+/// The place `back` points before the last one, or the first where that is unlimited or too far.
+priv fn place_back(count: u64, back: i32) -> u64 { if back < 0 { 0 } else { count.saturating_sub(back.to_u64() + 1) } }
+priv fn take_out(mut points: Vec<[i64; 2]>, from_: u64, to: u64) {
+    for at in to..points.len() { points[from_ + at - to] = points[at] }
+    points.truncate(points.len() - (to - from_))
+}
+/// Takes out the loop that the last points close, if they do.
+priv fn cut_loop(mut points: Vec<[i64; 2]>, threshold: i64, steps: i32, limit: i32) {
+    let count = points.len()
+    if count < 3 { return }
+    let (first, recent) = (place_back(count, limit), place_back(count, steps))
+    for earlier in first..count - 1 {
+        for later in std.num.max(recent, earlier + 2)..count - 1 {
+            if !cross_each_other(points[earlier], points[earlier + 1], points[later], points[later + 1]) { continue }
+            take_out(mut points, earlier, later + 1)
+            return
+        }
+    }
+    let budget = if limit < 0 { count } else { limit.to_u64() }
+    let last = map.view.ribbons.to_world(points[count - 1])
+    let near = threshold.to_f32() / 100000.0f32 * 1.5f32
+    for earlier in 0..count.saturating_sub(4) {
+        let own = map.view.ribbons.to_world(points[earlier])
+        let (dx, dz) = (own[0] - last[0], own[1] - last[1])
+        if dz * dz + dx * dx <= near {
+            take_out(mut points, earlier, count - 1)
+            return
+        }
+        if earlier >= budget { return }
+    }
+}

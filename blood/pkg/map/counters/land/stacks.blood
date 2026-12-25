@@ -1,0 +1,1125 @@
+/// The columns of counters over the map: who shares a column, who shares a counter in it, and what is drawn (land.rs, hovers.rs, counter_groups.rs,
+/// layouts.rs).
+namespace map.counters.land
+
+/// What a picture's columns are made of besides `Picture`. Everything is lent; copy it, pass it on.
+@derive(Copy)
+pub struct StackGiven {
+    /// The results of the hour's layers. Without `counters` no divisions are drawn, without `guns` no guns, without `naval_forces` no ships, without
+    /// `countries` or `viewer` nothing.
+    pub made: map.layers.counters.Made
+    pub settings: CounterSettings
+    /// The unit whose counter the pointer is on: its column is lifted above the others.
+    pub hovered: Option<map.base.Unit>
+    /// Another number whenever `settings` or `hovered` is another. Those of `made` it has itself.
+    pub version: u64
+}
+
+/// The columns of one view, kept from picture to picture: a counter that shows the same as before is moved and not painted again, also when the hour
+/// is another one.
+///
+/// Work in a picture, in this order, each part only when something that it rests on differs from the last picture:
+///  1. who stands in view: hour, camera
+///  2. which places share a column, and which units a counter: hour, height of the camera, settings, selection
+///  3. where columns stand, and which lies over which: camera, gliding units
+///  4. painting a counter: whatever it shows
+///
+/// Aims, one thread, not measured: at the usual height with 60 columns in a drag 0.4 ms for all four, far out with 800 to 900 counters 0.5 ms, with
+/// nothing new 10 us, with nothing but a moved camera 30 us. No memory after the first pictures.
+pub struct StackWindows {
+    /// The units that stand in view, column behind column, and what each counter shows.
+    room: StackRoom
+    flotillas: map.counters.naval.Flotillas
+    columns: Vec<map.counters.naval.SeaColumn>
+    plates: Vec<map.counters.naval.SeaPlate>
+    pub hits: LandHits
+    pub notes: LandNotes
+    /// The unit whose counter was drawn as the one under the pointer. The cursor and the sound go by it.
+    pub pointed: Option<map.base.Unit>
+    /// Units whose counters the pointer has left and whose frames still change.
+    fading: Vec<map.base.Unit>
+    is_running: bool
+}
+
+/// The lists that the work above needs. They stay, so that nothing is allocated in a picture.
+struct StackRoom {
+    /// What the last picture was made of. None before the first one, and where nothing was drawn.
+    drawn_for: Option<Drawing>
+    /// What `stands` were gathered for, and what the counters were put together for.
+    gathered_for: Option<Gathering>
+    fitted_for: Option<Fitting>
+    /// The hour whose ways `Glides` was given, and for which units, rising.
+    offered: Option<i32>
+    offered_units: Vec<map.base.Unit>
+    /// One of each, once something was drawn: where the parts of a counter lie, and the window around a column for the size of the picture.
+    layouts: Vec<Layouts>
+    frames: Vec<ColumnFrame>
+    /// The numbers of the views of divisions and of guns in the batch.
+    views: Option<[u32; 2]>
+    memo: Memo
+    areas: Areas
+    /// Which of the stacks and of the forces at sea the camera admits, in this picture and in the last one.
+    admitted: Vec<bool>
+    before: Vec<bool>
+    others: Vec<OtherUnit>
+    stands: Vec<Stand>
+    /// Where each stand is at the hour itself, and its first unit.
+    rests: Vec<[f32; 3]>
+    leads: Vec<map.base.Unit>
+    units: Vec<StackUnit>
+    counts: LandCounts
+    way: map.reads.routes.WayRoom
+    levels: Vec<Level>
+    levels_before: Vec<Level>
+    groups: GroupRoom
+    friends: Vec<(u32, u64)>
+    /// By column whether it stands for whole countries and whether it gives each selected unit a counter.
+    forms: Vec<[bool; 2]>
+    forms_before: Vec<[bool; 2]>
+    undecided: Vec<bool>
+    fitting: Chains
+    counters: Vec<Counter>
+    /// By column where its counters begin, and how many they are.
+    items: Vec<[u32; 2]>
+    plates: PlateRoom
+    order: Vec<ColumnOrder>
+    drawn: Vec<DrawnPlate>
+    strokes: Vec<Stroke>
+    number: NumberRoom
+    /// The windows of divisions and guns, once the pointer was on one of them.
+    windows: Vec<map.gui.files.Window>
+    /// The numbers of the elements of both windows, and of an ability in its own.
+    spots: Vec<Vec<map.gui.files.Spot>>
+    ability_spot: Option<map.gui.files.Spot>
+    told: Vec<str>
+}
+
+/// A gun or a force at sea, before it is put among the divisions of its place.
+@derive(Copy)
+struct OtherUnit { province: u32, kind: u32, is_ship: bool, at: u32 }
+
+/// What decides who stands where. All of these are numbers that differ whenever what they stand for does.
+@derive(Copy, Eq)
+struct Gathering { world: u64, counters: u64, guns: u64, forces: u64, geography: u64, looks: u64, picked: u64, has_armies: bool }
+/// What decides who shares a counter and what it shows, besides the columns.
+@derive(Copy, Eq)
+struct Fitting { gathering: Gathering, countries: u64, relations: u64, settings: CounterSettings, art: u64 }
+/// What decides the whole picture.
+@derive(Copy, Eq)
+struct Drawing {
+    fitting: Fitting
+    hour: i32
+    camera: map.base.Camera
+    viewport: [u32; 2]
+    ui_scale: f32
+    version: u64
+    priorities: map.modes.PriorityTable
+    is_strategic: bool
+    opacity: f32
+    overlay: u64
+    flags: [u64; 2]
+    portraits: u64
+    wants_hits: bool
+    report: bool
+}
+
+@derive(Copy)
+struct ColumnOrder { group: u32, first: u32, is_hovered: bool, screen: [f32; 2], depth: f32 }
+
+/// A counter of divisions or guns that is painted: where its window begins, before the holder's own place in the column is added.
+@derive(Copy)
+struct DrawnPlate { counter: u32, at: [i32; 2], layer: u64, anchor: map.gui.sprites.IconAnchor, is_shown: bool }
+
+/// What all columns of a picture are laid out with. Sizes and offsets are those of divisions, guns and ships.
+@derive(Copy)
+struct ColumnGiven {
+    heights: [f32; 2]
+    sizes: [[f32; 2]; 3]
+    offsets: [[i32; 2]; 3]
+    holder: map.gui.files.Holder
+    grid: view content.gui.native.Grid
+    slots: Option<map.gui.files.GridPositioner>
+    extent: [f32; 2]
+}
+
+fn StackRoom.new() -> StackRoom {
+    StackRoom {
+        drawn_for: .None, gathered_for: .None, fitted_for: .None, offered: .None, offered_units: [], layouts: [], frames: [], views: .None, memo: Memo.new(), areas: Areas.new(), admitted: [], before: [], others: [], stands: [], rests: [], leads: []
+        units: [], counts: LandCounts.default(), way: map.reads.routes.WayRoom.new(), levels: [], levels_before: [], groups: GroupRoom.new(), friends: [], forms: [], forms_before: [], undecided: [], fitting: Chains.new(), counters: [], items: []
+        plates: PlateRoom.new(), order: [], drawn: [], strokes: [], number: NumberRoom.new(), windows: [], spots: [], ability_spot: .None, told: []
+    }
+}
+
+pub fn StackWindows.new() -> StackWindows {
+    StackWindows {
+        room: StackRoom.new(), flotillas: map.counters.naval.Flotillas.new(), columns: [], plates: [], hits: LandHits.nothing(), notes: LandNotes.nothing(), pointed: .None, fading: [], is_running: false
+    }
+}
+
+/// Forgets everything: for another recording, or when the interface was read for another size of the picture.
+pub fn StackWindows.clear(mut windows: StackWindows) {
+    // The numbers of the views stay, so that nothing that was painted before is taken for something else.
+    let views = windows.room.views
+    windows.room = StackRoom.new()
+    windows.room.views = views
+    windows.show_nothing()
+}
+priv fn StackWindows.show_nothing(mut windows: StackWindows) {
+    windows.room.drawn_for = .None
+    windows.room.fitted_for = .None
+    windows.room.drawn.clear()
+    windows.flotillas.clear()
+    windows.columns.clear()
+    windows.plates.clear()
+    windows.hits.clear()
+    windows.notes.clear()
+    windows.pointed = .None
+    windows.fading.clear()
+    windows.is_running = false
+}
+
+/// The plates of ships in this picture's columns.
+pub fn StackWindows.sea_plates(windows: StackWindows) -> map.counters.naval.SeaPlates from { windows } { map.counters.naval.SeaPlates { flotillas: windows.flotillas, columns: windows.columns, plates: windows.plates } }
+
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn StackWindows.is_running(windows: StackWindows) -> bool { windows.is_running }
+
+/// Whether the frame of a counter that the pointer has left still fades. Whoever fills `Picture.left` drops those that do not. For divisions and guns;
+/// ships are M17's.
+pub fn StackWindows.is_fading(windows: StackWindows, unit: map.base.Unit) -> bool { windows.fading.contains(unit) }
+
+/// Everything of a picture that the steps below ask for.
+@derive(Copy)
+struct Scene {
+    now: map.counters.naval.Picture
+    given: StackGiven
+    still: view map.counters.base.Counters
+    basis: view map.world.Basis
+    part: view LandCounters
+    sprites: view map.gui.sprites.Sprites
+    countries: view map.layers.counters.Countries
+    mode: map.modes.Visibility
+    /// The slot of the country that looks.
+    ours: u32
+    viewport: [i32; 2]
+    empty_plate: Option<map.gui.files.SpriteId>
+}
+priv fn scene_of(now: map.counters.naval.Picture, given: StackGiven) -> Scene from { now, given } fails { map.hour.Withheld } {
+    let .Some(countries) = given.made.countries else { fail map.hour.Withheld { why: "the hour's countries are not known" } }
+    let .Some(viewer) = given.made.viewer else { fail map.hour.Withheld { why: "the hour's countries are not known" } }
+    let sprites = now.world.sprites()?
+    Scene {
+        now, given, still: now.world.counters()?, basis: now.world.basis(), part: now.world.land_counters()?, sprites, countries, mode: now.options.mode.shows(), ours: viewer.ours
+        viewport: map.gui.files.gui_viewport(now.viewport, now.ui_scale), empty_plate: sprites.art.find(EMPTY_PLATE)
+    }
+}
+
+/// The numbers of `Made.versions`.
+priv const COUNTRIES: u64 = 0
+priv const RELATIONS: u64 = 1
+priv const COUNTERS: u64 = 3
+priv const GUNS: u64 = 4
+priv const FORCES: u64 = 9
+priv const GEOGRAPHY: u64 = 12
+
+/// The countries whose counters alone are shown, lent: `is .Some` on the field itself copies the whole list each time.
+priv fn chosen_owners(overlay: map.layers.run.Overlay) -> Option<view Vec<u32>> from { overlay } { match overlay.owners { .Some(own) => .Some(own), .None => .None } }
+
+priv fn Scene.drawing(scene: Scene) -> Drawing {
+    let (now, versions) = (scene.now, scene.given.made.versions)
+    let gathering = Gathering {
+        world: now.world.version(), counters: versions[COUNTERS], guns: versions[GUNS], forces: versions[FORCES], geography: versions[GEOGRAPHY], looks: if scene.given.made.counters is .Some(counters) { counters.looks.version } else { 0 }
+        picked: now.picked.version, has_armies: scene.mode.unit_kinds == .All
+    }
+    let overlay = Mixed.new()
+    let chosen = chosen_owners(now.options.overlay)
+    overlay.add_flags([now.options.overlay.land, now.options.overlay.railway_guns, chosen is .Some(_)])
+    if chosen is .Some(owners) { for owner in owners.view_of() { overlay.add(owner.to_u64()) } }
+    Drawing {
+        fitting: Fitting { gathering, countries: versions[COUNTRIES], relations: versions[RELATIONS], settings: scene.given.settings, art: scene.sprites.art.version }, hour: now.hour, camera: now.camera, viewport: now.viewport, ui_scale: now.ui_scale
+        version: scene.given.version, priorities: scene.mode.priorities, is_strategic: scene.mode.strategic_grouping, opacity: scene.mode.army_opacity, overlay: overlay.own, flags: [scene.sprites.small_flags.version, scene.sprites.medium_flags.version]
+        portraits: scene.part.portraits.version, wants_hits: now.wants_hits, report: now.options.report
+    }
+}
+
+/// Draws the columns with divisions and guns, and places those with ships, whose plates M17 draws from `sea_plates`: so it comes before M17's
+/// `SeaWindows.present`. `glides` moves units while the time runs: at a new hour it is given the ways of the first unit of each place.
+pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.Picture, given: StackGiven, mut glides: map.reads.routes.Glides, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    let found = try scene_of(now, given)
+    let .Ok(scene) = found else { return windows.show_nothing() }
+    if !shows_units(scene.part.defines, scene.mode, now.camera, scene.countries.at_peace_conference) { return windows.show_nothing() }
+    windows.room.open(scene, mut walk)
+    let drawing = scene.drawing()
+    let is_quiet = now.pointed is .None && now.left.is_empty() && windows.pointed is .None && windows.fading.is_empty() && glides.is_still()
+    if !is_quiet || windows.room.drawn_for != .Some(drawing) {
+        let is_gathered = windows.room.gather(scene, drawing.fitting.gathering)
+        windows.room.move_along(scene, is_gathered, mut glides)
+        windows.room.put_together(scene, drawing.fitting, is_gathered, mut windows.flotillas)
+        windows.lay(scene)
+        // Between two hours the units stand elsewhere than at the hour itself. When the time stops there, they go to their places.
+        windows.room.drawn_for = if glides.is_still() { .Some(drawing) } else { .None }
+    }
+    windows.paint(scene, mut batch, mut walk)
+}
+
+/// Reads the windows of the game's files: once, and again for another size of the picture.
+priv fn StackRoom.open(mut room: StackRoom, scene: Scene, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    if room.layouts.is_empty() {
+        let layouts = Layouts.read(scene.basis.interface.guis())
+        layouts.bind(scene.sprites.art)
+        room.layouts.push(layouts)
+    }
+    if room.frames.len() > 0 && room.frames[0].viewport == scene.viewport { return }
+    room.frames.clear()
+    room.frames.push(ColumnFrame.read(map.gui.files.Given.of(scene.basis.interface, scene.basis.texts, scene.now.art), scene.viewport, mut walk))
+    room.drawn_for = .None
+}
+
+/// Whether the camera sees some of a province. Neighbours in a list mostly stand in one, so the last answer is kept.
+priv fn Scene.admits(scene: Scene, province: u32, mut last: Option<(u32, bool)>) -> bool {
+    if last is .Some(own) && own.0 == province { return own.1 }
+    let admits = scene.basis.box_of(province) is .Some(box_) && scene.now.admission.admits(box_)
+    last = .Some((province, admits))
+    admits
+}
+
+/// Finds the units that stand in view, place by place: divisions, guns and ships of a province that take the same place there. Answers whether they
+/// are others than in the last picture, or stand otherwise.
+priv fn StackRoom.gather(mut room: StackRoom, scene: Scene, gathering: Gathering) -> bool needs { sys.maths.C } {
+    let made = scene.given.made
+    std.mem.swap(mut room.admitted, mut room.before)
+    room.admitted.clear()
+    let last: Option<(u32, bool)> = .None
+    if gathering.has_armies && made.counters is .Some(counters) { for stack in counters.stacks { room.admitted.push(scene.admits(stack.province, mut last)) } }
+    if made.naval_forces is .Some(forces) { for force in forces.at_sea { room.admitted.push(scene.admits(force.province, mut last)) } }
+    if room.gathered_for == .Some(gathering) && room.admitted == room.before { return false }
+    room.gathered_for = .Some(gathering)
+    if made.geography is .Some(geography) { room.areas.measure(scene.still, scene.basis, geography.states, made.versions[GEOGRAPHY]) }
+    room.counts = LandCounts.default()
+    room.clear_stands()
+    room.list_others(scene, gathering.has_armies)
+    let (stack, stacks, other): (u64, u64, u64) = (0, if gathering.has_armies && made.counters is .Some(counters) { counters.stacks.len() } else { 0 }, 0)
+    loop {
+        while stack < stacks && !room.admitted[stack] { stack += 1 }
+        // The next place is whichever of the two lists has it first.
+        let place: Option<(u32, u32)> = .None
+        if stack < stacks && made.counters is .Some(counters) { place = .Some((counters.stacks[stack].province, counters.stacks[stack].kind)) }
+        if other < room.others.len() {
+            let next = (room.others[other].province, room.others[other].kind)
+            if place is .None || place is .Some(own) && next < own { place = .Some(next) }
+        }
+        let .Some((province, kind)) = place else { break }
+        let first = room.units.len()
+        if stack < stacks && made.counters is .Some(counters) && counters.stacks[stack].province == province && counters.stacks[stack].kind == kind {
+            room.take_stack(scene, counters, stack)
+            stack += 1
+        }
+        while other < room.others.len() && room.others[other].province == province && room.others[other].kind == kind {
+            let own = room.others[other]
+            room.take_other(scene, own)
+            other += 1
+        }
+        room.sort_from(first)
+        room.stand(scene, province, kind, first)
+    }
+    true
+}
+priv fn StackRoom.clear_stands(mut room: StackRoom) {
+    room.stands.clear()
+    room.rests.clear()
+    room.leads.clear()
+    room.units.clear()
+}
+
+/// The guns and the ships, in the order of their places. All guns count, wherever they stand, as in the app.
+priv fn StackRoom.list_others(mut room: StackRoom, scene: Scene, has_armies: bool) {
+    let made = scene.given.made
+    room.others.clear()
+    if has_armies && made.guns is .Some(guns) {
+        room.counts.unavailable_guns = if guns.is_complete { guns.unnamed } else { guns.recorded }
+        if guns.is_complete {
+            for at in 0..guns.guns.len() {
+                let gun = guns.guns[at]
+                if gun.is_unplaced { room.counts.unplaced_guns += 1 }
+                if gun.is_misplaced is .None { room.counts.unlocated_guns += 1 }
+                room.others.push(OtherUnit { province: gun.province, kind: gun.kind, is_ship: false, at: at.to_u32() })
+            }
+        }
+        if room.layouts[0].gun is .Err(_) { room.counts.unavailable_guns = std.num.max(guns.recorded, room.counts.unavailable_guns) }
+    }
+    if made.naval_forces is .Some(forces) {
+        let from_ = room.admitted.len() - forces.at_sea.len()
+        for at in 0..forces.at_sea.len() { if room.admitted[from_ + at] { room.others.push(OtherUnit { province: forces.at_sea[at].province, kind: forces.at_sea[at].kind, is_ship: true, at: at.to_u32() }) } }
+    }
+    room.others.sort_by { a, b => a.province.cmp(b.province).then(a.kind.cmp(b.kind)).then(a.is_ship.cmp(b.is_ship)).then(a.at.cmp(b.at)) }
+}
+
+/// Whether a unit is in a list that rises.
+fn is_unit_in(units: [map.base.Unit], unit: map.base.Unit) -> bool {
+    if units.is_empty() { return false }
+    let at = std.slice.partition_point(units, { own => own < unit })
+    at < units.len() && units[at] == unit
+}
+
+priv fn StackRoom.take_stack(mut room: StackRoom, scene: Scene, counters: map.layers.counters.Counters, stack: u64) {
+    let members = counters.members_of(counters.stacks[stack])
+    let looks: view StackLooks = counters.looks
+    // Divisions of one stack mostly have one template.
+    let (known, look): (Option<u64>, Option<TemplateLook>) = (.None, .None)
+    for at in 0..members.len() {
+        let member: map.layers.counters.Member = members[at]
+        if known != .Some(member.template) {
+            known = .Some(member.template)
+            look = looks.template_of(member.template)
+        }
+        let unit = map.base.Unit.Division(member.id)
+        room.units.push(StackUnit {
+            unit, ordinal: member.ordinal, stack: stack.to_u32(), at: at.to_u32(), owner: member.owner, is_own: member.owner == scene.ours, is_selected: is_unit_in(scene.now.picked.units, unit), is_alone: member.separate || member.hq
+            shares: member.shares, alternate_template: member.alternate_template, look, alternate_look: if member.alternate_template == member.template { look } else { looks.template_of(member.alternate_template) }
+            is_idle: if counters.route_of(member) is .Some(route) { .Some(map.base.is_idle(route.path_total, route.combat_count)) } else { .None }
+            orders_group: member.orders_group, parent: member.group_parent, is_branch: member.parent_branch == .Some(true)
+        })
+    }
+}
+
+/// A unit of which only its place among others is known.
+fn blank_unit(at: u32) -> StackUnit {
+    StackUnit {
+        unit: .TaskForce(0), ordinal: 0, stack: 0, at, owner: 0, is_own: false, is_selected: false, is_alone: false, shares: .Some(false), alternate_template: 0, look: .None, alternate_look: .None, is_idle: .None, orders_group: 0, parent: .None
+        is_branch: false
+    }
+}
+priv fn StackRoom.take_other(mut room: StackRoom, scene: Scene, other: OtherUnit) {
+    let made = scene.given.made
+    let own = blank_unit(other.at)
+    if other.is_ship {
+        let .Some(forces) = made.naval_forces else { return }
+        let force = forces.at_sea[other.at.to_u64()]
+        own.unit = .TaskForce(force.id)
+        own.ordinal = force.ordinal
+        own.owner = force.owner
+    } else {
+        let .Some(guns) = made.guns else { return }
+        let gun = guns.guns[other.at.to_u64()]
+        own.unit = .RailwayGun(gun.id)
+        own.ordinal = gun.ordinal
+        own.owner = gun.owner
+        own.orders_group = gun.orders_group
+    }
+    own.is_own = own.owner == scene.ours
+    own.is_selected = is_unit_in(scene.now.picked.units, own.unit)
+    room.units.push(own)
+}
+
+/// Sorts the units of the last place by their places in the province's list. Equal ones stay as they came: without that list all are equal.
+fn StackRoom.sort_from(mut room: StackRoom, first: u64) {
+    for next in first + 1..room.units.len() {
+        if room.units[next - 1].ordinal <= room.units[next].ordinal { continue }
+        let (own, at) = (room.units[next], next)
+        while at > first && room.units[at - 1].ordinal > own.ordinal {
+            let before = room.units[at - 1]
+            room.units[at] = before
+            at -= 1
+        }
+        room.units[at] = own
+    }
+}
+
+/// Makes a stand of the units from `first` on, or drops them where the files have no place for it.
+priv fn StackRoom.stand(mut room: StackRoom, scene: Scene, province: u32, kind: u32, first: u64) needs { sys.maths.C } {
+    let count = room.units.len() - first
+    if count == 0 { return }
+    let lead = room.units[first]
+    let is_sea = room.units[room.units.len() - 1].unit is .TaskForce(_)
+    let at: Option<[f32; 3]> = if is_sea && scene.still.is_land(scene.basis, province) { scene.still.port(province) } else { room.place_of(scene, lead, province, kind) }
+    let .Some(place) = at else {
+        room.counts.unplaced += 1
+        room.units.truncate(first)
+        return
+    }
+    let state: u32 = if scene.given.made.geography is .Some(geography) && province.to_u64() < geography.states.len() { geography.states[province.to_u64()] } else { 0 }
+    let area = scene.still.region(province)
+    let limits = scene.part.defines.groups
+    let state_size = size_of(room.areas.states, state)
+    let area_size: Option<AreaSize> = if area is .Some(number) { size_of(room.areas.regions, number) } else { .None }
+    let is_area_huge = area_size is .Some(size) && size.extent > limits.huge_area
+    room.stands.push(Stand {
+        is_sea, owner: lead.owner, province, kind, state, is_state_huge: state_size is .Some(size) && size.extent > limits.huge_state, area, is_area_huge
+        middle: if area_size is .Some(size) && !is_area_huge { .Some(size.middle) } else { .None }, at: place, first: first.to_u32(), count: count.to_u32()
+    })
+    room.rests.push(place)
+    room.leads.push(lead.unit)
+}
+
+/// Whether a stand is that of a port, where nobody goes along a way.
+priv fn Scene.is_in_port(scene: Scene, stand: Stand) -> bool { stand.is_sea && scene.still.is_land(scene.basis, stand.province) }
+
+/// Where a unit is at the hour: on its way, in its battle, or where units of its kind stand.
+priv fn StackRoom.place_of(mut room: StackRoom, scene: Scene, lead: StackUnit, province: u32, kind: u32) -> Option<[f32; 3]> needs { sys.maths.C } {
+    let made = scene.given.made
+    let stacks: view map.view.StackPlaces = scene.basis.stacks
+    match lead.unit {
+        .TaskForce(_) => if made.naval_forces is .Some(forces) { .Some(forces.at_sea[lead.at.to_u64()].position.at()) } else { .None }
+        .Division(_) => {
+            if scene.route_of(lead) is .Some(route) && map.counters.naval.route_world(scene.basis) is .Some(world) {
+                let placed = route.position(province, kind, world, { id, own => stacks.at(id, own) }, mut room.way)
+                if placed is .Some(position) { return .Some(position.at()) }
+            }
+            stacks.at(province, map.base.STANDSTILL)
+        }
+        .RailwayGun(_) => {
+            let .Some(guns) = made.guns else { return .None }
+            let .Some(route) = scene.route_of(lead) else { return .None }
+            let gun = guns.guns[lead.at.to_u64()]
+            if gun.placed_kind is .Some(own_kind) && map.counters.naval.route_world(scene.basis) is .Some(world) {
+                let placed = route.position(province, own_kind, world, { id, own => stacks.at(id, own) }, mut room.way)
+                return if placed is .Some(position) { .Some(position.at()) } else { .None }
+            }
+            route.standing(province, true, kind, { id, own => stacks.at(id, own) })
+        }
+    }
+}
+
+/// The way of a unit, as the files can place it: one of a division that they lose is none.
+priv fn Scene.route_of(scene: Scene, lead: StackUnit) -> Option<map.reads.routes.UnitRoute> from { scene } {
+    let made = scene.given.made
+    match lead.unit {
+        .TaskForce(_) => if made.naval_forces is .Some(forces) { .Some(forces.route_of(lead.at)) } else { .None }
+        .RailwayGun(_) => if made.guns is .Some(guns) { .Some(guns.route_of(guns.guns[lead.at.to_u64()])) } else { .None }
+        .Division(_) => {
+            let .Some(counters) = made.counters else { return .None }
+            let stack = counters.stacks[lead.stack.to_u64()]
+            let .Some(route) = counters.route_of(counters.members_of(stack)[lead.at.to_u64()]) else { return .None }
+            if route.shown_path().is_empty() { return .Some(route) }
+            let ways: Option<view content.map.movement.MovementMap> = if map.counters.naval.route_world(scene.basis) is .Some(world) { .Some(world.ways) } else { .None }
+            let placing = route.place(stack.province, ways, { id => scene.basis.stacks.at(id, map.base.STANDSTILL) is .Some(_) })
+            .Some(if placing.lost_way { map.reads.routes.UnitRoute { path_total: 0, path: route.path[0..0], alternate_total: 0, alternate_path: route.alternate_path[0..0], ..route } } else { route })
+        }
+    }
+}
+
+/// Moves the stands to where their first units are in this picture. In a drag and on a still picture that is the place of the hour.
+priv fn StackRoom.move_along(mut room: StackRoom, scene: Scene, is_gathered: bool, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let hour = scene.now.hour
+    if glides.is_still() {
+        room.offered = .None
+        for at in 0..room.stands.len() {
+            let rest = room.rests[at]
+            room.stands[at].at = rest
+        }
+        return
+    }
+    let is_new = room.offered != .Some(hour)
+    if is_new {
+        room.offered = .Some(hour)
+        room.offered_units.clear()
+    }
+    if is_new || is_gathered { room.offer_ways(scene, mut glides) }
+    let width = scene.basis.size().x()
+    let last: Option<(u32, bool)> = .None
+    for at in 0..room.stands.len() {
+        let (unit, place, stand) = (room.leads[at], room.rests[at], room.stands[at])
+        if is_unit_in(room.offered_units, unit) && !scene.is_in_port(stand) {
+            // Guns stand here also where the camera does not see them. Then they do not move on.
+            let is_seen = !(unit is .RailwayGun(_)) || scene.admits(stand.province, mut last)
+            if glides.drawn(unit, is_seen) is .Some(drawn) { place = drawn.at }
+        }
+        glides.note_place(unit, map.reads.routes.Place { hour, at: place }, width)
+        let shown = glides.between_hours(unit) ?? place
+        room.stands[at].at = shown
+    }
+}
+
+/// Hands over the ways of the first units: at a new hour, and of those that have come into view since. Units that stand have a way as well, for one
+/// that has just arrived still goes to its end.
+priv fn StackRoom.offer_ways(mut room: StackRoom, scene: Scene, mut glides: map.reads.routes.Glides) {
+    let .Some(world) = map.counters.naval.route_world(scene.basis) else { return }
+    let stacks: view map.view.StackPlaces = scene.basis.stacks
+    for at in 0..room.stands.len() {
+        let stand = room.stands[at]
+        let lead = room.units[stand.first.to_u64()]
+        if is_unit_in(room.offered_units, lead.unit) || scene.is_in_port(stand) { continue }
+        let .Some(kind) = scene.placed_kind(lead, stand.kind) else { continue }
+        let .Some(route) = scene.route_of(lead) else { continue }
+        let path = route.shown_path()
+        let here = stacks.scale(stand.province, route.class.standstill(world.is_land(stand.province)))
+        let next: f32 = if path.is_empty() { 1.0f32 } else { stacks.scale(path[0], route.class.standstill(world.is_land(path[0]))) }
+        let course = route.course(stand.province, kind, [here, next], world, { id, own => stacks.at(id, own) }, mut room.way)
+        if move course is .Some(own) {
+            glides.offer(lead.unit, own)
+            room.note_offered(lead.unit)
+        }
+    }
+}
+/// The place for stacks that a unit takes on its way. None for a gun whose way the files cannot place: that one only stands.
+priv fn Scene.placed_kind(scene: Scene, lead: StackUnit, kind: u32) -> Option<u32> {
+    if !(lead.unit is .RailwayGun(_)) { return .Some(kind) }
+    if scene.given.made.guns is .Some(guns) { guns.guns[lead.at.to_u64()].placed_kind } else { .None }
+}
+priv fn StackRoom.note_offered(mut room: StackRoom, unit: map.base.Unit) {
+    let at = std.slice.partition_point(room.offered_units, { own => own < unit })
+    let _ = try room.offered_units.insert(at, unit)
+}
+
+/// Puts places into columns and units into counters, each only when something that it rests on is another.
+priv fn StackRoom.put_together(mut room: StackRoom, scene: Scene, fitting: Fitting, is_gathered: bool, mut flotillas: map.counters.naval.Flotillas) {
+    let camera = scene.now.camera
+    let defines: view CounterDefines = scene.part.defines
+    std.mem.swap(mut room.levels, mut room.levels_before)
+    room.levels.clear()
+    // Seen by the map's own camera all stand at one height.
+    for stand in room.stands { room.levels.push(defines.groups.level_at(camera.icon_distance(stand.at))) }
+    // Without the states of the hour nobody knows who shares a column.
+    if scene.given.made.geography is .None && std.slice.any(room.levels, { level => level != .None }) {
+        room.clear_stands()
+        room.levels.clear()
+        room.gathered_for = .None
+    }
+    let is_other_country = if room.fitted_for is .Some(before) { before.countries != fitting.countries } else { true }
+    let is_regrouped = is_gathered || is_other_country || room.levels != room.levels_before
+    if is_regrouped {
+        let friends = std.mem.replace(mut room.friends, [])
+        friends.clear()
+        let countries = scene.countries
+        room.groups.group(room.stands, room.levels, { first, other =>
+            let told = countries.is_beside(other, first)
+            if told is .None { count_country(mut friends, other) }
+            told ?? false
+        })
+        room.friends = move friends
+    }
+    room.groups.settle(room.stands, room.levels, scene.basis.size().x())
+    std.mem.swap(mut room.forms, mut room.forms_before)
+    room.forms.clear()
+    let is_split = scene.now.picked.units.len().to_i64() <= defines.split_selected_limit.to_i64()
+    for group in room.groups.groups {
+        let height = camera.icon_distance(group.at)
+        room.forms.push([defines.is_coarse(height, scene.mode.strategic_grouping), is_split && height < defines.units_cutoff])
+    }
+    if !is_regrouped && room.fitted_for == .Some(fitting) && room.forms == room.forms_before { return }
+    room.fitted_for = .Some(fitting)
+    room.fit(scene, mut flotillas)
+}
+
+/// Puts the units of every column into counters: each unit into the first one that takes it.
+priv fn StackRoom.fit(mut room: StackRoom, scene: Scene, mut flotillas: map.counters.naval.Flotillas) {
+    let made = scene.given.made
+    flotillas.clear()
+    room.counters.clear()
+    room.items.clear()
+    room.plates.clear()
+    room.undecided.clear()
+    for _ in 0..room.units.len() { room.undecided.push(false) }
+    let lengths = bar_lengths(room.layouts[0], scene.sprites.art)
+    let given = PlateGiven { made, countries: scene.countries, part: scene.part, art: scene.sprites.art, settings: scene.given.settings, ours: scene.ours, bar_lengths: lengths }
+    for at in 0..room.groups.groups.len() {
+        let (group, form) = (room.groups.groups[at], room.forms[at])
+        let rules = JoinRules { is_coarse: form[0], by_country: scene.given.settings.by_country, nato: scene.given.settings.nato, splits_selected: form[1] }
+        room.fitting.clear()
+        for place in group.first.to_u64()..group.end() {
+            let stand = room.stands[room.groups.members[place].to_u64()]
+            for unit in stand.first.to_u64()..stand.end() { room.fit_unit(made, unit, rules) }
+        }
+        let first = room.counters.len()
+        for list in 0..room.fitting.len() {
+            let (from_, count) = (room.plates.members.len().to_u32(), room.fitting.count_of(list))
+            room.fitting.put(list, mut room.plates.members)
+            match room.units[room.plates.members[from_.to_u64()].to_u64()].unit {
+                .Division(_) => if made.counters is .Some(counters) {
+                    let own = given.of_divisions(counters, room.units, room.undecided, from_, count, rules.is_coarse, mut room.plates, mut room.memo)
+                    room.counters.push(own)
+                }
+                .RailwayGun(_) => if made.guns is .Some(guns) {
+                    let own = given.of_guns(guns, room.units, from_, count, rules.is_coarse, mut room.plates, mut room.memo)
+                    room.counters.push(own)
+                }
+                .TaskForce(_) => if made.naval_forces is .Some(forces) {
+                    // M17 names forces by their places in the hour's list.
+                    let end = room.plates.members.len()
+                    for place in from_.to_u64()..end {
+                        let force = room.units[room.plates.members[place].to_u64()].at
+                        room.plates.members[place] = force
+                    }
+                    let number = flotillas.add(forces, room.plates.members[from_.to_u64()..end], made, scene.now.world, rules.is_coarse)
+                    room.counters.push(counter_of_ships(number, from_, count, rules.is_coarse))
+                }
+            }
+        }
+        room.items.push([first.to_u32(), (room.counters.len() - first).to_u32()])
+    }
+}
+
+/// Where the bars of a counter end depends on how long they are: organisation and strength of divisions, strength of guns.
+priv fn bar_lengths(layouts: Layouts, art: map.gui.sprites.Art) -> [f32; 3] {
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let asked: [(bool, Part); 3] = [(false, .BarOrg), (false, .BarStr), (true, .BarStr)]
+    for at in 0u64..3 {
+        let .Some(layout) = layouts.of(asked[at].0) else { continue }
+        let child = layout.child(asked[at].1)
+        if child.id is .Some(id) && art.sheet(id) is .Some(sheet) { out[at] = bar_length(sheet, child.scale) }
+    }
+    out
+}
+
+/// Puts one unit into the first counter of its column that takes it, or begins one.
+priv fn StackRoom.fit_unit(mut room: StackRoom, made: map.layers.counters.Made, unit: u64, rules: JoinRules) {
+    let own = room.units[unit]
+    for list in 0..room.fitting.len() {
+        let first = room.units[room.fitting.first_of(list).to_u64()]
+        if !selection_joins(first.is_selected, own.is_selected, rules.splits_selected) { continue }
+        let joins: Option<bool> = match (first.unit, own.unit) {
+            (.Division(_), .Division(_)) => division_joins(own, first, rules, owners_join(made, first.owner, own.owner, rules.by_country))
+            (.RailwayGun(_), .RailwayGun(_)) => if made.guns is .Some(guns) { .Some(guns_join(made, guns, own, first, rules)) } else { .Some(false) }
+            (.TaskForce(_), .TaskForce(_)) => if made.naval_forces is .Some(forces) { .Some(forces.can_join(first.at, own.at, made, rules.is_coarse, rules.by_country)) } else { .Some(false) }
+            _ => .Some(false)
+        }
+        // Nobody knows whether it belongs here. It stays apart, and the counter that it stands on says so.
+        if joins is .None { room.undecided[unit] = true }
+        if joins == .Some(true) {
+            room.fitting.add(list, unit.to_u32())
+            return
+        }
+    }
+    let _ = room.fitting.begin(unit.to_u32())
+}
+priv fn guns_join(made: map.layers.counters.Made, guns: map.layers.counters.GunCounters, own: StackUnit, first: StackUnit, rules: JoinRules) -> bool {
+    let (one, other) = (guns.guns[first.at.to_u64()], guns.guns[own.at.to_u64()])
+    // Guns whose kind nobody knows are no guns of one kind.
+    let has_one_name = !guns.name_of(other).is_empty() && guns.name_of(one) == guns.name_of(other)
+    gun_joins(other, one, has_one_name, rules, owners_join(made, first.owner, own.owner, rules.by_country))
+}
+
+/// How far a counter is lifted off the figures of its unit when the camera is near the ground.
+fn zoom_lift(column: [f32; 2], units_cutoff: f32, height: f32) -> f32 { ((column[0] + column[1]) * (1.0f32 - height.min(units_cutoff) / units_cutoff)).round() }
+
+/// Where the window of a column begins that is centred on a point of the screen.
+fn column_origin(anchor: [f32; 2], width: f32, total: i32) -> [i32; 2] { [(anchor[0] - width * 0.5f32).round().to_i32(), (anchor[1] - total.to_f32() * 0.5f32).round().to_i32()] }
+
+/// The place of a kind of counter in lists of three.
+priv fn kind_place(kind: CounterKind) -> u64 { match kind { .Division => 0, .Gun => 1, .Ships => 2 } }
+
+/// Why no column can be drawn at all.
+priv fn StackRoom.column_fault(room: StackRoom) -> Option<str> {
+    if room.layouts[0].column is .Err(why) { return .Some(why.clone()) }
+    if room.frames[0].fault is .Some(why) { .Some(why.clone()) } else { .None }
+}
+
+/// Why a column with these counters cannot be drawn. All are asked for their size first, then for their place.
+priv fn StackRoom.fault_of(room: StackRoom, from_: u64, end: u64) -> Option<str> {
+    for at in from_..end { if room.size_fault(room.counters[at].kind) is .Some(why) { return .Some(why) } }
+    for at in from_..end { if room.frames[0].offset_faults[kind_place(room.counters[at].kind)] is .Some(why) { return .Some(why.clone()) } }
+    if room.frames[0].slots_fault is .Some(why) { .Some(why.clone()) } else { .None }
+}
+priv fn StackRoom.size_fault(room: StackRoom, kind: CounterKind) -> Option<str> {
+    match kind {
+        .Division => if room.layouts[0].land is .Err(why) { .Some(why.clone()) } else { .None }
+        .Gun => if room.layouts[0].gun is .Err(why) { .Some(why.clone()) } else { .None }
+        .Ships => if room.frames[0].navy_fault is .Some(why) { .Some(why.clone()) } else { .None }
+    }
+}
+
+/// None only where the files have no column at all, which `column_fault` has told by then.
+priv fn StackRoom.column_given(room: StackRoom, scene: Scene) -> Option<ColumnGiven> from { scene } {
+    let .Ok(heights) = room.layouts[0].column else { return .None }
+    let holder = room.frames[0].holder?
+    let .Some(root) = scene.basis.interface.guis().template(STACK_WINDOW) else { return .None }
+    let .Some(element) = root.find(.Grid, "units_box") else { return .None }
+    let .Some(grid) = element.grid() else { return .None }
+    let nothing: [f32; 2] = [0.0f32, 0.0f32]
+    let sizes: [[f32; 2]; 3] = [if room.layouts[0].of(false) is .Some(layout) { layout.size } else { nothing }, if room.layouts[0].of(true) is .Some(layout) { layout.size } else { nothing }, room.frames[0].navy_size]
+    .Some(ColumnGiven {
+        heights, sizes, offsets: room.frames[0].offsets, holder, grid, slots: room.frames[0].slots, extent: [scene.now.viewport[0].to_f32() / scene.now.ui_scale, scene.now.viewport[1].to_f32() / scene.now.ui_scale]
+    })
+}
+
+/// Finds out where every column stands and which counters are painted, in the order of drawing.
+priv fn StackWindows.lay(mut windows: StackWindows, scene: Scene) {
+    windows.room.drawn.clear()
+    windows.columns.clear()
+    windows.plates.clear()
+    windows.hits.clear()
+    windows.notes.clear()
+    windows.notes.counts = windows.room.counts
+    windows.notes.counts.groups = windows.room.groups.groups.len()
+    windows.notes.level = if scene.now.camera.is_free() { .None } else { .Some(scene.part.defines.groups.level_at(scene.now.camera.height)) }
+    windows.notes.has_guns = scene.mode.unit_kinds == .All
+    for own in windows.room.friends { windows.notes.friends.push(own) }
+    let fault = windows.room.column_fault()
+    if fault is .Some(why) {
+        for at in 0..windows.room.items.len() { windows.refuse(scene, at, why) }
+        return
+    }
+    if scene.now.options.report {
+        let plates = std.arena.Ordinal.index(LandNoteGroup.Plates)
+        for own in windows.room.counters { if own.kind != .Ships { map.gui.sprites.count_noted(mut windows.notes.held[plates], STACK_WINDOW, windows.room.frames[0].notes) } }
+    }
+    let found = windows.room.column_given(scene)
+    let .Some(given) = found else { return }
+    windows.sort_columns(scene)
+    let ordinal: u32 = 0
+    for at in 0..windows.room.order.len() {
+        let column = windows.room.order[at]
+        windows.lay_column(scene, given, column, mut ordinal)
+    }
+}
+
+/// Counts every counter of a column as not drawn.
+priv fn StackWindows.refuse(mut windows: StackWindows, scene: Scene, group: u64, why: str) {
+    if !scene.now.options.report { return }
+    let item = windows.room.items[group]
+    for at in item[0].to_u64()..(item[0] + item[1]).to_u64() { if windows.room.counters[at].kind != .Ships { windows.notes.tell(.Plates, why) } }
+}
+
+/// Farther columns first, and the one under the pointer last.
+priv fn StackWindows.sort_columns(mut windows: StackWindows, scene: Scene) {
+    let (camera, matrix) = (scene.now.camera, scene.now.matrix)
+    windows.room.order.clear()
+    for at in 0..windows.room.groups.groups.len() {
+        let group = windows.room.groups.groups[at]
+        let .Some(shown) = camera.project_map_icon_with(matrix, group.at, scene.viewport) else { continue }
+        let offset = camera.wrap_offset_with(matrix, group.at, scene.now.viewport)
+        let first = windows.room.groups.members[group.first.to_u64()]
+        let is_hovered = scene.given.hovered is .Some(unit) && windows.room.levels[first.to_u64()] == .None && windows.room.holds(group, unit)
+        windows.room.order.push(ColumnOrder { group: at.to_u32(), first, is_hovered, screen: shown.position, depth: map.base.map_icon_depth(matrix, [group.at[0] + offset, group.at[1], group.at[2]]) })
+    }
+    windows.room.order.sort_by { a, b => a.is_hovered.cmp(b.is_hovered).then(game.number.total_cmp_f32(b.depth, a.depth)).then(a.first.cmp(b.first)).then(a.group.cmp(b.group)) }
+}
+priv fn StackRoom.holds(room: StackRoom, group: Group, unit: map.base.Unit) -> bool {
+    for place in group.first.to_u64()..group.end() {
+        let stand = room.stands[room.groups.members[place].to_u64()]
+        for at in stand.first.to_u64()..stand.end() { if room.units[at].unit == unit { return true } }
+    }
+    false
+}
+
+/// Lays the counters of a column one under the other. The game's sums may run over; so do these.
+priv fn StackWindows.lay_column(mut windows: StackWindows, scene: Scene, given: ColumnGiven, column: ColumnOrder, mut ordinal: u32) {
+    let (group, item) = (windows.room.groups.groups[column.group.to_u64()], windows.room.items[column.group.to_u64()])
+    let (from_, end) = (item[0].to_u64(), (item[0] + item[1]).to_u64())
+    if from_ == end { return }
+    let fault = windows.room.fault_of(from_, end)
+    if fault is .Some(why) { return windows.refuse(scene, column.group.to_u64(), why) }
+    let .Some(slots) = given.slots else { return }
+    let (total, has_sea): (i32, bool) = (0, false)
+    for at in from_..end {
+        let kind = windows.room.counters[at].kind
+        total = total.wrapping_add(given.sizes[kind_place(kind)][1].to_i32())
+        if kind == .Ships { has_sea = true }
+    }
+    let defines: view CounterDefines = scene.part.defines
+    let level = windows.room.levels[column.first.to_u64()]
+    let priority = defines.priority(scene.mode.priorities, if level == .None { .UnitsStack } else { .UnitsStackGroup })
+    let lift = zoom_lift(given.heights, defines.units_cutoff, scene.now.camera.icon_distance(group.at))
+    let screen = column_origin([column.screen[0], column.screen[1] + lift], given.sizes[kind_place(windows.room.counters[from_].kind)][0], total)
+    let anchor = map.gui.sprites.IconAnchor { world: group.at, cutoff: defines.counters_cutoff, family: .Columns }
+    let sea_column = windows.columns.len().to_u32()
+    if has_sea {
+        let stand = windows.room.stands[column.first.to_u64()]
+        let step: u32 = match level { .None => 0, .Province => 1, .State => 2, .Strategic => 3 }
+        windows.columns.push(map.counters.naval.SeaColumn {
+            key: map.counters.naval.ColumnKey { bits: [step, if stand.is_sea { 1u32 } else { 0u32 }, stand.owner, stand.province, stand.kind] }, screen, grid: slots.origin, holder: given.holder, anchor: .Some(anchor), priority
+            is_hovered: column.is_hovered, count: item[1]
+        })
+    }
+    let below: i32 = 0
+    for at in from_..end {
+        let own = windows.room.counters[at]
+        let size = given.sizes[kind_place(own.kind)]
+        below = below.wrapping_add(size[1].to_i32())
+        let local = slots.place_slot(given.grid, [0, below], given.offsets[kind_place(own.kind)])
+        if own.kind == .Ships {
+            windows.plates.push(map.counters.naval.SeaPlate { flotilla: own.flotilla, column: sea_column, ordinal, local })
+            windows.tell_ships(scene, own)
+            ordinal += 1
+            continue
+        }
+        let corner = [screen[0].wrapping_add(slots.origin[0].wrapping_add(local[0])), screen[1].wrapping_add(slots.origin[1].wrapping_add(local[1]))]
+        let origin: [f32; 2] = [corner[0].to_f32() + given.holder.origin[0], corner[1].to_f32() + given.holder.origin[1]]
+        let plate = DrawnPlate { counter: at.to_u32(), at: corner, layer: map.gui.sprites.hovered_layer(priority, column.is_hovered, ordinal, 0), anchor, is_shown: scene.is_shown(own) }
+        if windows.lay_plate(scene, plate, origin, size, given.extent) { ordinal += 1 }
+    }
+}
+
+/// Whether the choices of the map leave a counter in sight. One that they hide keeps its number among the others.
+priv fn Scene.is_shown(scene: Scene, own: Counter) -> bool {
+    let overlay: view map.layers.run.Overlay = scene.now.options.overlay
+    if !(if own.kind == .Gun { overlay.railway_guns } else { overlay.land }) { return false }
+    if chosen_owners(overlay) is .Some(owners) { owners.contains(own.owner) } else { true }
+}
+
+priv fn Scene.brush(scene: Scene, layouts: Layouts) -> Brush from { scene, layouts } { Brush { sprites: scene.sprites, layouts, part: scene.part, countries: scene.countries, empty_plate: scene.empty_plate } }
+priv fn StackRoom.abilities_of(room: StackRoom, own: Counter) -> [AbilityShown] from { room } { room.plates.abilities[own.first_ability.to_u64()..(own.first_ability + own.abilities).to_u64()] }
+priv fn StackRoom.lead_of(room: StackRoom, own: Counter) -> StackUnit { room.units[room.plates.members[own.first.to_u64()].to_u64()] }
+priv fn number_of(unit: map.base.Unit) -> u64 { match unit { .Division(id) | .RailwayGun(id) | .TaskForce(id) => id } }
+
+/// Whether some of a counter or of its abilities is on the screen.
+priv fn StackRoom.is_in_sight(room: StackRoom, scene: Scene, own: Counter, origin: [f32; 2], size: [f32; 2], extent: [f32; 2]) -> bool {
+    if map.gui.sprites.admitted(origin, size, extent) { return true }
+    own.abilities > 0 && scene.brush(room.layouts[0]).shows_ability(room.abilities_of(own), origin, extent)
+}
+priv fn StackRoom.missing_abilities(room: StackRoom, scene: Scene, own: Counter) -> u64 {
+    let count: u64 = 0
+    for ability in room.abilities_of(own) {
+        let is_there = ability.sprite is .Some(sprite) && scene.sprites.art.sheet(sprite) is .Some(_)
+        if !is_there { count += 1 }
+    }
+    count
+}
+
+/// Takes a counter among those that are painted, unless it is off the screen or has no colour. Neither gets a number.
+priv fn StackWindows.lay_plate(mut windows: StackWindows, scene: Scene, plate: DrawnPlate, origin: [f32; 2], size: [f32; 2], extent: [f32; 2]) -> bool {
+    let own = windows.room.counters[plate.counter.to_u64()]
+    if !windows.room.is_in_sight(scene, own, origin, size, extent) { return false }
+    let report = scene.now.options.report
+    if own.colour is .None {
+        if report { if own.colourless is .Some(country) { count_country(mut windows.notes.colours, country) } else { windows.notes.tell(.Plates, "a counter's logical owner is not a linked country, so its plate colour in country-colour mode is unknown") } }
+        return false
+    }
+    windows.notes.counts.plates += 1
+    if own.kind == .Gun { windows.notes.counts.guns += 1 }
+    if own.is_hidden { windows.notes.counts.hidden_plates += 1 }
+    if own.is_moving { windows.notes.counts.moving += 1 }
+    if own.side is .None { windows.notes.counts.without_side += 1 }
+    let missing = windows.room.missing_abilities(scene, own)
+    windows.notes.counts.without_ability_picture += missing
+    windows.room.drawn.push(plate)
+    if report { windows.tell_plate(scene, own) }
+    if scene.now.wants_hits { windows.add_hit(scene, own, origin, size, plate.layer) }
+    true
+}
+
+/// The name of the sprite that shows its kind: only for hits and for the report.
+priv fn StackRoom.kind_name(room: StackRoom, scene: Scene, own: Counter) -> str {
+    let nato = scene.given.settings.nato
+    if own.is_hidden { return map.base.no_intel_icon(nato).sprite }
+    let lead = room.lead_of(own)
+    let types: view map.base.TypeAtlas = scene.part.types
+    if own.kind == .Gun { return if scene.given.made.guns is .Some(guns) { map.base.type_icon(guns.name_of(guns.guns[lead.at.to_u64()]), -1, nato, { name => types.declares(name) }).sprite } else { "" } }
+    let .Some(counters) = scene.given.made.counters else { return "" }
+    let .Some(plain) = lead.alternate_look else { return "" }
+    let custom: i32 = if lead.shares == .Some(true) && lead.look is .Some(chosen) { map.base.counter_custom_icon(chosen.custom_icon, chosen.custom_icon_nato, nato) } else { -1 }
+    map.base.type_icon(counters.looks.name_of(plain.name), custom, nato, { name => types.declares(name) }).sprite
+}
+
+/// What a counter lacks, for the report.
+priv fn StackWindows.tell_plate(mut windows: StackWindows, scene: Scene, own: Counter) {
+    let is_gun = own.kind == .Gun
+    let lacking = windows.room.action_lack(scene, own)
+    if lacking is .Some(why) { windows.notes.tell(.Actions, why) }
+    if own.lacks_kind {
+        windows.notes.without_kind += 1
+        windows.notes.doubted = .Some(own.owner)
+    }
+    if own.is_undecided {
+        windows.notes.undecided_joins += 1
+        if windows.notes.doubted is .None { windows.notes.doubted = .Some(own.owner) }
+    }
+    windows.tell_flag(scene, own.flag_owner, own.is_coarse)
+    if !own.is_hidden && !is_gun && own.supply_gap != .None { windows.notes.tell(.Plates, own.supply_gap.reason()) }
+    if own.is_coarse { return }
+    if own.marker is .Unreadable(group) { windows.notes.tell(.Plates, "group_marker is refused: orders group $group's colour (OrdersGroupPlans) has non-finite components") }
+    if own.kind_shown is .Some(pick) && !pick.is_declared {
+        let name = windows.room.kind_name(scene, own)
+        windows.notes.tell(.Plates, "type icon refused: sprite $name is undeclared; the game keeps the pooled counter's previous drawable, which the recording does not hold")
+    }
+}
+priv fn StackRoom.action_lack(room: StackRoom, scene: Scene, own: Counter) -> Option<str> {
+    let is_gun = own.kind == .Gun
+    let .Some(layout) = room.layouts[0].of(is_gun) else { return .None }
+    let lack = scene.brush(room.layouts[0]).action_of(own, layout).1
+    if lack == .None { .None } else { .Some(lack.reason(window_of(is_gun), layout.child(.Action).sprite)) }
+}
+priv fn StackWindows.tell_flag(mut windows: StackWindows, scene: Scene, country: u32, is_coarse: bool) {
+    if scene.brush(windows.room.layouts[0]).flag(country, is_coarse) is .Some(_) { return }
+    let refusal: Option<str> = if flag_in(scene.countries.flags, country) is .Some(own) { own.refusal.clone() } else { .None }
+    if refusal is .Some(why) { windows.notes.tell(.Flags, why) }
+}
+/// Of ships only what the app tells in one line with the divisions.
+priv fn StackWindows.tell_ships(mut windows: StackWindows, scene: Scene, own: Counter) {
+    let ships = windows.flotillas.at(own.flotilla)
+    let (is_known, flag, is_coarse): (bool, Option<u32>, bool) = (ships.tint is .Some(_), ships.flag_owner, ships.coarse)
+    if !is_known { windows.notes.counts.without_side += 1 }
+    if scene.now.options.report && flag is .Some(country) { windows.tell_flag(scene, country, is_coarse) }
+}
+
+/// Where the plate of a counter takes the pointer.
+priv fn StackRoom.plate_hit(room: StackRoom, scene: Scene, own: Counter) -> PlateHit {
+    let is_gun = own.kind == .Gun
+    scene.brush(room.layouts[0]).plate_hit(scene.basis.interface.registry, is_gun, own.is_hq && !is_gun && !own.is_coarse)
+}
+
+/// Notes where the pointer finds a counter and its parts.
+priv fn StackWindows.add_hit(mut windows: StackWindows, scene: Scene, own: Counter, origin: [f32; 2], size: [f32; 2], layer: u64) {
+    windows.room.find_spots(scene.basis.interface)
+    let is_gun = own.kind == .Gun
+    let hit = windows.room.plate_hit(scene, own)
+    if hit == .Alpha && scene.now.options.report { windows.notes.tell(.Plates, "count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn") }
+    let plate: Option<[f32; 4]> = if hit is .Rect(rect) { .Some([origin[0] + rect[0], origin[1] + rect[1], rect[2], rect[3]]) } else { .None }
+    windows.hits.add(if is_gun { .RailwayGun } else { .Division }, own.is_own, [origin[0], origin[1], size[0], size[1]], plate, layer, own.is_coarse, own.is_hidden)
+    for place in own.first.to_u64()..(own.first + own.count).to_u64() {
+        let member = number_of(windows.room.units[windows.room.plates.members[place].to_u64()].unit)
+        windows.hits.add_member(member)
+    }
+    let kind_name = windows.room.kind_name(scene, own)
+    let portrait = scene.portrait_of(own)
+    let portrait_name: Vec<u8> = if portrait is .Some(_) { scene.portrait_name(own) } else { [] }
+    let strokes = std.mem.replace(mut windows.room.strokes, [])
+    let told = std.mem.replace(mut windows.room.told, [])
+    let hits = std.mem.replace(mut windows.hits, LandHits.nothing())
+    told.clear()
+    let room: view StackRoom = windows.room
+    let (brush, abilities) = (scene.brush(room.layouts[0]), room.abilities_of(own))
+    brush.list(own, abilities, portrait, true, mut strokes)
+    let given = PartGiven { interface: scene.basis.interface, is_gun, spots: room.spots[if is_gun { 1u64 } else { 0u64 }], ability_spot: room.ability_spot, kind_name, portrait_name }
+    brush.add_parts(given, own, abilities, mut strokes, origin, mut hits, mut told)
+    windows.hits = move hits
+    if scene.now.options.report { for why in told { windows.notes.tell(.Plates, why) } }
+    windows.room.strokes = move strokes
+    windows.room.told = move told
+}
+priv fn StackRoom.find_spots(mut room: StackRoom, interface: map.gui.files.Interface) {
+    if !room.spots.is_empty() { return }
+    for window in [LAND_WINDOW, GUN_WINDOW] {
+        let all: Vec<map.gui.files.Spot> = []
+        if interface.guis().template(window) is .Some(root) { for at in 0..root.children.len() { if spot_of(interface, window, at) is .Some(spot) { all.push(spot) } } }
+        room.spots.push(all)
+    }
+    if interface.guis().template(ABILITY_WINDOW) is .Some(item) && child_place(item, .Icon, "active_ability") is .Some(place) { room.ability_spot = spot_of(interface, ABILITY_WINDOW, place) }
+}
+
+/// The leader's picture on the counter of a headquarters, once it was read, and by which name the files have it.
+priv fn Scene.portrait_of(scene: Scene, own: Counter) -> Option<map.gui.sprites.Sheet> {
+    if !own.is_hq || own.is_coarse { return .None }
+    let .Some(place) = own.portrait else { return .None }
+    let .Some(counters) = scene.given.made.counters else { return .None }
+    scene.part.portraits.portrait(scene.sprites.art, counters.looks.portraits[place.to_u64()].1)
+}
+priv fn Scene.portrait_name(scene: Scene, own: Counter) -> Vec<u8> {
+    let .Some(place) = own.portrait else { return [] }
+    let .Some(counters) = scene.given.made.counters else { return [] }
+    scene.part.portraits.shown_name(counters.looks.portraits[place.to_u64()].1)
+}
+
+/// How the pointer stands to a counter: down or not while it is on it, neither when it has left, and the seconds since.
+@derive(Copy)
+struct Touch { unit: map.base.Unit, down: Option<bool>, since: f32 }
+priv fn StackRoom.touch_of(room: StackRoom, now: map.counters.naval.Picture, own: Counter) -> Option<Touch> {
+    if now.pointed is .None && now.left.is_empty() { return .None }
+    if now.pointed is .Some(pointed) && room.has_member(own, pointed.unit) { return .Some(Touch { unit: pointed.unit, down: .Some(pointed.is_down), since: pointed.since }) }
+    for (unit, since) in now.left { if room.has_member(own, unit) { return .Some(Touch { unit, down: .None, since }) } }
+    .None
+}
+priv fn StackRoom.has_member(room: StackRoom, own: Counter, unit: map.base.Unit) -> bool {
+    for place in own.first.to_u64()..(own.first + own.count).to_u64() { if room.units[room.plates.members[place].to_u64()].unit == unit { return true } }
+    false
+}
+
+/// Paints the counters, or takes them over from the last picture where they show the same.
+priv fn StackWindows.paint(mut windows: StackWindows, scene: Scene, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    windows.pointed = .None
+    windows.fading.clear()
+    windows.is_running = false
+    if windows.room.views is .None {
+        let divisions = batch.new_view()
+        let guns = batch.new_view()
+        windows.room.views = .Some([divisions, guns])
+    }
+    let views: [u32; 2] = windows.room.views ?? [0, 0]
+    // Taken out meanwhile, because the batch asks for them while it is changed.
+    let strokes = std.mem.replace(mut windows.room.strokes, [])
+    let number = std.mem.replace(mut windows.room.number, NumberRoom.new())
+    let holder: [f32; 2] = if windows.room.frames[0].holder is .Some(own) { own.origin } else { [0.0f32, 0.0f32] }
+    let flags = [scene.sprites.small_flags.version, scene.sprites.medium_flags.version]
+    for at in 0..windows.room.drawn.len() {
+        let drawn = windows.room.drawn[at]
+        if !drawn.is_shown { continue }
+        let own = windows.room.counters[drawn.counter.to_u64()]
+        let is_gun = own.kind == .Gun
+        let opacity = if is_gun { 1.0f32 } else { scene.mode.army_opacity }
+        let portrait = scene.portrait_of(own)
+        let version = Mixed { own: own.version }
+        version.add_two(opacity.to_bits(), if portrait is .Some(sheet) { sheet.picture.at } else { MISSING })
+        version.add(if own.is_coarse { flags[1] } else { flags[0] })
+        let is_lit = false
+        let touched = windows.room.touch_of(scene.now, own)
+        if touched is .Some(touch) { is_lit = windows.light(scene, own, touch, opacity, mut version, mut walk) }
+        let id = number_of(windows.room.lead_of(own).unit)
+        let corner: [f32; 2] = [drawn.at[0].to_f32() + holder[0], drawn.at[1].to_f32() + holder[1]]
+        batch.at_layer(drawn.layer)
+        batch.at_anchor(.Some(drawn.anchor))
+        let room: view StackRoom = windows.room
+        let (brush, abilities) = (scene.brush(room.layouts[0]), room.abilities_of(own))
+        // What a counter is painted with was looked up before, so it is never refused.
+        let _ = try batch.keep(map.gui.sprites.WindowKey { view_: views[if is_gun { 1u64 } else { 0u64 }], id }, version.own, drawn.at, { mut into =>
+            let is_done = is_lit && paint_lit(brush, own, walk.layout(), corner, drawn.layer, opacity, mut into)
+            brush.list(own, abilities, portrait, !is_done, mut strokes)
+            brush.paint(own, strokes, corner, drawn.layer, opacity, mut number, mut into)
+            Option<map.gui.sprites.Lacking>.None
+        })
+    }
+    windows.room.strokes = move strokes
+    windows.room.number = move number
+    batch.at_anchor(.None)
+}
+
+/// Lays the plate out as the button that the pointer lights: it is `walk.layout()` then. False when that cannot be done; then the plate is painted as
+/// if no pointer were there.
+priv fn StackWindows.light(mut windows: StackWindows, scene: Scene, own: Counter, touch: Touch, opacity: f32, mut version: Mixed, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } {
+    let laid = try windows.room.lay_button(scene, own, touch, mut walk)
+    match laid {
+        .Err(refused) => {
+            if scene.now.options.report { windows.notes.tell(.Plates, "count_bg's pointer state is not drawn: ${refused.why}") }
+            false
+        }
+        .Ok(changes) => {
+            if changes {
+                windows.is_running = true
+                if touch.down is .None { windows.fading.push(touch.unit) }
+            }
+            if touch.down is .Some(_) && opacity > 0.0f32 { windows.pointed = .Some(touch.unit) }
+            // While the button changes, every picture of it is another one.
+            version.add_two(answer_of(touch.down) + 1, if changes { touch.since.to_bits() } else { MISSING })
+            if changes { version.add(scene.now.time.to_bits().to_u64()) }
+            true
+        }
+    }
+}
+
+/// Answers whether the button still changes by itself.
+priv fn StackRoom.lay_button(mut room: StackRoom, scene: Scene, own: Counter, touch: Touch, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } fails { content.Refused } {
+    let is_gun = own.kind == .Gun
+    let given = map.gui.files.Given.of(scene.basis.interface, scene.basis.texts, scene.now.art)
+    while room.windows.len() < 2 {
+        let name = window_of(room.windows.len() == 1)
+        let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { why } => fail content.Refused { why } }
+        room.windows.push(window)
+    }
+    let window: view map.gui.files.Window = room.windows[if is_gun { 1u64 } else { 0u64 }]
+    let .Some(spot) = window.find(window.root(), .Button, "count_bg") else { fail content.Refused { why: "${window_of(is_gun)} has no count_bg button" } }
+    if room.frames[0].holder is .Some(holder) && (holder.origin[0].trunc() != holder.origin[0] || holder.origin[1].trunc() != holder.origin[1]) { fail content.Refused { why: "${window_of(is_gun)} is placed between whole interface pixels" } }
+    let control = map.gui.files.Control { color: own.colour, frame: if own.is_coarse { .Some(COARSE_FRAME.to_i32() + 1) } else { .None }, ..map.gui.files.Control.NONE }
+    let sprite: Option<view str> = if own.is_hq && !is_gun && !own.is_coarse { .Some(EMPTY_PLATE) } else { .None }
+    map.gui.files.lay_pointed_button(given, window, spot, map.gui.files.PointedButton { control, sprite, setter: .Button, viewport: .Some(scene.viewport), time: scene.now.time, down: touch.down, since: touch.since }, mut walk) catch { map.gui.files.Refusals { all } => {
+        let told: Vec<str> = []
+        for refused in all { told.push("${window_of(is_gun)} is not drawn: ${refused.text()}") }
+        fail content.Refused { why: std.text.join(told, "; ") }
+    } }
+    let changes = false
+    for part in walk.layout().parts { if part.shading.changing(scene.now.art) { changes = true } }
+    changes
+}
+
+/// Paints the button that `StackRoom.lay_button` has laid out, paler where a map mode shows armies so. False when the interface lacks something for it:
+/// then nothing of it is painted.
+priv fn paint_lit(brush: Brush, own: Counter, layout: map.gui.files.Layout, corner: [f32; 2], base: u64, opacity: f32, mut batch: map.gui.sprites.Batch) -> bool needs { sys.maths.C } {
+    let .Some(counter) = brush.layouts.of(own.kind == .Gun) else { return false }
+    batch.at_layer(base + counter.child(.Plate).rank.to_u64())
+    let from_ = batch.now.quads.len()
+    let done = try map.gui.sprites.draw(layout, [corner[0].to_i32(), corner[1].to_i32()], brush.sprites.art, mut batch)
+    if opacity != 1.0f32 { for at in from_..batch.now.quads.len() {
+        let alpha = batch.now.quads[at].color[3] * opacity
+        batch.now.quads[at].color[3] = alpha
+    } }
+    batch.at_layer(base)
+    done is .Ok(_)
+}

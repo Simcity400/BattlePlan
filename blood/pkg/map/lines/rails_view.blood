@@ -1,0 +1,346 @@
+/// The railways as one view draws them. `LinesView` calls all of it in the right order; `open` and `bridges` are for others.
+///
+/// All strips are one draw: a list names the vertices of province after province, with a break between them. A province keeps its place
+/// among the vertices and in the list while its strips fit there, so that an hour only writes those that differ.
+namespace map.lines
+
+/// Where a province's strips lie: their first vertex, how many there are and how many fit, and where their numbers begin in the list.
+@derive(Copy, Eq)
+priv struct PlacedRun {
+    province: u32
+    stamp: u64
+    first: u32
+    len: u32
+    room: u32
+    listed: u32
+}
+
+/// Words on their way to a buffer: where they go, and where they lie in `RailsView.staged`.
+@derive(Copy)
+priv struct Staged { to_list: bool, at: u32, first: u32, count: u32 }
+
+pub struct RailsView {
+    /// The bridges, for `ModelsView.add` with `Rails.library` and `Rails.art` (kind `.Unchanged`).
+    pub bridges: map.models.Crowd = map.models.Crowd {}
+    /// Why the pass is left out, in the Rust app's words.
+    pub refusals: Vec<map.base.Refusal> = []
+    pub notes: Vec<str> = []
+    /// One, or none when the pass was refused.
+    tied: Vec<map.base.Tied> = []
+    moves: map.base.Moves = map.base.NEVER_MOVES
+    reads_borders: bool = false
+    stencil: u32 = 0
+    vertices: map.base.Growing = map.base.Growing { label: "native rail strips", usage: wgpu.BufferUsage.VERTEX }
+    /// The numbers of the draw, then those of the vertices.
+    list: map.base.Growing
+    /// By province, rising, and room for the next hour's.
+    runs: Vec<PlacedRun> = []
+    next: Vec<PlacedRun> = []
+    /// Places among the vertices that nobody uses: how many fit, and the first.
+    free: Vec<(u32, u32)> = []
+    /// How many vertices are used or free, and how long the list is.
+    end: u32 = 0
+    listed: u32 = 0
+    /// How many bytes both buffers must hold.
+    vertex_bytes: u64 = 0
+    list_bytes: u64 = 0
+    staged: map.base.Words = map.base.Words {}
+    spans: Vec<Staged> = []
+    /// Whether what is staged was handed to a picture. It stays until the next hour, in case that picture never came to the card.
+    is_sent: bool = false
+    held_bridges: Vec<Bridge> = []
+    placed: Vec<map.models.Placed> = []
+    is_shown: bool = false
+    block: u32 = 0
+}
+
+priv const RUN_WORDS: u32 = 6
+/// Ends a strip in the list.
+priv const BREAK: u32 = 0xffffffff
+/// Strips get a little more room than they need, so that they can grow in their place.
+priv const ROOM_STEP: u32 = 16
+priv const LEAST_VERTEX_BYTES: u64 = 262144
+priv const LEAST_LIST_BYTES: u64 = 65536
+
+priv const RAIL_SLOTS: [map.ground.Shown; 16] = [
+    .Own(0), .Nothing, .Nothing, .Nothing, .Paint(.Lean1), .Paint(.Lean2), .Stripes, .Paint(.Slopes)
+    .SnowMud, .Paint(.CityLights), .LightPlaces, .LightData, .First, .Second, .Paint(.Reflection), .Shadow
+]
+
+/// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
+pub fn RailsView.open(rails: Rails, relief: map.world.Relief, opening: map.ground.Opening) -> RailsView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = RailsView { list: map.base.Growing { label: "native rail strip indices", usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT } }
+    let made = try opening.shaders.with_fall_back(rails.effect, opening.basis.layers()) { effect => try made_rails(rails, relief, opening, effect) }
+    match move made {
+        .Ok(own) => {
+            view_.moves = own.moves
+            view_.reads_borders = own.reads_borders
+            view_.stencil = own.stencil
+            if own.by_texel is .Some(line) { view_.notes.push(line.clone()) }
+            view_.tied.push(own.tied)
+        }
+        .Err(fault) => view_.refusals.push(map.base.Refusal { pass: "railways", why: "Map shader railways: 1 refused pass: ${fault.why}" })
+    }
+    view_
+}
+
+priv fn made_rails(rails: Rails, relief: map.world.Relief, opening: map.ground.Opening, effect: shade.Effect) -> OpenedSurface needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(place) = effect.place("railroad") else { fail shade.ShaderFault { why: "railroad absent; retained program unavailable" } }
+    let (compiled, state) = map.ground.technique_of(opening, effect, "railroad")?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        if input.kind == .Real && input.semantic is "POSITION" | "POSITION0" {
+            attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset: 0, location: input.location })
+        } else if input.kind == .Real && input.components <= 2 && input.semantic is "TEXCOORD" | "TEXCOORD0" {
+            attributes.push(wgpu.VertexAttribute { format: .Float32x2, offset: 16, location: input.location })
+        } else {
+            fail shade.ShaderFault { why: "native vertex stream cannot supply ${map.base.told_input(input)}" }
+        }
+    }
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let raster = effect.program.rasterizer(technique)
+    let (front_face, cull) = shade.faces_of(raster)?
+    let (depth, stencil) = shade.depth_of(effect.program.depth_stencil(technique), raster, map.base.DEPTH_FORMAT)
+    let ask = shade.PassAsk {
+        streams: [wgpu.VertexStream { stride: 24, attributes }], topology: .TriangleStrip, strip_index: .Uint32, front_face, cull, depth: .Some(depth), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
+    }
+    // The frame's constants, the way to the picture of shadows with the clock and how strongly they show, and what the borders leave behind.
+    let known = [
+        map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 80, ranges: [shade.ByteRange { start: 0, end: 72 }] }
+        map.base.Known { register: 2, held: 32, ranges: [shade.ByteRange { start: 0, end: 24 }] }
+    ]
+    let moves = map.base.moves_of(compiled, .Some([1, 64]), .None)
+    let by_texel = map.ground.shadow_by_texel(compiled, SURFACE_SHADOW, "railroad", "railways")
+    let reads_borders = reads_behind_borders(compiled)
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, map.base.ALL_FILLED, map.ground.cubes_in(RAIL_SLOTS, relief), known, map.ground.formats_of(RAIL_SLOTS, relief, [rails.picture[0].format]))?
+    OpenedSurface { tied, moves, by_texel, reads_borders, stencil }
+}
+
+fn RailsView.untie(mut view_: RailsView) needs { wgpu.Gpu } { for tied in mut view_.tied { tied.untie() } }
+
+pub fn RailsView.release(mut view_: RailsView) needs { wgpu.Gpu } {
+    for tied in mut view_.tied { tied.release() }
+    view_.vertices.release()
+    view_.list.release()
+}
+
+/// Takes another hour's strips, and gives those provinces another place among the vertices whose strips differ.
+fn RailsView.take(mut view_: RailsView, rails: Rails, strips: RailStrips) -> bool {
+    let changed = view_.take_strips(strips)
+    if view_.held_bridges.view_of() == strips.bridges() { return changed }
+    view_.held_bridges.clear()
+    view_.placed.clear()
+    for own in strips.bridges() {
+        view_.held_bridges.push(own)
+        let model = rails.bridge_models[if own.kind == .Large { 1u64 } else { 0u64 }]
+        if model is .Some(at) { view_.placed.push(map.models.Placed { model: at, instance: map.models.Instance { position: own.position, rotation: own.rotation, scale: 1.0f32 } }) }
+    }
+    view_.bridges.place(rails.library, view_.placed, 64.0f32)
+    true
+}
+
+priv fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips) -> bool {
+    if view_.stands_for(strips) { return false }
+    if view_.is_sent {
+        view_.staged.clear()
+        view_.spans.clear()
+        view_.is_sent = false
+    }
+    // Provinces whose railway is gone, or whose strips no longer fit, give their place back first.
+    let at: u64 = 0
+    for run in strips.runs {
+        if run.vertices.is_empty() { continue }
+        while at < view_.runs.len() && view_.runs[at].province < run.province {
+            view_.give_back(at)
+            at += 1
+        }
+        if at < view_.runs.len() && view_.runs[at].province == run.province {
+            if view_.runs[at].room.to_u64() < run.vertices.len() { view_.give_back(at) }
+            at += 1
+        }
+    }
+    while at < view_.runs.len() {
+        view_.give_back(at)
+        at += 1
+    }
+    view_.next.clear()
+    let listed: u32 = 0
+    at = 0
+    for run in strips.runs {
+        if run.vertices.is_empty() { continue }
+        while at < view_.runs.len() && view_.runs[at].province < run.province { at += 1 }
+        let len = run.vertices.len().to_u32()
+        let own = PlacedRun { province: run.province, stamp: run.stamp, first: 0, len, room: 0, listed: BREAK }
+        let is_same = false
+        if at < view_.runs.len() && view_.runs[at].province == run.province && view_.runs[at].room >= len {
+            is_same = view_.runs[at].stamp == run.stamp && view_.runs[at].len == len
+            own = PlacedRun { stamp: run.stamp, len, ..view_.runs[at] }
+        } else {
+            let (first, room) = view_.find_room((len + ROOM_STEP - 1) / ROOM_STEP * ROOM_STEP)
+            own.first = first
+            own.room = room
+        }
+        if !is_same { view_.stage_vertices(own.first, run.vertices) }
+        // The numbers stay where the place in the list, the place among the vertices and their count do.
+        let stays = at < view_.runs.len() && view_.runs[at].province == run.province && own.listed == listed && view_.runs[at].len == len
+        own.listed = listed
+        if !stays { view_.stage_numbers(own) }
+        view_.next.push(own)
+        listed += own.room + 1
+    }
+    std.mem.swap(mut view_.runs, mut view_.next)
+    view_.listed = listed
+    let (vertex_bytes, list_bytes) = (map.base.grown(view_.end.to_u64() * RUN_WORDS.to_u64() * 4, LEAST_VERTEX_BYTES), map.base.grown((listed.to_u64() + DRAW_WORDS) * 4, LEAST_LIST_BYTES))
+    if vertex_bytes > view_.vertex_bytes || list_bytes > view_.list_bytes {
+        // A larger buffer begins empty.
+        view_.vertex_bytes = std.num.max(view_.vertex_bytes, vertex_bytes)
+        view_.list_bytes = std.num.max(view_.list_bytes, list_bytes)
+        view_.stage_all(strips)
+    }
+    view_.stage_draw()
+    true
+}
+
+/// Whether every province's strips are those that lie on the card already.
+priv fn RailsView.stands_for(view_: RailsView, strips: RailStrips) -> bool {
+    if view_.vertex_bytes == 0 { return false }
+    let at: u64 = 0
+    for run in strips.runs {
+        if run.vertices.is_empty() { continue }
+        if at == view_.runs.len() || view_.runs[at].province != run.province || view_.runs[at].stamp != run.stamp || view_.runs[at].len.to_u64() != run.vertices.len() { return false }
+        at += 1
+    }
+    at == view_.runs.len()
+}
+
+/// Frees the place of the run at `at`, which has none from then on.
+priv fn RailsView.give_back(mut view_: RailsView, at: u64) {
+    let run = view_.runs[at]
+    if run.room > 0 { view_.free.push((run.room, run.first)) }
+    view_.runs[at].room = 0
+}
+
+/// The tightest free place that holds `len` vertices, or a new one behind all others: its first vertex and how many fit.
+priv fn RailsView.find_room(mut view_: RailsView, len: u32) -> (u32, u32) {
+    let best: Option<u64> = .None
+    for at in 0..view_.free.len() {
+        if view_.free[at].0 < len { continue }
+        if best is .Some(held) && view_.free[held] <= view_.free[at] { continue }
+        best = .Some(at)
+    }
+    let .Some(at) = best else {
+        let first = view_.end
+        view_.end += len
+        return (first, len)
+    }
+    let (room, first) = view_.free[at]
+    let last = view_.free[view_.free.len() - 1]
+    view_.free[at] = last
+    view_.free.truncate(view_.free.len() - 1)
+    if room - len < 64 { return (first, room) }
+    view_.free.push((room - len, first + len))
+    (first, len)
+}
+
+priv fn RailsView.stage(mut view_: RailsView, to_list: bool, at: u32, count: u32) -> u64 {
+    let first = view_.staged.set_aside(count.to_u64())
+    view_.spans.push(Staged { to_list, at, first: first.to_u32(), count })
+    first
+}
+
+priv fn RailsView.stage_vertices(mut view_: RailsView, first: u32, vertices: Vec<[f32; 6]>) {
+    let place = view_.stage(false, first * RUN_WORDS, vertices.len().to_u32() * RUN_WORDS)
+    for own in vertices {
+        for at in 0u64..6 { view_.staged.room[place + at] = own[at].to_bits() }
+        place += 6
+    }
+}
+
+/// The numbers of a province's vertices, and breaks behind them as far as its room goes.
+priv fn RailsView.stage_numbers(mut view_: RailsView, run: PlacedRun) {
+    let place = view_.stage(true, run.listed + DRAW_WORDS.to_u32(), run.room + 1)
+    for at in 0u32..run.room + 1 { view_.staged.room[place + at.to_u64()] = if at < run.len { run.first + at } else { BREAK } }
+}
+
+/// The five numbers of the draw.
+priv fn RailsView.stage_draw(mut view_: RailsView) {
+    let place = view_.stage(true, 0, DRAW_WORDS.to_u32())
+    let draw: [u32; 5] = [view_.listed, 1, DRAW_WORDS.to_u32(), 0, 0]
+    for at in 0u64..5 { view_.staged.room[place + at] = draw[at] }
+}
+
+priv fn RailsView.stage_all(mut view_: RailsView, strips: RailStrips) {
+    view_.staged.clear()
+    view_.spans.clear()
+    let at: u64 = 0
+    for run in strips.runs {
+        if run.vertices.is_empty() { continue }
+        let own = view_.runs[at]
+        view_.stage_vertices(own.first, run.vertices)
+        view_.stage_numbers(own)
+        at += 1
+    }
+}
+
+fn RailsView.prepare(mut view_: RailsView, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let changed = false
+    if view_.vertex_bytes > 0 {
+        if view_.vertices.fit(card, view_.vertex_bytes, LEAST_VERTEX_BYTES)? { changed = true }
+        if view_.list.fit(card, view_.list_bytes, LEAST_LIST_BYTES)? { changed = true }
+        if !view_.is_sent {
+            for own in view_.spans {
+                let to = if own.to_list { view_.list.buffer() } else { view_.vertices.buffer() }
+                writes.put(to, own.at.to_u64() * 4, view_.staged.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()])
+            }
+            view_.is_sent = true
+        }
+    }
+    let is_shown = given.graphics.rails() && given.rail_alpha >= LEAST_ALPHA && !view_.runs.is_empty() && !view_.tied.is_empty()
+    let block = view_.block
+    if is_shown {
+        block = put_surface_block(mut constants, given.seen.shadows, given.time, given.rail_alpha)
+        for tied in view_.tied { constants.keep_behind(tied.widest_block()) }
+    }
+    if is_shown != view_.is_shown || block != view_.block { changed = true }
+    view_.is_shown = is_shown
+    view_.block = block
+    changed
+}
+
+fn RailsView.bind(mut view_: RailsView, rails: Rails, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if !view_.is_shown { return false }
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let own = map.ground.Own { pictures: [rails.picture[0].view_, none, none, none, none] }
+    let changed = false
+    for tied in mut view_.tied {
+        if tied.bind_constants(card, constants.at_card(), .None)? { changed = true }
+        if tied.bind_pictures(card, 0, map.ground.views_of(RAIL_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+    }
+    changed
+}
+
+fn RailsView.draw(view_: RailsView, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if !view_.is_shown || !has_behind(constants, view_.reads_borders) { return }
+    for tied in view_.tied {
+        tied.begin(mut pass)
+        tied.set_pictures(mut pass, 0)
+        tied.set_constants(mut pass, [constants.frame(copy), view_.block, constants.behind_borders, 0], 0)
+        pass.set_stencil(view_.stencil)
+        pass.set_vertex(0, view_.vertices.buffer().whole())
+        pass.set_index(view_.list.buffer().whole(), .Uint32)
+        pass.draw_indexed_indirect(view_.list.buffer(), 0)
+        // Whoever draws behind it in the same pass expects it as a pass begins.
+        if view_.stencil != 0 { pass.set_stencil(0) }
+    }
+}
+
+fn RailsView.motion(view_: RailsView, fog: bool) -> map.base.Motion { if view_.is_shown { view_.moves.live(fog).or(view_.moves.sampling(view_.reads_borders)) } else { .Still } }
+
+/// Why the railways are left out of a picture although their pass is there.
+pub fn RailsView.refusal(view_: RailsView, constants: map.base.Constants) -> Option<str> {
+    if view_.is_shown && !has_behind(constants, view_.reads_borders) { .Some("Map shader railways: 1 refused pass: native pixel constant buffer b2 reads unavailable bytes 16..24 (physical size 16)") } else { .None }
+}
+
+/// What was handed to the last picture never reached the card: the next one takes it again.
+fn RailsView.lost(mut view_: RailsView) { view_.is_sent = false }

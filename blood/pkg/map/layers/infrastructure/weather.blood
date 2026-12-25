@@ -1,0 +1,48 @@
+/// The weather layer: which strategic region has rain, snow or a storm. What falls there is the view's (`map.ground.WeatherShown`).
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Weather {
+    /// For `WeatherShown.take`. Regions rise, and one without such weather is not among them. `line` is always 0: a layer does not know on
+    /// which line its hour lies, so `jumps` has to say when that is another one.
+    pub hour: map.ground.WeatherHour = map.ground.WeatherHour {}
+    priv rows: Vec<u32> = []
+    priv flags: Vec<i64> = []
+    /// By row the kind of weather, or `NO_WEATHER`.
+    priv kinds: Vec<u32> = []
+}
+
+/// The kinds in the order of `content.weather.EFFECT_KINDS`: of several the first counts.
+priv const KINDS: [map.hour.NumberColumn; 5] = [
+    map.hour.number(.WeatherRegions, "light_rain"), map.hour.number(.WeatherRegions, "heavy_rain"), map.hour.number(.WeatherRegions, "snow")
+    map.hour.number(.WeatherRegions, "blizzard"), map.hour.number(.WeatherRegions, "sandstorm")
+]
+
+priv const NO_WEATHER: u32 = 0xffff_ffff
+
+pub fn Weather.nothing() -> Weather { Weather {} }
+
+/// Not refused where the table is not recorded: no region has weather then, as in the Rust app.
+///
+/// A frame: five flags for each region. Its result names the hour, so it is built at every one.
+pub fn Weather.build(mut out: Weather, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.hour.hour = given.hour.hour() ?? 0
+    out.hour.kinds.clear()
+    if !(given.hour.seen(.WeatherRegions)? is .Complete | .Truncated { .. }) { return }
+    let regions = given.hour.known(.WeatherRegions)?
+    let rows = regions.there(mut out.rows)
+    map.reads.fill(mut out.kinds, rows.len(), NO_WEATHER)
+    for kind in 0..KINDS.len() { mark_kind(regions.numbers(KINDS[kind])?.of_rows(rows, 0, mut out.flags), kind.to_u32(), mut out.kinds) }
+    for at in 0..rows.len() { if out.kinds[at] != NO_WEATHER { out.hour.kinds.push((regions.key(rows[at].to_u64()).low.to_u32(), out.kinds[at])) } }
+    put_in_order(mut out.hour.kinds)
+}
+
+/// Gives this kind to each row that has its flag and no kind before it.
+fn mark_kind(flags: [i64], kind: u32, mut kinds: Vec<u32>) { for at in 0..flags.len() { if flags[at] != 0 && kinds[at] == NO_WEATHER { kinds[at] = kind } } }
+
+/// Regions stand in the table by their numbers, but for one that came later than the others.
+fn put_in_order(mut kinds: Vec<(u32, u32)>) {
+    let rises = true
+    for at in 1..std.num.max(kinds.len(), 1) { if kinds[at].0 < kinds[at - 1].0 { rises = false } }
+    if !rises { kinds.sort_by { a, b => a.0.cmp(b.0) } }
+}

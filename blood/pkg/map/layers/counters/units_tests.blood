@@ -1,0 +1,268 @@
+/// Divisions, railway guns and battles of an hour that is made by hand. The expected answers are read off the Rust code.
+namespace map.layers.counters
+
+/// Three divisions in the province 10, one in 11, and one that belongs to nobody we know. The division 51 fights in the battle 70.
+priv fn with_divisions(mut hand: HandHour) {
+    hand.three_countries()
+    hand.table(.FactionMembers, [])
+    hand.numbers(.FactionMembers, "faction", [])
+    hand.table(.SentVolunteers, [])
+    hand.numbers(.SentVolunteers, "division", [])
+    hand.table(.Divisions, [50, 51, 52, 53, 54])
+    for field in ["roster_owner", "logical_owner"] { hand.numbers(.Divisions, field, [7, 7, 9, 7, 5]) }
+    hand.all(.Divisions, "expeditionary_owner", 0)
+    hand.numbers(.Divisions, "province", [10, 10, 10, 11, 10])
+    hand.numbers(.Divisions, "template", [900, 900, 901, 900, 900])
+    hand.numbers(.Divisions, "hit_points", [2, 4, 4, 4, 4])
+    hand.numbers(.Divisions, "organisation", [1, 2, 4, 4, 4])
+    hand.numbers(.Divisions, "orders_group", [600, 0, 0, 0, 0])
+    hand.table(.ProvinceUnitOrder, [10, 11])
+    hand.bytes(.ProvinceUnitOrder, "mixed", [eight_bytes([51, 50, 52, 54, 80, 81]), eight_bytes([53])])
+}
+
+/// The ways of 50, 51 and 52: none of them goes anywhere.
+priv fn with_movement(mut hand: HandHour, references: Vec<Vec<u8>>) {
+    hand.table(.DivisionMovement, [50, 51, 52])
+    for field in ["target", "naval_transfer", "path_total", "alternate_total", "retreat", "strategic_redeployment"] { hand.all(.DivisionMovement, field, 0) }
+    hand.numbers(.DivisionMovement, "combat_count", [0, 1, 1])
+    hand.numbers(.DivisionMovement, "combat_role", [0, 2, 2])
+    hand.numbers(.DivisionMovement, "combat_province", [0, 10, 10])
+    hand.numbers(.DivisionMovement, "map_entity", [1, 1, 1])
+    hand.unread(.DivisionMovement, "fuel", false)
+    for field in ["path", "alternate_path"] { hand.bytes(.DivisionMovement, field, [four_bytes([]), four_bytes([]), four_bytes([])]) }
+    hand.unread(.DivisionMovement, "strategic_action", true)
+    if references.is_empty() { hand.unread(.DivisionMovement, "combat_references", true) } else { hand.bytes(.DivisionMovement, "combat_references", references.clone()) }
+}
+
+/// The battle 70, in which 52 attacks 51.
+priv fn with_battle(mut hand: HandHour, attacker: u32) {
+    hand.table(.LandCombats, [70])
+    hand.numbers(.LandCombats, "province", [10])
+    hand.bytes(.LandCombats, "attackers", [eight_bytes([52])])
+    hand.bytes(.LandCombats, "defenders", [eight_bytes([51])])
+    hand.table(.LandCombatSides, [70])
+    hand.bytes(.LandCombatSides, "attacker_primary", [four_bytes([attacker])])
+}
+
+/// Everything is seen, and we look from the slot 1.
+priv fn eyes() -> map.reads.Vision {
+    let vision = map.reads.Vision.nothing()
+    vision.seen.ours = 1
+    vision.sides = [0, 1]
+    vision
+}
+
+priv fn stands_of(hand: HandHour) -> Relations fails { map.hour.Withheld } {
+    let viewer = map.reads.Viewer.nothing()
+    viewer.read(hand.look(), .Recorded, false)?
+    let made = Relations.nothing()
+    made.read(hand.look(), viewer)
+    made
+}
+
+test "the divisions in view, by where they stand" {
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    with_movement(mut hand, [])
+    with_battle(mut hand, 9)
+    hand.table(.DivisionStatus, [50])
+    for (field, value) in [("entrenchment", 3i64), ("entrenchment_cap", 5), ("supply_ratio", 80), ("attrition_value", 5), ("attrition_threshold", 2), ("exercising", 0), ("has_order", 1), ("invalid_orders", 0), ("strength_factor", 100_000)] { hand.all(.DivisionStatus, field, value) }
+    hand.unread(.DivisionStatus, "supply_ratio_exact", false)
+    hand.table(.DivisionPanelStats, [50])
+    hand.all(.DivisionPanelStats, "status_maxima[0]", 4)
+    hand.all(.DivisionPanelStats, "status_maxima[1]", 2)
+    hand.unread(.DivisionPanelStats, "panel_stats[0]", false)
+    hand.unread(.DivisionPanelStats, "panel_stats[1]", false)
+    hand.table(.ArmyIconInputs, [50])
+    hand.all(.ArmyIconInputs, "separate_counter", 1)
+    hand.all(.ArmyIconInputs, "alternate_template", 0)
+    hand.table(.OrdersGroups, [600, 601])
+    hand.numbers(.OrdersGroups, "parent", [601, 0])
+    hand.numbers(.OrdersGroups, "is_army_group", [0, 1])
+    // A group without a leader has no headquarters.
+    hand.numbers(.OrdersGroups, "leader", [33, 0])
+    hand.numbers(.OrdersGroups, "hq_provider", [50, 51])
+    hand.table(.OrdersGroupCounterInputs, [600])
+    hand.numbers(.OrdersGroupCounterInputs, "withdrawing", [1])
+    hand.done()?
+    let (relations, vision) = (stands_of(hand)?, eyes())
+    let made = Counters.nothing()
+    // Twice, because everything it holds is used again.
+    for _ in 0..2 {
+        made.read(hand.look(), relations, vision, .None, .None, { _ => true }, { province => province == 10 })?
+        assert made.stacks.len() == 2 && made.members.len() == 3 && made.providers == [50]
+        let (standing_, fighting) = (made.stacks[0], made.stacks[1])
+        assert standing_.province == 10 && standing_.kind == map.base.STANDSTILL && fighting.kind == map.base.DEFENDING
+        // Without the ways of units their part in a battle decides alone: 51 and 52 stand where defenders do, in the order of the province's list.
+        let (members, fighters) = (made.members_of(standing_), made.members_of(fighting))
+        assert members.len() == 1 && members[0].id == 50 && members[0].ordinal == 1
+        assert fighters.len() == 2 && fighters[0].id == 51 && fighters[0].ordinal == 0 && fighters[1].id == 52 && fighters[1].ordinal == 2
+        let own = members[0]
+        assert own.owner == 1 && own.logical == .Some(1) && own.flag_owner == 1 && own.shares == .Some(true) && own.side == .Some(.Friend) && own.template == 900 && own.alternate_template == 900
+        assert own.separate && own.hq && own.bars && own.status_recorded && own.hp == 50_000 && own.org == 50_000
+        assert own.group_parent == .Some(601) && own.withdrawing == .Some(true) && own.commander == .Some(.Some(33)) && own.action()? == map.reads.counters.HOLDING
+        // Nobody recorded the orders of its group.
+        assert own.parent_branch is .None && own.defending_area is .None
+        let signs = made.signs_of(standing_)
+        assert signs[0].supply_ratio == .Interval([80_000, 80_999]) || signs[0].supply_ratio == .Exact(80_000)
+        assert signs[0].attrition && signs[0].entrenchment == 3 && signs[0].exercising == .Some(false) && signs[0].has_order == .Some(true) && signs[0].grouped && signs[0].own && signs[0].naval_transfer == .Some(false)
+        let (other, others) = (fighters[1], made.signs_of(fighting))
+        assert other.owner == 2 && other.shares == .Some(false) && other.side == .Some(.Enemy) && !other.status_recorded && !other.bars && other.hp == 0 && !other.separate && other.commander == .Some(.None) && other.parent_branch == .Some(false)
+        assert (try other.action()) is .Err(.NoDivision) && others[1].supply_ratio == .Missing && others[1].exercising is .None && !others[1].own
+        // The battle that names it says that somebody else attacks.
+        let defender = fighters[0]
+        assert defender.id == 51 && defender.ordinal == 0 && defender.action()? == 2 && made.route_of(defender) is .Some(route) && route.combat_count == 1 && route.path.is_empty()
+        assert made.stack_of(52) == .Some(fighting) && made.stack_of(53) is .None && made.stack_at(10, map.base.DEFENDING) == .Some(fighting) && made.stack_at(10, 3) is .None && made.stacks_in(11).is_empty() && made.stacks_in(10).len() == 2
+    }
+    // Another part of the map.
+    made.read(hand.look(), relations, vision, .None, .None, { _ => true }, { province => province == 11 })?
+    assert made.stacks.len() == 1 && made.members[0].id == 53 && made.route_of(made.members[0]) is .None && (try made.members[0].action()) is .Err(.NoDivision)
+}
+
+test "what the recorder read with a division says whether it attacks" {
+    let fights = record.tables.base.UnitCombatReferences { sample_hour: .Host, entries: [record.tables.base.UnitCombatReference { combat: 70, kind: 0 }] }
+    let nothing = laid<record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>>(.Value(.None))?
+    let told = laid<record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>>(.Value(.Some(fights)))?
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    with_movement(mut hand, [nothing.clone(), told.clone(), nothing.clone()])
+    with_battle(mut hand, 7)
+    hand.done()?
+    let made = Counters.nothing()
+    made.read(hand.look(), stands_of(hand)?, eyes(), .None, .None, { _ => true }, { province => province == 10 })?
+    let .Some(stack) = made.stack_of(51) else { assert false; return }
+    assert made.members_of(stack)[0].action()? == 5
+    // A battle that is missing leaves the question open.
+    let other = HandHour.new()
+    with_divisions(mut other)
+    with_movement(mut other, [nothing.clone(), told.clone(), nothing.clone()])
+    other.done()?
+    made.read(other.look(), stands_of(other)?, eyes(), .None, .None, { _ => true }, { province => province == 10 })?
+    let .Some(again) = made.stack_of(51) else { assert false; return }
+    assert (try made.members_of(again)[0].action()) is .Err(.Attackers)
+}
+
+test "without every country the counters refuse" {
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    hand.done()?
+    let relations = stands_of(hand)?
+    let bare = HandHour.new()
+    bare.table(.CountryLinks, [])
+    bare.done()?
+    let made = Counters.nothing()
+    let read = try made.read(bare.look(), relations, eyes(), .None, .None, { _ => true }, { _ => true })
+    assert read is .Err(refused) && refused.why == "Countries is not read by the map's layers here; the counters need every country link and country"
+}
+
+/// Two guns in the province 10: ours, and one of a kind that the files do not have.
+priv fn with_guns(mut hand: HandHour) fails { record.Invalid } {
+    hand.table(.LexicalTokens, [300, 301])
+    hand.bytes(.LexicalTokens, "literal", [word("Railway_Gun"), word("odd")])
+    hand.table(.RailwayGunCounterInputs, [80, 81])
+    for field in ["roster_owner", "logical_owner"] { hand.numbers(.RailwayGunCounterInputs, field, [7, 9]) }
+    for field in ["expeditionary_owner", "naval_transfer", "transfer_action_status", "exiled", "retreat", "strategic_redeployment", "reference_entry_count", "target", "combat_role", "combat_province", "combat_count", "attacking"] { hand.all(.RailwayGunCounterInputs, field, 0) }
+    hand.all(.RailwayGunCounterInputs, "province", 10)
+    hand.numbers(.RailwayGunCounterInputs, "assignee_group", [600, 0])
+    hand.numbers(.RailwayGunCounterInputs, "subunit_token", [300, 301])
+    hand.all(.RailwayGunCounterInputs, "current_strength", 50)
+    hand.all(.RailwayGunCounterInputs, "maximum_strength", 100)
+    hand.all(.RailwayGunCounterInputs, "received_supply_ratio", 70_000)
+    let level = laid<Option<i16>>(.Some(2))?
+    hand.bytes(.RailwayGunCounterInputs, "railway_building_level", [level.clone(), level])
+    for field in ["ordinary_path", "alternate_path"] { hand.bytes(.RailwayGunCounterInputs, field, [four_bytes([]), four_bytes([])]) }
+    hand.unread(.RailwayGunCounterInputs, "eta", true)
+}
+
+test "railway guns" {
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    with_guns(mut hand)?
+    hand.table(.RailCooldowns, [10])
+    hand.numbers(.RailCooldowns, "cooldown_ticks", [0])
+    hand.numbers(.RailCooldowns, "selection_hour", [150])
+    hand.bytes(.RailCooldowns, "selection", [laid<record.rows.Recorded<Option<record.tables.base.RailwaySelectionInputs>>>(.Value(.Some(record.tables.base.RailwaySelectionInputs { levels: .None, pair_count: .Some(2), building_level: .None })))?])
+    hand.done()?
+    let (relations, vision) = (stands_of(hand)?, eyes())
+    let tokens: Result<content.tables.table_access.TokenKeys, str> = .Ok(content.tables.table_access.TokenKeys.new(["railway_gun"]))
+    let made = GunCounters.nothing()
+    let whole = hand.look()
+    let (named, asked) = (hand.chosen(GunCounters.reads()), map.hour.Asked.nothing())
+    for _ in 0..2 {
+        made.read(whole.read_by(named, asked), relations, vision, .None, tokens, { _ => true }, { _ => true })?
+        assert made.is_complete && made.recorded == 2 && made.guns.len() == 1 && made.unnamed == 1
+        let gun = made.guns[0]
+        assert gun.id == 80 && gun.ordinal == 4 && gun.kind == map.base.CounterClass.RailwayGun.standstill(true) && gun.own && gun.orders_group == 600 && gun.hp == 50_000 && gun.supply_ratio == 70_000
+        assert made.name_of(gun) == "railway_gun" && gun.action()? == map.reads.counters.HOLDING && gun.stacking_sign == map.reads.counters.HOLDING && gun.is_misplaced == .Some(false) && gun.placed_kind is .None && !gun.is_unplaced
+        assert made.refusals() == ["railway gun sub-unit: sub-unit odd is not authored"]
+    }
+    let none: Result<content.tables.table_access.TokenKeys, str> = .Err("no units")
+    let blind = GunCounters.nothing()
+    blind.read(hand.look(), relations, vision, .None, none, { _ => true }, { _ => true })?
+    assert blind.guns.is_empty() && blind.unnamed == 2 && blind.refusals() == ["railway gun sub-unit: sub-units unavailable: no units"]
+}
+
+test "guns of a table that lacks some are not shown" {
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    with_guns(mut hand)?
+    hand.tables[hand.tables.len() - 1].missing = 3
+    hand.done()?
+    let tokens: Result<content.tables.table_access.TokenKeys, str> = .Ok(content.tables.table_access.TokenKeys.new([]))
+    let made = GunCounters.nothing()
+    made.read(hand.look(), stands_of(hand)?, eyes(), .None, tokens, { _ => true }, { _ => true })?
+    assert made.guns.is_empty() && !made.is_complete && made.recorded == 2 && made.refusals().is_empty()
+}
+
+priv const TEST_RULES: map.counters.base.LandBattleRules = map.counters.base.LandBattleRules {
+    colours: [[0.0f32, 1.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 0.0f32, 1.0f32]], scores: map.reads.combat.ScoreDefines { avoid_with_defence: 90_000, avoid_without_defence: 60_000, organisation_die: 4 }
+}
+
+test "the icons of battles" {
+    let hand = HandHour.new()
+    with_divisions(mut hand)
+    with_movement(mut hand, [])
+    // 70 is ours to defend, 71 is between two others, and 72 lacks its row of sides.
+    hand.table(.LandCombats, [70, 71, 72])
+    hand.numbers(.LandCombats, "province", [10, 10, 10])
+    hand.bytes(.LandCombats, "attackers", [eight_bytes([52]), eight_bytes([52]), eight_bytes([])])
+    hand.bytes(.LandCombats, "defenders", [eight_bytes([51]), eight_bytes([]), eight_bytes([])])
+    hand.table(.LandCombatSides, [70, 71])
+    hand.numbers(.LandCombatSides, "indicator", [1, 0])
+    hand.bytes(.LandCombatSides, "flags", [laid<[u32; 2]>([0x800, 0])?, laid<[u32; 2]>([0, 0])?])
+    hand.bytes(.LandCombatSides, "attacker_primary", [four_bytes([9]), four_bytes([4])])
+    hand.bytes(.LandCombatSides, "attacker_secondary", [four_bytes([]), four_bytes([])])
+    hand.bytes(.LandCombatSides, "defender_primary", [four_bytes([7]), four_bytes([9])])
+    hand.bytes(.LandCombatSides, "defender_secondary", [four_bytes([]), four_bytes([])])
+    hand.done()?
+    let viewer = map.reads.Viewer.nothing()
+    viewer.read(hand.look(), .Recorded, false)?
+    let engagements = map.reads.Engagements.nothing()
+    engagements.read(hand.look(), viewer, .None)?
+    let made = LandMarkers.nothing()
+    made.read(hand.look(), engagements, eyes(), viewer, TEST_RULES, .None, { _ => true }, { province => province == 10 })?
+    assert made.markers.len() == 2 && made.battles == [70, 71, 72]
+    let own = made.markers[0]
+    assert own.id == 70 && own.seen && own.attacker == .Some((10u32, map.base.DEFENDING)) && own.frame == .Some(1) && own.bombardment && own.tint is .None
+    // 52 has 40,000 of organisation left and 51 has 20,000. We defend, so what is shown is our share.
+    let share = record.derive.combat.land_progress([52], [51], { division => if division == 52 { .Some(40_000) } else { .Some(20_000) } })
+    assert share is .Ok(theirs) && own.progress == .Some((100_000 - theirs) * 100)
+    let far = made.markers[1]
+    assert far.id == 71 && !far.seen && far.progress is .None && far.tint == .Some([1.0f32, 1.0f32, 1.0f32, 1.0f32]) && far.frame is .None && !far.bombardment
+    let gaps = made.told_gaps(hand.look())
+    assert gaps.len() == 2 && gaps[0].0 == "icon omitted (it exists only while both sides' country lists are non-empty): the LandCombatSides table has no row for the combat" && gaps[0].1 == [72]
+    assert gaps[1].0 == "plate and wedge omitted (survival estimate): the LandCombatDetails table is unavailable (not read), so the combat is unknown" && gaps[1].1 == [70]
+    let limits = made.told_limits(hand.look())
+    assert limits.len() == 2 && limits[0].1 == [70, 71, 72] && limits[1].1 == [71] && limits[1].0.starts_with("frame index not from history")
+    // Nothing of it in another part of the map.
+    made.read(hand.look(), engagements, eyes(), viewer, TEST_RULES, .None, { _ => true }, { _ => false })?
+    assert made.markers.is_empty() && made.told_gaps(hand.look()).is_empty() && made.told_limits(hand.look()).is_empty()
+}
+
+test "layers that are not there lend nothing" {
+    let hand = HandHour.new()
+    hand.done()?
+    let layers = map.layers.run.Layers.nothing()
+    let made = Made.of(layers, hand.look())
+    assert made.counters is .None && made.viewer is .None && made.geography is .None && made.versions == [0u64; 14]
+}

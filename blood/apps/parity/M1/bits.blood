@@ -1,0 +1,48 @@
+/// Numbers as the bytes that both sides write, and the cases as both sides read them.
+namespace parity_m1
+
+struct Bits { bytes: std.bytes.Bytes }
+fn Bits.new() -> Bits { Bits { bytes: std.bytes.Bytes.new() } }
+fn Bits.f(mut bits: Bits, values: [f32]) { for value in values { bits.bytes.push_u32_le(if value.is_nan() { 0x7fc0_0000 } else { value.to_bits() }) } }
+fn Bits.u(mut bits: Bits, values: [u32]) { for value in values { bits.bytes.push_u32_le(value) } }
+fn Bits.i(mut bits: Bits, values: [i32]) { for value in values { bits.bytes.push_u32_le(value.to_u32()) } }
+fn Bits.l(mut bits: Bits, values: [i64]) { for value in values { bits.bytes.push_u64_le(value.to_u64()) } }
+fn Bits.pair(mut bits: Bits, value: Option<[f32; 2]>) {
+    bits.u([if value is .Some(_) { 1u32 } else { 0 }])
+    if value is .Some(own) { bits.f(own) }
+}
+fn Bits.triple(mut bits: Bits, value: Option<[f32; 3]>) {
+    bits.u([if value is .Some(_) { 1u32 } else { 0 }])
+    if value is .Some(own) { bits.f(own) }
+}
+fn Bits.rect(mut bits: Bits, value: Option<[f32; 4]>) {
+    bits.u([if value is .Some(_) { 1u32 } else { 0 }])
+    if value is .Some(own) { bits.f(own) }
+}
+fn Bits.matrix(mut bits: Bits, value: [[f32; 4]; 4]) { for row in value { bits.f(row) } }
+fn Bits.camera(mut bits: Bits, camera: map.base.Camera) {
+    bits.f(camera.center)
+    bits.f([camera.height])
+}
+fn Out.bits(mut out: Out, name: str, move bits: Bits) {
+    let Bits { bytes } = move bits
+    out.put(name, std.bytes.Bytes.into_vec(move bytes))
+}
+
+struct Input { bytes: Vec<u8>, at: u64 }
+fn Input.u(mut input: Input) -> u32 {
+    let value = std.bytes.load_u32_le(input.bytes, input.at)
+    input.at += 4
+    value
+}
+fn Input.f(mut input: Input) -> f32 { std.f32.from_bits(input.u()) }
+fn Input.two(mut input: Input) -> [f32; 2] {
+    let one = input.f()
+    let other = input.f()
+    [one, other]
+}
+fn Input.three(mut input: Input) -> [f32; 3] {
+    let first = input.two()
+    let last = input.f()
+    [first[0], first[1], last]
+}

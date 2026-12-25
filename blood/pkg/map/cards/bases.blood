@@ -1,0 +1,487 @@
+/// The card of an air base, a rocket site or a gun emplacement, on land or on a carrier (Rust: `carrier_summary`, `air_base_transfer`).
+namespace map.cards
+
+/// The columns that the card looks at, besides those of the fuel (`FUEL_READS`).
+const BASE_CARD_READS: [record.derive.Reads; 15] = [
+    record.derive.Reads { table: .AirBases, columns: "*" }, record.derive.Reads { table: .AirBaseRegistrations, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .StateBuildings, columns: "*" }
+    record.derive.Reads { table: .StateFlags, columns: "*" }, record.derive.Reads { table: .Ships, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .ReservedCountryNaming, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }, record.derive.Reads { table: .Clock, columns: "*" }, record.derive.Reads { table: .Raids, columns: "*" }
+]
+
+/// The base of a province: the one of this kind in its state. `wings` are the selected ones.
+fn Desk.base_card(desk: Desk, province: u32, kind: i32, wings: [u64]) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let base = try desk.base_in(province, kind)
+    match base {
+        .Err(refusal) => miss(mut out, "air-base summary", refusal.why)
+        .Ok(id) => {
+            desk.base_summary(id, mut out)
+            if kind == 0 { desk.transfer_lines(id, wings, mut out) }
+        }
+    }
+    out
+}
+priv fn Desk.base_in(desk: Desk, province: u32, kind: i32) -> u64 fails { content.Refused } {
+    desk.whole(.AirBases)?
+    let state = desk.row<record.tables.domains.world.ProvinceRow>(province.to_u64(), "air-base province unavailable")?.state
+    let found: Option<u64> = .None
+    for base in desk.all<record.tables.domains.air.AirBaseRow>()? {
+        if base.state != .Some(state) || base.kind != kind { continue }
+        if found is .Some(_) { fail refused("state's air-base identity is not unique") }
+        found = .Some(base.id)
+    }
+    present(found, "state's air-base identity unavailable")?
+}
+
+fn Desk.registration(desk: Desk, base: u64, slot: u32) -> Option<record.tables.domains.air.AirBaseRegistrationRow> fails { content.Refused } {
+    told(try desk.frame().find<record.tables.domains.air.AirBaseRegistrationRow>(record.file.Key { high: base >> 32, low: base << 32 | slot.to_u64() }))?
+}
+fn Desk.wing(desk: Desk, id: u64) -> record.tables.domains.air.AirWingRow fails { content.Refused } { desk.row<record.tables.domains.air.AirWingRow>(id, "AirWings wing $id is absent")? }
+fn Desk.planes(desk: Desk, wings: [u64]) -> i32 fails { content.Refused } {
+    let sum = 0i32
+    for id in wings { sum = sum.wrapping_add(desk.wing(id)?.planes) }
+    sum
+}
+/// The slot of a country, where 0 is nobody's number.
+fn Desk.slot_or_none(desk: Desk, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { desk.slot(raw)? } }
+/// A kind of unit by its number in the files: its name and what it is.
+fn Desk.subunit(desk: Desk, index: u32) -> (str, u64) fails { content.Refused } {
+    let units = lent(desk.cards.units)?
+    if index == 0 { return ("", 0) }
+    let name = answered(present(units.name(index), "sub-unit database index $index is absent from the content")?)?
+    let category = units.category(name)?
+    (name, category)
+}
+fn Desk.tag(desk: Desk, raw: u32) -> str fails { content.Refused } {
+    if raw == 0 {
+        let whole = try desk.frame().check_complete(.ReservedCountryNaming)
+        let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = if whole is .Ok(_) { desk.all<record.tables.domains.presentation.ReservedCountryNamingRow>()? } else { [] }
+        let reserved = told(try record.derive.names.only_reserved(whole, rows))?
+        return std.text.from_utf8_slice(reserved.tag) catch { std.Malformed { .. } => fail refused("reserved country tag is not UTF-8") }
+    }
+    let country = desk.row<record.tables.domains.world.CountryRow>(raw.to_u64(), "Countries country $raw is absent")?
+    std.text.from_utf8_slice(country.tag) catch { std.Malformed { .. } => fail refused("Countries country $raw tag is not UTF-8") }
+}
+/// The wing's kind of planes. `absent` is told where the recorder could not read it.
+priv fn wing_kind(wing: record.tables.domains.air.AirWingRow, absent: str) -> u32 fails { content.Refused } {
+    let read = told(try wing.pool_subunit.require("AirWings.pool_subunit"))?.to_owned()
+    present(read, absent)?
+}
+
+/// Whose base it is, the number that guesses about it go by, and whether its ships are on a mission.
+priv struct Host { controller: u32, number: u32, busy: bool }
+priv fn Desk.host_of(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> Host fails { content.Refused } {
+    if base.state is .Some(state) { return Host { controller: desk.slot_or_none(desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "air-base state is unavailable")?.controller)?, number: state, busy: false } }
+    if base.host == 0 { fail refused("air base ${base.id} null host reaches the native-invalid mission pretest") }
+    let ship = desk.row<record.tables.domains.naval.ShipRow>(base.host, "air base ${base.id} stale host ${base.host} reaches the native-invalid mission pretest")?
+    let absent = "air base ${base.id} live host ${base.host} has a native-invalid task force ${ship.task_force}"
+    if ship.task_force == 0 { fail refused(absent) }
+    let force = desk.row<record.tables.domains.naval.TaskForceRow>(ship.task_force, absent)?
+    Host { controller: desk.slot_or_none(force.roster_owner)?, number: (ship.id >> 32).to_u32(), busy: force.mission != 0 }
+}
+priv fn carrier_inputs(base: record.tables.domains.air.AirBaseRow) -> record.tables.domains.air.AirBaseCarrierInputs fails { content.Refused } {
+    let read = told(try base.carrier.require("AirBases.carrier"))?.to_owned()
+    present(read, "air base ${base.id} carrier inputs were unreadable when recorded")?
+}
+priv fn Desk.host_name(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> str fails { content.Refused } {
+    if base.state is .Some(state) { return desk.state_name(desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "air-base state is unavailable")?, "air-base state content name absent")? }
+    let inputs = carrier_inputs(base)?
+    let name: Vec<u8> = present(inputs.host_name.clone(), "air base ${base.id} host name was unreadable when recorded")?
+    desk.stored(name, "carrier host retained name")?
+}
+
+/// Everything of one base, as far as our intelligence of its owner's air force reaches.
+fn Desk.base_summary(desk: Desk, id: u64, mut out: map.base.Tooltip) {
+    let read = try desk.maybe<record.tables.domains.air.AirBaseRow>(id)
+    if read is .Ok(.Some(own)) && own.kind == 1 && own.state is .Some(_) {
+        desk.rocket_summary(own, mut out)
+        return
+    }
+    let reached = try desk.base_reached(id)
+    if why_of(reached) is .Some(why) {
+        miss(mut out, "carrier summary", why)
+        return
+    }
+    let .Ok((base, host, tier)) = reached else { return }
+    let name = try desk.host_name(base)
+    if tier == 0 {
+        desk.put(mut out, false, "carrier no-intel header", try unknown_header(desk.texts(), base.kind, name))
+        return
+    }
+    // The planes of each country, and what is told of them.
+    let countries: Vec<str> = []
+    let total = try desk.count_countries(base, host, tier, mut countries, mut out)
+    if tier < 3 {
+        desk.put(mut out, false, "carrier estimated header", try desk.estimated_header(host, name, total))
+        if !countries.is_empty() {
+            out.title = "${out.title}\n\n"
+            for country in countries { desk.put_country(mut out, country) }
+        }
+        return
+    }
+    if name is .Ok(own_name) && total is .Ok(count) { desk.put(mut out, false, "carrier full header", try desk.full_header(base, own_name, count)) } else {
+        desk.put(mut out, false, "carrier base header", try base_header(desk.texts(), base.kind, name))
+        desk.put(mut out, false, "carrier occupancy", try occupancy_of(desk.texts(), base, total))
+    }
+    if total is .Ok(count) && count > 0 { for country in countries { desk.put_country(mut out, country) } }
+    out.title = "${out.title}\n"
+    if base.kind == 1 { return }
+    let opened = try desk.shares_or_fog(host.controller)
+    match opened {
+        .Ok(yes) => if yes { desk.fuel_lines(base, mut out) }
+        .Err(refusal) => miss(mut out, "carrier fuel gate", refusal.why)
+    }
+}
+priv fn Desk.shares_or_fog(desk: Desk, slot: u32) -> bool fails { content.Refused } { desk.seen().shares_vision_or_fog(slot) catch { unknown => fail refused(unknown.describe()) } }
+priv fn Desk.base_reached(desk: Desk, id: u64) -> (record.tables.domains.air.AirBaseRow, Host, u8) fails { content.Refused } {
+    let base = desk.row<record.tables.domains.air.AirBaseRow>(id, "AirBases base $id is absent")?
+    let host = desk.host_of(base)?
+    let _ = desk.shares_or_fog(host.controller)?
+    let tier = present(desk.seen().air_port_level(host.controller), "air base $id controller ${host.controller} air intel tier is unavailable")?
+    (base, host, tier)
+}
+/// All planes of the base together. Each country's text goes into `countries`; the first country whose planes nobody can count spoils the sum.
+priv fn Desk.count_countries(desk: Desk, base: record.tables.domains.air.AirBaseRow, host: Host, tier: u8, mut countries: Vec<str>, mut out: map.base.Tooltip) -> i32 fails { content.Refused } {
+    let inputs = carrier_inputs(base)?
+    let present_ones = present(inputs.registered_countries.clone(), "air base ${base.id} registered countries were unreadable when recorded")?
+    let total = 0i32
+    let unknown: Option<str> = .None
+    for one in present_ones {
+        let counted = try desk.country_planes(base.id, one)
+        match counted {
+            .Err(refusal) => {
+                miss(mut out, "carrier registered-country planes", refusal.why)
+                unknown = .Some(refusal.why.clone())
+            }
+            .Ok((row, count)) => {
+                total = total.wrapping_add(count)
+                let exact = tier > 2
+                let text = if exact { try desk.country_wings(base, host, one, row) } else { try desk.country_estimate(host, one.slot, count) }
+                match text {
+                    .Ok(own) => if !own.is_empty() { countries.push(own.clone()) }
+                    .Err(refusal) => miss(mut out, if exact { "carrier country wing groups" } else { "carrier country count estimate" }, refusal.why)
+                }
+            }
+        }
+    }
+    if unknown is .Some(why) { fail refused(why) }
+    total
+}
+priv fn Desk.country_planes(desk: Desk, base: u64, one: record.tables.domains.air.AirBaseCountryOccurrence) -> (record.tables.domains.air.AirBaseRegistrationRow, i32) fails { content.Refused } {
+    if desk.slot_or_none(one.country)? != one.slot { fail refused("carrier occurrence country and native slot disagree") }
+    let row = present(desk.registration(base, one.slot)?, "AirBaseRegistrations base $base slot ${one.slot} is absent")?
+    let count = desk.planes(row.wings)?
+    (row, count)
+}
+/// A guess of a number of planes. `number` is of whom or what the guess is.
+priv fn Desk.guess(desk: Desk, host: Host, count: i32, number: u32, absent: str) -> ([i32; 2], bool) fails { content.Refused } {
+    let clocks = desk.all<record.tables.domains.world.ClockRow>()?
+    if clocks.len() != 1 { fail refused("Clock singleton is unavailable for carrier count estimate") }
+    present(desk.seen().air_count_range(host.controller, count, clocks[0].seed.to_u32().wrapping_add(number), desk.frame().hour), absent)?
+}
+priv fn count_text(range: [i32; 2], known: bool) -> str { if !known { "?" } else if range[0] == range[1] { "${range[0]}" } else { "${range[0]}-${range[1]}" } }
+priv fn Desk.country_estimate(desk: Desk, host: Host, slot: u32, count: i32) -> str fails { content.Refused } {
+    let (range, _) = desk.guess(host, count, slot, "carrier country count estimate is unavailable")?
+    if range[1] <= 0 { return "" }
+    "${desk.say("AIRWING_COUNTRY_HIDDEN", [("COUNTRY", .Text(desk.country_name(slot)?)), ("AMOUNT", .Text(count_text(range, true)))])?}\n"
+}
+/// Puts what is told of a country. Here flags are drawn.
+priv fn Desk.put_country(desk: Desk, mut out: map.base.Tooltip, text: str) {
+    let checked = try map.base.check_text(text, true, { name => desk.icon(name) })
+    if checked is .Err(refusal) { miss(mut out, "carrier country text", refusal.why) } else { out.title = "${out.title}$text" }
+}
+
+// The header
+
+priv const UNKNOWN_LEVELS: [str; 3] = ["AIR_BASE_LEVEL_UNKNOWN", "ROCKET_SITE_LEVEL_UNKNOWN", "GUN_EMPLACEMENT_LEVEL_UNKNOWN"]
+priv fn base_header(texts: content.texts.localisation.Localisation, kind: i32, name: Result<str, content.Refused>) -> str fails { content.Refused } {
+    if name is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = name else { return "" }
+    if kind < 0 || kind > 2 { fail refused("air base kind $kind has no native summary header") }
+    map.base.with_newlines(say(texts, UNKNOWN_LEVELS[kind.to_u64()], [("NAME", .Text(own.clone()))])?, 2)
+}
+priv fn unknown_header(texts: content.texts.localisation.Localisation, kind: i32, name: Result<str, content.Refused>) -> str fails { content.Refused } { "${base_header(texts, kind, name)?}\n${say(texts, "NO_INTEL", [])?}" }
+priv fn Desk.estimated_header(desk: Desk, host: Host, name: Result<str, content.Refused>, total: Result<i32, content.Refused>) -> str fails { content.Refused } {
+    if total is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(count) = total else { return "" }
+    let (range, known) = desk.guess(host, count, host.number, "carrier total count estimate is unavailable")?
+    if name is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = name else { return "" }
+    "${map.base.with_newlines(desk.say("AIRBASE_AIRPLANES_ESTIMATED", [("BASE", .Text(own.clone())), ("VALUE", .Text(count_text(range, known)))])?, 2)}\n"
+}
+/// A number in red when the base holds more than it can.
+priv fn load_text(value: i32, planes: i32, capacity: i32) -> str { "\u{11}${if capacity < planes { "R" } else { "G" }}$value\u{11}!" }
+fn occupancy(texts: content.texts.localisation.Localisation, kind: i32, planes: i32, capacity: i32) -> str fails { content.Refused } {
+    if kind < 0 || kind > 2 { fail refused("air base kind $kind has no native occupancy header") }
+    "${say(texts, if kind == 1 { "ROCKETBASE_ROCKETS_KNOWN" } else { "AIRBASE_AIRPLANES_KNOWN" }, [("VALUE", .Text(load_text(planes, planes, capacity))), ("CAPACITY", .Text(load_text(capacity, planes, capacity)))])?}\n"
+}
+priv fn occupancy_of(texts: content.texts.localisation.Localisation, base: record.tables.domains.air.AirBaseRow, total: Result<i32, content.Refused>) -> str fails { content.Refused } {
+    if total is .Err(refusal) { fail refused("carrier total planes are unknown: ${refusal.why}") }
+    let .Ok(count) = total else { return "" }
+    occupancy(texts, base.kind, count, base.capacity)?
+}
+priv fn Desk.full_header(desk: Desk, base: record.tables.domains.air.AirBaseRow, name: str, planes: i32) -> str fails { content.Refused } {
+    if base.state is .None { return "${base_header(desk.texts(), base.kind, .Ok(name.clone()))?}${occupancy(desk.texts(), base.kind, planes, base.capacity)?}" }
+    let (level, damaged) = desk.state_levels(base, false)?
+    let text = map.base.with_newlines(desk.say("AIR_BASE_LEVEL", [("NAME", .Text(name.clone())), ("VAL", .Int32(level))])?, 2)
+    let load = occupancy(desk.texts(), base.kind, planes, base.capacity)?
+    "$text$load${if damaged > 0 { "${desk.say("AIRBASE_CAPACITY_LIMITED_BY_DAMAGE", [])?}\n" } else { "" }}"
+}
+/// How many levels the buildings of a base have in its state, and how many of them are damaged.
+priv fn Desk.state_levels(desk: Desk, base: record.tables.domains.air.AirBaseRow, rockets: bool) -> (i32, i32) fails { content.Refused } {
+    let state = present(base.state, "state air-base has no state")?
+    desk.whole(.StateBuildings)?
+    let (level, damaged) = (0i32, 0i32)
+    for row in told(try state_buildings(desk.frame(), state))? {
+        let found = desk.building_kind(row.building_type)?
+        let .Some(kind) = found else { continue }
+        if !(if rockets { kind.rocket_launch_capacity > 0 } else { kind.air_base }) { continue }
+        level = level.wrapping_add(row.level.to_i32())
+        damaged = damaged.wrapping_add(row.level.wrapping_sub(row.healthy_level).to_i32())
+    }
+    (level, damaged)
+}
+/// The kind of building behind a token. Nothing for one that the files do not have.
+fn Desk.building_kind(desk: Desk, token: u32) -> Option<view content.names.buildings.BuildingType> from { desk } fails { content.Refused } {
+    let word = token_word(desk.frame(), token)?
+    let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
+    types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
+}
+
+// The wings
+
+priv const MISSIONS: [str; 18] = [
+    "AIR_SUPERIORITY", "CAS", "INTERCEPTION", "STRATEGIC_BOMBER", "NAVAL_BOMBER", "DROP_NUKE", "PARADROP", "NAVAL_KAMIKAZE", "PORT_STRIKE", "ATTACK_LOGISTICS", "AIR_SUPPLY", "TRAINING"
+    "NAVAL_MINE_PLANTING", "NAVAL_MINE_SWEEPING", "RECON", "NAVAL_PATROL", "BARRAGE", "SAM"
+]
+priv const TRAINS: u32 = 0x800
+/// What a wing's mission is called: nothing where it has several or none that the game names.
+priv fn Desk.mission_text(desk: Desk, mask: u32) -> str fails { content.Refused } {
+    let name = ""
+    for at in 0..MISSIONS.len() { if mask == 1u32 << at.to_u32() { name = desk.say("AIRWING_MISSION_TYPE_${MISSIONS[at]}", [])? } }
+    desk.say("AIRWING_MISSION_WING_STATUS_MISSION", [("MIS", .Text(name))])?
+}
+/// How many wings of one name do one thing.
+priv struct Flight { name: str, status: str, count: i32 }
+priv fn add_flight(mut flights: Vec<Flight>, name: str, status: str) {
+    if flights.find_index({ own => own.name == name && own.status == status }) is .Some(at) { flights[at].count = flights[at].count.wrapping_add(1) } else { flights.push(Flight { name: name.clone(), status: status.clone(), count: 1 }) }
+}
+priv fn sort_flights(mut flights: Vec<Flight>) { flights.sort_by { a, b => a.name.cmp(b.name).then(a.status.cmp(b.status)) } }
+
+/// The wings of a country in the base, by name and mission, under its flag.
+priv fn Desk.country_wings(desk: Desk, base: record.tables.domains.air.AirBaseRow, host: Host, one: record.tables.domains.air.AirBaseCountryOccurrence, row: record.tables.domains.air.AirBaseRegistrationRow) -> str fails { content.Refused } {
+    let on_land = base.state is .Some(_)
+    let wings: Vec<record.tables.domains.air.AirWingRow> = []
+    if on_land { for id in row.wings { wings.push(desk.wing(id)?) } } else {
+        let pools = pools_of(row)?
+        if registered_inputs(row)?.country != one.country || desk.slot_or_none(one.country)? != row.slot { fail refused("carrier registered-country occurrence disagrees with its indexed container") }
+        for pool in pools {
+            for id in row.wings[pool.wing_start.to_u64()..pool.wing_start.to_u64() + pool.wing_count.to_u64()] {
+                let wing = desk.wing(id)?
+                if wing.planes > 0 && (wing_kind(wing, "AirWings wing $id pool subtype was unreadable when recorded")? != pool.subunit_index || desk.slot_or_none(wing.owner)? != row.slot) {
+                    fail refused("AirWings wing $id does not authenticate its registered pool")
+                }
+                wings.push(wing)
+            }
+        }
+    }
+    let flights: Vec<Flight> = []
+    for wing in wings {
+        if wing.planes < 1 { continue }
+        let rests = wing.mission_mask == 0 || ((wing.mission_region is .None || wing.mission_active == 0) && wing.mission_mask & TRAINS == 0)
+        let busy = !on_land && host.busy
+        let status = if rests { desk.say(if !busy { "AIRWING_MISSION_WING_STATUS_IDLE" } else if base.kind == 1 { "ROCKET_WING_STATUS_EQUIPMENT_MISSION" } else { "AIRWING_MISSION_WING_STATUS_CARRIER_MISSION" }, [])? } else { desk.mission_text(wing.mission_mask)? }
+        if on_land && desk.slot_or_none(wing.owner)? != row.slot { fail refused("state air-base registered wing country disagrees with its container") }
+        let (kind, _) = desk.subunit(wing_kind(wing, "state air-base wing pool definition unavailable")?)?
+        add_flight(mut flights, map.base.wing_short_name(desk.texts(), desk.tag(one.country)?, kind)?, status)
+    }
+    if flights.is_empty() { return "" }
+    sort_flights(mut flights)
+    let text = ""
+    for own in flights {
+        let key = if base.kind == 1 { "ROCKET_MISSION_WING_STATUS_1" } else if own.count == 1 { "AIRWING_MISSION_WINGS_STATUS_1" } else { "AIRWING_MISSION_WINGS_STATUS_2" }
+        text = "$text${desk.say(key, [("NUM", .Int32(own.count)), ("NAME", .Text(own.name.clone())), ("STATUS", .Text(own.status.clone()))])?}\n"
+    }
+    "$FLAG${desk.tag(one.country)?}\u{11}H${desk.country_name(one.slot)?}\u{11}!:\n$text"
+}
+fn registered_inputs(row: record.tables.domains.air.AirBaseRegistrationRow) -> record.tables.domains.air.AirBaseRegistrationCarrierInputs fails { content.Refused } {
+    let read = told(try row.carrier.require("AirBaseRegistrations.carrier"))?.to_owned()
+    present(read, "carrier registration ${row.base}:${row.slot} inputs were unreadable when recorded")?
+}
+/// The pools of a country's planes, which share out its wings one behind the other.
+fn pools_of(row: record.tables.domains.air.AirBaseRegistrationRow) -> Vec<record.tables.domains.air.CarrierAirPool> fails { content.Refused } {
+    let inputs = registered_inputs(row)?
+    let pools = present(inputs.pools.clone(), "carrier registration ${row.base}:${row.slot} pool inventory was unreadable when recorded")?
+    let end: u64 = 0
+    for pool in pools {
+        if pool.wing_start.to_u64() != end { fail refused("carrier pool ranges do not partition the registered wings in order") }
+        end += pool.wing_count.to_u64()
+        if end > row.wings.len() { fail refused("carrier pool range exceeds the registered wings") }
+    }
+    if end != row.wings.len() { fail refused("carrier pool ranges leave registered wings unconsumed") }
+    pools
+}
+
+// Rocket sites
+
+priv fn Desk.rocket_summary(desk: Desk, base: record.tables.domains.air.AirBaseRow, mut out: map.base.Tooltip) {
+    desk.put(mut out, false, "rocket-site header", with_line_end(try desk.rocket_header(base)))
+    let answer = try desk.rocket_stock(base)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, "rocket-site occupancy and groups", why)
+        return
+    }
+    let .Ok((total, countries)) = answer else { return }
+    desk.put(mut out, false, "rocket-site capacity", with_line_end(try desk.say("ROCKET_SITE_CAPACITY", [("VAL", .Text(load_text(total, total, base.capacity))), ("MAX", .Text(load_text(base.capacity, total, base.capacity)))])))
+    if total <= 0 { return }
+    for (country, row) in countries { desk.put(mut out, false, "rocket-site wing status groups", try desk.rocket_wings(country, row)) }
+}
+priv fn Desk.rocket_header(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> str fails { content.Refused } {
+    let name = desk.host_name(base)?
+    let (level, _) = desk.state_levels(base, true)?
+    desk.say("ROCKET_SITE_LEVEL", [("NAME", .Text(name)), ("VAL", .Int32(level))])?
+}
+priv fn Desk.rocket_stock(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> (i32, Vec<(u32, record.tables.domains.air.AirBaseRegistrationRow)>) fails { content.Refused } {
+    let unread = "rocket-site dense country order unavailable"
+    let read = told(try base.carrier.require("AirBases.carrier"))?.to_owned()
+    let inputs = present(read, unread)?
+    let order = present(inputs.registered_countries.clone(), unread)?
+    let total = 0i32
+    let out: Vec<(u32, record.tables.domains.air.AirBaseRegistrationRow)> = []
+    for one in order {
+        if desk.slot_or_none(one.country)? != one.slot { fail refused("rocket-site dense country reference differs from its indexed slot") }
+        let row = present(desk.registration(base.id, one.slot)?, "AirBaseRegistrations base ${base.id} slot ${one.slot} is absent")?
+        total = total.wrapping_add(desk.planes(row.wings)?)
+        out.push((one.country, row))
+    }
+    (total, out)
+}
+priv fn Desk.rocket_wings(desk: Desk, country: u32, row: record.tables.domains.air.AirBaseRegistrationRow) -> str fails { content.Refused } {
+    let flights: Vec<Flight> = []
+    for id in row.wings {
+        let wing = desk.wing(id)?
+        let status = ""
+        if wing.mission_mask != 0 { status = desk.mission_text(wing.mission_mask)? } else {
+            let raids = present(wing.assigned_to_raid(), "rocket-site wing raid liveness unavailable")?
+            status = desk.say(if raids { "AIRWING_MISSION_WING_STATUS_RAID" } else { "AIRWING_MISSION_WING_STATUS_IDLE" }, [])?
+        }
+        if desk.slot_or_none(wing.owner)? != row.slot { fail refused("rocket-site wing pool owner differs from its container") }
+        let (kind, _) = desk.subunit(wing_kind(wing, "rocket-site wing pool definition unavailable")?)?
+        add_flight(mut flights, map.base.wing_short_name(desk.texts(), desk.tag(country)?, kind)?, status)
+    }
+    sort_flights(mut flights)
+    let text = ""
+    for own in flights { text = "$text${desk.say(if own.count == 1 { "AIRWING_MISSION_WINGS_STATUS_1" } else { "AIRWING_MISSION_WINGS_STATUS_2" }, [("NUM", .Int32(own.count)), ("NAME", .Text(own.name.clone())), ("STATUS", .Text(own.status.clone()))])?}" }
+    text
+}
+
+// Whether the selected wings could come here
+
+/// The reasons for which a wing cannot, by the number behind each.
+priv const TRANSFER_REASONS: [str; 8] = ["NOT_CARRIER_CAPABLE", "ROCKET_SITE", "ROCKET_SITE_ROCKET", "SAME_BASE", "SAME_BASE_ROCKET", "NO_ACCESS", "", "ASSIGNED_TO_RAID"]
+
+priv fn Desk.transfer_lines(desk: Desk, base: u64, selected: [u64], mut out: map.base.Tooltip) {
+    let answer = try desk.transfer_text(base, selected)
+    match answer {
+        .Ok(.None) => ()
+        .Ok(.Some(text)) => {
+            if desk.objection(text) is .Some(why) {
+                out.body = ""
+                miss(mut out, "selected Air-base transfer", why)
+            } else { out.body = text.clone() }
+        }
+        .Err(refusal) => {
+            out.body = ""
+            miss(mut out, "selected Air-base transfer", refusal.why)
+        }
+    }
+}
+/// Nothing for a base where we have no place.
+priv fn Desk.transfer_text(desk: Desk, base: u64, selected: [u64]) -> Option<str> fails { content.Refused } {
+    let mine = desk.registration(base, desk.ours())?
+    if mine is .None { return .None }
+    let target = desk.row<record.tables.domains.air.AirBaseRow>(base, "transfer target base unavailable")?
+    if selected.is_empty() { return .Some("") }
+    let counts: [i32; 9] = [0; 9]
+    let all_special = true
+    for id in selected {
+        let found = desk.maybe<record.tables.domains.air.AirWingRow>(id)?
+        let .Some(wing) = found else { continue }
+        let reason = if wing.air_base != base { desk.transfer_reason(wing, target)? } else if desk.is_special(wing)? { 5 } else if raid_of(wing)?.resolves { 8 } else { 4 }
+        counts[reason] = counts[reason].wrapping_add(1)
+    }
+    if counts[0] == 0 {
+        for id in selected {
+            let found = desk.maybe<record.tables.domains.air.AirWingRow>(id)?
+            if found is .Some(wing) && !desk.is_special(wing)? {
+                all_special = false
+                break
+            }
+        }
+    }
+    .Some(transfer_feedback(desk.texts(), selected.len(), all_special, counts)?)
+}
+/// Whether it is a wing of rockets or guns.
+priv fn Desk.is_special(desk: Desk, wing: record.tables.domains.air.AirWingRow) -> bool fails { content.Refused } {
+    let (_, category) = desk.subunit(wing_kind(wing, "selected wing pool definition unavailable")?)?
+    category & record.tables.domains.air.AIR_MISSION_ZERO_PLANE_FLAGS != 0
+}
+priv fn raid_of(wing: record.tables.domains.air.AirWingRow) -> record.tables.domains.air.AirWingRaidReference fails { content.Refused } {
+    if wing.assigned_to_raid() == .Some(false) { return record.tables.domains.air.AirWingRaidReference { raw: 0, resolves: false } }
+    let read = told(try wing.raid_reference.require("AirWings.raid_reference"))?.to_owned()
+    present(read, "selected wing stored raid identity unavailable")?
+}
+/// 0: it can come. Otherwise the place behind the reason in `TRANSFER_REASONS`.
+priv fn Desk.transfer_reason(desk: Desk, wing: record.tables.domains.air.AirWingRow, target: record.tables.domains.air.AirBaseRow) -> u64 fails { content.Refused } {
+    let raid = raid_of(wing)?
+    if raid.resolves {
+        let own = desk.row<record.tables.domains.projects.RaidRow>(raid.raw, "selected wing resolved raid is absent from Raids")?
+        if desk.raid_source(own)? != desk.base_province(target)? { return 7 }
+    }
+    let place = desk.registration(target.id, desk.slot_or_none(wing.owner)?)?
+    let .Some(registration) = place else { return 6 }
+    let current = desk.row<record.tables.domains.air.AirBaseRow>(wing.air_base, "selected wing pool base is absent from AirBases")?
+    if target.kind == 1 || current.kind == 1 { return if desk.is_special(wing)? { 3 } else { 2 } }
+    if target.kind == 2 || current.kind == 2 { return 7 }
+    if target.state is .None {
+        let (name, _) = desk.subunit(wing_kind(wing, "selected wing pool definition unavailable")?)?
+        if name.is_empty() || !content.names.unit_leader.sub_units.air_carrier_capable(lent(desk.cards.units)?, name, desk.basis().names.equipment)? { return 1 }
+    }
+    if registration.capacity_raw <= 0 { return 6 }
+    if target.state is .Some(state) && desk.row<record.tables.domains.politics.StateFlagRow>(state.to_u64(), "transfer target state flags unavailable")?.demilitarized != 0 { return 6 }
+    0
+}
+priv fn Desk.base_province(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> u32 fails { content.Refused } {
+    let .Some(state) = base.state else { return desk.ship_province(base.host)? }
+    if base.province is .Some(known) { return known }
+    first_site(desk.rows, state, if base.kind == 1 || base.kind == 2 { base.kind } else { 0 })? ?? 0
+}
+priv fn Desk.ship_province(desk: Desk, id: u64) -> u32 fails { content.Refused } {
+    if id == 0 { return 0 }
+    let found = desk.maybe<record.tables.domains.naval.ShipRow>(id)?
+    let .Some(ship) = found else { return 0 }
+    desk.row<record.tables.domains.naval.TaskForceRow>(ship.task_force, "raid source ship has no task force")?.province
+}
+priv fn Desk.raid_source(desk: Desk, raid: record.tables.domains.projects.RaidRow) -> u32 fails { content.Refused } {
+    if raid.source_kind_present == 0 { return 0 }
+    let kind = present(raid.source_kind, "raid source kind unavailable")?
+    if kind <= 2 { return raid.source_province }
+    if kind <= 4 { return desk.ship_province(raid.source_ship_reference_id.to_u64() << 32 | raid.source_ship_reference_type.to_u64())? }
+    if kind != 5 { return 0 }
+    let province = raid.source_building_location.to_u32()
+    if desk.maybe<record.tables.domains.world.ProvinceRow>(province.to_u64())? is .Some(_) { province } else { 0 }
+}
+priv fn transfer_feedback(texts: content.texts.localisation.Localisation, selected: u64, all_special: bool, counts: [i32; 9]) -> str fails { content.Refused } {
+    let accepted = counts[0]
+    let some_stay = accepted == 0 || accepted.to_u64() < selected
+    let text = "${say(texts, if accepted != 0 { "AIR_BASE_RIGHT_CLICK" } else if all_special { "AIR_BASE_RIGHT_CLICK_NONE_ROCKETS" } else { "AIR_BASE_RIGHT_CLICK_NONE" }, [])?}\n"
+    if accepted > 0 && some_stay { text = "$text${say(texts, "AIR_BASE_RIGHT_CLICK_NOT_ALL", [])?}\n" }
+    if !some_stay { return text }
+    for at in 0..TRANSFER_REASONS.len() {
+        if counts[at + 1] <= 0 || TRANSFER_REASONS[at].is_empty() { continue }
+        text = "$text${say(texts, "AIR_BASE_RIGHT_CLICK_REASON_${TRANSFER_REASONS[at]}", [("COUNT", .Int32(counts[at + 1]))])?}\n"
+    }
+    "$text\n"
+}

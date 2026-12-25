@@ -1,0 +1,190 @@
+/// Small things that every card needs: one kind of refusal, the lines of a card, and the names of countries and tokens.
+namespace map.cards
+
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(record.Invalid { why }) => fail content.Refused { why: why.clone() }
+    }
+}
+/// The same for the rules of the game.
+fn ruled<T>(move answer: Result<T, game.Refused>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(game.Refused { why }) => fail content.Refused { why: why.clone() }
+    }
+}
+/// The same for an answer that has its refusal as a text.
+fn answered<T>(move answer: Result<T, str>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+/// A look at something that was read or could not be read.
+fn lent<T>(answer: Result<T, str>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(why) { fail refused(why) }
+    let .Ok(value) = answer else { fail refused("") }
+    value
+}
+/// A look at what a field may hold. A pattern on the field itself copies all of it, and nothing tells of that: databases and frames are looked at through these two.
+fn there_in<T>(held: Option<T>) -> Option<view T> from { held } { match held { .Some(own) => .Some(own), .None => .None } }
+fn good_in<T, E>(answer: Result<T, E>) -> Option<view T> from { answer } { match answer { .Ok(own) => .Some(own), .Err(_) => .None } }
+fn present<T>(move value: Option<T>, why: str) -> T fails { content.Refused } {
+    match move value {
+        .Some(own) => own
+        .None => fail refused(why)
+    }
+}
+/// What the cards know of the game's files.
+fn cards_of(world: map.world.World) -> view Cards from { world } fails { content.Refused } { world.cards() catch { map.hour.Withheld { why } => fail refused(why) } }
+priv fn unit_rules_of(world: map.world.World) -> view map.reads.UnitRules from { world } fails { content.Refused } { world.unit_rules() catch { map.hour.Withheld { why } => fail refused(why) } }
+/// What the files say of ways: the graph, the region of each province, the provinces of states.
+fn ways_of(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { content.Refused } {
+    let rules = unit_rules_of(world)?
+    rules.moves() catch { map.hour.Withheld { why } => fail refused(why) }
+}
+/// What the files say of how long a way takes.
+fn timing_of(world: map.world.World) -> view map.base.sight.MovementContent from { world } fails { content.Refused } {
+    let rules = unit_rules_of(world)?
+    rules.timing() catch { map.hour.Withheld { why } => fail refused(why) }
+}
+/// The game's texts. A part of something that is only lent has to be handed out by a function that is given it.
+fn texts_of(basis: map.world.Basis) -> view content.texts.localisation.Localisation from { basis } { basis.texts }
+/// A number of the rules, with the reason where the files have none.
+fn fixed_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i64, str> { (try defines.fixed5(group, name)).map_err({ move failure => failure.why }) }
+fn whole_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i32, str> { (try defines.int32(group, name)).map_err({ move failure => failure.why }) }
+
+fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused } { present(links.slot(raw), "CountryLinks lacks $raw")? }
+
+/// The word that the game has for a token.
+fn token_word(frame: record.derive.Frame, token: u32) -> str fails { content.Refused } {
+    if token == 0 { fail refused("token 0 stands for every key the lexer rejects") }
+    let row: Option<record.tables.domains.politics.LexicalTokenRow> = told(try frame.find_available(token.to_u64()))?
+    let .Some(own) = row else { fail refused(if frame.is_complete(.LexicalTokens) { "token $token is not in lexical tokens" } else { "token $token is among lexical tokens' missing rows" }) }
+    let word = std.text.from_utf8_slice(own.literal) catch { std.Malformed { .. } => fail refused("token $token is not spelled as text") }
+    if own.literal.contains(0) { fail refused("token $token is not spelled as text") }
+    word
+}
+/// The kind of building behind a token, by its spelling. `absent` is what is told where the files have none.
+fn building_of(given: RowsGiven, token: u32, absent: str) -> view content.names.buildings.BuildingType from { given } fails { content.Refused } {
+    let word = token_word(given.frame, token)?
+    let .Some(types) = there_in(given.world.basis().names.buildings) else { fail refused("the recorded building types are not read") }
+    let found = types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
+    let .Some(kind) = found else { fail refused(absent) }
+    kind
+}
+
+/// The game's texts, for the names of countries.
+@derive(Copy)
+priv struct Looking { texts: view content.texts.localisation.Localisation }
+impl game.values.localisation.Lookup for Looking {
+    fn defines(own: Self, key: str) -> bool { own.texts.defines(key) }
+    fn withheld(own: Self, key: str) -> Option<str> { if own.texts.withheld(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
+    fn is_empty(own: Self) -> bool { own.texts.is_empty() }
+    fn localise(own: Self, key: [u8]) -> str fails { game.Refused } { own.texts.localise(key) catch { why => fail game.Refused { why: why.why() } } }
+    fn localise_texts(own: Self, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let given: Vec<(str, content.texts.localisation.Argument)> = []
+        for argument in arguments { given.push((argument.name.clone(), .Text(argument.text.clone()))) }
+        match own.texts.localise_with_deferred(key, given, deferred) {
+            .Told(.Ok(text)) => .Done(text)
+            .Told(.Err(why)) => .Refused(why.why())
+            .Needs(place) => .Deferred(place)
+        }
+    }
+}
+
+/// The names of countries at an hour. One is worked out when it is asked for, and kept as long as the frame stays the same.
+struct CountryWords {
+    /// By slot the tag and the names "" and "_DEF", each with its refusal.
+    known: Map<u32, CountryWord>
+}
+struct CountryWord { tag: Option<Result<str, str>>, plain: Result<str, str>, definite: Result<str, str> }
+fn CountryWords.new() -> CountryWords { CountryWords { known: Map.new() } }
+fn CountryWord.read(frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> CountryWord {
+    let read = try record.derive.names.NamingOperands.selected(frame, [slot])
+    match read {
+        .Err(refusal) => CountryWord { tag: .Some(.Err(refusal.why.clone())), plain: .Err(refusal.why.clone()), definite: .Err(refusal.why.clone()) }
+        .Ok(naming) => {
+            let tag: Option<Result<str, str>> = .None
+            if naming.by_slot.get_view(slot) is .Some(held) {
+                tag = .Some(match held { .Ok(own) => .Ok(own.tag.clone()), .Err(refusal) => .Err(refusal.why.clone()) })
+            }
+            let looking = Looking { texts }
+            CountryWord {
+                tag
+                plain: (try naming.name_with(looking, slot, "")).map_err({ move refusal => refusal.why })
+                definite: (try naming.name_with(looking, slot, "_DEF")).map_err({ move refusal => refusal.why })
+            }
+        }
+    }
+}
+priv fn CountryWords.of(mut words: CountryWords, frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> view CountryWord from { words } {
+    if !words.known.contains(slot) { words.known.insert(slot, CountryWord.read(frame, texts, slot)) }
+    let .Some(own) = words.known.get_view(slot) else { assert false; return words.of(frame, texts, slot) }
+    own
+}
+/// The tag of a country. `absent` is what is told where the hour does not know it at all.
+fn CountryWords.tag(mut words: CountryWords, frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32, absent: str) -> str fails { content.Refused } {
+    let own = words.of(frame, texts, slot)
+    let .Some(tag) = own.tag else { fail refused(absent) }
+    lent(tag)?.to_owned()
+}
+fn CountryWords.name(mut words: CountryWords, frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> str fails { content.Refused } { lent(words.of(frame, texts, slot).plain)?.to_owned() }
+fn CountryWords.definite(mut words: CountryWords, frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> str fails { content.Refused } { lent(words.of(frame, texts, slot).definite)?.to_owned() }
+/// The definite name with a capital, behind the flag.
+fn CountryWords.marked(mut words: CountryWords, frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32, absent: str) -> str fails { content.Refused } {
+    let tag = words.tag(frame, texts, slot, absent)?
+    let name = words.definite(frame, texts, slot)?
+    "$FLAG$tag ${content.texts.localisation.crt_case_text(name, true, true)}"
+}
+/// Stands before a tag for the flag of the country.
+const FLAG: str = "\u{12}"
+
+/// A text of the game by its key.
+fn say(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { map.base.localised(texts, key, arguments)? }
+
+/// The text with each of its lines moved in by `indent` steps of four blanks.
+fn moved_in(text: str, indent: u64) -> str {
+    if indent == 0 { return text.clone() }
+    let blanks = ""
+    for _ in 0..indent { blanks = "$blanks    " }
+    let lines: Vec<str> = []
+    for line in text.split("\n") { lines.push(if line.is_empty() { "" } else { "$blanks$line" }) }
+    std.text.join(lines, "\n")
+}
+/// Adds a line to a card. An empty one adds nothing, a refused one is counted under `name`.
+fn put_line(mut tip: map.base.Tooltip, name: str, indent: u64, value: Result<str, content.Refused>) {
+    match value {
+        .Ok(text) => if !text.is_empty() { tip.title = "${map.base.with_newlines(tip.title, 1)}${moved_in(text, indent)}" }
+        .Err(refusal) => tip.refuse("province $name", refusal.why)
+    }
+}
+/// Adds the columns of one list to those of another.
+fn join_reads(mut out: Vec<record.derive.Reads>, more: [record.derive.Reads]) { for own in more { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
+/// The same columns as a layer names them, each once. A table of which only the rows count is named by `.Alive`, or the hour would refuse to show it.
+fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
+    let out: Vec<record.file.Column> = []
+    for wanted in record.derive.gathered(reads) {
+        out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Alive })
+        for at in 0..64u16 { if wanted.mask >> at & 1 == 1 { out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(at) }) } }
+    }
+    out
+}
+/// What another text could not tell counts here too.
+fn take_refusals(mut tip: map.base.Tooltip, other: map.base.Tooltip) { other.refused.for_each { reason, count => add_refusals(mut tip, reason, count) } }
+fn add_refusals(mut tip: map.base.Tooltip, reason: str, count: u64) {
+    let before = tip.refused.get_cloned(reason) ?? 0
+    tip.refused.insert(reason.clone(), before + count)
+}
+/// Whether a rising list has a number.
+fn holds(sorted: [u64], own: u64) -> bool {
+    let at = sorted.partition_point({ held => held < own })
+    at < sorted.len() && sorted[at] == own
+}
+/// The first line of a text.
+fn first_line(text: str) -> str {
+    for line in text.split("\n") { return line.clone() }
+    ""
+}

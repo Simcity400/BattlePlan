@@ -1,0 +1,510 @@
+/// What the rules of raids ask of an hour: which kind of raid a token names, for which province a target stands, whose it is, and whether the
+/// scripts let a raid show or start (crates/viewer-raids/src/map/raids/{mod,eligibility,unit_inputs}.rs, crates/viewer-raids/src/raid_target.rs).
+///
+/// `RaidMemory` asks it for raids that were recorded, `OfferRoom` for those that could be started. Nothing of it runs in a frame.
+namespace map.raids
+
+/// The hour that is asked, and the files.
+@derive(Copy)
+struct RaidHour {
+    raids: view Raids
+    buildings: view content.names.buildings.Buildings
+    equipment: view content.names.equipment.Database
+    ways: view map.reads.moves.MoveContent
+    given: script.triggers.Given
+    /// The tables that no script asks for, and `Raids` with all its columns.
+    frame: view record.derive.Frame
+}
+
+/// The game's steps of a raid.
+const PREPARED: i32 = game.values.raids.PHASE_PREPARED
+const LAUNCHED: i32 = game.values.raids.PHASE_IN_PROGRESS
+const ENDED: i32 = game.values.raids.PHASE_ENDED
+
+/// A kind of raid behind a token.
+@derive(Copy, Eq)
+enum TypeToken {
+    /// A place in `Raids.catalog.types`.
+    Known(u32)
+    /// A place in `Raids.catalog.uncertain`: the files declare it and it cannot be used.
+    Uncertain(u32)
+}
+
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+/// A refusal of a token, which the report counts apart from other reasons.
+priv fn refused_token(why: str) -> content.Refused { content.Refused { why: "${content.tables.REFUSED}$why" } }
+
+/// How the recording spells a token.
+fn RaidHour.spelling(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32, what: str) -> str fails { content.Refused } {
+    let told = hour.given.world.token(mut e.notes, token) catch { failure => fail refused_token("$what token $token: ${failure.message}") }
+    let .Some(literal) = told else { fail refused_token("$what token $token has no recorded literal") }
+    if std.bytes.find_byte(literal, 0, literal.len(), 0) != literal.len() || !std.bytes.is_valid_utf8(literal) { fail refused_token("$what token $token is not spelled as text") }
+    std.text.from_utf8_lossy(literal)
+}
+
+fn RaidHour.raid_type(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> TypeToken fails { content.Refused } {
+    let catalog: view content.raids.Catalog = hour.raids.catalog
+    if catalog.withheld is .Some(why) { fail refused_token(why) }
+    let spelled = hour.spelling(mut e, token, "raid type")?
+    let found = hour.raids.kind_names.resolve(spelled) catch { content.Refused { why } => fail refused_token("raid type $why") }
+    let .Some(name) = found else { fail refused_token("raid type $spelled is not in the content") }
+    if catalog.types.find_index({ kind => kind.name == name }) is .Some(at) { return .Known(at.to_u32()) }
+    .Uncertain((catalog.uncertain.find_index({ kind => kind.name == name }) ?? 0).to_u32())
+}
+
+/// The name of the building that a token means.
+fn RaidHour.building_name(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
+    let spelled = hour.spelling(mut e, token, "building template")?
+    let found = hour.raids.building_names.resolve(spelled) catch { content.Refused { why } => fail refused_token("building template $why") }
+    let .Some(name) = found else { fail refused_token("building template $spelled is not an authored building type") }
+    name
+}
+fn RaidHour.building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> view content.names.buildings.BuildingType from { hour } fails { content.Refused } {
+    let name = hour.building_name(mut e, token)?
+    let .Some(building) = hour.buildings.types.get_view(name) else { fail refused_token("building template $name is not an authored building type") }
+    building
+}
+
+/// The province that a target stands for: its own, that of its building or of a captured leader, or the one in the middle of its state.
+fn RaidHour.province_of(hour: RaidHour, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
+    if scope.province != 0 { return .Some(scope.province) }
+    if scope.building_type != 0 && scope.building_flags & 1 != 0 { return .Some(scope.building_location) }
+    if scope.leader_province != 0 { return .Some(scope.leader_province) }
+    let state: u32 = if scope.state != 0 { scope.state } else if scope.building_type != 0 && scope.building_flags & 2 != 0 { scope.building_location } else { 0 }
+    let .Some(provinces) = hour.ways.state_provinces.get_view(state) else { return .None }
+    hour.ways.geometry.nearest_to_centre(provinces.view_of())
+}
+
+/// The provinces of a state in the game's order, if the recording has the same ones.
+fn RaidHour.state_order(hour: RaidHour, state: u32) -> [u32] from { hour } fails { content.Refused } {
+    let .Some(own) = hour.ways.state_provinces.get_view(state) else { fail refused("state $state is not in the content") }
+    let recorded = hour.given.world.members_of(state)
+    let same = recorded.len() == own.len() && own.all({ province => recorded.contains(province) })
+    if !same { fail refused("state $state's provinces differ from the content, so their native order is unknown") }
+    own.view_of()
+}
+
+/// The province over which the icon of a target stands. A building of a state stands where the files have room for its kind.
+fn RaidHour.anchor_province(hour: RaidHour, mut e: script.triggers.Evaluator, scope: record.tables.domains.projects.RaidScope) -> Option<u32> fails { content.Refused } {
+    if scope.building_type != 0 && scope.building_flags & 2 != 0 {
+        let building = hour.building(mut e, scope.building_type)?
+        if hour.raids.refused_sites is .Some(why) { fail refused(why) }
+        let state = scope.building_location
+        for province in hour.state_order(state)? {
+            for kind in map.base.SITE_KINDS { if holds_site(building, kind) && hour.raids.has_site(state, kind, province) { return .Some(province) } }
+        }
+    }
+    hour.province_of(scope)
+}
+
+/// The rows of provinces and states as the scripts have them, by number.
+fn RaidHour.province_row(hour: RaidHour, province: u32) -> Option<view script.triggers.ProvinceRow> from { hour } {
+    let rows = hour.given.world.rows.provinces.view_of()
+    let at = std.slice.partition_point(rows, { row => row.id < province })
+    if at < rows.len() && rows[at].id == province { .Some(rows[at]) } else { .None }
+}
+fn RaidHour.state_row(hour: RaidHour, state: u32) -> Option<view record.tables.domains.world.StateRow> from { hour } {
+    let rows = hour.given.world.rows.states.view_of()
+    let at = std.slice.partition_point(rows, { row => row.id < state })
+    if at < rows.len() && rows[at].id == state { .Some(rows[at]) } else { .None }
+}
+priv fn RaidHour.holder_of_province(hour: RaidHour, province: u32) -> u32 fails { content.Refused } {
+    let .Some(row) = hour.province_row(province) else { fail refused("raid target province $province is absent") }
+    row.controller
+}
+priv fn RaidHour.holder_of_state(hour: RaidHour, state: u32) -> u32 fails { content.Refused } {
+    let .Some(row) = hour.state_row(state) else { fail refused("raid target state $state is absent") }
+    row.controller
+}
+/// The slot of the country that a target belongs to. None: nobody's.
+fn RaidHour.target_country(hour: RaidHour, mut e: script.triggers.Evaluator, scope: record.tables.domains.projects.RaidScope) -> Option<u32> fails { content.Refused } {
+    let raw = scope.country_with<content.Refused>({ province => hour.holder_of_province(province)? }, { state => hour.holder_of_state(state)? })?
+    let .Some(number) = raw else { return .None }
+    let slot = hour.given.world.slot(mut e.notes, number)
+    if slot is .None { fail refused("a raid target's country $number has no CountryLinks row") }
+    slot
+}
+/// The state of a target, for the scripts.
+fn RaidHour.target_state(hour: RaidHour, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
+    if scope.state != 0 { return .Some(scope.state) }
+    let province = if scope.province != 0 { scope.province } else { scope.leader_province }
+    if province == 0 {
+        if scope.building_type == 0 { return .None }
+        if scope.building_flags & 2 != 0 { return .Some(scope.building_location) }
+        province = scope.building_location
+    }
+    if hour.province_row(province) is .Some(row) && row.state != 0 { .Some(row.state) } else { .None }
+}
+/// Whom the scripts of a raid are asked about: the country that raids, and its target.
+fn RaidHour.scopes_of(hour: RaidHour, owner: u32, target: Option<u32>, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Scopes {
+    let place = if scope.province != 0 { scope.province } else if scope.building_type != 0 && scope.building_flags & 1 != 0 && scope.building_location != 0 { scope.building_location } else { scope.leader_province }
+    script.triggers.Scopes {
+        r#from: if target is .Some(slot) { .Some(.Country(slot)) } else { .None }, target_state: hour.target_state(scope), target_province: if place != 0 { .Some(place) } else { .None }
+        target_leader: if scope.leader_reference != 0 { .Some(scope.leader_reference) } else { .None }, ..script.triggers.Scopes.of(.Country(owner))
+    }
+}
+
+/// An answer that nobody knows, for this reason.
+fn unknown(mut e: script.triggers.Evaluator, why: str) -> script.triggers.Eval { script.triggers.Eval.unknown(e.notes.refuse(why)) }
+/// The reasons of an answer that nobody knows, sorted.
+fn reasons_of(value: script.triggers.Eval) -> Vec<str> { if value is .Unknown(reasons) { [failure.message.clone() for failure in reasons] } else { [] } }
+
+/// Whether the category of a kind of raid is open to a country: only then the game shows the country's own raids.
+fn RaidHour.category_admits(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType) -> script.triggers.Eval {
+    if hour.category_of(kind) is .Some(category) && category.free_targeting { return .True }
+    hour.category_unlocks(mut e, owner, kind)
+}
+/// The same without the exception for categories whose targets anybody may choose.
+fn RaidHour.category_unlocks(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType) -> script.triggers.Eval {
+    if kind.category is .None { return unknown(mut e, "raid type ${kind.name} has no category") }
+    let .Some(category) = hour.category_of(kind) else { return .True }
+    let scopes = script.triggers.Scopes.of(.Country(owner))
+    let told = e.evaluate(hour.given, category.visible, scopes)
+    if told is .False { return .False }
+    let available = e.evaluate(hour.given, category.available, scopes)
+    told.and(available)
+}
+fn RaidHour.category_of(hour: RaidHour, kind: content.raids.RaidType) -> Option<view content.raids.RaidCategory> from { hour } {
+    let .Some(name) = kind.category else { return .None }
+    hour.raids.catalog.categories.get_view(name)
+}
+
+/// Whether the scripts would let a raid start against its target now. `source` is the slot of the country that it starts from, if anybody's.
+fn RaidHour.launch_triggers(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope, source: Result<Option<u32>, str>) -> script.triggers.Eval {
+    let aimed = try hour.target_country(mut e, scope)
+    let target: Option<u32> = .None
+    match aimed { .Ok(slot) => { target = slot }, .Err(refusal) => return unknown(mut e, refusal.why) }
+    let scopes = hour.scopes_of(owner, target, scope)
+    let told = e.evaluate(hour.given, kind.visible, script.triggers.Scopes.of(.Country(owner)))
+    // The first one that says no decides, and nobody asks the ones behind it.
+    for step in 0u8..7 {
+        if told is .False { return .False }
+        let next = match step {
+            0 => hour.category_unlocks(mut e, owner, kind)
+            1 => hour.used_up(mut e, owner, kind).negate()
+            2 => e.evaluate(hour.given, kind.show_target, scopes)
+            3 => hour.on_cooldown(mut e, owner, kind, scope).negate()
+            4 => e.evaluate(hour.given, kind.available, scopes)
+            5 => e.evaluate(hour.given, kind.launchable, scopes)
+            _ => hour.may_start_from(mut e, kind, scopes, source)
+        }
+        told = told.and(next)
+    }
+    told
+}
+/// Whether the country that a raid starts from allows it.
+fn RaidHour.may_start_from(hour: RaidHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType, scopes: script.triggers.Scopes, source: Result<Option<u32>, str>) -> script.triggers.Eval {
+    let asked = try e.has_children(hour.given, kind.launchable_from)
+    if asked is .Err(failure) { return script.triggers.Eval.unknown(failure.clone()) }
+    if asked is .Ok(false) { return .True }
+    match source {
+        .Ok(.Some(country)) => e.evaluate(hour.given, kind.launchable_from, script.triggers.Scopes { root: .Country(country), this: .Country(country), ..scopes })
+        .Ok(.None) => unknown(mut e, "the raid source has no country for launchable_from")
+        .Err(why) => unknown(mut e, why)
+    }
+}
+
+/// Whether the country has done a raid that it may do only once.
+fn RaidHour.used_up(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType) -> script.triggers.Eval {
+    if !kind.fire_only_once { return .False }
+    let read: Result<Option<record.tables.domains.projects.RaidCountryRow>, record.Invalid> = try hour.frame.find_by(owner.to_u64())
+    let told: script.triggers.Eval = .False
+    match read {
+        .Err(invalid) => return unknown(mut e, invalid.why)
+        .Ok(.None) => return .False
+        .Ok(.Some(status)) => for token in status.used_types {
+            if told is .True { return .True }
+            let next: script.triggers.Eval = match (try hour.raid_type(mut e, token)) {
+                .Ok(.Known(at)) => script.triggers.Eval.of(hour.raids.catalog.types[at.to_u64()].name == kind.name)
+                .Ok(.Uncertain(_)) => .False
+                .Err(refusal) => unknown(mut e, "a used raid type may be this one: ${refusal.why}")
+            }
+            told = told.or(next)
+        }
+    }
+    told
+}
+
+/// Whether the country has raided this target so lately that it has to wait.
+fn RaidHour.on_cooldown(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
+    if (try hour.frame.check_complete(.RaidCooldowns)) is .Err(invalid) { return unknown(mut e, invalid.why) }
+    let read: Result<Vec<record.tables.domains.projects.RaidCooldownRow>, record.Invalid> = try hour.frame.of_first(owner)
+    let told: script.triggers.Eval = .False
+    match read {
+        .Err(invalid) => return unknown(mut e, invalid.why)
+        .Ok(rows) => for row in rows {
+            if told is .True { return .True }
+            if !same_target(row.scope(), scope) { continue }
+            let next: script.triggers.Eval = match (try hour.raid_type(mut e, row.raid_type)) {
+                .Ok(.Known(at)) => script.triggers.Eval.of(hour.raids.catalog.types[at.to_u64()].name == kind.name)
+                .Ok(.Uncertain(at)) => script.triggers.Eval.of(hour.raids.catalog.uncertain[at.to_u64()].name == kind.name)
+                .Err(refusal) => unknown(mut e, refusal.why)
+            }
+            told = told.or(next)
+        }
+    }
+    told
+}
+fn same_target(a: record.tables.domains.projects.RaidScope, b: record.tables.domains.projects.RaidScope) -> bool {
+    a.building_type == b.building_type && (b.building_type == 0 || (a.building_location == b.building_location && a.building_flags == b.building_flags)) && a.province == b.province && a.state == b.state && a.leader_reference == b.leader_reference
+}
+
+/// Where a raid starts.
+struct RaidStart {
+    province: u32
+    /// The slot of the country whose place that is, or why nobody knows.
+    country: Result<Option<u32>, str>
+}
+
+const SHIP_FORCE: u64 = record.derive.column_at(.Ships, "task_force")
+const FORCE_PROVINCE: u64 = record.derive.column_at(.TaskForces, "province")
+const FORCE_OWNER: u64 = record.derive.column_at(.TaskForces, "roster_owner")
+priv const NO_SHIP: str = "a ship source whose ship or task force is not recorded"
+
+fn RaidHour.start_of(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow) -> RaidStart fails { content.Refused } {
+    let source = raid.source()
+    if source.kind_present == 0 { fail refused("a raid without a source") }
+    let .Some(kind) = source.kind else { fail refused("a raid without a source") }
+    let (province, owner): (u32, Option<u32>) = (source.province, .None)
+    if kind == game.values.raids.source.KIND_CARRIER || kind == game.values.raids.source.KIND_SUBMARINE {
+        for table in [record.tables.Table.TaskForces, .Ships] { hour.frame.check_complete(table) catch { record.Invalid { why } => fail refused(why) } }
+        let .Some(ship) = hour.frame.spot(.Ships, record.derive.pair_key(source.ship_reference_id, source.ship_reference_type)) else { fail refused(NO_SHIP) }
+        let .Some(force) = hour.frame.spot(.TaskForces, record.file.Key { high: 0, low: ship.number(SHIP_FORCE).to_u64() }) else { fail refused(NO_SHIP) }
+        province = force.number(FORCE_PROVINCE).to_u32()
+        owner = .Some(force.number(FORCE_OWNER).to_u32())
+    } else if kind == game.values.raids.source.KIND_BUILDING {
+        let nothing = record.derive.modifiers.recorded_fixed(hour.frame, .Unselected) catch { record.Invalid { why } => fail refused(why) }
+        if source.building_type == nothing || source.building_location == -1 { fail refused("a building source without a building") }
+        let .Some(own) = hour.building_province(mut e, source.building_type, source.building_location, source.building_country)? else { fail refused("a building source whose building has no province") }
+        province = own
+    }
+    if province == 0 { fail refused("a raid source without a province") }
+    let number: u32 = 0
+    if owner is .Some(own) { number = own } else if hour.province_row(province) is .Some(row) { number = row.controller } else { return RaidStart { province, country: .Err("the raid source province $province is not recorded") } }
+    if number == 0 { return RaidStart { province, country: .Ok(.None) } }
+    let slot = hour.given.world.slot(mut e.notes, number)
+    RaidStart { province, country: if slot is .Some(_) { .Ok(slot) } else { .Err("the raid source country $number has no CountryLinks row") } }
+}
+/// The province of a building that a raid starts from.
+fn RaidHour.building_province(hour: RaidHour, mut e: script.triggers.Evaluator, building: u32, location: i32, country: i32) -> Option<u32> fails { content.Refused } {
+    let kind = hour.building(mut e, building)?
+    if location < 0 { return .None }
+    if kind.provincial() { return if location != 0 { .Some(location.to_u32()) } else { .None } }
+    hour.anchor_province(mut e, record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: building, building_location: location.to_u32(), building_flags: 2, building_country: country, leader_country: .None })?
+}
+
+const DIVISION_PROVINCE: u64 = record.derive.column_at(.Divisions, "province")
+const WING_BASE: u64 = record.derive.column_at(.AirWings, "air_base")
+const BASE_PROVINCE: u64 = record.derive.column_at(.AirBases, "province")
+
+/// Whether the raid's division or wing has come to where the raid starts.
+fn RaidHour.is_unit_at(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, province: u32) -> bool fails { record.Invalid } {
+    if raid.unit != 0 {
+        hour.frame.check_complete(.Divisions)?
+        if hour.frame.spot(.Divisions, record.file.Key { high: 0, low: raid.unit }) is .Some(division) { return division.number(DIVISION_PROVINCE).to_u32() == province }
+    }
+    if raid.air_wing != 0 {
+        hour.frame.check_complete(.AirWings)?
+        if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(wing) {
+            hour.frame.check_complete(.AirBases)?
+            let .Some(base) = hour.frame.spot(.AirBases, record.file.Key { high: 0, low: wing.number(WING_BASE).to_u64() }) else { return false }
+            return base.state(BASE_PROVINCE) == .Value && base.number(BASE_PROVINCE).to_u32() == province
+        }
+    }
+    false
+}
+
+/// Whether the equipment that a raid has gathered is what its kind needs.
+fn RaidHour.is_equipped(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType) -> bool fails { content.Refused } {
+    let read: Result<Option<record.tables.domains.projects.RaidEquipmentRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(raid.id, raid.reference_type))
+    match read {
+        .Err(invalid) => fail refused("the raid's own equipment pool is withheld: ${invalid.why}")
+        .Ok(.None) => fail refused("the raid has no RaidEquipment row (its own equipment pool)")
+        .Ok(.Some(pool)) => {
+            let (tokens, amounts) = (pool.archetype_tokens.len(), pool.archetype_amounts.len())
+            if tokens != amounts { fail refused("the raid's RaidEquipment row has $tokens archetype tokens and $amounts archetype amounts") }
+            let names: Vec<str> = []
+            for token in pool.archetype_tokens { names.push(hour.spelling(mut e, token, "equipment archetype")?) }
+            holds_pool(kind.essential_equipment, kind.nukes, names, pool.archetype_amounts, pool.nukes) && holds_pool(kind.additional_equipment, kind.additional_nukes, names, pool.archetype_amounts, pool.nukes)
+        }
+    }
+}
+/// Whether there are so many of each. Of two stocks with one name the first counts.
+fn holds_pool(needs: [(str, i32)], nukes: i32, names: [str], amounts: [i64], own_nukes: i32) -> bool {
+    if own_nukes < nukes { return false }
+    for need in needs {
+        let have: i64 = if std.slice.find_index(names, { name => name == need.0 }) is .Some(at) { amounts[at] } else { 0 }
+        if (have / 100_000).to_i32() < need.1 { return false }
+    }
+    true
+}
+
+/// Whether a prepared raid could start now, or why nobody knows.
+fn RaidHour.can_start(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope, start: RaidStart) -> script.triggers.Eval {
+    let told: script.triggers.Eval = match (try hour.is_unit_at(raid, start.province)) { .Ok(own) => script.triggers.Eval.of(own), .Err(invalid) => unknown(mut e, invalid.why) }
+    if told is .False { return .False }
+    let equipped: script.triggers.Eval = match (try hour.is_equipped(mut e, raid, kind)) { .Ok(own) => script.triggers.Eval.of(own), .Err(refusal) => unknown(mut e, refusal.why) }
+    told = told.and(equipped)
+    if told is .False { return .False }
+    let triggers = hour.launch_triggers(mut e, raid.parent_slot, kind, scope, start.country)
+    told.and(triggers)
+}
+
+/// The ways of raids that somebody asked for: they hang on the files alone and are found once. A search takes about a millisecond.
+struct RaidWays {
+    rows: Vec<RaidWay>
+    priv places: Map<(u32, u32, content.map.province_graph.RaidPath), u32>
+}
+struct RaidWay {
+    /// The provinces on the way, the first and the last one too, and beside each whether it is land. Empty: no way leads there.
+    route: Vec<u32>
+    is_land: Vec<bool>
+    distance: Option<i64>
+    /// Why nobody can tell.
+    why: Option<str>
+}
+fn RaidWays.new() -> RaidWays { RaidWays { rows: [], places: Map.new() } }
+
+/// The place of a way in `rows`.
+fn RaidWays.find(mut found: RaidWays, ways: map.reads.moves.MoveContent, first: u32, last: u32, path: content.map.province_graph.RaidPath) -> u32 {
+    if found.places.get_cloned((first, last, path)) is .Some(known) { return known }
+    let way = RaidWay { route: [], is_land: [], distance: .None, why: .None }
+    let searched = try content.map.province_graph.raid_route(ways.provinces, ways.geometry, first, last, path)
+    match move searched {
+        .Ok(.Some((distance, route))) => {
+            way.is_land = [(ways.geometry.kind_flags(province) ?? 0) & 1 != 0 for province in route]
+            way.route = route
+            way.distance = .Some(distance)
+        }
+        .Ok(.None) => ()
+        .Err(refusal) => { way.why = .Some(refusal.why.clone()) }
+    }
+    let place = found.rows.len().to_u32()
+    found.rows.push(way)
+    found.places.insert((first, last, path), place)
+    place
+}
+
+/// How far it is from the source of a raid to its target, as the game measures the progress of the raid's unit.
+fn RaidHour.distance_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, mut found: RaidWays) -> i64 fails { content.Refused } {
+    let (kind, first) = (raid.source_kind ?? std.u32.MAX, raid.source_province)
+    let known: Option<i64> = .None
+    if kind == game.values.raids.source.KIND_NAVAL_BASE {
+        let port = hour.naval_target(first, scope)?
+        known = hour.way_length(first, port, .Naval, mut found)?
+    } else if kind == game.values.raids.source.KIND_BUILDING {
+        known = hour.way_length(first, hour.province_of(scope), .Land, mut found)?
+    } else if hour.province_of(scope) is .Some(last) {
+        known = pixels_to_distance(hour.ways.geometry.wrapped_distance(first, last))
+    }
+    known ?? 100_000
+}
+@overflow(wrap)
+priv fn pixels_to_distance(pixels: Option<i64>) -> Option<i64> { if pixels is .Some(own) { .Some(own * 100_000 / 300_000) } else { .None } }
+
+/// The length of a way: as the game had it at the hour, if that was recorded, else searched.
+fn RaidHour.way_length(hour: RaidHour, first: u32, last: Option<u32>, path: content.map.province_graph.RaidPath, mut found: RaidWays) -> Option<i64> fails { content.Refused } {
+    if first == 0 { return .Some(0) }
+    let .Some(end) = last else { return .None }
+    let key = record.file.Key { high: if path == .Naval { 1 } else { 0 }, low: first.to_u64() << 32 | end.to_u64() }
+    let recorded: Result<Option<record.tables.domains.projects.RaidPathDistanceRow>, record.Invalid> = try hour.frame.find(key)
+    if recorded is .Ok(.Some(row)) { return if row.ok != 0 { .Some(row.distance) } else { .None } }
+    let way: view RaidWay = found.rows[found.find(hour.ways, first, end, path).to_u64()]
+    if way.why is .Some(why) { fail content.Refused { why: why.clone() } }
+    way.distance
+}
+
+/// Where a raid by ship lands: at the target's own port or, without one, at the first port of its state.
+fn RaidHour.naval_target(hour: RaidHour, first: u32, scope: record.tables.domains.projects.RaidScope) -> Option<u32> fails { content.Refused } {
+    if first == 0 { return .None }
+    let .Some(province) = hour.province_of(scope) else { return .None }
+    hour.frame.check_complete(.NavalBases) catch { record.Invalid { why } => fail refused(why) }
+    if hour.has_port(province) { return .Some(province) }
+    let .Some(row) = hour.province_row(province) else { fail refused("province $province has no recorded state") }
+    for own in hour.state_order(row.state)? { if hour.has_port(own) { return .Some(own) } }
+    .None
+}
+fn RaidHour.has_port(hour: RaidHour, province: u32) -> bool { hour.frame.spot(.NavalBases, record.file.Key { high: 0, low: province.to_u64() }) is .Some(_) }
+
+/// How a raid's unit travels.
+@derive(Copy, Eq)
+enum Carriage { Planes, Convoys, Unit }
+
+/// The equipment that a kind of raid cannot do without says it.
+fn RaidHour.carriage_of(hour: RaidHour, kind: content.raids.RaidType) -> Carriage fails { content.Refused } {
+    let categories: u64 = 0
+    for need in kind.essential_equipment { categories = categories | hour.equipment_category(need.0)? }
+    if categories & 0x10_0000 != 0 { .Planes } else if categories & 1 != 0 { .Convoys } else { .Unit }
+}
+fn RaidHour.equipment_category(hour: RaidHour, name: str) -> u64 fails { content.Refused } {
+    if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    let .Some(own) = hour.equipment.named(name) else { fail refused("essential equipment $name is not in the content") }
+    hour.equipment.category(own)
+}
+
+/// How fast a raid's unit goes, in the game's fixed numbers. `faster` is NDefines.NRaids.RAID_UNIT_SPEED_MULTIPLIER.
+fn RaidHour.speed_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType, faster: i64) -> i64 fails { content.Refused } {
+    let read: Result<Option<record.tables.domains.projects.RaidSpeedInputRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(raid.id, raid.reference_type))
+    match read {
+        .Err(invalid) => fail refused("the raid unit's speed inputs are withheld: ${invalid.why}")
+        .Ok(.None) => fail refused("the raid has no RaidSpeedInputs row")
+        .Ok(.Some(row)) => {
+            let ace = AceFactors { effectiveness: hour.country_factor(row.ace_owner, false)?, bonuses: hour.country_factor(row.wing_country, true)? }
+            let carriage = hour.carriage_of(kind)?
+            let .Some(speeds) = hour.raids.rules.unit_speeds else { fail refused("NMilitary.LAND_SPEED_MODIFIER, NNavy.NAVAL_SPEED_MODIFIER or NNavy.NAVAL_TRANSFER_BASE_SPEED cannot be read") }
+            raid_speed(carriage, row, ace, speeds, hour.raids.rules, faster, kind.speed_multiplier_raw)
+        }
+    }
+}
+/// What the countries of an ace and of his wing add.
+@derive(Copy, Eq)
+struct AceFactors { effectiveness: i64, bonuses: i64 }
+
+priv fn RaidHour.country_factor(hour: RaidHour, slot: Option<u32>, bonuses: bool) -> i64 fails { content.Refused } {
+    let .Some(own) = slot else { return 0 }
+    let read: Result<Option<record.tables.domains.politics.CountryCommandPowerRow>, record.Invalid> = try hour.frame.find_by(own.to_u64())
+    match read {
+        .Err(invalid) => fail refused("the raid ace's country modifiers are withheld: ${invalid.why}")
+        .Ok(.None) => fail refused("country slot $own has no CountryCommandPower row")
+        .Ok(.Some(row)) => {
+            let value = if bonuses { row.air_ace_bonuses_factor } else { row.ace_effectiveness_factor }
+            let .Some(factor) = value else { fail refused("${if bonuses { "air_ace_bonuses_factor" } else { "ace_effectiveness_factor" }} is not a registered modifier") }
+            factor
+        }
+    }
+}
+
+@overflow(wrap)
+fn times(a: i64, b: i64) -> i64 { a * b / 100_000 }
+
+/// `speeds` are how fast units go on land, ships at sea, and convoys.
+@overflow(wrap)
+fn raid_speed(carriage: Carriage, row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, speeds: [i64; 3], rules: RaidRules, faster: i64, own: i64) -> i64 {
+    let unit: i64 = match carriage {
+        .Planes => {
+            let best: Option<i64> = .None
+            for speed in row.transport_speeds { best = .Some(if best is .Some(before) { std.num.max(before, speed) } else { speed }) }
+            if row.transport_fallback != 0 { 100_000 } else if best is .Some(most) { times(most, speeds[0]) } else { 100_000 }
+        }
+        .Convoys => times(speeds[1], speeds[2])
+        .Unit => {
+            if row.wing_max_speed is .Some(wing) { times(times(ace_factor(row, ace, rules), wing), speeds[0]) } else if row.army_max_speed is .Some(army) { times(army, speeds[0]) } else { 0 }
+        }
+    }
+    times(times(unit, faster), own)
+}
+/// How much faster a wing is for its ace. A small wing gets more of him.
+@overflow(wrap)
+priv fn ace_factor(row: record.tables.domains.projects.RaidSpeedInputRow, ace: AceFactors, rules: RaidRules) -> i64 {
+    if row.ace_present == 0 || row.ace_alive == 0 { return 100_000 }
+    let share = if row.ace_wing_planes is .Some(planes) { ace_wing_scale(planes.to_i64(), rules.ace_wing_size, rules.ace_wing_size_max_bonus) } else { 100_000 }
+    let more = times(ace.effectiveness + 100_000, times(row.ace_speed, share)) + 100_000
+    if row.ace_type_speed != 0 { more + ace.bonuses } else { more }
+}
+@overflow(wrap)
+fn ace_wing_scale(planes: i64, wing_size: i64, most: i64) -> i64 {
+    if planes == 0 { return 100_000 }
+    // The game's fixed numbers have three that stand for no number.
+    let is_number = wing_size != std.i64.MAX && wing_size != std.i64.MIN && wing_size != std.i64.MIN + 1
+    if is_number { std.num.min(wing_size * 100_000 / (planes * 100_000), most) } else { std.num.min(most, 0xffff_ffff) }
+}

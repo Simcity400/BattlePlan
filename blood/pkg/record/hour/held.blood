@@ -9,6 +9,8 @@ pub struct Held {
 }
 
 pub const Held.EVER: Held = Held { from: std.i32.MIN, until: std.i32.MAX }
+/// No hour: what could not be read now may be read the next time.
+pub const Held.NEVER: Held = Held { from: std.i32.MIN, until: std.i32.MIN }
 
 pub fn Held.at(hour: i32) -> Held { Held { from: hour, until: hour.saturating_add(1) } }
 

@@ -1,0 +1,203 @@
+/// The game's tooltip: when it comes and goes, what it says, and where it stands.
+namespace map.gui.sprites
+
+/// How the game's rules place and time a tooltip: left, top, right and bottom room in pixels; seconds until it comes, until its longer text
+/// comes, and until it goes.
+@derive(Copy, Eq)
+pub struct TooltipDefines { pub offsets: [i32; 4], pub timing: [f32; 3] }
+
+pub fn TooltipDefines.read(defines: content.defines_values.Defines) -> TooltipDefines fails { content.Failure } {
+    TooltipDefines {
+        offsets: [defines.int32("NInterface", "TOOLTIP_SCREEN_LEFT_OFFSET_X")?, defines.int32("NInterface", "TOOLTIP_SCREEN_TOP_OFFSET_Y")?, defines.int32("NInterface", "TOOLTIP_SCREEN_RIGHT_OFFSET_X")?, defines.int32("NInterface", "TOOLTIP_SCREEN_BOTTOM_OFFSET_Y")?]
+        timing: [defines.number("NGraphics", "TOOLTIP_SHOW_DELAY")?.to_f32(), defines.number("NGraphics", "TOOLTIP_DELAYED_DELAY")?.to_f32(), defines.number("NGraphics", "TOOLTIP_HIDE_DELAY")?.to_f32()]
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Explicit {
+    /// Beside a window of the sea: left, top, width and height.
+    NavalWindow([f32; 4])
+    /// Under a point, or above it.
+    At { at: [f32; 2], below: bool }
+}
+
+@derive(Copy, Eq)
+pub struct TooltipPosition { pub point: [f32; 2], pub anchor: Option<Explicit> = .None }
+
+priv const POINTER_OFFSET: [f32; 2] = [21.0, 24.0]
+priv const FLIP_GAP: f32 = 20.0f32
+priv const NAVAL_SHIP_DROP: f32 = 250.0f32
+
+/// The left and upper edge of a tooltip of a size in a picture of a size.
+pub fn TooltipPosition.placed(own: TooltipPosition, size: [f32; 2], extent: [f32; 2], offsets: [i32; 4], wrap_width: f32) -> [f32; 2] {
+    let room: [f32; 4] = [offsets[0].to_f32(), offsets[1].to_f32(), offsets[2].to_f32(), offsets[3].to_f32()]
+    let .Some(anchor) = own.anchor else { return at_pointer(own.point, size, extent, room) }
+    let (at, below) = match anchor {
+        .NavalWindow(window) => (beside(window, own.point[0], wrap_width, extent[0]), true)
+        .At { at, below } => (at, below)
+    }
+    if !below { at[1] -= size[1] }
+    for axis in 0u64..2 {
+        at[axis] = at[axis].max(room[axis])
+        if at[axis] > extent[axis] - size[axis] - room[axis + 2] { at[axis] -= size[axis] + FLIP_GAP }
+        at[axis] = at[axis].max(0.0f32)
+    }
+    at
+}
+
+priv fn at_pointer(point: [f32; 2], size: [f32; 2], extent: [f32; 2], room: [f32; 4]) -> [f32; 2] {
+    let out: [f32; 2] = [0.0, 0.0]
+    for axis in 0u64..2 {
+        let from = point[axis].trunc()
+        let at = (from + POINTER_OFFSET[axis]).max(room[axis])
+        if at > extent[axis] - size[axis] - room[axis + 2] { at = from - size[axis] - FLIP_GAP }
+        out[axis] = at.max(0.0f32)
+    }
+    out
+}
+
+priv fn beside(window: [f32; 4], pointer: f32, width: f32, screen: f32) -> [f32; 2] {
+    let (x, y, w) = (window[0].trunc(), window[1].trunc(), window[2].trunc())
+    let (left, right) = (x - width, x + w)
+    let own = if (pointer.trunc() < x + (w / 2.0f32).trunc() || screen <= right + width) && left > 0.0f32 { left } else { right }
+    [own.max(0.0f32), (y + NAVAL_SHIP_DROP).max(0.0f32)]
+}
+
+/// What the pointer is over: a text, one that comes later, a shortcut, and the area that they belong to.
+@derive(Copy)
+pub struct TooltipHit { pub text: view str, pub delayed: Option<view str>, pub shortcut: Option<view str>, pub rect: [f32; 4] }
+
+/// The tooltip from picture to picture. Times are nanoseconds of one clock that never goes back.
+pub struct HoverState {
+    province: Option<u32> = .None
+    target: Option<[f32; 4]> = .None
+    entered: Option<u64> = .None
+    delayed_pending: bool = false
+    clock: Option<u64> = .None
+    show_deadline: f32 = 0.0
+    hide_deadline: f32 = 0.0
+    showing: bool = false
+    hiding: bool = false
+    visible: bool = false
+    pub text: str = ""
+    candidate: str = ""
+    pub point: [f32; 2] = [0.0, 0.0]
+    pub anchor: Option<TooltipPosition> = .None
+}
+pub fn HoverState.new() -> HoverState { HoverState {} }
+
+/// Another province counts as another area, also where the areas are equal.
+pub fn HoverState.bind_province(mut state: HoverState, province: Option<u32>) {
+    if state.province == province { return }
+    state.province = province
+    state.target = .None
+    state.entered = .None
+}
+/// Whether all of the text is shown.
+pub fn HoverState.whole(state: HoverState) -> bool { state.visible && !state.delayed_pending }
+pub fn HoverState.waits(state: HoverState) -> bool { state.showing || state.delayed_pending }
+
+const SECOND: u64 = 1_000_000_000u64
+priv fn seconds_between(from: u64, to: u64) -> f32 {
+    let own = to.saturating_sub(from)
+    (own / SECOND).to_f32() + (own % SECOND).to_f32() / 1_000_000_000.0f32
+}
+priv fn has_words(text: Option<view str>) -> bool { if text is .Some(own) { !own.is_empty() } else { false } }
+priv fn add_paragraph(mut text: str, more: str) {
+    if !text.is_empty() { text.push("\n--------------\n") }
+    text.push(more)
+}
+
+/// Takes what the pointer is over now. True when `text` is shown at `point`.
+pub fn HoverState.shown(mut state: HoverState, hit: Option<TooltipHit>, point: Option<[f32; 2]>, now: u64, timing: [f32; 3]) -> bool {
+    if state.clock is .None { state.clock = .Some(now) }
+    let seconds = seconds_between(state.clock ?? now, now)
+    if point is .Some(own) { state.point = own }
+    state.candidate.clear()
+    let found = false
+    if point is .Some(_) && hit is .Some(own) && (!own.text.is_empty() || has_words(own.delayed) || has_words(own.shortcut)) {
+        found = true
+        if state.target != .Some(own.rect) {
+            state.target = .Some(own.rect)
+            state.entered = .Some(now)
+        }
+        state.candidate.push(own.text)
+        state.delayed_pending = has_words(own.delayed) && !(if state.entered is .Some(since) { timing[1] < seconds_between(since, now) } else { false })
+        if !state.delayed_pending && own.delayed is .Some(more) && !more.is_empty() { add_paragraph(mut state.candidate, more) }
+        if own.shortcut is .Some(more) && !more.is_empty() { add_paragraph(mut state.candidate, more) }
+    }
+    if !found {
+        state.target = .None
+        state.entered = .None
+        state.delayed_pending = false
+    }
+    if state.candidate.is_empty() {
+        state.show_deadline = 0.0
+        state.showing = false
+        state.hiding = state.visible
+        if state.visible {
+            if state.hide_deadline <= 0.0f32 { state.hide_deadline = seconds + timing[2] }
+            if 0.0f32 < state.hide_deadline && state.hide_deadline < seconds {
+                state.visible = false
+                state.hiding = false
+                state.hide_deadline = 0.0
+                state.text.clear()
+            }
+        }
+    } else {
+        state.hide_deadline = 0.0
+        state.hiding = false
+        std.mem.swap(mut state.text, mut state.candidate)
+        if !state.visible {
+            state.showing = true
+            if state.show_deadline <= 0.0f32 { state.show_deadline = seconds + timing[0] }
+            if !(state.show_deadline <= 0.0f32) && !(seconds <= state.show_deadline) {
+                state.visible = true
+                state.showing = false
+                state.show_deadline = 0.0
+            }
+        }
+    }
+    state.visible
+}
+
+/// Nanoseconds until the tooltip changes by itself.
+pub fn HoverState.next_change(state: HoverState, now: u64, timing: [f32; 3]) -> Option<u64> {
+    let seconds = if state.clock is .Some(clock) { seconds_between(clock, now) } else { 0.0f32 }
+    let least: Option<u64> = .None
+    for which in 0u64..3 {
+        let own = std.f32.NAN
+        if which == 0 && state.showing { own = if state.show_deadline > 0.0f32 { state.show_deadline - seconds } else { -timing[0] - seconds } }
+        if which == 1 && state.delayed_pending && state.entered is .Some(since) { own = timing[1] - seconds_between(since, now) }
+        if which == 2 && state.hiding { own = if state.hide_deadline > 0.0f32 { state.hide_deadline - seconds } else { -timing[2] - seconds } }
+        if !own.is_finite() || own >= 1.0e9f32 { continue }
+        let nanos = (own.max(0.0f32).to_f64() * 1.0e9).round_ties_even().to_u64() + 1
+        least = .Some(if least is .Some(other) { std.num.min(other, nanos) } else { nanos })
+    }
+    least
+}
+
+/// Draws the game's own tooltip above everything else. `window` is `map.gui.files.Window.tooltip`, or why there is none.
+pub fn draw_tooltip(given: map.gui.files.Given<WindowArt>, window: Result<map.gui.files.Window, map.gui.files.Unmade>, text: str, place: TooltipPosition, extent: [f32; 2], defines: TooltipDefines, time: f32, mut walk: map.gui.files.Walk, mut batch: Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    match window {
+        .Err(_) => count_note(mut notes, "ToolTip is not drawn: ToolTip (null_read): authored tooltip wrap width is unavailable: ToolTip and defaultTextBox are absent", 1)
+        .Ok(own) => {
+            let root = own.element(own.root())
+            if root.text_sprite() is .None {
+                count_note(mut notes, "ToolTip is not drawn: ${root.path} (type_confusion): authored tooltip wrap width is unavailable: tooltip template is not a textBoxType", 1)
+                return
+            }
+            let wrap = if root.text_sprite() is .Some(box_) { box_.max_width.to_f32() } else { 0.0f32 }
+            map.gui.files.lay_tooltip(given, own, mut walk, text, time, true) catch { map.gui.files.Refusals { all } => {
+                count_refused(mut notes, "ToolTip", all)
+                return
+            } }
+            let layout = walk.layout()
+            count_noted(mut notes, "ToolTip", layout.diagnostics)
+            let at = place.placed([layout.size[0].to_f32(), layout.size[1].to_f32()], extent, defines.offsets, wrap)
+            batch.at_layer(TOOLTIP_LAYER)
+            batch.at_anchor(.None)
+            draw(layout, [at[0].to_i32(), at[1].to_i32()], given.pictures.art, mut batch) catch { own => count_lacking(mut notes, "ToolTip", given.interface, own) }
+        }
+    }
+}

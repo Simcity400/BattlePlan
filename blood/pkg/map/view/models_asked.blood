@@ -1,0 +1,118 @@
+/// Models of units, ships and planes that an hour shows for the first time. A view holds only those that it has met, and reads others beside its
+/// pictures:
+///
+/// ```blood
+/// if view_.asks() is .Some(asked) {
+///     let read = asked.read(load, given)                   // on another thread
+///     view_.receive(given, move read, mut card, mut notes)?       // between two pictures
+/// }
+/// ```
+///
+/// The other thread runs in `map.world.beside`, for no `fork` is lent a card. It gets `asked` through a channel and sends `read` back through another one.
+///
+/// A single picture and a film do this until nothing is asked for, and draw then. On the screen a figure without its model is left out until it is there,
+/// as in the Rust app. Near the ground a view asks for all planes at once, so that a drag finds them. Whoever asked waits for the answer before he asks again.
+namespace map.view
+
+/// A plain value: it borrows nothing of the view.
+pub struct ModelsAsked {
+    /// Units with ships, and planes.
+    figures: Vec<map.units.EntityId>
+    planes: Vec<map.units.EntityId>
+    /// Where they are read into: what goes on where the view's own models end. Nothing else can be joined with those, and only while nobody else has added to them.
+    figure_shard: map.units.Shard
+    plane_shard: map.units.Shard
+    quality: map.ground.Quality
+}
+
+pub linear struct ModelsRead {
+    /// One each, or none.
+    figures: Vec<map.units.Fetched>
+    planes: Vec<map.units.Fetched>
+    /// What could not be read at all, so that nobody asks for it again.
+    given_up: Vec<map.units.EntityId>
+    notes: Vec<str>
+    uploads: map.base.Uploads
+}
+
+/// Which models the view lacks for what it was last asked to show. None: the picture is whole, which takes two looks. Until the answer has come or was dropped
+/// nobody may ask again.
+pub fn View.asks(view_: View) -> Option<ModelsAsked> {
+    let lacking: view [Vec<map.units.EntityId>; 2] = view_.figures.lacking
+    if lacking[0].is_empty() && lacking[1].is_empty() { return .None }
+    .Some(ModelsAsked { figures: lacking[0].clone(), planes: lacking[1].clone(), figure_shard: view_.figures.unit_stock.shard(), plane_shard: view_.figures.plane_stock.shard(), quality: view_.passes.quality })
+}
+
+/// Reads them, brings them to the card and makes their pipelines, several side by side: 5 to 50 ms for each. What cannot be read is told when the view receives it,
+/// and is not asked for again.
+pub fn ModelsAsked.read(move asked: ModelsAsked, load: map.world.LoadGiven, given: MapGiven) -> ModelsRead needs { map.world.Loading, std.tasks.Tasks } {
+    let ModelsAsked { figures, planes, figure_shard, plane_shard, quality } = move asked
+    let read = ModelsRead { figures: [], planes: [], given_up: [], notes: [], uploads: map.base.Uploads.new(load.card) }
+    if given.world.parts.figures.is_empty() || given.world.parts.relief.is_empty() { return read }
+    let opening = map.ground.Opening { card: load.card, passes: given.passes, shaders: load.shaders, basis: load.basis, quality }
+    if read.fetch(load, given, opening, figures, move figure_shard, .Units) is .Some(own) { read.figures.push(move own) }
+    if read.fetch(load, given, opening, planes, move plane_shard, .Aircraft) is .Some(own) { read.planes.push(move own) }
+    read
+}
+
+priv fn ModelsRead.fetch(mut read: ModelsRead, load: map.world.LoadGiven, given: MapGiven, opening: map.ground.Opening, entities: Vec<map.units.EntityId>, move shard: map.units.Shard, kind: FigureKind) -> Option<map.units.Fetched> needs { map.world.Loading } {
+    if entities.is_empty() { return .None }
+    let parts: view map.world.Parts = given.world.parts
+    let made = map.units.fetch(load, parts.figures[0], move shard, entities, kind.label(), mut read.uploads) catch {
+        content.Failure { why, .. } => {
+            read.give_up(entities, why)
+            return .None
+        }
+        wgpu.CardFault { why, .. } => {
+            read.give_up(entities, why)
+            return .None
+        }
+    }
+    // The view makes them once more when it receives them, and finds all of them there.
+    keep_library(parts.relief[0], opening, made.library, made.art, kind)
+    .Some(made)
+}
+priv fn ModelsRead.give_up(mut read: ModelsRead, entities: Vec<map.units.EntityId>, why: str) {
+    for entity in entities { read.given_up.push(entity) }
+    read.notes.push("Unit models: $why")
+}
+
+/// Takes them in: under 0.1 ms. The next picture shows them.
+pub fn View.receive(mut view_: View, given: MapGiven, move read: ModelsRead, mut card: wgpu.Card, mut notes: Vec<str>) needs { map.world.Loading } fails { wgpu.CardFault } {
+    let ModelsRead { figures, planes, given_up, notes: told, uploads } = move read
+    let sent = try uploads.send(mut card)
+    if sent is .Err(fault) {
+        for own in figures { own.art.release() }
+        for own in planes { own.art.release() }
+        fail fault.clone()
+    }
+    for line in told { notes.push(line.clone()) }
+    for entity in given_up { view_.figures.given_up.push(entity) }
+    let opening = map.ground.Opening { card, passes: given.passes, shaders: given.shaders, basis: given.world.basis(), quality: view_.passes.quality }
+    for own in move figures {
+        for line in own.notes { notes.push(line.clone()) }
+        view_.figures.unit_stock.take(move own)
+        view_.figures.open_models(given.world, opening, .Units)
+    }
+    for own in move planes {
+        for line in own.notes { notes.push(line.clone()) }
+        view_.figures.plane_stock.take(move own)
+        view_.figures.open_models(given.world, opening, .Aircraft)
+    }
+    view_.figures.forget_lacking()
+    view_.asked.clear()
+}
+
+/// Nobody wants them any more.
+pub fn ModelsRead.discard(move read: ModelsRead) needs { wgpu.Gpu } {
+    let ModelsRead { figures, planes, uploads, .. } = move read
+    for own in figures { own.art.release() }
+    for own in planes { own.art.release() }
+    uploads.discard()
+}
+
+/// Until the hour is taken again nothing is asked for: what was asked for has come, and what is still missing is found out then.
+priv fn FiguresShown.forget_lacking(mut own: FiguresShown) {
+    own.lacking = [[], []]
+    own.lacks_for = [std.u64.MAX, std.u64.MAX]
+}

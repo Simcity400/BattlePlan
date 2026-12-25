@@ -1,0 +1,100 @@
+/// The windows of counters at sea, of bases and air missions (crates/viewer-counters-naval).
+///
+/// Three steps, and only the first one reads the hour:
+/// 1. **Results of an hour:** `SeaForces`, `AirSites`, `Installations`, `SeaBattles`, `SeaMissions`, `SeaAreas`, `AirMissions` and `WingGrids`.
+///    Each has the form of a layer (`nothing`, `reads`, `build`), so that a layer holds one or two of them and hands its call on. A result says
+///    who stands where and what is known of him. It knows neither what somebody picked nor how icons are grouped.
+/// 2. **Windows of a picture:** `SiteWindows`, `SeaWindows` and `AirWindows` turn the results into windows of the game, keep them from picture to
+///    picture, and paint them into the painter's batch. They never read a column.
+/// 3. **Cards:** what the pointer finds lies in `SeaHits`. The text of a card is made when somebody asks for it (cards.blood).
+namespace map.counters.naval
+
+/// What it holds of the game's files. On the card it holds nothing: its pictures are those of M12.
+pub struct NavalCounters {
+    /// The buildings with icons of their own, and where these stand.
+    places: BuildingPlaces
+    /// How many wings hosts of volunteers allow, or why the files do not say.
+    volunteers: Result<VolunteerRules, str>
+    /// The rules of missions at sea, or why the files do not say, and what the icons of sea regions need besides.
+    missions: Result<MissionRules, str>
+    areas: AreaRules
+    /// How ships and planes find others at sea, for the cards alone, or why the files do not say.
+    spotting: Result<SpottingRules, str>
+}
+
+pub fn NavalCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> NavalCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { NavalCounters.read(given.basis, mut notes)? }
+
+/// The same for whoever has no card.
+pub fn NavalCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> NavalCounters needs { map.world.Loading } fails { content.Failure } {
+    let .Some(buildings) = basis.names.buildings else { fail content.Failure.content("no common/buildings file declares any building") }
+    let positions = content.map.positions.read_buildings(basis.layers())?
+    let land = map.base.ProvinceMap.of(basis.provinces)
+    let models = basis.models()?
+    let offsets = offsets_shown(basis, mut notes)?
+    let places = BuildingPlaces.of(
+        buildings, positions, { x, z => land.at(x, z) },
+        { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => models.roster.has_entity(name) }) == .Admitted }, offsets
+    )
+    let volunteers: Result<VolunteerRules, str> = .Err("")
+    match (try VolunteerRules.read(basis.rules)) {
+        .Ok(rules) => { volunteers = .Ok(rules) }
+        .Err(failure) => { volunteers = .Err(failure.why.clone()) }
+    }
+    let missions: Result<MissionRules, str> = .Err("")
+    match move (try MissionRules.read(basis.rules)) {
+        .Ok(rules) => { missions = .Ok(rules) }
+        .Err(failure) => { missions = .Err(failure.why) }
+    }
+    let spotting: Result<SpottingRules, str> = .Err("")
+    match move (try SpottingRules.read(basis)) {
+        .Ok(rules) => { spotting = .Ok(rules) }
+        .Err(failure) => { spotting = .Err(failure.why) }
+    }
+    NavalCounters { places, volunteers, missions, areas: AreaRules.read(basis.rules), spotting }
+}
+
+/// The rules of missions at sea.
+fn NavalCounters.mission_rules(parts: NavalCounters) -> view MissionRules from { parts } fails { record.Invalid } {
+    if parts.missions is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(rules) = parts.missions else { fail record.Invalid { why: "" } }
+    rules
+}
+/// The rules of finding others at sea.
+fn NavalCounters.spotting_rules(parts: NavalCounters) -> view SpottingRules from { parts } fails { record.Invalid } {
+    if parts.spotting is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(rules) = parts.spotting else { fail record.Invalid { why: "" } }
+    rules
+}
+
+/// A visual mod may move the icons. One whose numbers cannot be read moves nothing, and that is told.
+priv fn offsets_shown(basis: map.world.Basis, mut notes: Vec<str>) -> [[f32; 3]; 2] fails { content.Failure } {
+    let shown = try place_offsets(basis.rules_for(basis.layers()))
+    if shown is .Ok(own) { return own }
+    let recorded = place_offsets(basis.rules)?
+    if shown is .Err(failure) { notes.push("graphics defines for the counters (${failure.why})") }
+    recorded
+}
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn NavalCounters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// It holds nothing on the card.
+pub fn NavalCounters.release(part: NavalCounters) needs { wgpu.Gpu } {}
+
+/// The buttons of missions, by the game's number of the mission and in the order in which a region lists them.
+const MISSION_SPRITES: [(u32, str); 8] = [
+    (1, "GFX_mapicon_naval_mission_patrol"), (2, "GFX_mapicon_naval_mission_strike_force"), (3, "GFX_mapicon_naval_mission_convoy_raid"), (4, "GFX_mapicon_naval_mission_convoy_escort")
+    (5, "GFX_mapicon_naval_mission_mines_planting"), (6, "GFX_mapicon_naval_mission_mines_sweeping"), (7, "GFX_mapicon_naval_mission_training"), (9, "GFX_mapicon_naval_invasion_support")
+]
+/// The picture on a plate that stands for convoys in a battle.
+const CONVOY_SPRITE: str = "GFX_unit_transport_icon_medium_white"
+
+/// The sprites that these windows are given by name, so that the first picture has them: missions, results of battles, signs of carriers,
+/// facilities and strategic locations. Those that the windows of `MAP_WINDOWS` name themselves are not among them. For M12's `wanted_at_first`.
+pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.sprites.Wanted) {
+    let names: Vec<str> = [CONVOY_SPRITE.clone(), map.reads.counters.AIR_BASE_ICON.clone(), map.reads.counters.ROCKET_SITE_ICON.clone()]
+    for own in RESULT_SPRITES { names.push(own.clone()) }
+    for own in MISSION_SPRITES { names.push(own.1.clone()) }
+    for name in names { if interface.registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
+    interface.registry.for_each_visible_sprite_summary { name, _ => if std.bytes.starts_with(name, FACILITY_SPRITE) || std.bytes.starts_with(name, LOCATION_SPRITE) { let _ = wanted.sprites.insert(name.to_vec()) } }
+}

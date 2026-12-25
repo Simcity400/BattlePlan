@@ -1,0 +1,287 @@
+/// The figures of land units and ships, the lines of trade with their convoys, and which model each of them shows. Unit M10.
+///
+/// Three things stand apart, so that nothing is worked out for what nobody sees:
+/// - `Figures` lies still: names of entities and the rules by which one is chosen. It holds no model.
+/// - A layer says once an hour what stands where and names its entity (`Standing`, `Fleet`, `TradeRoutes`). It asks only for what is in view.
+/// - A view holds a `Stock` with the models of the entities that it has ever shown, and what moves between the hours (`ConvoysShown`).
+///
+/// The times in `map.units` and `map.aircraft` are limits that the bodies have to keep, not measurements.
+namespace map.units
+
+/// An entity that the game's files declare: its place among all their names. It is the same number in `Figures` and in
+/// `map.aircraft.Aircraft`, and it says nothing of whether the model is loaded.
+@derive(Copy, Eq, Ord, Hash)
+pub struct EntityId { at: u32 }
+
+/// What the game's settings say of figures (NDefines.NGraphics).
+@derive(Copy, Eq)
+pub struct FigureDefines {
+    /// How large a unit is drawn while it is shipped (SHIP_IN_PORT_SCALE).
+    pub transport_scale: f32
+    /// How fast figures grow when they come and shrink when they go, land units and ships (MESH_POPUP_.., SHIP_POPUP_..).
+    pub grow: f32
+    pub shrink: f32
+    pub ships_shrink: f32
+    /// How fast they go over the map: NAVAL_UNIT_MOVEMENT_SPEED and LAND_UNIT_MOVEMENT_SPEED, as `routes.GlideFrame.speeds` wants them.
+    pub speeds: [f32; 2]
+    /// How many figures come into one picture at most while the time runs (MAX_MESHES_LOADED_PER_FRAME).
+    pub most_new: u32
+    /// Ships that sail around their region: how fast, in how wide a turn, how near to their course they need not steer, and how large
+    /// (SHIP_IN_MISSION_SPEED, _TURN_RADIUS, _TARGET_SIZE and _SCALE).
+    pub mission_speed: f32
+    pub mission_turn_radius: f32
+    pub mission_target_size: f32
+    pub mission_scale: f32
+}
+priv const NO_DEFINES: FigureDefines = FigureDefines {
+    transport_scale: 1.0, grow: 0.0, shrink: 0.0, ships_shrink: 0.0, speeds: [0.0, 0.0], most_new: 0, mission_speed: 0.0, mission_turn_radius: 0.0, mission_target_size: 0.0, mission_scale: 0.0
+}
+priv fn FigureDefines.read(defines: content.defines_values.Defines) -> FigureDefines fails { content.Failure } {
+    let transport_scale = defines.number("NGraphics", "SHIP_IN_PORT_SCALE")?.to_f32()
+    let grow = defines.number("NGraphics", "MESH_POPUP_SCALE_UP_SPEED")?.to_f32()
+    let shrink = defines.number("NGraphics", "MESH_POPUP_SCALE_DOWN_SPEED")?.to_f32()
+    let ships_shrink = defines.number("NGraphics", "SHIP_POPUP_SCALE_DOWN_SPEED")?.to_f32()
+    let sea = defines.number("NGraphics", "NAVAL_UNIT_MOVEMENT_SPEED")?.to_f32()
+    let land = defines.number("NGraphics", "LAND_UNIT_MOVEMENT_SPEED")?.to_f32()
+    let mission_speed = defines.number("NGraphics", "SHIP_IN_MISSION_SPEED")?.to_f32()
+    let mission_turn_radius = defines.number("NGraphics", "SHIP_IN_MISSION_TURN_RADIUS")?.to_f32()
+    let mission_target_size = defines.number("NGraphics", "SHIP_IN_MISSION_TARGET_SIZE")?.to_f32()
+    let mission_scale = defines.number("NGraphics", "SHIP_IN_MISSION_SCALE")?.to_f32()
+    let most = defines.int32("NGraphics", "MAX_MESHES_LOADED_PER_FRAME")?
+    FigureDefines { transport_scale, grow, shrink, ships_shrink, speeds: [land, sea], most_new: std.num.max(most, 0).to_u32(), mission_speed, mission_turn_radius, mission_target_size, mission_scale }
+}
+
+/// Whose files an entity is read from.
+@derive(Eq)
+pub enum EntitySource {
+    Shown
+    /// A visual mod has it in a file that does not read (why), and the recording's own files have it whole.
+    Recorded(str)
+    /// Why it cannot be drawn: a file that does not read may declare it, or what hangs on it.
+    Unreadable(str)
+}
+
+/// The part of the still map. What costs the Rust app one feature is kept in it as a reason and costs one feature here: lines of trade are
+/// drawn also where the models of units are off.
+pub struct Figures {
+    pub defines: FigureDefines
+    /// Why no unit is drawn as a model with these files, in the app's words. The layers then say so and go on.
+    pub off: Option<str>
+    /// How lines of trade are drawn, or why they are not.
+    pub routes: Result<TradeRouteDefines, str>
+    /// Rising. An entity's number is its place here.
+    names: Vec<str>
+    /// By entity, or empty when all are read from the files that are shown.
+    sources: Vec<EntitySource>
+    /// By what a model is chosen, and how ships lie together. One each, or none with `off`.
+    priv chosen_by: Vec<ModelRules>
+    priv formations: Vec<ShipRules>
+    /// Where ships on a mission sail.
+    waters: Waters
+    /// Whether a visual mod broke all of it, so that names, rules and models come from the recording's own files.
+    is_recorded: bool
+    priv no_name: str = ""
+}
+fn Figures.rules(figures: Figures) -> Option<view ModelRules> from { figures } { figures.chosen_by.get_view(0) }
+fn Figures.ships(figures: Figures) -> Option<view ShipRules> from { figures } { figures.formations.get_view(0) }
+
+/// What one try to read them gives.
+priv struct FigureParts { defines: FigureDefines, names: Vec<str>, sources: Vec<EntitySource>, rules: ModelRules, ships: ShipRules }
+
+priv fn read_figures(models: map.world.Models, below: Option<view map.world.Models>, rules: content.defines_values.Defines, layers: content.layers.Layers, basis: map.world.Basis, mut notes: Vec<str>) -> FigureParts needs { content.Reading } fails { content.Failure } {
+    let roster: view content.map.mesh.descriptors.Roster = models.roster
+    if !roster.unreadable.is_empty() { notes.push("Unit model descriptors that do not parse even when closed are skipped: ${std.text.join(roster.unreadable, ", ")}") }
+    if !roster.logged.is_empty() { notes.push("Unit model entity registration diagnostics: ${std.text.join(roster.logged, "; ")}") }
+    let names = roster.entity_names()
+    roster.unreadable_names.for_each { name, _ => names.push(name.clone()) }
+    names.sort()
+    names.dedup()
+    let sources: Vec<EntitySource> = []
+    if !roster.unreadable_names.is_empty() { for name in names { sources.push(source_of(roster, below, name)) } }
+    let chosen_by = ModelRules.load(layers, basis, rules, mut notes)?
+    let ships = ShipRules.load(layers, models, mut notes)?
+    FigureParts { defines: FigureDefines.read(rules)?, names, sources, rules: chosen_by, ships }
+}
+priv fn source_of(roster: content.map.mesh.descriptors.Roster, below: Option<view map.world.Models>, name: str) -> EntitySource {
+    let .Some((reached, path)) = roster.unreadable_attachment(name) else { return .Shown }
+    let why = "entity $name reaches $reached, whose declaration is undecided after unreadable descriptor $path"
+    if below is .Some(own) && own.roster.has_entity(name) && own.roster.unreadable_attachment(name) is .None { return .Recorded(why) }
+    .Unreadable(why)
+}
+
+/// Reads names and rules, no mesh. Beside the first picture, not before it.
+pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Figures needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let layers = basis.layers()
+    let shown_rules = basis.rules_for(layers)
+    let read = try TradeRouteDefines.read(shown_rules)
+    let routes: Result<TradeRouteDefines, str> = match read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    let below = basis.recorded_models()
+    let made: Result<FigureParts, content.Failure> = .Err(content.Failure.invalid(""))
+    // What the try told whose parts are taken. When none reads whole, what the first one told before it failed is said all the same.
+    let said: Vec<str> = []
+    let is_recorded = false
+    let models = try basis.models()
+    match models {
+        .Err(failure) => made = .Err(failure.clone())
+        .Ok(own) => {
+            made = try read_figures(own, below, shown_rules, layers, basis, mut said)
+            // What a visual mod breaks is taken from the recording: first its settings, then all of its files.
+            if made is .Err(failure) && !basis.art_rules.is_empty() {
+                let told: Vec<str> = []
+                let again = try read_figures(own, below, basis.rules, layers, basis, mut told)
+                if again is .Ok(_) {
+                    layers.note_overlay_refusal("graphics defines for the unit models (${failure.why})")
+                    made = move again
+                    said = move told
+                }
+            }
+        }
+    }
+    if made is .Err(failure) && below is .Some(recorded) {
+        let told: Vec<str> = []
+        let again = try read_figures(recorded, .None, basis.rules, layers.without_overlays() ?? layers, basis, mut told)
+        if again is .Ok(_) {
+            layers.note_overlay_refusal("unit models (${failure.why})")
+            made = move again
+            said = move told
+            is_recorded = true
+        }
+    }
+    for line in said { notes.push(line.clone()) }
+    match move made {
+        .Ok(own) => {
+            let FigureParts { defines, names, sources, rules, ships } = move own
+            Figures { defines, off: .None, routes, names, sources, chosen_by: [rules], formations: [ships], waters: Waters.of(basis), is_recorded }
+        }
+        .Err(failure) => {
+            layers.note_refused("model layer: unit models")
+            notes.push("3D unit models are off for this content (${failure.why}); the rest of the map draws.")
+            Figures { defines: NO_DEFINES, off: .Some(failure.why.clone()), routes, names: [], sources: [], chosen_by: [], formations: [], waters: Waters.none(), is_recorded: false }
+        }
+    }
+}
+
+/// None: which shaders figures need is known with their models (`Fetched.programs`).
+pub fn Figures.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// It holds nothing on the card.
+pub fn Figures.release(part: Figures) needs { wgpu.Gpu } {}
+
+/// The number of an entity, where the files declare it (Rust: `UnitModelAssets::declares`). A look into a map of texts: once an hour for a
+/// few names, never for each unit.
+pub fn Figures.entity(figures: Figures, name: str) -> Option<EntityId> {
+    let at = figures.names.view_of().partition_point({ own => own < name })
+    if at < figures.names.len() && figures.names[at] == name { .Some(EntityId { at: at.to_u32() }) } else { .None }
+}
+
+/// How the files write it. Empty for a number that these files do not have: planes are numbered also where the models of units are off.
+pub fn Figures.name(figures: Figures, entity: EntityId) -> view str from { figures } { if entity.at.to_u64() < figures.names.len() { figures.names[entity.at.to_u64()] } else { figures.no_name } }
+
+/// Where its model is read from.
+pub fn Figures.source(figures: Figures, entity: EntityId) -> EntitySource { if entity.at.to_u64() < figures.sources.len() { figures.sources[entity.at.to_u64()].clone() } else { .Shown } }
+
+/// From where a model's name comes, the closest first (Rust: `unit_models::Level`).
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Level { Template, Variant, Graphics, Conventional, Cosmetic, Tag, Culture, Bare, Placeholder }
+
+/// What an entity is called for a country and a kind of unit. An empty prefix gives the bare name.
+fn entity_name(prefix: str, key: str) -> str { if prefix.is_empty() { "${key}_entity" } else { "${prefix}_${key}_entity" } }
+
+/// Adds a prefix that is there and not in the list yet.
+priv fn put_prefix(mut prefixes: Vec<(Level, str)>, level: Level, own: Option<str>) {
+    if own is .Some(prefix) && !prefix.is_empty() && !prefixes.any({ held => held.1 == prefix }) { prefixes.push((level, prefix.clone())) }
+}
+
+/// The names under which the game looks for the model of a kind of unit, in its order (Rust: `unit_models::candidates`). For the preview in
+/// the designers (N2). It makes texts: for a window, not for a picture.
+pub fn model_names(cosmetic: Option<str>, tag: Option<str>, culture: Option<str>, key: str, sprite: Option<str>) -> Vec<(Level, str)> {
+    let prefixes: Vec<(Level, str)> = []
+    put_prefix(mut prefixes, .Cosmetic, cosmetic)
+    put_prefix(mut prefixes, .Tag, tag)
+    put_prefix(mut prefixes, .Culture, culture)
+    let keys: Vec<str> = [key.clone()]
+    if sprite is .Some(own) && own != key { keys.push(own.clone()) }
+    // A country without a culture of its own looks for a name that begins with the line between the two words.
+    let (no_cosmetic, no_culture) = (cosmetic == .Some(""), culture == .Some(""))
+    let out: Vec<(Level, str)> = []
+    for own in keys {
+        if no_cosmetic { out.push((.Cosmetic, "_${own}_entity")) }
+        for (level, prefix) in prefixes { out.push((level, entity_name(prefix, own))) }
+        if no_culture && !no_cosmetic { out.push((.Culture, "_${own}_entity")) }
+        out.push((.Bare, entity_name("", own)))
+    }
+    out
+}
+
+/// What the hour's figures leave out and why, in numbers. The lines are made only when somebody looks at the list.
+pub struct ModelReport {
+    pub stacks: u32 = 0
+    pub ship_hulls: u32 = 0
+    pub transports: u32 = 0
+    pub moving: u32 = 0
+    pub unseen: u32 = 0
+    pub unanchored: u32 = 0
+    pub untemplated: u32 = 0
+    pub unknown_identity: u32 = 0
+    pub undecided_missions: u32 = 0
+    pub support_places: u32 = 0
+    /// By `Level` how many models came from there.
+    pub by_level: [u32; 9] = [0u32; 9]
+    /// Numbers of reasons (`Choices.reason`), each with how often, rising.
+    pub reasons: Vec<(u32, u32)> = []
+}
+
+pub fn ModelReport.clear(mut report: ModelReport) {
+    report.stacks = 0
+    report.ship_hulls = 0
+    report.transports = 0
+    report.moving = 0
+    report.unseen = 0
+    report.unanchored = 0
+    report.untemplated = 0
+    report.unknown_identity = 0
+    report.undecided_missions = 0
+    report.support_places = 0
+    report.by_level = [0u32; 9]
+    report.reasons.clear()
+}
+
+priv fn ModelReport.count(mut report: ModelReport, reason: u32, more: u32) {
+    let at = report.reasons.view_of().partition_point({ own => own.0 < reason })
+    if at < report.reasons.len() && report.reasons[at].0 == reason {
+        report.reasons[at] = (reason, report.reasons[at].1 + more)
+        return
+    }
+    assert (try report.reasons.insert(at, (reason, more))).is_ok()
+}
+/// Once more for a reason. Takes no memory for one that it has already.
+pub fn ModelReport.refuse(mut report: ModelReport, reason: u32) { report.count(reason, 1) }
+
+/// Adds what another part of the hour left out.
+pub fn ModelReport.absorb(mut report: ModelReport, other: ModelReport) {
+    report.stacks += other.stacks
+    report.ship_hulls += other.ship_hulls
+    report.transports += other.transports
+    report.moving += other.moving
+    report.unseen += other.unseen
+    report.unanchored += other.unanchored
+    report.untemplated += other.untemplated
+    report.unknown_identity += other.unknown_identity
+    report.undecided_missions += other.undecided_missions
+    report.support_places += other.support_places
+    for at in 0u64..9 { report.by_level[at] += other.by_level[at] }
+    for (reason, more) in other.reasons { report.count(reason, more) }
+}
+
+/// The app's lines, in its order. `stock` tells of the models that could not be loaded.
+pub fn ModelReport.lines(report: ModelReport, choices: Choices, stock: Option<view Stock>) -> Vec<str> {
+    let reasons: Vec<(str, u32)> = [(choices.reason(own.0).to_owned(), own.1) for own in report.reasons]
+    reasons.sort()
+    let out: Vec<str> = ["Unit models: no model for ${own.1} stacks: ${own.0}." for own in reasons]
+    // The blanks stand in the app's own line.
+    if report.undecided_missions > 0 { out.push("Unit models: ${report.undecided_missions} ship formations not drawn: their task force's mission skip                      operands (counter inputs or current region) are not recorded.") }
+    if report.support_places > 0 { out.push("Unit models: naval_support_locator_rng: ${report.support_places} formations use viewer support positions; game support locators use an unrecorded performance-counter seed.") }
+    if stock is .Some(own) { for line in own.told() { out.push("Unit models: $line") } }
+    out
+}

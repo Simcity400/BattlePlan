@@ -1,0 +1,161 @@
+/// The names layer: whose land is where at the hour, and the name that is fitted into each connected piece of it.
+///
+/// A name costs most of the work, so a piece of land keeps the one it has for as long as its provinces, its text, the language and the font
+/// are the same. What is kept decides nothing: without it the same letters are worked out again.
+namespace map.names
+
+/// The names of an hour. Some map modes have other names near the ground than from afar.
+pub struct Names {
+    pub far: NamedLand
+    /// Empty where the names near the ground are those of afar: ask `near_ground`.
+    near: NamedLand
+    /// Goes up whenever anything in here is another than before. No other `Names` has the same one.
+    pub version: u64
+    /// How many names were fitted for this hour, for reports. All others were kept.
+    pub fitted: u32
+    /// What the kept names were fitted with: the still map, the recording, the font and what is named. They count only when the last build
+    /// came to its end.
+    world: u64
+    font: Option<map.gui.files.FontId>
+    priv recording: u64
+    priv layers: map.modes.NameLayers
+    priv is_whole: bool
+    priv countries: CountryNames
+    /// By province the slot of the country that holds it, or `NO_SLOT`.
+    priv slot_of: Vec<u32>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    /// One for each thread that fits names.
+    priv rooms: Vec<FitRoom>
+    /// The names to fit. `order` has them by size, the number of the job in the lower half. `found` tells the room and the place there where
+    /// each of them ended.
+    priv jobs: Vec<NameJob>
+    priv order: Vec<u64>
+    priv found: Vec<Option<(u32, u32)>>
+}
+
+/// An area that needs a name.
+@derive(Copy)
+priv struct NameJob { is_near: bool, area: u32 }
+
+pub fn Names.nothing() -> Names {
+    Names {
+        far: NamedLand.nothing(), near: NamedLand.nothing(), version: first_version(), fitted: 0, world: 0, font: .None, recording: 0, layers: NO_NAMES, is_whole: false, countries: CountryNames.new()
+        slot_of: [], rows: [], values: [], rooms: [], jobs: [], order: [], found: []
+    }
+}
+
+/// Whether the same names stand near the ground as from afar, as in the modes of factions, players, regions and raids. They are fitted once.
+fn Names.are_the_same(names: Names) -> bool { names.layers.near == names.layers.far }
+
+/// The names near the ground.
+pub fn Names.near_ground(names: Names) -> view NamedLand from { names } { if names.are_the_same() { names.far } else { names.near } }
+
+priv const NO_NAMES: map.modes.NameLayers = map.modes.NameLayers { far: .Nothing, near: .Nothing }
+priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+
+/// It goes over the provinces once to find the pieces of land, and fits the new ones side by side, the largest first.
+pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let viewer = given.viewer()?
+    let modes: view map.modes.Modes = given.world.fills()?.modes
+    let mode = given.mode()
+    if !modes.knows(mode) { fail map.hour.Withheld { why: "map mode ${mode.token()} is not declared by the recording's mod stack" } }
+    let layers = modes.name_layers(mode)
+    let letters = given.world.letters()?
+    let sprites = given.world.sprites()?
+    let basis = given.world.basis()
+    let (world, recording) = (given.world.version(), given.hour.recording())
+    let is_other_map = !out.is_whole || out.world != world || out.recording != recording
+    let is_new = is_other_map || out.font != sprites.fonts.map || out.layers != layers
+    out.is_whole = false
+    out.fitted = 0
+    if is_new {
+        out.far.forget()
+        out.near.forget()
+    }
+    if has_countries(layers.far) || has_countries(layers.near) {
+        // Of several tables that are missing the Rust app names this one.
+        let _ = core_table(given.hour, .Provinces)?
+        // The plain map alone does without the country that has no number, as in the Rust app.
+        let is_plain = layers.far == .Countries && layers.near == .Nothing
+        out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
+        out.read_holders(given.hour, viewer, letters)?
+    }
+    let source = NameSource { hour: given.hour, viewer, modes, letters, basis }
+    out.far.read(layers.far, source, mut out.countries, out.slot_of)?
+    out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
+    if sprites.fonts.map is .Some(font) {
+        let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
+        out.fit_new(fit_given, letters.kinds, is_other_map)
+    }
+    out.far.tell()
+    out.near.tell()
+    if is_new || out.far.is_changed || out.near.is_changed { out.version += 1 }
+    out.world = world
+    out.recording = recording
+    out.font = sprites.fonts.map
+    out.layers = layers
+    out.is_whole = true
+}
+
+priv fn has_countries(layer: map.modes.NameLayer) -> bool { layer is .Countries | .Factions | .Players }
+
+/// By province the country that holds it.
+priv fn Names.read_holders(mut out: Names, hour: map.hour.Hour, viewer: map.reads.Viewer, letters: Letters) fails { map.hour.Withheld } {
+    let provinces = core_table(hour, .Provinces)?
+    let rows = provinces.there(mut out.rows)
+    let controllers = provinces.numbers(CONTROLLER)?.of_rows(rows, 0, mut out.values)
+    map.reads.fill(mut out.slot_of, letters.kinds.len(), map.reads.NO_SLOT)
+    for at in 0..rows.len() {
+        if controllers[at] <= 0 { continue }
+        let province = provinces.key(rows[at].to_u64()).low
+        if letters.is_defined(province) { out.slot_of[province] = viewer.slot_or_none(controllers[at].to_u32()) }
+    }
+}
+
+/// Fits a name into every area that is new, and puts the texts of all areas into the order in which they are drawn.
+priv fn Names.fit_new(mut out: Names, given: FitGiven, kinds: Vec<u8>, is_other_map: bool) needs { std.tasks.Tasks } {
+    out.jobs.clear()
+    out.far.list_new(false, mut out.jobs)
+    out.near.list_new(true, mut out.jobs)
+    let count = out.jobs.len()
+    out.fitted = count.to_u32()
+    // The largest first, so that a long walk over the map does not begin last.
+    out.order.clear()
+    for at in 0..count {
+        let size = if out.jobs[at].is_near { out.near.provinces_in(out.jobs[at].area) } else { out.far.provinces_in(out.jobs[at].area) }
+        out.order.push((0xffff_ffffu32 - size).to_u64() << 32 | at)
+    }
+    out.order.sort()
+    let rooms = std.mem.replace(mut out.rooms, [])
+    let width = std.num.max(std.tasks.Tasks.width(), 1)
+    while rooms.len() < width { rooms.push(FitRoom.new()) }
+    for room in mut rooms { room.begin(kinds, is_other_map) }
+    out.fit_side_by_side(given, mut rooms, std.num.min(width, count))
+    map.reads.fill(mut out.found, count, Option<(u32, u32)>.None)
+    for room in 0..rooms.len() { for at in 0..rooms[room].fitted.len() { out.found[rooms[room].fitted[at].job.to_u64()] = .Some((room.to_u32(), at.to_u32())) } }
+    let next = out.far.place_names(rooms, out.found, 0)
+    let _ = out.near.place_names(rooms, out.found, next)
+    out.rooms = rooms
+}
+
+/// Each thread takes the next name until there is none left.
+priv fn Names.fit_side_by_side(out: Names, given: FitGiven, mut rooms: [FitRoom], count: u64) needs { std.tasks.Tasks } {
+    if count == 0 { return }
+    let taken = std.sync.Atomic.new(0u32)
+    std.tasks.par_for_chunks_mut(mut rooms[0..count], 1) { _, mut part => out.fit_until_done(given, taken, mut part[0]) }
+}
+
+priv fn Names.fit_until_done(out: Names, given: FitGiven, taken: std.sync.Atomic<u32>, mut room: FitRoom) {
+    loop {
+        let at = taken.fetch_add(1, .AcqRel).to_u64()
+        if at >= out.order.len() { return }
+        let number = (out.order[at] & 0xffff_ffff).to_u32()
+        let job = out.jobs[number.to_u64()]
+        if job.is_near { out.near.fit_area(given, job.area.to_u64(), number, mut room) } else { out.far.fit_area(given, job.area.to_u64(), number, mut room) }
+    }
+}
+priv fn NamedLand.list_new(land: NamedLand, is_near: bool, mut jobs: Vec<NameJob>) {
+    if !land.is_changed { return }
+    for at in 0..land.places.len() { if land.places[at].is_new { jobs.push(NameJob { is_near, area: at.to_u32() }) } }
+}

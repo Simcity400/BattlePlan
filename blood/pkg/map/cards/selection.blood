@@ -1,0 +1,428 @@
+/// What the selected units would do in the province under the pointer: how long they would take, whether they may go there, and how they would fight
+/// (Rust: `province_tooltips::selection` and `selected_attack`).
+namespace map.cards
+
+/// The columns that this part looks at, besides those of arrivals, ways, attacks and templates.
+const CHOSEN_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "*" }, record.derive.Reads { table: .DivisionMovement, columns: "*" }
+    record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }
+]
+
+/// The units that count: those of the kind of the first one.
+priv struct Chosen { guns: bool, members: Vec<u64> }
+priv fn Chosen.of(units: [map.base.Unit]) -> Option<Chosen> {
+    if units.is_empty() || units[0] is .TaskForce(_) { return .None }
+    let guns = units[0] is .RailwayGun(_)
+    let members: Vec<u64> = []
+    for unit in units { match unit { .Division(id) => if !guns { members.push(id) }, .RailwayGun(id) => if guns { members.push(id) }, .TaskForce(_) => () } }
+    .Some(Chosen { guns, members })
+}
+priv fn Chosen.unit(chosen: Chosen, id: u64) -> map.base.Unit { if chosen.guns { .RailwayGun(id) } else { .Division(id) } }
+
+/// Adds a line, also an empty one. A refused one is counted.
+priv fn chosen_line(mut out: map.base.Tooltip, name: str, indent: u64, value: Result<str, content.Refused>) {
+    match value {
+        .Err(refusal) => miss_chosen(mut out, name, refusal.why)
+        .Ok(text) => {
+            let blanks = ""
+            for _ in 0..indent { blanks = "$blanks    " }
+            out.title = "${map.base.with_newlines(out.title, 1)}$blanks$text"
+        }
+    }
+}
+priv fn miss_chosen(mut out: map.base.Tooltip, name: str, why: str) { out.refuse("province selected $name", why) }
+
+/// How long the first of them needs, or the fastest of several, and its way.
+priv struct Travel { hours: Result<i32, str>, route: Result<Vec<u32>, str> }
+
+fn selection_text(place: Place, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>) -> map.base.Tooltip {
+    let (desk, out) = (place.desk, map.base.Tooltip.default())
+    let .Some(chosen) = Chosen.of(units) else { return out }
+    chosen_line(mut out, "header", 0, try desk.selection_header())
+    chosen_line(mut out, "count", 1, try desk.count_line(chosen.guns, "PROV_TOOLTIP_SELECTION_NUM_DIVS", chosen.members.len().to_i32()))
+    if !chosen.guns {
+        let composition = try desk.chosen_units(chosen.members)
+        match composition {
+            .Ok(text) => if !text.is_empty() { chosen_line(mut out, "composition", 1, .Ok("\u{11}Y$text\u{11}! \n")) }
+            .Err(refusal) => miss_chosen(mut out, "composition", refusal.why)
+        }
+    }
+    let terms = try desk.terms()
+    let travel = travel_of(place, chosen, units, moves, terms)
+    match travel.hours {
+        .Ok(hours) => if hours > 0 { chosen_line(mut out, "travel", 1, try desk.travel_line(chosen.guns, hours)) }
+        .Err(why) => miss_chosen(mut out, "travel", why)
+    }
+    if !chosen.guns {
+        desk.border_lines(chosen.members, mut out)
+        place.unknown_gates(chosen.members, travel, mut out)
+    }
+    let transport: Result<content.units.unit_path.selected.transport.Outputs, content.Refused> = if moves is .Some(rules) { try rules.transport_message(units, place.id, MoveWords { desk }) } else { .Err(refused(NO_WAYS)) }
+    match transport {
+        .Err(refusal) => miss_chosen(mut out, "transport", refusal.why)
+        .Ok(outputs) => {
+            let bytes = std.bytes.of_str(out.title)
+            content.units.unit_path.selected.transport.append_first(mut bytes, outputs)
+            out.title = std.text.from_utf8_lossy(bytes)
+        }
+    }
+    let rejection = place.move_rejection(chosen, moves)
+    match rejection {
+        .Ok(text) => if !text.is_empty() { chosen_line(mut out, "move rejection", 1, .Ok("\u{11}R$text\u{11}!")) }
+        .Err(why) => miss_chosen(mut out, "move rejection", why)
+    }
+    if chosen.guns { place.railway_notice(chosen.members, travel, rejection, transport, mut out) }
+    desk.status_lines(chosen, mut out)
+    if !chosen.guns { attack_lines(place, chosen.members, travel.route, moves, mut out) }
+    out
+}
+const NO_WAYS: str = "the rules of ways are unavailable"
+
+/// Puts the text of the selection below the card.
+fn append_selection(desk: Desk, mut out: map.base.Tooltip, chosen: map.base.Tooltip) {
+    take_refusals(mut out, chosen)
+    if out.title.is_empty() || chosen.title.is_empty() { return }
+    let line = try desk.say("SEPARATION_LINE", [])
+    match line {
+        .Ok(text) => out.title = "${out.title}${if ends_line(out.title) { "" } else { "\n" }}$text${chosen.title}"
+        .Err(refusal) => miss_chosen(mut out, "separator", refusal.why)
+    }
+}
+
+priv fn Desk.selection_header(desk: Desk) -> str fails { content.Refused } { desk.say("HEADER", [("KEY", .Text(desk.say("PROV_TOOLTIP_SELECTION", [])?))])? }
+priv fn Desk.count_line(desk: Desk, guns: bool, key: str, count: i32) -> str fails { content.Refused } { desk.say(key, [("UNIT_TYPE_PLURAL", .Text(desk.say(if guns { "RAILWAY_GUN_PLURAL" } else { "DIVISION_PLURAL" }, [])?)), ("NUM", .Int32(count))])? }
+priv fn Desk.chosen_units(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    let _ = lent(desk.cards.units)?
+    desk.composition(desk.muster(members)?)?
+}
+
+// How long it would take
+
+/// Where a unit stands. Nothing for one that stands nowhere.
+priv fn Desk.place_of(desk: Desk, unit: map.base.Unit) -> Option<u32> fails { content.Refused } {
+    let province = match unit {
+        .Division(id) => desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions member $id is absent")?.province
+        .TaskForce(id) => desk.row<record.tables.domains.naval.TaskForceRow>(id, "TaskForces member $id is absent")?.province
+        .RailwayGun(id) => desk.row<record.tables.domains.presentation.RailwayGunCounterInputRow>(id, "RailwayGunCounterInputs member $id is absent")?.province
+    }
+    if province == 0 { .None } else { .Some(province) }
+}
+priv fn preview_of(place: Place, moves: Option<view map.reads.moves.Moves>, terms: Result<record.derive.movement.HourTerms, content.Refused>, unit: map.base.Unit) -> Preview fails { content.Refused } {
+    let .Some(rules) = moves else { fail refused("fresh counter ETA movement content is unavailable") }
+    place.desk.preview(rules, terms, unit, place.id, false)?
+}
+priv fn hours_of(duration: i64) -> i32 { game.values.movement.eta_hours(duration).to_i32() }
+/// How many places the game looks at.
+priv const PLACES_TRIED: u64 = 12
+
+priv fn travel_of(place: Place, chosen: Chosen, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: Result<record.derive.movement.HourTerms, content.Refused>) -> Travel {
+    let travel = Travel { hours: .Ok(-1), route: .Ok([]) }
+    if chosen.members.is_empty() { return travel }
+    let first = chosen.unit(chosen.members[0])
+    let on_land = try stands_on_land(place.desk, first)
+    match on_land {
+        .Err(refusal) => travel = Travel { hours: .Err(refusal.why.clone()), route: .Err(refusal.why.clone()) }
+        .Ok(false) => ()
+        .Ok(true) => {
+            let preview = try preview_of(place, moves, terms, first)
+            match preview {
+                .Err(refusal) => travel = Travel { hours: .Err(refusal.why.clone()), route: .Err(refusal.why.clone()) }
+                .Ok(own) => {
+                    travel.route = .Ok(own.route.clone())
+                    travel.hours = match own.duration { .Ok(duration) => .Ok(hours_of(duration)), .Err(why) => .Err(why.clone()) }
+                }
+            }
+        }
+    }
+    if chosen.members.len() > 1 { travel.hours = (try fastest(place, units, moves, terms)).map_err({ move refusal => refusal.why }) }
+    travel
+}
+priv fn stands_on_land(desk: Desk, unit: map.base.Unit) -> bool fails { content.Refused } {
+    let found = desk.place_of(unit)?
+    let .Some(province) = found else { return false }
+    let ways = try timing_of(desk.given.world)
+    let .Ok(own) = ways else { fail refused("prospective source terrain content is unavailable") }
+    present(own.map.terrain(province), "prospective source terrain $province is unavailable")?.flags & 1 != 0
+}
+/// The least time of all selected units, one of each place.
+priv fn fastest(place: Place, units: [map.base.Unit], moves: Option<view map.reads.moves.Moves>, terms: Result<record.derive.movement.HourTerms, content.Refused>) -> i32 fails { content.Refused } {
+    let tried: Vec<u32> = []
+    let best: Option<i32> = .None
+    let unknown: Option<str> = .None
+    for unit in units {
+        let found = place.desk.place_of(unit)?
+        let .Some(province) = found else { continue }
+        if tried.contains(province) { continue }
+        tried.push(province)
+        let answer = try preview_hours(place, moves, terms, unit)
+        match answer {
+            .Ok(hours) => {
+                if hours == 1 { return 1 }
+                if hours > 0 { best = .Some(if best is .Some(before) { std.num.min(before, hours) } else { hours }) }
+            }
+            .Err(refusal) => if unknown is .None { unknown = .Some(refusal.why.clone()) }
+        }
+        if tried.len() == PLACES_TRIED { break }
+    }
+    if unknown is .Some(why) { fail refused(why) }
+    best ?? -1
+}
+priv fn preview_hours(place: Place, moves: Option<view map.reads.moves.Moves>, terms: Result<record.derive.movement.HourTerms, content.Refused>, unit: map.base.Unit) -> i32 fails { content.Refused } {
+    let preview = preview_of(place, moves, terms, unit)?
+    hours_of(lent(preview.duration)?.to_owned())
+}
+priv fn Desk.travel_line(desk: Desk, guns: bool, hours: i32) -> str fails { content.Refused } {
+    let unit = desk.say(if guns { "RAILWAY_GUN" } else { "DIVISION" }, [])?
+    if hours / 24 == 0 { return desk.say("PROVINCE_UNIT_MOVE_HOURS", [("UNIT_TYPE", .Text(unit)), ("HOURS", .Int32(hours))])? }
+    desk.say("PROVINCE_UNIT_MOVE_DAYS_HOURS", [("UNIT_TYPE", .Text(unit)), ("DAYS", .Int32(hours / 24)), ("HOURS", .Int32(hours % 24))])?
+}
+/// What the game would warn of and the recording cannot decide: there is no time, and no unit is there already.
+priv fn Place.unknown_gates(place: Place, members: [u64], travel: Travel, mut out: map.base.Tooltip) {
+    for id in members { if (try place.desk.place_of(.Division(id))) is .Ok(.Some(province)) && province == place.id { return } }
+    if travel.hours is .Ok(hours) && hours > 0 { return }
+    let has_route = if travel.route is .Ok(route) { !route.is_empty() } else { false }
+    if !has_route { miss_chosen(mut out, "no-time notice", "prospective rejection/route gate is unavailable") }
+    miss_chosen(mut out, "neutral-attack notice", "prospective travel/relation gate is unavailable")
+}
+
+// How many of them are bound
+
+/// A count that one unknown member spoils.
+priv struct Tallied { count: i32, unknown: Option<str> }
+priv fn Tallied.none() -> Tallied { Tallied { count: 0, unknown: .None } }
+priv fn Tallied.add(mut tally: Tallied, present_: Result<bool, content.Refused>) {
+    match present_ {
+        .Ok(yes) => if yes { tally.count += 1 }
+        .Err(refusal) => if tally.unknown is .None { tally.unknown = .Some(refusal.why.clone()) }
+    }
+}
+priv fn Desk.at_border(desk: Desk, id: u64) -> bool fails { content.Refused } {
+    let group = desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions member $id is absent")?.orders_group
+    if group == 0 { return false }
+    let read = told(try desk.group_input(group)?.border_war_presence.require("OrdersGroupCounterInputs.border_war_presence"))?.to_owned()
+    present(read, "OrdersGroupCounterInputs.border_war_presence was unreadable when recorded")? != 0
+}
+priv fn Desk.border_lines(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    let tally = Tallied.none()
+    for id in members { tally.add(try desk.at_border(id)) }
+    if tally.unknown is .Some(why) { miss_chosen(mut out, "border-war count", why) } else if tally.count > 0 { chosen_line(mut out, "border-war count", 1, try desk.say("SOME_UNITS_IN_BORDER_WAR", [("NUM", .Int32(tally.count))])) }
+    if tally.count > 0 { chosen_line(mut out, "border-war description", 1, try desk.say("SOME_UNITS_IN_BORDER_WAR_DESC", [])) } else if tally.unknown is .Some(why) { miss_chosen(mut out, "border-war description", why) }
+}
+/// Whether a unit retreats or withdraws. Of one that retreats nobody asks the other.
+priv fn Desk.flight_of(desk: Desk, guns: bool, id: u64) -> (bool, Result<bool, str>) fails { content.Refused } {
+    if guns {
+        let row = desk.row<record.tables.domains.presentation.RailwayGunCounterInputRow>(id, "RailwayGunCounterInputs member $id is absent")?
+        return (row.retreat != 0, withdrawal_of(row.withdrawal, "RailwayGunCounterInputs.withdrawal"))
+    }
+    let row = desk.row<record.tables.domains.land.DivisionMovementRow>(id, "DivisionMovement member $id is absent")?
+    (row.retreat != 0, withdrawal_of(row.withdrawal, "DivisionMovement.withdrawal"))
+}
+priv fn withdrawal_of(cell: record.rows.Recorded<Option<u8>>, field: str) -> Result<bool, str> {
+    let read = try cell.require(field)
+    match read { .Err(refusal) => .Err(refusal.why.clone()), .Ok(.Some(byte)) => .Ok(byte != 0), .Ok(.None) => .Err("$field was unreadable when recorded") }
+}
+priv fn Desk.status_lines(desk: Desk, chosen: Chosen, mut out: map.base.Tooltip) {
+    let (retreat, withdrawal) = (Tallied.none(), Tallied.none())
+    for id in chosen.members {
+        let answer = try desk.flight_of(chosen.guns, id)
+        match answer {
+            .Err(refusal) => {
+                retreat.add(.Err(refused(refusal.why)))
+                withdrawal.add(.Err(refused(refusal.why)))
+            }
+            .Ok((flees, leaves)) => if flees { retreat.add(.Ok(true)) } else { match leaves { .Ok(yes) => withdrawal.add(.Ok(yes)), .Err(why) => withdrawal.add(.Err(refused(why))) } }
+        }
+    }
+    desk.tally_line(chosen.guns, "retreat count", "PROV_TOOLTIP_DIVS_RETREATING", retreat, mut out)
+    desk.tally_line(chosen.guns, "withdrawal count", "PROV_TOOLTIP_DIVS_WITHDRAWING", withdrawal, mut out)
+}
+priv fn Desk.tally_line(desk: Desk, guns: bool, name: str, key: str, tally: Tallied, mut out: map.base.Tooltip) {
+    if tally.unknown is .Some(why) { miss_chosen(mut out, name, why) } else if tally.count > 0 { chosen_line(mut out, name, 1, try desk.count_line(guns, key, tally.count)) }
+}
+
+// Whether they may go
+
+/// The game's words about ways, for the rules of `content.units.unit_path.selected`.
+struct MoveWords { desk: Desk }
+impl content.units.unit_path.selected.CommonMoveText for MoveWords {
+    fn plain(texts: MoveWords, key: str) -> str fails { content.Refused } { texts.desk.say(key, [])? }
+    fn state(texts: MoveWords, key: str, state: u32) -> str fails { content.Refused } {
+        let row = texts.desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "selected warning state is missing from States")?
+        texts.desk.say(key, [("STATE", .Text(texts.desk.state_name(row, "selected state has no content name key")?))])?
+    }
+    fn owner(texts: MoveWords, key: str, raw_owner: u32) -> str fails { content.Refused } {
+        let slot = if raw_owner == 0 { 0u32 } else { present(texts.desk.links().slot(raw_owner), "selected warning owner has no CountryLinks row")? }
+        texts.desk.say(key, [("OWNER", .Text(texts.desk.country_name(slot)?))])?
+    }
+    fn rule(texts: MoveWords, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } { texts.desk.say(key, [("RULE_NAME", .Text(texts.desk.say(rule.name, [])?))])? }
+    fn warning(texts: MoveWords, key: str, raw: i64) -> str fails { content.Refused } { texts.desk.say(key, [("VAL", .Text(game.values.fixed5.fixed5_to_string(raw, 0)))])? }
+    fn days(texts: MoveWords, key: str, days: i32) -> str fails { content.Refused } { texts.desk.say(key, [("DAYS", .Int32(days))])? }
+    fn transport_stock(texts: MoveWords, available: i32, required: i32) -> str fails { content.Refused } { texts.desk.say("TRANSPORT_NOT_ENOUGH", [("FREE", .Int32(available)), ("NEED", .Int32(required))])? }
+    fn transport_risk(texts: MoveWords, risk: i64) -> str fails { content.Refused } { texts.desk.say("NAVAL_TRANSPORT_INTERCEPT_WARNING", [("ATTR", .Fixed5(risk))])? }
+    fn transport_description(texts: MoveWords, convoys: i32, icon: bool) -> str fails { content.Refused } { texts.desk.say(if icon { "NAVAL_TRANSPORT_MOVE_DESC_ICON" } else { "NAVAL_TRANSPORT_MOVE_DESC" }, [("CONVOYS", .Int32(convoys))])? }
+}
+/// What the game says of the first unit that may not go there.
+priv fn Place.move_rejection(place: Place, chosen: Chosen, moves: Option<view map.reads.moves.Moves>) -> Result<str, str> {
+    let .Some(rules) = moves else { return .Err(NO_WAYS) }
+    let text = ""
+    for id in chosen.members {
+        if !text.is_empty() { break }
+        let asked = try rules.move_message(chosen.unit(id), place.id, mut text, MoveWords { desk: place.desk })
+        if asked is .Err(refusal) { return .Err(refusal.why.clone()) }
+    }
+    .Ok(text)
+}
+/// Railway guns that find no way: the game says so and offers ships.
+priv fn Place.railway_notice(place: Place, members: [u64], travel: Travel, rejection: Result<str, str>, transport: Result<content.units.unit_path.selected.transport.Outputs, content.Refused>, mut out: map.base.Tooltip) {
+    let needed = try place.needs_railway(members, travel, rejection)
+    match needed {
+        .Err(refusal) => miss_chosen(mut out, "railway second transport gate", refusal.why)
+        .Ok(false) => ()
+        .Ok(true) => {
+            chosen_line(mut out, "no-railway notice", 1, try place.desk.say("PROVINCE_UNIT_MOVE_NO_RAILWAY", []))
+            match transport {
+                .Err(refusal) => miss_chosen(mut out, "railway second transport", refusal.why)
+                .Ok(outputs) => {
+                    let bytes = std.bytes.of_str(out.title)
+                    content.units.unit_path.selected.transport.append_railway_second(mut bytes, outputs)
+                    out.title = std.text.from_utf8_lossy(bytes)
+                }
+            }
+        }
+    }
+}
+priv fn Place.needs_railway(place: Place, members: [u64], travel: Travel, rejection: Result<str, str>) -> bool fails { content.Refused } {
+    if !lent(rejection)?.is_empty() || lent(travel.hours)?.to_owned() > 0 || !lent(travel.route)?.is_empty() { return false }
+    for id in members { if (place.desk.place_of(.RailwayGun(id))? ?? 0) == place.id { return false } }
+    true
+}
+
+// How they would fight
+
+/// What an attack asks of the map.
+struct AttackGround { desk: Desk }
+priv fn invalid<T>(move answer: Result<T, content.Refused>) -> Result<T, record.Invalid> { answer.map_err({ move refusal => record.Invalid { why: refusal.why } }) }
+impl record.derive.attack.AttackContext for AttackGround {
+    fn terrain(of: AttackGround, province: u32) -> Result<record.derive.attack.TerrainAttack, record.Invalid> { invalid(try of.ground_of(province)) }
+    fn crossing(of: AttackGround, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { invalid(try of.crossing_of(from_, to)) }
+    fn area(of: AttackGround, province: u32) -> Result<Option<u32>, record.Invalid> { if (try ways_of(of.desk.given.world)) is .Ok(ways) { .Ok(ways.areas.get_cloned(province)) } else { .Ok(.None) } }
+    fn land_fort(of: AttackGround, building_type: u32) -> Result<i32, record.Invalid> { invalid(try of.fort_of(building_type)) }
+    fn night_factor(of: AttackGround, province: u32) -> Result<i64, record.Invalid> { invalid(try of.night_of(province)) }
+    fn at_war(of: AttackGround, receiver: u32, target: u32) -> Result<bool, record.Invalid> { try of.fights(receiver, target) }
+}
+priv fn AttackGround.ground_of(of: AttackGround, province: u32) -> record.derive.attack.TerrainAttack fails { content.Refused } {
+    let ways = try timing_of(of.desk.given.world)
+    let .Ok(own) = ways else { fail refused("selected attack terrain content is unavailable") }
+    let index = present(own.map.terrain(province), "province $province has no content terrain")?.index
+    let kinds = of.desk.basis().terrain.categories.view_of()
+    if index < 1 || index.to_u64() > kinds.len() { fail refused("terrain $index is outside the content's terrain categories") }
+    record.derive.attack.TerrainAttack { index, attack: kinds[index.to_u64() - 1].common_adjuster.attack }
+}
+priv fn AttackGround.crossing_of(of: AttackGround, from_: u32, to: u32) -> Option<u8> fails { content.Refused } {
+    let ways = try timing_of(of.desk.given.world)
+    let .Ok(own) = ways else { fail refused("selected attack river content is unavailable") }
+    own.map.neighbour_kind(from_, to)?
+}
+priv fn AttackGround.fort_of(of: AttackGround, token: u32) -> i32 fails { content.Refused } {
+    let kind = of.desk.building_kind(token)?
+    if kind is .Some(own) { own.land_fort } else { fail refused("building ${token_word(of.desk.frame(), token)?} is not an authored building type") }
+}
+priv fn AttackGround.night_of(of: AttackGround, province: u32) -> i64 fails { content.Refused } { of.desk.rows.clock(province, "province weather absent")?.night }
+priv fn AttackGround.fights(of: AttackGround, receiver: u32, target: u32) -> bool fails { record.Invalid } {
+    let wars = record.derive.wars.Owners.read(of.desk.frame())?
+    let own = wars.owner(of.desk.frame(), receiver)?
+    wars.pointer_active(own, target)?
+}
+
+/// The modifiers of an attack over the last edge of the way, for each template once. Only units that stand together would attack together.
+priv fn attack_lines(place: Place, members: [u64], route: Result<Vec<u32>, str>, moves: Option<view map.reads.moves.Moves>, mut out: map.base.Tooltip) {
+    let desk = place.desk
+    let together = try desk.common_place(members)
+    if why_of(together) is .Some(why) {
+        miss_chosen(mut out, "attack same-source gate", why)
+        return
+    }
+    let .Ok(.Some(current)) = together else { return }
+    if route is .Err(why) {
+        miss_chosen(mut out, "attack retained route", why)
+        return
+    }
+    let .Ok(way) = route else { return }
+    let seen: Vec<u64> = []
+    let earlier_unknown = false
+    for id in members {
+        let row = try desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions member $id is absent")
+        if why_of(row) is .Some(why) {
+            earlier_unknown = true
+            miss_chosen(mut out, "attack representative", why)
+            continue
+        }
+        let .Ok(division) = row else { continue }
+        if seen.contains(division.template) { continue }
+        seen.push(division.template)
+        if earlier_unknown {
+            miss_chosen(mut out, "attack representative", "an earlier unknown template may own this first representative")
+            continue
+        }
+        if way.is_empty() {
+            let blocked = try place.is_blocked(division, current, moves)
+            match blocked {
+                .Err(refusal) => miss_chosen(mut out, "blocked strait", refusal.why)
+                .Ok(false) => ()
+                .Ok(true) => {
+                    let text = try desk.say("UNIT_MOVEMENT_BLOCKED_BY_STRAIT", [])
+                    match text { .Ok(own) => if !own.is_empty() { chosen_line(mut out, "blocked strait", 1, .Ok(own.clone())) }, .Err(refusal) => miss_chosen(mut out, "blocked strait", refusal.why) }
+                }
+            }
+            continue
+        }
+        let goal = way[way.len() - 1]
+        let preview = try attack_of(desk, id, if way.len() > 1 { way[way.len() - 2] } else { current }, goal)
+        match preview {
+            .Err(refusal) => miss_chosen(mut out, "attack outer gate", refusal.why)
+            .Ok(.None) => ()
+            .Ok(.Some(own)) => {
+                if !own.lines.is_empty() { chosen_line(mut out, "attack heading", 1, try desk.attack_heading(division.template)) } else if !own.refusals.is_empty() { miss_chosen(mut out, "attack heading gate", "the native modifier-list count is unavailable") }
+                for line in own.lines { chosen_line(mut out, "attack modifier", 2, try desk.modifier_line(line)) }
+                for one in own.refusals { miss_chosen(mut out, "attack ${one.name}", one.why) }
+            }
+        }
+    }
+}
+priv fn attack_of(desk: Desk, division: u64, start: u32, goal: u32) -> Option<record.derive.attack.Preview> fails { content.Refused } {
+    let ground = AttackGround { desk }
+    let inputs = told(try record.derive.attack.FrameAttack.new(desk.frame(), ground, desk.cards.modifier_names, division))?
+    told(try record.derive.attack.preview(inputs, start, goal))?
+}
+/// Where all of them stand, or nothing when they stand apart. Two that stand apart decide it, whatever is not known of a third.
+priv fn Desk.common_place(desk: Desk, members: [u64]) -> Option<u32> fails { content.Refused } {
+    let first: Option<u32> = .None
+    let unknown: Option<str> = .None
+    for id in members {
+        let row = try desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions member $id is absent")
+        match row {
+            .Ok(own) => {
+                if first is .Some(before) && before != own.province { return .None }
+                first = .Some(own.province)
+            }
+            .Err(refusal) => if unknown is .None { unknown = .Some(refusal.why.clone()) }
+        }
+    }
+    if unknown is .Some(why) { fail refused(why) }
+    first
+}
+/// Whether enemy ships that we see at a strait stop the division.
+priv fn Place.is_blocked(place: Place, division: record.tables.domains.land.DivisionRow, current: u32, moves: Option<view map.reads.moves.Moves>) -> bool fails { content.Refused } {
+    let edge = ways_of(place.desk.given.world)?.graph.selected_neighbour(current, place.id)?
+    let .Some(own) = edge else { return false }
+    let through = lent(own.through)?.to_owned()
+    let .Some(strait) = through else { return false }
+    let .Some(rules) = moves else { fail refused(NO_WAYS) }
+    rules.selected_strait(strait, division.logical_owner)? is .Visible
+}
+priv fn Desk.attack_heading(desk: Desk, template: u64) -> str fails { content.Refused } { desk.say("LAND_COMBAT_ATTACK_PROVINCE_MODIFIERS", [("DIVISION", .Text(template_name(desk.texts(), desk.frame(), template)?))])? }
+priv fn Desk.modifier_line(desk: Desk, line: record.derive.attack.Line) -> str fails { content.Refused } {
+    let name = desk.say(map.base.combat_word(line.kind)?, [])?
+    attack_text(name, line.value)
+}
+fn attack_text(name: str, value: i64) -> str { "$name: \u{11}${if value > 0 { "G+" } else { "R" }}${game.values.fixed5.fixed5_percent(value, 2, true)}\u{11}!" }

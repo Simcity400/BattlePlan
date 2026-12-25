@@ -1,0 +1,255 @@
+/// Hover cards without a recording: the rules and texts below them. Whole cards are compared with the Rust app's in apps/parity/M18.
+namespace map.cards
+
+priv fn english(pairs: [(str, str)]) -> content.texts.localisation.Localisation fails { content.Failure } { content.texts.localisation.Localisation.from_pairs("english", pairs)? }
+
+test "the card that each map mode has" {
+    assert ModeCard.of(.Stock(.Default), true) == .Some(ModeCard.SeaRegion) && ModeCard.of(.Stock(.Default), false) == .Some(ModeCard.Location { category: false }) && ModeCard.of(.Stock(.States), false) == .Some(ModeCard.Location { category: true })
+    assert ModeCard.of(.Stock(.States), true) == .Some(ModeCard.Region) && ModeCard.of(.Stock(.StrategicAir), true) == .Some(ModeCard.StrategicAir) && ModeCard.of(.Stock(.StrategicNavy), false) == .Some(ModeCard.StrategicNavy)
+    assert ModeCard.of(.Stock(.Terrain), false) is .None && ModeCard.of(.Stock(.Terrain), true) is .None && ModeCard.of(.Stock(.Raids), false) == .Some(ModeCard.Nothing)
+    assert ModeCard.of(.Scripted("oil"), false) == .Some(ModeCard.Scripted("oil")) && ModeCard.of(.Scripted("oil"), true) == .Some(ModeCard.Region)
+    assert ModeCard.StrategicAir.is_of_region() && ModeCard.Region.is_of_region() && !ModeCard.Manpower.is_of_region()
+}
+
+test "an element of a port that means nothing has a card only for its own words" {
+    let ask = PortAsk { control: .Unbound, members: [], country: 1, visibility: 0, enemy: .None, orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, authored: .None }
+    assert !ask.has_card()
+    ask.authored = .Some(map.gui.sprites.AuthoredTip { path: "port", title: .None, body: .None, refusal: .None })
+    assert ask.has_card()
+}
+
+test "which cards stay when the hour goes on, and what reports call them" {
+    let province = Ask.Province { province: 3, card: .Manpower, routes: [], units: [], wings: [] }
+    assert province.outlives_hour() && province.family() == "province" && !province.wants_scripts() && !province.wants_ways()
+    let place = Ask.Province { province: 3, card: .Location { category: false }, routes: [], units: [.Division(4)], wings: [] }
+    assert !place.outlives_hour() && place.wants_scripts() && place.wants_ways()
+    assert Ask.FactionTheatre { faction: 1, ordinal: 0 }.outlives_hour() && !Ask.NavalBase { province: 3, fleet: false }.outlives_hour() && !Ask.Mines(3).outlives_hour() && Ask.Mines(3).family() == "naval_region" && Ask.Occupation { state: 3, token: "x" }.family() == "occupation" && Ask.Location(3).family() == "counters"
+}
+
+/// Whether a card asks for all of these columns.
+priv fn covers(ask: Ask, wanted: [record.derive.Reads]) -> bool { missing_of(record.derive.gathered(ask.reads()), record.derive.gathered(wanted)).is_empty() }
+test "a card asks for the columns that the rules it uses check" {
+    for ask in [Ask.Mines(1), Ask.Accidents(1)] { assert covers(ask, record.derive.naval.CONTROL_READS) }
+    assert covers(.Mines(1), map.base.sight.NATIVE_READS) && covers(.Mines(1), record.derive.wars.READS) && covers(.Mines(1), map.base.sight.MINE_READS)
+    let air = Ask.Province { province: 1, card: .StrategicAir, routes: [], units: [], wings: [] }
+    assert covers(air, REGIONAL_DETECTION_READS) && covers(air, ASSIGNMENT_READS) && covers(air, CLOCK_READS) && covers(air, record.derive.visibility.FAMILY_READS) && covers(air, record.derive.modifiers.READS) && covers(air, record.derive.naval.CONTROL_READS)
+    let sea = Ask.Province { province: 1, card: .SeaRegion, routes: [], units: [], wings: [] }
+    assert covers(sea, DOMINANCE_READS) && covers(sea, record.derive.naval.CONTROL_READS) && covers(sea, map.counters.naval.dominance_reads())
+    let place = Ask.Province { province: 1, card: .Location { category: true }, routes: [], units: [.Division(4)], wings: [] }
+    assert covers(place, TEMPERATURE_READS) && covers(place, CLOCK_READS) && covers(place, map.base.sight.BORDER_READS) && covers(place, map.reads.moves.MOVE_READS) && covers(place, record.derive.attack.READS) && covers(place, record.derive.movement.READS)
+}
+
+test "a table is read whole again when one of its columns is missing" {
+    let held = [record.derive.Wanted { table: .Provinces, mask: 0b0001 }, record.derive.Wanted { table: .Countries, mask: 0b0110 }]
+    let missing = missing_of(held, [record.derive.Wanted { table: .Provinces, mask: 0b0100 }, record.derive.Wanted { table: .Countries, mask: 0b0010 }, record.derive.Wanted { table: .States, mask: 0 }])
+    assert missing.len() == 2 && missing[0].table == .Provinces && missing[0].mask == 0b0101 && missing[1].table == .States
+}
+
+test "a table of which only the rows count is named too" {
+    let named = columns_of([record.derive.Reads { table: .SentVolunteers, columns: "" }, record.derive.Reads { table: .Countries, columns: "canonical_slot" }])
+    assert named.len() == 3 && named[0] == record.file.Column { table: .Recorded(record.tables.Table.SentVolunteers.id()), field: .Alive }
+    let wanted = map.hour.Wanted.nothing()
+    for column in map.cards.plans.plan_columns(true) { wanted.add(column) }
+    for table in [record.tables.Table.SentVolunteers, .DivisionStatus, .Divisions] { assert wanted.tables.any({ own => own.table == .Recorded(table.id()) }) }
+    let ways = map.hour.Wanted.nothing()
+    for column in way_columns() { ways.add(column) }
+    assert ways.tables.any({ own => own.table == .Recorded(record.tables.Table.WarRelations.id()) })
+}
+
+test "lines of a card moved in, and what could not be told" {
+    assert moved_in("a\n\nb", 1) == "    a\n\n    b" && moved_in("a", 0) == "a" && first_line("a\nb") == "a"
+    let tip = map.base.Tooltip.default()
+    put_line(mut tip, "owner", 0, .Ok("Peru"))
+    put_line(mut tip, "holder", 1, .Ok("Chile"))
+    put_line(mut tip, "nothing", 1, .Ok(""))
+    put_line(mut tip, "weather", 1, .Err(refused("absent")))
+    assert tip.title == "Peru\n    Chile" && tip.refused.get_cloned("province weather: absent") == .Some(1)
+    let all = map.base.Tooltip.default()
+    take_refusals(mut all, tip)
+    take_refusals(mut all, tip)
+    assert all.refused.get_cloned("province weather: absent") == .Some(2)
+    assert ends_line("a\n  ") && !ends_line("a ") && !ends_line("")
+}
+
+priv fn timed(unit: u64, province: u32, next: Option<i64>, kind: Option<u32>) -> Timed { Timed { unit, province, steps: 1, timing: Timing { next, kind } } }
+test "units that go to the next province side by side" {
+    assert next_hours([timed(1, 5, .Some(1_250_000), .Some(2)), timed(2, 5, .Some(450_000), .Some(2))])? == .Some(5)
+    assert next_hours([timed(1, 5, .Some(1_250_000), .Some(2)), timed(2, 6, .Some(450_000), .Some(2))])? is .None && next_hours([timed(1, 5, .Some(1), .Some(2)), timed(2, 5, .Some(1), .Some(3))])? is .None
+    assert next_hours([timed(1, 5, .Some(0), .Some(2))])? is .None && next_hours([])? is .None
+    assert (try next_hours([timed(1, 5, .Some(1), .None)])) is .Err(_) && (try next_hours([timed(1, 5, .None, .Some(2))])) is .Err(_)
+}
+
+test "when a unit arrives" {
+    let texts = english([("UNIT_MOVING_HOURS", "in $$HOURS$$ hours"), ("UNIT_MOVING_DAYS_HOURS_NONPLAYER", "in $$DAYS$$ days $$HOURS$$ hours"), ("UNIT_COUNTER_MOVE_HOURS", "next in $$HOURS$$"), ("UNIT_COUNTER_MOVE_DAYS_HOURS", "next in $$DAYS$$ and $$HOURS$$")])?
+    assert arrival_sentence(texts, 450_000, true)? == "in 5 hours" && arrival_sentence(texts, 2_500_000, false)? == "in 1 days 1 hours" && estimated_sentence(texts, 500_000, true)? == "in 5 hours (estimated)"
+    assert next_location(texts, .Some(5), true)? == "next in 5 (estimated)\n\n" && next_location(texts, .Some(26), false)? == "next in 1 and 2\n\n" && next_location(texts, .None, true)?.is_empty()
+}
+
+test "how fast a task force sails" {
+    assert class_mean(30_000, 4) == 7_500 && class_mean(5, 0) == 0
+    assert ship_speed(3_000_000, 10_000, -20_000, 50_000) == 1_350_000 && ship_speed(3_000_000, -200_000, 0, 50_000) == 150_000
+}
+
+test "what a stack consists of" {
+    let texts = english([("SUB_UNIT_ACCURAT_VALUE", "$$VALUE$$x"), ("SUB_UNIT_RANGED_VALUE", "$$MIN$$-$$MAX$$x")])?
+    let entries = [Battalions { index: 1, local_to: .None, name: "infantry", category: 0, bounds: [3, 3] }, Battalions { index: 2, local_to: .None, name: "destroyer", category: 1, bounds: [1, 4] }]
+    assert told_battalions(entries, texts, false)? == "3x\u{13}unit_infantry_icon_small|1    1-4x\u{13}ship_destroyer_icon_small|1 "
+    assert unit_picture("infantry", 0, true) == "\u{13}unit_infantry_icon_small|2 "
+}
+
+test "how many units are known" {
+    let texts = english([("COARSE_COUNTER_UNKNOWN_UNITS", "unknown"), ("COARSE_COUNTER_KNOWN_UNITS", "more"), ("COARSE_COUNTER_ARMIES_DESC", "$$ARMIES$$ armies"), ("UNKNOWN_ARMY_DESC", "$$UNKNOWN$$ unknown"), ("KNOWN_ARMY_DESC", "$$KNOWN$$ known")])?
+    assert counts(texts, 0, 2, true)? == "unknown\n" && counts(texts, 3, 2, true)? == "more\n3 armies\n" && counts(texts, 3, 2, false)? == "2 unknown\n3 known\n" && counts(texts, 3, 0, false)?.is_empty()
+}
+
+test "what the units of a counter do" {
+    let texts = english([("ACTION_UNIT_STANDING_STILL", "$$COUNT$$ rest"), ("ACTION_UNIT_ATTACK", "$$COUNT$$ attack"), ("ACTIONS_MIXED_HEADER", "Mixed")])?
+    let tally: [i32; 13] = [0; 13]
+    tally[1] = 2
+    assert deeds_text(texts, tally)? == "2 rest\n"
+    tally[5] = 1
+    assert deeds_text(texts, tally)? == "Mixed\n2 rest\n1 attack\n"
+}
+
+priv fn supplied(asked: i64, disruption: i64, move origins: Option<Vec<record.tables.base.UnitSupplyOrigin>>) -> record.tables.base.UnitSupplyInputs {
+    let none = record.tables.base.UnitSupplyDemand { count: 0, value: 0 }
+    record.tables.base.UnitSupplyInputs { asked, received: 0, from_state: 0, air_drops: 0, disruption, division_demand: record.tables.base.UnitSupplyDemand { count: 1, value: asked }, airplane_demand: none, ship_demand: none, origins }
+}
+test "the supply of several units together" {
+    let first = supplied(100, 9, .Some([record.tables.base.UnitSupplyOrigin { province: 2, requested: 10, received: 8 }, record.tables.base.UnitSupplyOrigin { province: 1, requested: 10, received: 5 }]))
+    let second = supplied(10, 7, .Some([record.tables.base.UnitSupplyOrigin { province: 1, requested: 6, received: 6 }]))
+    let sum = supply_sum([first, second])
+    assert sum.known && sum.own.asked == 110 && sum.own.disruption == 7 && sum.own.division_demand.count == 2 && sum.requested == 26 && sum.received == 19 && sum.places == [(1i32, 11i64), (2, 8)]
+    assert !supply_sum([first, supplied(1, 0, .None)]).known
+    assert round_two(1_499) == 1_000 && round_two(1_500) == 2_000 && round_two(-1_500) == -2_000 && round_two(0) == 0
+    assert supply_share(50_000, 200_000)? == 25_000 && supply_share(5, 0)? == ONE
+}
+
+test "shares in their colours" {
+    assert coloured_percent(1_500, 1) == "\u{11}R+1.5%\u{11}!" && coloured_percent(-1_500, 1) == "\u{11}G-1.5%\u{11}!" && coloured_percent(0, 1) == "\u{11}Y+0.0%\u{11}!"
+    assert attack_text("Night", -5_000) == "Night: \u{11}R-5.00%\u{11}!" && attack_text("Night", 10_000) == "Night: \u{11}G+10.00%\u{11}!"
+    assert bare(" \n a b\t\n") == "a b" && bare("\n").is_empty() && trimmed_end("a\n\n") == "a\n"
+}
+
+test "amounts of fuel" { assert fuel_amount(1_234_567) == "12" && fuel_amount(123_400_000) == "1.2K" && fuel_amount(250_000_000_000) == "2.500M" }
+
+test "how full an air base is" {
+    let texts = english([("AIRBASE_AIRPLANES_KNOWN", "$$VALUE$$/$$CAPACITY$$")])?
+    assert occupancy(texts, 0, 12, 10)? == "\u{11}R12\u{11}!/\u{11}R10\u{11}!\n" && occupancy(texts, 2, 5, 10)? == "\u{11}G5\u{11}!/\u{11}G10\u{11}!\n" && (try occupancy(texts, 3, 5, 10)) is .Err(_)
+}
+
+test "what a right click with wings would do" {
+    let texts = english([("AIR_REGION_RIGHT_CLICK", "click"), ("AIR_REGION_RIGHT_CLICK_NOT_ALL", "some stay"), ("AIR_REGION_RIGHT_CLICK_NONE", "all stay"), ("AIR_REGION_RIGHT_CLICK_REASON_NO_COVERAGE", "$$COUNT$$ too far")])?
+    assert assignment_feedback(texts, 0, 3, [3, 0, 0, 0, 0, 0])? == "click\n" && assignment_feedback(texts, 0, 3, [1, 2, 0, 0, 0, 0])? == "click\nsome stay\n2 too far\n\n" && assignment_feedback(texts, 0, 1, [0, 0, 0, 0, 1, 0])? == "click\nall stay\n\n"
+    assert (try assignment_feedback(texts, 3, 1, [1, 0, 0, 0, 0, 0])) is .Err(_)
+}
+
+test "shares of mines" {
+    assert density(50, 100) == 50_000 && density(-5, 100) == 0 && density(500, 100) == ONE && density(5, 0) == NO_QUOTIENT && guarded_fraction(5, 0, 7) == 7 && guarded_fraction(5, -1, 0) == -500_000
+    let side = MineSide.default()
+    assert !side.shown()
+    side.casualty(0)
+    side.casualty(1)
+    assert side == (MineSide { mines: 0, damaged: 1, sunk: 1 }) && side.shown()
+    assert minimum_text(1_000_000, 50_000) == 1_000_000
+}
+
+test "whom a modifier of an occupied state is told of" {
+    let core = occupation_scopes(3, 40, 7, true)
+    assert core.scopes.len() == 2 && core.scopes[0].this == .Country(3) && core.scopes[0].r#from == .Scope(1) && core.scopes[1].this == .Country(7) && core.scopes[1].root == .Scope(0)
+    let state = occupation_scopes(3, 40, 7, false)
+    assert state.scopes.len() == 3 && state.scopes[0].this == .State(40) && state.scopes[1].this == .Country(3) && state.scopes[1].r#from == .Scope(2) && state.scopes[2].this == .Country(7) && state.scopes[2].root == .Scope(0)
+}
+
+test "trade routes above a region and in the place of a province" {
+    let routes = RouteText { text: "Routes", told: true, refused: ["trade route: lost"] }
+    let above = under_routes(routes, true, map.base.Tooltip { title: "Sea", ..map.base.Tooltip.default() })
+    let instead = under_routes(routes, false, map.base.Tooltip { title: "Lima", ..map.base.Tooltip.default() })
+    assert above.title == "RoutesSea" && above.refused.get_cloned("trade route: lost") == .Some(1) && instead.title == "Routes"
+    routes.told = false
+    assert under_routes(routes, false, map.base.Tooltip { title: "Lima", ..map.base.Tooltip.default() }).title == "Lima"
+    assert efficiency_text(80_000) == "\u{11}R80%\u{11}!" && efficiency_text(ONE) == "\u{11}Y100%\u{11}!"
+}
+
+test "contracts of the market" {
+    let texts = english([
+        ("TRADE_ROUTE_INTERNATIONAL_MARKET_IMPORT_SEA", "$$COUNTRY$$: $$CONTRACT_COUNT$$ with $$CONVOYS$$"), ("TRADE_ROUTE_INTERNATIONAL_MARKET_EXPORT_LAND", "$$COUNTRY$$ over land"), ("ROUTE_EFFICIENCY", "works $$EFF$$")
+        ("TRADE_ROUTE_INTERNATIONAL_MARKET_CONVOY_DEFICIT_TT", "too few"), ("TRADE_ROUTE_INTERNATIONAL_MARKET_ASSIGNMENT_REASON_TT", "not given")
+    ])?
+    let withheld: Vec<str> = []
+    let whole = Contract { assigned: 2, required: 2, factors: .Some((ONE, ONE)), reduction: .Ok(0) }
+    assert market_text(texts, true, "Peru", [whole], mut withheld)? == "Peru: 1 with 2\nworks \u{11}Y100%\u{11}!\n" && withheld.is_empty()
+    let late = Contract { assigned: 1, required: 2, factors: .Some((ONE, ONE)), reduction: .Ok(0) }
+    assert market_text(texts, true, "Peru", [late], mut withheld)? == "Peru: 1 with 1\nworks \u{11}Y100%\u{11}!\n\ntoo few\n\nnot given\n"
+    assert market_text(texts, false, "Peru", [Contract { assigned: 0, required: 0, factors: .None, reduction: .Ok(0) }], mut withheld)? == "Peru over land" && withheld.is_empty()
+    let _ = market_text(texts, true, "Peru", [Contract { assigned: 2, required: 2, factors: .None, reduction: .Err("lost") }], mut withheld)?
+    assert withheld.len() == 3
+}
+
+/// Rules that do nothing, for a test to set those that it asks about.
+priv fn no_rules() -> OccupationDefines {
+    OccupationDefines {
+        target_base: 0, claim: 0, peace: 0, per_stability_loss: 0, population_low: 0, population_very_low: 0, population_low_cutoff: 0, population_very_low_cutoff: 0, occupied_capitulated: 0, per_compliance: 0, state_vp: []
+        compliance_growth_base: 0, compliance_claim: 0, compliance_peace: 0, decay_at_max_compliance: 0, max_stability: 0, max_legitimacy: 0, exile_min: 0, exile_max: 0, target_floor: 0, reenable: 0, decay_base: 0, decay_min: 0
+        decay_max: 0, decay_claim: 0, decay_factors: [], growth_base: 0, growth_min: 0, growth_max: 0, compliance_min: 0, compliance_max: 0, exile_decay: 0, no_gain_limit: 0
+    }
+}
+test "how fast resistance grows and falls" {
+    let rules = no_rules()
+    rules.growth_base = 200_000
+    rules.growth_max = 150_000
+    let grows = rules.pace(0, 1_000_000, false, 0)
+    assert grows.raw == 200_000 && grows.value == 150_000 && grows.low is .None && rules.pace(950_000, 1_000_000, false, 0).value == 50_000
+    rules.decay_base = 100_000
+    rules.decay_max = 1_000_000
+    rules.decay_claim = 2_500_000
+    rules.decay_factors = [(2_000_000, 5_000_000)]
+    let falls = rules.pace(1_000_000, 900_000, true, 0)
+    assert falls.raw == 175_000 && falls.value == 100_000 && falls.low == .Some(50_000) && rules.low_decay(3_000_000) is .None
+}
+test "what adds to the target of the resistance" {
+    let rules = no_rules()
+    rules.state_vp = [(0, 1), (1_000_000, 5)]
+    rules.population_low_cutoff = 1_000
+    rules.population_very_low_cutoff = 100
+    rules.population_low = 3
+    rules.population_very_low = 7
+    assert rules.of_points(10) == 5 && rules.of_points(3) == 1 && rules.of_population(2_000) == 0 && rules.of_population(1_000) == 3 && rules.of_population(100) == 7
+    rules.max_stability = ONE
+    rules.per_stability_loss = -50_000
+    assert rules.of_stability(80_000) == -1_000_000 && rules.of_stability(ONE) == 0 && share_of_points(1_000_000) == 10_000
+}
+test "the sources of a modifier are all there or none counts" {
+    let (key, _) = game.values.native.resistance.HOVER_KEYS[4]
+    let sources = [record.tables.base.OccupationModifierSource { section: 4, source: place, key, total: .Some(place.to_i64() + 1), nodes: [], failure: [] } for place in 0..3u8]
+    assert section_total(sources, 4)? == 6 && (try section_total(sources[0..2], 4)) is .Err(_)
+    sources[1].total = .None
+    assert (try section_total(sources, 4)) is .Err(_)
+}
+test "paragraphs of the resistance" {
+    let lines = Lines.new()
+    lines.text.push("a")
+    lines.text.push("")
+    lines.text.push("")
+    lines.gap()
+    assert lines.text == ["a", ""] && lines.joined() == "a" && without_ends("a\n\n") == "a" && without_ends("\n").is_empty()
+}
+
+test "what a grown formation still gets of an ability" { assert late_join_share(4, 8) == 50_000 && late_join_share(4, 2) == ONE && late_join_share(4, 0) == ONE && dug_in(200_000, 50_000, ONE) == 100_000 }
+
+priv fn list(from_: i32, listed: u64, eligible: u64) -> RosterList { RosterList { from: from_, listed: [listed], eligible: [eligible], gap: .None } }
+test "the last midnight at which the game went through a country's losses" {
+    // Until hour 48 the country with slot 1 stood on the list, from then on that with slot 2.
+    let rosters = AirRosters { version: 1, line: 4, stretches: [RosterStretch { run: 0, first: 0, last: 100, lists: [list(0, 0b110, 0b010), list(49, 0b110, 0b100)] }] }
+    let at = record.file.RunHour { run: 0, hour: 60 }
+    let later = record.file.RunHour { run: 0, hour: 80 }
+    assert rosters.visiting_pass(at, 1)? == .Some(48) && rosters.visiting_pass(at, 2)? is .None && rosters.visiting_pass(later, 2)? == .Some(72) && rosters.visiting_pass(later, 1)? == .Some(48)
+    assert rosters.visited(record.file.RunHour { run: 0, hour: 48 }, 1)? && !rosters.visited(record.file.RunHour { run: 0, hour: 72 }, 1)?
+    assert (try rosters.visiting_pass(at, 5)) is .Err(_) && (try rosters.visiting_pass(record.file.RunHour { run: 9, hour: 60 }, 1)) is .Err(_) && (try AirRosters.nothing().visiting_pass(at, 1)) is .Err(_)
+}
+test "a list that changes in the hour of the pass decides nothing" {
+    let rosters = AirRosters { version: 1, line: 4, stretches: [RosterStretch { run: 0, first: 0, last: 100, lists: [list(0, 0b10, 0b10), list(48, 0b10, 0)] }] }
+    assert (try rosters.visiting_pass(record.file.RunHour { run: 0, hour: 60 }, 1)) is .Err(_)
+}
+
+test "the arrows of ways in the words of the game's files" { assert WayStyle.Retreat.name() == "retreatArrow" && WayStyle.FollowOrders.name() == "followOrdersArrow" && WayStyle.Move.name() == "moveArrow" }

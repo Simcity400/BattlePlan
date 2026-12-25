@@ -1,0 +1,93 @@
+/// Signs on the counters of railway guns, and the small things that counters on land take from the files.
+namespace map.reads.counters
+
+/// What decides the signs of a railway gun: its row of RailwayGunCounterInputs. `path` is how many provinces are left of its way.
+@derive(Copy, Eq)
+pub struct GunInputs {
+    pub path: u32
+    pub combat_count: u32
+    pub reference_entry_count: i32
+    pub attacking: u8
+    pub target: u32
+    pub retreat: u8
+    pub strategic_redeployment: u8
+    pub naval_transfer: u8
+    pub transfer_action_status: u8
+    pub exiled: u8
+    pub railway_building_level: Option<i16>
+}
+pub fn GunInputs.of(row: record.tables.domains.presentation.RailwayGunCounterInputRow) -> GunInputs {
+    GunInputs {
+        path: row.ordinary_path.len().to_u32(), combat_count: row.combat_count, reference_entry_count: row.reference_entry_count, attacking: row.attacking, target: row.target, retreat: row.retreat
+        strategic_redeployment: row.strategic_redeployment, naval_transfer: row.naval_transfer, transfer_action_status: row.transfer_action_status, exiled: row.exiled, railway_building_level: row.railway_building_level
+    }
+}
+
+/// The sign by which guns are put into one stack.
+pub fn GunInputs.stacking_sign(gun: GunInputs) -> u8 { if !map.base.is_idle(gun.path, gun.combat_count) { FIGHTING } else if gun.reference_entry_count > 0 { REFERENCED } else { HOLDING } }
+
+/// What the gun does. `enemy`: whether the end of its way is an enemy's.
+pub fn GunInputs.action(gun: GunInputs, enemy: Result<bool, ActionGap>) -> u8 fails { ActionGap } {
+    if gun.path == 0 {
+        if !map.base.is_idle(0, gun.combat_count) { return if gun.attacking != 0 { ATTACKING_SIGN } else { FIGHTING } }
+        return if gun.reference_entry_count > 0 { REFERENCED } else { HOLDING }
+    }
+    if gun.target != 0 { return TARGETED }
+    if gun.retreat != 0 { return RETREATING }
+    if gun.strategic_redeployment != 0 { return BY_RAIL }
+    if gun.naval_transfer != 0 && gun.transfer_action_status != 0 { return SHIPPED_IN_BATTLE }
+    way_sign(enemy, gun.naval_transfer != 0, gun.combat_count)?
+}
+
+/// How the railway of a province stands: how many neighbours it leads to and how long it is blocked.
+@derive(Copy, Eq)
+pub struct RailStatus { pub neighbours: i32, pub cooldown_ticks: i32 }
+/// From a row of RailCooldowns, which has to be of this hour.
+pub fn RailStatus.of(row: record.tables.domains.land.RailCooldownRow, hour: i32) -> RailStatus fails { record.Invalid } {
+    let .Some(read) = row.selection_hour.require("RailCooldowns.selection_hour")? else { fail record.Invalid { why: "railway raw pair-count sample hour capture refused" } }
+    if read != hour { fail record.Invalid { why: "railway raw pair-count sample is stale" } }
+    let .Some(inputs) = row.selection.require("RailCooldowns.selection")? else { fail record.Invalid { why: "railway raw pair-count input capture refused" } }
+    let .Some(pairs) = inputs.pair_count else { fail record.Invalid { why: "railway raw pair count capture refused" } }
+    RailStatus { neighbours: pairs, cooldown_ticks: row.cooldown_ticks }
+}
+
+/// Whether a gun stands where it cannot be used: without a railway, or on one that leads nowhere.
+pub fn GunInputs.is_misplaced(gun: GunInputs, land: bool, rail: Option<RailStatus>) -> Option<bool> {
+    if gun.path != 0 || gun.naval_transfer != 0 || gun.exiled != 0 || !land { return .Some(false) }
+    if (gun.railway_building_level ?? 0) <= 0 { return .Some(true) }
+    if rail is .Some(own) { .Some(own.neighbours == 0 || own.cooldown_ticks != 0) } else { .None }
+}
+
+pub fn gun_strength(current: i64, maximum: i64) -> i64 { if maximum < 1 || !is_number(current) { 100_000 } else { std.num.clamp(current.wrapping_mul(100_000) / maximum, 0, 100_000) } }
+
+/// What the files say of losses without a battle.
+pub struct AttritionContent {
+    pub training: i64
+    pub border_factor: i64
+    pub supply_threshold: i64
+    /// The name of each kind of terrain, and its loss where it has one.
+    pub terrains: Vec<(Vec<u8>, Option<i64>)>
+}
+pub fn AttritionContent.read(defines: content.defines_values.Defines, terrain: content.script.terrain.TerrainDefinitions) -> AttritionContent fails { content.Failure } {
+    let terrains: Vec<(Vec<u8>, Option<i64>)> = []
+    for kind in terrain.categories {
+        let loss: Option<i64> = .None
+        if kind.modifiers.values.find_index({ one => one.name == "attrition" }) is .Some(at) { loss = .Some(kind.modifiers.values[at].value) }
+        terrains.push((kind.name.clone(), loss))
+    }
+    AttritionContent {
+        training: defines.fixed5("NMilitary", "TRAINING_ATTRITION")?, border_factor: defines.fixed5("NMilitary", "BORDER_WAR_ATTRITION_FACTOR")?
+        supply_threshold: std.num.clamp(defines.fixed5("NSupply", "SUPPLY_THRESHOLD_FOR_ARMY_ATTRITION")?, 0, 100_000), terrains
+    }
+}
+
+/// The kinds of places where stacks stand in a province.
+priv const STACK_KINDS: u32 = 0x27
+/// Where a stack of the kind stands in a province. `place` looks one up, `middle` is where stacks stand that have none. The place of a
+/// victory point is, where it has none of its own, that of the defenders.
+pub fn stack_place(province: u32, kind: u32, place: (u32, u32) -> Option<[f32; 3]>, middle: u32 -> Option<[f32; 3]>) -> Option<[f32; 3]> {
+    if kind >= STACK_KINDS { return .None }
+    if place(province, kind) is .Some(own) { return .Some(own) }
+    if kind == map.base.VICTORY_POINT && place(province, map.base.DEFENDING) is .Some(own) { return .Some(own) }
+    middle(province)
+}

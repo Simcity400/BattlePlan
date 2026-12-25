@@ -1,0 +1,476 @@
+/// What the icons of sea regions show besides their missions in the mode of strategic navy (naval_regional.rs, naval_mine_badges.rs).
+namespace map.counters.naval
+
+/// What the icon of a region shows besides its missions in the mode of strategic navy.
+pub struct AreaStatus {
+    pub area: u32
+    /// Our own mines and those of enemies as shares of the most there can be. Nothing where there are none.
+    pub mines: Result<Option<[f32; 2]>, str>
+    pub accidents: Result<i32, str>
+    /// Places in `SeaAreas.numbers`.
+    pub battles: Result<map.gui.files.Span, str>
+    pub results: Result<map.gui.files.Span, str>
+    /// Task forces of ours in the order of their registration, and those of enemies, one behind the other: places in `SeaAreas.ships.in_port`.
+    pub ours: Result<map.gui.files.Span, str>
+    pub enemies: Result<map.gui.files.Span, str>
+    /// Those of ours that hunt convoys: places in `SeaAreas.raiders`.
+    pub raiders: Result<map.gui.files.Span, str>
+}
+/// A task force of ours that hunts convoys, and how far it has found them, in 100,000ths of a percent.
+@derive(Copy, Eq)
+pub struct Raider { pub force: u64, pub spotted: Option<i64> }
+
+/// The sea regions in which the country that looks has missions, for the mode of strategic navy alone. In every other mode it is empty.
+pub struct SeaAreas {
+    /// By number of the region.
+    pub areas: Vec<AreaStatus>
+    /// The forces under the icons as if they lay in a port.
+    pub ships: SeaForces
+    pub raiders: Vec<Raider>
+    /// The numbers of battles and results.
+    pub numbers: Vec<u64>
+    /// Whether the game has mines at all, which is a matter of its extensions.
+    pub has_mines: Result<bool, str>
+    /// The height from which on counters under the icons are put together by how countries stand to us (naval_mission_allegiance_group_cutoff).
+    pub allegiance_height: Result<f32, str>
+    priv ledgers: Ledgers
+    priv bonds: Bonds
+    priv results: Results
+    priv mines: MineRoom
+    priv rows: Vec<u32>
+    priv bytes: Vec<u8>
+}
+pub fn SeaAreas.nothing() -> SeaAreas {
+    SeaAreas {
+        areas: [], ships: SeaForces.nothing(), raiders: [], numbers: [], has_mines: .Ok(false), allegiance_height: .Ok(std.f32.INFINITY), ledgers: Ledgers.nothing(), bonds: Bonds.nothing(), results: Results.nothing()
+        mines: MineRoom { made_of: .None, levels: .Err("") }, rows: [], bytes: []
+    }
+}
+
+priv const MINE_AMOUNT: map.hour.NumberColumn = map.hour.number(.NavalRegionalMines, "amount")
+priv const ACCIDENT_AREA: map.hour.NumberColumn = map.hour.number(.NavalAccidentReports, "region")
+priv const ENEMY_NUMBER: map.hour.NumberColumn = map.hour.number(.AirCountryRelations, "other")
+priv const STATE_COUNT: map.hour.NumberColumn = map.hour.number(.CountryCounterInputs, "owned_state_count")
+priv const HAS_GIVEN_UP: map.hour.NumberColumn = map.hour.number(.Capitulation, "capitulated")
+priv const RAIDED_AREA: map.hour.NumberColumn = map.hour.number(.NavalMissionTaskForces, "raiding_region")
+priv const RAIDED_TARGETS: map.hour.ByteColumn = map.hour.bytes(.NavalMissionTaskForces, "raiding_targets")
+priv const RAIDED_SPOTTING: map.hour.NumberColumn = map.hour.number(.NavalMissionTaskForces, "raiding_spotting")
+priv const PORT_MISSION: map.hour.ByteColumn = map.hour.bytes(.TaskForceCounterInputs, "port_mission")
+priv const MISSION_AREAS: map.hour.ByteColumn = map.hour.bytes(.TaskForceMissions, "regions")
+
+/// The columns that `build` reads. Its layer names them.
+pub fn SeaAreas.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [RAIDED_TARGETS.column, PORT_MISSION.column, MISSION_AREAS.column, ORDER_MIXED.column, LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_SIDES.column]
+    for own in [MINE_AMOUNT, ACCIDENT_AREA, ENEMY_NUMBER, STATE_COUNT, HAS_GIVEN_UP, RAIDED_AREA, RAIDED_SPOTTING, FEATURE_MASK, FLEET_HOME, PORT_SEA] { columns.push(own.column) }
+    for list in [Ledgers.reads(), Bonds.name_reads(), Results.reads(), SeaForces.gather_reads()] { for own in list { columns.push(own) } }
+    columns
+}
+
+/// Needs the layer `Vision`. It asks for the mode. All regions with missions are gone through: a moved camera changes nothing.
+pub fn SeaAreas.build(mut out: SeaAreas, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (hour, vision) = (given.hour, given.vision()?)
+    out.areas.clear()
+    out.raiders.clear()
+    out.numbers.clear()
+    if !given.mode().is(.StrategicNavy) {
+        out.ships.gather(hour, vision, { _ => map.reads.NO_SLOT }, [], [])?
+        return
+    }
+    let (still, basis, parts) = (given.world.counters()?, given.world.basis(), given.world.naval_counters()?)
+    out.allegiance_height = parts.areas.allegiance_height.clone()
+    out.has_mines = features_have_mines(hour, mut out.rows)?
+    out.bonds.read_links(hour)?
+    out.bonds.read_numbers(hour)?
+    let own = out.bonds.number(vision.seen.ours)
+    out.ledgers.read(hour, own)?
+    if out.ledgers.lack is .Some(_) || out.ledgers.rows.is_empty() {
+        out.ships.gather(hour, vision, { _ => map.reads.NO_SLOT }, [], [])?
+        return
+    }
+    let links: view record.derive.Links = out.bonds.links
+    out.results.read(hour, links, vision.seen.ours, mut out.rows)?
+    let accidents = try count_accidents(hour, links, vision.seen.ours, mut out.rows)
+    let enemies: Result<Vec<u32>, map.hour.Withheld> = .Ok([])
+    if out.has_mines == .Ok(true) {
+        out.mines.read(hour, links, mut out.rows)
+        enemies = try mining_enemies(hour, links, vision.seen.ours, mut out.rows)
+    }
+    let forces = hour.whole(.TaskForces)?
+    let has_ships: Vec<u64> = []
+    let are_ships_whole = is_whole(hour, .Ships)?
+    if are_ships_whole { list_manned(hour, mut out.rows, mut has_ships)? }
+    let wanted: Vec<(u64, u32)> = []
+    let provinces: Vec<u32> = []
+    for ledger in out.ledgers.rows {
+        let area = ledger.area
+        provinces.clear()
+        for province in still.region_provinces(area) { if !still.is_land(basis, province) { provinces.push(province) } }
+        let handles: [u64] = out.ledgers.handles[ledger.forces.from.to_u64()..ledger.forces.to.to_u64()]
+        let (ours, theirs): (Result<map.gui.files.Span, str>, Result<map.gui.files.Span, str>) = (.Err(OURS_CUT), .Err(THEIRS_CUT))
+        if are_ships_whole {
+            let from_ = wanted.len()
+            ours = spanned(try add_ours(hour, area, handles, forces, has_ships, still, out.bonds, vision, mut out.bytes, mut wanted), from_, mut wanted)
+            let middle = wanted.len()
+            theirs = spanned(try add_enemies(hour, provinces, forces, has_ships, out.bonds, vision, mut out.bytes, mut wanted), middle, mut wanted)
+        }
+        let from_ = out.raiders.len()
+        let raiders = spanned(try add_raiders(hour, area, handles, forces, mut out.bytes, mut out.raiders), from_, mut out.raiders)
+        let first = out.numbers.len()
+        let battles = spanned(try add_battles(hour, provinces, links, vision.seen.ours, mut out.bytes, mut out.numbers), first, mut out.numbers)
+        let second = out.numbers.len()
+        let results = spanned(try add_results(out.results, provinces, mut out.numbers), second, mut out.numbers)
+        let mines: Result<Option<[f32; 2]>, str> = .Ok(.None)
+        match out.has_mines {
+            .Err(why) => { mines = .Err(why.clone()) }
+            .Ok(yes) => if yes { mines = (try out.mines.shares(area, own, links, enemies, parts.areas.most_mines)).map_err({ move refused => refused.why }) }
+        }
+        let accidents_here: Result<i32, str> = .Ok(0)
+        match accidents {
+            .Err(refused) => { accidents_here = .Err(refused.why.clone()) }
+            .Ok(counts) => { for one in counts { if one.0 == area { accidents_here = .Ok(one.1) } } }
+        }
+        out.areas.push(AreaStatus { area, mines, accidents: accidents_here, battles, results, ours, enemies: theirs, raiders })
+    }
+    out.ships.gather(hour, vision, { number => links.slot(number) ?? map.reads.NO_SLOT }, still.aggression, wanted)?
+    // An enemy that we look for without seeing it shows the flag of the country that leads it, whoever sent it out.
+    for own in mut out.ships.in_port { if own.sight == .None { own.flag_owner = own.owner } }
+}
+
+/// What was put behind `from_`, or why nobody can tell: then it is taken away again.
+priv fn spanned<T>(move told: Result<(), map.hour.Withheld>, from_: u64, mut list: Vec<T>) -> Result<map.gui.files.Span, str> {
+    match move told {
+        .Ok(_) => .Ok(map.gui.files.Span { from: from_.to_u32(), to: list.len().to_u32() })
+        .Err(refused) => {
+            list.truncate(from_)
+            .Err(refused.why)
+        }
+    }
+}
+
+priv const OURS_CUT: str = "regional own grid needs complete task-force and ship censuses"
+priv const THEIRS_CUT: str = "regional enemy grid needs complete task-force and ship censuses"
+
+/// The forces that have ships, rising.
+priv fn list_manned(hour: map.hour.Hour, mut rows: Vec<u32>, mut out: Vec<u64>) fails { map.hour.Withheld } {
+    let ships = hour.whole(.Ships)?
+    let homes = ships.numbers(SHIP_FORCE)?
+    // The ships of a force mostly stand one behind the other.
+    for row in ships.there(mut rows) {
+        let (force, count) = (cell(homes, row.to_u64()).to_u64(), out.len())
+        if count == 0 || out[count - 1] != force { out.push(force) }
+    }
+    out.sort()
+    out.dedup()
+}
+
+/// Whether a force that is registered in a region counts as being there. `home` is the region before its home base, for one that trains, and
+/// `bombarded` the one that it supports an invasion in.
+fn is_assigned(mission: u32, area: u32, current: u32, home: Option<u32>, bombarded: Option<u32>, accessible: [u32]) -> bool fails { map.hour.Withheld } {
+    match mission {
+        0 | 2 | 8 => false
+        1 => current == area
+        7 => {
+            let .Some(own) = home else { fail map.hour.Withheld { why: "training task force home sea region is unavailable" } }
+            own == area
+        }
+        9 => {
+            let .Some(own) = bombarded else { fail map.hour.Withheld { why: "invasion support bombardment region is unavailable" } }
+            own == area
+        }
+        _ => accessible.any({ own => own == area })
+    }
+}
+
+/// Our forces in a region with their places in its register.
+priv fn add_ours(hour: map.hour.Hour, area: u32, handles: [u64], forces: map.hour.TableAt, manned: [u64], still: map.counters.base.Counters, bonds: Bonds, vision: map.reads.Vision, mut bytes: Vec<u8>, mut wanted: Vec<(u64, u32)>) fails { map.hour.Withheld } {
+    let (missions, fleets, battles) = (forces.numbers(FORCE_MISSION)?, forces.numbers(FLEET)?, forces.numbers(FORCE_BATTLES)?)
+    let (places, rosters) = (forces.numbers(FORCE_PROVINCE)?, forces.numbers(ROSTER_OWNER)?)
+    let inputs = recorded(hour, .TaskForceCounterInputs)?
+    let accessible: Vec<u32> = []
+    for ordinal in 0..handles.len() {
+        let id = handles[ordinal]
+        let .Some(row) = forces.find(key_of(id)) else { fail map.hour.Withheld { why: "regional naval registration task force is unavailable" } }
+        let (mission, fleet) = (cell(missions, row).to_u32(), cell(fleets, row).to_u64())
+        if mission == 0 || mission == 2 || mission == 8 || fleet == 0 || cell(battles, row) != 0 || !holds_unit(manned, id) || still.region(cell(places, row).to_u32()) != .Some(area) { continue }
+        let orders = hour.whole(.TaskForceMissions)?
+        let current: u32 = 0
+        accessible.clear()
+        if orders.find(key_of(id)) is .Some(own) {
+            current = cell(orders.numbers(CURRENT_REGION)?, own).to_u32()
+            if orders.bytes(MISSION_AREAS)?.value(own, mut bytes) is .Some(list) { take_numbers(list, mut accessible) }
+        }
+        let home: Option<u32> = if mission == 7 { .Some(home_area(hour, fleet, still)?) } else { .None }
+        let bombarded: Option<u32> = .None
+        if inputs is .Some(table) && table.find(key_of(id)) is .Some(own) { bombarded = .Some(cell(table.numbers(BOMBARDMENT_REGION)?, own).to_u32()) }
+        if !is_assigned(mission, area, current, home, bombarded, accessible)? { continue }
+        let owner = bonds.links.slot(cell(rosters, row).to_u32())
+        let is_seen = if owner is .Some(slot) { vision.navy_sight(row, id, slot) != .None } else { false }
+        if !is_seen { fail map.hour.Withheld { why: "regional registered task-force owner or visibility is unavailable" } }
+        wanted.push((id, ordinal.to_u32()))
+    }
+}
+/// The sea region before the home base of a fleet that trains, 0 for none.
+priv fn home_area(hour: map.hour.Hour, fleet: u64, still: map.counters.base.Counters) -> u32 fails { map.hour.Withheld } {
+    let (fleets, provinces) = (hour.whole(.Fleets)?, hour.whole(.Provinces)?)
+    let .Some(own) = fleets.find(key_of(fleet)) else { fail map.hour.Withheld { why: "training fleet is unavailable" } }
+    let .Some(base) = provinces.find(key_of(cell(fleets.numbers(FLEET_HOME)?, own).to_u32().to_u64())) else { fail map.hour.Withheld { why: "training home base is unavailable" } }
+    still.region(cell(provinces.numbers(PORT_SEA)?, base).to_u32()) ?? 0
+}
+
+/// The enemies in a region, province by province in the order in which units stand there. One that we do not see counts while one of our forces
+/// looks for it.
+priv fn add_enemies(hour: map.hour.Hour, provinces: [u32], forces: map.hour.TableAt, manned: [u64], bonds: Bonds, vision: map.reads.Vision, mut bytes: Vec<u8>, mut wanted: Vec<(u64, u32)>) fails { map.hour.Withheld } {
+    let order = hour.whole(.ProvinceUnitOrder)?
+    let (lists, battles, rosters) = (order.bytes(ORDER_MIXED)?, forces.numbers(FORCE_BATTLES)?, forces.numbers(ROSTER_OWNER)?)
+    let inputs = recorded(hour, .TaskForceCounterInputs)?
+    let room: Vec<u8> = []
+    for province in provinces {
+        let .Some(place) = order.find(key_of(province.to_u64())) else { fail map.hour.Withheld { why: "regional sea province occupant order is unavailable" } }
+        let list: [u8] = lists.value(place, mut bytes) ?? []
+        for ordinal in 0..list.len() / 8 {
+            let id = std.bytes.load_u64_le(list, 8 * ordinal)
+            let .Some(row) = forces.find(key_of(id)) else { continue }
+            if cell(battles, row) != 0 || !holds_unit(manned, id) { continue }
+            let .Some(slot) = bonds.links.slot(cell(rosters, row).to_u32()) else { fail map.hour.Withheld { why: "regional enemy task force country is unavailable" } }
+            let .Some(byte) = vision.seen.navy_byte_known(id, slot) else { fail map.hour.Withheld { why: "regional enemy task force visibility is unavailable" } }
+            if byte == 0 {
+                let is_searched = false
+                if inputs is .Some(table) && table.find(key_of(id)) is .Some(own) { is_searched = is_looked_for(hour, table.bytes(PORT_MISSION)?, own, bonds, vision.seen.ours, mut room)? } else { fail map.hour.Withheld { why: "regional enemy searching inputs are unavailable" } }
+                if !is_searched { continue }
+            }
+            let fights = vision.seen.at_war_proven(slot) catch { cause => fail map.hour.Withheld { why: cause.describe() } }
+            if fights { wanted.push((id, ordinal.to_u32())) }
+        }
+    }
+}
+
+/// Whether one of our forces looks for another one. `cells` are what the hour says of their searches.
+priv fn is_looked_for(hour: map.hour.Hour, cells: map.hour.Bytes, row: u64, bonds: Bonds, ours: u32, mut room: Vec<u8>) -> bool fails { map.hour.Withheld } {
+    if cells.state(row) == .Unrecorded { fail map.hour.Withheld { why: "TaskForceCounterInputs.port_mission is not recorded" } }
+    let told: Option<record.tables.domains.presentation.NavalPortMissionInputs> = .None
+    if cells.value(row, mut room) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<record.tables.domains.presentation.NavalPortMissionInputs>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if move read is .Ok(own) { told = own }
+    }
+    let .Some(packet) = told else { fail map.hour.Withheld { why: "task force searching references are unavailable" } }
+    let .Some(now) = hour.hour() else { fail map.hour.Withheld { why: "no hour is shown" } }
+    if !packet.sample_hour.fresh_at(now) { fail map.hour.Withheld { why: "task force searching references are stale" } }
+    let .Some(searchers) = packet.searching else { fail map.hour.Withheld { why: "task force searching list is unavailable" } }
+    let is_unknown = false
+    for own in searchers {
+        if own.resolves == .Some(false) { continue }
+        let slot: Option<u32> = if own.resolves == .Some(true) && own.roster_owner is .Some(raw) { bonds.links.slot(raw) } else { .None }
+        if slot == .Some(ours) { return true }
+        if slot is .None { is_unknown = true }
+    }
+    if is_unknown { fail map.hour.Withheld { why: "a task force searcher's owner or liveness is unavailable" } }
+    false
+}
+
+/// Whether a raider has found convoys in a region. `targets` say of both sides of its search whether they still exist.
+fn is_raiding(is_at_work: bool, raided: Option<u32>, targets: Option<[Option<bool>; 2]>, area: u32) -> bool fails { map.hour.Withheld } {
+    if !is_at_work { return false }
+    let .Some(own) = raided else { fail map.hour.Withheld { why: "regional raider retained region is unavailable" } }
+    if own != area { return false }
+    let .Some(both) = targets else { fail map.hour.Withheld { why: "regional raider target references are unavailable" } }
+    if both[0] == .Some(true) || both[1] == .Some(true) { return true }
+    if both[0] is .Some(_) && both[1] is .Some(_) { return false }
+    fail map.hour.Withheld { why: "a regional raider target's native liveness is unavailable" }
+}
+priv fn add_raiders(hour: map.hour.Hour, area: u32, handles: [u64], forces: map.hour.TableAt, mut bytes: Vec<u8>, mut out: Vec<Raider>) fails { map.hour.Withheld } {
+    let missions = forces.numbers(FORCE_MISSION)?
+    for id in handles {
+        let .Some(row) = forces.find(key_of(id)) else { fail map.hour.Withheld { why: "regional convoy registration task force is unavailable" } }
+        if cell(missions, row).to_u32() != RAIDERS { continue }
+        let packets = hour.whole(.NavalMissionTaskForces)?
+        let .Some(own) = packets.find(key_of(id)) else { fail map.hour.Withheld { why: "regional raider grid inputs are unavailable" } }
+        let is_at_work: Option<bool> = .None
+        if recorded(hour, .TaskForceCounterInputs)? is .Some(table) && table.find(key_of(id)) is .Some(input) { is_at_work = .Some(cell(table.numbers(IS_IN_REGIONS)?, input) != 0) }
+        let .Some(works) = is_at_work else { fail map.hour.Withheld { why: "regional raider activation is unavailable" } }
+        let targets: Option<[Option<bool>; 2]> = .None
+        if packets.bytes(RAIDED_TARGETS)?.value(own, mut bytes) is .Some(cells) {
+            let at: u64 = 0
+            let read: Result<Option<[Option<bool>; 2]>, record.Invalid> = try record.rows.Value.take(cells, mut at)
+            if read is .Ok(both) { targets = both }
+        }
+        let raided: Option<u32> = if packets.numbers(RAIDED_AREA)?.value(own) is .Some(number) { .Some(number.to_u32()) } else { .None }
+        if is_raiding(works, raided, targets, area)? { out.push(Raider { force: id, spotted: packets.numbers(RAIDED_SPOTTING)?.value(own) }) }
+    }
+}
+
+/// The battles in a region in which we take part.
+priv fn add_battles(hour: map.hour.Hour, provinces: [u32], links: record.derive.Links, ours: u32, mut bytes: Vec<u8>, mut out: Vec<u64>) fails { map.hour.Withheld } {
+    let (direct, details) = (hour.whole(.NavalProvinceCombats)?, hour.whole(.NavalCombatDetails)?)
+    let (lists, kinds, sides) = (direct.bytes(LISTED_BATTLES)?, direct.bytes(LISTED_KINDS)?, details.bytes(BATTLE_SIDES)?)
+    let (room, cells_room): (Vec<u8>, Vec<u8>) = ([], [])
+    for province in provinces {
+        let .Some(row) = direct.find(key_of(province.to_u64())) else { continue }
+        let (.Some(list), .Some(marks)) = (lists.value(row, mut bytes), kinds.value(row, mut room)) else { continue }
+        let found: Vec<u64> = []
+        for at in 0..std.num.min(list.len() / 8, marks.len()) { if marks[at] == BATTLE_AT_SEA { found.push(std.bytes.load_u64_le(list, 8 * at)) } }
+        for battle in found {
+            let told: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = .None
+            if details.find(key_of(battle)) is .Some(own) && sides.value(own, mut cells_room) is .Some(cells) {
+                let at: u64 = 0
+                let read: Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid> = try record.rows.Value.take(cells, mut at)
+                if move read is .Ok(both) { told = .Some(both) }
+            }
+            let .Some(both) = told else { fail map.hour.Withheld { why: "regional naval combat country lists are unavailable" } }
+            let (takes_part, is_unknown) = (false, false)
+            for side in 0..2u64 { for number in both[side].summary.countries {
+                let slot = links.slot(number)
+                if slot == .Some(ours) { takes_part = true } else if slot is .None { is_unknown = true }
+            } }
+            if takes_part { out.push(battle) } else if is_unknown { fail map.hour.Withheld { why: "regional naval combat country is unresolved" } }
+        }
+    }
+}
+priv fn add_results(results: Results, provinces: [u32], mut out: Vec<u64>) fails { map.hour.Withheld } { for province in provinces { results.add_visible(province, mut out)? } }
+
+// Mines and accidents.
+
+/// The extension of the game that brought mines.
+priv const MINE_FEATURE: i64 = 1 << 4
+priv fn features_have_mines(hour: map.hour.Hour, mut rows: Vec<u32>) -> Result<bool, str> fails { map.hour.Withheld } {
+    match move (try hour.whole(.SimulationFeatures)) {
+        .Err(refused) => .Err(refused.why)
+        .Ok(table) => {
+            let there = table.there(mut rows)
+            if there.len() != 1 { return .Err("naval mines DLC feature: the DLC mask needs one SimulationFeatures row") }
+            .Ok(cell(table.numbers(FEATURE_MASK)?, there[0].to_u64()) & MINE_FEATURE != 0)
+        }
+    }
+}
+
+/// The mines of all countries, kept until somebody lays or clears some.
+struct MineRoom { made_of: Option<(u64, map.hour.LastChange, u64)>, levels: Result<record.derive.naval.MineLevels, str> }
+fn MineRoom.read(mut room: MineRoom, hour: map.hour.Hour, links: record.derive.Links, mut rows: Vec<u32>) {
+    let table: map.hour.TableAt = match move (try hour.whole(.NavalRegionalMines)) {
+        .Ok(own) => own
+        .Err(refused) => {
+            room.made_of = .None
+            room.levels = .Err(refused.why)
+            return
+        }
+    }
+    let made: Option<(u64, map.hour.LastChange, u64)> = .None
+    if (try table.last_change([MINE_AMOUNT.column])) is .Ok(.Some(change)) { made = .Some((hour.recording(), change, table.count)) }
+    if made is .Some(_) && made == room.made_of && room.levels is .Ok(_) { return }
+    room.made_of = made
+    let told = try levels_of(table, links, mut rows)
+    room.levels = match move told {
+        .Ok(levels) => .Ok(levels)
+        .Err(refused) => .Err(refused.why)
+    }
+}
+priv fn levels_of(table: map.hour.TableAt, links: record.derive.Links, mut rows: Vec<u32>) -> record.derive.naval.MineLevels fails { map.hour.Withheld } {
+    let amounts = table.numbers(MINE_AMOUNT)?
+    by_key(table, mut rows)
+    let list: Vec<record.tables.domains.naval.NavalRegionalMineRow> = []
+    for row in rows {
+        let key = table.key(row.to_u64())
+        list.push(record.tables.domains.naval.NavalRegionalMineRow { country: (key.high << 31 | key.low >> 33).to_u32(), kind: (key.low >> 32 & 1).to_u8(), area: key.low.to_u32(), amount: cell(amounts, row.to_u64()) })
+    }
+    record.derive.naval.MineLevels.of(move list, links) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+}
+
+/// The numbers of the enemies whose mines count: those that still hold a state and did not give up.
+priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) -> Vec<u32> fails { map.hour.Withheld } {
+    let out: Vec<u32> = []
+    let relations = hour.whole(.AirCountryRelations)?
+    let numbers = relations.numbers(ENEMY_NUMBER)?
+    let found: Vec<(u32, u32)> = []
+    for row in relations.there(mut rows) {
+        let key = relations.key(row.to_u64())
+        if (key.high << 30 | key.low >> 34).to_u32() == ours && (key.low >> 32 & 3).to_u8() == record.tables.domains.air.AirCountryRelationRow.ENEMY { found.push((key.low.to_u32(), cell(numbers, row.to_u64()).to_u32())) }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    for at in 0..found.len() { if found[at].0.to_u64() != at { fail map.hour.Withheld { why: "country diplomacy roster ordinal is incomplete" } } }
+    if found.is_empty() { return out }
+    // Each table is read when the first enemy asks for it: one that is not whole is told only then.
+    let (states, lost): (Vec<(u32, i64)>, Vec<(u32, i64)>) = ([], [])
+    let (knows_states, knows_lost) = (false, false)
+    for one in found {
+        if one.1.to_i32() <= 0 { continue }
+        let .Some(slot) = links.slot(one.1) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
+        if !knows_states {
+            states = by_slot(hour, links, .CountryCounterInputs, STATE_COUNT, mut rows)?
+            knows_states = true
+        }
+        let .Some(count) = slot_value(states, slot) else { fail map.hour.Withheld { why: "naval mine enemy owned-state count unavailable" } }
+        if count < 1 { continue }
+        if !knows_lost {
+            lost = by_slot(hour, links, .Capitulation, HAS_GIVEN_UP, mut rows)?
+            knows_lost = true
+        }
+        let .Some(has_lost) = slot_value(lost, slot) else { fail map.hour.Withheld { why: "naval mine enemy capitulation unavailable" } }
+        if has_lost == 0 { out.push(one.1) }
+    }
+    out
+}
+priv const STATUS_UNLINKED: str = "naval status country link unavailable"
+/// A column of a table of countries by slot. Of two countries in one slot the later one counts.
+priv fn by_slot(hour: map.hour.Hour, links: record.derive.Links, table: record.tables.Table, column: map.hour.NumberColumn, mut rows: Vec<u32>) -> Vec<(u32, i64)> fails { map.hour.Withheld } {
+    let own = hour.whole(table)?
+    let cells = own.numbers(column)?
+    let out: Vec<(u32, i64)> = []
+    by_key(own, mut rows)
+    for row in rows {
+        let .Some(slot) = links.slot(own.key(row.to_u64()).low.to_u32()) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
+        out.push((slot, cell(cells, row.to_u64())))
+    }
+    out
+}
+priv fn slot_value(list: [(u32, i64)], slot: u32) -> Option<i64> {
+    let out: Option<i64> = .None
+    for one in list { if one.0 == slot { out = .Some(one.1) } }
+    out
+}
+
+/// A share as the game's strip of mines draws it.
+fn mine_share(value: i64, most: i64) -> f32 {
+    let fixed: i64 = 0xffff_ffff
+    if most != 0 && value != std.i64.MIN && value != std.i64.MIN + 1 && value != std.i64.MAX { fixed = value.wrapping_mul(100_000) / most }
+    fixed.to_f32() / 100_000.0
+}
+/// Our mines in a region and those of all enemies, as shares of the most that a country can have. Nothing where there are none.
+fn MineRoom.shares(room: MineRoom, area: u32, own: Option<u32>, links: record.derive.Links, enemies: Result<Vec<u32>, map.hour.Withheld>, most: Result<i64, str>) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+    let limit: i64 = 0
+    match most {
+        .Ok(number) => { limit = number }
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+    }
+    let .Some(number) = own else { fail map.hour.Withheld { why: "naval status viewing country unavailable" } }
+    let ours = mine_share(room.amount(links, number, area)?, limit)
+    let sum: i64 = 0
+    match enemies {
+        .Err(refused) => fail map.hour.Withheld { why: refused.why.clone() }
+        .Ok(list) => { for enemy in list { sum = sum.wrapping_add(room.amount(links, enemy, area)?) } }
+    }
+    let theirs = mine_share(std.num.clamp(sum, 0, limit), limit)
+    if ours > 0.0 || theirs > 0.0 { .Some([ours, theirs]) } else { .None }
+}
+
+priv fn MineRoom.amount(room: MineRoom, links: record.derive.Links, country: u32, area: u32) -> i64 fails { map.hour.Withheld } {
+    match room.levels {
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+        .Ok(levels) => levels.amount(links, country, area) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    }
+}
+
+/// How many accidents our navy reports in each region.
+priv fn count_accidents(hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) -> Vec<(u32, i32)> fails { map.hour.Withheld } {
+    let table = hour.whole(.NavalAccidentReports)?
+    let areas = table.numbers(ACCIDENT_AREA)?
+    let out: Vec<(u32, i32)> = []
+    for row in table.there(mut rows) {
+        let key = table.key(row.to_u64())
+        if key.low >> 32 & 1 != 0 { continue }
+        let .Some(slot) = links.slot((key.high << 31 | key.low >> 33).to_u32()) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
+        if slot != ours { continue }
+        let area = cell(areas, row.to_u64()).to_u32()
+        if out.find_index({ one => one.0 == area }) is .Some(at) { out[at].1 = out[at].1.wrapping_add(1) } else { out.push((area, 1i32)) }
+    }
+    out
+}

@@ -1,0 +1,80 @@
+/// What a picture sends to the card: constants and buffers that grow.
+namespace map.base
+
+test "constants keep their places and only what changed is written" {
+    let constants = Constants {}
+    constants.begin()
+    let first = constants.add([1u32, 2, 3])
+    let second = constants.add_floats([1.5f32])
+    assert first == 0 && second == CONSTANTS_STEP && constants.number(second, 0) == 1.5f32
+    let long: Vec<u32> = Vec.filled(65, 7u32)
+    assert constants.add(long) == 2 * CONSTANTS_STEP && constants.add([9u32]) == 4 * CONSTANTS_STEP
+    constants.begin()
+    assert constants.add([4u32]) == 0
+}
+
+/// Adds ten blocks from `from` on, each with a number of its own.
+priv fn Constants.add_blocks(mut constants: Constants, from: u32, until: u32) { for block in from..until { let _ = constants.add([block + 100, block]) } }
+
+/// Settles without a card: the bytes at which something was written.
+priv fn Constants.written(mut constants: Constants) -> Vec<u64> {
+    let places: Vec<u64> = []
+    constants.tell_changes({ at, _ => places.push(at) })
+    places
+}
+
+test "a picture that goes in two halves writes only what differs from the picture before" {
+    let constants = Constants {}
+    constants.begin()
+    constants.add_blocks(0, 10)
+    assert constants.written().len() == 10
+    // The same ten blocks, four before the first half is sent: the card holds all of them already.
+    constants.begin()
+    constants.add_blocks(0, 4)
+    assert constants.written().is_empty()
+    constants.go_on()
+    assert constants.number(3 * CONSTANTS_STEP, 4) == std.f32.from_bits(3)
+    constants.add_blocks(4, 10)
+    assert constants.written().is_empty()
+    // One block of each half is another one, and each is written once, at its own place.
+    constants.begin()
+    constants.add_blocks(0, 3)
+    let _ = constants.add([7u32])
+    assert constants.written() == [3 * CONSTANTS_STEP.to_u64()]
+    constants.go_on()
+    constants.add_blocks(4, 9)
+    assert constants.add([8u32]) == 9 * CONSTANTS_STEP
+    assert constants.written() == [9 * CONSTANTS_STEP.to_u64()]
+    // A whole picture behind it knows all ten.
+    constants.begin()
+    constants.add_blocks(0, 3)
+    let _ = constants.add([7u32])
+    constants.add_blocks(4, 9)
+    let _ = constants.add([8u32])
+    assert constants.written().is_empty()
+    // What never reached the card is written again, in both halves.
+    constants.lost()
+    constants.begin()
+    constants.add_blocks(0, 2)
+    assert constants.written().len() == 2
+    constants.go_on()
+    constants.add_blocks(2, 5)
+    assert constants.written().len() == 3
+}
+
+test "words keep what they hold while their room grows" {
+    let words = Words {}
+    for at in 0u32..3000 { words.push(at) }
+    words.add([7u32, 8, 9])
+    assert words.len() == 3003 && words.view_of()[2999] == 2999 && words.view_of()[3002] == 9
+    words.fill_up(64)
+    assert words.len() == 3008 && words.view_of()[3003] == 0 && words.view_of()[3007] == 0
+    words.clear()
+    words.add([1u32])
+    words.fill_up(4)
+    assert words.view_of() == [1u32, 0, 0, 0]
+}
+
+test "room grows in powers of two" { assert grown(1, 256) == 256 && grown(257, 256) == 512 && grown(4096, 1024) == 4096 }
+
+test "of two motions the greater counts" { assert Motion.Still.or(.Shading) == .Shading && Motion.Coverage.or(.Shading) == .Coverage && Motion.Still.or(.Still) == .Still }

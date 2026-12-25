@@ -1,0 +1,64 @@
+unit = "M2"
+folders = ["pkg/map/view", "pkg/map/view/ribbons", "pkg/map/view/steering"]
+compare = "not written yet"
+rust = "for the steps of a drag in `view` the app's own still picture: viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720 --layers counters,labels --presentation-time T --map-time T --out FILE (it draws the buttons of the map modes over it). Not written yet for playing, which needs Scene::render with the same hours and clocks, and for the other commands, which need PostPass, Volumes::select and OrderAssets::load by themselves"
+build = "python tools/blood.py build apps/parity/M2 --final -o OURS"
+wrong = "not written yet"
+inputs = """
+The commands stand at the head of blood/apps/parity/M2/main.blood. GAME is our copy of the game, a recording is one of the frozen ones."""
+
+[[case]]
+name = "view"
+kind = "pictures"
+what = "a recording drawn by the view itself at four heights, in a drag and while the campaign plays: the finished ground of each picture"
+
+[[case]]
+name = "finish"
+kind = "pictures"
+what = "made-up scenes finished one behind the other, with light, snow and the time between them"
+
+[[case]]
+name = "arrows"
+kind = "lines"
+what = "what the game's files say of arrows, ribbons and signs"
+
+[[case]]
+name = "held"
+kind = "lines"
+what = "hours of a recording straight from the file, and step by step out of memory: which layers are refused, and the report"
+
+[[allowed]]
+part = "a refused finish"
+approved = true
+agreed = "the lead, 2026-12-25, for M2's second stretch"
+reason = """
+A finish or a blur of shadows whose shader is refused, as a visual mod's may be, costs only itself and one line. The Rust app draws no map then."""
+
+[[allowed]]
+part = "samples"
+approved = true
+agreed = "the lead, 2026-12-25, for M2's second stretch"
+reason = """
+More samples a pixel than the card can draw go down to what it can, and one note says so. The Rust app refuses the map with a message."""
+
+[[allowed]]
+part = "the sea bed behind the shadows"
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
+reason = """
+The sea bed shows the shadows of its own picture. In the Rust app it is drawn before them and shows those of the picture before, which differs
+only while the camera, the light or a figure moves."""
+
+[[allowed]]
+part = "offers of raids"
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
+reason = """
+The offers of an hour are all there or none is (M22's rule 2). The Rust app works out some an hour and shows the others as they were."""
+
+[[allowed]]
+part = "nuclear strikes of an hour without map texts"
+approved = true
+agreed = "the lead, 2026-12-25, 13:34"
+reason = """
+A jump to an hour whose map texts are refused keeps the nuclear strikes that the recording has there. The Rust app wipes them together with the texts."""

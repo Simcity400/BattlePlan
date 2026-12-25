@@ -1,0 +1,271 @@
+/// Raids, their icons, arrows and windows, and the icons of intelligence (crates/viewer-raids).
+///
+/// Who asks what:
+/// - the still map: `Raids` (the part), `want_sprites`;
+/// - beside the pictures: `RaidMemory` once a line, `OfferRoom.work` once for an hour that stands;
+/// - the layers: `RaidIcons.build` in `Scripts`, `IntelIcons.build` in `IntelIcons`;
+/// - a picture: `RaidWindows.present`, `IntelWindows.present`, `RaidIcons.figure`, and `RaidIcons.ribbons` for `BandsView`;
+/// - the pointer: `RaidHit.click`, `RaidAsk.make`, `RaidDetails.make`.
+namespace map.raids
+
+/// What the game's files say of raids and operations. It holds nothing on the card. A part that cannot be read costs only what needs it, with
+/// its reason among the notes.
+pub struct Raids {
+    pub catalog: content.raids.Catalog
+    /// The names of all signs that an icon of a raid may show and the interface declares, rising; `RaidIcon.glyph` is a place in it.
+    pub glyphs: Vec<str>
+    pub operations: Result<content.military.intelligence.Intelligence, str>
+    pub phases: Result<content.military.intelligence.OperationPhases, str>
+    pub rules: RaidRules
+    /// The numbers behind the icons of intelligence, or why those are not drawn.
+    pub intel: Result<IntelRules, str>
+    /// Groups of equipment, which the needs of a raid's unit are written in.
+    pub groups: Result<content.names.equipment.groups.Groups, str>
+    /// Why nothing that asks for equipment can be told.
+    pub equipment_lost: Option<str>
+    /// Before which other icons these lie: NDefines.NMapIcons.TOP_MAP_ICON.
+    priority: i8
+    /// The kinds of raid and the buildings by the names that a recording has for them.
+    kind_names: content.tables.table_access.TokenKeys
+    building_names: content.tables.table_access.TokenKeys
+    /// Where a building of a kind may stand: the state, the kind and the province, rising.
+    sites: Vec<(u32, u8, u32)>
+    /// Why nobody can tell where they stand.
+    refused_sites: Option<str>
+}
+
+/// The sign of a raid that nobody can name, and that of a place with several kinds of raid.
+const UNKNOWN_GLYPH: str = "GFX_raid_type_icon_unknown"
+const OTHER_GLYPH: str = "GFX_raid_type_icon_other_raid"
+const RAID_FRAME: str = "GFX_on_map_raids_icons_frame_strip"
+/// The picture of an operative whose face nobody recorded.
+const UNKNOWN_OPERATIVE: str = "GFX_mapicon_operative_unknown"
+/// No place in `Raids.glyphs`: the interface does not declare the sign.
+pub const NO_GLYPH: u32 = 0xffff_ffff
+
+/// The rules of raids (Rust: `RaidDefines`), in the game's fixed numbers.
+@derive(Copy, Eq)
+pub struct RaidRules {
+    pub base_max_command_power: i64
+    pub naval_invasion_priority: i32
+    pub map_scale: i64
+    pub naval_commando_distance: i64
+    pub ace_wing_size: i64
+    pub ace_wing_size_max_bonus: i64
+    /// How fast units go on land, ships at sea, and convoys. None when one of them cannot be read.
+    pub unit_speeds: Option<[i64; 3]>
+    /// How much faster the unit of a raid goes than that. Without it the arrows of raids have no rules either (`Arrows.raids`), and there is no unit.
+    pub unit_speed_multiplier: i64
+}
+fn RaidRules.read(defines: content.defines_values.Defines) -> RaidRules fails { content.Failure } {
+    RaidRules {
+        base_max_command_power: defines.fixed5("NCountry", "BASE_MAX_COMMAND_POWER")?, naval_invasion_priority: defines.int32("NNavy", "NAVAL_INVASION_PRIORITY")?
+        map_scale: defines.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?, naval_commando_distance: defines.fixed5("NRaids", "BASE_NAVAL_COMMANDO_RAID_DISTANCE")?
+        ace_wing_size: defines.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: defines.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")?, unit_speeds: (try speeds_of(defines)).ok()
+        unit_speed_multiplier: (try defines.fixed5("NRaids", "RAID_UNIT_SPEED_MULTIPLIER")).ok() ?? 0
+    }
+}
+priv fn speeds_of(defines: content.defines_values.Defines) -> [i64; 3] fails { content.Failure } { [defines.fixed5("NMilitary", "LAND_SPEED_MODIFIER")?, defines.fixed5("NNavy", "NAVAL_SPEED_MODIFIER")?, defines.fixed5("NNavy", "NAVAL_TRANSFER_BASE_SPEED")?] }
+
+/// Something that is read beside the rest.
+@derive(Copy)
+priv enum Piece { Catalog, Groups, Sites, Operations, Phases, Nationality }
+priv enum PieceRead {
+    Catalog(content.raids.Catalog)
+    Groups(content.names.equipment.groups.Groups)
+    Sites(Vec<(u32, u8, u32)>)
+    Operations(content.military.intelligence.Intelligence)
+    Phases(content.military.intelligence.OperationPhases)
+    Nationality(i64)
+}
+
+/// Reads the files of raids, of operations and their phases, and the numbers of the rules. What the basis and `UnitRules` have already (buildings,
+/// equipment, provinces of states, the graph of ways) is not read again. Never in a frame.
+pub fn Raids.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Raids needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Raids.read(given.basis, mut notes)? }
+
+fn Raids.read(basis: map.world.Basis, mut notes: Vec<str>) -> Raids needs { content.Reading } fails { content.Failure } {
+    let nothing = content.names.buildings.Buildings.default()
+    let buildings: view content.names.buildings.Buildings = if basis.names.buildings is .Some(own) { own } else { nothing }
+    let (rules, priority) = (RaidRules.read(basis.rules)?, map.counters.land.top_map_icon(basis.rules)?)
+    let out = Raids {
+        catalog: content.raids.Catalog.default(), glyphs: [], operations: .Err(""), phases: .Err(""), rules, intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority
+        kind_names: content.tables.table_access.TokenKeys.new([]), building_names: content.tables.table_access.TokenKeys.new(buildings.types.keys_cloned())
+        sites: [], refused_sites: refused_sites_of(buildings)
+    }
+    let nationality: Result<i64, str> = .Err("")
+    let pieces = std.tasks.par_map_dynamic([Piece.Sites, .Catalog, .Operations, .Phases, .Groups, .Nationality], 1) { piece => try read_piece(basis, buildings, piece) }
+    let place: u64 = 0
+    for read in move pieces {
+        let own_place = place
+        place += 1
+        match move read {
+            .Ok(.Catalog(own)) => { out.catalog = own }
+            .Ok(.Groups(own)) => { out.groups = .Ok(own) }
+            .Ok(.Sites(own)) => { out.sites = own }
+            .Ok(.Operations(own)) => { out.operations = .Ok(own) }
+            .Ok(.Phases(own)) => { out.phases = .Ok(own) }
+            .Ok(.Nationality(own)) => { nationality = .Ok(own) }
+            .Err(failure) => match own_place {
+                0 => { out.refused_sites = .Some("the places of buildings cannot be read: ${failure.why}") }
+                1 => fail failure
+                2 => { out.operations = .Err(failure.why.clone()) }
+                3 => { out.phases = .Err(failure.why.clone()) }
+                4 => { out.groups = .Err(failure.why.clone()) }
+                _ => { nationality = .Err(failure.why.clone()) }
+            }
+        }
+    }
+    out.settle(basis, buildings, nationality, mut notes)
+    out
+}
+priv fn read_piece(basis: map.world.Basis, buildings: content.names.buildings.Buildings, piece: Piece) -> PieceRead needs { content.Reading } fails { content.Failure } {
+    let layers = basis.layers()
+    match piece {
+        .Catalog => .Catalog(content.raids.read(layers, basis.names.names, basis.names.equipment, buildings)?)
+        .Groups => .Groups(content.names.equipment.groups.Groups.load(layers)?)
+        .Sites => .Sites(sites_of(content.map.positions.read_buildings(layers)?, basis, buildings))
+        .Operations => .Operations(content.military.intelligence.read(layers, basis.names.names)?)
+        .Phases => .Phases(content.military.intelligence.read_operation_phases(layers, basis.names.names)?)
+        .Nationality => {
+            let read = content.politics.static_modifiers.read(layers, basis.names.names, [content.politics.static_modifiers.Request { modifier: NATIONALITY_MODIFIER.clone(), key: NATIONALITY_KEY.clone() }])?
+            if read.values.is_empty() { fail content.Failure.invalid("the static modifier reader answered no value") }
+            match read.values[0] { .Ok(value) => .Nationality(value), .Err(refused) => fail content.Failure.invalid("${refused.file}: ${refused.modifier}.${refused.key}: ${refused.reason}") }
+        }
+    }
+}
+/// What an operative of the target's own nationality adds when resistance is rooted out.
+priv const NATIONALITY_MODIFIER: str = "operative_nationality_mission"
+priv const NATIONALITY_KEY: str = "root_out_resistance_effectiveness_factor"
+
+/// What an hour's icons of intelligence are worked out with.
+fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { map.cards.lent(raids.intel)? }
+
+/// Finishes what hangs on several files, and tells what a person should hear of them, in the app's words.
+priv fn Raids.settle(mut out: Raids, basis: map.world.Basis, buildings: content.names.buildings.Buildings, nationality: Result<i64, str>, mut notes: Vec<str>) {
+    if out.catalog.withheld is .Some(why) { notes.push("Raids: no raid category, raid type or raid offer is shown, because $why.") }
+    if !out.catalog.refused.is_empty() { notes.push("Raid types declared more than once cannot be used; targets they may be offered against are withheld: ${std.text.join(out.catalog.refused, ", ")}.") }
+    for unread in out.catalog.unsupported { notes.push("Raid type ${unread.0} cannot be read (${unread.1}); targets it may be offered against are withheld.") }
+    for note in out.catalog.misreads { notes.push("Raid content read as the game reads it: ${note.text}") }
+    if basis.names.equipment.lost is .Some(lost) { out.equipment_lost = .Some("the equipment database cannot be followed past $lost") } else if out.groups is .Ok(groups) && groups.lost is .Some(lost) { out.equipment_lost = .Some("the equipment groups cannot be followed past $lost") } else if out.groups is .Err(why) { out.equipment_lost = .Some("the equipment groups cannot be read: $why") }
+    if out.equipment_lost is .Some(lost) { notes.push("Raids: $lost, so every raid fact that reads equipment stays unknown.") }
+    for misread in basis.names.equipment.misreads { notes.push("Equipment content: $misread; raid requirements follow the game's reading.") }
+    if out.groups is .Ok(groups) { for misread in groups.misreads { notes.push("Equipment content: $misread; raid requirements follow the game's reading.") } }
+    buildings.types.for_each { name, building => if building.raid_refused is .Some(why) { notes.push("Building $name's raid facts are refused, so raids that read them stay unknown: $why.") } }
+    let names = [kind.name.clone() for kind in out.catalog.types]
+    for kind in out.catalog.uncertain { names.push(kind.name.clone()) }
+    out.kind_names = content.tables.table_access.TokenKeys.new(names)
+    out.glyphs = glyphs_of(out.catalog, buildings, { name => basis.interface.registry.sprite(name) is .Some(_) })
+    match out.operations {
+        .Ok(read) => for why in read.warnings { notes.push("Operatives map icons: operations: $why") }
+        .Err(why) => notes.push("Operatives map icons: the operation definitions cannot be read ($why); operation icons are hidden.")
+    }
+    match out.phases {
+        .Ok(read) => for why in read.warnings { notes.push("Operatives map icons: operation phases: $why") }
+        .Err(why) => notes.push("Operatives map icons: the operation phase definitions cannot be read ($why); phase icons are hidden.")
+    }
+    if nationality is .Err(why) { notes.push("Operatives map icons: $NATIONALITY_MODIFIER's $NATIONALITY_KEY cannot be read ($why); root-out efficiencies of operatives of the target's nationality are hidden.") }
+    match (try IntelRules.read(basis.rules, nationality)) {
+        .Ok(own) => { out.intel = .Ok(own) }
+        .Err(failure) => {
+            out.intel = .Err(failure.why.clone())
+            notes.push("Operatives map icons are not drawn: their defines cannot be read (${failure.why}).")
+        }
+    }
+}
+
+/// Every sign that an icon may show: that of its kind, the same for a target of some building, and the two that stand for others.
+fn glyphs_of(catalog: content.raids.Catalog, buildings: content.names.buildings.Buildings, is_declared: (str) -> bool) -> Vec<str> {
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in [UNKNOWN_GLYPH, OTHER_GLYPH] { let _ = wanted.insert(name.clone()) }
+    for kind in catalog.types {
+        let base = kind.base_icon()
+        buildings.types.for_each { name, _ =>
+            let _ = wanted.insert("${base}_$name")
+        }
+        let _ = wanted.insert(base)
+    }
+    let out: Vec<str> = []
+    wanted.for_each { name => if is_declared(name) { out.push(name.clone()) } }
+    out
+}
+/// The place of a sign, or `NO_GLYPH`.
+fn Raids.glyph(raids: Raids, name: str) -> u32 {
+    let at = raids.glyphs.view_of().partition_point({ own => own < name })
+    if at < raids.glyphs.len() && raids.glyphs[at] == name { at.to_u32() } else { NO_GLYPH }
+}
+/// The sign of a kind of raid against a target of this building, which has none of its own for most of them.
+fn Raids.glyph_of(raids: Raids, kind: u32, building: Option<str>) -> u32 {
+    let name = raids.catalog.types[kind.to_u64()].icon(building, { own => raids.glyph(own) != NO_GLYPH })
+    raids.glyph(name ?? UNKNOWN_GLYPH.clone())
+}
+
+/// Why it is not known where the buildings of a state stand.
+priv fn refused_sites_of(buildings: content.names.buildings.Buildings) -> Option<str> {
+    let told: Option<str> = .None
+    buildings.types.for_each { name, building => if told is .None && building.raid_refused is .Some(why) { told = .Some("raid site anchors need building $name's raid facts, which are refused: $why") } }
+    told
+}
+/// The places of `map/buildings.txt` where a base, a launch site, a gun or a radar may stand, if they lie on land of the state that the file names.
+priv fn sites_of(positions: [content.map.positions.BuildingPosition], basis: map.world.Basis, buildings: content.names.buildings.Buildings) -> Vec<(u32, u8, u32)> {
+    let land = basis.picked_land()
+    // The same few names come some hundred thousand times.
+    let known: Map<str, [bool; 4]> = Map.new()
+    let out: Vec<(u32, u8, u32)> = []
+    for position in positions {
+        let has = known.get_cloned(position.kind) ?? {
+            let own: [bool; 4] = [false; 4]
+            for building in buildings.slot_candidates(position.kind) { for kind in map.base.SITE_KINDS { if holds_site(building, kind) { own[std.arena.Ordinal.index(kind)] = true } } }
+            known.insert(position.kind.clone(), own)
+            own
+        }
+        if !(has[0] || has[1] || has[2] || has[3]) { continue }
+        let .Some(province) = land.province_at([position.x, 0.0f32, position.z]) else { continue }
+        let .Some(definition) = basis.provinces.definitions.get_view(province) else { continue }
+        if definition.kind != .Land { continue }
+        let .Some(state) = basis.states.get(position.state) else { continue }
+        if !state.provinces.contains(province) { continue }
+        for kind in map.base.SITE_KINDS {
+            let at = std.arena.Ordinal.index(kind)
+            if has[at] { out.push((position.state, at.to_u8(), province)) }
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+fn holds_site(building: content.names.buildings.BuildingType, kind: map.base.SiteKind) -> bool {
+    match kind { .AirBase => building.air_base, .RocketSite => building.rocket_launch_capacity > 0, .GunEmplacement => building.gun_emplacement, .Radar => building.radar }
+}
+fn Raids.has_site(raids: Raids, state: u32, kind: map.base.SiteKind, province: u32) -> bool {
+    let own = (state, std.arena.Ordinal.index(kind).to_u8(), province)
+    let at = raids.sites.view_of().partition_point({ held => held < own })
+    at < raids.sites.len() && raids.sites[at] == own
+}
+
+/// It draws with the interface's shaders and the arrows', and has none of its own.
+pub fn Raids.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+pub fn Raids.release(part: Raids) needs { wgpu.Gpu } {}
+
+/// Adds the sprites that the windows of raids and of intelligence set by name: the signs of raids, their frame, the icons of operations and of
+/// their phases, and the operative nobody knows (Rust: `RaidAssets::gui_assets`, `IntelAssets::gui_assets`). For M12's list of what the first
+/// picture wants. It reads the files of raids and operations: once at the load, never in a frame.
+///
+/// ```blood
+/// map.raids.want_sprites(basis, layers, mut out)?        // in wanted_at_first
+/// ```
+pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
+    let nothing = content.names.buildings.Buildings.default()
+    let buildings: view content.names.buildings.Buildings = if map.cards.there_in(basis.names.buildings) is .Some(own) { own } else { nothing }
+    let registry: view content.gui.native.resources.Registry = basis.interface.registry
+    let catalog = content.raids.read(layers, basis.names.names, basis.names.equipment, buildings)?
+    for name in glyphs_of(catalog, buildings, { own => registry.sprite(own) is .Some(_) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) }
+    let _ = wanted.sprites.insert(std.bytes.of_str(RAID_FRAME))
+    let names: Vec<str> = [UNKNOWN_OPERATIVE.clone()]
+    // The part tells why one of these cannot be read. Without it there are no icons that name a sprite of it.
+    let operations = try content.military.intelligence.read(layers, basis.names.names)
+    if operations is .Ok(read) { read.operations.for_each { _, own => names.push(own.map_icon.clone()) } }
+    let phases = try content.military.intelligence.read_operation_phases(layers, basis.names.names)
+    if phases is .Ok(read) { read.definitions.for_each { _, own => names.push(own.map_sprite().clone()) } }
+    for name in names { if registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
+}

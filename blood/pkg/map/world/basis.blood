@@ -1,0 +1,210 @@
+/// The basis: what several parts and layers of the map read of the game's files. It is whole before the first part is read, and
+/// nothing changes it afterwards.
+namespace map.world
+
+/// What is loaded, for whom, and for which first picture.
+pub struct LoadAsk {
+    /// The player's own folder of the game, whose settings count.
+    pub user_dir: str
+    /// The recorded game's language, without `l_`.
+    pub language: str
+    pub game_version: str
+    /// The app's own version. What another one kept is made anew.
+    pub program: str
+    /// 0 is the finest of three.
+    pub texture_quality: u8
+    pub opening: Opening
+    /// The app's folder for what is made of the installation's files, or none. Nothing that a recording carries is ever put there.
+    pub cache: Option<str>
+}
+
+/// The picture that the map opens with. It decides what is read first.
+pub struct Opening {
+    pub options: map.layers.run.MapOptions
+    /// None for the game's own: the whole map from south to north.
+    pub placement: Option<map.base.Placement>
+    pub viewport: [u32; 2]
+    /// Whether the interface is drawn over the map. A free camera has none.
+    pub interface: bool
+}
+
+/// What a reader of the basis is given, before the basis exists.
+@derive(Copy)
+pub struct BasisGiven {
+    pub layers: content.layers.Layers
+    pub ask: view LoadAsk
+    pub decode: content.image.Decode
+    kept: view Kept
+}
+
+/// The pictures of the map that say what lies where, one byte a province pixel.
+pub struct Bitmaps {
+    /// How high the land lies.
+    pub heights: content.image.Indexed
+    pub rivers: content.image.Indexed
+    pub trees: content.image.Indexed
+    /// The kind of terrain, as a place in the palette.
+    pub terrain: content.image.Indexed
+    /// Which picture of the terrain atlas each palette entry shows.
+    pub atlas_of_palette: [u8; 256]
+    /// Where snow always lies, and where towns may spread.
+    pub permanent_snow: map.base.BitMask
+    pub spawn_city: map.base.BitMask
+}
+
+/// How land units find their way, for arrival times and paths.
+pub struct Movement {
+    pub map: content.map.movement.MovementMap
+    pub defines: content.map.movement.MovementDefines
+}
+
+/// What the game's files say of its models and entities.
+pub struct Models {
+    pub roster: content.map.mesh.descriptors.Roster
+    /// Finds the picture that a model names.
+    pub textures: content.map.mesh.descriptors.TextureIndex
+}
+
+pub linear struct Basis {
+    /// The game's files, for what is only read when an hour asks for it.
+    pub mount: content.layers.Mount
+    pub language: str
+    pub game_version: str
+    pub texture_quality: u8
+    pub decode: content.image.Decode
+    pub rules: content.defines_values.Defines
+    /// The rules with those for graphics from the visual mods. One, or none when no mod changes any.
+    pub art_rules: Vec<content.defines_values.Defines>
+    pub names: content.names.key_name_products.KeyNameProducts
+    pub provinces: content.map.MapData
+    pub geometry: map.base.ProvinceGeometry
+    /// Where units, ports, towns and battles stand in each province.
+    pub stacks: map.view.StackPlaces
+    /// By province the west, south, east and north end of its pixels.
+    boxes: Vec<Option<[f32; 4]>>
+    pub regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>
+    pub states: content.map.states.States
+    /// The middle of each state, for radar, for how far planes reach, for the search and for the camera that opens a map.
+    pub centers: map.base.StateCenters
+    pub adjacencies: Vec<content.map.adjacencies.Adjacency>
+    pub terrain: content.script.terrain.TerrainDefinitions
+    pub files: content.script.terrain.DefaultMap
+    pub bitmaps: Bitmaps
+    /// How units find their way: one, or none with the reason.
+    ways: Vec<Movement>
+    no_ways: str
+    /// The models as they are shown, and behind them as the recording has them when a visual mod lies over it. None with the reason.
+    models: Vec<Models>
+    no_models: str
+    pub texts: content.texts.localisation.Localisation
+    pub interface: map.gui.files.Interface
+    /// The shader files of the map, by the place of their names in `EFFECTS`.
+    effects: Vec<Result<shade.Effect, str>>
+    pub camera: map.base.MapDefines
+    pub limits: map.layers.run.Limits
+    pub settings: GameSettings
+    /// What a person should hear about the files.
+    pub warnings: Vec<str>
+    pub costs: Vec<Cost>
+    region_notes: Vec<str>
+    state_notes: Vec<str>
+    kept: Kept
+    /// The pieces that no cache had.
+    pub made: Vec<Piece>
+}
+
+/// How many cycles of its own thread a reader took. What it shared out to other threads is not in it.
+pub struct Cost {
+    pub what: str
+    pub cycles: u64
+}
+
+/// What the player set in the game.
+pub struct GameSettings {
+    pub options: content.settings.MapOptions
+    pub display: Result<content.settings.Display, str>
+    pub keybinds: Result<content.settings.keybinds.Keybinds, str>
+    pub audio: content.settings.map_display.MapAudio
+    pub dev_master: f32
+    /// Whether names of strategic regions are shown.
+    pub strategic_names: bool
+    pub full_resolution: bool
+    pub zoom_speed: f32
+    pub camera_speed: f32
+    pub scroll_speed: f32
+    pub edge_scrolling: bool
+}
+
+/// A game file is another one than when the mount was made. What was read may be old in one place and new in another: mount anew and
+/// load again.
+pub struct Changed { pub why: str }
+
+/// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
+/// `stop` ends the load early when nobody wants the map any more.
+pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } {
+    match move (try read_contents(mount.layers().stopped_by(stop), ask, shaders)) {
+        .Ok(contents) => basis_of(move mount, ask, move contents)
+        .Err(failure) => {
+            // A file that somebody was just writing explains the failure, and the next load may well succeed.
+            let changed: Option<str> = if failure.cause == .Stopped { .None } else if (try mount.validate()) is .Err(change) { .Some(change.why.clone()) } else { .None }
+            let _ = mount.close()
+            if changed is .Some(why) { fail Changed { why } }
+            fail failure
+        }
+    }
+}
+
+/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part, `Basis.keep` before it writes.
+pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
+
+/// Tells the store that nobody draws with the shader files of this map any more: whoever closes a map asks this before `Basis.close`,
+/// because one store serves every map of the app.
+pub fn Basis.release_effects(basis: Basis, shaders: shade.Store) { for read in basis.effects { if read is .Ok(effect) { shaders.release(effect) } } }
+
+pub fn Basis.close(move basis: Basis) {
+    let Basis { mount, .. } = move basis
+    let _ = mount.close()
+}
+
+/// The recorded files, artwork from the visual mods.
+pub fn Basis.layers(basis: Basis) -> content.layers.Layers from { basis } { basis.mount.layers() }
+
+/// The words of the game's program for the recorded build.
+pub fn Basis.words(basis: Basis) -> view content.script.Vocabulary from { basis } { basis.mount.words }
+
+/// How units find their way. Without it the map is drawn all the same: moving units stand at their province, and nothing tells when they
+/// arrive. The reason stands among the warnings.
+pub fn Basis.movement(basis: Basis) -> view Movement from { basis } fails { map.hour.Withheld } {
+    if basis.ways.is_empty() { fail map.hour.Withheld { why: basis.no_ways.clone() } }
+    basis.ways[0]
+}
+
+/// The models as they are shown, with those of the visual mods.
+pub fn Basis.models(basis: Basis) -> view Models from { basis } fails { content.Failure } {
+    if basis.models.is_empty() { fail content.Failure.content(basis.no_models.clone()) }
+    basis.models[0]
+}
+/// The recording's own models where a visual mod lies over them, for `Layers.artwork_item`.
+pub fn Basis.recorded_models(basis: Basis) -> Option<view Models> from { basis } { basis.models.get_view(1) }
+
+pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.provinces) }
+
+/// West, south, east and north end of a province, widened to even numbers (`map.base.province_boxes`). None for one without pixels. A look.
+pub fn Basis.box_of(basis: Basis, province: u32) -> Option<[f32; 4]> { if province.to_u64() < basis.boxes.len() { basis.boxes[province.to_u64()] } else { .None } }
+
+/// The land that a pointer picks from.
+pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: basis.provinces.province_ids, heights: basis.bitmaps.heights.indices } }
+
+pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.indices } }
+
+/// The rules that say how things look: the visual mods' if the layers show them.
+pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
+
+/// The shader files that the map always draws with. Those of the arrows, the interface and particles are named by other files of the game:
+/// `LoadGiven.effect` reads them when a part asks.
+pub const EFFECTS: [str; 17] = [
+    "gfx/FX/pdxmap.shader", "gfx/FX/border.shader", "gfx/FX/strait.shader", "gfx/FX/river.shader", "gfx/models/supply/railroad.shader", "gfx/FX/tree.shader"
+    "gfx/FX/pdxwater.shader", "gfx/FX/sky.shader", "gfx/FX/pdxmesh.shader", "gfx/FX/mapname.shader", "gfx/FX/particle.shader", "gfx/FX/shadowblur.shader"
+    "gfx/FX/downsample.shader", "gfx/FX/downsample_luminance.shader", "gfx/FX/bloom.shader"
+    "gfx/FX/restorescene.shader", "gfx/FX/lut_blender.shader"
+]

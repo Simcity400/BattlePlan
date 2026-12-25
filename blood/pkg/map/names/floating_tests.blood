@@ -1,0 +1,79 @@
+namespace map.names
+
+priv fn is_close(a: f32, b: f32) -> bool { (a - b).abs() < 0.0001f32 }
+
+test "the clock of floating texts counts sixtieths of a second" {
+    let clock = TextClock { start: 10.0f32, last: 10.0f32, step: 0 }
+    assert clock.advance(10.0f32) == .Some((0u64, 1u64)) && clock.advance(10.5f32) == .Some((1u64, 31u64)) && clock.advance(10.5f32) == .Some((31u64, 31u64))
+    // One that runs backwards, or is no number, begins anew.
+    assert clock.advance(10.25f32) is .None && clock.advance(std.f32.NAN) is .None && clock.step == 31
+}
+
+priv fn waiting_text(style: TextStyle) -> RisingText { RisingText { family: .ResistanceActivity, style, bytes: b"text", origin: [0.0f32, 0.0f32, 0.0f32], phase: 0.0f32, ready: .None } }
+
+test "of the texts of a province one begins at every step" {
+    let own = RisingTexts { province: 5, waiting: [waiting_text(.Siege), waiting_text(.CombatLoss)], rising: [] }
+    let speeds = [0.2f32, 0.1f32]
+    own.advance(0, 1, speeds)
+    assert own.rising.len() == 1 && own.waiting.len() == 1 && own.rising[0].style == .Siege && is_close(own.rising[0].phase, 0.2f32)
+    own.advance(1, 2, speeds)
+    assert own.rising.len() == 2 && own.waiting.is_empty() && is_close(own.rising[0].phase, 0.3f32) && own.rising[1].style == .CombatLoss && is_close(own.rising[1].phase, 0.4f32)
+    // Ten steps at once are the same as ten single ones, and at the end it is gone.
+    own.advance(2, 12, speeds)
+    assert is_close(own.rising[0].phase, 1.3f32) && is_close(own.rising[1].phase, 2.4f32)
+    own.advance(12, 40, speeds)
+    assert own.rising.len() == 1 && own.rising[0].style == .Siege
+    own.advance(40, 1000, speeds)
+    assert own.rising.is_empty()
+}
+
+test "a floating text grows and fades in the last quarter of its way" {
+    let text = RisingText { origin: [3.0f32, 10.0f32, 4.0f32], phase: 5.25f32, ..waiting_text(.Siege) }
+    let (origin, size, fade) = risen(text, 2.0f32, 0.5f32)
+    assert origin[0] == 3.0f32 && is_close(origin[1], 17.875f32) && origin[2] == 4.0f32 && is_close(size, 9.0f32) && is_close(fade, 0.5f32)
+    let young = risen(waiting_text(.Siege), 2.0f32, 1.0f32)
+    assert young == ([0.0f32, 0.0f32, 0.0f32], 6.0f32, 1.0f32)
+}
+
+test "colours of floating texts as the card gets them" {
+    assert color_byte(1.0f32) == 255 && color_byte(0.5f32) == 127 && color_byte(-0.01f32) == 254 && color_byte(1.01f32) == 1 && color_byte(std.f32.NAN) == 0 && color_byte(std.f32.INFINITY) == 0
+    assert color_word([1.0f32, 0.0f32, 0.0f32, 1.0f32]) == 0xff00_00ffu32 && turned_word(0x1122_3344u32) == 0x1144_3322u32
+}
+
+test "a kind of floating text is shown when its option and all of them are on" {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    graphics.map_text = true
+    graphics.text_paradrops = true
+    graphics.text_generals = false
+    assert shows_text(graphics, .ParadropLanding) && !shows_text(graphics, .GeneralCaptured) && !shows_text(graphics, .ScriptedMapRefresh)
+    graphics.map_text = false
+    assert !shows_text(graphics, .ParadropLanding)
+}
+
+test "the height at which a text begins is that of the pixel under it" {
+    let field = map.base.HeightField { width: 2, height: 2, values: [200u8, 220u8, 100u8, 0u8] }
+    assert is_close(text_height(field, 0.4f32, 0.4f32), 10.0f32) && is_close(text_height(field, 0.4f32, 0.6f32), 20.0f32) && is_close(text_height(field, 9.0f32, 9.0f32), 22.0f32)
+    assert text_height(field, 0.6f32, -3.0f32) == map.base.WATER_HEIGHT
+}
+
+test "an hour without events ends what was shown when time went back" {
+    let texts = FloatingTexts.new()
+    let at = record.file.RunHour { run: 1, hour: 50 }
+    assert !texts.miss(at, false, "no table") && texts.warnings() == ["no table (1)"] && !texts.moves()
+    assert !texts.miss(record.file.RunHour { hour: 51, ..at }, false, "no table") && texts.miss(record.file.RunHour { hour: 50, ..at }, false, "no table")
+    assert texts.miss(record.file.RunHour { run: 2, hour: 60 }, false, "no table") && texts.miss(record.file.RunHour { run: 2, hour: 61 }, true, "again") && texts.warnings() == ["again (1)"]
+}
+
+test "a unit in the fog is seen when it is so whatever is not known" {
+    assert unit_admission(0, .Some(200), 0, false) == .Some(true) && unit_admission(0, .Some(100), 0, true) == .Some(false) && unit_admission(0, .Some(100), 0, false) is .None
+    assert unit_admission(250, .None, 0, false) == .Some(true) && unit_admission(0, .None, 0, true) is .None
+    // Some countries see nothing of units at all.
+    assert unit_admission(0, .None, -100_000, false) == .Some(false)
+}
+
+test "an empty list of events is a single zero" {
+    assert is_no_list([0u8]) && !is_no_list([]) && !is_no_list([1u8, 0u8]) && !is_no_list([1u8])
+    let none: Vec<record.tables.domains.events.MapEvent> = []
+    assert is_no_list(stored_value(none))
+    assert building_key(.Bombed) == "BUILDING_BOMBED" && building_key(.Collateral) == "BUILDING_DAMAGE_REASON_COLLATERAL"
+}

@@ -1,0 +1,270 @@
+/// Why a division loses men and equipment without a battle: the card of the sign of attrition (Rust: `counter_tooltips::attrition`).
+namespace map.cards
+
+/// Puts a line at the end of a card's title, on a line of its own.
+fn Desk.fragment(desk: Desk, mut out: map.base.Tooltip, label: str, value: Result<str, content.Refused>) {
+    match value {
+        .Err(refusal) => miss(mut out, label, refusal.why)
+        .Ok(text) => {
+            if desk.objection(text) is .Some(why) { miss(mut out, label, why) } else if !text.is_empty() { out.title = "${map.base.with_newlines(out.title, 1)}$text" }
+        }
+    }
+}
+/// A line about a number, if it is not nothing.
+priv fn Desk.amount(desk: Desk, mut out: map.base.Tooltip, label: str, key: str, value: Result<i64, content.Refused>) {
+    match value {
+        .Err(refusal) => miss(mut out, label, refusal.why)
+        .Ok(own) => if own != 0 { desk.fragment(mut out, label, try desk.say(key, [("ATT", .Fixed5(own))])) }
+    }
+}
+fn coloured_percent(value: i64, precision: i32) -> str {
+    let scaled = value.wrapping_mul(10_000_000) / ONE
+    "\u{11}${if scaled > 0 { "R" } else if scaled < 0 { "G" } else { "Y" }}${if scaled >= 0 { "+" } else { "" }}${game.values.fixed5.fixed5_to_string(scaled, precision)}%\u{11}!"
+}
+
+const UNSEEN_HOP: str = "the attrition route province is among the route's unrecorded hops"
+
+fn Desk.attrition_card(desk: Desk, id: u64, mut out: map.base.Tooltip) {
+    let stands = try desk.is_located(id)
+    match stands {
+        .Ok(true) => ()
+        .Ok(false) => return
+        .Err(refusal) => {
+            miss(mut out, "attrition total", refusal.why)
+            return
+        }
+    }
+    desk.attrition_lines(id, mut out)
+    let total = try desk.attrition_total(id)
+    match total {
+        .Ok(header) => out.title = "${if !out.title.is_empty() && !out.title.starts_with("\n") { map.base.with_newlines(header, 1) } else { header }}${out.title}"
+        .Err(refusal) => miss(mut out, "attrition total", refusal.why)
+    }
+    out.title = bare(out.title)
+}
+/// Without blanks and line ends at both ends.
+fn bare(text: str) -> str {
+    let bytes: [u8] = text
+    let (first, last) = (0u64, bytes.len())
+    while first < last && is_blank(bytes[first]) { first += 1 }
+    while last > first && is_blank(bytes[last - 1]) { last -= 1 }
+    text[first..last].clone()
+}
+priv fn is_blank(byte: u8) -> bool { byte == 10 || byte == 9 || byte == 13 || byte == 32 }
+priv fn Desk.attrition_total(desk: Desk, id: u64) -> str fails { content.Refused } { desk.drawable(desk.say("ATTRITION_TOTAL", [("TOT", .Fixed5(desk.status(id)?.attrition_value))])?)? }
+
+priv fn Desk.is_located(desk: Desk, id: u64) -> bool fails { content.Refused } {
+    if desk.division(id)?.province != 0 { return true }
+    let movement = desk.movement(id)?
+    if movement.path_total.to_i32() <= 0 { return false }
+    if movement.path.is_empty() { fail refused(UNSEEN_HOP) }
+    movement.path[0] != 0
+}
+/// The province whose ground counts: the next one of a division that goes.
+priv fn Desk.worn_in(desk: Desk, id: u64) -> u32 fails { content.Refused } {
+    let movement = desk.movement(id)?
+    if movement.path_total.to_i32() > 0 {
+        if movement.path.is_empty() { fail refused(UNSEEN_HOP) }
+        if movement.path[0] != 0 { return movement.path[0] }
+    }
+    desk.division(id)?.province
+}
+
+priv fn Desk.attrition_lines(desk: Desk, id: u64, mut out: map.base.Tooltip) {
+    let answer = try desk.status(id)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, "attrition lines", why)
+        return
+    }
+    let .Ok(status) = answer else { return }
+    let upkeep = status.attrition_threshold
+    if upkeep != 0 { desk.fragment(mut out, "attrition upkeep", try desk.say("ATTRITION_UPKEEP", [("VALUE", .Fixed5(upkeep))])) }
+    let place = try desk.worn_in(id)
+    let going = try desk.movement(id)
+    let moves: Option<bool> = if going is .Ok(own) { .Some(own.path_total.to_i32() > 0 && own.strategic_redeployment == 0) } else { .None }
+    // The first of both that is not known says why.
+    let unknown: Option<str> = if why_of(going) is .Some(why) { .Some(why) } else { why_of(place) }
+    let province = if place is .Ok(own) { own } else { 0u32 }
+    if moves != .Some(false) { if unknown is .Some(why) { miss(mut out, "attrition terrain", why) } else { desk.terrain_lines(id, province, upkeep, mut out) } }
+    let state: Result<u32, content.Refused> = if why_of(place) is .Some(why) { .Err(refused(why)) } else { try desk.state_of(province) }
+    match state {
+        .Err(refusal) => miss(mut out, "attrition state", refusal.why)
+        .Ok(own) => if own != 0 { desk.amount(mut out, "attrition state", "ATTRITION_STATE", try desk.state_wear(id, own)) }
+    }
+    desk.supply_wear(id, mut out)
+    desk.fragment(mut out, "attrition upkeep modifiers", try desk.source_lines(id, game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR, -1))
+    if moves != .Some(false) { if unknown is .Some(why) { miss(mut out, "attrition weather", why) } else { desk.weather_wear(id, province, state, mut out) } }
+    if status.exercising != 0 {
+        match going {
+            .Err(refusal) => miss(mut out, "attrition training", refusal.why)
+            .Ok(own) => if own.path_total.to_i32() < 1 { desk.fragment(mut out, "attrition training", with_line_end(try desk.training_line())) }
+        }
+    }
+    if state is .Ok(own) && own != 0 { desk.border_wear(id, own, mut out) }
+    desk.fragment(mut out, "attrition country modifiers", try desk.source_lines(id, game.values.modifier_keys.ATTRITION, 2))
+}
+fn Desk.state_of(desk: Desk, province: u32) -> u32 fails { content.Refused } { desk.row<record.tables.domains.world.ProvinceRow>(province.to_u64(), "Provinces province $province is absent")?.state }
+priv fn Desk.training_line(desk: Desk) -> str fails { content.Refused } { desk.say("TRAINING_ATTRITION", [("VALUE", .Text(coloured_percent(lent(desk.cards.attrition)?.training, 1)))])? }
+
+priv fn Desk.terrain_lines(desk: Desk, id: u64, province: u32, upkeep: i64, mut out: map.base.Tooltip) {
+    let answer = try desk.terrain_wear(province, upkeep)
+    match answer {
+        .Err(refusal) => miss(mut out, "attrition terrain", refusal.why)
+        .Ok((name, value, ground)) => {
+            if value == 0 { return }
+            desk.fragment(mut out, "attrition terrain", try desk.terrain_line(name, value))
+            let equipment = try held_wear(desk, id, ground)
+            match equipment {
+                .Err(refusal) => miss(mut out, "attrition equipment", refusal.why)
+                .Ok(own) => if own != 0 { desk.fragment(mut out, "attrition equipment", try desk.say("ATTRITION_EQUIPMENT", [("ATT", .Fixed5(own))])) }
+            }
+        }
+    }
+}
+priv fn held_wear(desk: Desk, id: u64, ground: u32) -> i64 fails { content.Refused } { told(try map.base.sight.held_bonus(desk.frame(), id, ground))? }
+/// The name of the ground, what it costs, and its number. Nothing for ground without a number.
+priv fn Desk.terrain_wear(desk: Desk, province: u32, upkeep: i64) -> (Vec<u8>, i64, u32) fails { content.Refused } {
+    let limits = lent(desk.cards.attrition)?
+    let ways = try timing_of(desk.given.world)
+    let .Ok(own) = ways else { fail refused("the movement map is unavailable") }
+    let ordinal = present(own.map.terrain(province), "province $province has no terrain record")?.index
+    if ordinal == 0 { return ([], 0, 0) }
+    if ordinal < 0 || ordinal.to_u64() > limits.terrains.len() { fail refused("terrain ordinal $ordinal is outside the content's terrain database") }
+    let (name, loss) = limits.terrains[ordinal.to_u64() - 1]
+    let value = 0i64
+    if loss is .Some(raw) {
+        let registry = told(try record.derive.modifiers.Registry.read(desk.frame()))?
+        value = effective_of(registry, "attrition", .Some(raw))?
+    }
+    (name.clone(), upkeep.wrapping_add(value), ordinal.to_u32())
+}
+priv fn Desk.terrain_line(desk: Desk, name: [u8], value: i64) -> str fails { content.Refused } {
+    let shown = desk.texts().localise(name) catch { why => fail refused(why.why()) }
+    desk.say("ATTRITION_TERRAIN", [("TERR", .Text(shown)), ("ATT", .Fixed5(value))])?
+}
+
+priv fn Desk.state_wear(desk: Desk, id: u64, state: u32) -> i64 fails { content.Refused } {
+    let controller = desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "attrition state controller unavailable")?.controller
+    let owner = desk.division(id)?.roster_owner
+    let shared = told(try record.derive.visibility.Shared.read(desk.frame(), desk.links()))?
+    let relations = try record.derive.visibility.Relations.read(desk.frame(), desk.links())
+    told(try map.base.sight.state_attrition(desk.frame(), desk.links(), shared, relations, state, owner, controller))?
+}
+priv fn Desk.supply_wear(desk: Desk, id: u64, mut out: map.base.Tooltip) {
+    let answer = try desk.supply_loss(id)
+    match answer {
+        .Err(refusal) => miss(mut out, "attrition supply", refusal.why)
+        .Ok(.None) => ()
+        .Ok(.Some(value)) => desk.fragment(mut out, "attrition supply", try desk.say("ATTRITION_SUPPLY", [("ATT", .Text(coloured_percent(value, 2)))]))
+    }
+}
+priv fn Desk.supply_loss(desk: Desk, id: u64) -> Option<i64> fails { content.Refused } {
+    let limits = lent(desk.cards.attrition)?
+    let division = desk.division(id)?
+    let movement = desk.movement(id)?
+    let ground = timing_of(desk.given.world)?.ground(lent(desk.cards.units)?)
+    told(try desk.terms()?.attrition_supply(division, movement, limits.supply_threshold, ground))?
+}
+
+/// What a state and the weather cost a division that goes, while its country is at war.
+priv fn Desk.weather_wear(desk: Desk, id: u64, province: u32, state: Result<u32, content.Refused>, mut out: map.base.Tooltip) {
+    let gate = try desk.owner_fights(id)
+    match gate {
+        .Ok(false) => ()
+        .Err(refusal) => miss(mut out, "attrition weather", refusal.why)
+        .Ok(true) => {
+            let value: Result<i64, content.Refused> = match state { .Err(refusal) => .Err(refused(refusal.why)), .Ok(own) => if own == 0 { .Ok(0) } else { try desk.moving_state_wear(id, own) } }
+            desk.amount(mut out, "attrition moving state", "ATTRITION_STATE", value)
+            let weather = try desk.has_weather_wear(id, province)
+            match weather {
+                .Ok(false) => ()
+                .Ok(true) => miss(mut out, "attrition weather", "province $province ordered weather source labels are absent from WeatherProvinces.modifiers")
+                .Err(refusal) => miss(mut out, "attrition weather", refusal.why)
+            }
+        }
+    }
+}
+priv fn Desk.owner_fights(desk: Desk, id: u64) -> bool fails { content.Refused } {
+    desk.whole(.CountryLinks)?
+    let owner = desk.division(id)?.logical_owner
+    told(try map.base.sight.is_at_war(desk.frame(), desk.links(), owner))?
+}
+priv fn Desk.moving_state_wear(desk: Desk, id: u64, state: u32) -> i64 fails { content.Refused } {
+    let owner = desk.division(id)?.logical_owner
+    told(try map.base.sight.panel_state(desk.frame(), state, owner, game.values.modifier_keys.ATTRITION))?
+}
+/// Whether the weather costs something. The recording does not say which weather, so there is no line for it.
+priv fn Desk.has_weather_wear(desk: Desk, id: u64, province: u32) -> bool fails { content.Refused } {
+    desk.whole(.WeatherProvinces)?
+    let column = told(try desk.frame().loose_column(.WeatherProvinces, "modifiers"))?
+    let .Some(place) = column.find(province.to_u64()) else { return false }
+    let cell: record.rows.Recorded<Option<record.tables.domains.weather.ProvinceWeatherModifiers>> = told(try column.nested(place))?
+    let read = told(try cell.require("WeatherProvinces.modifiers"))?.to_owned()
+    let modifiers = present(read, "the province's weather modifier entries were refused when recorded")?
+    let registry = told(try record.derive.modifiers.Registry.read(desk.frame()))?
+    if effective_of(registry, "attrition", modifiers.get(game.values.modifier_keys.ATTRITION))? != 0 { return true }
+    let heat = effective_of(registry, "heat_attrition", modifiers.get(game.values.modifier_keys.HEAT_ATTRITION))?
+    let winter = effective_of(registry, "winter_attrition", modifiers.get(game.values.modifier_keys.WINTER_ATTRITION))?
+    if heat == 0 && winter == 0 { return false }
+    let hardened = told(try desk.status(id)?.weather_factor.require("DivisionStatus.weather_factor"))?.to_owned()
+    let factor = present(hardened, "the division's acclimatization factor was refused when recorded")?
+    heat.wrapping_mul(factor) / ONE > 0 || winter.wrapping_mul(factor) / ONE > 0
+}
+priv fn effective_of(registry: record.derive.modifiers.Registry, name: str, raw: Option<i64>) -> i64 fails { content.Refused } {
+    let .Some(own) = raw else { return 0 }
+    let row = told(try registry.named(name))?
+    told(try registry.effective(row, own))?
+}
+
+/// Where a modifier of the division's country comes from, a line for each source.
+priv fn Desk.source_lines(desk: Desk, id: u64, key: u32, depth: i32) -> str fails { content.Refused } {
+    let unit = desk.division(id)?
+    let owner = if unit.expeditionary_owner.to_i32() > 0 { unit.expeditionary_owner } else { unit.roster_owner }
+    let identity = told(try map.base.sight.country_identity(desk.frame(), owner))?
+    let tree = told(try map.base.sight.panel_tree(desk.frame(), 0, identity, key))?
+    let row = desk.definition_of(key, "attrition modifier $key definition unavailable")?
+    let nodes = [game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: node.name.clone() } for node in tree]
+    script.texts.breakdown<content.Refused>(nodes, depth, "", "", { node => desk.source_line(row, node)? }) catch {
+        record.Invalid { why } => fail refused(why)
+        content.Refused { why } => fail refused(why)
+    }
+}
+fn Desk.definition_of(desk: Desk, key: u32, absent: str) -> record.tables.domains.politics.ModifierDefinitionRow fails { content.Refused } { desk.row<record.tables.domains.politics.ModifierDefinitionRow>(key.to_u64(), absent)? }
+priv fn Desk.source_line(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node) -> str fails { content.Refused } {
+    let name = std.text.from_utf8_slice(node.name) catch { std.Malformed { .. } => fail refused("attrition source label is not UTF-8") }
+    let language = desk.texts().language.clone()
+    let label = name.clone()
+    if language != desk.given.scripts.recorded_language { label = desk.texts().localise(node.name) catch { _ => fail refused("attrition source label $name has no localisation in $language") } }
+    let value = script.texts.value_text(row, node.value, 2, false, false, { bytes, _ => desk.say_bytes(bytes, "attrition value localisation key is not UTF-8")? })?
+    if label.is_empty() { value } else { "$label: $value" }
+}
+fn Desk.say_bytes(desk: Desk, key: [u8], broken: str) -> str fails { content.Refused } {
+    let word = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused(broken) }
+    desk.say(word, [])?
+}
+
+/// What a border conflict in the state costs.
+priv fn Desk.border_wear(desk: Desk, id: u64, state: u32, mut out: map.base.Tooltip) {
+    let active = try desk.has_border_conflict(state)
+    match active {
+        .Ok(false) => return
+        .Ok(true) => ()
+        .Err(refusal) => {
+            miss(mut out, "attrition border", refusal.why)
+            return
+        }
+    }
+    desk.fragment(mut out, "attrition border heading", with_line_end(try desk.say("BORDER_WAR_HEADER", [])))
+    desk.fragment(mut out, "attrition border", with_line_end(try desk.border_line(id, state)))
+}
+priv fn Desk.has_border_conflict(desk: Desk, state: u32) -> bool fails { content.Refused } {
+    let row = desk.row<record.tables.domains.politics.StateFlagRow>(state.to_u64(), "StateFlags state $state is absent")?
+    told(try row.border_conflict_active.require("StateFlags.border_conflict_active"))?.to_owned() != 0
+}
+priv fn Desk.border_line(desk: Desk, id: u64, state: u32) -> str fails { content.Refused } {
+    let limits = lent(desk.cards.attrition)?
+    let owner = desk.division(id)?.logical_owner
+    let power = told(try map.base.sight.border_power(desk.cards.border, desk.frame(), owner, desk.links(), state))?
+    let value = map.base.sight.enemy_ratio(power).wrapping_mul(limits.border_factor) / ONE
+    desk.say("BORDER_WAR_ATTRITION", [("VAL", .Fixed5(value))])?
+}

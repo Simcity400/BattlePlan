@@ -1,0 +1,189 @@
+/// When the game last went through the air losses of each country: it does so at midnight, and only for countries that stood on its list then.
+namespace map.cards
+
+/// The game's daily list of a whole line of history. The Rust app reads it hour by hour on a thread of its own and shows "Reading..." meanwhile; here the list is read once
+/// beside the first pictures, as the hours in which it changed, and every answer is a search in them.
+pub struct AirRosters {
+    /// Another number whenever more hours are known. A layer is built anew then.
+    pub version: u64
+    line: u64
+    stretches: Vec<RosterStretch>
+}
+/// The lists of the hours that one run answers for.
+struct RosterStretch { run: u32, first: i32, last: i32, lists: Vec<RosterList> }
+/// The list as it stood from an hour on, one bit for each slot.
+struct RosterList { from: i32, listed: Vec<u64>, eligible: Vec<u64>, gap: Option<RosterGap> }
+/// Why nobody knows the list. A table that cannot be read says so with the hour that is asked.
+@derive(Eq)
+enum RosterGap { Table { table: record.tables.Table, stand: record.derive.Stand }, Unlinked(str) }
+
+const ROSTER_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .AirDailyRoster, columns: "eligible" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
+
+/// Nothing is read yet: every answer is refused.
+pub fn AirRosters.nothing() -> AirRosters { AirRosters { version: 0, line: 0, stretches: [] } }
+/// Reads the list for all hours of a line. Once for each line that is shown, beside the pictures: one table with a row for each country and few changes.
+pub fn AirRosters.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> AirRosters needs { record.file.Reading, std.tasks.Tasks } {
+    let rosters = AirRosters { version: 1, line: line.id, stretches: [] }
+    for stretch in line.stretches { rosters.stretches.push(RosterStretch.read(on, kept, stretch)) }
+    rosters
+}
+/// Reads what came since, for a recording that is being written.
+pub fn AirRosters.follow(mut rosters: AirRosters, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) needs { record.file.Reading, std.tasks.Tasks } {
+    let next = rosters.version + 1
+    if rosters.line != line.id { rosters = AirRosters.nothing() }
+    rosters.version = next
+    rosters.line = line.id
+    rosters.stretches.truncate(line.stretches.len())
+    for at in 0..line.stretches.len() {
+        let stretch = line.stretches[at]
+        if at == rosters.stretches.len() { rosters.stretches.push(RosterStretch.read(on, kept, stretch)) } else if rosters.stretches[at].run != stretch.run || rosters.stretches[at].first != stretch.first || rosters.stretches[at].last > stretch.last {
+            rosters.stretches[at] = RosterStretch.read(on, kept, stretch)
+        } else if rosters.stretches[at].last < stretch.last {
+            let begin = rosters.stretches[at].last.saturating_add(1)
+            rosters.stretches[at].append(on, kept, std.num.max(begin, stretch.first), stretch.last)
+        }
+    }
+}
+
+priv fn RosterStretch.read(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch) -> RosterStretch needs { record.file.Reading, std.tasks.Tasks } {
+    let out = RosterStretch { run: stretch.run, first: stretch.first, last: stretch.last, lists: [] }
+    out.append(on, kept, stretch.first, stretch.last)
+    out
+}
+/// Reads the hours from `from` to `through`, which follow those that are there.
+priv fn RosterStretch.append(mut stretch: RosterStretch, on: record.file.Recording, kept: record.hour.Kept, from: i32, through: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    stretch.last = through
+    if from > through { return }
+    for hour in hours_of_change(on, kept, stretch.run, from, through) {
+        let list = RosterList.read(on, kept, record.file.RunHour { run: stretch.run, hour })
+        let count = stretch.lists.len()
+        if count > 0 && stretch.lists[count - 1].says_the_same(list) { continue }
+        stretch.lists.push(move list)
+    }
+}
+/// The hours at which one of the two tables may have become another one, rising, the first of them included.
+priv fn hours_of_change(on: record.file.Recording, kept: record.hour.Kept, run: u32, from: i32, through: i32) -> Vec<i32> needs { record.file.Reading, std.tasks.Tasks } {
+    let wishes = [table.wish() for table in record.derive.gathered(ROSTER_READS)]
+    let hours: Vec<i32> = [from]
+    let begin = from
+    loop {
+        let made = record.hour.steps(on, kept, wishes, run, begin, through)
+        // Where a table begins to stand in another way, its steps are asked for anew.
+        let next: Option<i32> = .None
+        for one in made {
+            if one.standings.len() > 1 && one.standings[1].from <= through && (next ?? std.i32.MAX) > one.standings[1].from { next = .Some(one.standings[1].from) }
+            note_steps(one.alive, mut hours)
+            if one.read is .Some(marks) { note_steps(marks, mut hours) }
+            for column in one.columns { note_steps(column, mut hours) }
+            // Of a damaged stretch each midnight is looked at by itself, and the hour before it.
+            if one.start.standing is .Unreadable(_) {
+                for hour in begin..through { if game.number.rem_euclid_i32(hour, record.derive.air.DAY) == 0 || game.number.rem_euclid_i32(hour, record.derive.air.DAY) == record.derive.air.DAY - 1 { hours.push(hour) } }
+                hours.push(through)
+            }
+        }
+        let .Some(later) = next else { break }
+        if later <= begin { break }
+        hours.push(later)
+        begin = later
+    }
+    hours.sort()
+    hours.dedup()
+    hours
+}
+priv fn note_steps(column: record.hour.ColumnSteps, mut hours: Vec<i32>) { for step in column.steps { if hours[hours.len() - 1] != step.hour { hours.push(step.hour) } } }
+
+priv fn RosterList.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour) -> RosterList needs { record.file.Reading, std.tasks.Tasks } {
+    let (frame, _) = record.derive.read_frame(on, kept, ROSTER_READS, at)
+    RosterList.of(frame)
+}
+/// The list out of the rows of an hour. The table of the list is asked first, then that of the countries.
+fn RosterList.of(frame: record.derive.Frame) -> RosterList {
+    let list = RosterList { from: frame.hour, listed: [], eligible: [], gap: .None }
+    for table in [record.tables.Table.AirDailyRoster, record.tables.Table.CountryLinks] {
+        let stand: record.derive.Stand = if frame.table(table) is .Some(held) { held.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
+        if stand != .Complete {
+            list.gap = .Some(.Table { table, stand })
+            return list
+        }
+    }
+    let told_rows = try frame.complete<record.tables.domains.air.AirDailyRosterRow>()
+    let links = try record.derive.Links.read(frame)
+    match (told_rows, links) {
+        (.Ok(rows), .Ok(known)) => for row in rows {
+            let .Some(slot) = known.slot(row.country) else { return RosterList { from: frame.hour, listed: [], eligible: [], gap: .Some(.Unlinked("AirDailyRoster country ${row.country} has no CountryLink")) } }
+            set_bit(mut list.listed, slot)
+            if row.eligible { set_bit(mut list.eligible, slot) }
+        }
+        (.Err(refusal), _) => { list.gap = .Some(.Unlinked(refusal.why.clone())) }
+        (_, .Err(refusal)) => { list.gap = .Some(.Unlinked(refusal.why.clone())) }
+    }
+    list
+}
+priv fn set_bit(mut bits: Vec<u64>, slot: u32) {
+    let word = (slot / 64).to_u64()
+    while bits.len() <= word { bits.push(0) }
+    bits[word] = bits[word] | 1u64 << (slot % 64)
+}
+priv fn has_bit(bits: [u64], slot: u32) -> bool {
+    let word = (slot / 64).to_u64()
+    word < bits.len() && bits[word] >> (slot % 64) & 1 == 1
+}
+priv fn RosterList.says_the_same(list: RosterList, other: RosterList) -> bool { list.gap == other.gap && list.listed == other.listed && list.eligible == other.eligible }
+
+/// Whether the game would go through the country's losses by the list as it stood at `hour`.
+priv fn RosterList.is_eligible(list: RosterList, hour: i32, slot: u32) -> bool fails { record.Invalid } {
+    match list.gap {
+        .Some(.Unlinked(why)) => fail record.Invalid { why: why.clone() }
+        .Some(.Table { table, stand }) => {
+            let frame = record.derive.Frame.empty(hour)
+            frame.put(record.derive.Held.without(table, stand))
+            frame.check_complete(table)?
+        }
+        .None => ()
+    }
+    if !has_bit(list.listed, slot) { fail record.Invalid { why: "the daily air roster at hour $hour lacks country slot $slot" } }
+    has_bit(list.eligible, slot)
+}
+
+priv fn AirRosters.stretch(rosters: AirRosters, at: record.file.RunHour) -> view RosterStretch from { rosters } fails { record.Invalid } {
+    let place = rosters.stretches.find_index({ own => own.run == at.run })
+    let .Some(own) = place else { fail record.Invalid { why: "branch ${rosters.line} is not recorded" } }
+    rosters.stretches[own]
+}
+/// The place of the list that stood at an hour.
+priv fn RosterStretch.list_at(stretch: RosterStretch, hour: i32) -> Option<u64> {
+    if hour > stretch.last { return .None }
+    let after = stretch.lists.view_of().partition_point({ list => list.from <= hour })
+    if after == 0 { .None } else { .Some(after - 1) }
+}
+priv fn RosterStretch.unread(stretch: RosterStretch, line: u64, hour: i32) -> record.Invalid { record.Invalid { why: "hour $hour of branch $line is not recorded" } }
+
+/// The last midnight up to an hour at which the game went through the losses of the country with this slot. None: not since the stretch of history began.
+///
+/// A search in a sorted list and a look at those before it, no memory: a layer may ask it in every frame. A refusal makes a text.
+///
+/// ```blood
+/// let kept = record.derive.air.Retained.through(row, rosters.visiting_pass(moment.at, slot)?, timeout)
+/// ```
+pub fn AirRosters.visiting_pass(rosters: AirRosters, at: record.file.RunHour, slot: u32) -> Option<i32> fails { record.Invalid } {
+    let stretch = rosters.stretch(at)?
+    let next = record.derive.air.last_pass(at.hour)
+    while next is .Some(pass) && pass > stretch.first {
+        let (.Some(before), .Some(after)) = (stretch.list_at(pass - 1), stretch.list_at(pass)) else { fail stretch.unread(rosters.line, pass) }
+        let was = stretch.lists[before].is_eligible(pass - 1, slot)?
+        let is_ = if before == after { was } else { stretch.lists[after].is_eligible(pass, slot)? }
+        if record.derive.air.pass_visited(pass, was, is_)? { return .Some(pass) }
+        // As long as the list stays the same, no earlier midnight says anything else.
+        next = record.derive.air.last_pass(if before == after { stretch.lists[after].from } else { pass - 1 })
+    }
+    .None
+}
+/// Whether it did so at the midnight `pass`. The same cost.
+pub fn AirRosters.visited(rosters: AirRosters, pass: record.file.RunHour, slot: u32) -> bool fails { record.Invalid } {
+    let stretch = rosters.stretch(pass)?
+    if pass.hour <= stretch.first { return false }
+    let (.Some(before), .Some(after)) = (stretch.list_at(pass.hour - 1), stretch.list_at(pass.hour)) else { fail stretch.unread(rosters.line, pass.hour) }
+    let was = stretch.lists[before].is_eligible(pass.hour - 1, slot)?
+    let is_ = if before == after { was } else { stretch.lists[after].is_eligible(pass.hour, slot)? }
+    record.derive.air.pass_visited(pass.hour, was, is_)?
+}
