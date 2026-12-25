@@ -149,6 +149,8 @@ fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
 pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } { there(saved) }
+/// The same for a name that every save has.
+fn present(saved: Vec<u8>) -> Option<view Vec<u8>> from { saved } { .Some(saved) }
 /// What stands in an optional part of the save, lent. `save.x is .Some(y)` copies all of it, which for a roster of all countries is a lot.
 pub fn there<T>(held: Option<T>) -> Option<view T> from { held } {
     match held {

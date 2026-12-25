@@ -125,6 +125,11 @@ pub fn Report.check<T: Eq + Debug>(mut report: Report, label: () -> str, actual:
     report.scalar_checks += 1
     if actual != expected { report.difference(label(), actual, expected) }
 }
+/// `check` for two sets.
+fn Report.check_set<T: std.Ord + Eq + std.Clone + Debug>(mut report: Report, label: str, actual: std.BTreeSet<T>, expected: std.BTreeSet<T>) {
+    report.scalar_checks += 1
+    if actual.to_vec_cloned() != expected.to_vec_cloned() { report.difference(label, actual, expected) }
+}
 /// Compares a recorded text with a saved one, which ends at its first NUL. What stands behind the NUL is noted as not comparable.
 pub fn Report.equal_text(mut report: Report, label: () -> str, actual: [u8], saved: [u8]) {
     let text = content.parser.c_string(actual)
