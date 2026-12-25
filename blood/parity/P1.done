@@ -1,13 +1,20 @@
 Unit P1: how a judged or released program is built, and the codecs that were slower than Rust's. It ports nothing.
-commit     04e2c6acfa on blood/P1, with t3/rewrite-repo-in-blood-1 at 5775ea907d (C3, C4, C5, X8) merged into it
+commit     3e1ee661c7 on blood/P1, with t3/rewrite-repo-in-blood-1 at 5b27bc13ea (C3 to C5, W4, X8, Z8) merged into it
 reference  Rust at 19f46a0997 for the timings; the answers of X5, C1 and C3, whose Rust sides call the app's own functions
 compiler   the pin of blood/toolchain/pin.toml; everything compared was built with --final, "both" means with the patched compiler as well
-reader     not yet read by a second agent
+reader     read once by a second agent (at bb3de70317). It found the even pictures below, two and three times as slow as in Rust, and the PNG file whose
+           start was read twice; both are repaired. The repaired lines have not been read by another agent.
 
-COMPARED, with programs built by --final
-    X5       png 7,580, far 600 and profile 300 (both new), encode 1,200, inflate 3,600, picture 20,980, jpeg 18,585, lz4 351, zstd 760 cases   0 differ   both
-    X5       memory: 58 files, 0 differ, 0 hold more than Rust (before the last change to how zstd is compiled)
-    C1       textures 39,031, pictures 105,877, sizes 3,087, cursors 1,200, helpers 88,398 lines             0 differ
+COMPARED, with programs built by --final. PNG, picture, LZ4 and textures on the state above; what has no mark for it (*) before the repair, on code that
+the repair did not touch
+    X5       png 7,580, far 600, profile 300 and even 1,500 (new), encode 1,200, inflate 3,600, picture 20,980, jpeg 18,585, lz4 351, zstd 760    0 differ   both   *
+             and 23,200 made-up PNG and LZ4 files of the second reader's own writer, eight seeds from 300 and 400                       0 differ            *
+             (eight more seeds were ended by their ten minutes on a full machine before they answered, and say nothing)
+             In runs of all kinds at once one of eight parts broke off now and then under Wine ("Connection reset by peer", once a fault inside Wine's own
+             library, each time in another kind). Those kinds were run again whole: 0 differ; LZ4 also twelve times on Windows: 0 differ, no crash.
+    X5       memory: 40 large files, 0 differ, 0 hold more than Rust                                                                                       *
+    C1       textures 39,031 and pictures 105,877 lines                                                      0 differ                                      *
+    C1       sizes 3,087, cursors 1,200, helpers 88,398 lines                                                0 differ
     E4       62,474 lines, 10 allowed                                                                       0 differ     both
     E10      1,794,352 lines of a recorded day and 1,344,548 of made and damaged games                      0 differ     both
     E13      3,183,679 lines of a paused game and damaged ones                                              0 differ     both
@@ -20,7 +27,8 @@ COMPARED, with programs built by --final
       X5   png 7,580, far 600, profile 300, lz4 351, zstd 760 cases     0 differ
       C1   every eighth texture, 4,879 lines     0 differ
       C3   campaign rest 18,157 lines (the map's own pictures), campaign sprites 74,674     0 differ
-SCRUBBED AND GUARDED   every fifth case of png, far, profile, lz4, zstd, picture and inflate, every eighth texture: 0 differ
+SCRUBBED AND GUARDED   png, far, profile, even and lz4 scrubbed, far, profile and even guarded: 0 differ. Before the repair every fifth case of zstd, picture and
+             inflate and every eighth texture: 0 differ
 FAULTS OF THE COMPILER   the 17 packages of toolchain/faults as release with and without ThinLTO, plain, scrubbed and guarded: the same answers with
              either compiler (atoms with the pinned one only with ThinLTO, the other build broke off; cabi builds on Windows only)
 GUARDED READS   in the programs of Z8, E4 and E10 and in collector.dll (blood/Z4 at 94ae9a00f7) the four guarded reads are a load and a return in functions of
@@ -30,10 +38,20 @@ TESTS        python tools/blood.py test --release with BLOOD_LTO=thin: 2,638 pas
              exist for Windows only; without ThinLTO the same ones are refused. pkg/codec, content/image and content/layers also scrubbed and guarded.
 
 WRONG VALUES, one at a time, each shown to be in the program by its switch
-    deflate   the second step's distance one short 918, a match copied that reaches into itself 1,306, 16 bytes at a time from 12 away 617, a literal with
-              a long code one too high 449, a match that ends behind the room that is left 7,580      of 7,580 png
-    png       the corner wins too early 1,472, the mean rounds up 1,447, the corner counts though both lie on one side 2,337      of 7,580 png
-              a fault not looked at again the crate's way 8 of 7,580 and 19 of 600 far; the crate's way at 64 KiB a time 0 of 7,580 and 19 of 600 far
+                                                                                                     of 7,580 png   1,500 even   600 far   300 profile
+    deflate   the second step's distance one short                                                            918          155         0            12
+              a match that stands there again taken once too often                                          7,580        1,500       600           227
+              the same match again looked for in one bit less                                                  67           38         0             1
+              two bytes that repeat taken for one                                                             316          204         0             7
+              a match from 16 to 31 bytes back copied as from 32                                              477           84         0             6
+    png       a fault not looked at again the crate's way                                                       8           22        19             0
+              one row too little between the rows and the pixels in one list                                7,580        1,500       600           300
+              rows that make way, and the place of the crate's buffer stays                                   183           97        29             0
+              the next four rows in place see zeros above them                                              2,200          382         0            79
+              the corner wins already when it is as near                                                    1,472          163         0            41
+              a colour profile counts for nothing against the limit                                             0           62         0             0
+              a transparent grey of two bytes taken for one of one                                              0            8         0             0
+    Before the repair: the mean rounds up 1,447, the corner counts though both lie on one side 2,337 (png); the crate's way at 64 KiB a time 19 (far)
     lz4       a match 65,536 bytes back 1, seventeen literals copied as sixteen 63, a place not noted 139      of 351
     image     red and blue not turned 3,047, a level that begins a byte late 598, a piece that begins a texel early 2,589, a padded level at the wrong
               place 182      of 4,879 textures; no alpha put in where the file has none: 0 of them, found by the test of every way of turning colours
