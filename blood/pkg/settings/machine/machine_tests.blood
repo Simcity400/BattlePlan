@@ -76,6 +76,19 @@ test "a failed write is kept and tried again" {
     // Back to what the disk holds: nothing is left to do.
     assert p.change(sized(1))?.is_empty() && p.kind() == "saved" && p.failures() == 0
 }
+test "a part changed where it stands comes to the same" {
+    let (whole, part) = (Persisted.loaded(sized(1)), Persisted.loaded(sized(1)))
+    for size in [1u8, 2, 2, 3, 3, 1] {
+        let expected = try whole.change(sized(size))
+        assert (try part.change_with({ mut own => let is_other = own.size != size; own.size = size; is_other })) == expected && part == whole
+    }
+    // The same after writes that failed: once more the same state, then back to what the disk holds.
+    for size in [3u8, 4, 4, 1] {
+        if whole.awaited() is .Some(token) { assert (try part.step(.NotWritten(token, "full"))) == (try whole.step(.NotWritten(token, "full"))) }
+        let expected = try whole.change(sized(size))
+        assert (try part.change_with({ mut own => let is_other = own.size != size; own.size = size; is_other })) == expected && part == whole
+    }
+}
 test "a document that breaks its rules is not taken" {
     let p = Persisted.loaded(sized(1))
     assert (try p.change(sized(201))) is .Err(.Refused { .. })

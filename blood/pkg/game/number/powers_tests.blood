@@ -18,3 +18,15 @@ test "roots end where the game's own steps end" {
         (2_000_000_000, 14_142_151), (209_715_100_000, 144_815_650)
     ] { assert square_root(input) == root }
 }
+test "powers and roots equal those of pull request #2060" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/fixed5.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 544
+    for line in lines {
+        let cells = line.split("\t")
+        let a = std.text.parse_i64(cells[0])?
+        let b = std.text.parse_i64(cells[1])?
+        assert power(a % 3_000_000, b % 1_000_000) == std.text.parse_i64(cells[3])?
+        assert square_root(a) == std.text.parse_i64(cells[4])?
+    }
+}
