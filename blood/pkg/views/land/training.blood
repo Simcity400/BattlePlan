@@ -124,7 +124,7 @@ fn training(options: views.shared.Options, on: views.shared.Ground, mut work: vi
     if count > 0 { table.spec.end_note = .Some(value.format.counted(count, "Division", "Divisions")) }
     views.shared.built(move table)?
 }
-/// "3 Divisions · 12–40%": how many an order trains at once, and how far they are.
+/// "3 Divisions · 12%–40%": how many an order trains at once, and how far they are.
 fn order_note(divisions: i64, trained: [value.Value<value.number.Fixed>]) -> str {
     let count = value.format.counted(divisions, "Division", "Divisions")
     let known: Vec<value.number.Fixed> = []

@@ -1,6 +1,7 @@
 /// What a country's army has lost: men and equipment as bars by month, and the men of the whole campaign as a table by year.
 ///
-/// In a frame: nothing between two hours in which the losses of a month change.
+/// In a frame: the bars cost nothing between two hours in which the losses of a month change. The table by year is made anew with every hour, as in
+/// the Rust app: its summary ends with the hour, and a battle that goes on counts up to it.
 namespace views.land
 
 priv const CHOOSE_LOSSES: str = "Choose a country to see its army losses."
@@ -107,8 +108,8 @@ fn loss_periods(months: [i32], parts: [views.shared.MonthPart], is_monthly: bool
     }
     periods
 }
-/// Counts each opponent of a battle in every period in which the battle went on.
-fn record_opponents(mut periods: Vec<LossPeriod>, page: facts.kit.Page, slot: u32, is_monthly: bool) {
+/// Counts each opponent of a battle in every period in which the battle went on. `hour`: the page itself may be of an earlier one.
+fn record_opponents(mut periods: Vec<LossPeriod>, page: facts.kit.Page, slot: u32, is_monthly: bool, hour: i32) {
     let answer: view facts.kit.Answer = page.answer
     for own in page.rows {
         let row = own.first.to_u64()
@@ -117,7 +118,7 @@ fn record_opponents(mut periods: Vec<LossPeriod>, page: facts.kit.Page, slot: u3
         if attacks == defends { continue }
         let enemy: u64 = if attacks { 1 } else { 0 }
         let start = hour_at(answer, BATTLE_DATE, row) ?? own.born
-        let end = if facts.land.battle_state(answer, row) is .Ongoing { answer.at.hour } else { own.amended ?? own.born }
+        let end = if facts.land.battle_state(answer, row) is .Ongoing { hour } else { own.amended ?? own.born }
         if start > end { continue }
         let (from, to) = (period_of(start, is_monthly), period_of(end, is_monthly))
         for at in 0..periods.len() {
@@ -177,9 +178,10 @@ priv fn opened_year(options: views.shared.Options) -> Option<i32> {
 priv const NO_BATTLES: str = "The land battle log is unavailable."
 priv const NO_OPPONENTS: str = "No opposing countries were identified in the recorded land battles for this period."
 
-/// When the answers change: a pass over the months of the country and over all of its battles, and the names of the opponents.
+/// In every hour: a pass over the months of the country and over all of its battles, and the names of the opponents.
 fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let _ = work.answer(0)?.keys.len()
+    work.at_this_hour()
     let .Some(slot) = views.shared.slot_then(options, on.tenures, on.hour())? else { fail views.shared.not_recorded(NOT_HELD) }
     let look = men_look(false)
     let found = views.shared.month_parts(on, look, [0], slot, std.i32.MIN, game.time.month_index(on.hour()), mut work)?
@@ -210,7 +212,7 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     let has_battles = (try work.page(0)) is .Ok(_)
     if has_battles {
         first = std.num.max(first, line_began(on))
-        record_opponents(mut periods, work.page(0)?, slot, is_monthly)
+        record_opponents(mut periods, work.page(0)?, slot, is_monthly, on.hour())
     }
     let totals: Vec<value.Value<value.number.Fixed>> = []
     for cause in 0..CAUSES.len() {
