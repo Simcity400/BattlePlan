@@ -40,7 +40,7 @@ fn event_key(key: record.file.Key) -> (u8, i32, u64) { ((key.high >> 32).to_u8()
 /// The rows of `DivisionEvents` that tell of the hour itself, in the order of their keys.
 fn events_now(past: facts.sweep.Past) -> Vec<u32> {
     let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
-    let moved: Vec<u32> = if past.whole { events.rows() } else { past.moves(facts.kit.DIVISION_EVENTS).touched.clone() }
+    let moved: Vec<u32> = if past.whole { events.rows() } else { past.touched(facts.kit.DIVISION_EVENTS).to_vec() }
     let rows: Vec<u32> = [row for row in moved if event_key(events.key(row)).1 == past.hour]
     rows.sort_by { a, b => events.key(a).cmp(events.key(b)) }
     rows

@@ -123,10 +123,10 @@ priv fn wish_for(run: record.file.RunDirectory, wanted: facts.kit.Wanted, first:
     }
     record.hour.Wish { table: .Recorded(wanted.table), fields, rows: .All }
 }
-/// What was read of `wish_for`, or nothing when it could not be read. Fails when the recording was written anew.
+/// What was read of `wish_for`, or nothing when it could not be read. Fails when the recording was written anew or its drive is gone.
 priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.kit.Wanted, move steps: record.hour.Steps) -> Option<Leg> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if steps.start.standing is .Unreadable(damage) {
-        if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+        if damage.why is .Some(why) && (why is .Superseded { .. } | .Unreadable { .. }) { fail why.clone() }
         return .None
     }
     let record.hour.Steps { start, through, alive, read, columns, .. } = move steps
@@ -146,7 +146,7 @@ priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.
     let cells = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
     let put = try facts.kit.table_of(on, kept, wanted, move start, mut cells)
     if put is .Err(why) {
-        if why is .Superseded { .. } { fail why }
+        if why is .Superseded { .. } | .Unreadable { .. } { fail why }
         return .None
     }
     cells.show_only(wanted.fields)

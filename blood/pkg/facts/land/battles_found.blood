@@ -65,14 +65,14 @@ fn BattleWatch.go_on(mut watch: BattleWatch, past: facts.sweep.Past) -> BattlesN
     let is_all = watch.is_stale || past.whole || past.moves(facts.kit.LAND_BATTLE_ENDS).stood
     watch.is_stale = false
     let there: Set<(u64, i32)> = Set.new()
-    for row in if is_all { ends.rows() } else { past.moves(facts.kit.LAND_BATTLE_ENDS).touched.clone() } {
+    for row in if is_all { ends.rows() } else { past.touched(facts.kit.LAND_BATTLE_ENDS).to_vec() } {
         let (combat, is_result, start) = end_key(ends.key(row))
         if is_result { let _ = there.insert((combat, start)) }
         let is_new = if is_result { watch.results.insert((combat, start)) } else { !watch.ended.contains((combat, start)) }
         if is_new { now.ends.push(BattleEnd { combat, start, is_result, row }) }
     }
     if is_all { watch.results.for_each { key => if !there.contains(key) { now.results_gone.push(key) } } } else {
-        for row in past.moves(facts.kit.LAND_BATTLE_ENDS).died {
+        for row in past.died(facts.kit.LAND_BATTLE_ENDS) {
             let (combat, is_result, start) = end_key(ends.key(row))
             if is_result && watch.results.contains((combat, start)) { now.results_gone.push((combat, start)) }
         }
@@ -127,7 +127,7 @@ priv const EDGE_ROW_WITHHELD: i64 = 6
 fn Rosters.follow(mut rosters: Rosters, past: facts.sweep.Past) {
     let edges: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBAT_EDGES)
     if !edges.complete() { rosters.clear(); return }
-    let rows: Vec<u32> = if past.whole { edges.rows() } else { past.moves(facts.kit.LAND_COMBAT_EDGES).touched.clone() }
+    let rows: Vec<u32> = if past.whole { edges.rows() } else { past.touched(facts.kit.LAND_COMBAT_EDGES).to_vec() }
     if rows.is_empty() { return }
     rows.sort_by { a, b => edges.key(a).cmp(edges.key(b)) }
     if rows.any({ row => (edges.number(EDGE_WITHHELD, row) ?? 0) & COMBAT_UNREADABLE != 0 }) { rosters.clear(); return }

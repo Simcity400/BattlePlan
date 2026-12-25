@@ -1,0 +1,29 @@
+/// Dashboard table reads when the recording's drive goes away.
+namespace facts.kit
+
+priv layer DriveGone: std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(_fd: std.os.Fd, _offset: u64, _count: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io_of(std.os.EIO, "") }
+    fn size(_fd: std.os.Fd) -> u64 fails { std.sys.IoError } { fail std.sys.io_of(std.os.EIO, "") }
+    ..
+}
+
+test "a vanished drive refuses the table read as Unreadable instead of marking the table unavailable" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let asked = wanted([Field { table: 200, column: 0, letter: 'n' }])
+        let (before, _) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 6_500 })?
+        assert before.stand_of(asked[0].fields[0]) == .Complete
+        provide { DriveGone } {
+            let after = try read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 6_500 })
+            assert after is .Err(record.file.Refused.Unreadable { .. })
+            if after is .Err(why) { assert why.text().starts_with("The recording could not be read: ") }
+        }
+    }
+}

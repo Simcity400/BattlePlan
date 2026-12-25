@@ -127,7 +127,7 @@ fn LinkWatch.hour(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, 
 priv fn LinkWatch.take_sources(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut touched: Vec<u32>) {
     let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
     if !table.complete() { return }
-    for row in past.moves(facts.kit.NAVAL_RESULT_SOURCES).touched {
+    for row in past.touched(facts.kit.NAVAL_RESULT_SOURCES) {
         if !watch.seen_sources.insert(table.key(row).low) { continue }
         let (written, result, combat, created) = (table.small_number(SOURCE_HOUR, row), table.number(SOURCE_RESULT, row), handle_in(table, SOURCE_COMBAT, row), table.small_number(SOURCE_CREATED, row))
         let (.Some(last), .Some(of), .Some(own), .Some(first)) = (written, result, combat, created) else { continue }

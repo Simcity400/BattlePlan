@@ -225,14 +225,14 @@ priv fn is_on_map(divisions: facts.kit.TableAt, division: u64) -> bool { if divi
 /// Divisions that are gone in this hour, or that the map does not show any more.
 priv fn left_the_map(past: facts.sweep.Past) -> Vec<u32> {
     let divisions: view facts.kit.TableAt = past.at(facts.kit.DIVISIONS)
-    let rows = past.moves(facts.kit.DIVISIONS).died.clone()
-    for row in past.moves(facts.kit.DIVISIONS).touched { if !is_revealed(divisions, row) { rows.push(row) } }
+    let rows = past.died(facts.kit.DIVISIONS).to_vec()
+    for row in past.touched(facts.kit.DIVISIONS) { if !is_revealed(divisions, row) { rows.push(row) } }
     rows
 }
 priv fn DivisionSweep.note_back(mut sweep: DivisionSweep, past: facts.sweep.Past) {
     if sweep.gone.is_empty() { return }
     let divisions: view facts.kit.TableAt = past.at(facts.kit.DIVISIONS)
-    let rows: Vec<u32> = if past.moves(facts.kit.DIVISIONS).stood { divisions.rows() } else { past.moves(facts.kit.DIVISIONS).touched.clone() }
+    let rows: Vec<u32> = if past.moves(facts.kit.DIVISIONS).stood { divisions.rows() } else { past.touched(facts.kit.DIVISIONS).to_vec() }
     for row in rows {
         let division = divisions.key(row).low
         if !is_revealed(divisions, row) || !sweep.gone.contains(division) { continue }

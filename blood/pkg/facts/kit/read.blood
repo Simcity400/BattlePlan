@@ -143,13 +143,13 @@ priv fn Tables.find_start(mut tables: Tables, on: record.file.Recording, kept: r
 pub fn no_hour(hour: i32) -> record.hour.Held { record.hour.Held { from: hour, until: hour } }
 
 /// Puts what was read of a table in its place. False when something of it is in the file and cannot be read. Fails when the
-/// recording was written anew.
+/// recording was written anew or its drive is gone.
 priv fn Tables.take(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, move planes: record.hour.Planes) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let place = tables.place(wished.table)
     let put = try table_of(on, kept, wished, move planes, mut tables.held[place])
     let strange: Vec<Field> = match move put {
         .Err(why) => {
-            if why is .Superseded { .. } { fail why }
+            if why is .Superseded { .. } | .Unreadable { .. } { fail why }
             return false
         }
         .Ok(strange) => move strange

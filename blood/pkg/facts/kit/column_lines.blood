@@ -65,7 +65,7 @@ pub fn told_by(line: record.hour.Line, first: i32, last: i32) -> Vec<Hours> {
     told
 }
 
-/// Draws the lines through some hours. Fails only when the recording was written anew.
+/// Draws the lines through some hours. Fails only when the recording was written anew or its drive is gone.
 pub fn draw_columns(on: record.file.Recording, kept: record.hour.Kept, told: [Hours], lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     for hours in told {
         out.hour = hours.first
@@ -143,7 +143,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     let steps = record.hour.steps(on, kept, wishes, run, first, last)
     for read in steps {
         if read.start.standing is .Unreadable(damage) {
-            if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+            if damage.why is .Some(why) && (why is .Superseded { .. } | .Unreadable { .. }) { fail why.clone() }
             return false
         }
     }
@@ -205,14 +205,14 @@ priv fn end_gone(shown: [u64], now: [u64], hour: i32, mut out: Points) {
         if place == now.len() || now[place] != line { out.put_at(line, hour, .Absent) }
     }
 }
-/// The keys of a table, or nothing when they cannot be read. Fails when the recording was written anew.
+/// The keys of a table, or nothing when they cannot be read. Fails when the recording was written anew or its drive is gone.
 priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Option<Vec<record.file.Key>> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(held) = on.run(run) else { return .Some([]) }
     let .Some(directory) = held.directory.table(.Recorded(table)) else { return .Some([]) }
     let keys = try on.keys_of(kept, directory)
     match move keys {
         .Ok(read) => .Some(move read)
-        .Err(why) => if why is .Superseded { .. } { fail why } else { .None }
+        .Err(why) => if why is .Superseded { .. } | .Unreadable { .. } { fail why } else { .None }
     }
 }
 

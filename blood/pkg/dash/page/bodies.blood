@@ -138,9 +138,10 @@ fn Bodies.show_table(mut bodies: Bodies, move now: Option<widget.table.Model>, m
         bodies.tables.push(widget.table.Table.new())
     }
     for table in mut bodies.tables {
-        let around = table.source().around.clone()
+        let held: view widget.table.Source = table.source()
+        let around = held.around.clone()
         let has_now = now is .Some(_)
-        let model = std.mem.replace(mut now, .None) ?? table.source().model.clone()
+        let model = std.mem.replace(mut now, .None) ?? held.model.clone()
         // Another hour begins without the one after it, which comes next if there is one.
         table.show(widget.table.Source { model, next: if has_now { .None } else { std.mem.replace(mut next, .None) }, around })
     }
@@ -157,8 +158,8 @@ fn Bodies.step_on(mut bodies: Bodies) -> bool {
     for own in mut bodies.matrices { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
     for own in mut bodies.lanes { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
     for table in mut bodies.tables {
-        let next = table.source().next.clone()
-        let around = table.source().around.clone()
+        let held: view widget.table.Source = table.source()
+        let (next, around) = (held.next.clone(), held.around.clone())
         if next is .Some(model) { table.show(widget.table.Source { model, around }); return true }
     }
     false
@@ -268,7 +269,8 @@ fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
     for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
     if is_other { bodies.besides += 1 }
     for table in mut bodies.tables { if table.has_source() && table.source().around != beside.around {
-        let (model, next) = (table.source().model.clone(), table.source().next.clone())
+        let held: view widget.table.Source = table.source()
+        let (model, next) = (held.model.clone(), held.next.clone())
         table.show(widget.table.Source { model, next, around: beside.around.to_owned() })
     } }
 }

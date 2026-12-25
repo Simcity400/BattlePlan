@@ -232,7 +232,7 @@ priv fn ServiceSweep.follow_history(mut sweep: ServiceSweep, past: facts.sweep.P
 /// An entry that is taken out of the history of a division that goes on and whose history can be read may come again.
 priv fn ServiceSweep.forget_gone(mut sweep: ServiceSweep, past: facts.sweep.Past) {
     let history: view facts.kit.TableAt = past.at(facts.kit.DIVISION_HISTORY)
-    for row in past.moves(facts.kit.DIVISION_HISTORY).died {
+    for row in past.died(facts.kit.DIVISION_HISTORY) {
         let (division, list, place) = history_place(history.key(row))
         let ordinal = ordinal_of(list, place)
         if list == game.model.division_career.HISTORY_SUMMARY || !sweep.told.contains((division, ordinal)) { continue }

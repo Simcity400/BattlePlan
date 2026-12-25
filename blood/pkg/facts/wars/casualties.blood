@@ -93,7 +93,7 @@ impl facts.sweep.Sweep for CasualtySweep {
 }
 priv fn CasualtySweep.note_short(mut sweep: CasualtySweep, past: facts.sweep.Past, all: bool) {
     let totals: view facts.kit.TableAt = past.at(facts.kit.CASUALTY_TOTALS)
-    let rows = if all { totals.rows() } else { past.moves(facts.kit.CASUALTY_TOTALS).touched.clone() }
+    let rows = if all { totals.rows() } else { past.touched(facts.kit.CASUALTY_TOTALS).to_vec() }
     for row in rows {
         if (totals.number(IN_PART, row) ?? 0) == 0 { continue }
         let key = totals.key(row)

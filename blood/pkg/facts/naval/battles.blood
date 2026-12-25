@@ -322,7 +322,7 @@ struct Origins {
 fn Origins.nothing() -> Origins { Origins { combats: [], is_whole: true, of: Map.new() } }
 priv fn Origins.follow(mut origins: Origins, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
-    for row in past.moves(facts.kit.NAVAL_RESULT_SOURCES).touched {
+    for row in past.touched(facts.kit.NAVAL_RESULT_SOURCES) {
         let .Some(combat) = table.number(SOURCE_COMBAT, row) else { origins.is_whole = false; continue }
         origins.combats.push(combat.to_u64())
         let .Some(result) = table.number(SOURCE_RESULT, row) else { continue }

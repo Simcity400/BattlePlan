@@ -160,7 +160,7 @@ impl facts.sweep.Sweep for ShipSweep {
 /// The rows of a table that are new or another than an hour ago, or all of them when nobody saw the hour before; none while it is not whole.
 priv fn news(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
     if !past.at(table).complete() { return [] }
-    if past.whole || past.moves(table).stood { past.at(table).rows() } else { past.moves(table).touched.clone() }
+    if past.whole || past.moves(table).stood { past.at(table).rows() } else { past.touched(table).to_vec() }
 }
 priv fn ShipSweep.list_ship(mut sweep: ShipSweep, ships: facts.kit.TableAt, hour: i32, row: u32) {
     let key = ships.key(row)

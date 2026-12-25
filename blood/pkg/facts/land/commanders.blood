@@ -218,8 +218,8 @@ impl facts.sweep.Sweep for CommanderSweep {
 /// Commanders that are gone in this hour, or are none any more.
 priv fn left_in(past: facts.sweep.Past) -> Vec<u32> {
     let leaders: view facts.kit.TableAt = past.at(facts.kit.UNIT_LEADERS)
-    let rows = past.moves(facts.kit.UNIT_LEADERS).died.clone()
-    for row in past.moves(facts.kit.UNIT_LEADERS).touched { if !is_commander(or_zero(leaders.number(LEADER_KIND, row))) || or_zero(leaders.number(LEADER_OWNER, row)) == 0 { rows.push(row) } }
+    let rows = past.died(facts.kit.UNIT_LEADERS).to_vec()
+    for row in past.touched(facts.kit.UNIT_LEADERS) { if !is_commander(or_zero(leaders.number(LEADER_KIND, row))) || or_zero(leaders.number(LEADER_OWNER, row)) == 0 { rows.push(row) } }
     rows
 }
 priv fn CommanderSweep.count_services(mut sweep: CommanderSweep, past: facts.sweep.Past) {
@@ -234,8 +234,8 @@ priv fn CommanderSweep.count_services(mut sweep: CommanderSweep, past: facts.swe
         sweep.present = std.BTreeSet.new()
         for row in leaders.rows() { let _ = sweep.present.insert(leaders.key(row).low) }
     } else {
-        for row in past.moves(facts.kit.UNIT_LEADERS).died { let _ = sweep.present.remove(leaders.key(row).low) }
-        for row in past.moves(facts.kit.UNIT_LEADERS).touched {
+        for row in past.died(facts.kit.UNIT_LEADERS) { let _ = sweep.present.remove(leaders.key(row).low) }
+        for row in past.touched(facts.kit.UNIT_LEADERS) {
             let leader = leaders.key(row).low
             if sweep.present.insert(leader) { sweep.arrivals.push(FoundArrival { leader, hour: past.hour }) }
         }
@@ -275,7 +275,7 @@ priv fn CommanderSweep.remember(mut sweep: CommanderSweep, tables: facts.kit.Tab
 /// Commanders without a country are forgotten, also by the line, until they have one again.
 priv fn CommanderSweep.note_ownerless(mut sweep: CommanderSweep, past: facts.sweep.Past) {
     let leaders: view facts.kit.TableAt = past.at(facts.kit.UNIT_LEADERS)
-    let rows: Vec<u32> = if past.whole || !sweep.was_lit { leaders.rows() } else { past.moves(facts.kit.UNIT_LEADERS).touched.clone() }
+    let rows: Vec<u32> = if past.whole || !sweep.was_lit { leaders.rows() } else { past.touched(facts.kit.UNIT_LEADERS).to_vec() }
     for row in rows {
         let kind = or_zero(leaders.number(LEADER_KIND, row))
         if !is_commander(kind) || or_zero(leaders.number(LEADER_OWNER, row)) != 0 { continue }
