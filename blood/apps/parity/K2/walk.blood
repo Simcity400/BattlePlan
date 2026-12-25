@@ -82,6 +82,7 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
     let text = ""
     let done: u64 = 0
     let hunger: u64 = 0
+    let (battles_read, words_read) = (Counts.new(), Counts.new())
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
@@ -96,10 +97,10 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
                     push_battles(state, mut battles, mut text)
                     if seed == 0 {
                         // The same once more by one that remembers the hour before. What it tells has to give the same tables.
-                        running.read(state) { _ => false }
+                        provide { Counted(battles_read) } { running.read(state) { _ => false } }
                         carry(mut running, mut battles, stretch, step.hour, mut pieced, mut text)
                     }
-                    if seed == 0 { push_words(step.hour, mut known, mut text) } else { push_words(step.hour, mut collector.workers.words.Words.new(), mut text) }
+                    if seed == 0 { provide { Counted(words_read) } { push_words(step.hour, mut known, mut text) } } else { push_words(step.hour, mut collector.workers.words.Words.new(), mut text) }
                     push_layout(program.words, mut text)
                     if seed == 0 { push_roster(step.hour, mut text) }
                 }
@@ -115,6 +116,7 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
             }
         }
     }
+    std.sys.Stdio.eprintln("behind the gate in $done hours: battles ${battles_read.text()}, words ${words_read.text()}")
     text
 }
 
@@ -249,14 +251,99 @@ fn made(case: [u8]) -> (str, str) {
         let running = collector.workers.battles.Battles.new()
         let stretch = collector.projection.Stretch.from_hour(1, std.i32.MIN)
         let pieced: Vec<Pieced> = [Pieced.new() for _ in 0u64..6]
-        for damage in 0..=damaged {
-            text.push("seed $seed.$damage\n")
+        let watched = Watched.new()
+        // Then the whole game once more, an hour in which modifiers change and nobody can read the battles, and the game as it is from then on. Rust isn't asked for these.
+        for hour in 0..=damaged + 3 {
+            let damage = if hour > damaged { 0 } else { hour }
+            let is_lost = hour == damaged + 2
+            if is_lost { raise(mut world, watched.holders) }
+            let state = if is_lost { NOWHERE } else { state }
             provide { Made(world) } { provide { Damaged(damage, rate), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                push_battles(state, mut battles, mut text)
-                running.read(state) { _ => false }
-                carry(mut running, mut battles, stretch, damage.to_i32(), mut pieced, mut text)
+                if hour > damaged { battles.read(state) { _ => false } }
+                else {
+                    text.push("seed $seed.$damage\n")
+                    push_battles(state, mut battles, mut text)
+                }
+                watched.look()
+                running.read(state) { holder => watched.is_untouched(holder) }
+                watched.settle()
+                carry(mut running, mut battles, stretch, hour.to_i32(), mut pieced, mut text)
             } }
         }
     }
     (text, std.json.encode(battles.speeds()))
+}
+
+/// No game lies here.
+priv const NOWHERE: u64 = 0x1000
+/// Raises what the lists of these holders give to the speed of reserves, as a law or a trait would.
+priv fn raise(mut world: World, holders: [u64]) {
+    for holder in holders {
+        for list in lists() {
+            let at = holder.wrapping_add(list)
+            let first = world.word(at)
+            let count = world.word(at + 8) & 0xffff_ffff
+            // What lies there in a country, where a leader has his list, isn't one.
+            if count > 64 { continue }
+            for i in 0..count {
+                let entry = first + i * engine.parts.ModifierEntry.STRIDE
+                if world.word(entry) & 0xffff_ffff != game.values.modifier_keys.LAND_REINFORCE_RATE.to_u64() { continue }
+                let value: [u8; 8] = [0; 8]
+                std.bytes.store_u64_le_slice(mut value, 0, world.word(entry + engine.parts.ModifierEntry.VALUE.offset).wrapping_add(700))
+                world.put(entry + engine.parts.ModifierEntry.VALUE.offset, value)
+            }
+        }
+    }
+}
+/// Where the list of modifiers begins in a country, and in a leader.
+priv fn lists() -> [u64; 2] { [engine.parts.Country.MODIFIER_ACCUMULATOR.offset, engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset] }
+
+/// In place of the watches that K13 will ask: whether a holder's lists of modifiers are as they were at the last read. It knows, for it reads them itself, also in an hour in
+/// which the battles can't be read. A holder it was never asked about counts as touched.
+priv struct Watched { holders: Vec<u64>, before: Map<u64, str>, now: Map<u64, str> }
+priv fn Watched.new() -> Watched { Watched { holders: [], before: Map.new(), now: Map.new() } }
+priv fn Watched.look(mut watched: Watched) needs { engine.memory.Game } {
+    watched.before = std.mem.replace(mut watched.now, Map.new())
+    for holder in watched.holders { watched.now.insert(holder, lists_of(holder)) }
+}
+priv fn Watched.is_untouched(mut watched: Watched, holder: u64) -> bool {
+    if watched.before.get_view(holder) is .Some(before) { if watched.now.get_view(holder) is .Some(now) { return before == now } }
+    if !watched.holders.contains(holder) { watched.holders.push(holder) }
+    false
+}
+/// Whom it was asked about for the first time is known from this read on.
+priv fn Watched.settle(mut watched: Watched) needs { engine.memory.Game } { for holder in watched.holders { if !watched.now.contains(holder) { watched.now.insert(holder, lists_of(holder)) } } }
+/// The tree behind the speed of reserves as it stands in the list of a country, and in that of a leader: who asks doesn't say which of them the holder is.
+priv fn lists_of(holder: u64) -> str needs { engine.memory.Game } {
+    let text = ""
+    for list in lists() {
+        match (try engine.politics.ModifierBreakdown.printed_nodes(holder.wrapping_add(list), game.values.modifier_keys.LAND_REINFORCE_RATE)) {
+            .Ok(nodes) => { for node in nodes { text.push("${node.children} ${node.value} ${hex(std.hash.crc32(node.name).to_u64(), 8)}\n") } }
+            .Err(refused) => text.push(refused.why)
+        }
+    }
+    text
+}
+
+/// How often the game's memory is asked and for how many bytes.
+priv struct Counts { asked: std.sync.Atomic<u64>, bytes: std.sync.Atomic<u64> }
+priv fn Counts.new() -> Counts { Counts { asked: std.sync.Atomic.new(0u64), bytes: std.sync.Atomic.new(0u64) } }
+priv fn Counts.add(counts: Counts, bytes: u64) {
+    let _ = counts.asked.fetch_add(1, std.sync.Ordering.AcqRel)
+    let _ = counts.bytes.fetch_add(bytes, std.sync.Ordering.AcqRel)
+}
+priv fn Counts.text(counts: Counts) -> str { "${counts.asked.load(std.sync.Ordering.Acquire)} reads, ${counts.bytes.load(std.sync.Ordering.Acquire)} bytes" }
+layer Counted(counts: view Counts): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        counts.add(width)
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        counts.add(to.len())
+        engine.memory.Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        counts.add(objects.len() * stride)
+        engine.memory.Memory.rows(objects, parts, stride, mut to)
+    }
 }

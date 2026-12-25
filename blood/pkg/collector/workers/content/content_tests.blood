@@ -177,4 +177,6 @@ test "a family that isn't there costs the tables only a hook can fill" {
     assert lost_tables("land_events").len() == 5
     assert lost_tables("template_changes").is_empty()
     assert lost_parts("mission_changes") == ["FleetCounterInputs.mission_regions"]
+    assert lost_tables("map_events.building_damage").is_empty() && lost_parts("map_events.building_damage") == ["MapEvents building_damage"]
+    assert lost_tables("division_damage") == [.LandDivisionDamage] && lost_tables("portrait_changes") == [.CharacterPortraits]
 }

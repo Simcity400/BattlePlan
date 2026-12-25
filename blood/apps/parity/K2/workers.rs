@@ -92,12 +92,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     match words[..] {
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
         ["made", seeds, damaged, rate, case, out] => walk::made(seeds.parse()?, damaged.parse()?, rate.parse()?, case, out),
-        ["cost", case] => cost::run(case),
+        ["cost", case, game] => cost::run(case, game),
         ["owners", seeds, hours, case, out] => owners::run(seeds.parse()?, hours.parse()?, case, out),
         ["balance", seeds, steps, case, out] => balance::run(seeds.parse()?, steps.parse()?, case, out),
         ["roster", seeds, case, out] => roster::run(seeds.parse()?, case, out),
         ["commands", game, seeds, steps, case, out] => commands::run(game, seeds.parse()?, steps.parse()?, case, out),
         ["facts", game, seeds, case, out] => facts::run(game, seeds.parse()?, case, out),
-        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made SEEDS DAMAGED RATE CASE OUT | cost CASE | owners SEEDS HOURS CASE OUT | balance SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
+        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made SEEDS DAMAGED RATE CASE OUT | cost CASE GAME | owners SEEDS HOURS CASE OUT | balance SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
     }
 }

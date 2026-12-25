@@ -172,4 +172,3 @@ void crew_report(uint32_t which, CrewReport *out) {
 }
 
 int64_t crew_ticks(void) { return sync_now(); }
-uint32_t crew_thread(void) { return sync_thread(); }

@@ -285,3 +285,4 @@ void core_family_refuse(u32 family) {
     for (u32 table = 0; table < MARKED_TABLES; table++) if (marked_by[table] == family) core_marks_blind(table);
 }
 u32 core_family_refused(u32 family) { return atomic_load(&refused[family]); }
+u32 core_is_watched(u32 table) { return table < MARKED_TABLES && !core_family_refused(marked_by[table]); }

@@ -33,7 +33,8 @@ fn commands(game_path: str, case: [u8]) -> str needs { std.sys.Fs, std.tasks.Tas
             observer.take(mut taken)
             for group in drain.add(taken) { push_group(group, mut text) }
         }
-        let status = std.json.encode(observer.status())
+        observer.take(mut taken)
+        let status = std.json.encode(taken.status())
         text.push("lost ${status.replace("{\"lost\":", "").replace(",\"first_loss\":\"", " ").replace(",\"first_loss\":null}", " -").replace("\"}", "")} active $is_active\n")
     }
     text

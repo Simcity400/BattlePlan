@@ -51,27 +51,28 @@ import controls
 import game
 import hooks
 import join
+import pace
 import tickets
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
 PACKAGES = ("codec", "collector", "engine", "exe", "game", "record", "sys", "x86")
 SCENARIOS = """play crowded held unproved unreadable within overrun double-hour inside-update cut frame-memory poor poor-thread
     poor-for-good part-written unnamed straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after
-    trap-escaped trap-read trap-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
+    trap-escaped trap-read trap-held trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
     blocked quit quit-reading repeat
-    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
+    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files between
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times cold cold-unfelt blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-untold still-comes-and-goes still-late-out still-late-then-busy
-    still-late-then-busy-out still-late-then-inside still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
+    still-late-then-busy-out still-late-then-inside still-call-then-inside still-raised tell-writes tell-load tell-next tell-held held-load tell-stop images still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
 FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
 NOBODY_THERE = 75
 SIDE_BY_SIDE, LANES = int(os.environ.get("Z4_JOBS", "2")), int(os.environ.get("Z4_LANES", "2"))
 ALONE, PLAYING = threading.Lock(), threading.BoundedSemaphore(SIDE_BY_SIDE)
-FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
+KEPT = {"core", "hook", "slots", "timing", "memory", "raw", "projection", "workers", "native"}
 
 
 def toolchain():
@@ -124,7 +125,8 @@ def as_repository(source):
 def stage(flavour, to):
     """Writes the sources of one build. `ship` is the repository's own; `ship-few` has only the hooks that no recording can
     be without, for the first look at the real game; `ship-rehearsal` can also fail on purpose; `game` has the test's hooks,
-    readers and recording instead of the real ones."""
+    readers and recording instead of the real ones. The folders of pkg/collector that every build has are KEPT: a unit's own need no
+    word here."""
     for old in to.iterdir() if to.is_dir() else ():
         if old.name != ".blood":
             shutil.rmtree(old) if old.is_dir() else old.unlink()
@@ -137,7 +139,9 @@ def stage(flavour, to):
     core, app = to / "pkg" / "collector", to / "apps" / "collector"
     if flavour == "ship-few":
         shutil.rmtree(core / "world")
-        edit(core / "politics" / "hooks.def", (FEWER, ""))
+        for path in core.rglob("hooks.def"):
+            if path.relative_to(core).parts[0] not in KEPT:
+                path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if line.startswith(("FAMILY(", "MARKS("))), encoding="utf-8", newline="\n")
     if flavour in ("game", "ship-few"):
         shutil.rmtree(core / "workers" / "commands")
         (core / "workers" / "balance" / "hooks.def").unlink()
@@ -148,9 +152,12 @@ def stage(flavour, to):
         shutil.copy(HERE / "dll" / "native" / "rehearsal.c", app / "native")
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
         edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
+        manifest = core / "package.blood"
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace('c_flags: ["-std=c17",', 'c_flags: ["-std=c17", "-DREHEARSAL",'), encoding="utf-8", newline="\n")
     if flavour == "game":
-        for folder in ("world", "politics", "capture"):
-            shutil.rmtree(core / folder)
+        for folder in core.iterdir():
+            if folder.is_dir() and folder.name not in KEPT:
+                shutil.rmtree(folder)
         for folder in ("testgame", "capture"):
             shutil.copytree(HERE / "dll" / folder, core / folder)
         for name in ("places.blood", "hooks.def"):
@@ -161,7 +168,7 @@ def stage(flavour, to):
              ("    let found = hold_everyone(mut threads, mut round)\n", f"    let found = hold_everyone(mut threads, mut round)\n    if Passages.reach({AT_HELD}) != 0 {{ trap_on_purpose([]) }}\n"),
              ("priv fn anyone_in(", "priv fn trap_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }\npriv fn anyone_in("))
         (core / "core" / "slots.txt").write_text("".join(line for line in (core / "core" / "slots.txt").read_text(encoding="utf-8").splitlines(True) if "Sites" not in line), encoding="utf-8", newline="\n")
-    for made in ("native/hooks.def", "slots/names.blood"):
+    for made in ("native/hooks.def", "slots/names.blood", "timing/names.blood"):
         (core / made).unlink(missing_ok=True)
     (app / "callbacks.blood").unlink(missing_ok=True)
     foreign = [path.relative_to(to).as_posix() for name in PACKAGES for path in (to / "pkg" / name).rglob("*") if path.is_file() and not (TREE / "pkg" / name / path.relative_to(to / "pkg" / name)).is_file()]
@@ -439,6 +446,7 @@ def standin(names):
 
 
 def main(words):
+    sys.stdout.reconfigure(errors="replace")
     verb, names = (words[0], words[1:]) if words else ("all", [])
     if verb == "stage":
         stage(names[0], Path(names[1]))
@@ -453,7 +461,7 @@ def main(words):
     if verb == "sites":
         return 0 if sites() else 1
     if verb == "game":
-        return 0 if game.check() & standin(names) else 1
+        return 0 if game.check() & pace.check() & standin(names) else 1
     if verb == "controls":
         return 0 if run_controls(names or known) else 1
     if verb == "cost":
@@ -477,7 +485,7 @@ def main(words):
         ok &= hooks.everything(sys.modules[__name__])
         ok &= ship()
         ok &= sites()
-        ok &= game.check()
+        ok &= game.check() & pace.check()
         ok &= standin([])
     return 0 if ok else 1
 

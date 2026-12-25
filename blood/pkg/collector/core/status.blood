@@ -146,9 +146,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
     let error = stop_reason()
     let staying = stay_reason()
     let ended = state == "detached" || state == "pinned"
-    let cpp: u64 = 0
-    let all: u64 = 0
-    let counted = Core.exceptions(mut cpp, mut all) != 0 || cpp + all != 0
+    let thrown = count_exceptions()
     let panicked = Core.first_panic().to_str() ?? ""
     let known = RUNTIME.with { mut r => (r.identity, r.build.clone(), r.refusals.clone(), r.frequency) }
     let (identity, build, refusals, frequency): (Identity, Build, Vec<Refusal>, u64) = known ?? (Identity { session: 0, process_start: 0 }, Build { recognised: false, warning: .None, withheld: [] }, [], 0)
@@ -190,8 +188,8 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
         captures_admitted: gate.admitted != 0
         batch_publication: if proven { "proven" } else { "unproven" }
         hook_calls: traffic().entered
-        cpp_exceptions: if counted { .Some(cpp) } else { .None }
-        all_exceptions: if counted { .Some(all) } else { .None }
+        cpp_exceptions: if thrown is .Some(counted) { .Some(counted.0) } else { .None }
+        all_exceptions: if thrown is .Some(counted) { .Some(counted.1) } else { .None }
     }
     let text = std.json.encode(status)
     // The fields of the other parts stand behind ours, in the same object.

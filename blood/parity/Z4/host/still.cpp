@@ -670,6 +670,85 @@ static void late_then_inside() {
     check_game();
 }
 
+static void called_then_inside() {
+    Recorder r(dll, folder);
+    Mute busy;
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    std::atomic<bool> go{false}, there{false};
+    std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
+    std::thread caller([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
+    while (!there) Sleep(1);
+    r.rehearse(AT_RUNTIME, WAIT, TURNS + 2);
+    SetEvent(r.detach);
+    check(wait_until([&] { return r.reached(AT_RUNTIME) != 0; }) && original.same(), "called off, every hook is out, and a call is still under way");
+    InTheWay somebody((const void *)r.look_at);
+    replace_import(r.module, "GetThreadContext", mute_context, real_context);
+    busy.begin();
+    r.rehearse(AT_RUNTIME, NOTHING, 0);
+    Sleep(300);
+    check(times_mute == 0, "as long as it is, nobody looks");
+    go = true;
+    caller.join();
+    found_late(somebody);
+    std::thread later([&] { Sleep(1000); somebody.leaves(); });
+    check(r.wait_done() && r.wait_gone(), "somebody who stands in the DLL for a moment has his own five seconds, and not what a call has left of them");
+    later.join();
+    check_left(r, nullptr);
+    check_game();
+}
+
+enum Turn { WATCHES, IS_RAISED, LOWERS, SEEN_RAISED, LOWERED };
+static std::atomic<int> turn;
+static DWORD raises;
+static const Recorder *stopping;
+static decltype(&SetThreadPriority) set_plainly;
+static decltype(&GetThreadPriority) get_plainly;
+static decltype(&SuspendThread) suspend_plainly;
+static BOOL WINAPI raised_beside_a_stop(HANDLE thread, int priority) {
+    if (thread != GetCurrentThread() || GetCurrentThreadId() != raises) return set_plainly(thread, priority);
+    if (priority == THREAD_PRIORITY_HIGHEST && turn == WATCHES) {
+        SetEvent(stopping->detach);
+        wait_until([] { return stopping->look().gate != 0; }, 10000);
+        turn = IS_RAISED;
+    } else if (priority != THREAD_PRIORITY_HIGHEST && turn == IS_RAISED) {
+        turn = LOWERS;
+        for (ULONGLONG from = microseconds(); turn == LOWERS && microseconds() - from < 500000;) SwitchToThread();
+        BOOL done = set_plainly(thread, priority);
+        turn = LOWERED;
+        return done;
+    }
+    return set_plainly(thread, priority);
+}
+static DWORD WINAPI suspended_a_moment_later(HANDLE thread) { return turn == LOWERS && GetThreadId(thread) == raises ? 0 : suspend_plainly(thread); }
+static int WINAPI seen_before_it_is_lowered(HANDLE thread) {
+    int priority = get_plainly(thread);
+    if (turn == LOWERS && GetThreadId(thread) == raises && GetCurrentThreadId() != raises) {
+        turn = SEEN_RAISED;
+        while (turn != LOWERED) SwitchToThread();
+        suspend_plainly(thread);
+    }
+    return priority;
+}
+static void raised_for_good() {
+    Recorder r(dll, folder);
+    stopping = &r;
+    raises = GetCurrentThreadId();
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    replace_import(r.module, "SetThreadPriority", raised_beside_a_stop, set_plainly);
+    replace_import(r.module, "GetThreadPriority", seen_before_it_is_lowered, get_plainly);
+    replace_import(r.module, "SuspendThread", suspended_a_moment_later, suspend_plainly);
+    quiet_hour();
+    check(turn == LOWERED, "a stop shuts the gate just when the game's thread has raised itself to shut it");
+    check(r.wait_done() && r.wait_gone(), "called off, done and gone");
+    int priority = GetThreadPriority(GetCurrentThread());
+    check(priority == THREAD_PRIORITY_NORMAL, "the game's thread has its own priority behind it: %d", priority);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    check_left(r, nullptr);
+    check_game();
+}
+
 static decltype(&WakeByAddressSingle) real_wake;
 static decltype(&SetThreadPriority) real_set_priority;
 static const Recorder *looked_at;
@@ -726,17 +805,17 @@ static void hurried() {
         between = true;
         while (!may_go) Sleep(1);
     };
+    r.rehearse(AT_TELL, WAIT, 1);
     quiet_hour();
     bool caught = wait_until([&] { return between.load(); });
-    r.rehearse(AT_READ, WAIT, 1);
     quiet_hour();
-    waiter = std::thread([] { set_stock(QUIET_ROW, 1, 0); });
+    waiter = std::thread([] { quiet_hour(); });
     bool waits = wait_until([&] { return r.look().waiting != 0 && r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; });
     may_go = true;
-    bool reads = wait_until([&] { return r.reached(AT_READ) != 0; });
+    bool tells = wait_until([&] { return r.reached(AT_TELL) != 0; });
     Look l = r.look();
-    check(caught && waits && reads && l.waiting && l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "a reader that gives its priority up while somebody waits for the next hour already takes it again: %lld", l.reader_priority);
-    r.rehearse(AT_READ, NOTHING, 0);
+    check(caught && waits && tells && l.waiting && l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "a reader that gives its priority up while somebody waits for the next hour already takes it again: %lld", l.reader_priority);
+    r.rehearse(AT_TELL, NOTHING, 0);
     waiter.join();
     r.settle();
     check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_NORMAL; }, 5000), "and gives it up behind that one");
@@ -816,4 +895,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-comes-and-goes", coming_and_going}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-raised", raised_for_good}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}, {L"still-untold", untold}, {L"still-comes-and-goes", coming_and_going}};

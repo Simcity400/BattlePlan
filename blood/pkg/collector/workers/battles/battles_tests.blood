@@ -124,3 +124,12 @@ test "a tree is kept only while nobody touched its holder, and only for the same
         assert trees.rows[1].nodes.is_some() == is_kept
     }
 }
+
+test "an hour whose battles can't be read leaves no tree to the next one" {
+    let battles = two_divisions()
+    battles.trees = held_tree()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { battles.read(0x1000, { _ => true }) }
+    // Whoever watches answers from that hour on, and the list may have changed before it.
+    renew(mut battles.trees, [COUNTRY_2], true)
+    assert battles.trees.kept == 0 && battles.trees.read == 1 && battles.trees.rows[0].nodes.is_none()
+}

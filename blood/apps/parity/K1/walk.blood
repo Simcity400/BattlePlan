@@ -86,9 +86,9 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let game = read_file(game_path)?
     let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
-    let words = collector.core.words_of(game.clone(), exe.build.Identity.of(game)) catch { exe.Invalid { why } => fail Failure { text: why } }
+    let keywords = collector.core.keywords_of(game.clone(), exe.build.Identity.of(game)) catch { exe.Invalid { why } => fail Failure { text: why } }
     // As in the DLL: the readers get the sites from where the core has them.
-    if !collector.core.LOCATED.open(collector.core.Found { sites: move located, words: move words }) { fail Failure { text: "the sites were not taken" } }
+    if !collector.core.LOCATED.open(collector.core.Found { sites: move located, words: keywords.fixed_words(), keywords: move keywords }) { fail Failure { text: "the sites were not taken" } }
     defer collector.core.LOCATED.close()
     let log = collector.raw.Log.new()
     let text = ""

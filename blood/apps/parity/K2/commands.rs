@@ -1,6 +1,6 @@
 use crate::{BASE, Case, Draws, World, site};
 use collector_player_commands::player_commands::parity::{Observer, Registers};
-use engine_executable::executable_tables::commands::{Target, Token};
+use engine_executable::executable_tables::commands::{CommandTables, Target, Token};
 use engine_native::{ccountry, cgame_state, chuman_layout};
 use engine_native_air::command_inputs as native;
 use engine_native_parts::cbuilding_database;
@@ -8,15 +8,62 @@ use std::{error::Error, fmt::Write as _};
 
 const STATE: usize = 0x10_0000;
 const IDLER: usize = 0x20_0000;
-const SESSIONS: [usize; 2] = [0x30_0000, 0x30_1000];
+pub const SESSIONS: [usize; 2] = [0x30_0000, 0x30_1000];
 const PEOPLE: usize = 0x40_0000;
-const COMMAND: usize = 0x50_0000;
+pub const COMMAND: usize = 0x50_0000;
 const COUNTRIES: usize = 0x60_0000;
 const NAMES: usize = 0x70_0000;
 const SLOTS: usize = 7;
 const AUTOMATION: engine_sites::Rva = engine_sites::Rva(0x033d_daa9);
 
-struct Person { key: i32, country: u32, name: String }
+pub struct Person { pub key: i32, pub country: u32, pub name: String }
+
+pub fn begin(world: &mut World, tables: &CommandTables) {
+    let global = |world: &mut World, rva: engine_sites::Rva, value: u64| world.u64(site(rva), value);
+    global(world, native::IDLER_RVA, IDLER as u64);
+    global(world, cgame_state::SINGLETON_RVA, STATE as u64);
+    global(world, cgame_state::PLAY_SESSION_STARTED_AT_RVA, 5);
+    world.u64(IDLER, site(native::IN_GAME_IDLER_VTABLE_RVA) as u64);
+    world.put(IDLER + native::IDLER_PAUSED, &[0]);
+    let database = 0x80_0000;
+    global(world, cbuilding_database::SINGLETON_RVA, database);
+    world.put(database as usize, &[0; 0x400]);
+    world.list(database as usize + cbuilding_database::TEMPLATES, 0x81_0000, 1);
+    world.u64(0x81_0000, 0x81_0100);
+    world.u64(0x81_0100, site(engine_native_parts::cbuilding_template::NULL_VTABLE_RVA) as u64);
+    for kind in &tables.kinds { if let Token::Word(offset) = kind.token { world.u32(BASE + offset as usize, offset % 5000); } }
+    world.put(STATE, &[0; 0x1000]);
+    world.text(STATE + cgame_state::CAMPAIGN_ID, b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", NAMES);
+    world.list(STATE + cgame_state::COUNTRIES, COUNTRIES, SLOTS as u32);
+    world.list(STATE + cgame_state::COUNTRY_LINKS, COUNTRIES + 0x100, SLOTS as u32);
+    world.list(STATE + cgame_state::COUNTRY_TAGS, COUNTRIES + 0x200, SLOTS as u32);
+    world.list(STATE + cgame_state::HUMAN_STATUS, COUNTRIES + 0x400, SLOTS as u32);
+    world.list(STATE + cgame_state::AUTONOMOUS_STATUS, COUNTRIES + 0x440, SLOTS as u32);
+    for slot in 0..SLOTS {
+        let country = COUNTRIES + 0x1000 * (slot + 1);
+        world.put(country, &[0; 0x100]);
+        world.u64(country, site(ccountry::VTABLE_RVA) as u64);
+        world.u32(country + ccountry::ID, slot as u32);
+        world.u64(COUNTRIES + slot * 8, country as u64);
+        world.u32(COUNTRIES + 0x100 + slot * 4, if slot == 6 { 5 } else { slot as u32 });
+        world.text(COUNTRIES + 0x200 + slot * 32, format!("T{slot}").as_bytes(), 0);
+        world.put(COUNTRIES + 0x400 + slot, &[u8::from(slot % 3 == 1)]);
+        world.put(COUNTRIES + 0x440 + slot, &[u8::from(slot % 2 == 0)]);
+    }
+    world.put(site(AUTOMATION), &[0]);
+    for session in SESSIONS { world.u32(session + native::SESSION_STATE, 2); }
+}
+pub fn seat(world: &mut World, people: &[Person]) {
+    world.list(STATE + cgame_state::PLAYER_RECORDS, PEOPLE, people.len() as u32);
+    for (at, person) in people.iter().enumerate() {
+        let row = PEOPLE + at * chuman_layout::STRIDE;
+        world.u64(row, site(chuman_layout::VTABLE_RVA) as u64);
+        world.text(row + chuman_layout::PLATFORM_USER, b"account", 0);
+        if person.name.len() <= 15 { world.text(row + chuman_layout::NAME, person.name.as_bytes(), 0); } else { world.text(row + chuman_layout::NAME, person.name.as_bytes(), NAMES + 0x100 + at * 0x400); }
+        world.u32(row + chuman_layout::COUNTRY_TAG, person.country);
+        world.u32(row + chuman_layout::PLAYER_KEY, person.key as u32);
+    }
+}
 
 pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
     crate::install(game)?;
@@ -30,39 +77,7 @@ pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Re
         let mut draws = Draws(seed * 389 + 3);
         writeln!(text, "seed {seed}")?;
         let mut world = World::default();
-        let global = |world: &mut World, rva: engine_sites::Rva, value: u64| world.u64(site(rva), value);
-        global(&mut world, native::IDLER_RVA, IDLER as u64);
-        global(&mut world, cgame_state::SINGLETON_RVA, STATE as u64);
-        global(&mut world, cgame_state::PLAY_SESSION_STARTED_AT_RVA, 5);
-        world.u64(IDLER, site(native::IN_GAME_IDLER_VTABLE_RVA) as u64);
-        world.put(IDLER + native::IDLER_PAUSED, &[0]);
-        let database = 0x80_0000;
-        global(&mut world, cbuilding_database::SINGLETON_RVA, database);
-        world.put(database as usize, &[0; 0x400]);
-        world.list(database as usize + cbuilding_database::TEMPLATES, 0x81_0000, 1);
-        world.u64(0x81_0000, 0x81_0100);
-        world.u64(0x81_0100, site(engine_native_parts::cbuilding_template::NULL_VTABLE_RVA) as u64);
-        for kind in &tables.kinds { if let Token::Word(offset) = kind.token { world.u32(BASE + offset as usize, offset % 5000); } }
-        world.put(STATE, &[0; 0x1000]);
-        world.text(STATE + cgame_state::CAMPAIGN_ID, b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", NAMES);
-        world.list(STATE + cgame_state::COUNTRIES, COUNTRIES, SLOTS as u32);
-        world.list(STATE + cgame_state::COUNTRY_LINKS, COUNTRIES + 0x100, SLOTS as u32);
-        world.list(STATE + cgame_state::COUNTRY_TAGS, COUNTRIES + 0x200, SLOTS as u32);
-        world.list(STATE + cgame_state::HUMAN_STATUS, COUNTRIES + 0x400, SLOTS as u32);
-        world.list(STATE + cgame_state::AUTONOMOUS_STATUS, COUNTRIES + 0x440, SLOTS as u32);
-        for slot in 0..SLOTS {
-            let country = COUNTRIES + 0x1000 * (slot + 1);
-            world.put(country, &[0; 0x100]);
-            world.u64(country, site(ccountry::VTABLE_RVA) as u64);
-            world.u32(country + ccountry::ID, slot as u32);
-            world.u64(COUNTRIES + slot * 8, country as u64);
-            world.u32(COUNTRIES + 0x100 + slot * 4, if slot == 6 { 5 } else { slot as u32 });
-            world.text(COUNTRIES + 0x200 + slot * 32, format!("T{slot}").as_bytes(), 0);
-            world.put(COUNTRIES + 0x400 + slot, &[u8::from(slot % 3 == 1)]);
-            world.put(COUNTRIES + 0x440 + slot, &[u8::from(slot % 2 == 0)]);
-        }
-        world.put(site(AUTOMATION), &[0]);
-        for session in SESSIONS { world.u32(session + native::SESSION_STATE, 2); }
+        begin(&mut world, tables);
         world.tell(&mut case);
         let mut observer = Observer::new(&world, BASE)?;
         case.word(steps as u32);
@@ -95,15 +110,7 @@ pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Re
             world.put(IDLER + native::IDLER_PAUSED, &[u8::from(paused)]);
             world.u32(STATE + cgame_state::CURRENT_HOUR, hour as u32);
             world.u32(STATE + cgame_state::SPEED, speed as u32);
-            world.list(STATE + cgame_state::PLAYER_RECORDS, PEOPLE, people.len() as u32);
-            for (at, person) in people.iter().enumerate() {
-                let row = PEOPLE + at * chuman_layout::STRIDE;
-                world.u64(row, site(chuman_layout::VTABLE_RVA) as u64);
-                world.text(row + chuman_layout::PLATFORM_USER, b"account", 0);
-                if person.name.len() <= 15 { world.text(row + chuman_layout::NAME, person.name.as_bytes(), 0); } else { world.text(row + chuman_layout::NAME, person.name.as_bytes(), NAMES + 0x100 + at * 0x400); }
-                world.u32(row + chuman_layout::COUNTRY_TAG, person.country);
-                world.u32(row + chuman_layout::PLAYER_KEY, person.key as u32);
-            }
+            seat(&mut world, &people);
             let site = [0, 0, 1, 1, 1, 2, 2, 5][draws.below(8) as usize];
             let at = COMMAND + draws.below(3) as usize * 0x400;
             world.put(at, &[0; 0x200]);

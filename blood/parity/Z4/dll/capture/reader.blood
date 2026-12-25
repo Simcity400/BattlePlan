@@ -10,17 +10,32 @@ priv const WORLD_FORTS: u64 = 16
 priv const WORLD_FORT_COUNT: u64 = 24
 /// Whether this test wants a frame for a world before its first update.
 priv const WORLD_WANTS_LOADS: u64 = 28
-/// The tables with marks, and the family of the names, by their lines in the test's hooks.def.
+/// The tables with marks, by their lines in the test's hooks.def.
 priv const STOCK_MARKS: u32 = 0
 priv const FORT_MARKS: u32 = 1
-priv const NAMES_FAMILY: u32 = 1
 
 pub struct Reader {
     world: u64
+    mode: record.file.CaptureMode
     stocks: Vec<Row>
     forts: Vec<Row>
 }
 priv const READER: collector.slots.Root<Reader> = collector.slots.Root.at(.CollectorSmall)
+/// What the core answers whoever asks for a family, a table or the exceptions. The status shows it.
+@derive(std.Json)
+priv struct Answers { mode: str, stocks: Option<str>, politics: Option<str>, watched: Vec<bool>, cpp_exceptions: Option<u64> }
+priv const ANSWERS: collector.slots.Root<str> = collector.slots.Root.at(.TestgameAnswers)
+priv fn note_answers(mode: record.file.CaptureMode) needs { collector.core.Core, collector.slots.Native } {
+    let answers = Answers {
+        mode: if mode == .Full { "full" } else { "map" }
+        stocks: collector.core.why_missing(.Stocks)
+        politics: collector.core.why_missing(.PoliticsChanges)
+        watched: [collector.core.is_watched(.StockMarks), collector.core.is_watched(.FortMarks), collector.core.is_watched(.PoliticsMarks)]
+        cpp_exceptions: collector.core.cpp_exceptions()
+    }
+    let text = std.json.encode(answers)
+    let _ = ANSWERS.with { mut known => known = text.clone() }
+}
 /// Names since the last frame. The game's threads add to them.
 pub const NAMES: collector.slots.Root<Vec<Name>> = collector.slots.Root.at(.TestgameNames)
 
@@ -46,12 +61,14 @@ priv fn remember(mut known: Vec<Row>, changed: [Row]) {
     for r in changed { if r.row.to_u64() < known.len() { known[r.row.to_u64()] = r } else { known.push(r) } }
 }
 
-/// Reads the game first, then what waits in our own hands. Remembers the new values, and lets go of the names, last: once the
+/// Reads the game first, then what waits in our own hands. The game goes on while the frame is made. Remembers the new values, and lets go of the names, last: once the
 /// frame that tells them is staged. C does the same with the events.
-priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
+priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
     let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
     if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
+    // A capture knows its own closing, also on the game's thread in the middle of its update.
+    if collector.core.reading_now() == 0 { fail collector.core.Unreadable {} }
     let count = collector.core.word_at(r.world + WORLD_COUNT)?.to_u64()
     let countries = collector.core.long_at(r.world + WORLD_COUNTRIES)?
     let fort_count = collector.core.word_at(r.world + WORLD_FORT_COUNT)?.to_u64()
@@ -64,7 +81,10 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     let built = changes(r.forts, forts, fort_count, fort_marks)?
     let events = collector.core.take_events(capture)
     let names = NAMES.with { mut names => names.clone() } ?? []
-    let frame = Frame { hour, world: capture.world, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: !collector.core.is_refused(NAMES_FAMILY), changed, built, events, names }
+    collector.core.reading_is_over()
+    collector.core.rehearse(.Tell)
+    note_answers(r.mode)
+    let frame = Frame { hour, world: capture.world, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: collector.core.why_missing(.Names).is_none(), changed, built, events, names }
     // A frame that found no memory tells nobody its values, so they are not remembered as told.
     if !collector.core.stage(encode_frame(frame)) { return false }
     remember(mut r.stocks, frame.changed)
@@ -73,7 +93,7 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     true
 }
 
-pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } {
     if capture.loaded != 0 {
         let world = READER.with { mut reader => reader.world } ?? 0
         if (engine.memory.read<u32>(world + WORLD_WANTS_LOADS) ?? 0) == 0 { return .Nothing }
@@ -98,14 +118,17 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
     let forts = engine.memory.read<u32>(world + WORLD_FORT_COUNT) ?? 0
     collector.core.open_marks(STOCK_MARKS, rows.to_u64())?
     collector.core.open_marks(FORT_MARKS, forts.to_u64())?
-    if !READER.open(Reader { world, stocks: [], forts: [] }) || !NAMES.open([]) { fail collector.core.Failure { why: "no memory for the reader" } }
+    if !READER.open(Reader { world, mode: session.start.mode, stocks: [], forts: [] }) || !NAMES.open([]) || !ANSWERS.open("null") { fail collector.core.Failure { why: "no memory for the reader" } }
     open_recording(session)?
 }
 
 pub fn close() needs { collector.slots.Native } {
     READER.close()
     NAMES.close()
+    ANSWERS.close()
     REFUSED.close()
 }
 
-pub fn status_fields(account: collector.core.Account) -> str needs { collector.slots.Native } { "\"test\":{\"events_waiting\":${account.events}}" }
+pub fn status_fields(account: collector.core.Account) -> str needs { collector.slots.Native } {
+    "\"test\":{\"events_waiting\":${account.events},\"turns\":${collector.slots.Slot.TestgameTurns.load()},\"answers\":${ANSWERS.with { mut known => known.clone() } ?? "null"}}"
+}

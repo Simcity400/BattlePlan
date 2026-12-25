@@ -6,6 +6,10 @@ namespace collector.workers.content
 pub fn lost_tables(family: str) -> Vec<record.tables.Table> {
     match family {
         "equipment_destruction" => [.EquipmentDestruction, .DivisionEquipmentDeletions]
+        "division_deletions" => [.DivisionEquipmentDeletions]
+        "portrait_changes" => [.CharacterPortraits]
+        "land_combat_edges" => [.LandCombatEdges, .LandDivisionDamage]
+        "division_damage" => [.LandDivisionDamage]
         "land_events" => [.LandCombatResults, .DestroyedDivisions, .LandCombatEdges, .LandCombatResultObservers, .LandDivisionDamage]
         "construction_ic" => [.ConstructionLineOutput]
         "line_output" => [.ProductionLineOutput, .RocketProductionOutput, .ProductionLineConversions]
@@ -20,7 +24,6 @@ pub fn lost_tables(family: str) -> Vec<record.tables.Table> {
         "air_losses" => [.AirLossEvents]
         "building_bombing" => [.BuildingBombingDamage]
         "nuclear_strikes" => [.NuclearStrikes]
-        "map_events" => [.MapEvents]
         "event_feed_observer" => [.EventFeedHistory]
         "intel_sources" => [.IntelContributions, .IntelSources]
         "network_auxiliary" => [.IntelNetworkAuxiliaries]
@@ -34,8 +37,10 @@ pub fn lost_tables(family: str) -> Vec<record.tables.Table> {
     }
 }
 
-/// Values inside tables that stay, which such a family alone can supply. `status.json` names them.
+/// Values inside tables that stay, which such a family alone can supply. `status.json` names them. Each kind of map event has a family of its own: MapEvents stays and says
+/// itself which kind is missing.
 pub fn lost_parts(family: str) -> Vec<str> {
+    if (try std.text.strip_prefix(family, "map_events.")) is .Ok(kind) { return ["MapEvents $kind"] }
     match family {
         "country_input_changes" => ["Projects.runtime.pending_reward", "CountryStabilityInputs manpower and exile inputs"]
         "mission_changes" => ["FleetCounterInputs.mission_regions"]

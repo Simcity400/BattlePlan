@@ -5,8 +5,9 @@
 #include <wctype.h>
 
 enum { NOBODY, SOMEBODY = 23 };
-typedef struct State { LONG magic, process, hour, paused, speed, crashes_in, session, save, leaves, player, by_people; } State;
+typedef struct State { LONG magic, process, hour, paused, speed, crashes_in, session, save, leaves, player, by_people, dll; LONGLONG here; } State;
 static State *state;
+static HMODULE collector;
 static wchar_t typed[32];
 static size_t letters;
 static int console, deaf, stubborn;
@@ -53,6 +54,8 @@ static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM mor
         if (state->crashes_in && !crashes_at) crashes_at = GetTickCount64() + (ULONGLONG)state->crashes_in;
         if (crashes_at && GetTickCount64() >= crashes_at) crash();
         if (state->leaves) PostQuitMessage(0);
+        if (state->dll && !collector) collector = LoadLibraryW(L"collector.dll");
+        if (!state->dll && collector) { FreeLibrary(collector); collector = NULL; }
         return 0;
     }
     return DefWindowProcW(window, message, what, more);
@@ -61,7 +64,7 @@ static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM mor
 static int pretend(HINSTANCE self) {
     HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"Local\\z4_standin");
     if (!map || !(state = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096))) return 3;
-    *state = (State){0x5A34, (LONG)GetCurrentProcessId(), 61000000, 1, 2, 0, 1, 1, 0, SOMEBODY, 0};
+    *state = (State){0x5A34, (LONG)GetCurrentProcessId(), 61000000, 1, 2, 0, 1, 1, 0, SOMEBODY, 0, 0, (LONGLONG)(ULONG_PTR)state};
     static wchar_t fault[64];
     GetEnvironmentVariableW(L"STANDIN_FAULT", fault, ARRAYSIZE(fault));
     deaf = !wcscmp(fault, L"deaf");

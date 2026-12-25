@@ -7,7 +7,7 @@ folders = ["pkg/collector/timing", "pkg/collector/memory", "pkg/collector/raw", 
 
 [[case]]
 kind = "vectors"
-what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, tables that the writer refused, branches and gaps. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
+what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, tables that the writer refused, branches and gaps. In every second game a part of a table leaves out the columns that are as they were. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
 rust = "rows tell ROWS OUT 200 80"
 blood = "parity_k1 tell CASE OUT"
 
@@ -20,7 +20,7 @@ blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "what may be carried from look to look, and the list of what was touched since the last look and since one up to 200 looks ago: 200 games of up to 6,000 objects, 300 looks each, in some more touches than there is room for, beside WatchRegistry and DirtySet with their `take`"
+what = "what may be carried from look to look, and the list of what was touched since the last look and since one up to 200 looks ago: 200 games of up to 6,000 objects, 300 looks each, in some more touches than there is room for, beside WatchRegistry and DirtySet with their `take`. The stamp of an object that was read is held against the same answers"
 rust = "rows watch 200 300 CASE OUT"
 blood = "parity_k1 watch CASE OUT"
 
@@ -42,6 +42,22 @@ kind = "cost"
 what = "touches, looks and lists of 1,000 to 200,000 objects, kept texts, tables of 1,000 to 15,000 rows told whole, unchanged and in part, and a walk over 500 to 50,000 objects with what is read out of its copy: both programs in turn, the middle of 41 turns each"
 rust = "rows cost OUT"
 blood = "parity_k1 cost OUT"
+# Time of ours : Rust's, the middle of 7 rounds [smallest, largest], 25 December, both in turn on one Boat machine with Wine 9. Rust's figure for plain rows and
+# keys has its encoder in it, which keeps and compares the rows that ours keeps in the unit.
+cost = """
+a touch, 1,000 / 20,000 / 200,000 objects    0.34 [0.28, 0.61]   0.59 [0.34, 0.87]   0.41 [0.35, 0.53]   no allocation
+a touch by eight threads at once             0.33 [0.18, 0.47]
+the list after 10,000 touches, the same      0.48 [0.39, 0.61]   0.46 [0.23, 0.62]   0.58 [0.43, 0.75]   1 allocation
+is it the same, the same                     0.48 [0.42, 0.53]   0.56 [0.33, 0.67]   0.55 [0.51, 1.41]   no allocation
+a look at 100 watches                        0.18 [0.12, 0.19]
+keep 40 bytes in a hook / read and let go    0.93 [0.66, 1.05]   0.39 [0.22, 0.44]                       none / 1
+15,000 plain rows: whole, unchanged, 150 changed, all changed       0.34, 0.61, 0.55, 0.26               13 to 26 allocations
+1,000 plain rows: whole, unchanged, 10 changed                      0.03, 0.08, 0.07                     9 to 12 allocations
+10,000 noted rows: unchanged, 100 changed, all changed              0.46, 0.54, 0.51                     0, 12, 26 allocations
+10 / 1,000 keys of 15,000                    0.02 / 0.69                                                 1 allocation
+a walk over 500 / 5,000 / 50,000 objects     0.97 [0.81, 1.31]   0.33 [0.23, 0.62]   0.38 [0.32, 0.77]   no allocation
+reading them out of the copy                 0.52, 0.50, 0.54                                            no allocation
+"""
 
 [[case]]
 kind = "scenarios"
@@ -50,5 +66,5 @@ blood = "python blood/parity/K1/run.py play HOST DLL OUT"
 
 [[case]]
 kind = "controls"
-what = "eight mechanisms of the four folders and of the hook times, each broken; the scenario named beforehand fails"
+what = "eight mechanisms of the four folders and of the hook times, each broken, and a hook that touches a watch without waiting at the gate; the scenario named beforehand fails"
 blood = "python blood/parity/K1/run.py controls"

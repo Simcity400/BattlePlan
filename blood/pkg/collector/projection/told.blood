@@ -19,6 +19,11 @@ namespace collector.projection
 @derive(Copy, Eq)
 pub struct Moment { pub branch: u64, pub hour: i32, pub unbroken_since: i32 }
 
+/// The capture at hand, for every reader: where the game and its world lie, the hour, the number of the look, and whether every table is due whatever
+/// the hour. K17 makes one, and the `Moment` of a table out of it and the `Stretch`.
+@derive(Copy)
+pub struct At { pub game: u64, pub world: u64, pub hour: i32, pub look: u32, pub is_forced: bool }
+
 /// The hours without a gap that the recording has of a branch, table by table. K17 keeps one and gives each reader the `Moment` of its table.
 pub struct Stretch { priv branch: u64, priv since: i32, priv tables: Vec<i32> }
 /// Begins with this hour. So does everything that was told before, which counts no more: after an hour that was lost, a world that was loaded
@@ -51,6 +56,9 @@ pub enum Told<R> {
     Partial { rows: Vec<R>, missing: u32 }
     Unavailable(str)
 }
+
+/// Whether the hour looked at the table, as the frame's marks say it. The time that its making took says nothing about it.
+pub fn Told.is_looked_at<R>(told: Told<R>) -> bool { !(told is .NotRead) }
 
 const DUPLICATE: str = "walker produced duplicate engine ids"
 const TOO_FEW: str = "walker row count exceeds allocated buffer"

@@ -22,10 +22,12 @@ ROOT = HERE.parents[2]
 sys.path[:0] = [str(HERE), str(HERE / "standin"), str(ROOT / "tools" / "blood"), str(ROOT / "tools" / "local")]
 import game
 import machine
+import pace
 import roles
 
 FLAVOURS = ("few", "ship", "rehearsal", "today")
 FIRST, OTHER = 61000000, 62000000
+ANY_DLL = Path(os.environ["SystemRoot"]) / "System32" / "version.dll"
 FOLDERS = ("common", "dlc", "dlc_metadata", "events", "gfx", "history", "integrated_dlc", "interface", "localisation", "map")
 
 
@@ -41,6 +43,8 @@ def prepare(work, clang):
     for flavour in FLAVOURS:
         (made / f"bin_{flavour}").mkdir(parents=True)
         shutil.copy(program, made / f"bin_{flavour}" / "battleplan-cli.exe")
+        shutil.copy(ANY_DLL, made / f"bin_{flavour}" / "collector.dll")
+    shutil.copy(ANY_DLL, place / "collector.dll")
     shutil.copy(program, made / "parity_z4.exe")
     (made / "hooks.def").write_text("", encoding="utf-8")
     for name in ("first.hoi4", "other.hoi4"):
@@ -71,12 +75,14 @@ class Played:
 
     script = HERE / "game.py"
 
-    def __init__(self, work, profiles, steps, *more, fault="", at=None, do=None):
+    def __init__(self, work, profiles, steps, *more, fault="", at=None, do=None, measures=False):
         out = work / "out"
         before = set(out.glob("run*"))
         env = {**os.environ, "STANDIN_PYTHON": sys.executable, "STANDIN_ROLES": str(HERE / "standin" / "roles.py"), "STANDIN_GAME": str(work / "game" / "hoi4.exe"), "STANDIN_FAULT": fault, "PYTHONDONTWRITEBYTECODE": "1"}
         command = [sys.executable, str(self.script), "run", "--out", str(out), "--game", str(work / "game" / "hoi4.exe"), "--save", str(work / "first.hoi4"), "--other-save", str(work / "other.hoi4"),
                    "--profiles", str(profiles), "--steps", steps, "--patience", "1", *more]
+        if measures:
+            command = [sys.executable, str(HERE / "pace.py"), *command[2:9], "--profiles", str(profiles), *more]
         self.saw_lock, seen, self.lines, end = machine.game_lock() is not None, 0, [], time.monotonic() + 900
         standin, self.by_people = roles.Standin(), 0
         with open(work / "said.txt", "wb") as said:
@@ -201,6 +207,27 @@ def played(fault):
     return case
 
 
+def missing(work, profiles):
+    program = work / "out" / "bin_today" / "battleplan-cli.exe"
+    program.rename(program.with_suffix(".gone"))
+    try:
+        run = Played(work, profiles, "B2,B7")
+        yield "a program that can't be started ends the run, which names it and the step", run.code == 1 and re.search(r"STOP battleplan-cli\.exe can't be started: .* \(in: B7\)", run.text) is not None and "== B7" in run.text, run
+    finally:
+        program.with_suffix(".gone").rename(program)
+
+
+def measured(work, profiles):
+    arms = ("none", "again", "ours", "today")
+    run = Played(work, profiles, "", "--arms", ",".join(arms), "--rounds", "3", "--hours", "24", "--uneven", "99", "--arrivals", "1", measures=True)
+    lines = pace.read(run.out / "pace.jsonl") if (run.out / "pace.jsonl").is_file() else []
+    yield "three rounds are measured with each arm in turn, and a recorder comes while the game runs", run.code == 0 and "Played to the end" in run.lines[-1] and [sum(one["arm"] == arm for one in lines) for arm in arms] == [3] * 4 and sum(" comes while the game runs: " in line for line in run.lines) == 3, run
+    yield "every stretch has its whole day, from one midnight to the next, and says how long an hour took", all(one["hours"] >= 24 and one["first"] % 24 == 0 and 5 < one["hour"] < 60 for one in lines), run
+    fresh = Played(work, profiles, "", "--arms", "none,again", "--rounds", "1", "--hours", "24", "--uneven", "99", "--arrivals", "0", "--fresh", measures=True)
+    lines = pace.read(fresh.out / "pace.jsonl") if (fresh.out / "pace.jsonl").is_file() else []
+    yield "with a game of its own each stretch has the same hours", fresh.code == 0 and fresh.text.count("PASS the save is loaded and paused") == 2 and len({one["first"] // 240 for one in lines}) == 1 and len(lines) == 2, fresh
+
+
 def silent(work, profiles):
     run = Played(work, profiles, "B8", fault="silent")
     yield "a trap that the status doesn't tell of fails B8", run.code == 1 and "FAIL so does the status" in run.text, run
@@ -321,7 +348,7 @@ def control(name, work, profiles):
     return f"{'PASS' if hit else 'FAIL'} control {name}: {broken}; {case.__name__} {'fails' if hit else 'does not notice'}: {failed}"
 
 
-CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "late": late, "observed": observed, "deaf": deaf, "stubborn": played("stubborn"), "forgotten": played("forgotten"), "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
+CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "late": late, "observed": observed, "deaf": deaf, "stubborn": played("stubborn"), "forgotten": played("forgotten"), "silent": silent, "missing": missing, "measured": measured, "other": other, "killed": killed, "limit": limit, "real": real}
 
 
 def main(words):

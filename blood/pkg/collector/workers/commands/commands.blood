@@ -3,7 +3,7 @@
 ///
 /// Ten places of the game are watched (hooks.def). At three of them there is a command or a session at hand; the others are where the game pauses,
 /// goes on or changes its speed, and there only the clock is looked at. `Commands.observe` runs in the hook: it notes what happened in a list
-/// with room made beforehand. The reader takes that list with `Commands.take` and `Drain.add` makes batches of it, one for each
+/// with room made beforehand. `take` and `end` (places.blood) hand that list to a thread of ours, and `Drain.add` makes batches of it, one for each
 /// world.
 ///
 /// **Losses.** An observation that fails is counted, and the stretch around it is told as incomplete. What it had noted by then is true and stays;
@@ -43,19 +43,33 @@ priv enum What {
 }
 priv struct Noted { order: u64, world: u64, qpc: u64, what: What }
 
-/// What was noted, and how far. The reader keeps one and lends it to `Commands.take` again and again.
-pub struct Taken { priv notes: Vec<Noted>, priv names: Vec<u8>, priv until: Until, priv capture: u64 }
+/// What was noted, and how far. Whoever takes keeps one and lends it to `take` again and again.
+pub struct Taken { priv notes: Vec<Noted>, priv names: Vec<u8>, priv until: Until, priv capture: u64, priv first_loss: Option<str>, priv room: Room }
 /// The last observation, and the losses up to then.
 @derive(Copy, Eq)
 priv struct Until { qpc: u64, world: u64, lost: u64, lost_at: u64 }
 priv const NEVER: Until = Until { qpc: 0, world: 0, lost: 0, lost_at: 0 }
-/// So many notes have room at first. When they run out one observation is lost, and the reader makes twice the room.
-priv const ROOM: u64 = 16_384
-priv const PLAYERS: u64 = 256
-priv const NAMES: u64 = 65_536
-pub fn Taken.new() -> Taken { Taken { notes: Vec.with_capacity(ROOM), names: Vec.with_capacity(NAMES), until: NEVER, capture: 0 } }
+/// How many notes, letters of names and players have room. The hook makes none: when it runs out, that observation and all that need more of it are lost until the next `take`, which
+/// brings twice as much. The fullest hour of the recordings we have holds 1,746 notes.
+@derive(Copy)
+priv struct Room { notes: u64, names: u64, players: u64 }
+priv const ROOM: Room = Room { notes: 16_384, names: 65_536, players: 256 }
+pub fn Taken.new() -> Taken { Taken { notes: Vec.with_capacity(ROOM.notes), names: Vec.with_capacity(ROOM.names), until: NEVER, capture: 0, first_loss: .None, room: ROOM } }
+/// Empties it, and makes the room that the observer asks for.
+fn Taken.prepare(mut taken: Taken, room: Room) {
+    taken.notes.clear()
+    taken.names.clear()
+    // The losses stay for the status, also when nobody observes any more.
+    taken.until = Until { lost: taken.until.lost, ..NEVER }
+    make_room(mut taken.notes, room.notes)
+    make_room(mut taken.names, room.names)
+    taken.room = room
+}
+/// For `status.json`: the losses up to the last `take`.
+@derive(Eq, std.Json)
+pub struct CommandStatus { lost: u64, first_loss: Option<str> }
+pub fn Taken.status(taken: Taken) -> CommandStatus { CommandStatus { lost: taken.until.lost, first_loss: taken.first_loss.clone() } }
 
-/// A `Root` keeps it. `take` is short, and the reader, which never runs below the game's threads, is the only one that a hook could wait for.
 pub struct Commands {
     module: u64
     tables: exe.commands.CommandTables
@@ -83,9 +97,9 @@ pub struct Commands {
 
     notes: Vec<Noted>
     names: Vec<u8>
-    note_room: u64 = ROOM
-    name_room: u64 = NAMES
-    player_room: u64 = PLAYERS
+    room: Room = ROOM
+    /// What the next `take` is to bring: `room`, or twice as much of what ran out.
+    wish: Room = ROOM
     until: Until = NEVER
     first_loss: Option<str> = .None
 }
@@ -115,18 +129,16 @@ pub fn Commands.new(tables: exe.commands.CommandTables, module: u64, now: u64) -
     if !is_used.all({ used => used }) { fail lost("player command classes name kinds this executable lacks") }
     if now == 0 { fail lost("command clock negative") }
     let buildings = engine.air.CommandBuildings.read()?
-    Commands { module, tables: tables.clone(), buildings: move buildings, kinds, catalog, capture: now, players: Vec.with_capacity(PLAYERS), next_players: Vec.with_capacity(PLAYERS), notes: Vec.with_capacity(ROOM), names: Vec.with_capacity(NAMES) }
+    Commands { module, tables: tables.clone(), buildings: move buildings, kinds, catalog, capture: now, players: Vec.with_capacity(ROOM.players), next_players: Vec.with_capacity(ROOM.players), notes: Vec.with_capacity(ROOM.notes), names: Vec.with_capacity(ROOM.names) }
 }
 /// The kinds, for the first packet of the recording.
 pub fn Commands.catalog(commands: Commands) -> Vec<record.records.CommandKind> { commands.catalog.clone() }
 
-/// For `status.json`.
-@derive(Eq, std.Json)
-pub struct CommandStatus { lost: u64, first_loss: Option<str> }
-pub fn Commands.status(commands: Commands) -> CommandStatus { CommandStatus { lost: commands.until.lost, first_loss: commands.first_loss.clone() } }
-
 priv fn Commands.note(mut commands: Commands, time: u64, move what: What) fails { engine.memory.Refused } {
-    if commands.notes.len() == commands.note_room { fail lost("command event allocation failed") }
+    if commands.notes.len() == commands.room.notes {
+        commands.wish.notes = commands.room.notes * 2
+        fail lost("command event allocation failed")
+    }
     commands.notes.push(Noted { order: commands.order, world: commands.world, qpc: time, what: move what })
 }
 
@@ -272,8 +284,8 @@ priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.
         let found = engine.air.CommandInputs.player_at(at)?
         if found.key < 0 { continue }
         if commands.next_players.any({ one => one.key == found.key }) { fail lost("duplicate command player key") }
-        if commands.next_players.len() == commands.player_room {
-            commands.player_room *= 2
+        if commands.next_players.len() == commands.room.players {
+            commands.wish.players = commands.room.players * 2
             fail lost("command player storage allocation failed")
         }
         let known = commands.players.find({ one => one.key == found.key })
@@ -298,9 +310,9 @@ priv fn Commands.name(mut commands: Commands, player: Player, text: Option<engin
     let name_length = if text is .Some(name) { name.length } else { 0 }
     let tag_length = if tag is .Some(country) { country.length } else { 0 }
     let start = commands.names.len()
-    // A name that has no room gets it for the next time, twice as much as there was: a length that is torn asks for no more.
-    if name_length > commands.name_room - start || tag_length > commands.name_room - start - name_length {
-        commands.name_room *= 2
+    // Twice as much as there was and no more, for a length may be torn.
+    if name_length > commands.room.names - start || tag_length > commands.room.names - start - name_length {
+        commands.wish.names = commands.room.names * 2
         fail lost("command player allocation failed")
     }
     if text is .Some(name) { name.push_onto(mut commands.names)? }
@@ -388,19 +400,20 @@ priv fn fitting(claim: Option<Claim>, control: record.records.ClockControl, chan
     .None
 }
 
-/// Hands over what was noted since the last time. Call it on the reader's thread only.
+/// What was noted since the last time, for whoever has the observer to himself. `take` in places.blood is the same for one that hooks use.
 pub fn Commands.take(mut commands: Commands, mut into: Taken) {
-    into.notes.clear()
-    into.names.clear()
-    // Whoever ran out of room gets twice as much, here and not in the hook.
-    if commands.notes.len() == commands.note_room { commands.note_room *= 2 }
-    make_room(mut into.notes, commands.note_room)
-    make_room(mut into.names, commands.name_room)
-    make_room(mut commands.players, commands.player_room)
-    make_room(mut commands.next_players, commands.player_room)
+    into.prepare(commands.wish)
+    commands.give(mut into)
+}
+/// Exchanges the lists for those of `into`, which are prepared. A hook may wait for this, so no memory is asked for, but once when more than 256 people play.
+fn Commands.give(mut commands: Commands, mut into: Taken) {
     std.mem.swap(mut commands.notes, mut into.notes)
     std.mem.swap(mut commands.names, mut into.names)
+    make_room(mut commands.players, into.room.players)
+    make_room(mut commands.next_players, into.room.players)
+    commands.room = into.room
     into.until = commands.until
     into.capture = commands.capture
+    into.first_loss = commands.first_loss.clone()
 }
 priv fn make_room<T>(mut list: Vec<T>, room: u64) { if list.cap() < room { list.reserve(room - list.len()) } }

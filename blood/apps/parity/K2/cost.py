@@ -1,9 +1,9 @@
-"""python3 cost.py RUST OURS ROUNDS : both programs in turn, thread time of each piece of work in ns, and the ratio ours : Rust."""
+"""python3 cost.py RUST OURS ROUNDS GAME : both programs in turn, thread time of each piece of work in ns, and the ratio ours : Rust."""
 import subprocess, sys
-rust, ours, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
+rust, ours, rounds, game = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 found = {}
 def run(who, program):
-    done = subprocess.run(["wine", program, "cost", "cost.case"], capture_output=True, text=True, errors="replace")
+    done = subprocess.run(["wine", program, "cost", "cost.case", game], capture_output=True, text=True, errors="replace")
     if done.returncode: sys.exit(f"{who}: {done.stderr[-1500:]}")
     for line in done.stderr.splitlines():
         words = line.split()

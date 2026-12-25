@@ -82,7 +82,7 @@ void Recorder::prepare(Lies lies) {
     static const uint8_t some[32] = {1, 2, 3};
     Bytes head;
     head.put(start); head.put(process); head.put(start); head.put(frequency);
-    head.put((uint8_t)lies.boundary); head.put((uint8_t)0);
+    head.put((uint8_t)lies.boundary); head.put(lies.mode);
     head.text("1.2.3.4"); head.digest(lies.game ? some : game.digest); head.put(game.size); head.digest(some);
     head.put((uint32_t)1); head.text("dlc001"); head.digest(some); head.put((uint8_t)1); head.text("abcd");
     head.put((uint32_t)1); head.text("2819901234"); head.text("A mod"); head.text("1.0"); head.digest(some);

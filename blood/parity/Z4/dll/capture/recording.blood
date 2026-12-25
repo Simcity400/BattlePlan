@@ -119,6 +119,12 @@ pub fn write(frame: [u8]) -> bool needs { collector.core.Win, collector.core.Cor
     told.is_ok()
 }
 
+/// The turns of the writer without an hour. The status counts them.
+pub fn between() -> bool needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+    let _ = collector.slots.Slot.TestgameTurns.add(1)
+    true
+}
+
 /// The last record: the hours no frame stands for, the events that came after the last frame, and whether the
 /// recording was called off (0) or had to stop.
 pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.core.Core, collector.slots.Native } {

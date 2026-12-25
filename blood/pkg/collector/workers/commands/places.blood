@@ -1,10 +1,41 @@
 namespace collector.workers.commands
 
-/// The observer, while a recording runs. K17 opens it with `Commands.new` before the hooks are placed; what `new` refuses keeps the family out, by name. The reader takes from it with
-/// `COMMANDS.with { mut commands => commands.take(mut taken) }`, and whoever ends the recording closes it once no hook can come any more.
-pub const COMMANDS: collector.slots.Root<Commands> = collector.slots.Root.at(.PlayerCommands)
+/// The observer, while a recording runs. Its own functions are for the hooks and for the three below. A trap in it is the end of the recording, and then nobody can use it any more.
+priv const COMMANDS: collector.slots.Root<Commands> = collector.slots.Root.at(.PlayerCommands)
 
-/// The game's threads wait for each other here, as two commands have to be noted one behind the other. World and time are asked for inside, so that
+/// Begins to observe. K17 calls it before the hooks are placed, with `Commands.new(tables.commands, module, ticks)?`: what `new` refuses keeps the family player_commands out, by
+/// name. The kinds of commands for the first packet are `Commands.catalog()`, asked before this. False when there is no room for it.
+pub fn open(move commands: Commands) -> bool needs { collector.slots.Native } {
+    collector.slots.Slot.PlayerCommandsEnded.store(0)
+    COMMANDS.open(move commands)
+}
+
+/// Hands over what was noted since the last time: `if take(mut taken) { for one in drain.add(taken) { .. } }`. False, with nothing in `taken`, when nobody observes.
+///
+/// Any thread of ours may take, one at a time, that never runs below the game's priority, for a hook may wait until two lists are exchanged. What was handed over is nowhere else: keep the
+/// batches until they are written, also when the frame of that hour is lost.
+///
+/// **When.** In `collector.capture.between`, that is, every five seconds on the writer's thread, also while the game is paused, as in Rust. Whoever takes at the hours only loses what the players did
+/// in a pause if the game crashes before it goes on.
+pub fn take(mut taken: Taken) -> bool needs { collector.slots.Native } {
+    let wish = COMMANDS.with { mut commands => commands.wish }
+    Taken.prepare(mut taken, wish ?? ROOM)
+    COMMANDS.with({ mut commands => Commands.give(mut commands, mut taken) }).is_some()
+}
+
+/// The last `take`, and the end of observing. Call it in `collector.capture.finish`, before the end of the recording is written: the hooks are out by then and no capture comes any more, so
+/// what the players did since the last hour is nowhere but here.
+///
+/// It traps when an observation has trapped before. The core asks `finish` a second time then, and this answers false, so that the recording still gets its end.
+pub fn end(mut taken: Taken) -> bool needs { collector.slots.Native } {
+    let is_first = collector.slots.Slot.PlayerCommandsEnded.swap(1) == 0
+    if !is_first { Taken.prepare(mut taken, ROOM) }
+    let has_taken = is_first && take(mut taken)
+    COMMANDS.close()
+    has_taken
+}
+
+/// The game's threads wait for each other here, for as long as one observation takes, as two commands have to be noted one behind the other. World and time are asked for inside, so that
 /// they never run backwards in the list.
 priv fn observe(seen: Seen) -> bool needs { collector.core.Hooked } {
     let _ = COMMANDS.with { mut commands =>

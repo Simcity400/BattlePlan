@@ -51,6 +51,7 @@ static struct { u64 ended, running, taken, reading, queued, settled, written, lo
 _Atomic(u32) core_hour_waits, core_world_waits;
 
 static u64 world = 1, captured_world, refused_world, worlds_unread;
+static _Atomic(u64) read_world;
 static void give_world_up(void) {
     worlds_unread += refused_world != 0;
     refused_world = 0;
@@ -93,10 +94,11 @@ void core_world_void(void) {
 }
 u32 core_world_unread(void) {
     AcquireSRWLockExclusive(&lock);
-    u32 unread = hours.open && world != captured_world;
+    u32 unread = hours.open && world != captured_world && world != atomic_load(&read_world);
     ReleaseSRWLockExclusive(&lock);
     return unread;
 }
+void core_world_is_read(void) { atomic_store(&read_world, world); }
 
 u32 core_hours_unread(void) {
     AcquireSRWLockExclusive(&lock);
@@ -192,12 +194,14 @@ void core_frame_settle(u32 answer, const Capture *capture) {
     Frame *frame = staged;
     staged = NULL;
     AcquireSRWLockExclusive(&lock);
-    int same = world == capture->world, told = same && answer == STAGED && frame && !atomic_load(&core_stopped), nothing = same && answer == NOTHING && capture->loaded;
+    int here = world == capture->world, same = here || atomic_load(&read_world) == capture->world;
+    int told = same && answer == STAGED && frame && !atomic_load(&core_stopped), nothing = same && answer == NOTHING && capture->loaded;
     hours.reading = 0;
+    atomic_store(&read_world, 0);
     if (told || nothing) {
-        captured_world = world;
-        refused_world = 0;
-    } else if (same && captured_world != world) {
+        captured_world = capture->world;
+        if (here) refused_world = 0;
+    } else if (here && captured_world != world) {
         if (capture->loaded) refused_world = world;
         atomic_store(&core_world_waits, hours.open);
     }
@@ -235,18 +239,31 @@ u32 core_append(const uint8_t *record, size_t length, u32 is_frame) {
 }
 extern u32 core_write(const uint8_t *bytes, size_t length);
 static u32 write_frame(void *frame) { return core_write(((Frame *)frame)->bytes, ((Frame *)frame)->length); }
+extern u32 core_between(void);
+static u32 between(void *unused) { (void)unused; return core_between(); }
+enum { TURN = 5000 };
+static DWORD left_of(u64 turn) {
+    u64 passed = GetTickCount64() - turn;
+    return passed < TURN ? (DWORD)(TURN - passed) : 0;
+}
 static DWORD WINAPI run_spool(void *unused) {
     (void)unused;
     int broken = 0;
     core_phase = P_SPOOL;
-    for (;;) {
+    for (u64 turn = GetTickCount64();;) {
+        if (!left_of(turn)) {
+            if (!broken && !atomic_load(&core_stopped)) core_answer(between, NULL, "writing the recording");
+            turn = GetTickCount64();
+        }
         AcquireSRWLockExclusive(&lock);
-        while (!first && !finishing) SleepConditionVariableSRW(&arrived, &lock, INFINITE, 0);
+        while (!first && !finishing && left_of(turn)) SleepConditionVariableSRW(&arrived, &lock, left_of(turn), 0);
         Frame *frame = first;
         if (frame && !(first = frame->next)) last = NULL;
         hours_in_hand = frame ? frame->hours : 0;
+        int is_over = !frame && finishing;
         ReleaseSRWLockExclusive(&lock);
-        if (!frame) return 0;
+        if (is_over) return 0;
+        if (!frame) continue;
         core_attempted_hour = frame->hour;
         broken = broken || !core_answer(write_frame, frame, "writing the recording");
         core_attempted_hour = NO_HOUR;

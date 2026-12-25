@@ -20,7 +20,7 @@ SCENARIOS = """times play crowded held unproved unreadable within overrun double
     straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after trap-escaped trap-read trap-held trap-locked-read trap-locked-hook
     trap-write trap-written trap-runtime trap-steps trap-for-good trap-hour trap-nested trap-nobody trap-standing trap-look throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked
     standing slow-writer lingering ending exit-inside refuse blocked quit-reading repeat kinds throw-call throw-table inside-table stray straggler-tail load load-unseen
-    load-while-reading refused-family busy-family files not-continued damaged-length cores exceptions look-only paused paused-held blind first-frame double-world last-hour
+    load-while-reading refused-family busy-family files between not-continued damaged-length cores exceptions look-only paused paused-held blind first-frame double-world last-hour
     backlog opens-first still-inside undone witness-hook witness-reading""".split()
 
 CALLBACKS = [
@@ -122,7 +122,7 @@ priv fn remember("""),
     ("        reader.forts = []\n", "        reader.forts = []\n        reader.looked = 0\n"),
     ("pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win,", "pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.timing.Marking, collector.core.Win,"),
     ("    collector.core.open_marks(STOCK_MARKS, rows.to_u64())?\n    collector.core.open_marks(FORT_MARKS, forts.to_u64())?\n", "    collector.testgame.STOCKS.open(rows.to_u64())?\n    collector.testgame.FORTS.open(forts.to_u64())?\n"),
-    ("Reader { world, stocks: [], forts: [] }", "Reader { world, stocks: [], forts: [], looked: 0 }"),
+    ("mode: session.start.mode, stocks: [], forts: [] }", "mode: session.start.mode, stocks: [], forts: [], looked: 0 }"),
     ("pub fn close() needs { collector.slots.Native } {\n    READER.close()\n", "pub fn close() needs { collector.slots.Native, collector.timing.Marking } {\n    collector.testgame.STOCKS.close()\n    collector.testgame.FORTS.close()\n    READER.close()\n"),
 ]
 
@@ -135,6 +135,8 @@ CONTROLS = {
     "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [
         (CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n"),
         (TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
+    "touches-while-looking": ("kinds", "no error is reported: passage: it touches a watch without waiting at the gate", [
+        ("pkg/collector/testgame/callbacks.blood", "pub fn passage_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {\n", "pub fn passage_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {\n    FORTS.touch_also(notice.call.arguments[0])\n")]),
     "overlaps-texts": ("play", "no error is reported", [(TEXTS, "FILLED(atomic_fetch_add(&page->state, need + ONE));", "FILLED(atomic_fetch_add(&page->state, need - 16 + ONE));")]),
     "counts-the-wait": ("times", "the wait is nobody's work", [(SHELLS, "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    time_ours(call);\n", "    time_ours(call);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n")]),
     "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "        time_original(&call); \\\n        call.result", "        call.result")]),

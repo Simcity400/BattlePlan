@@ -20,6 +20,7 @@ def start(program, *words):
     done = subprocess.run([*before, str(Path(program).resolve()), *map(str, words)], capture_output=True, text=True, errors="replace")
     if done.returncode:
         raise SystemExit(f"{program} {words[0]} ended with {done.returncode}: {(done.stderr or done.stdout)[-1500:]}")
+    return "".join(line for line in done.stderr.splitlines(True) if line.startswith("behind the gate"))
 
 
 def in_order(rows):
@@ -56,13 +57,17 @@ def level(left, right, stricter):
     return both
 
 
+# Two families of which ours loses something else, because K6 and K14 cut them otherwise (K2.toml, allowed).
+SETTLED = {"family portrait_changes ": "family portrait_changes CharacterPortraits", "family map_events MapEvents": "family map_events "}
+
+
 def judge(kind, asked):
     case, rust, ours = (asked.out / f"{kind}.{end}" for end in ("case", "rust", "ours"))
     if kind == "walk":
         words = [asked.game, asked.trace, asked.captures, asked.damaged, asked.rate]
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             for one in [pool.submit(start, asked.rust, kind, *words, rust), pool.submit(start, asked.ours, kind, *words, ours)]:
-                one.result()
+                print(one.result(), end="")
     else:
         game = [asked.game] if kind == "commands" else []
         size = {"made": [asked.seeds, asked.damaged, asked.rate], "owners": [asked.seeds, asked.steps], "balance": [asked.seeds, asked.steps], "commands": [asked.seeds, asked.steps], "roster": [asked.seeds], "facts": [asked.seeds]}[kind]
@@ -71,7 +76,7 @@ def judge(kind, asked):
     left, right = (one.read_text(encoding="utf-8", errors="replace").rstrip("\n").split("\n") for one in (rust, ours))
     if kind == "commands":
         left, right = in_order(left), in_order(right)
-    differ, shown, near, other_words = 0, 0, "", 0
+    differ, shown, near, other_words, settled = 0, 0, "", 0, 0
     counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
     stricter = []
     if kind in ("walk", "made"):
@@ -83,13 +88,15 @@ def judge(kind, asked):
         counts[plain(first)] = counts.get(plain(first), 0) + 1
         if one != other and kind == "made" and not near.endswith(".0") and " unavailable " in one and one.split(" unavailable ")[0] == other.split(" unavailable ")[0]:
             other_words += 1
+        elif one != other and SETTLED.get(one) == other:
+            settled += 1
         elif one != other:
             differ += 1
             if shown < asked.show:
                 shown += 1
                 print(f"{kind}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
     said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
-    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words, {len(stricter)} tables of them refused that Rust still reads" if other_words else ""))
+    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words, {len(stricter)} tables of them refused that Rust still reads" if other_words else "") + (f"; {settled} settled otherwise" if settled else ""))
     return differ + (left == [""])
 
 

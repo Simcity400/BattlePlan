@@ -14,11 +14,18 @@ __declspec(dllexport) u32 core_reached(u32 place) { return atomic_load(&places[p
 
 #pragma comment(linker, "/EXPORT:core_stopped,DATA")
 
-typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_ran_on; } Look;
+typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_ran_on, telling; } Look;
 __declspec(dllexport) void core_look(Look *out) {
     void core_callbacks(u64 *asked, u64 *run);
-    *out = (Look){core_own ? atomic_load(&core_own->inside) : 0, atomic_load(&core_gate), core_waiting(), atomic_load(&core_stopped), core_unread(), core_admitted(), 0, 0, GetThreadPriority(core_reader()), atomic_load(&reader_ran_on)};
+    *out = (Look){core_own ? atomic_load(&core_own->inside) : 0, atomic_load(&core_gate), core_waiting(), atomic_load(&core_stopped), core_unread(), core_admitted(), 0, 0, GetThreadPriority(core_reader()), atomic_load(&reader_ran_on), core_telling()};
     core_callbacks(&out->callbacks_asked, &out->callbacks_run);
+}
+
+static __declspec(thread) const char *asked;
+void core_asking(const char *what) { asked = what; }
+void core_touches(void) {
+    if (!core_own || core_phase == P_ACQUISITION || atomic_load(&core_own->inside) || !atomic_load(&core_watching)) return;
+    core_stop(FAILED, asked, "it touches a watch without waiting at the gate");
 }
 
 u32 core_reach(u32 place) {
