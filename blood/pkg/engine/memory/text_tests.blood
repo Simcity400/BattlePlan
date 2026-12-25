@@ -1,15 +1,24 @@
 namespace engine.memory
 
+/// Builds a text at `at` of an image that begins at the address `base`. Its bytes go to `heap`, or into the header when
+/// `heap` is 0.
+priv fn put_text(mut bytes: Vec<u8>, base: u64, at: u64, text: [u8], heap: u64) {
+    sys.bytes.copy(mut bytes[at..at + Text.STRIDE], made_text(base + at, if heap == 0 { 0 } else { base + heap }, text))
+    if heap != 0 { sys.bytes.copy(mut bytes[heap..heap + text.len()], text) }
+}
+priv fn put_word(mut header: [u8], at: u64, word: u64) { for i in 0u64..8 { header[at + i] = (word >> (i * 8)).to_u8() } }
+
 /// A text object at 0x1000 whose long text lies at 0x1100.
 priv fn text_image(text: [u8]) -> Vec<u8> {
-    let is_inline = text.len() <= 15
-    let bytes = Vec.zeroed_u8(if is_inline { 0x20 } else { 0x101 + text.len() })
-    let at: u64 = if is_inline { 0 } else { 0x100 }
-    sys.bytes.copy(mut bytes[at..at + text.len()], text)
-    if !is_inline { bytes.put_u64_le(0, 0x1100) }
-    bytes.put_u64_le(0x10, text.len())
-    bytes.put_u64_le(0x18, if is_inline { 15 } else { text.len() })
+    let is_short = text.len() <= Text.INLINE_CAPACITY
+    let bytes = Vec.zeroed_u8(if is_short { 0x20 } else { 0x101 + text.len() })
+    put_text(mut bytes, 0x1000, 0, text, if is_short { 0 } else { 0x100 })
     bytes
+}
+priv fn header_of(bytes: [u8]) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, bytes[..32])
+    header
 }
 priv fn why_of<T>(result: Result<T, Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
 
@@ -24,8 +33,8 @@ test "a text of any length is read whole, and a missing end refuses it" {
             else { assert why_of(try read_text_within(0x1000, 256)) == "string invalid or outside fixed buffer" }
         }
         let last = image.len() - 1
-        if length <= 15 { image[length] = 1 } else { image[last] = 1 }
-        // With 15 bytes the next byte is the length, which is then another one.
+        if length <= 15 { image[SHORT_AT + length] = 1 } else { image[last] = 1 }
+        // With 15 bytes the end of a short text may lie beside the length, which is then another one.
         if length != 15 && length != 0 { provide { Memory.Recorded(Image.at(0x1000, image.clone())) } {
             assert why_of(try read_text(0x1000)) == "string terminator unreadable or invalid"
             assert why_of(try TextAt.read(0x1000)) == "string terminator unreadable or invalid"
@@ -36,13 +45,8 @@ test "a text of any length is read whole, and a missing end refuses it" {
 test "only the bytes of a text are read" {
     // 0x1000 is a short text, 0x1020 one whose bytes lie at 0x1040, and nothing lies behind its end.
     let bytes = Vec.zeroed_u8(0x45)
-    sys.bytes.copy(mut bytes[..3], b"GER")
-    bytes.put_u64_le(0x10, 3)
-    bytes.put_u64_le(0x18, 15)
-    bytes.put_u64_le(0x20, 0x1040)
-    bytes.put_u64_le(0x30, 4)
-    bytes.put_u64_le(0x38, 31)
-    sys.bytes.copy(mut bytes[0x40..0x44], b"A\x00\xffB")
+    put_text(mut bytes, 0x1000, 0, b"GER", 0)
+    put_text(mut bytes, 0x1000, 0x20, b"A\x00\xffB", 0x40)
     provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
         assert read_text_within(0x1000, 3)? == b"GER" && (try read_text_within(0x1000, 2)).is_err()
         assert read_text(0x1020)? == b"A\x00\xffB"
@@ -63,9 +67,9 @@ test "only the bytes of a text are read" {
 
 test "a length that the game cannot mean is refused before anything is reserved for it" {
     let bytes = text_image(Vec.filled(40, 7u8))
-    for (length, capacity, why) in [(41u64, 40u64, "string layout invalid"), (3, 14, "string layout invalid"), (1 << 40, 1 << 41, "string terminator unreadable or invalid"), (std.u64.MAX, std.u64.MAX, "string terminator unreadable or invalid")] {
-        bytes.put_u64_le(0x10, length)
-        bytes.put_u64_le(0x18, capacity)
+    for (length, capacity, why) in [(41u64, 40u64, "string layout invalid"), (1 << 40, 1 << 41, "string terminator unreadable or invalid"), (std.u64.MAX, std.u64.MAX, "string terminator unreadable or invalid")] {
+        bytes.put_u64_le(Text.LENGTH.offset, length)
+        bytes.put_u64_le(Text.CAPACITY.offset, capacity)
         provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } { assert why_of(try read_text(0x1000)) == why }
     }
     let kept: Vec<u8> = [1, 2]
@@ -89,4 +93,28 @@ test "the ends of several texts are checked together" {
         let kept: Vec<u8> = [1]
         assert why_of(try Literal.push_all([text], mut kept)) == "character string bytes unreadable" && kept == [1]
     }
+}
+
+test "a text is found by a reader that does not know where its header was copied from" {
+    for length in [0u64, 3, 15, 16, 40] {
+        let text = Vec.filled(length, 7u8)
+        let image = text_image(text)
+        let header = header_of(image)
+        let .Some(place) = TextPlace.of(0, header) else { fail Refused { why: "no text" } }
+        let read: Vec<u8> = []
+        provide { Memory.Recorded(Image.at(0x1000, move image)) } {
+            if place.is_inline { read.push_bytes(place.held(header)[..place.length]) } else { push_bytes(place.source, place.length, mut read, "gone")? }
+        }
+        assert read == text
+    }
+}
+
+test "the limit of a text counts its length and what it has room for" {
+    let short = header_of(text_image(b"fifteen letters"))
+    let long = header_of(text_image(Vec.filled(40, 7u8)))
+    assert TextPlace.is_within(0x1000, short, 15) && !TextPlace.is_within(0x1000, short, 14)
+    assert TextPlace.is_within(0x1000, long, 40) && !TextPlace.is_within(0x1000, long, 39)
+    let empty = empty_text(0x1000)
+    let .Some(place) = TextPlace.of(0x1000, empty) else { fail Refused { why: "no text" } }
+    assert place.is_inline && place.length == 0 && place.held(empty)[0] == 0
 }

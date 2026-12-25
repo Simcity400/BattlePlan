@@ -86,14 +86,15 @@ pub fn OrderInstance.plan_field<T: engine.memory.Raw>(pointer: u64, offset: u64)
 /// Whether orders of this kind have names.
 priv fn is_named(order_type: i32) -> bool { order_type == OrderInstance.TYPE_MOVE || order_type == OrderInstance.TYPE_INVASION || order_type == OrderInstance.TYPE_PARADROP }
 
+priv const PLAN_TABLE: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0 }
 priv const PLAN_SHAPE: engine.memory.Shape<OrderInstance> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 0x40 }
-    engine.memory.Part { from: 0xa0, length: 8 }
-    engine.memory.Part { from: 0x118, length: 2 }
-    engine.memory.Part { from: 0x1e0, length: 0x40 }
-    engine.memory.Part { from: 0x244, length: 0x20 }
-    engine.memory.Part { from: 0x298, length: 2 }
-    engine.memory.Part { from: 0x370, length: 0x10 }
+    PLAN_TABLE.through(OrderInstance.OWNER.part())
+    SEGMENT_START.through(SEGMENT_END.part())
+    OrderInstance.MOVE_SPECIAL.through(WITHDRAW.part())
+    OrderInstance.PREDECESSOR_DATA.through(OrderInstance.ASSIGNED_MEMBER_DATA.span(engine.memory.List.HEADER))
+    OrderInstance.ID.through(FRONT_SECTION.part())
+    FALLBACK.through(IS_VIRTUAL.part())
+    HAS_CHILD.through(OWNER_OVERRIDE.part())
 ])
 
 /// Pushes the plan of every order that the census has met, by group and number.
@@ -159,7 +160,7 @@ priv fn hint_plan(orders: engine.memory.Gathered<OrderInstance>, row: u64) needs
     for offset in [OrderInstance.PREDECESSOR_DATA.offset, OrderInstance.SUCCESSOR_DATA.offset, OrderInstance.ASSIGNED_MEMBER_DATA.offset] {
         if orders.bytes(row, offset, 16) is .Some(header) && engine.memory.List.from_header(header, 8) is .Some(list) && list.count > 0 { engine.memory.Memory.hint(list.data, list.count.to_u64() * 8) }
     }
-    if orders.get(row, OrderInstance.TYPE) is .Some(order_type) && is_named(order_type) { engine.memory.Memory.hint(orders.object(row).address.wrapping_add(0x120), 0xc0) }
+    if orders.get(row, OrderInstance.TYPE) is .Some(order_type) && is_named(order_type) { engine.memory.Memory.hint(orders.object(row).address.wrapping_add(OrderInstance.NAME_STRINGS[1]), OrderInstance.NAME_STRINGS.len() * engine.memory.Text.STRIDE) }
 }
 
 /// A field of the copy, or of the order itself where the copy lacks it.
@@ -170,9 +171,8 @@ priv fn plan_list(orders: engine.memory.Gathered<OrderInstance>, row: u64, field
 }
 
 priv fn read_plan(orders: engine.memory.Gathered<OrderInstance>, i: u64, visit: OrderInstanceVisit, group: engine.army.OrdersGroupRoot, visits: [OrderInstanceVisit], nowhere: u64, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut hosts: AssignedSources) -> PlanRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let table: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0 }
     let other = "plan order identity mismatch"
-    if orders.read(i, table) != .Some(need(exe.sites.at(OrderInstance.VTABLE_RVA), other)?) { return refuse(other)? }
+    if orders.read(i, PLAN_TABLE) != .Some(need(exe.sites.at(OrderInstance.VTABLE_RVA), other)?) { return refuse(other)? }
     if plan_of(orders, i, OrderInstance.OWNER)? != group.pointer { return refuse(other)? }
     let front = plan_of(orders, i, FRONT_BINDING)?
     let override_at = plan_of(orders, i, OWNER_OVERRIDE)?
@@ -246,7 +246,9 @@ priv fn push_neighbours(list: engine.memory.List, owner: u64, visits: [OrderInst
     }?
 }
 
-priv const DIVISION_SHAPE: engine.memory.Shape<engine.army.Army> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x20 }])
+priv const DIVISION_TABLE: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: 0 }
+priv const DIVISION_HANDLE: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: engine.army.Unit.HANDLE.offset }
+priv const DIVISION_SHAPE: engine.memory.Shape<engine.army.Army> = engine.memory.Shape.new([DIVISION_TABLE.through(DIVISION_HANDLE.part())])
 
 /// Pushes the handles of the divisions that carry out an order. The list holds a part of each, not its start.
 priv fn push_assigned(list: engine.memory.List, mut assigned: Vec<u64>, mut hosts: AssignedSources) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -264,12 +266,10 @@ priv fn push_assigned(list: engine.memory.List, mut assigned: Vec<u64>, mut host
 }
 priv fn assigned_handle(units: engine.memory.Gathered<engine.army.Army>, row: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let other = "plan assigned division identity mismatch"
-    let table: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: 0 }
-    if units.read(row, table) != .Some(need(exe.sites.at(engine.army.Army.VTABLE_RVA), other)?) { return refuse(other)? }
+    if units.read(row, DIVISION_TABLE) != .Some(need(exe.sites.at(engine.army.Army.VTABLE_RVA), other)?) { return refuse(other)? }
     let second = need(units.read(row, engine.army.Army.SECONDARY_BASE), PLAN_LOST)?
     if second != need(exe.sites.at(engine.army.Army.SECONDARY_VTABLE_RVA), "module overflow")? { return refuse(other)? }
-    let field: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: engine.army.Unit.HANDLE.offset }
-    let handle = need(units.read(row, field), PLAN_LOST)?
+    let handle = need(units.read(row, DIVISION_HANDLE), PLAN_LOST)?
     if handle == 0 { return refuse("plan assigned division null handle")? }
     handle
 }

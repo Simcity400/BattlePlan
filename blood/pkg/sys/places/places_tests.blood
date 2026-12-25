@@ -45,6 +45,58 @@ test "a file takes another's place only when its contents are on the disk" {
     }
 }
 
+/// Whether a file can be had alone now.
+priv fn is_had_alone(path: str) -> bool needs { Native } {
+    let opened = try HeldFile.open_alone(path)
+    match move opened {
+        .Ok(held) => {
+            held.close()
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+test "only one at a time has a file alone, and nobody a link or a folder" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("places")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, link) = (std.path.join(folder.path(), "file"), std.path.join(folder.path(), "link"))
+        write(path, "1")?
+        let held = HeldFile.open_alone(path)?
+        let second = is_had_alone(path)
+        held.close()
+        assert !second && is_had_alone(path) && std.sys.Fs.read_text(path)? == "1"
+        if std.os.target() is .Windows { return }
+        std.sys.Fs.symlink(path, link)?
+        assert !is_had_alone(link) && !is_had_alone(folder.path())
+        // Whoever writes a recording holds the same lock.
+        let lock = Lock.wait(path, false)?
+        let beside_a_writer = is_had_alone(path)
+        lock.release()
+        assert !beside_a_writer && is_had_alone(path)
+    }
+}
+
+/// On Windows nobody can take the name away meanwhile.
+test "a held file is deleted only while its name still leads to it" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("places")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, other) = (std.path.join(folder.path(), "file"), std.path.join(folder.path(), "other"))
+        write(path, "1")?
+        write(other, "2")?
+        let held = HeldFile.open_alone(path)?
+        let placed = try replace(other, path)
+        let deleted = try held.delete(path)
+        assert placed.is_ok() && deleted.is_err() && std.sys.Fs.read_text(path)? == "2"
+        let again = HeldFile.open_alone(path)?
+        again.delete(path)?
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
 test "a lock keeps others out until it is released" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("places")?

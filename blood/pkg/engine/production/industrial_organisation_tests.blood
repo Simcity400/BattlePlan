@@ -167,9 +167,7 @@ priv const ORG_TRAITS: u64 = 0x1_2000
 priv const ORG_QUEUE: u64 = 0x1_3000
 priv fn detailed_organisation(length: u64) -> Works {
     let works = Works.new(0x1_0000, 0x3000 + length)
-    works.u64(ORG + DETAIL_UNLOCKED.offset, ORG_TRAITS)
-    works.words(ORG_TRAITS, [ORG_TRAITS, ORG_TRAITS, ORG_TRAITS])
-    works.u8(ORG_TRAITS + 0x19, 1)
+    for (at, word) in engine.memory.made_row(ORG + DETAIL_UNLOCKED.offset, ORG_TRAITS, []) { works.u64(at, word) }
     let variables = ORG + IndustrialOrganisationDetails.VARIABLES.offset
     works.table(variables, exe.Rva { at: 0x2853318 })
     works.u32(variables + engine.equipment.Variables.SEED.offset, 1)

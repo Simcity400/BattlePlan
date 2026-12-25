@@ -260,7 +260,7 @@ pub fn EquipmentDestruction.variant_amount(pool: u64, variant: u64) -> i64 needs
     let amount: i64 = 0
     for i in 0..entries.count.to_u64() {
         let entry = bytes[i * engine.equipment.EquipmentEntry.STRIDE..(i + 1) * engine.equipment.EquipmentEntry.STRIDE]
-        if held(entry, engine.equipment.EquipmentEntry.VARIANT) == variant { amount = summed(amount, held(entry, engine.equipment.EquipmentEntry.AMOUNT), "destruction variant quantity overflow")? }
+        if engine.memory.held(entry, engine.equipment.EquipmentEntry.VARIANT) == variant { amount = summed(amount, engine.memory.held(entry, engine.equipment.EquipmentEntry.AMOUNT), "destruction variant quantity overflow")? }
     }
     amount
 }
@@ -340,7 +340,12 @@ pub fn EquipmentDestruction.merge_reserves(survivor: u64) -> u64 needs { engine.
 @derive(Copy)
 priv struct DeliveryGroup { offset: u64, class: exe.Rva, deliveries_at: u64, pool_at: u64 }
 priv const ARMY_REQUESTS_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2a4bab0 }
-priv const REINFORCEMENTS: DeliveryGroup = DeliveryGroup { offset: 0x10, class: exe.Rva { at: 0x2a4b7f0 }, deliveries_at: 0x28, pool_at: 0x38 }
+priv const REINFORCEMENTS_AT: u64 = 0x10
+priv const REINFORCEMENT_DELIVERIES: u64 = 0x28
+priv const REINFORCEMENT_POOL: u64 = 0x38
+/// Where a group of either kind names its division.
+priv const GROUP_ARMY: u64 = 0x20
+priv const REINFORCEMENTS: DeliveryGroup = DeliveryGroup { offset: REINFORCEMENTS_AT, class: exe.Rva { at: 0x2a4b7f0 }, deliveries_at: REINFORCEMENT_DELIVERIES, pool_at: REINFORCEMENT_POOL }
 priv const UPGRADES: DeliveryGroup = DeliveryGroup {
     offset: engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset
     class: engine.parts.ArmyUpgradesRequests.VTABLE_RVA
@@ -357,7 +362,7 @@ pub fn EquipmentDestruction.canceled_delivery_pools(army: u64, include_upgrades:
     for group in [REINFORCEMENTS, UPGRADES] {
         if group.offset == UPGRADES.offset && !include_upgrades { continue }
         let child = plus(requests, group.offset, "merge requests child overflow")?
-        if destruction_value<u64>(child, 0)? != site(group.class, withheld)? || destruction_value<u64>(child, 0x20)? != army { return refused("merge delivery group identity mismatch")? }
+        if destruction_value<u64>(child, 0)? != site(group.class, withheld)? || destruction_value<u64>(child, GROUP_ARMY)? != army { return refused("merge delivery group identity mismatch")? }
         let unread = "merge deliveries array unreadable"
         let deliveries = list_at(child, group.deliveries_at, 8, "merge deliveries address overflow", unread)?
         for i in 0..deliveries.count {

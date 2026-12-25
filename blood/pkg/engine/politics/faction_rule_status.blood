@@ -8,7 +8,7 @@ pub struct FactionRuleStatus {}
 pub const FactionRuleStatus.STATUS: engine.memory.Field<engine.country.Faction, FactionRuleStatus> = engine.memory.Field { offset: 0x570 }
 priv const FactionRuleStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9bb58 }
 priv const FactionRuleStatus.OWNER: engine.memory.Field<FactionRuleStatus, u64> = engine.memory.Field { offset: 0x08 }
-priv const FactionRuleStatus.RULES: engine.memory.Field<FactionRuleStatus, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+const FactionRuleStatus.RULES: engine.memory.Field<FactionRuleStatus, engine.memory.List> = engine.memory.Field { offset: 0x58 }
 
 @derive(Copy)
 priv struct RuleDefinition {}

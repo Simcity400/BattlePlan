@@ -9,7 +9,7 @@ pub const RaidTarget.PROVINCE_ARM: engine.memory.Field<RaidTarget, u64> = engine
 pub const RaidTarget.STATE_ARM: engine.memory.Field<RaidTarget, u64> = engine.memory.Field { offset: 0x10 }
 priv const RaidTarget.LEADER_REFERENCE: engine.memory.Field<RaidTarget, u64> = engine.memory.Field { offset: 0x18 }
 pub const RaidTarget.LEADER_PROVINCE_ARM: engine.memory.Field<RaidTarget, u64> = engine.memory.Field { offset: 0x20 }
-priv const RAID_TARGET_BYTES: u64 = 0x28
+priv const RAID_TARGET_BYTES: u64 = RaidTarget.LEADER_PROVINCE_ARM.offset + 8
 
 @derive(Copy, Eq)
 pub struct RaidTargetRow {
@@ -38,8 +38,9 @@ pub fn RaidTarget.leader_captor(handle: u64) -> Option<Option<i32>> needs { engi
 }
 
 pub fn RaidTarget.read_row(address: u64) -> RaidTargetRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let arms: [u8; 0x28] = [0; 0x28]
-    if !engine.memory.read_bytes(address, mut arms) { fail engine.memory.Refused { why: "raid target scope unreadable" } }
+    let arms: [u8; 64] = [0; 64]
+    let raided: engine.memory.Object<RaidTarget> = engine.memory.Object { address }
+    if !raided.fill(RaidTarget.BUILDING.span(RAID_TARGET_BYTES), mut arms) { fail engine.memory.Refused { why: "raid target scope unreadable" } }
     raid_target_row(arms)?
 }
 

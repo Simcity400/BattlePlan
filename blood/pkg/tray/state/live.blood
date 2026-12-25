@@ -1,0 +1,118 @@
+/// What the collector's `status.json` and the game say of the campaign that is recorded.
+namespace tray.state
+
+struct Live {
+    campaign: Option<str> = .None
+    first_hour: Option<i32> = .None
+    hour: Option<i32> = .None
+    spool_bytes: Option<u64> = .None
+    problem: Option<Notice> = .None
+    build_warning: Option<str> = .None
+    behind: Option<u64> = .None
+}
+/// `value[first][then]`.
+priv fn below(value: std.json.Value, first: str, then: str) -> Option<view std.json.Value> from { value } { value.get_view(first)?.get_view(then) }
+priv fn text_below(value: std.json.Value, first: str, then: str) -> Option<str> { below(value, first, then)?.as_str() }
+/// An hour that counts only once an hour was recorded.
+priv fn hour_in(status: std.json.Value, key: str) -> Option<i32> {
+    if (game.json.u64_at(status, "hours") ?? 0) == 0 { return .None }
+    game.number.fit_i32(status.get_view(key)?.as_i64()?)
+}
+priv fn campaign_in(status: std.json.Value) -> Option<str> {
+    let campaign = game.json.text_at(status, "campaign")?
+    if record.witness.is_campaign_uuid(std.bytes.of_str(campaign)) { .Some(campaign) } else { .None }
+}
+priv fn problem_in(status: std.json.Value) -> Option<Notice> {
+    let details = ""
+    for key in ["error", "last_error", "warning"] {
+        let text = game.json.text_at(status, key) ?? ""
+        if !game.text.trim(text).is_empty() { details = text; break }
+    }
+    if game.json.bool_at(status, "capture_failed") == .Some(true) { return .Some(stopped_early(details)) }
+    let dropped = game.json.u64_at(status, "dropped_frames") ?? 0
+    if dropped == 0 { return .None }
+    .Some(dropped_hours(dropped, game.json.u64_at(status, "dropped_spool_stalled") ?? 0, details))
+}
+/// So many hours wait to be written, when that are more than usual.
+priv fn behind_in(status: std.json.Value) -> Option<u64> {
+    let frames = below(status, "acquisition_work", "frames")?
+    let in_flight = game.json.u64_at(frames, "in_flight")?
+    if in_flight > game.json.u64_at(frames, "steady")? { .Some(in_flight) } else { .None }
+}
+priv fn Live.told(status: std.json.Value) -> Live {
+    Live {
+        campaign: campaign_in(status), first_hour: hour_in(status, "first_hour"), hour: hour_in(status, "last_hour"), spool_bytes: game.json.u64_at(status, "spool_bytes")
+        problem: problem_in(status), build_warning: text_below(status, "build", "warning"), behind: behind_in(status)
+    }
+}
+/// The game's own word on what is loaded counts more than the collector's, which is up to two seconds old.
+fn Live.of(now: recorder.session.Progress) -> Live {
+    let live = if now.status is .Some(status) { Live.told(status) } else { Live {} }
+    let .Some(loaded) = now.loaded else { return live }
+    if live.campaign != .Some(loaded.at.campaign.clone()) {
+        live.campaign = .Some(loaded.at.campaign.clone())
+        live.first_hour = .None
+    }
+    live.hour = .Some(loaded.hour)
+    live
+}
+
+/// The campaign that is recorded now.
+pub fn campaign_of(now: recorder.session.Progress) -> Option<str> {
+    if now.loaded is .Some(loaded) { return .Some(loaded.at.campaign.clone()) }
+    if now.status is .Some(status) { campaign_in(status) } else { .None }
+}
+/// Under which names the flag of that campaign's country is looked for, the best first (`record.derive.names.flag_keys`). Nothing until the collector has told of the player.
+pub fn flag_keys_of(now: recorder.session.Progress) -> Option<Vec<str>> {
+    let .Some(status) = now.status else { return .None }
+    if now.loaded is .Some(loaded) { if campaign_in(status) != .Some(loaded.at.campaign.clone()) { return .None } }
+    let player = status.get_view("player")?
+    let _ = game.json.text_at(player, "tag")?
+    let keys = record.derive.names.flag_keys(game.json.text_at(player, "original"), game.json.text_at(player, "cosmetic")?, .Some(game.json.text_at(player, "group")?))
+    if keys.is_empty() { .None } else { .Some(keys) }
+}
+
+/// Which file a campaign had before this session. It is looked for once for each campaign, because that opens every recording of the folder. One for each `record`.
+pub struct EarlierFile { priv campaign: Option<str>, priv path: Option<str> }
+pub fn EarlierFile.nothing() -> EarlierFile { EarlierFile { campaign: .None, path: .None } }
+/// What was found for the campaign that was loaded when the recording began.
+pub fn EarlierFile.of(campaign: str, path: Option<str>) -> EarlierFile { EarlierFile { campaign: .Some(campaign.clone()), path: path.clone() } }
+/// The file of the campaign that is recorded now, for `Course.recording`. A look at one file; at the folder when the campaign is another.
+pub fn EarlierFile.now(mut earlier: EarlierFile, now: recorder.session.Progress) -> Option<FileNow> needs { record.file.Reading, sys.files.Native } {
+    let .Some(campaign) = campaign_of(now) else { return .None }
+    if earlier.campaign != .Some(campaign.clone()) {
+        let looked = try record.settings.recording_of(now.places.recordings, campaign)
+        earlier.path = if looked is .Ok(found) { found.clone() } else { .None }
+        earlier.campaign = .Some(campaign.clone())
+    }
+    let written = now.recordings.get_cloned(campaign)
+    let path: Option<str> = if written.is_some() { written } else { earlier.path.clone() }
+    let .Some(own) = path else { return .None }
+    .Some(FileNow { bytes: length_of(own), was_there: earlier.path.is_some(), path: own })
+}
+/// How long a file is, or nothing when it isn't there.
+pub fn length_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(found) { .Some(found.len) } else { .None }
+}
+
+/// What was left out, of the loads that had an hour in them.
+fn Omitted.of(omissions: [publish.session.Omission]) -> Option<Omitted> {
+    let (loads, hours): (u64, u64) = (0, 0)
+    let first: Option<publish.session.Refusal> = .None
+    let is_one = true
+    for own in omissions {
+        if own.hours == 0 { continue }
+        if loads == 0 { first = own.refusal } else if own.refusal != first { is_one = false }
+        loads += 1
+        hours = hours.saturating_add(own.hours)
+    }
+    if loads == 0 { return .None }
+    let reason: OmissionReason = match first {
+        .Some(.Off) => .Off
+        .Some(.Elsewhere) => .Elsewhere
+        .Some(.Settings) => .Settings
+        .None => .NotAdmitted
+    }
+    .Some(Omitted { loads, hours, reason: if is_one { .Some(reason) } else { .None } })
+}

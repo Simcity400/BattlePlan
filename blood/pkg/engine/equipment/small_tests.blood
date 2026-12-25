@@ -96,13 +96,14 @@ priv fn scientist_made() -> Made {
     made.half(visible + Conjunction.SOURCE.offset + 4, 17)
     made.byte(visible + Conjunction.HAS_SOURCE.offset, 1)
     made.half(0xe00, 1)
-    made.word(0xe08, 0x1000)
-    made.word(0xe10, 1)
-    made.word(0x1000, 0x1020)
-    made.word(0x1008, 0x1020)
-    made.word(0x1020, 0x1000)
-    made.word(0x1028, 0x1000)
-    made.word(0x1030, 0x1100)
+    let chain = 0xe00 + SOURCE_FILES_BLOCKS
+    let head = engine.memory.made_head(chain, 0x1000)
+    for (at, word) in engine.memory.made_chain(chain, 0x1000, 1) { made.word(at, word) }
+    for (at, link) in [(head, 0x1020u64), (0x1020, head)] {
+        made.word(at, link)
+        made.word(at + BLOCK_BEFORE, link)
+    }
+    made.word(0x1020 + BLOCK_AT, 0x1100)
     made.half(0x1100, 4)
     made.half(0x1104, 1)
     made.text(0x1108, "events/mod.txt")

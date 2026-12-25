@@ -4,16 +4,20 @@ namespace engine.equipment
 @derive(Copy)
 pub struct LastTargetInfo {}
 const LastTargetInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a168 }
+priv const LastTargetInfo.IS_CONVOY: engine.memory.Field<LastTargetInfo, u8> = engine.memory.Field { offset: 0x08 }
+priv const LastTargetInfo.GROUP_COUNT: engine.memory.Field<LastTargetInfo, i32> = engine.memory.Field { offset: 0x0c }
+/// The optional's own flag, behind the object.
+priv const LastTargetInfo.PRESENT: engine.memory.Field<LastTargetInfo, u8> = engine.memory.Field { offset: 0x10 }
 
 @derive(Copy, Eq, Default)
 pub struct LastTargetInfoRow { pub present: u8 = 0, pub is_convoy: u8 = 0, pub target_group_member_count: i32 = 0 }
 
 /// Reads nothing of an empty optional but its flag.
 pub fn LastTargetInfo.read(pointer: u64) -> LastTargetInfoRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let present = engine.ship.NavalCombatant.field<u8>(pointer, 0x10)?
+    let present = engine.ship.NavalCombatant.field<u8>(pointer, LastTargetInfo.PRESENT.offset)?
     if present == 0 { return LastTargetInfoRow {} }
     let table = engine.ship.NavalCombatant.field<u64>(pointer, 0)?
     if table != need(exe.sites.at(LastTargetInfo.VTABLE_RVA), "last-target module overflow")? { return refuse("last-target identity mismatch")? }
-    let is_convoy = engine.ship.NavalCombatant.field<u8>(pointer, 0x08)?
-    LastTargetInfoRow { present, is_convoy, target_group_member_count: engine.ship.NavalCombatant.field<i32>(pointer, 0x0c)? }
+    let is_convoy = engine.ship.NavalCombatant.field<u8>(pointer, LastTargetInfo.IS_CONVOY.offset)?
+    LastTargetInfoRow { present, is_convoy, target_group_member_count: engine.ship.NavalCombatant.field<i32>(pointer, LastTargetInfo.GROUP_COUNT.offset)? }
 }

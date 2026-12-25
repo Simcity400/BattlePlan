@@ -27,7 +27,7 @@ priv fn made_up() -> exe.elf.File fails { exe.Invalid } {
 }
 priv fn line_of(key: exe.Rva, at: u32, start: u32, end: u32) -> NativePlace { NativePlace { key: key.at.to_u32(), at, start, end } }
 priv fn sites_of(places: [NativePlace], missing: [(u32, Missing)]) -> NativeSites {
-    NativeSites { places: places.to_vec(), missing: missing.to_vec(), proven: Set.new(), unproven: Set.new(), is_known: true }
+    NativeSites { places: places.to_vec(), missing: missing.to_vec(), merged: [], proven: Set.new(), unproven: Set.new(), is_known: true }
 }
 
 test "a site of the native game answers under its Windows key, from each of its places" {
@@ -49,6 +49,15 @@ test "a site of the native game answers under its Windows key, from each of its 
     let summary = located.summary()
     assert summary.keys_verified == 2 && summary.functions == 4 && summary.functions_found == 3 && summary.code_withheld + summary.vtables_withheld + summary.data_withheld == KEY_COUNT - 2
     assert located.withheld().len() == KEY_COUNT - 2
+}
+test "a key that has become one with another answers with that one's place, and is heard as the other" {
+    let keys = code_keys(0, 3)
+    let sites = sites_of([line_of(keys[0], START, START, END)], [])
+    sites.merged = [(keys[1].at.to_u32(), keys[0].at.to_u32()), (keys[2].at.to_u32(), keys[1].at.to_u32() + 1)]
+    let located = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    let at = NATIVE_BASE + START.to_u64()
+    assert located.resolve(keys[1])? == at && located.code(keys[1])?.function == at && located.site_at(at) == .Some(keys[0])
+    assert located.classify(at, [keys[0], keys[1]])? == .Some(keys[0]) && located.find(keys[2]).is_none()
 }
 test "a key of which one place is missing is withheld whole" {
     let keys = code_keys(0, 1)

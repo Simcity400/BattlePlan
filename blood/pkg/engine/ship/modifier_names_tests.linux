@@ -1,0 +1,35 @@
+/// The map of the names of modifiers as the native Linux game builds it, with the names of `modifier_names_tests.blood`, and
+/// what holds only for that game.
+namespace engine.ship
+
+/// Where `put_names` puts the nodes.
+priv const NAMED: u64 = 0x1500
+
+/// Builds the map: each name is a word and the key of its modifier, in nodes of 0x20 bytes from `NAMED` on.
+priv fn put_names(mut made: MadeGame, names: [(u32, u32)]) {
+    let nodes = [NAMED + i * 0x20 for i in 0..names.len()]
+    let map = MODIFIER_NAMES.at
+    for (at, word) in engine.memory.made_hashed(map, 0, nodes) { if at < map { made.put_u64(at, word) } else { made.put_program(exe.Rva { at }, word) } }
+    for i in 0..names.len() {
+        let name = nodes[i] + engine.memory.HashedMap.PAYLOAD
+        made.put_u32(name + ModifierName.TOKEN.offset, names[i].0)
+        made.put_u32(name + ModifierName.KEY.offset, names[i].1)
+    }
+}
+
+test "names of modifiers: the map of the native game has as many nodes as it says" {
+    let made = MadeGame.new(0x2000)
+    put_names(mut made, [(1, 71), (2, 72)])
+    assert names_in(made) == .Ok([(1u32, 71u32), (2, 72)].to_vec())
+    let count = exe.Rva { at: engine.memory.made_hashed_count(MODIFIER_NAMES.at) }
+    for stated in [0u64, 1, 3] {
+        let broken = made.clone()
+        broken.put_program(count, stated)
+        assert is_refused(names_in(broken), BROKEN_NAMES)
+    }
+    made.put_u64(NAMED + 0x20, NAMED)
+    assert is_refused(names_in(made), BROKEN_NAMES)
+    made.put_u64(NAMED + 0x20, 0x9000)
+    made.put_program(count, 3)
+    assert is_refused(names_in(made), UNREADABLE_FIELD)
+}

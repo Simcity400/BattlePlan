@@ -1,0 +1,129 @@
+/// Made-up texts and maps as the Windows game builds them, for the tests of both games, and what holds only for that one.
+/// `library_tests.linux` has the same names for the native game.
+namespace engine.memory
+
+/// Where a short text lies in its header.
+priv const SHORT_AT: u64 = 0
+
+/// The header of a text at the address `at`. A short one lies in it when `heap` is 0. The bytes of any other lie at `heap`,
+/// where the caller puts them with a zero behind them.
+pub fn made_text(_at: u64, heap: u64, text: [u8]) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    if heap == 0 { sys.bytes.copy(mut header[SHORT_AT..SHORT_AT + text.len()], text) } else { put_word(mut header, Text.DATA.offset, heap) }
+    put_word(mut header, Text.LENGTH.offset, text.len())
+    put_word(mut header, Text.CAPACITY.offset, if heap == 0 { Text.INLINE_CAPACITY } else { std.num.max(text.len(), 31) })
+    header
+}
+
+/// Where the map of `put_map` lies in its image, and its head node.
+priv const MAP: u64 = 0x40
+priv const HEAD: u64 = 0x100
+/// What a side without a node holds.
+priv const NO_NODE: u64 = HEAD
+/// Builds a map of `count` nodes in an image that begins at the address 0. The links are for the caller to put.
+priv fn put_map(mut bytes: Vec<u8>, count: u64) {
+    bytes[HEAD + TreeNode.NIL.offset] = 1
+    bytes.put_u64_le(MAP, HEAD)
+    bytes.put_u64_le(MAP + 8, count)
+}
+
+test "a text of the Windows game is short when its capacity says so" {
+    let bytes = Vec.zeroed_u8(0x20)
+    put_text(mut bytes, 0x1000, 0, b"GER", 0)
+    let .Some(place) = TextPlace.of(0x1000, header_of(bytes)) else { fail Refused { why: "no text" } }
+    assert place == TextPlace { source: 0x1000, length: 3, is_inline: true }
+    let header = header_of(bytes)
+    assert place.held(header).len() == 16 && place.held(header)[..4] == b"GER\0" && heap_span(header).is_none()
+    for (length, capacity) in [(3u64, 14u64), (16, 15), (0, 0)] {
+        bytes.put_u64_le(Text.LENGTH.offset, length)
+        bytes.put_u64_le(Text.CAPACITY.offset, capacity)
+        assert TextPlace.of(0x1000, header_of(bytes)).is_none() && heap_span(header_of(bytes)).is_none()
+    }
+    bytes.put_u64_le(0, 0x5000)
+    bytes.put_u64_le(Text.LENGTH.offset, 7)
+    bytes.put_u64_le(Text.CAPACITY.offset, 31)
+    assert TextPlace.of(0x1000, header_of(bytes)) == .Some(TextPlace { source: 0x5000, length: 7, is_inline: false })
+    assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 8 })
+    let empty = empty_text(0x1000)
+    assert is_empty_text(0x1000, empty)
+    empty[15] = 1
+    assert !is_empty_text(0x1000, empty)
+}
+
+test "a map of the Windows game is told by its mark" {
+    let bytes = five_nodes()
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
+        assert tree == Tree { head: HEAD, count: 5 }
+        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, mark: 1 })
+        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, mark: 0 })
+        assert tree.words() == bytes[MAP..MAP + 16]
+    }
+    // Another node with the mark, a head without it, and one whose mark is no 1.
+    let foreign = five_nodes()
+    foreign[0x300 + TreeNode.NIL.offset] = 1
+    assert walked(foreign, 5) is .Err(.ForeignSentinel)
+    assert nodes_of(foreign).1 == "character role map child sentinel invalid"
+    bytes[HEAD + TreeNode.NIL.offset] = 0
+    assert walked(bytes, 5) is .Err(.InvalidHead) && nodes_of(bytes).1 == "character role map sentinel invalid"
+    bytes[HEAD + TreeNode.NIL.offset] = 3
+    assert walked(bytes, 5).is_ok() && nodes_of(bytes).1 == "character role map sentinel invalid"
+}
+
+test "a hash map of the Windows game has a head, and without one it is refused" {
+    let bytes = three_hashed()
+    let map: u64 = 0x40
+    for (head, why) in [(0u64, LinkError.NullLink), (0x9000, .UnreadableNode)] {
+        bytes.put_u64_le(map + 8, head)
+        provide { Memory.Recorded(Image.at(0, bytes.clone())) } { assert (try HashedMap.read(map)) is .Err(found) && found == why }
+    }
+    provide { Memory.Recorded(Image.at(0, move bytes)) } { assert (try HashedMap.read(0x9000)) is .Err(.UnreadableNode) }
+}
+
+test "a chain of the Windows game points at its head" {
+    let bytes = Vec.zeroed_u8(0x20)
+    bytes.put_u64_le(0x10, 0x5000)
+    bytes.put_u64_le(0x18, 2)
+    provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
+        assert Chain.read(0x1010) == .Some(Chain { head: 0x5000, count: 2 }) && Chain.read(0x1018).is_none()
+        assert Chain.head_at(0x1010) == .Some(0x5000) && read<u64>(0x1010 + Chain.COUNT_AT) == .Some(2)
+    }
+}
+
+/// Where the head of a chain or a sorted map at `list` lies, when `apart` has room for it.
+pub fn made_head(_list: u64, apart: u64) -> u64 { apart }
+
+/// The words of a sorted map at `map`, each with its address: the map, its head and the links of its nodes. `apart` has
+/// room for 32 bytes. `nodes` holds the nodes in rising order, each with the one above it, or with 0 for the root. What a
+/// node holds is for the caller to write behind these words.
+pub fn made_tree(map: u64, apart: u64, nodes: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let words = made_links(apart, apart, nodes)
+    words.push((map, apart))
+    words.push((map + Tree.COUNT_AT, nodes.len()))
+    // The colours, which nobody reads, and the mark that the head alone has.
+    words.push((apart + TreeNode.COLOR.offset, 0x100))
+    for (node, _) in nodes { words.push((node + TreeNode.COLOR.offset, 0)) }
+    words
+}
+/// The word that takes the head's mark away. The native game has no such mark, so it has none to take.
+pub fn made_unmarked(apart: u64) -> Option<(u64, u64)> { .Some((apart + TreeNode.COLOR.offset, 0)) }
+
+/// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
+pub fn made_chain(list: u64, apart: u64, count: u64) -> [(u64, u64); 2] { [(list, apart), (made_chain_count(list), count)] }
+pub fn made_chain_count(list: u64) -> u64 { list + 8 }
+
+/// The words of a hash map at `map` and of the links between its nodes, each with its address. `apart` has room for 16 bytes.
+/// What a node holds is for the caller to write, from `HashedMap.PAYLOAD` on.
+pub fn made_hashed(map: u64, apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
+    let words: Vec<(u64, u64)> = [(map + 8, apart), (made_hashed_count(map), nodes.len())]
+    let before = apart
+    for node in nodes {
+        words.push((before, node))
+        words.push((node + 8, before))
+        before = node
+    }
+    words.push((before, apart))
+    words.push((apart + 8, before))
+    words
+}
+pub fn made_hashed_count(map: u64) -> u64 { map + 16 }

@@ -40,8 +40,8 @@ priv fn World.image(world: World) -> engine.memory.Image {
     made.put_64(engine.world.GameState.SINGLETON_RVA.at, GAME)
     made.put_32(GAME + engine.world.GameState.CURRENT_HOUR.offset, world.hour.to_u32())
     // The frame of the function that adds up a day's costs: 3 so far.
-    made.put_64(FRAME + 0x358, DAILY_COST_RETURN.at)
-    made.put_64(FRAME - 0x38, 3)
+    made.put_64(FRAME + engine.events.PoliticsSites.DAILY_COST_CALLER_AT, DAILY_COST_RETURN.at)
+    made.put_64(FRAME - engine.events.PoliticsSites.DAILY_COST_BELOW, 3)
     put_name(mut made, DECISION + engine.events.Decision.TOKEN.offset, 0x74_6669_67)
     put_name(mut made, ABILITY + engine.land.Ability.TOKEN.offset, 0x6873_7570)
     made.put_64(PRICE, 300)

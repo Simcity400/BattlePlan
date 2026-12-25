@@ -123,15 +123,11 @@ priv fn border_world(is_active: u8, members: u64) -> Made {
     let made = sparse_states()
     made.put_u8(SPARSE[0] + State.DEMILITARIZED.offset, 255)
     made.put_u8(SPARSE[0] + State.DEMILITARIZED.offset + 1, is_active)
-    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_TREE.offset, 0x4000)
-    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_COUNT.offset, members)
     let space: Vec<u8> = Vec.zeroed_u8(0x3000)
     made.put_bytes(0x4000, space)
-    made.put_u8(0x4000 + engine.memory.TreeNode.NIL.offset, 1)
-    for link in 0..3u64 {
-        made.put_u64(0x4000 + link * 8, if members == 0 { 0x4000 } else { 0x4100 })
-        made.put_u64(0x4100 + link * 8, 0x4000)
-    }
+    let nodes = [0x4100u64]
+    for (at, word) in engine.memory.made_row(SPARSE[0] + State.BORDER_CONFLICT_TREE.offset, 0x4000, nodes[..std.num.min(members, 1)]) { made.put_u64(at, word) }
+    made.put_u64(SPARSE[0] + State.BORDER_CONFLICT_COUNT.offset, members)
     made.put_u64(0x4100 + engine.memory.TreeNode.PAYLOAD.offset, 0x4200)
     made.put_u64(0x4200, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
     for (from, side, country) in [(engine.army.LandCombat.ATTACKER.offset, 0x5000u64, std.i32.MIN), (engine.army.LandCombat.DEFENDER.offset, 0x6000, 0)] {

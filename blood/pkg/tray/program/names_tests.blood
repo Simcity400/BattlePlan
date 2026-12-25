@@ -1,0 +1,45 @@
+namespace tray.program
+
+priv fn a_key(user: str) -> NameKey { NameKey { listed: [], unsaved: .None, sessions: [], is_chosen: false, user: .Some(user.clone()), installation: "", settings: .None } }
+priv fn a_row(campaign: str, user: str) -> Asked { Asked { folder: "/r", campaign: campaign.clone(), session: "/r/sessions/1", key: a_key(user) } }
+
+test "a name is worked out once, and one that lacks something is asked for after a while" {
+    let names = Names {}
+    names.open()
+    assert names.sees(1, true)
+    let (first, begins) = names.take([a_row("a", "u")], .Some("u"), .None, 0)
+    assert first == [Option<str>.None] && begins
+    let .Some((generation, asked)) = names.next() else { assert false; return }
+    // While it is at it nobody asks again.
+    assert !names.take([a_row("a", "u")], .Some("u"), .None, 1).1 && names.next().is_none()
+    assert names.settle(generation, asked, [recorder.session.Named { name: .Some("GER"), retry: true }], 0)
+    assert names.take([a_row("a", "u")], .Some("u"), .None, 29 * SECOND) == ([Option<str>.Some("GER")], false)
+    // After half a minute again, then after a minute.
+    assert names.take([a_row("a", "u")], .Some("u"), .None, 30 * SECOND).1
+    let .Some((again, rows)) = names.next() else { assert false; return }
+    assert names.settle(again, rows, [recorder.session.Named { name: .Some("GER"), retry: true }], 30 * SECOND)
+    assert !names.take([a_row("a", "u")], .Some("u"), .None, 89 * SECOND).1 && names.take([a_row("a", "u")], .Some("u"), .None, 90 * SECOND).1
+}
+
+test "names of a list that was closed don't count" {
+    let names = Names {}
+    names.open()
+    assert names.sees(1, true)
+    let _ = names.take([a_row("a", "u")], .Some("u"), .None, 0)
+    let .Some((generation, asked)) = names.next() else { assert false; return }
+    names.close()
+    assert !names.settle(generation, asked, [recorder.session.Named { name: .Some("GER"), retry: false }], 0)
+    // Asked before the panel closed, heard after it.
+    assert !names.sees(1, true)
+    names.open()
+    assert names.sees(1, true) && !names.sees(0, true) && !names.sees(2, false) && !names.sees(2, true) && names.sees(3, true)
+}
+
+test "a flag is asked for once, and only the last one counts" {
+    let flags = FlagAsks {}
+    let one = FlagAsk { source: .Session("/s"), campaign: "a", keys: ["GER"] }
+    let other = FlagAsk { source: .Installed { start: 1, game: "/g", user: "/u" }, campaign: "a", keys: ["GER"] }
+    assert flags.ask(one) && !flags.ask(one) && flags.next() == .Some(one.clone()) && flags.next().is_none()
+    assert flags.ask(other) && !flags.settle(one, .None)
+    assert flags.settle(other, .Some(tray.state.FlagId { number: 7 })) && flags.known(other) == .Some(tray.state.FlagId { number: 7 }) && flags.known(one).is_none()
+}

@@ -1,0 +1,210 @@
+/// The recorder of the native Linux game, seen from BattlePlan: whether the user plays that game, and how its recorder is started. The recorder is a
+/// program of its own, because it has to start the game to be let into its memory, and because a trap must not end the app.
+///
+/// It is the Linux half of `recorder.session` in a program without a window. It answers `record ..` and the panel at the same name as the recorder
+/// at the Windows clock, `agent.channel.endpoint("recorder", [])`, with `tray.answers.serve`; so whoever has asked `Chosen.find` goes on as on Windows.
+/// The other game, the one for Windows under Proton, has `recorder.proton`, whose `Setup`, `Refused` and `System` serve here too.
+///
+/// Nothing here belongs in a frame.
+namespace recorder.native
+
+/// The recorder's program. It lies beside BattlePlan's, or in the folder that `BATTLEPLAN_RECORDER_DIR` names.
+pub const PROGRAM: str = "battleplan-linux-recorder"
+/// What the packages lay beside BattlePlan's program for the native game: the recorder, the library that it starts the game with, and the graphics library.
+/// The recorder draws nothing, but it is linked against that one through `tray` and doesn't start without it.
+pub const FILES: [str; 3] = [PROGRAM, publish.games.LIBRARY, "libwgpu_native.so"]
+
+/// Another folder with the two files, for tests and developers.
+priv const FILES_VARIABLE: str = "BATTLEPLAN_RECORDER_DIR"
+/// In BattlePlan's cache: a folder for each version of the two files.
+priv const FILES_FOLDER: str = "native"
+/// What it is called where something goes wrong with it.
+priv const WHO: str = "native Linux recorder"
+
+/// The native game that the user plays.
+@derive(Eq)
+pub struct Chosen { pub game: str, pub user: str }
+
+/// Looks which game the user plays: the chosen folder, or else the one that is found. `.None` when that is not the native one, or when a Proton
+/// prefix of the game is given by the environment: then `recorder.proton` has it. Refused with `recorder.unconfigured` when it is the native one and
+/// nobody knows the player's folder.
+///
+/// Some looks at files, as `publish.games.find_folders`: a library on a disk that sleeps takes seconds. Keep the answer until a folder is changed.
+///
+///     let reply = if recorder.native.Chosen.find(setup)? is .Some(_) { asked_over_its_pipe(request) } else { recorder.proton.record(command, flags, setup)? }
+pub fn Chosen.find(setup: recorder.proton.Setup) -> Option<Chosen> needs { publish.games.Searching } fails { recorder.proton.Refused } { chosen_by(setup, .None, .None)? }
+/// The same in the recorder's own program: what BattlePlan told it at the start, and what it finds. `user` is the player's folder in the shared folders,
+/// which comes first because it can change while the recorder runs. For `Control.launch`.
+///
+///     let .Some(own) = recorder.native.Chosen.told(shared.user, folders)? else { fail Fault.said("Steam has no native Hearts of Iron IV here.") }
+pub fn Chosen.told(user: Option<str>, folders: sys.process.Folders) -> Option<Chosen> needs { publish.games.Searching } fails { recorder.proton.Refused } {
+    let setup = recorder.proton.Setup.new(folders)
+    setup.game = recorder.session.chosen_game()
+    setup.user = if user.is_some() { user.clone() } else { recorder.session.chosen_user() }
+    chosen_by(setup, .None, .None)?
+}
+/// A variable that isn't empty.
+priv fn variable(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+/// `game_dir` and `user_dir` were asked for in so many words, so a folder without the native game is refused and not passed over.
+priv fn chosen_by(setup: recorder.proton.Setup, game_dir: Option<str>, user_dir: Option<str>) -> Option<Chosen> needs { publish.games.Searching } fails { recorder.proton.Refused } {
+    if !(std.os.target() is .Linux) { return .None }
+    if game_dir.is_none() && publish.games.prefix_given().is_some() { return .None }
+    let own = if game_dir.is_some() { game_dir.clone() } else { setup.game.clone() }
+    let player = if user_dir.is_some() { user_dir.clone() } else { setup.user.clone() }
+    let found = publish.games.Found.nothing()
+    // Searching can take seconds, so only for what nobody has chosen.
+    if own.is_none() || player.is_none() {
+        let config: Option<str> = if (try setup.folders.config()) is .Ok(folder) { .Some(folder.clone()) } else { .None }
+        found = publish.games.find_folders(config)
+    }
+    if own.is_none() { own = found.game.clone() }
+    let .Some(folder) = own else { return .None }
+    if !publish.games.is_native_game(folder) {
+        if game_dir.is_some() { fail recorder.proton.Refused { code: "recorder.refused", kind: .Unavailable, why: "No native hoi4 executable in $folder" } }
+        return .None
+    }
+    if player.is_none() {
+        // Beside the game for Windows the finder gives the player's folder in the prefix, where the native game doesn't look.
+        let is_in_prefix = if found.game is .Some(other) { publish.games.prefix_of(other).is_some() } else { false }
+        player = if is_in_prefix { (try publish.games.user_folder()).ok() } else { found.user.clone() }
+    }
+    let .Some(user) = player else { fail recorder.proton.unconfigured("Choose the native Linux game's user directory in BattlePlan's folder settings.") }
+    .Some(Chosen { game: folder, user })
+}
+
+/// What the recorder is started for.
+@derive(Copy, Eq)
+pub enum Errand {
+    /// To answer: the list of recordings, hours that wait, settings. It ends the sessions of recorders that stopped, and waits for `launch`.
+    Stand
+    /// The same, and to launch the game at once.
+    Launch { resumes: bool }
+}
+/// Its command line without the program: nothing, or `--launch`, or `--launch --continue-last-save`. Memory only.
+///
+///     assert Errand.read(errand.args())? == errand
+pub fn Errand.args(errand: Errand) -> Vec<str> {
+    match errand {
+        .Stand => []
+        .Launch { resumes } => if resumes { [LAUNCH, RESUMES] } else { [LAUNCH] }
+    }
+}
+priv const LAUNCH: str = "--launch"
+priv const RESUMES: str = "--continue-last-save"
+/// What a command line asks for, for the program's `main`, which has looked for `recorder.session.HELPER` and `dev` before. Refuses a word that it doesn't know.
+pub fn Errand.read(args: [str]) -> Errand fails { recorder.proton.Refused } {
+    if args.is_empty() { return .Stand }
+    if args[0] == LAUNCH && args.len() == 1 { return .Launch { resumes: false } }
+    if args[0] == LAUNCH && args.len() == 2 && args[1] == RESUMES { return .Launch { resumes: true } }
+    fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: "Use $PROGRAM [$LAUNCH [$RESUMES]], or $PROGRAM dev .." }
+}
+
+/// The recorder's program with these words, ready to be started. It and the library are laid into the cache first and run from there: an AppImage
+/// takes its files away when BattlePlan is closed, and the game would end with them.
+priv fn prepared(args: [str], setup: recorder.proton.Setup) -> recorder.proton.Launch needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    if !(std.os.target() is .Linux) { fail recorder.proton.unavailable("The native Linux recorder requires Linux.") }
+    let source = variable(FILES_VARIABLE) ?? ""
+    if source.is_empty() {
+        let own = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail recorder.proton.unavailable(recorder.proton.words(kind)) }
+        source = game.text.parent_path(own) ?? "/"
+    }
+    let cache = setup.own.cache() catch { sys.process.NoFolder { why } => fail recorder.proton.unavailable(why) }
+    let files = recorder.proton.lay_out_files(source, cache, FILES, FILES_FOLDER, WHO)?
+    recorder.proton.Launch { program: game.text.join_path(files, PROGRAM), args: args.to_vec(), set: [], unset: [] }
+}
+/// Tells the recorder which folders the user chose. What the environment says already stays.
+priv fn hand_over(mut launch: recorder.proton.Launch, setup: recorder.proton.Setup) needs { std.sys.Env } {
+    for (name, folder) in [(recorder.session.GAME_VARIABLE, setup.game.clone()), (recorder.session.USER_VARIABLE, setup.user.clone())] {
+        if variable(name).is_none() && folder is .Some(own) { launch.set.push((name.clone(), own.clone())) }
+    }
+}
+
+/// Starts the recorder as a program that outlives this one, with this one's variables, and does not wait until it answers. From `setup` it takes
+/// `own`, whose cache the two files are laid into, and the folders of the game and the player that the user chose. Milliseconds when the files lie there
+/// already, else a copy of both.
+///
+/// One recorder serves one person. A second one finds that out, passes its errand on to the first and ends, so this may be called without asking
+/// whether one runs. It ends by itself when its game has ended, all is saved and nobody has asked it anything for a minute.
+///
+///     recorder.native.start(.Launch { resumes: false }, setup)?          // then wait until its pipe answers, as for the recorder on Windows
+pub fn start(errand: Errand, setup: recorder.proton.Setup) needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    let launch = prepared(errand.args(), setup)?
+    hand_over(mut launch, setup)
+    recorder.proton.open_beside(launch, WHO)?
+}
+
+/// One of the tools `record`, `detach`, `refresh`, `finalize` and `oracle`, in the recorder's program on this console: the same form as `recorder.proton.dev`,
+/// which has the tool when this gives `.None`, because the game or the session is not the native one's. `args` are what stands behind the tool,
+/// and `here` is the folder that relative paths begin in.
+///
+/// `record` starts the game, for nobody else could record it, and takes `--game-dir DIR` and `--continue-last-save` besides. `detach` and `refresh` ask the
+/// recording that runs in the folder behind `--out`. Refused when a flag that takes a folder has none behind it, or stands there twice.
+///
+///     let answer = recorder.native.dev("record", ["--out", "run1", "--once"], "/home/a/captures", setup)? ?? recorder.proton.dev(tool, args, here, setup)?
+///
+/// What the tool prints goes to the console as it comes; its last line, the envelope, is given back and not printed. Waits for as long as the tool
+/// runs, which for `record` is the whole game. `oracle` asks nothing of a running game, so it is this recorder's on Linux whichever game is played, and
+/// relative paths in its arguments begin in this program's own folder.
+pub fn dev(tool: str, args: [str], here: str, setup: recorder.proton.Setup) -> Option<std.json.Value> needs { recorder.proton.System } fails { recorder.proton.Refused } {
+    if !(std.os.target() is .Linux) { return .None }
+    let words = whole_words(tool, args, here)?
+    if tool != "oracle" {
+        let .Some(output) = value_of(words, "--out") else { return .None }
+        let is_ours = match tool {
+            "record" => {
+                let .Some(own) = chosen_by(setup, value_of(words, "--game-dir"), value_of(words, "--user-dir"))? else { return .None }
+                for (flag, folder) in [("--game-dir", own.game.clone()), ("--user-dir", own.user.clone())] {
+                    if value_of(words, flag).is_some() { continue }
+                    words.push(flag.clone())
+                    words.push(folder.clone())
+                }
+                true
+            }
+            "finalize" => !words.is_empty() && is_native_session(words[0])
+            "detach" | "refresh" => is_recorded_natively(output)
+            _ => false
+        }
+        if !is_ours { return .None }
+    }
+    let told: Vec<str> = ["dev", tool.clone()]
+    told.append_cloned(words)
+    let launch = prepared(told, setup)?
+    hand_over(mut launch, setup)
+    .Some(recorder.proton.followed(launch, "dev $tool", WHO)?)
+}
+
+priv const FOLDER_FLAGS: [str; 4] = ["--out", "--game-dir", "--user-dir", "--cache-dir"]
+/// The words of a tool with whole paths in them, because the recorder may run in another folder. Each flag that takes a folder stands there once at
+/// the most, with one behind it.
+priv fn whole_words(tool: str, args: [str], here: str) -> Vec<str> fails { recorder.proton.Refused } {
+    for flag in FOLDER_FLAGS {
+        let places = [i for i in 0..args.len() if args[i] == flag]
+        if places.is_empty() { continue }
+        let behind = places[0] + 1
+        if places.len() > 1 || behind == args.len() || args[behind].is_empty() || args[behind].starts_with("--") {
+            fail recorder.proton.Refused { code: "args.invalid", kind: .Usage, why: "Use $flag once with a directory path." }
+        }
+    }
+    let words: Vec<str> = []
+    for i in 0..args.len() {
+        // `finalize` begins with the session's folder.
+        let is_folder = if i == 0 { tool == "finalize" && !args[0].starts_with("--") } else { FOLDER_FLAGS.any({ flag => flag == args[i - 1] }) }
+        words.push(if is_folder { game.text.join_path(here, args[i]) } else { args[i].clone() })
+    }
+    words
+}
+priv fn value_of(words: [str], flag: str) -> Option<str> {
+    for i in 1..words.len() { if words[i - 1] == flag { return .Some(words[i].clone()) } }
+    .None
+}
+/// Whether a session was recorded in the native game: only there the events are files.
+priv fn is_native_session(session: str) -> bool needs { std.sys.Fs } { names_files(recorder.session.path_in(session, recorder.session.CONFIGURATION)) }
+/// Whether the recording that runs in this folder is one of the native game.
+priv fn is_recorded_natively(output: str) -> bool needs { std.sys.Fs } { names_files(recorder.session.path_in(output, recorder.session.ACTIVE_FILE)) }
+priv fn names_files(path: str) -> bool needs { std.sys.Fs } {
+    let .Some(held) = recorder.session.read_status(path) else { return false }
+    if game.json.text_at(held, "detach_event") is .Some(name) { name.starts_with("/") } else { false }
+}

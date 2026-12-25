@@ -1,5 +1,9 @@
 namespace window.tray
 
+test "a program without an icon has no place for it" {
+    provide { window.win32.Win32 } { assert icon_area() is .None }
+}
+
 test "a program that has no icon hears no call" {
     provide { window.win32.Win32 } { assert !call_running("X7 has no such class", "X7 calls nobody") }
 }

@@ -14,6 +14,18 @@ pub shareable extern service Native {
     @target(os = "windows") fn console() -> u32 = "GetConsoleCP"
     @target(os = "windows") fn on_interrupt(handler: Option<std.ffi.CFn<fn(u32) -> i32>>, adds: i32) -> i32 = "SetConsoleCtrlHandler"
     @target(os = "windows") @c_symbol("recorder_interrupted") fn interrupted() -> std.ffi.CFn<fn(u32) -> i32>
+
+    // Linux, in native/linux/counters.c.
+    /// The same counter as the collector's (`sync_now` in collector/native/sync.h), in `LINUX_TICKS`. 0 when there is none.
+    @target(os = "linux") fn counter_ticks() -> u64 = "recorder_counter"
+    /// How long all processors rested, and how long they rested and worked. 0 when the system doesn't say.
+    @target(os = "linux") fn processors(@ptr mut times: [u64]) -> u32 = "recorder_processors"
+    /// From now on a wish that this program end is only noted: Ctrl+C, and what a closed console or a sign-out sends. Writing to somebody who is gone
+    /// fails from then on and doesn't end the program. The number of the refusal or 0.
+    @target(os = "linux") fn listen() -> u32 = "recorder_listen"
+    @target(os = "linux") fn heard() -> u32 = "recorder_heard"
+    /// From now on such a wish is passed over. The same for writing.
+    @target(os = "linux") fn stay() -> u32 = "recorder_stays"
 }
 
 /// For the files of a session.
@@ -28,8 +40,22 @@ pub bundle Helping = { Native, publish.games.Native, std.sys.SystemFs, std.sys.E
 const SECOND: u64 = 1_000_000_000
 const MILLISECOND: u64 = 1_000_000
 
+/// How the collector counts on Linux: in steps of 100 ns, as Windows does. Its hours and commands are stamped so, and a recording names this number beside them.
+priv const LINUX_TICKS: u64 = 10_000_000
+/// The ticks of the computer's counter in a second.
+fn counter_frequency() -> u64 needs { Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return LINUX_TICKS }
+    let ticks: i64 = 0
+    if std.os.target() is .Windows { let _ = Native.counter_frequency(mut ticks) }
+    if ticks <= 0 { fail failed("QueryPerformanceFrequency failed") }
+    ticks.to_u64()
+}
 /// The computer's counter now, if there is one.
 fn performance_counter() -> Option<u64> needs { Native } {
+    if std.os.target() is .Linux {
+        let now = Native.counter_ticks()
+        return if now == 0 { .None } else { .Some(now) }
+    }
     if !(std.os.target() is .Windows) { return .None }
     let ticks: i64 = 0
     if Native.counter(mut ticks) == 0 { .None } else { .Some(ticks.to_u64()) }
@@ -41,10 +67,14 @@ fn counter_seconds(start: Option<u64>, frequency: u64) -> Option<f64> needs { Na
     if frequency == 0 || now < began { .None } else { .Some((now - began).to_f64() / frequency.to_f64()) }
 }
 
-/// How long the processors rested, and how long they rested and worked.
+/// How long the processors rested, and how long they rested and worked, in the system's own steps.
 @derive(Copy)
 struct Load { idle: u64, total: u64 }
 fn system_load() -> Option<Load> needs { Native } {
+    if std.os.target() is .Linux {
+        let times: [u64; 2] = [0; 2]
+        return if Native.processors(mut times) == 0 { .None } else { .Some(Load { idle: times[0], total: times[1] }) }
+    }
     if !(std.os.target() is .Windows) { return .None }
     let (idle, kernel, user): (u64, u64, u64) = (0, 0, 0)
     if Native.system_times(mut idle, mut kernel, mut user) == 0 { return .None }
@@ -59,10 +89,14 @@ fn busy_since(before: Option<Load>) -> Option<f64> needs { Native } {
     .Some(100.0 * total.saturating_sub(idle).to_f64() / total.to_f64())
 }
 
-/// What a process has done so far: processor time, bytes read and bytes written.
+/// What a process has done so far: processor time, bytes read and bytes written. Only good for seeing that it is more than before.
 @derive(Copy, Eq)
 struct Activity { time: u64, read: u64, written: u64 }
-fn activity_of(process: publish.games.Process) -> Option<Activity> needs { Native } {
+fn activity_of(process: publish.games.Process) -> Option<Activity> needs { Native, publish.games.Native } {
+    if std.os.target() is .Linux {
+        let .Some(work) = process.work() else { return .None }
+        return .Some(Activity { time: work[0], read: work[1], written: work[2] })
+    }
     if !(std.os.target() is .Windows) { return .None }
     let (created, ended, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
     if Native.process_times(process.handle(), mut created, mut ended, mut kernel, mut user) == 0 { return .None }
