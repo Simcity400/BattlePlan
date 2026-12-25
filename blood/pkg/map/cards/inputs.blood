@@ -76,6 +76,21 @@ fn whole_define(defines: content.defines_values.Defines, group: str, name: str) 
 
 fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused } { present(links.slot(raw), "CountryLinks lacks $raw")? }
 
+/// The slot of a country, and 0 for the number 0, which needs no table (Rust: `table_access::country_slot`). A country without a link is refused: as slot 0 it would pass for the one
+/// that stands for nobody.
+fn linked_slot(frame: record.derive.Frame, country: u32) -> u32 fails { content.Refused } {
+    if country == 0 { return 0 }
+    let row: Option<record.tables.domains.world.CountryLinkRow> = told(try frame.find_available(country.to_u64()))?
+    if row is .Some(own) { return own.canonical_slot }
+    let stand: record.derive.Stand = if frame.table(.CountryLinks) is .Some(held) { held.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
+    fail refused(match stand {
+        .Complete => "country $country has no country links row"
+        .Truncated { missing } => "the country links table is truncated this hour ($missing rows not reached) and holds no row for country $country"
+        .Unavailable { reason } => "the country links table is unavailable this hour ($reason), so country $country is unresolved"
+        .NotRecorded { capture } => "the country links table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording, so country $country is unresolved"
+    })
+}
+
 /// The word that the game has for a token.
 fn token_word(frame: record.derive.Frame, token: u32) -> str fails { content.Refused } {
     if token == 0 { fail refused("token 0 stands for every key the lexer rejects") }

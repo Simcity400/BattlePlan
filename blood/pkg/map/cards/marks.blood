@@ -272,9 +272,8 @@ priv fn Desk.occupation_text(desk: Desk, state: u32, definition: content.politic
         let read = value_of(resistance.map, "StateResistance.map")?
         occupied = present(present(read, "StateResistance.map was unreadable when recorded")?.core_country, "occupation relation's occupied-country scope was not recorded")?
     }
-    desk.whole(.CountryLinks)?
-    let controller = desk.links().slot(place.controller) ?? 0
-    voice.occupation_modifier(desk, definition, occupation_scopes(controller, state, desk.links().slot(occupied) ?? 0, core), controller)?
+    let controller = linked_slot(desk.frame(), place.controller)?
+    voice.occupation_modifier(desk, definition, occupation_scopes(controller, state, linked_slot(desk.frame(), occupied)?, core), controller)?
 }
 /// Whom the modifier is told of: the holder and the country whose land it is, or the state, its holder and that country.
 fn occupation_scopes(controller: u32, state: u32, occupied: u32, core: bool) -> script.triggers.EventScopes {
