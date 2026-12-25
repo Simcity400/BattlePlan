@@ -85,7 +85,7 @@ fn readable_in(container: record.file.Container, column: record.file.ColumnDirec
                 let sections = container.sections(move extents, mut unpacker)
                 // Nobody looks at a row, so nothing is kept of what is heard.
                 let unseen = Looks { count: std.u32.MAX.to_u64(), named: Vec.filled(rows, false) }
-                let heard = hear(sections, column.kind, list, unseen, record.file.Plane.with_capacity(column.kind, 0))?
+                let heard = hear(sections, column.kind, list, std.i32.MAX, unseen, record.file.Plane.with_capacity(column.kind, 0))?
                 for at in 0..heard.spans.len() {
                     readable.go_on(heard.spans[at].0, heard.spans[at].1)
                     if heard.spans[at].1 < list.entries[at].last { is_damaged = true }
