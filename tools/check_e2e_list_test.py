@@ -81,6 +81,37 @@ class Tables(unittest.TestCase):
             self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [step]}, SCHEMA)), 1, step)
 
 
+class Fields(unittest.TestCase):
+    """Fields that are never there are found without a run."""
+
+    ANSWER = {"$defs": {"Time": {"type": "object", "properties": {"hour": {"type": "integer"}, "date": {"type": ["string", "null"]}}}},
+              "result": {"type": "object", "properties": {"open": {"type": "boolean"}, "rows": {"type": "array", "items": {"$ref": "#/$defs/Time"}}, "at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "free": {}}}}
+
+    def strays(self, *lines, **names):
+        reader = asks.shapes.Reader()
+        reader.names.update({"it": asks.shapes.answered(self.ANSWER["result"], self.ANSWER["$defs"]), **names})
+        found = []
+        for line in lines:
+            kept = asks.KEPT.match(line)
+            found += reader.line(kept[2] if kept else line, kept and kept[1])
+        return found
+
+    def test_what_a_reply_has_is_followed_and_what_it_never_has_is_named(self):
+        self.assertEqual(self.strays("it.rows[0].hour == 3 and it.at.date is None and it.free.anything.at_all", "[row.hour for row in it.rows if row.date]", "it.rows[-1]['hour']", "it.get('open')"), [])
+        for wrong in ("it.row is None", "it.at.hours == 1", "it.rows[0].hours", "[row.day for row in it.rows]", "it['shut']", "it.open.wide", "one(it.rows, hour=1).minute"):
+            self.assertEqual(len(self.strays(wrong)), 1, wrong)
+
+    def test_a_kept_value_keeps_its_fields_and_a_functions_own_names_are_left_alone(self):
+        self.assertEqual(len(self.strays("first = it.rows[0]", "first.minute")), 1)
+        self.assertEqual(self.strays("later = lambda seen: seen.whatever.it_has", "later(it)"), [])
+
+    def test_a_snapshot_is_known_by_its_own_fields(self):
+        seen = {"seen": asks.shapes.SEEN}
+        self.assertEqual(self.strays("seen.app.map.camera == 'Walk' and widget(seen, 1).semantics[0].name == ''", **seen), [])
+        self.assertEqual(len(self.strays("seen.app.map.camera.mode == 'Walk'", **seen)), 1)
+        self.assertEqual(len(self.strays("widget(seen, 1).titel is None", **seen)), 1)
+
+
 class Runs(unittest.TestCase):
     """The runner's own rules, on answers made up here."""
 
@@ -155,6 +186,35 @@ class Runs(unittest.TestCase):
             now.do_kept({"kept": "x", "is": {"a": 1, "b": f"{folder}/c"}})
             with self.assertRaisesRegex(asks.Wrong, "1 of 2 are not what they were, first a"):
                 now.do_kept({"kept": "x", "is": {"a": 2, "b": f"{folder}/c"}})
+
+
+class Around(unittest.TestCase):
+    """What stands around a program."""
+
+    def test_the_text_of_a_screen_is_read_without_what_moves_the_cursor(self):
+        import standin
+
+        self.assertEqual(standin.plain("\x1b[2J\x1b[1;1H<<begin 0>>\r\nbattle\x1b[3Cplan: unknown\x1b]0;title\x07 argument\x1b[?25h"), "<<begin0>>battleplan:unknownargument")
+
+    def test_a_recorder_that_refuses_is_heard(self):
+        import standin
+
+        class Asked:
+            def __init__(self):
+                self.said = b""
+
+            def taken(self, last):
+                import io
+
+                held = json.dumps({"command": "record stop"}).encode()
+                stream = io.BytesIO(len(held).to_bytes(4, "little") + held)
+                stream.write = lambda bytes_: setattr(self, "said", bytes_)
+                return stream, lambda: None
+
+        recorder = object.__new__(standin.Recorder)
+        recorder.pipe, recorder.version, recorder.answers, recorder.asked = Asked(), 3, {"record stop": {"refused": {"code": "recorder.notRecording"}}}, []
+        recorder.serve(1)
+        self.assertEqual(json.loads(recorder.pipe.said[4:]), {"schemaVersion": 3, "command": "record stop", "ok": False, "error": {"code": "recorder.notRecording"}})
 
 
 class Shown(unittest.TestCase):

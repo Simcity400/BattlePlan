@@ -10,7 +10,8 @@ the Rust app. This fails, by name, on
   a surface, fate or state that the head of the list doesn't have;
   a line that names a table which isn't there or doesn't name the test, and a table that names a test whose line points elsewhere;
   a table (blood/e2e/SURFACE/asks/CASE.json) or a script of pictures (blood/e2e/SURFACE/CASE.json) with a command, an argument, a
-  choice or a refusal that the command schema doesn't have, or an expression that can't be read;
+  choice or a refusal that the command schema doesn't have, an expression that can't be read, or a field that no answer and no
+  snapshot ever has (tools/blood/shapes.py);
   a widget view that no script shows.
 
 --left prints what is still to be written: the lines without a table, the surfaces without any script, and the stable commands,

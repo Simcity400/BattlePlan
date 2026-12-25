@@ -161,7 +161,7 @@ name = "e2e-list"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/app-shell/tests/**", "crates/app-agent/schema-v3.json", "blood/e2e/**", "tools/check-e2e-list.py", "tools/blood/asks.py"]
+inputs = ["crates/app-shell/tests/**", "crates/app-agent/schema-v3.json", "blood/e2e/**", "tools/check-e2e-list.py", "tools/blood/asks.py", "tools/blood/shapes.py", "tools/blood/shown.py"]
 command = ["{python}", "tools/check-e2e-list.py"]
 
 [[job]]
