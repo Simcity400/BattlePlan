@@ -247,8 +247,10 @@ fn MissionTables.implementation(mut tables: MissionTables, mission: engine.memor
     let table = need(exe.sites.at(MISSION_TABLES[index]), "operative mission vtable withheld")?
     if engine.memory.read<u64>(pointer) != .Some(table) { return refused("unsupported operative mission implementation vtable")? }
     if !tables.checked[index] {
-        let getter = need(exe.sites.at(COUNTRY_GETTER_RVA), "operative mission getter withheld")?
-        if engine.memory.read<u64>(table.wrapping_add(COUNTRY_GETTER_SLOT)) != .Some(getter) { return refused("unsupported operative mission country getter")? }
+        need(exe.sites.at(COUNTRY_GETTER_RVA), "operative mission getter withheld")?
+        // The native game has it twice, each time for some of the kinds.
+        let getter = engine.memory.read<u64>(table.wrapping_add(COUNTRY_GETTER_SLOT)) ?? 0
+        if exe.sites.which(getter, [COUNTRY_GETTER_RVA]).is_none() { return refused("unsupported operative mission country getter")? }
         tables.checked[index] = true
     }
     object(pointer)

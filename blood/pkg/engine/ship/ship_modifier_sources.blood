@@ -186,9 +186,10 @@ const ModifierName.KEY: engine.memory.Field<ModifierName, u32> = engine.memory.F
 priv struct WordTable { table: u64, maximum: u32 }
 priv fn WordTable.read() -> WordTable needs { engine.memory.Game } fails { engine.memory.Refused } {
     if naval(weapon_global(engine.equipment.PdxLexer.WRITER_FLAG_RVA)?, FIRST_HALF)? != 0 { fail engine.memory.Refused { why: "naval doctrine lexer writer active" } }
-    let witness: [u8; 64] = [0; 64]
-    naval_bytes(the<NavalObject>(engine.equipment.PdxLexer.witness_address()?), FIRST_WORD, mut witness)?
-    let _ = engine.equipment.PreparedWitness.from_header(witness)?
+    let witness: [u8; 80] = [0; 80]
+    let block = engine.equipment.LexerBlock.find()?
+    naval_bytes(the<NavalObject>(block.address), FIRST_WORD, mut witness[..block.length])?
+    let _ = block.witness(witness)?
     let maximum = naval(weapon_global(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA)?, FIRST_HALF)?
     WordTable { table: naval(weapon_global(engine.equipment.PdxLexer.TOKEN_NAMES_RVA)?, FIRST_WORD)?, maximum }
 }

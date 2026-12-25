@@ -13,7 +13,10 @@
 /// The memory is whatever `engine.memory.Memory` is at hand, so a made-up one will do.
 namespace collector.core
 
-/// The processor as the native game has it when it comes to a place, before the instruction there runs. By their names in that game.
+/// The processor as the native game has it when it comes to a place, before the instruction there runs. By their names in that game. Where a line says
+/// SAME, RESULT_FIRST or RESULT_IN_RAX it is as the function finds it that is hooked, so `stack` leads to the way back.
+///
+/// Its form is known to C, and `exe.linux.Term` names what stands here by its place in eights of bytes.
 @repr(C)
 @derive(Copy)
 pub struct Registers {
@@ -21,13 +24,32 @@ pub struct Registers {
     pub words: [u64; 16]
     /// RSP.
     pub stack: u64
+    /// What the function gave back in RAX, for a line that says RESULT_IN_RAX: the callback is told where this lies.
+    pub answer: u64
     /// The low eight bytes of XMM0 to XMM15.
     pub vectors: [u64; 16]
-    /// Where the program begins, as for the `exe.sites.Located` that the callback asks about its caller.
-    pub base: u64
+    /// What `Call.caller` says: the address behind the place if a call stands there, the way back if it is a function's entry, and otherwise the place.
+    /// Only who looks at the program knows which of them.
+    pub caller: u64
+    /// Where these registers lie in the memory that the callback reads. It may be told such an address (`&r15`, RESULT_IN_RAX), so a comparison lays a
+    /// copy of them there; in the game it is our frame.
+    pub kept_at: u64
 }
-pub fn Registers.none() -> Registers { sys.missing() }
-pub fn Registers.set(mut registers: Registers, which: Register, value: u64) { sys.missing() }
+pub fn Registers.none() -> Registers { Registers { words: [0; 16], stack: 0, answer: 0, vectors: [0; 16], caller: 0, kept_at: 0 } }
+pub fn Registers.set(mut registers: Registers, which: Register, value: u64) { registers.words[std.arena.Ordinal.index(which)] = value }
+
+/// What a term counts, by the numbers of `exe.linux.Term`.
+priv fn Registers.word(registers: Registers, which: u8) -> u64 {
+    if which < exe.linux.STACK { return registers.words[which.to_u64()] }
+    if which == exe.linux.STACK { return registers.stack }
+    if which == exe.linux.ANSWER { registers.answer } else { registers.vectors[(which - exe.linux.VECTORS).to_u64()] }
+}
+/// Where the copy of it lies.
+priv fn Registers.address_of(registers: Registers, which: u8) -> u64 {
+    // XMM0 follows `answer`, which is number 17.
+    let place = if which < exe.linux.VECTORS { which } else { which - exe.linux.VECTORS + exe.linux.ANSWER + 1 }
+    registers.kept_at.wrapping_add(place.to_u64() * 8)
+}
 
 /// An AT or an END of linux.def.
 @derive(Copy, Eq)
@@ -36,12 +58,20 @@ pub struct NativePlace {
     /// In 1.20.2.0.
     pub place: u32
     pub is_end: bool
-    /// Its number among the lines of all linux.def.
+    /// Its number for `exe.linux.line_at`.
     priv line: u32
 }
 /// The places of a hook, in the order of its lines. None at all for a hook without a line, whose family stays out, and for one with a NONE line, for
 /// which the hook named there speaks.
-pub fn native_places(hook: collector.timing.Hook) -> Vec<NativePlace> { sys.missing() }
+pub fn native_places(hook: collector.timing.Hook) -> Vec<NativePlace> {
+    let (first, end) = exe.linux.lines_of(exe.Rva { at: hook.site().to_u64() })
+    [native_place(hook, number) for number in first..end]
+}
+/// The place with this number for `exe.linux.line_at`, which is one of this hook.
+fn native_place(hook: collector.timing.Hook, number: u32) -> NativePlace {
+    let line = exe.linux.line_at(number)
+    NativePlace { hook, place: line.place, is_end: line.is_end, line: number }
+}
 
 /// What the callback of a hook gets.
 pub struct Arrival {
@@ -52,7 +82,10 @@ pub struct Arrival {
     pub stack: u64
 }
 /// For a callback that gets a `Notice`.
-pub fn Arrival.notice(move arrival: Arrival) -> Notice { sys.missing() }
+pub fn Arrival.notice(move arrival: Arrival) -> Notice {
+    let Arrival { call, registers, stack } = move arrival
+    Notice.made(move call, registers, stack)
+}
 
 pub enum Arrived {
     Here(Arrival)
@@ -62,8 +95,59 @@ pub enum Arrived {
     Unread
 }
 
-/// What the callback is called with when the game comes to this AT. `call.caller` is the address behind the place if a call stands there, the way back
-/// if it is a function's entry, and otherwise the place itself.
-pub fn NativePlace.arrive(place: NativePlace, registers: Registers) -> Arrived needs { engine.memory.Memory } { sys.missing() }
-/// What `NAME_after` is called with when the game comes to this END: the call that `before` had, with `result` filled in. False when that can't be read.
-pub fn NativePlace.finish(place: NativePlace, mut call: Call, registers: Registers) -> bool needs { engine.memory.Memory } { sys.missing() }
+/// What the callback is called with when the game comes to this AT.
+pub fn NativePlace.arrive(place: NativePlace, registers: Registers) -> Arrived needs { engine.memory.Memory } {
+    let line = exe.linux.line_at(place.line)
+    let arguments: [u64; 8] = [0; 8]
+    let named: [u64; 16] = [0; 16]
+    let left: u64 = 0
+    // The two sides of an IF are the first rows: what else the line names may not be there when the game came for another.
+    for number in line.first..line.first + line.givens {
+        let given = exe.linux.given_at(number)
+        if given.into == .Result { continue }
+        let .Some(value) = value_of(given, registers) else { return .Unread }
+        match given.into {
+            .Argument(which) => arguments[which.to_u64()] = value
+            .Register(which) => named[which.to_u64()] = value
+            .Left => left = value
+            .Right => if (left == value) != (line.only == .Equal) { return .ForAnother }
+            .Result => {}
+        }
+    }
+    let call = Call.made(place.hook, registers.caller, arguments)
+    call.stack = registers.stack
+    .Here(Arrival { call: move call, registers: named, stack: registers.stack })
+}
+/// What `NAME_after` is called with when the game comes to this END, or, for a place with SAME or one of its sisters, when the function has given
+/// back what is in `registers`: the call that `before` had, with `result` filled in. False when that can't be read.
+pub fn NativePlace.finish(place: NativePlace, mut call: Call, registers: Registers) -> bool needs { engine.memory.Memory } {
+    let line = exe.linux.line_at(place.line)
+    for number in line.first..line.first + line.givens {
+        let given = exe.linux.given_at(number)
+        if given.into != .Result { continue }
+        let .Some(value) = value_of(given, registers) else { return false }
+        call.result = value
+    }
+    true
+}
+
+/// A value of a line. 0 for one that can't be had, and `.None` if a word that it names can't be read. Whatever is added up wraps, as in the game's own
+/// instructions: a wrong address is one that can't be read.
+priv fn value_of(given: exe.linux.Given, registers: Registers) -> Option<u64> needs { engine.memory.Memory } {
+    let earlier: [u64; 4] = [0; 4]
+    let value: u64 = 0
+    for i in 0..given.terms {
+        let term = exe.linux.term_at(given.first + i)
+        value = if term.kind == .Copy { registers.address_of(term.first) } else {
+            let sum = part_of(registers, earlier, term.first, term.times).wrapping_add(part_of(registers, earlier, term.second, term.seconds)).wrapping_add(term.number.to_u64())
+            if term.kind == .Load { engine.memory.read<u64>(sum)? } else { sum }
+        }
+        earlier[i.to_u64()] = value
+    }
+    .Some(if given.is_short { value & std.u32.MAX.to_u64() } else { value })
+}
+priv fn part_of(registers: Registers, earlier: [u64; 4], which: u8, times: i8) -> u64 {
+    if which == exe.linux.NOBODY { return 0 }
+    let word = if which >= exe.linux.EARLIER { earlier[(which - exe.linux.EARLIER).to_u64()] } else { registers.word(which) }
+    word.wrapping_mul(times.to_i64().to_u64())
+}

@@ -19,7 +19,7 @@ priv fn finder_for(program: exe.program.Program, layout: Option<Layout>, natives
     let wanted: Set<(u32, u64)> = Set.new()
     for native in natives {
         if known_code(native) is .Some(code) { let _ = wanted.insert((code.len, code.hash)) }
-        for (data, len, hash, _, _) in KNOWN_USERS { if data == native { let _ = wanted.insert((len, hash)) } }
+        for (data, len, hash, _, _) in KNOWN_USERS { if data == block_of(native) { let _ = wanted.insert((len, hash)) } }
     }
     finder.starts = starts_of(program, wanted)
     finder
@@ -55,17 +55,23 @@ priv fn find_code(finder: Finder, program: exe.program.Program, native: u32) -> 
     let .Some(start) = finder.starts.lookup((code.len, code.hash)) else { return .Err(.Changed) }
     match start { .Ok(start) => .Ok(Found { at: start + code.offset, start, end: start + code.len }), .Err(why) => .Err(why) }
 }
+/// Where the block begins from which the code reaches this data: for most of it the data itself.
+priv fn block_of(native: u32) -> u32 {
+    for (data, block) in BLOCKS { if data == native { return block } }
+    native
+}
 /// Data has no form of its own: it lies where the code that uses it says, and all of that must agree.
 priv fn find_data(finder: Finder, program: exe.program.Program, native: u32) -> Result<Found, exe.sites.Missing> {
     if finder.layout is .Some(layout) { return .Ok(Found { at: layout.address(native), start: 0, end: 0 }) }
     let is_recorded = false
     let found: Option<u32> = .None
+    let block = block_of(native)
     for (data, len, hash, field, after) in KNOWN_USERS {
-        if data != native { continue }
+        if data != block { continue }
         is_recorded = true
         let .Some(.Ok(start)) = finder.starts.lookup((len, hash)) else { continue }
         let .Ok(distance) = try program.u32_at(start + field) else { continue }
-        let target = (start + after).to_i64() + distance.to_i32().to_i64()
+        let target = (start + after).to_i64() + distance.to_i32().to_i64() + (native - block).to_i64()
         if target < 0 || target > std.u32.MAX.to_i64() { return .Err(.Changed) }
         if found.is_some() && found != .Some(target.to_u32()) { return .Err(.Ambiguous) }
         found = .Some(target.to_u32())
