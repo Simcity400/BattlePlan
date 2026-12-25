@@ -1,0 +1,23 @@
+{
+ "about": "The map mode of the operatives for a country that has a network: Sweden's in the German Reich",
+ "recording": "long8",
+ "stack": "campaign",
+ "chance": {"why": "the wisps of a cloud round one way or the other by a step or two"},
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "click", "Header Country: Nationalist Spain (SPR)"],
+  ["app", "type", "Sweden"],
+  ["app", "key", "Enter"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "default"},
+  ["app", "map", "--mode", "operatives", "--timeout", "120"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "networks"},
+  ["app", "map", "--report"]
+ ]
+}

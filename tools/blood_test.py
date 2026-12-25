@@ -347,6 +347,20 @@ class Tool(Shared):
             with self.assertRaisesRegex(blood.Refused, f"collector/air/linux.def:{at}: "):
                 blood.join.join(packages)
 
+    def test_a_library_with_a_workspace_of_its_own_is_compiled_in_its_folder(self):
+        installed = blood.install(self.pin())
+        library = self.tree / "vendor" / "bgpu"
+        self.write(library / "pkg" / "core" / "core.blood")
+        self.write(self.tree / "pkg" / "collector" / "air" / "hooks.def", "no hook, which only the app's own commands refuse\n")
+        with mock.patch.object(tickets, "run", return_value=0) as run, contextlib.chdir(self.tree.parent):
+            self.assertEqual(blood.compiler("test", ["blood/vendor/bgpu/pkg/core"], tree=library), 0)
+        self.assertEqual(run.call_args.args[0], [str(installed / f"blood{blood.EXE}"), "test", "pkg/core"])
+        self.assertEqual(run.call_args.kwargs, {"cwd": library})
+        with mock.patch.dict(os.environ, {"BATTLEPLAN_BLOOD_BOAT": "elsewhere.py"}), mock.patch.object(blood.subprocess, "call", return_value=0) as call:
+            self.assertEqual(blood.compiler("check", [], tree=library), 0)
+        self.assertEqual((call.call_args.args[0][1:], call.call_args.kwargs["cwd"]), (["elsewhere.py", "check"], library))
+        self.assertIn("hooks.def:1: ", self.refusal("check"))
+
     def test_a_final_build_starts_from_an_empty_store_of_its_own(self):
         installed = blood.install(self.pin())
         self.write(self.tree / ".blood-fresh" / "journal")
@@ -446,7 +460,8 @@ class Tool(Shared):
         self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", FRESH="1"),
                                                    mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", FRESH="1"),
                                                    mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic")])
-        self.assertIn("--dev or --final", self.refusal("build", "k7.main", "--dev", "--final"))
+        for name in ("k7.main", "cli"):
+            self.assertIn("--dev or --final", self.refusal("build", name, "--dev", "--final"))
         wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",
                                   b"b:      \taddps\t%xmm1, %xmm2", b"e:      \tverr\t%ax") if blood.WIDE.search(line)]
         self.assertEqual(len(wide), 3)

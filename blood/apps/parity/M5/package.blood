@@ -1,0 +1,12 @@
+/// Our side of unit M5's comparison: land, water, sky, trees, snow and weather.
+Package {
+    name: "parity_m5"
+    entry: "parity_m5.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Clock, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

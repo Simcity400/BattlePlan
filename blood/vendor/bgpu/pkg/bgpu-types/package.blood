@@ -1,0 +1,6 @@
+/// `bgpu-types`: the types, constants and pure functions every layer of bgpu shares, ported from wgpu-types.
+Package {
+    name: "bgpu_types"
+    src: "."
+    caps: []
+}

@@ -1,0 +1,167 @@
+namespace record.spool
+
+priv const FIRST: i32 = 60_000
+priv const FOLDER: str = "/session"
+
+priv fn a_session() -> record.records.Session {
+    let identity = record.identity.Identity {
+        game_version: "1.20.2", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Unchecked
+    }
+    record.records.Session { id: 11, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }
+}
+
+priv fn a_branch(id: u64, first_hour: i32) -> record.records.BranchStart { record.records.BranchStart { id, session: 11, loaded_hour: .None, first_hour, parent: .Unknown, reason: .SessionStart } }
+
+priv fn a_witness(hour: i32) -> SpoolRecord { .Control(.ClockWitness { session: 11, qpc: hour.to_u64(), hour, load_signal: .Some(4) }) }
+
+priv fn a_frame(mut frames: record.frame.FrameWriter, branch: u64, hour: i32, restarts: bool) -> Sealed needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    clock.play_session_started_at = 77
+    let given = record.frame.HourGiven { branch, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
+    given.tables[0] = .Whole(.Clock([clock]))
+    let before = clock
+    before.hour = hour - 1
+    let after: Option<(u64, i32)> = if restarts { .None } else { frames.last() }
+    let made = frames.make(move given, after, { _, _ => .Ok(.None) }) { _, _, mut out => try record.rows.put_changes_from([clock], [before], mut out) }?
+    let sealed = Sealed.frame(mut made)?
+    frames.commit(made)?
+    sealed
+}
+
+priv fn a_writer() -> record.frame.FrameWriter {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    record.frame.FrameWriter.new(spooled)
+}
+
+/// Two segments: a session with some hours, and the same branch gone on with until the collector lets go.
+priv fn write_two(mut writer: SpoolWriter) needs { std.sys.Fs, codec.zstd.Library } fails { Failed, record.Invalid, record.frame.Refused } {
+    let frames = a_writer()
+    let context: Vec<Sealed> = [Sealed.record(.SessionStart(a_session()))?, Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(a_witness(FIRST))?]
+    context.push(a_frame(mut frames, 1, FIRST, false)?)
+    writer.start(context, true, 0)?
+    for hour in FIRST + 1..FIRST + 5 {
+        writer.append(Sealed.record(a_witness(hour))?, 1)?
+        writer.append(a_frame(mut frames, 1, hour, false)?, 1)?
+    }
+    writer.append(Sealed.record(.Gap(record.records.Gap { branch: 1, first_hour: FIRST + 5, last_hour: FIRST + 6, reason: "a reason" }))?, 1)?
+    writer.finish(2)?
+    writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 7, true)?], true, 3)?
+    writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .Some(FIRST + 7) }))?, 4)?
+    writer.finish(5)?
+}
+
+test "a spool reads back as it was written, and cut anywhere it keeps what stands before the cut" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.make_dir_all(FOLDER)?
+        let writer = SpoolWriter.new(FOLDER, 0)
+        defer writer.close()
+        assert writer.mark().is_none()
+        write_two(mut writer)?
+        let mark = writer.mark()
+        assert mark is .Some(last) && last.segment == 1 && last.frames == 6
+        let segments = recover_folder(FOLDER)?
+        assert segments.len() == 2 && segments[0].0 == 0 && segments[1].0 == 1
+        assert segments[0].1.damage.is_none() && segments[1].1.damage.is_none()
+        assert segments[0].1.found.len() == 13 && segments[1].1.found.len() == 3
+        assert segments[0].1.found[0] == .Record(.SessionStart(a_session())) && segments[0].1.found[2] == .Record(a_witness(FIRST))
+        assert segments[0].1.found[3] is .Frame(frame) && frame.head.hour == FIRST && frame.head.is_keyframe && frame.load_signal == .Some(77)
+        assert segments[0].1.found[11] is .Frame(frame) && frame.head.hour == FIRST + 4 && !frame.head.is_keyframe
+        let bytes = std.sys.Fs.read(std.path.join(FOLDER, "spool.0000.h4s"))?
+        assert segments[0].1.valid_bytes == bytes.len()
+        // Where each record begins, and how many stand before.
+        let starts: Vec<u64> = []
+        let at: u64 = 0
+        while next_place(bytes, at)? is .Some(place) {
+            starts.push(at)
+            at += HEADER_BYTES + place.length
+        }
+        for length in 0..bytes.len() {
+            if length % 7 != 0 && !starts.contains(length) { continue }
+            let cut = recover(bytes[..length])
+            let whole: u64 = 0
+            for i in 0..starts.len() { if (if i + 1 < starts.len() { starts[i + 1] } else { bytes.len() }) <= length { whole = i + 1 } }
+            assert cut.found.len() == whole && cut.found[..whole] == segments[0].1.found[..whole]
+            // Between two records nothing is missing that anybody could tell: the segment may still have been growing.
+            assert cut.damage.is_some() == !starts.contains(length)
+        }
+        // A wrong byte ends the segment there.
+        let wrong = bytes.clone()
+        wrong[starts[6] + 20] ^= 1
+        let damaged = recover(wrong)
+        assert damaged.found.len() == 6 && damaged.damage == .Some("segment byte ${starts[6]}: record CRC mismatch")
+    }
+}
+
+test "records out of order are refused" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.make_dir_all(FOLDER)?
+        let frames = a_writer()
+        let writer = SpoolWriter.new(FOLDER, 3)
+        defer writer.close()
+        assert (try writer.append(Sealed.record(a_witness(FIRST))?, 0)) is .Err(why) && why.text() == "no writable segment; restart with context and a keyframe"
+        assert (try writer.start([Sealed.record(a_witness(FIRST))?], false, 0)) is .Err(why) && why.text() == "segment does not begin with session or branch context"
+        assert (try writer.start([a_frame(mut frames, 1, FIRST, false)?], true, 0)) is .Err(why) && why.text() == "segment start needs closed output and valid context"
+        writer.start([Sealed.record(.SessionStart(a_session()))?], false, 0)?
+        assert std.sys.Fs.exists(std.path.join(FOLDER, "spool.0003.h4s"))?
+        assert (try writer.append(a_frame(mut frames, 1, FIRST + 1, false)?, 0)) is .Err(why) && why.text() == "frame lacks matching branch context"
+        assert (try writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "detach before initial keyframe"
+        assert (try writer.append(Sealed.record(.Control(.Detach { session: 12, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "record belongs to another session"
+        assert !writer.is_sync_due(4_999_999_999) && writer.is_sync_due(5_000_000_000) && !writer.is_sync_due(5_000_000_001)
+        // Nothing comes after the collector's last word.
+        writer.finish(0)?
+        writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 2, true)?], true, 0)?
+        writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)?
+        for late in [Sealed.record(a_witness(FIRST + 3))?, a_frame(mut frames, 1, FIRST + 3, false)?] {
+            assert (try writer.append(late, 0)) is .Err(why) && why.text() == "record after detach"
+        }
+    }
+}
+
+test "a file that is named like a segment and is none stops the reading" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        assert (try recover_folder("/nowhere")) is .Err(.File(error)) && error.kind == .NotFound
+        std.sys.Fs.make_dir_all(FOLDER)?
+        std.sys.Fs.write(std.path.join(FOLDER, "columnar.0.0.h4j"), [])?
+        std.sys.Fs.make_dir_all(std.path.join(FOLDER, "spool.7.h4s"))?
+        std.sys.Fs.write(std.path.join(FOLDER, "spool.00012.h4s"), [])?
+        std.sys.Fs.write(std.path.join(FOLDER, "spool.0003.h4s"), [])?
+        assert segment_files(FOLDER)? == [SegmentFile { number: 3, path: std.path.join(FOLDER, "spool.0003.h4s") }, SegmentFile { number: 12, path: std.path.join(FOLDER, "spool.00012.h4s") }]
+        for (name, why) in [("spool.12.h4s", "invalid spool segment name: spool.12.h4s"), ("spool.99999999999.h4s", "spool segment number exceeds u32: spool.99999999999.h4s"), ("spool.0012.h4s", "/session: duplicate spool segment number")] {
+            let path = std.path.join(FOLDER, name)
+            std.sys.Fs.write(path, [])?
+            assert (try segment_files(FOLDER)) is .Err(refused) && refused.text() == why
+            std.sys.Fs.remove(path)?
+        }
+    }
+}
+
+/// What another thread does to bring the open segment to the disk.
+priv fn sync_beside(writer: SpoolWriter) needs { std.sys.Fs } fails { Failed } {
+    let file = writer.file_to_sync()?
+    let synced = try std.sys.Fs.sync(file, .Ordered)
+    std.sys.Fs.close_quiet(move file)
+    if synced is .Err(error) { fail .File(error) }
+}
+
+test "a segment that the disk refused ends where it is, and the next one takes what follows" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.make_dir_all(FOLDER)?
+        let writer = SpoolWriter.new(FOLDER, 0)
+        defer writer.close()
+        assert (try sync_beside(writer)) is .Err(why) && why.text() == "no writable segment"
+        let gap = record.records.Gap { branch: 1, first_hour: FIRST, last_hour: FIRST + 1, reason: "a reason" }
+        let records: Vec<Sealed> = [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(.Gap(gap.clone()))?]
+        assert records[1].gap() == .Some(gap) && Sealed.record(a_witness(FIRST))?.gap().is_none()
+        writer.start(records, false, 0)?
+        sync_beside(writer)?
+        writer.sync_failed()
+        assert !writer.is_open() && (try writer.append(records[1], 0)).is_err()
+        writer.start(records, false, 0)?
+        writer.finish(0)?
+        let segments = recover_folder(FOLDER)?
+        assert segments.len() == 2 && segments[0].1.found.len() == 2 && segments[1].1.found == segments[0].1.found
+    }
+}

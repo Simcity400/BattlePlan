@@ -333,7 +333,6 @@ static void refused_alone() {
     check(v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0 && v.frames >= 39 && forts_carried == 0, "the forts are read whole at each of %zu hours, and are right: %zu old values", v.frames, v.stale);
     check(v.carried > 30, "the stocks are still carried (%zu)", v.carried);
     check(widened > 50 && told + widened == truth.works.size() - from, "the others still tell their %zu works; the %zu it would have told are missing", told, widened);
-    // The forts' table names a family for the scripted map of a mod, which has no hook here. In all other recordings nobody asks for it.
     game_missing[0] = 0;
     Recorder::Lies shows;
     shows.points = true;

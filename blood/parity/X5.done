@@ -76,4 +76,7 @@ catch_unwind of the old code
     fails with Fault.Panic, which becomes the app's own words "the Ogg Vorbis decoder failed on it". Reached by the cases.
     viewer-audio/src/system.rs:502, content-art/src/equipment_icon.rs:724 and :766, app-capture/src/lib.rs:206 call these decoders
     and belong to other units; the decoders answer them with a failure as a value.
-speed: not timed. Linux: not run.
+speed: see P1.done. Linux: not run.
+
+Since 25 December the readers of PNG and deflate, the LZ4 packer and the way zstd is compiled are P1's. What was compared then, and the wrong
+values in the new code, stand in P1.done; the kinds are the same, and `far` is new.

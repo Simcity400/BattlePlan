@@ -1,0 +1,350 @@
+/// One draw call for many things: what a pass reads from constant blocks that change with every draw, it reads here from rows in
+/// a buffer, by the number of the instance.
+///
+/// The buffers of a pass are bound once. Which row is the first of a draw stands in a small block of its own, `ROWS_BINDING`,
+/// whose place moves from draw to draw.
+namespace shade
+
+/// The block with the first rows: a number for each constant binding, at that binding's place, and one for the vertex stream.
+pub const ROWS_BINDING: u32 = 28
+pub const ROWS_BYTES: u64 = 128
+/// The place of the vertex stream's first row in that block.
+pub const STREAM_ROW: u32 = 28
+/// The vertex stream as whole words, and the first vertex of each instance in it.
+pub const STREAM_BINDING: u32 = 29
+pub const STREAM_BASE_BINDING: u32 = 30
+
+priv const ROW_VECTORS: u32 = 8
+
+const NOT_WRITTEN: u32 = 24
+const VERTEX_NUMBER: u32 = 42
+const INSTANCE_NUMBER: u32 = 43
+
+/// A constant block that is read by rows, and how many bytes lie from one row to the next.
+@derive(Copy, Eq)
+pub struct RowBlock {
+    pub binding: u32
+    pub stride: u32
+}
+
+/// The new variables that every access goes through.
+@derive(Copy)
+priv struct RowSource {
+    /// The number of the instance, as a value of the entry point.
+    instance: u32
+    /// The block with the first rows.
+    firsts: u32
+}
+
+/// One more than the highest location among a stage's inputs or outputs.
+fn Spirv.free_location(spirv: Spirv, storage: u32) -> u32 {
+    let most: u32 = 0
+    for global in spirv.globals() {
+        if global.storage != storage { continue }
+        if spirv.decorated(global.id, LOCATION) is .Some(location) { most = std.num.max(most, location.saturating_add(spirv.locations(global.ty))) }
+    }
+    most
+}
+
+/// How many locations a value of the type takes: one for a number or a vector, more for a list, a matrix and a struct.
+priv fn Spirv.locations(spirv: Spirv, ty: u32) -> u32 {
+    match spirv.made_by(ty) {
+        TYPE_ARRAY | TYPE_MATRIX => spirv.parts(ty).to_u32().saturating_mul(spirv.locations(spirv.part(ty, 0)))
+        TYPE_STRUCT => {
+            let sum: u32 = 0
+            for k in 0..spirv.parts(ty) { sum = sum.saturating_add(spirv.locations(spirv.part(ty, k))) }
+            sum
+        }
+        _ => 1
+    }
+}
+
+/// The input that holds a built-in number, the stage's own or a new one.
+priv fn Edit.built_in(mut edit: Edit, which: u32) -> u32 {
+    let whole = edit.whole_type()
+    for global in edit.from.globals() { if global.storage == IN_INPUT && edit.from.decorated(global.id, BUILT_IN) == .Some(which) { return global.id } }
+    let id = edit.variable(IN_INPUT, whole)
+    edit.decorate(id, BUILT_IN, [which])
+    id
+}
+
+/// A built-in number as a whole one. The compiler may have declared it with a sign.
+priv fn Edit.read_number(mut edit: Edit, variable: u32) -> u32 {
+    let whole = edit.whole_type()
+    let own = edit.from.maker(variable)
+    let ty = if own is .Some(i) { edit.from.pointee(edit.from.at(i)[1]) } else { whole }
+    let read = edit.make(LOAD, ty, [variable])
+    if ty == whole { read } else { edit.make(BITCAST, whole, [read]) }
+}
+
+/// The block with the first rows: an array of vectors, because that is how whole numbers lie in a constant block.
+priv fn Edit.rows_block(mut edit: Edit) -> u32 {
+    let whole = edit.whole_type()
+    let four = edit.vector(whole, 4)
+    let count = edit.whole(ROW_VECTORS)
+    let (array, block) = (edit.id(), edit.id())
+    put(mut edit.declared, TYPE_ARRAY, [array, four, count])
+    put(mut edit.declared, TYPE_STRUCT, [block, array])
+    edit.decorate(array, ARRAY_STRIDE, [16])
+    edit.decorate(block, IS_BLOCK, [])
+    put(mut edit.decorated, MEMBER_DECORATE, [block, 0, OFFSET, 0])
+    let id = edit.variable(IN_UNIFORM, block)
+    edit.decorate(id, SET, [0])
+    edit.decorate(id, BINDING, [ROWS_BINDING])
+    id
+}
+
+/// A buffer that is only read, of `part` after `part`, each `stride` bytes long.
+fn Edit.buffer(mut edit: Edit, part: u32, stride: u32, binding: u32) -> u32 {
+    let (list, block) = (edit.id(), edit.id())
+    put(mut edit.declared, TYPE_RUNTIME_ARRAY, [list, part])
+    put(mut edit.declared, TYPE_STRUCT, [block, list])
+    edit.decorate(list, ARRAY_STRIDE, [stride])
+    edit.decorate(block, IS_BUFFER_BLOCK, [])
+    put(mut edit.decorated, MEMBER_DECORATE, [block, 0, OFFSET, 0])
+    let id = edit.variable(IN_UNIFORM, block)
+    edit.decorate(id, SET, [0])
+    edit.decorate(id, BINDING, [binding])
+    edit.decorate(id, NOT_WRITTEN, [])
+    id
+}
+
+/// The row that an instance reads of the block or stream at `place`.
+priv fn Edit.row(mut edit: Edit, source: RowSource, place: u32) -> u32 {
+    let whole = edit.whole_type()
+    let pointer = edit.pointer(IN_UNIFORM, whole)
+    let (zero, vector, component) = (edit.whole(0), edit.whole(place / 4), edit.whole(place % 4))
+    let at = edit.make(CHAIN, pointer, [source.firsts, zero, vector, component])
+    let first = edit.make(LOAD, whole, [at])
+    edit.make(ADD_WHOLE, whole, [first, source.instance])
+}
+
+/// Has every access to the constant block `block` go to a row of a buffer. `row` is that row's number.
+fn Edit.by_rows(mut edit: Edit, block: Global, binding: u32, stride: u32, row: u32) fails { ShaderFault } {
+    // The type stays the same one, only that it is a part of a buffer now and no block by itself.
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        let opcode = words[0] & 0xffff
+        if opcode == DECORATE && (words[1] == block.id || words[1] == block.ty && words[2] == IS_BLOCK) { edit.changed.insert(i, []) }
+        if opcode == VARIABLE && words[2] == block.id { edit.changed.insert(i, []) }
+        if opcode == NAME && words[1] == block.id { edit.changed.insert(i, []) }
+    }
+    let buffer = edit.buffer(block.ty, stride, binding)
+    let zero = edit.whole(0)
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        let opcode = words[0] & 0xffff
+        if (opcode == CHAIN || opcode == CHAIN_IN_BOUNDS) && words[3] == block.id {
+            let operands = [words[1], words[2], buffer, zero, row].to_vec()
+            for step in words.view_of()[4..] { operands.push(step) }
+            put(mut edit.code, CHAIN, operands)
+            edit.keep(i)
+        } else if opcode == LOAD && words[3] == block.id {
+            let pointer = edit.pointer(IN_UNIFORM, block.ty)
+            let at = edit.make(CHAIN, pointer, [buffer, zero, row])
+            put(mut edit.code, LOAD, [words[1], words[2], at])
+            edit.keep(i)
+        } else if opcode != NAME && opcode != ENTRY_POINT && opcode != DECORATE && opcode != VARIABLE && edit.from.reads(i, block.id) {
+            fail ShaderFault { why: "a constant block is handed on whole, so it can't be read by rows" }
+        }
+    }
+}
+
+fn Spirv.reads(spirv: Spirv, i: u64, id: u32) -> bool {
+    let found = false
+    spirv.each_read(i) { read => if read == id { found = true } }
+    found
+}
+
+/// How an attribute of a vertex stream lies in its words: the kind of its numbers, how many there are and the bits of each.
+priv fn layout_of(format: wgpu.VertexFormat) -> Option<(NumberKind, u32, u32)> {
+    match format {
+        .Sint16x2 => .Some((.Signed, 2, 16))
+        .Sint16x4 => .Some((.Signed, 4, 16))
+        .Uint16x2 => .Some((.Unsigned, 2, 16))
+        .Uint16x4 => .Some((.Unsigned, 4, 16))
+        .Sint32 => .Some((.Signed, 1, 32))
+        .Sint32x2 => .Some((.Signed, 2, 32))
+        .Sint32x3 => .Some((.Signed, 3, 32))
+        .Sint32x4 => .Some((.Signed, 4, 32))
+        .Uint32 => .Some((.Unsigned, 1, 32))
+        .Uint32x2 => .Some((.Unsigned, 2, 32))
+        .Uint32x3 => .Some((.Unsigned, 3, 32))
+        .Uint32x4 => .Some((.Unsigned, 4, 32))
+        .Float32 => .Some((.Real, 1, 32))
+        .Float32x2 => .Some((.Real, 2, 32))
+        .Float32x3 => .Some((.Real, 3, 32))
+        .Float32x4 => .Some((.Real, 4, 32))
+        _ => .None
+    }
+}
+
+/// One number of a vertex, from the words of its stream.
+priv fn Edit.stream_number(mut edit: Edit, words: u32, vertex: u32, attribute: wgpu.VertexAttribute, at: u32) -> u32 fails { ShaderFault } {
+    let .Some(layout) = layout_of(attribute.format) else { fail ShaderFault { why: "a per-instance vertex stream supplies a format that is not reproduced" } }
+    if attribute.offset % 4 != 0 { fail ShaderFault { why: "a per-instance vertex attribute does not start on a word" } }
+    let (whole, signed, real) = (edit.whole_type(), edit.signed_type(), edit.real_type())
+    let half = layout.2 == 16
+    let from = edit.whole((attribute.offset / 4).to_u32() + if half { at / 2 } else { at })
+    let place = edit.make(ADD_WHOLE, whole, [vertex, from])
+    let pointer = edit.pointer(IN_UNIFORM, whole)
+    let zero = edit.whole(0)
+    let spot = edit.make(CHAIN, pointer, [words, zero, place])
+    let read = edit.make(LOAD, whole, [spot])
+    if !half {
+        return match layout.0 {
+            .Unsigned => read
+            .Signed => edit.make(BITCAST, signed, [read])
+            .Real => edit.make(BITCAST, real, [read])
+        }
+    }
+    let sixteen = edit.whole(16)
+    if layout.0 == .Unsigned {
+        if at % 2 == 1 { return edit.make(194, whole, [read, sixteen]) }
+        let low = edit.whole(65_535)
+        return edit.make(AND_BITS, whole, [read, low])
+    }
+    let high = if at % 2 == 1 { read } else { edit.make(196, whole, [read, sixteen]) }
+    let bits = edit.make(BITCAST, signed, [high])
+    edit.make(195, signed, [bits, sixteen])
+}
+
+priv fn Edit.stream_value(mut edit: Edit, words: u32, vertex: u32, attribute: wgpu.VertexAttribute, ty: u32) -> u32 fails { ShaderFault } {
+    let vector = edit.from.made_by(ty) == TYPE_VECTOR
+    let count = if vector { edit.from.parts(ty).to_u32() } else { 1 }
+    let part = edit.from.making(if vector { edit.from.part(ty, 0) } else { ty }).to_vec()
+    let wanted: NumberKind = if part[0] & 0xffff == TYPE_FLOAT { .Real } else if part[3] == 1 { .Signed } else { .Unsigned }
+    let .Some(layout) = layout_of(attribute.format) else { fail ShaderFault { why: "a per-instance vertex stream supplies a format that is not reproduced" } }
+    if layout.0 != wanted || count > layout.1 { fail ShaderFault { why: "a per-instance vertex input reads $count of ${layout.1} components of another kind" } }
+    let parts: Vec<u32> = []
+    for at in 0..count { parts.push(edit.stream_number(words, vertex, attribute, at)?) }
+    if count == 1 { parts[0] } else { edit.make(CONSTRUCT, ty, parts) }
+}
+
+/// Has every reading of an input take `value`, and takes the input out of the stage. `begin` is what runs first.
+priv fn Edit.replace_input(mut edit: Edit, input: Global, value: u32, mut begin: Vec<u32>) fails { ShaderFault } {
+    let copied: u32 = 0
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        match words[0] & 0xffff {
+            ENTRY_POINT => {
+                let before = edit.changed.lookup(i) ?? words
+                let kept: Vec<u32> = []
+                // The entry's name ends with a word that holds a zero; what it reads and writes follows.
+                let named: u64 = 3
+                while named < before.len() && before[named] >> 24 != 0 { named += 1 }
+                for k in 1..before.len() { if k <= named || before[k] != input.id { kept.push(before[k]) } }
+                let out: Vec<u32> = []
+                put(mut out, ENTRY_POINT, kept)
+                edit.changed.insert(i, out)
+            }
+            DECORATE | NAME => if words[1] == input.id { edit.changed.insert(i, []) }
+            VARIABLE => if words[2] == input.id { edit.changed.insert(i, []) }
+            LOAD => if words[3] == input.id {
+                put(mut edit.code, COPY, [words[1], words[2], value])
+                edit.keep(i)
+            }
+            CHAIN | CHAIN_IN_BOUNDS => if words[3] == input.id {
+                // A part of it, perhaps one worked out at run time, is read from a copy in the program's own memory.
+                if copied == 0 {
+                    copied = edit.variable(IN_PRIVATE, input.ty)
+                    put(mut edit.code, STORE, [copied, value])
+                    for word in edit.take() { begin.push(word) }
+                }
+                let part = edit.pointer(IN_PRIVATE, edit.from.pointee(words[1]))
+                let steps = [part, words[2], copied].to_vec()
+                for step in words.view_of()[4..] { steps.push(step) }
+                put(mut edit.code, CHAIN, steps)
+                edit.keep(i)
+            }
+            _ => if edit.from.reads(i, input.id) { fail ShaderFault { why: "a vertex input beside a per-instance stream is handed on as a place" } }
+        }
+    }
+}
+
+/// What reading by instances changes: the words of the stage and the blocks that became rows.
+struct ByInstance {
+    spirv: Spirv
+    rows: Vec<RowBlock>
+}
+
+/// A stage that reads the constant blocks of `mask` by rows, and with `stream` its last vertex stream too. In a pixel stage, and
+/// for one that needs it, the number of the instance goes through the location `carried`.
+fn Spirv.by_instance(move spirv: Spirv, stage: Stage, mask: u32, stream: Option<wgpu.VertexStream>, carried: Option<u32>) -> ByInstance fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let taken: Vec<(Global, u32)> = []
+    for global in edit.from.globals() {
+        if global.storage != IN_UNIFORM || edit.from.decorated(global.id, SET) != .Some(0) { continue }
+        let binding = edit.from.decorated(global.id, BINDING) ?? NOWHERE
+        if binding < 32 && mask >> binding & 1 != 0 { taken.push((global, binding)) }
+    }
+    let whole = edit.whole_type()
+    let instance: u32 = 0
+    if stage == .Vertex {
+        let number = edit.built_in(INSTANCE_NUMBER)
+        instance = edit.read_number(number)
+        if carried is .Some(location) {
+            let out = edit.variable(IN_OUTPUT, whole)
+            edit.decorate(out, LOCATION, [location])
+            edit.decorate(out, FLAT, [])
+            put(mut edit.code, STORE, [out, instance])
+        }
+    } else if carried is .Some(location) {
+        let given = edit.variable(IN_INPUT, whole)
+        edit.decorate(given, LOCATION, [location])
+        edit.decorate(given, FLAT, [])
+        instance = edit.make(LOAD, whole, [given])
+    }
+    if taken.is_empty() && stream is .None {
+        edit.first = edit.take()
+        let done = edit.finish()?
+        return ByInstance { spirv: done, rows: [] }
+    }
+    let source = RowSource { instance, firsts: edit.rows_block() }
+    let numbers: Vec<u32> = []
+    for (_, binding) in taken { numbers.push(edit.row(source, binding)) }
+    let begin = edit.take()
+    let rows: Vec<RowBlock> = []
+    for at in 0..taken.len() {
+        let (block, binding) = taken[at]
+        let stride = edit.from.size(block.ty)
+        edit.by_rows(block, binding, stride, numbers[at])?
+        rows.push(RowBlock { binding, stride })
+    }
+    if stream is .Some(own) {
+        edit.by_stream(source, own, mut begin)?
+    }
+    edit.first = begin
+    let done = edit.finish()?
+    ByInstance { spirv: done, rows }
+}
+
+/// The stream's values are worked out once, before anything else, and stand in their variables' place.
+priv fn Edit.by_stream(mut edit: Edit, source: RowSource, stream: wgpu.VertexStream, mut begin: Vec<u32>) fails { ShaderFault } {
+    // `replace_input` writes code of its own, so what runs first is set aside beforehand.
+    let whole = edit.whole_type()
+    let words = edit.buffer(whole, 4, STREAM_BINDING)
+    let bases = edit.buffer(whole, 4, STREAM_BASE_BINDING)
+    if stream.stride % 4 != 0 { fail ShaderFault { why: "a per-instance vertex stream's record is not whole words" } }
+    let row = edit.row(source, STREAM_ROW)
+    let pointer = edit.pointer(IN_UNIFORM, whole)
+    let zero = edit.whole(0)
+    let at = edit.make(CHAIN, pointer, [bases, zero, row])
+    let base = edit.make(LOAD, whole, [at])
+    let number = edit.built_in(VERTEX_NUMBER)
+    let own = edit.read_number(number)
+    let sum = edit.make(ADD_WHOLE, whole, [base, own])
+    let size = edit.whole((stream.stride / 4).to_u32())
+    let vertex = edit.make(MULTIPLY_WHOLE, whole, [sum, size])
+    let values: Vec<(Global, u32)> = []
+    for input in edit.from.globals().to_vec() {
+        if input.storage != IN_INPUT { continue }
+        let .Some(location) = edit.from.decorated(input.id, LOCATION) else { continue }
+        let .Some(found) = std.slice.find_index(stream.attributes, { a => a.location == location }) else { continue }
+        let value = edit.stream_value(words, vertex, stream.attributes[found], input.ty)?
+        values.push((input, value))
+    }
+    let code = edit.take()
+    for word in code { begin.push(word) }
+    for (input, value) in values { edit.replace_input(input, value, mut begin)? }
+}

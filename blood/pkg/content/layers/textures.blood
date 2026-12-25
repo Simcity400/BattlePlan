@@ -106,7 +106,7 @@ pub fn texture_from(name: [u8], decode: content.image.Decode, max_texels: Option
         tried.push(std.text.from_utf8_lossy(candidate))
         let .Some(bytes) = read(request)? else { continue }
         if bytes.len() > 16777216 { return .Err(.TooLarge { path, bytes: bytes.len() }) }
-        let decoded = try content.image.decode_texture(name, bytes, decode, max_texels)
+        let decoded = try content.image.decode_texture(name, move bytes, decode, max_texels)
         return match move decoded {
             .Ok(image) => .Ok(Texture { path, width: image.width, height: image.height, image })
             .Err(refused) => .Err(match refused {

@@ -44,4 +44,108 @@ test "a stream that ends early or has a wrong checksum is refused" {
     let last = stored.len() - 1
     stored[last] = stored[last] ^ 1
     assert (try unpack_all(stored, 2_000)) is .Err(_)
+    stored[last] = stored[last] ^ 1
+    assert unpack_all(stored, 10)? is .None
+}
+
+test "even areas and short patterns come out whole at every place" {
+    for distance in 1..40u64 {
+        // A pattern, long and short stretches of it, and a byte between them that moves the next one.
+        let raw: Vec<u8> = []
+        for stretch in 0..60u64 {
+            for i in 0..distance { raw.push((i * 7 + stretch).to_u8()) }
+            for _ in 0..[3u64, 31, 257, 258, 259, 9_000][stretch % 6] { raw.push(raw[raw.len() - distance]) }
+            raw.push(200)
+        }
+        let packed = std.compress.deflate.deflate_zlib_level(raw, 9)
+        for room in [raw.len(), raw.len() + 1, raw.len() + 500] {
+            let u = Unpack.new(false)
+            let out = Vec.filled(room, 9u8)
+            let (_, made) = u.read(packed, mut out, 0, true)?
+            assert u.is_done() && out[..made] == raw
+        }
+    }
+}
+
+/// Bytes that repeat what came before in every length from 3 to 70, from near and far away, with a few new ones between.
+priv fn repeating(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let state: u64 = 11
+    while out.len() < count {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let drawn = state >> 24
+        for i in 0..drawn % 5 { out.push((drawn >> (8 + 4 * i) & 31).to_u8()) }
+        let most = std.num.min(out.len(), 1 << (drawn >> 4 & 15))
+        if most == 0 { continue }
+        let from = out.len() - 1 - (drawn >> 8) % most
+        for i in 0..3 + (drawn >> 30) % 68 { out.push(out[from + i]) }
+    }
+    out
+}
+
+test "in steps comes out what fdeflate's own way gives, wherever the input is cut" {
+    let raw = repeating(400_000)
+    for level in [1u8, 6, 9] {
+        let packed = std.compress.deflate.deflate_zlib_level(raw, level)
+        for grain in [13u64, 5_000, 1 << 20] {
+            for strict in [false, true] {
+                let u = Unpack.new(strict)
+                u.checked = true
+                let out = Vec.zeroed_u8(raw.len() + 1)
+                let at: u64 = 0
+                let made: u64 = 0
+                let stepped = false
+                while !u.is_done() {
+                    let end = std.num.min(at + grain, packed.len())
+                    let (taken, more) = u.read(packed[at..end], mut out, made, end == packed.len())?
+                    assert taken + more > 0
+                    at += taken
+                    made += more
+                    if u.has_steps { stepped = true }
+                }
+                assert out[..made] == raw
+                assert stepped == (!strict && grain > STEPS_PAY)
+            }
+        }
+    }
+}
+
+/// Appends the `count` lowest bits of `bits`, and returns how many bits there are now.
+priv fn put_bits(mut out: Vec<u8>, at: u64, bits: u64, count: u64) -> u64 {
+    for i in 0..count {
+        if (at + i) % 8 == 0 { out.push(0) }
+        out[(at + i) / 8] = out[(at + i) / 8] | (bits >> i & 1).to_u8() << ((at + i) % 8).to_u8()
+    }
+    at + count
+}
+
+/// The lowest `count` bits the other way round, as codes stand in the stream.
+priv fn turned(code: u64, count: u64) -> u64 { code.reverse_bits() >> (64 - count) }
+
+test "a long block with deflate's own codes comes out whole behind one with codes of its own" {
+    let first = repeating(5_000)
+    let packed = std.compress.deflate.deflate_zlib_level(first, 6)
+    let u = Unpack.new(false)
+    let out = Vec.zeroed_u8(60_000)
+    let (_, made) = u.read(packed, mut out, 0, true)?
+    assert out[..made] == first && !u.fixed
+    // Two literals and a match of four bytes from two bytes back, again and again.
+    let block: Vec<u8> = []
+    let at = put_bits(mut block, 0, 3, 3)
+    let want = first.clone()
+    for i in 0..5_000u64 {
+        for literal in [i % 144, i / 144 % 100] {
+            at = put_bits(mut block, at, turned(0x30 + literal, 8), 8)
+            want.push(literal.to_u8())
+        }
+        at = put_bits(mut block, at, turned(2, 7), 7)
+        at = put_bits(mut block, at, turned(1, 5), 5)
+        for _ in 0..4u64 { want.push(want[want.len() - 2]) }
+    }
+    at = put_bits(mut block, at, 0, 7 + 7)
+    for _ in 0..8u64 { block.push(0) }
+    u.stage = .BlockHeader
+    u.bits = Bits { held: 0, count: 0 }
+    let (_, more) = u.read(block, mut out, made, true)?
+    assert u.is_done() && out[..made + more] == want
 }

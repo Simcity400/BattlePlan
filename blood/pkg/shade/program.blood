@@ -1,0 +1,186 @@
+/// A technique with both its stages compiled, what the game's file says of how it draws, and the words for one pass.
+namespace shade
+
+/// One compiled stage.
+pub struct Half {
+    /// What the compiler wrote.
+    raw: Vec<u8>
+    /// The same with Direct3D's rules for numbers.
+    spirv: Spirv
+    pub facts: Facts
+    /// Which constants its outputs follow, from what the compiler wrote.
+    pub clock: Clock
+    /// Names what the compiler wrote.
+    key: [u8; 32]
+}
+
+/// A technique with both its stages. What a frame asks of it stands in it, so whoever draws makes it once and keeps it.
+pub struct Compiled {
+    pub name: str
+    pub vertex: Half
+    pub pixel: Half
+    /// Whether many draws of the technique may become one, whichever of its effect's files they are drawn with in the end.
+    pub joins: bool
+}
+
+priv fn half_of(answer: Answer, text: StageText) -> Half fails { ShaderFault } {
+    let written = Spirv.read(answer.words)?
+    let clock = clock_of(written, [], .None)
+    let spirv = Spirv.of(written.numbered()?)?
+    let facts = spirv.facts(text.stage, text.declared)?
+    Half { raw: answer.words.clone(), spirv, facts, clock, key: answer.hash }
+}
+
+/// A stage and the name it has in the store.
+struct Named {
+    name: Name
+    half: Half
+}
+
+/// Both stages of a technique from the store, whose texts are put together at each call. Its refusals name the effect and the
+/// technique, as the Rust app's do.
+pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } { store.both(program, technique, defines, .None, .None)?.0 }
+
+/// The same with the names of the stages. `vertex` and `pixel` are what `Store.asked` has of the texts.
+fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let own = "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: "
+    store.put_together(program, technique, defines, vertex, pixel) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
+}
+
+priv fn Store.put_together(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let first = store.stage(program, technique, .Vertex, defines, vertex)?
+    let second = store.stage(program, technique, .Pixel, defines, pixel)?
+    check_link(first.half.spirv, second.half.spirv)?
+    let joins = first.half.facts.independent && second.half.facts.independent
+    (Compiled { name: "${program.effect}:${technique.name}", vertex: first.half, pixel: second.half, joins }, [first.name, second.name])
+}
+
+/// One stage. What was asked before needs no text as long as its answer is there.
+priv fn Store.stage(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, stage: Stage, defines: [str], asked: Option<StageText>) -> Named needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    if asked is .Some(text) { if store.half(text)? is .Some(known) { return known } }
+    let text = stage_text(program, technique, stage, defines)?
+    let _ = store.whole_answer(text)?
+    store.half(text)? ?? fail ShaderFault { why: "${stage.name()}: the compiler's answer is gone" }
+}
+
+/// The stage of a text whose answer the store has, understood once for all techniques that have it.
+priv fn Store.half(store: Store, text: StageText) -> Option<Named> needs { std.sys.Fs } fails { ShaderFault } {
+    let .Some(key) = store.link(text.key) else { return .None }
+    let name = Name.of(key)
+    if store.halves.with({ mut halves => halves.lookup(name) }) is .Some(half) { return .Some(Named { name, half: half.clone() }) }
+    let .Some(found) = store.found(text) else { return .None }
+    let .Ok(answer) = found else { return .None }
+    let half = half_of(answer, text)?
+    store.halves.with { mut halves => halves.insert(name, half.clone()) }
+    .Some(Named { name, half })
+}
+
+pub fn Compiled.half(compiled: Compiled, stage: Stage) -> view Half from { compiled } { if stage == .Vertex { compiled.vertex } else { compiled.pixel } }
+
+/// The words the driver would get of a stage of its own, for questions about it.
+pub fn Half.words(half: Half) -> view Spirv from { half } { half.spirv }
+/// What the compiler itself wrote.
+pub fn Half.raw_words(half: Half) -> [u8] from { half } { half.raw }
+
+/// How a technique's file has its pictures sampled and its pixels blended.
+pub struct State {
+    pub samplers: Vec<SamplerFact>
+    pub blend: Option<wgpu.Blend>
+    pub mask: u64
+}
+
+pub fn State.of(program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique) -> State fails { ShaderFault } {
+    let samplers: Vec<SamplerFact> = []
+    for sampler in program.common.samplers { put_sampler(mut samplers, binding_of(sampler.index, .Pixel), sampler) }
+    for sampler in program.pixel.samplers { put_sampler(mut samplers, binding_of(sampler.index, .Pixel), sampler) }
+    for sampler in program.vertex.samplers { put_sampler(mut samplers, binding_of(sampler.index, .Vertex), sampler) }
+    samplers.sort_by { a, b => a.binding.cmp(b.binding) }
+    let (blend, mask) = blend_of(program.blend(technique))?
+    State { samplers, blend, mask }
+}
+
+/// A later sampler of the same number stands for the earlier one.
+priv fn put_sampler(mut samplers: Vec<SamplerFact>, binding: u32, sampler: content.gui.pdxshader.program.Sampler) {
+    if std.slice.find_index(samplers, { own => own.binding == binding }) is .Some(at) {
+        samplers[at].sampler = sampler.clone()
+    } else {
+        samplers.push(SamplerFact { binding, sampler: sampler.clone() })
+    }
+}
+
+/// The game's own numbers for these words, which are their places here.
+priv const FACTORS: [wgpu.BlendFactor; 17] = [
+    .Zero, .One, .Src, .OneMinusSrc, .SrcAlpha, .OneMinusSrcAlpha, .DstAlpha, .OneMinusDstAlpha, .Dst, .OneMinusDst, .SrcAlphaSaturated
+    .Constant, .OneMinusConstant, .Src1, .OneMinusSrc1, .Src1Alpha, .OneMinusSrc1Alpha
+]
+priv const OPERATIONS: [wgpu.BlendOperation; 5] = [.Add, .Subtract, .ReverseSubtract, .Min, .Max]
+priv const COMPARES: [wgpu.CompareFunction; 8] = [.Never, .Less, .Equal, .LessEqual, .Greater, .NotEqual, .GreaterEqual, .Always]
+priv const STENCILS: [wgpu.StencilOperation; 8] = [.Keep, .Zero, .Replace, .IncrementClamp, .DecrementClamp, .Invert, .IncrementWrap, .DecrementWrap]
+
+priv fn factor(code: u32) -> wgpu.BlendFactor fails { ShaderFault } { if code < 17 { FACTORS[code.to_u64()] } else { fail ShaderFault { why: "unknown native blend factor $code" } } }
+
+priv fn blend_part(source: u32, dest: u32, operation: u32) -> wgpu.BlendPart fails { ShaderFault } {
+    let part = wgpu.BlendPart { source: factor(source)?, destination: factor(dest)? }
+    if operation >= 5 { fail ShaderFault { why: "unknown native blend operation $operation" } }
+    part.operation = OPERATIONS[operation.to_u64()]
+    part
+}
+
+/// The blending of a file and which channels are written. An alpha that only replaces takes the colours' way instead, as the game's
+/// renderer has no way of its own for it, and the least or the most of two values takes both whole.
+pub fn blend_of(state: content.gui.pdxshader.BlendState) -> (Option<wgpu.Blend>, u64) fails { ShaderFault } {
+    let blend = wgpu.Blend { color: blend_part(state.source, state.dest, state.op)?, alpha: blend_part(state.source_alpha, state.dest_alpha, state.op_alpha)? }
+    if blend.alpha == (wgpu.BlendPart { operation: .Add, source: .One, destination: .Zero }) { blend.alpha = blend.color }
+    if blend.color.operation == .Min || blend.color.operation == .Max { blend.color = wgpu.BlendPart { source: .One, destination: .One, ..blend.color } }
+    if blend.alpha.operation == .Min || blend.alpha.operation == .Max { blend.alpha = wgpu.BlendPart { source: .One, destination: .One, ..blend.alpha } }
+    (if state.enable { .Some(blend) } else { .None }, (state.write_mask & 15).to_u64())
+}
+
+priv fn compare_of(code: u32) -> wgpu.CompareFunction { if code < 8 { COMPARES[code.to_u64()] } else { .Never } }
+priv fn stencil_of(code: u32) -> wgpu.StencilOperation { if code < 8 { STENCILS[code.to_u64()] } else { .Keep } }
+
+/// Depth and stencil of a file, and the stencil's reference.
+pub fn depth_of(state: content.gui.pdxshader.DepthStencilState, raster: content.gui.pdxshader.RasterizerState, format: wgpu.TextureFormat) -> (wgpu.DepthStencil, u32) {
+    let out = wgpu.DepthStencil {
+        format, write: state.depth_enable && state.depth_write_mask == 1, compare: if state.depth_enable { compare_of(state.depth_function) } else { .Always }
+        bias: raster.depth_bias, bias_slope: raster.slope_scaled_depth_bias, bias_clamp: raster.depth_bias_clamp
+    }
+    if state.stencil_enable {
+        // The game's renderer sets the front face's way for both.
+        let face = wgpu.StencilFace { compare: compare_of(state.front_function), fail_step: stencil_of(state.front_fail), depth_fail: stencil_of(state.front_depth_fail), pass: stencil_of(state.front_pass) }
+        out.front = face
+        out.back = face
+        out.read_mask = state.stencil_read_mask & 0xff
+        out.write_mask = state.stencil_write_mask & 0xff
+    }
+    (out, state.stencil_ref)
+}
+
+/// Which side of a triangle is its front, and which is left out. No card is asked to draw the edges of triangles alone.
+pub fn faces_of(state: content.gui.pdxshader.RasterizerState) -> (wgpu.FrontFace, wgpu.CullMode) fails { ShaderFault } {
+    if state.fill_mode != 2 { fail ShaderFault { why: "the file has its triangles drawn as wires, which no card is asked for" } }
+    (if state.front_ccw { .Ccw } else { .Cw }, match state.cull_mode {
+        1 => .Front
+        2 => .Back
+        _ => .None
+    })
+}
+
+/// How the vertex stage's inputs lie when a vertex holds nothing but them, one behind the other.
+pub fn Facts.packed_stream(facts: Facts) -> wgpu.VertexStream {
+    let (attributes, stride): (Vec<wgpu.VertexAttribute>, u64) = ([], 0)
+    for input in facts.inputs {
+        attributes.push(wgpu.VertexAttribute { format: format_of(input.kind, input.components), offset: stride, location: input.location })
+        stride += input.components.to_u64() * 4
+    }
+    wgpu.VertexStream { stride, attributes }
+}
+
+priv fn format_of(kind: NumberKind, count: u32) -> wgpu.VertexFormat {
+    let at = std.num.min(std.num.max(count, 1), 4) - 1
+    match kind {
+        .Real => [wgpu.VertexFormat.Float32, .Float32x2, .Float32x3, .Float32x4][at.to_u64()]
+        .Signed => [wgpu.VertexFormat.Sint32, .Sint32x2, .Sint32x3, .Sint32x4][at.to_u64()]
+        .Unsigned => [wgpu.VertexFormat.Uint32, .Uint32x2, .Uint32x3, .Uint32x4][at.to_u64()]
+    }
+}

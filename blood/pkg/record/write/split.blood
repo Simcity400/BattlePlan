@@ -34,11 +34,12 @@ struct Replay {
     value: Vec<u8>
 }
 
-fn Replay.of(container: record.file.Container, epoch: SourceEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker) -> Replay needs { record.file.Reading } fails { record.file.Refused } {
-    let told = epoch.told(container, kind, mut unpacker)?
-    let run = told.run(epoch.entry.first)?
+fn Replay.of(container: record.file.Container, epoch: SourceEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker, stop: Stop) -> Replay needs { record.file.Reading } fails { NotWritten } {
+    let told = epoch.told(container, kind, mut unpacker, stop)?
+    let run = told.run(epoch.entry.first) catch { why => fail .Held(why) }
+    stop.check()?
     let column = Column.new(kind, rule)
-    column.fill(told.opening, epoch.entry.keys.to_u64())?
+    column.fill(told.opening, epoch.entry.keys.to_u64()) catch { why => fail .Held(why) }
     column.open_epoch(epoch.entry.first, epoch.entry.keys.to_u64())
     let held: u64 = 0
     for row in 0..told.opening.len() { held += cell_cost(Cell.in_plane(told.opening, row)) }
@@ -46,14 +47,22 @@ fn Replay.of(container: record.file.Container, epoch: SourceEpoch, kind: record.
     Replay { column, run, steps, next: 0, edit: 0, held, value: [] }
 }
 
-priv fn SourceEpoch.told(epoch: SourceEpoch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Retold needs { record.file.Reading } fails { record.file.Refused } {
-    retell_epoch(container.sections([part.section.extent for part in epoch.parts], mut unpacker), kind, epoch.entry, epoch.parts, epoch.entry.last)?
+fn SourceEpoch.told(epoch: SourceEpoch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Retold needs { record.file.Reading } fails { NotWritten } {
+    stop.check()?
+    let sections = container.sections([part.section.extent for part in epoch.parts], mut unpacker)
+    stop.check()?
+    let told = retell_epoch(sections, kind, epoch.entry, epoch.parts, epoch.entry.last) catch { why => fail .Held(why) }
+    stop.check()?
+    told
 }
 
 /// Goes on with the epoch that begins where the last one ends. Its state, which is returned, is what the cells are already.
-fn Replay.follow(mut replay: Replay, container: record.file.Container, epoch: SourceEpoch, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
-    let told = epoch.told(container, replay.column.kind, mut unpacker)?
-    replay.run = told.run(epoch.entry.first)?
+fn Replay.follow(mut replay: Replay, container: record.file.Container, epoch: SourceEpoch, mut unpacker: record.file.Unpacker, stop: Stop) -> record.file.Plane needs { record.file.Reading } fails { NotWritten } {
+    // The changes of the last epoch are not needed any more, and those of the next one take as much.
+    replay.run = ChangeRun.after(epoch.entry.first)
+    let told = epoch.told(container, replay.column.kind, mut unpacker, stop)?
+    replay.run = told.run(epoch.entry.first) catch { why => fail .Held(why) }
+    stop.check()?
     replay.steps = replay.run.steps.all()
     replay.next = 0
     replay.edit = 0
@@ -99,8 +108,12 @@ fn Replay.hour(mut replay: Replay, i: u64) -> u64 fails { record.file.Refused } 
 }
 
 /// The pieces of an epoch, or nothing when the rules leave it as it is.
-fn split_epoch(container: record.file.Container, epoch: LaidEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker) -> Vec<ColumnPiece> needs { record.file.Reading } fails { record.file.Refused } {
-    let replay = Replay.of(container, SourceEpoch { entry: epoch.entry, parts: epoch.parts.clone() }, kind, rule, mut unpacker)?
+fn split_epoch(container: record.file.Container, epoch: LaidEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<ColumnPiece> needs { record.file.Reading } fails { NotWritten } {
+    let replay = Replay.of(container, SourceEpoch { entry: epoch.entry, parts: epoch.parts.clone() }, kind, rule, mut unpacker, stop)?
+    replay.pieces(epoch, rule) catch { why => fail .Held(why) }
+}
+
+priv fn Replay.pieces(mut replay: Replay, epoch: LaidEpoch, rule: CloseRule) -> Vec<ColumnPiece> fails { record.file.Refused } {
     let pieces: Vec<ColumnPiece> = []
     for i in 0..replay.run.hours.len() {
         let _ = replay.hour(i)?
@@ -116,7 +129,7 @@ fn split_epoch(container: record.file.Container, epoch: LaidEpoch, kind: record.
 }
 
 /// Cuts the oversized epochs of a table. A piece that begins in another year goes to that year's page.
-fn Laying.split_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, first: i32, mut laid: LaidTable, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+fn Laying.split_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, first: i32, mut laid: LaidTable, mut unpacker: record.file.Unpacker, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
     let elsewhere: Vec<(u64, u64, LaidEpoch)> = []
     for list in 0..laid.lists.len() {
         let column = laid.lists[list].column
@@ -126,7 +139,7 @@ fn Laying.split_table(mut laying: Laying, container: record.file.Container, tabl
         let epochs = std.mem.take(mut laid.lists[list].epochs)
         for epoch in move epochs {
             let pieces: Vec<LaidEpoch> = if is_oversized(epoch, rule, laying.from) && pages_move(table.columns[column], first, epoch.entry, laying.from) {
-                laying.split_pieces(container, epoch, table.columns[column].kind, rule, mut unpacker)?
+                laying.split_pieces(container, epoch, table.columns[column].kind, rule, mut unpacker, stop)?
             } else { [] }
             if pieces.is_empty() {
                 kept.push(move epoch)
@@ -143,9 +156,9 @@ fn Laying.split_table(mut laying: Laying, container: record.file.Container, tabl
     for (column, year, cut) in move elsewhere { laid.put_in_year(column, year, cut) }
 }
 
-priv fn Laying.split_pieces(mut laying: Laying, container: record.file.Container, epoch: LaidEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker) -> Vec<LaidEpoch> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn Laying.split_pieces(mut laying: Laying, container: record.file.Container, epoch: LaidEpoch, kind: record.file.ColumnKind, rule: CloseRule, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<LaidEpoch> needs { record.file.Reading } fails { NotWritten } {
     let cut: Vec<LaidEpoch> = []
-    for piece in split_epoch(container, epoch, kind, rule, mut unpacker)? {
+    for piece in split_epoch(container, epoch, kind, rule, mut unpacker, stop)? {
         let ColumnPiece { first, through, rows, changes, raw, .. } = piece.clone()
         let extent = laying.work(.Final, .Raw(raw))
         let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None } }

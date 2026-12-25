@@ -177,8 +177,10 @@ where
         let fades = if d.one_in(3) { Fades::NONE } else { Fades { enter: 0.1, exit: 0.12 } };
         given.word("build");
         given.flag(fades.enter > 0.0);
+        given.flag(playing);
         if panel.needs_rebuild(cx) {
             let _ = panel.rebuild(cx, fades);
+            let _ = panel.pose(cx, &Clock { dt: 0.0, fraction: 0.0, interval: 0.5, playing, reduced: false, reset: step == 0 });
         }
         writeln!(out, "step {step}").unwrap();
         see(&mut panel, &mut seen, out, false);
@@ -254,6 +256,7 @@ where
             let is_due = panel.needs_rebuild(cx);
             if is_due {
                 let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
+                let _ = panel.pose(cx, &Clock { dt: 0.0, reset: false, ..clock });
             }
             writeln!(out, "frame {} {is_due}", p(&panel.due())).unwrap();
             see(&mut panel, &mut seen, out, true);

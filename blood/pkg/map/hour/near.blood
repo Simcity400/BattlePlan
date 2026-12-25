@@ -1,0 +1,24 @@
+/// What a view reads from the file at every hour: the columns that only a camera near the ground needs, until a history that was filled
+/// beside the first pictures has joined (`History.beside`, `History.join`), and whatever a history cannot hold.
+namespace map.hour
+
+/// It may keep their sections unpacked. That is exact, and slower than a drag may be.
+pub struct Near { priv kept: record.hour.Kept }
+
+pub fn Near.nothing() -> Near { Near { kept: record.hour.Kept.nothing() } }
+
+/// Gets ready to answer for the columns of `wanted`. The recording must hold its epochs.
+pub fn Near.fill(mut near: Near, on: record.file.Recording, wanted: Wanted) needs { record.file.Reading, std.tasks.Tasks } {
+    let columns: Vec<record.file.Column> = []
+    for table in wanted.tables {
+        // A truncated table is asked which rows were read.
+        for field in [record.file.Field.Alive, record.file.Field.Read] { columns.push(record.file.Column { table: table.table, field }) }
+        for field in table.fields { columns.push(record.file.Column { table: table.table, field }) }
+    }
+    near.kept.keep(on, columns)
+}
+
+/// Reads the columns with these numbers for the hour that was begun, and beside them what else is lacking.
+fn Near.at(near: Near, on: record.file.Recording, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, near.kept, columns, lacks, mut out) }
+
+pub fn Near.memory(near: Near) -> u64 { near.kept.bytes() }

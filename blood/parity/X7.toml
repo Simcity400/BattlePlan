@@ -164,65 +164,98 @@ what = "49 roles through UI Automation: names, values, patterns, sets, and what 
 [[allowed]]
 case = "shapes"
 line = "extended style 0x10; the three steps around full screen (popout too)"
+lines = 0
+shown = "apps/parity/X7/compare.py: \"extended style 0x10\""
 reason = "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs the bit. winit leaves the first row empty and covers only the free part of the screen from maximised."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"
 
 [[allowed]]
 case = "taken"
 line = "a finger or a pen that Windows takes away (WM_POINTERCAPTURECHANGED)"
+lines = 0
+shown = "apps/parity/X7/compare.py: \"a finger or a pen that Windows takes away\""
 reason = "winit does not say so. egui-winit then waits for that finger, and touch does nothing more until the app starts again. Ours tells it as lost, without a click, and the next finger is the pointer."
+approved = true
 agreed = "the lead, 2026-12-24, 16:07"
 
 [[allowed]]
 case = "taken"
 line = "a finger or a pen that goes up because it broke off (POINTER_FLAG_CANCELED)"
+lines = 0
+shown = "apps/parity/X7/compare.py: One that goes up because it broke off (POINTER_FLAG_CANCELED)"
 reason = "Windows asks programs to take it as not completed. winit makes a click of it; ours tells it as lost, like one that is taken away."
-agreed = "the lead, 2026-12-24, 19:10"
+approved = true
+agreed = "the lead, 2026-12-24, 19:12: agreed, Windows says itself that the touch was no deliberate one"
 
 [[allowed]]
 case = "beside"
 line = "one pixel, where a place on the screens is below 0 and no whole number"
+lines = 0
+shown = "apps/parity/X7/compare.py: def beside(lines):"
 reason = "winit rounds the place down and then adds the part of a pixel that is left when it is rounded towards 0. The Rust lines are read with that pixel."
+approved = true
 agreed = "the lead, 2026-12-24, 16:07"
 
 [[allowed]]
 case = "overlay"
 line = "styles and both paints"
+lines = 0
+shown = "apps/parity/X7/compare.py: def overlay(lines):"
 reason = "winit's set_visible takes the layered style away again, so Windows refuses each of the app's paints; the Rust lines are read as what its source asks for."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"
 
 [[allowed]]
 case = "tray"
 line = "one more line at the end"
+lines = 0
+shown = "apps/parity/X7/compare.py: def tray(lines):"
 reason = "Ours takes the icon away; the Rust test program ends without doing so."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"
 
 [[allowed]]
 case = "fetch"
 line = "a detour above the root"
+lines = 0
+shown = "apps/parity/X7/compare.py: \"a detour above the root\""
 reason = "The Rust library gives up; ours goes to the root, as the standard says."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"
 
 [[allowed]]
 case = "reader"
 line = "class name, password as dots, a combo box that can be opened; how many a set has"
+lines = 0
+shown = "apps/parity/X7/compare.py: def reader(lines):"
 reason = "SDL's window class and the newer AccessKit of its C library. The Rust app writes the size of a set at each entry, where AccessKit does not look; the lead wants it right in Blood."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"
 
 [[allowed]]
 case = "keys"
 line = "when Alt and Space go up that opened the window's own menu"
+lines = 0
+shown = "apps/parity/X7/compare.py: def keys(lines):"
 reason = "The menu takes the keys. SDL lets go of them when it opens; winit tells of Alt when it is shut and never of Space, which then counts as held."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 15:01: agreed, ours is right"
 
 [[allowed]]
 case = "pick"
 line = "Linux: which files a dialog shows"
+lines = 0
+shown = "apps/parity/X7/asked.py: SDL lets an ending count in capitals too"
 reason = "SDL lets an ending count in capitals too, as Windows does everywhere; rfd does not. It shows more, never less."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 15:01: agreed, it shows more and never less"
 
 [[allowed]]
 case = "keys"
 line = "Linux: order of modifier events, winit's doubled moves and wheel turns under openbox"
+lines = 0
+shown = "parity/X7.done: On Linux `keys` leaves out the lines about modifiers alone"
 reason = "On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every other line says which were held."
-agreed = "2026-12-24"
+approved = true
+agreed = "the lead, 2026-12-24, 06:57: yes to what stands in ALLOWED and to what linux.py notes"

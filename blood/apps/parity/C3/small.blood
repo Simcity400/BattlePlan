@@ -157,7 +157,7 @@ fn interface_told(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs
     for name in all.names().to_vec_cloned() {
         let texture: Vec<u8> = if all.sprite(name) is .Some(facts) && facts.kind.plain() is .Some(plain) { plain.texture.clone() } else { continue }
         let read = try content.gui.native.resources.stack_texture_or_recorded(layers, below, texture, content.image.Decode { force_pow2_textures: false })
-        let shown: str = match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(x) => "${x.path} ${x.width}x${x.height} ${sha(x.image.mips[0][0].data)}" } }
+        let shown: str = match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(x) => "${x.path} ${x.width}x${x.height} ${sha(x.image.texels(x.image.mips[0][0]))}" } }
         out.push_str("texture ${content.escape_ascii(name)} ${one_line(shown)}\n")
     }
     effects(layers, layers.descriptor_paths("gfx", [".shader"])?, mut out)

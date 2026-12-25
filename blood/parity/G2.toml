@@ -38,31 +38,49 @@ part = "ends"
 what = "what a window answers when Windows ends the session, and the window while the app closes, on a desktop that nobody sees"
 
 [[allowed]]
+case = "feed"
+line = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
+lines = 0
+shown = "apps/parity/G2/feed.py: LIBRARY = re.compile("
+reason = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
 approved = true
-where = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
-why = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
+agreed = "the lead, 2026-12-24, 15:11: the words of the network library about a failed connection are not compared"
+
+[[allowed]]
+case = "update"
+line = "update.verify: a signature whose point has small order, which is one made with the random number 0"
+lines = 1
+reason = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass here (the lead, 24 December). The Rust app's library takes it. Only whoever has the secret key can make one, and minisign never does. lines.py lets a line pass only for this reason."
+approved = true
+agreed = "the lead, 2026-12-24, 18:04: agreed, what libsodium refuses is refused"
+
+[[allowed]]
+case = "crypto"
+line = "update.verify: a key with a part of small order (--rounds 16)"
+lines = 85
+reason = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."
+approved = true
+agreed = "the lead, 2026-12-24, 15:11: refused where the Rust app sometimes accepts them, the app's own key is none"
+
+[[allowed]]
+case = "update"
+line = "update.install: the file that the text for a Debian installation names after `sudo apt install ./`"
+lines = 0
+shown = "pkg/update/install/install_tests.blood: a hostile feed puts nothing into the line that people paste into a terminal"
+reason = "the Rust app takes it from the feed's address as it is, and nobody has signed the feed: a hostile one could put a command into a line that people paste into a terminal. Ours names battleplan.deb unless the name has only letters, digits and . - _ + ~ and does not begin with a hyphen (the lead, 24 December, 18:04; bugs-found.md). The Rust side is built for Windows, so install_tests.blood holds this."
+approved = true
+agreed = "the lead, 2026-12-24, 18:04: battleplan.deb, unless the name is harmless"
+
+[[allowed]]
+case = "update"
+line = "update.install: the address in the same text"
+lines = 0
+shown = "pkg/update/install/install_tests.blood: a hostile feed puts nothing into the line that people paste into a terminal"
+reason = "it stands two lines before the command, and people copy it too. Ours writes every byte but letters, digits and . - _ + ~ / : % ? = as % and its number, so the address stays one word that a shell and a reader take for an address. The addresses of our own releases have no other bytes, so nothing changes for them."
+approved = true
+agreed = "the lead, 2026-12-24, 20:43: %XX for unusual bytes, plain addresses stay as they are"
 
 [[case]]
 kind = "vectors"
 part = "crypto"
 what = "the updater's judgement of a signature, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths and of 16 MB, every bit of a signature, a key and a message changed, points and numbers at every edge and beyond the order, points of small order in every way to write them, signatures of the prehashed and the context kind, 24,000 random keys with four spoiled signatures each"
-
-[[allowed]]
-approved = true
-where = "update.verify: a signature whose point has small order, which is one made with the random number 0"
-why = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass here (the lead, 24 December). The Rust app's library takes it. Only whoever has the secret key can make one, and minisign never does. lines.py lets a line pass only for this reason."
-
-[[allowed]]
-approved = true
-where = "update.verify: a key with a part of small order"
-why = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."
-
-[[allowed]]
-approved = true
-where = "update.install: the file that the text for a Debian installation names after `sudo apt install ./`"
-why = "the Rust app takes it from the feed's address as it is, and nobody has signed the feed: a hostile one could put a command into a line that people paste into a terminal. Ours names battleplan.deb unless the name has only letters, digits and . - _ + ~ and does not begin with a hyphen (the lead, 24 December, 18:04; bugs-found.md). The Rust side is built for Windows, so install_tests.blood holds this."
-
-[[allowed]]
-agreed = "the lead, 2026-12-24, 20:43"
-where = "update.install: the address in the same text"
-why = "it stands two lines before the command, and people copy it too. Ours writes every byte but letters, digits and . - _ + ~ / : % ? = as % and its number, so the address stays one word that a shell and a reader take for an address. The addresses of our own releases have no other bytes, so nothing changes for them. Suggested by the second reviewer; the lead decides."

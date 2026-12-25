@@ -80,3 +80,6 @@ installed tables (`executable.with_installed_tables`, unit C2); content/facts/ca
 Unit tests of the five Rust crates: none. The cases of mod_stack.rs were not run as such; those about files that change are in `changes` and
 `hashes`. catch_unwind in parallel.rs and parallel/dag.rs: std.tasks.par_map with failures as values, and a trap ends the program.
 Linux: the tests, not the comparison. speed: not timed.
+
+Since 25 December a texture that the card takes as it is shares the file's bytes, as in the Rust app: `MipLevel` is a place in `Texture.data`.
+textures, pictures, sizes, cursors and helpers ran again with that code: P1.done.

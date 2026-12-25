@@ -1,40 +1,66 @@
 {
  "looks": {
   "dark@1": {
-   "01-design.nodes.json": "e381f1b84fd12c272fceaec91e91b97066a11d559650abfcf206ef6213190afc",
-   "01-design.png": "1500x950 9f915dcfe710593885eddede6b294a5cfbaa7e2a564943d70ac3dfcf7d315059",
-   "01-design.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
-   "02-stat-hovered.nodes.json": "ccad5d8d5d4e18d28ee1487195f390dd3fe4d6a631674e9027e9beff1237f6d2",
-   "02-stat-hovered.png": "1500x950 39c8ea0be57be1c6b1c31dbcde95c8215e4ce20fc9ba6252e1d936406ea4e336",
-   "02-stat-hovered.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
-   "03-battalion-hovered.nodes.json": "f4bf923082c725f3a38b2d028a8f0647ccdea80581f35ec3504d22243f6dd085",
-   "03-battalion-hovered.png": "1500x950 cc0c47eb0a8c35b6d193567df70e8e27c7083c78f65deb4c75759d343fe605be",
-   "03-battalion-hovered.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
-   "04-name-groups.nodes.json": "767d02199bf62a1b395365c2a4e25122dcdcc783a0b7bde251a285b9bc3d5aec",
-   "04-name-groups.png": "1500x950 2c1f25e19a2c9411d4497e2d6389ec77fbe7ec23d87fad88682a55a13c4fef57",
-   "04-name-groups.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
-   "replies.json": "7fb78ee558f14ea7a61a8c2fbb1b39e478c14b47d0efd822f500998b205bb0d2"
+   "program": "19f46a0997",
+   "script": "9b4fac7bbd5a8afe",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-design.nodes.json": "e381f1b84fd12c272fceaec91e91b97066a11d559650abfcf206ef6213190afc",
+    "01-design.png": "cda4988062ee6f965269e2f491adf4c6707a60669cde9780ae2bc29c2c36552e",
+    "01-design.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
+    "02-stat-hovered.nodes.json": "ccad5d8d5d4e18d28ee1487195f390dd3fe4d6a631674e9027e9beff1237f6d2",
+    "02-stat-hovered.png": "adfabd479ad515801ef2d532b70fef87e686c8b354228baf416a76d2585b485a",
+    "02-stat-hovered.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
+    "03-battalion-hovered.nodes.json": "f4bf923082c725f3a38b2d028a8f0647ccdea80581f35ec3504d22243f6dd085",
+    "03-battalion-hovered.png": "6be6095538620602272070ec9264ecd19f896fe2b8ae42112c27b6f04c2dac61",
+    "03-battalion-hovered.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
+    "04-name-groups.nodes.json": "767d02199bf62a1b395365c2a4e25122dcdcc783a0b7bde251a285b9bc3d5aec",
+    "04-name-groups.png": "73e484a19648f22bc9e9fd08d08474d0a6a13a25f77ad9d18334af5db2937290",
+    "04-name-groups.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
+    "replies.json": "e66bdb4eaa2dadc201150674b9d90263a860a05a11fc0718aa09549519119670"
+   },
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-stat-hovered.png": "21,435 texels from 1201,305 to 1493,378, 1,520 at the pointer",
+    "03-battalion-hovered.png": "3,295 texels from 411,508 to 487,554, 1,485 at the pointer",
+    "04-name-groups.png": "47,930 texels from 448,333 to 662,794"
+   }
   },
   "light@1.5": {
-   "01-design.nodes.json": "8c31be766f399531d168ea96a18a1d2513845cadc790c1146e8f17ef42dfda33",
-   "01-design.png": "2250x1425 fbd306f0726f4de94acca91ffa0d60fd7ddf0389fcc0e5d2c6580775305fb5d6",
-   "01-design.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
-   "02-stat-hovered.nodes.json": "75adda590d7408638e1b4bcba92942ff2ae4d22a0c9c6c48600f6d8e28ce0a90",
-   "02-stat-hovered.png": "2250x1425 06842ed38715a7672cfd3c83151986005b73974a2f25b4d90267563343262016",
-   "02-stat-hovered.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
-   "03-battalion-hovered.nodes.json": "99546bc11f289aa44918e488167a27d6da69bd48523e1cfdef21bc8f5af825e5",
-   "03-battalion-hovered.png": "2250x1425 caebd04ffc1aaf622086f83ee5d5dfa0e0c5ece22108b270f4a0effa7d478b1f",
-   "03-battalion-hovered.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
-   "04-name-groups.nodes.json": "73080ec3b48b3e14f350738251d599d62527ca5964efaddb4fd9a0ed5de04969",
-   "04-name-groups.png": "2250x1425 0da7660d8f0293813c2bb63b6b8756117cd3c05e5ae4aeea94c0b738f9be6e88",
-   "04-name-groups.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
-   "replies.json": "f4aab30494ed7bdf354e2f086fc33eabef48d518f926437eefd196971c52f543"
+   "program": "19f46a0997",
+   "script": "9b4fac7bbd5a8afe",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-design.nodes.json": "8c31be766f399531d168ea96a18a1d2513845cadc790c1146e8f17ef42dfda33",
+    "01-design.png": "9b772678671b5b1a252f33a121ca9f330e2950c5c39649f36f6435760d895f58",
+    "01-design.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
+    "02-stat-hovered.nodes.json": "75adda590d7408638e1b4bcba92942ff2ae4d22a0c9c6c48600f6d8e28ce0a90",
+    "02-stat-hovered.png": "70b480e8d28dd6a978653cb083faf66d70ed6eb3fb0521bfc2ad05baade60ca5",
+    "02-stat-hovered.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
+    "03-battalion-hovered.nodes.json": "99546bc11f289aa44918e488167a27d6da69bd48523e1cfdef21bc8f5af825e5",
+    "03-battalion-hovered.png": "13667e0d57786c5da5ecea1748030cd6d2edbfb839c56922ac85658d48838d1b",
+    "03-battalion-hovered.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
+    "04-name-groups.nodes.json": "73080ec3b48b3e14f350738251d599d62527ca5964efaddb4fd9a0ed5de04969",
+    "04-name-groups.png": "4c71443c5832e3bd29e93907f4cea9ddbcf267d3296e1d19d4ed13ba5b93092b",
+    "04-name-groups.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
+    "replies.json": "7da31027999f42a9b74d186f2e5fce2bc4d5a35da0a1f7604f7640e837518acb"
+   },
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-stat-hovered.png": "48,877 texels from 1802,456 to 2238,567, 3,523 at the pointer",
+    "03-battalion-hovered.png": "7,441 texels from 615,762 to 729,831, 3,396 at the pointer",
+    "04-name-groups.png": "108,196 texels from 673,500 to 993,1192"
+   }
   }
- },
- "card": {
-  "adapter": "NVIDIA GeForce RTX 5090",
-  "backend": "vulkan",
-  "software": false
- },
- "program": "19f46a0997"
+ }
 }

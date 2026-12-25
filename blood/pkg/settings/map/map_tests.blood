@@ -1,0 +1,45 @@
+namespace settings.map
+
+priv fn showing(branch: u64) -> Showing { Showing { recording: settings.campaigns.RecordingId { text: "r" }, path: settings.paths.Path.of("C:/r"), branch, revision: "v1", joins: std.BTreeMap.new() } }
+priv fn ready() -> (Map, settings.machine.Token) {
+    let map = Map.new()
+    let _ = try map.step(.Shows(.Some(showing(1))))
+    let _ = try map.step(.Open)
+    let token = map.awaited() ?? settings.machine.Token { number: 0 }
+    let _ = try map.step(.Created(Answer { token }))
+    (map, token)
+}
+test "the map stays when another branch of the history is shown" {
+    let (map, token) = ready()
+    assert map.is_ready() && map.step(.Shows(.Some(showing(2))))?.is_empty() && map.awaited() == .Some(token)
+}
+test "what a map told before its options changed is stale" {
+    let (map, token) = ready()
+    let generation = map.generation()
+    let effects = map.step(.Camera(Camera { mode: .Fly, overlays: true, aircraft: .Some("fw190") }))?
+    assert effects.len() == 1 && map.generation() == generation + 1
+    assert (try map.step(.Changed(Changed { token, generation, change: .Toggle(.Fog) }))) is .Err(.Stale)
+}
+test "what a map said about an aircraft goes with the aircraft" {
+    let (map, token) = ready()
+    let _ = map.step(.Camera(Camera { mode: .Fly, overlays: true, aircraft: .Some("fw190") }))?
+    let status = AircraftStatus { aircraft: .Some("fw190"), state: .Ready }
+    let _ = map.step(.Changed(Changed { token, generation: map.generation(), change: .Aircraft(status) }))?
+    map.set_aircraft(.Some("fw190"))
+    assert map.feedback().aircraft.is_some()
+    map.set_aircraft(.Some("bf109"))
+    assert map.feedback().aircraft.is_none() && map.camera().aircraft == .Some("bf109")
+}
+test "a closed map is parked and ended when another campaign comes" {
+    let (map, token) = ready()
+    assert map.step(.Close)? == [MapEffect.Park { token }]
+    let other = showing(1)
+    other.recording.text = "s"
+    assert map.step(.Shows(.Some(other)))? == [MapEffect.Destroy { token }]
+}
+test "a window that didn't open can be tried again" {
+    let popout = PopOut.new()
+    let .Some(.Make { token }) = popout.step(.Open)? else { assert false; return }
+    let _ = popout.step(.NotMade(settings.campaigns.Failed { token, why: "no screen" }))?
+    assert popout.kind() == "failed" && popout.step(.Retry)? is .Some(.Make { .. })
+}

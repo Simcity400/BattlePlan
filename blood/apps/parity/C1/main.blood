@@ -364,7 +364,7 @@ fn push_texture(mut out: std.bytes.Bytes, result: Result<content.image.Texture, 
                 for level in face {
                     all.push_u32_le(level.width)
                     all.push_u32_le(level.height)
-                    all.push_bytes(level.data)
+                    all.push_bytes(texture.texels(level))
                 }
             }
             out.push_str(texture.format.name())
@@ -400,9 +400,9 @@ fn views(mut out: std.bytes.Bytes, name: str, bytes: [u8]) needs { sys.maths.C }
     let lower = std.text.from_utf8_lossy(content.parser.lower(name))
     out.push_str(name)
     out.push_str(" | ")
-    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: false }, .None))
+    push_texture(mut out, try content.image.decode_texture(name, bytes.to_vec(), content.image.Decode { force_pow2_textures: false }, .None))
     out.push_str(" | ")
-    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: true }, .Some(1048576)))
+    push_texture(mut out, try content.image.decode_texture(name, bytes.to_vec(), content.image.Decode { force_pow2_textures: true }, .Some(1048576)))
     if lower.ends_with(".tga") {
         out.push_str(" | ")
         let plain = try content.image.decode_tga(bytes)

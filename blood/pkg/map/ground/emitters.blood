@@ -1,0 +1,176 @@
+/// What a particle file of the game says: several emitters that begin together, each with its values, forces and picture.
+namespace map.ground
+
+/// All of one particle system. Its values name curves by their place.
+struct ParticleSystem {
+    emitters: Vec<Emitter> = []
+    curves: Vec<Curve> = []
+}
+
+struct Emitter {
+    /// How large the system is drawn, and its place in the order of the game's own list.
+    scale: f32 = 1.0f32
+    registration: u64 = 0
+    /// Which of an entity's systems it belongs to, and when that begins.
+    actor: u32 = 0
+    delay: f32 = 0.0f32
+    /// The places of its picture and its technique, once all are gathered.
+    page: u32 = 0
+    technique: u32 = 0
+    radius: Parameter
+    sphere_pitch: Parameter
+    sphere_yaw: Parameter
+    emitter_yaw: Parameter
+    emitter_pitch: Parameter
+    position: [Parameter; 3]
+    velocity: Parameter
+    pitch: Parameter
+    yaw: Parameter
+    life: Parameter
+    mass: Parameter
+    start: Parameter
+    duration: Parameter
+    size: Parameter
+    rotation: [Parameter; 3]
+    spin: [Parameter; 3]
+    color: [Parameter; 4]
+    emission: Parameter
+    /// How many particles it may have at once.
+    most: u64
+    forces: Vec<Force>
+    /// For each turbulence of the system into how many parts its renewal is split.
+    noise_divisions: Vec<u64>
+    /// The first emitter of a system draws the numbers for all.
+    leads: bool
+    render: content.map.particles.RenderDescriptor
+    /// Whether any emitter of the system moves along with what it hangs on.
+    any_local: bool
+}
+
+@derive(Copy, Eq, std.arena.Ordinal)
+enum ForceKind { Planar, Point, Vortex, Friction, Turbulence, Spin }
+
+@derive(Copy)
+struct Force {
+    kind: ForceKind
+    amount: Parameter
+    position: [f32; 3]
+    direction: [f32; 3]
+    /// Sine and cosine.
+    yaw: [f32; 2]
+    is_local: bool
+}
+
+priv struct NamedForce {
+    name: str
+    kind: Option<ForceKind>
+    word: str
+    force: Force
+    division: u64
+}
+
+/// The most particles that fit the renderer's own buffers.
+const MOST_PARTICLES: u64 = 2147483647 / 1568
+
+priv fn three_numbers(items: [content.parser.Item], key: str) -> [f32; 3] {
+    let tokens = tokens_of(items, key)
+    let out: [f32; 3] = [0.0f32; 3]
+    for at in 0..std.num.min(tokens.len(), 3) { out[at] = parsed(tokens[at]) ?? 0.0f32 }
+    out
+}
+
+priv fn read_force(items: [content.parser.Item], curves: Curves) -> NamedForce needs { sys.maths.C } {
+    let word = std.text.ascii_lower_str(text_of(items, "type"))
+    let kind: Option<ForceKind> = match word {
+        "planar" => .Some(.Planar)
+        "point" => .Some(.Point)
+        "vortex" => .Some(.Vortex)
+        "friction" => .Some(.Friction)
+        "turbulence" => .Some(.Turbulence)
+        "spin" => .Some(.Spin)
+        _ => .None
+    }
+    let yaw = number_of(items, "yaw", 0.0f32) * std.f32.PI / 180.0f32
+    let division = std.num.clamp(number_of(items, "division", 1.0f32).to_u64(), 1, 256)
+    let whole: u64 = 1
+    while whole < division { whole *= 2 }
+    NamedForce {
+        name: text_of(items, "name"), kind, word
+        force: Force {
+            kind: kind ?? .Planar, amount: Parameter.read(items, "amount", 0.0f32, curves), position: three_numbers(items, "position"), direction: three_numbers(items, "direction")
+            yaw: if yaw == 0.0f32 { [0.0f32, 0.0f32] } else { [sys.maths.C.sin(yaw), sys.maths.C.cos(yaw)] }, is_local: content.parser.read_bool_field(items, "local_force", false)
+        }
+        division: whole
+    }
+}
+
+/// The particle of this name in a file: the last one, or for `first` the first.
+fn particle_in(document: content.parser.Document, path: str, name: str, first: bool) -> [content.parser.Item] from { document } fails { content.Failure } {
+    let found: Option<u64> = .None
+    for at in 0..document.items.len() {
+        if !document.items[at].has_key("particle") || (first && found is .Some(_)) { continue }
+        if document.items[at].value.items() is .Some(own) && text_of(own, "name") == name { found = .Some(at) }
+    }
+    if found is .Some(at) && document.items[at].value.items() is .Some(own) { return own }
+    fail content.Failure.invalid("$path has no particle $name")
+}
+
+/// Reads a particle system. What the map cannot show is refused by name.
+fn ParticleSystem.read(root: [content.parser.Item]) -> ParticleSystem needs { sys.maths.C } fails { content.Failure } {
+    let particle = text_of(root, "name")
+    let curves = Curves {}
+    let forces: Vec<NamedForce> = []
+    let any_local = false
+    for item in root {
+        let own: [content.parser.Item] = item.value.items() ?? root[0..0]
+        if item.has_key("animation") { curves.put(text_of(own, "name"), Curve.read(own)?) }
+        if item.has_key("subsystem") && content.parser.read_bool_field(own, "local_space", false) { any_local = true }
+    }
+    for item in root { if item.has_key("force") { forces.push(read_force(item.value.items() ?? root[0..0], curves)) } }
+    let divisions: Vec<u64> = [own.division for own in forces if own.kind == .Some(.Turbulence)]
+    let emitters: Vec<Emitter> = []
+    for item in root {
+        if !item.has_key("subsystem") { continue }
+        let own: [content.parser.Item] = item.value.items() ?? root[0..0]
+        if content.parser.read_bool_field(own, "hide", false) { continue }
+        let leads = emitters.is_empty()
+        emitters.push(read_emitter(own, particle, curves, forces, divisions, leads, any_local)?)
+    }
+    let slots: u64 = 0
+    for emitter in emitters { slots += emitter.most }
+    if slots > MOST_PARTICLES { fail content.Failure.invalid("particle $particle holds $slots particles, more than the $MOST_PARTICLES the renderer's buffers hold") }
+    ParticleSystem { emitters, curves: curves.own }
+}
+
+priv fn read_emitter(own: [content.parser.Item], particle: str, curves: Curves, system: Vec<NamedForce>, divisions: Vec<u64>, leads: bool, any_local: bool) -> Emitter fails { content.Failure } {
+    let before = "particle $particle subsystem ${text_of(own, "name")}: "
+    if std.slice.any(own, { item => item.has_key("subsystem") }) { fail content.Failure.invalid("${before}nests particle subsystems, which the map cannot present") }
+    let render = content.map.particles.RenderDescriptor.read(own)?
+    let forces: Vec<Force> = []
+    let turbulent: u64 = 0
+    for name in std.text.split(text_of(own, "force"), ",") {
+        if name.is_empty() || parsed(name) is .Some(_) { continue }
+        let .Some(at) = system.find_index({ force => force.name == name }) else { continue }
+        if system[at].kind is .None { fail content.Failure.invalid("${before}force $name has unknown type ${game.text.quoted(system[at].word)}") }
+        if system[at].kind == .Some(.Turbulence) {
+            turbulent += 1
+            if turbulent > divisions.len() { fail content.Failure.invalid("${before}names more turbulence forces than the system declares, at $name") }
+        }
+        forces.push(system[at].force)
+    }
+    let position = block_of(own, "position")
+    let color = block_of(own, "color")
+    Emitter {
+        radius: Parameter.read(own, "sphere_emitter_radius", 0.0f32, curves), sphere_pitch: Parameter.read(own, "sphere_emitter_pitch", 0.0f32, curves), sphere_yaw: Parameter.read(own, "sphere_emitter_yaw", 0.0f32, curves)
+        emitter_yaw: Parameter.read(own, "emitter_yaw", 0.0f32, curves), emitter_pitch: Parameter.read(own, "emitter_pitch", 0.0f32, curves)
+        position: [Parameter.read(position, "x", 0.0f32, curves), Parameter.read(position, "y", 0.0f32, curves), Parameter.read(position, "z", 0.0f32, curves)]
+        velocity: Parameter.read(own, "velocity", 0.0f32, curves), pitch: Parameter.read(own, "velocity_pitch", 0.0f32, curves), yaw: Parameter.read(own, "velocity_yaw", 0.0f32, curves)
+        life: Parameter.read(own, "life", 1.0f32, curves), mass: Parameter.read(own, "mass", 1.0f32, curves), start: Parameter.read(own, "start", 0.0f32, curves), duration: Parameter.read(own, "duration", -1.0f32, curves)
+        size: Parameter.read(own, "size", 1.0f32, curves)
+        rotation: [Parameter.read(own, "particle_yaw", 0.0f32, curves), Parameter.read(own, "particle_pitch", 0.0f32, curves), Parameter.read(own, "rotation", 0.0f32, curves)]
+        spin: [Parameter.read(own, "rotation_speed_yaw", 0.0f32, curves), Parameter.read(own, "rotation_speed_pitch", 0.0f32, curves), Parameter.read(own, "rotation_speed", 0.0f32, curves)]
+        color: [Parameter.read(color, "x", 255.0f32, curves), Parameter.read(color, "y", 255.0f32, curves), Parameter.read(color, "z", 255.0f32, curves), Parameter.read(color, "alpha", 255.0f32, curves)]
+        emission: Parameter.read(own, "emission", 0.0f32, curves), most: content.map.particles.subsystem_capacity(own)?
+        forces, noise_divisions: divisions.clone(), leads, render, any_local
+    }
+}

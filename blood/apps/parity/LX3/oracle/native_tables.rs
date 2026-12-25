@@ -1,4 +1,3 @@
-//! The Rust side of `parity_lx3 tables`: put into crates/engine-executable/examples of pull request #1949's checkout, on Linux.
 use engine_executable::build::ExecutableIdentity;
 use engine_executable::executable_tables::{self as tables, recorded, ExecutableTables};
 use std::path::Path;

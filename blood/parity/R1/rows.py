@@ -90,6 +90,12 @@ pub fn TableRows.check(rows: TableRows) fails {{ record.Invalid }} {{
 {by_rows(lambda name, row: "record.rows.check_rows(held)?")}    }}
 }}
 
+/// Refuses rows that can't tell one of their columns, as `record.rows.check_all_told` does.
+pub fn TableRows.check_told(rows: TableRows, kept: [u64]) fails {{ record.Invalid }} {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.check_all_told(held, kept)?")}    }}
+}}
+
 /// Brings every number to the step it is stored in.
 pub fn TableRows.round(move rows: TableRows) -> TableRows {{
     match move rows {{
@@ -114,6 +120,24 @@ pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.
 
 // One function a table: the compiler can't make a single one of this many tests.
 {"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{ if old is .{name}(before) {{ changes_of(rows, before, mut out)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
+
+/// What the rows change in a table that stands in columns, as `record.rows.find_told` finds it.
+pub fn TableRows.find_told(rows: TableRows, kept: [u64], by_key: Option<[u32]>, table: record.columnar.table.Table, texts: record.columnar.texts.Texts, mut told: record.rows.ToldChanges) -> bool fails {{ record.Invalid }} {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.find_told(held, kept, by_key, table, texts, mut told)?")}    }}
+}}
+
+/// Gives a batch what `find_told` found.
+pub fn TableRows.push_told(rows: TableRows, told: record.rows.ToldChanges, mut batch: record.columnar.writer.Batch, mut cells: record.rows.Cells) fails {{ record.Invalid }} {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.push_told(held, told, mut batch, mut cells)?")}    }}
+}}
+
+/// Writes what `find_told` found as a frame of the spool holds it.
+pub fn TableRows.put_told(rows: TableRows, told: record.rows.ToldChanges, table: record.columnar.table.Table, mut out: std.bytes.Bytes) fails {{ record.Invalid }} {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.put_told(held, told, table, mut out)?")}    }}
+}}
 
 pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64) -> TableRows fails {{ record.Invalid }} {{
     match move old {{
