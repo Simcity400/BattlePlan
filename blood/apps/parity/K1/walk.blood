@@ -60,7 +60,7 @@ layer Damaged(seed: u64, rate: u64, is_ahead: bool): engine.memory.Memory needs 
 }
 priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
     if is_read(address, mut to, seed, rate) { return true }
-    for i in 0..to.len() { to[i] = 0xee }
+    for byte in mut to { byte = 0xee }
     false
 }
 priv fn is_read(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
