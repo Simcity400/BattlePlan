@@ -190,17 +190,32 @@ priv fn Known.prepare(mut known: Known, files: campaign.content.Files, mut own: 
     let (wants_shield, wants_sprites) = (fresh.any({ need => need.in_shield }), fresh.any({ need => asks_sprite(need.what) }))
     let wants_flags = known.cells is .None && fresh.any({ need => need.what is .Flag(_) })
     if wants_flags { parts.push(.Defines) }
-    if wants_sprites || wants_shield { parts.push(.Sprites) }
-    if (try own.read(files, parts, stop)) is .Err(_) { return }
+    let wants_decode = wants_sprites || wants_shield || fresh.any({ need => asks_file(need.what) })
+    if (try known.prepare_files(files, mut own, parts, wants_sprites || wants_shield, wants_decode, stop)) is .Err(_) { return }
     if wants_flags { known.cells = .Some(match (try flag_cells(files, own)) { .Ok(cells) => .Ok(cells), .Err(why) => .Err("Couldn’t read the flags of the installation: ${why.why}") }) }
-    if known.decode is .None && (wants_sprites || wants_shield || fresh.any({ need => asks_file(need.what) })) { known.decode = .Some(decode_of(files)) }
-    if !known.has_sprites && (wants_sprites || wants_shield) { known.read_sprites(files, stop) }
     if known.resources is .None && fresh.any({ need => need.what is .Resource { .. } }) {
         let icons: Result<ResourceIcons, str> = match (try ResourceIcons.read(known, files, own)) { .Ok(held) => .Ok(held), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") }
         known.resources = .Some(icons)
     }
     if wants_sprites || wants_shield { known.prepare_shaders(files, own, shaders, artwork, fresh, stop) }
-    if stop.requested() { known = Known { decode: known.decode.clone(), ..Known.nothing() } }
+    if stop.requested() { known.forget_half() }
+}
+/// Reads `parts` of the content, and what every picture out of a file or of a sprite needs.
+priv fn Known.prepare_files(mut known: Known, files: campaign.content.Files, mut own: campaign.content.Content, parts: [facts.kit.ContentPart], wants_sprites: bool, wants_decode: bool, stop: content.layers.Stop) needs { campaign.content.Reading } fails { content.Failure } {
+    let wanted = parts.to_vec()
+    if wants_sprites { wanted.push(.Sprites) }
+    own.read(files, wanted, stop)?
+    if wants_decode && known.decode is .None { known.decode = .Some(decode_of(files)) }
+    if wants_sprites && !known.has_sprites { known.read_sprites(files, stop) }
+}
+/// After a stop nobody knows what was read whole, but for the settings.
+priv fn Known.forget_half(mut known: Known) { known = Known { decode: known.decode.clone(), ..Known.nothing() } }
+priv fn Known.texture_decode(known: Known) -> content.image.Decode fails { Unfound } {
+    match known.decode {
+        .Some(.Ok(held)) => held
+        .Some(.Err(why)) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" }
+        .None => fail Unfound { lack: .Failed, reason: NOT_READ.clone(), retry: true }
+    }
 }
 /// Reads the sprites that the part `.Sprites` hasn't. Where a visual mod spoils those files the recorded ones count.
 priv fn Known.read_sprites(mut known: Known, files: campaign.content.Files, stop: content.layers.Stop) needs { campaign.content.Reading } {
@@ -219,7 +234,8 @@ priv fn Known.read_sprites(mut known: Known, files: campaign.content.Files, stop
     if !shown.shows_visual_mods() { return }
     match (try content.graphics.gfx.read(shown)) {
         .Ok(set) => known.shown_sprites.push(set)
-        .Err(failure) => layers.note_overlay_refusal("interface sprites (${failure.why})")
+        // What failed because somebody stopped it says nothing about the mods.
+        .Err(failure) => if !stop.requested() { layers.note_overlay_refusal("interface sprites (${failure.why})") }
     }
 }
 /// Looks into the sprites. `is_shown`: as they are drawn, with the visual mods; else as the recording has them.
@@ -321,11 +337,11 @@ priv fn Known.flag_in(known: Known, layers: content.layers.Layers, cells: [[u32;
 }
 /// What has to be drawn for a sprite, from the files as they are shown, or from the recorded ones where those can't be read.
 priv fn Known.sprite_in(known: Known, layers: content.layers.Layers, own: campaign.content.Content, sprite: Sprite) -> Got needs { campaign.content.Reading } {
-    let read = shown_or_recorded(layers, "sprite ${sprite.name}", { stack => try known.sprite_from(stack, own, sprite) })
+    let read = shown_or_recorded(layers, .Some("sprite ${sprite.name}"), { stack => try known.sprite_from(stack, own, sprite) })
     match move read { .Ok(drawing) => .Draw(drawing), .Err(missing) => .Done(.Err(Unavailable { reason: "${sprite.before}${missing.reason}", retry: missing.retry })) }
 }
 priv fn Known.sprite_from(known: Known, stack: content.layers.Layers, own: campaign.content.Content, sprite: Sprite) -> Drawing needs { campaign.content.Reading } fails { Unfound } {
-    let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" }, .None => fail Unfound { lack: .Failed, reason: NOT_READ.clone(), retry: true } }
+    let decode = known.texture_decode()?
     // Out of the recorded files a sprite is drawn as the recording declares it, whatever a visual mod says of it.
     let declared: Option<(content.gui.native.sprites.SpriteKind, str)> = known.with_sprites(own, stack.sees != .RecordedOnly, { sprites => try declaration_in(sprites, sprite.name) }) catch {
         content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET }
@@ -742,14 +758,15 @@ priv fn unpacked(name: [u8], path: str, bytes: [u8], decode: content.image.Decod
     }
 }
 
-/// Asks the layers as they are shown, and the recorded ones alone where a visual mod's picture can't be used.
-priv fn shown_or_recorded<T>(layers: content.layers.Layers, what: str, read: (content.layers.Layers) -> Result<T, Unfound>) -> Result<T, Unfound> {
+/// Asks the layers as they are shown, and the recorded ones alone where a visual mod's picture can't be used. `what` is noted then, if it is
+/// given.
+priv fn shown_or_recorded<T>(layers: content.layers.Layers, what: Option<str>, read: (content.layers.Layers) -> Result<T, Unfound>) -> Result<T, Unfound> {
     let stack = layers.presentation()
     let first = read(stack)
     if first is .Err(broken) && stack.shows_visual_mods() && !stack.strict {
         let own = read(layers.recorded_only())
         if own is .Ok(_) {
-            layers.note_overlay_refusal("$what (${broken.reason})")
+            if what is .Some(name) { layers.note_overlay_refusal("$name (${broken.reason})") }
             return own
         }
     }
@@ -758,7 +775,7 @@ priv fn shown_or_recorded<T>(layers: content.layers.Layers, what: str, read: (co
 /// `settings`: how the player's settings let textures be decoded, or nothing while they were not read.
 priv fn file_image(settings: Option<Result<content.image.Decode, str>>, layers: content.layers.Layers, path: str) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
     let decode = match settings { .Some(.Ok(held)) => held, .Some(.Err(why)) => return never(why), .None => return later(NOT_READ) }
-    let read = shown_or_recorded(layers, "texture $path", { stack => try small_image(stack, path, decode) })
+    let read = shown_or_recorded(layers, .Some("texture $path"), { stack => try small_image(stack, path, decode) })
     match move read { .Ok(image) => .Ok(image), .Err(missing) => .Err(Unavailable { reason: missing.reason, retry: missing.retry }) }
 }
 /// Not larger than `ICON_EDGE`: each pixel is the one that lies in the middle of its place, as in the Rust app.
@@ -783,19 +800,25 @@ fn nearest(whole: content.image.Rgba, edge: u32) -> content.image.Rgba {
     content.image.Rgba { width, height, pixels }
 }
 
-/// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it. It reads and unpacks the file, so ask
-/// beside the frames.
-pub fn find(files: campaign.content.Files, own: campaign.content.Content, picture: facts.kit.Picture) -> Found needs { campaign.content.Reading } fails { Unfound } {
-    let layers = files.art_layers() catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: "$NO_ART$why" } }
-    let decode = match decode_of(files) { .Ok(held) => held, .Err(why) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" } }
-    match picture {
-        .Path(path) => shown_or_recorded(layers, "texture $path", { stack => try found_file(stack, path, decode) })?
-        .Sprite(name) => {
-            let declared_by = own.sprite_file(name) catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET } }
-            let .Some((texture, declared_in)) = declared_by else { fail Unfound { lack: .Missing, reason: undeclared(name) } }
-            shown_or_recorded(layers, "sprite $name", { stack => try found_sprite(stack, name, texture, declared_in, decode) })?
+/// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it. It reads and unpacks the file, and the
+/// interface's sprites when nobody has yet, so ask beside the frames. A sprite is the one that is drawn: as visual mods declare it, or as the
+/// recording does where theirs can't be shown. Nothing is noted of that, for whoever draws the picture notes it.
+///
+///     let found = pictures.find(files, mut own, .Sprite("GFX_tank_medium"), stop)?       // found.label: "Artwork from current installation (mod ..)"
+pub fn Pictures.find(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, picture: facts.kit.Picture, stop: content.layers.Stop) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let mounted = files.art_layers() catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: "$NO_ART$why" } }
+    let layers = mounted.stopped_by(stop)
+    let answer: Result<Found, Unfound> = match (try pictures.known.prepare_files(files, mut own, [], picture is .Sprite(_), true, stop)) {
+        .Ok(_) => match picture {
+            .Path(path) => shown_or_recorded(layers, .None, { stack => try pictures.known.found_file(stack, path) })
+            .Sprite(name) => shown_or_recorded(layers, .None, { stack => try pictures.known.found_sprite(stack, own, name) })
         }
+        .Err(failure) => .Err(Unfound { lack: .Failed, reason: failure.why.clone(), retry: true })
     }
+    if !stop.requested() { return (move answer)? }
+    // What failed because somebody stopped it says nothing about the file.
+    pictures.known.forget_half()
+    fail Unfound { lack: .Failed, reason: NOT_READ.clone(), retry: true }
 }
 /// The layer that has the file in which a sprite is declared, if it is known.
 fn declaring_layer(stack: content.layers.Layers, file: str) -> Option<Origin> needs { campaign.content.Reading } {
@@ -803,13 +826,15 @@ fn declaring_layer(stack: content.layers.Layers, file: str) -> Option<Origin> ne
     if stack.layer_index(file) is .Some(at) { .Some(Origin.of(stack, at)) } else { .None }
 }
 priv fn label_of(origin: Origin) -> str { "Artwork from current installation (${origin.text()})" }
-priv fn found_file(stack: content.layers.Layers, path: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
-    let found = texture_at(stack, path, .None, decode)?
+priv fn Known.found_file(known: Known, stack: content.layers.Layers, path: str) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let found = texture_at(stack, path, .None, known.texture_decode()?)?
     let label = label_of(found.origin)
     Found { picture: .Path(found.file.clone()), origin: found.origin, file: found.file, label }
 }
-/// `texture`: the file that the sprite names, or the word for a kind that is no plain picture.
-priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Vec<u8>, str>, declared_in: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
+priv fn Known.found_sprite(known: Known, stack: content.layers.Layers, own: campaign.content.Content, name: str) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let decode = known.texture_decode()?
+    let named = known.with_sprites(own, stack.sees != .RecordedOnly, { sprites => .Ok(texture_in(sprites, name)) }) catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET } }
+    let .Some((texture, declared_in)) = named else { fail Unfound { lack: .Missing, reason: undeclared(name) } }
     let origin = declaring_layer(stack, declared_in)
     match texture {
         .Err(keyword) => fail Unfound { lack: .Refused, reason: "sprite $name: $keyword cannot be bound as a plain icon", construct: keyword.clone(), origin }
@@ -819,4 +844,26 @@ priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Ve
             Found { picture: .Sprite(name.clone()), origin: found.origin, file: found.file, label }
         }
     }
+}
+/// The file that a sprite names, or the word for a kind that is no plain picture, and the file that declares it. Nothing if none does.
+fn texture_in(sprites: content.graphics.gfx.SpriteSet, name: str) -> Option<(Result<Vec<u8>, str>, str)> {
+    let .Some(held) = sprites.registry.sprite(name) else { return .None }
+    let texture: Result<Vec<u8>, str> = match held.kind {
+        .Plain(plain) => .Ok(plain.view().texture.clone())
+        .FrameAnimated { plain, .. } => .Ok(plain.view().texture.clone())
+        _ => .Err(held.kind.keyword())
+    }
+    .Some((texture, sprites.registry.sprite_file(name) ?? ""))
+}
+
+/// Lays installed mods over the files, for how things look, in the place of those that lie there. Pictures of before are none of these files:
+/// let `Pictures.rest` go first. Beside the frames, for it lists the mods and all their files. The answer says which are shown now, and why
+/// others are not.
+///
+///     let plan = show_mods(mut files, places, [content.layers.visual.Choice { id: "mod/look.mod", name: "Look" }], stop)?
+pub fn show_mods(mut files: campaign.content.Files, places: content.layers.ResolveOptions, chosen: [content.layers.visual.Choice], stop: content.layers.Stop) -> content.layers.visual.Plan needs { campaign.content.Reading } fails { content.Failure } {
+    if files.mounts.is_empty() { return content.layers.visual.Plan { order: [], warnings: [], revision: "" } }
+    // Of two mods with one name the game mounts one, and here that is the recording's.
+    let recorded: Vec<content.layers.visual.RecordedMod> = [content.layers.visual.RecordedMod { id: own.id.clone(), name: own.display_name.clone() } for own in files.identity.mods]
+    content.layers.visual.apply(mut files.mounts[0], places, chosen, recorded, stop)?
 }

@@ -53,6 +53,9 @@ test "a sprite is drawn as its files declare it, and one that may not be shown i
     let found = declaration_in(sprites, "GFX_a")?
     assert found is .Some((kind, name)) && name == "interface/a.gfx" && kind.keyword() == "spritetype"
     assert declaration_in(sprites, "GFX_c")? is .None && (try declaration_in(sprites, "GFX_b")) is .Err(_)
+    // Whoever only asks for the file is told it of the broken one too, as in the Rust app.
+    let file_of: Option<(Result<Vec<u8>, str>, str)> = .Some((.Ok(b"gfx/tank.dds"), "interface/a.gfx"))
+    assert texture_in(sprites, "GFX_a") == file_of && texture_in(sprites, "GFX_b") == file_of && texture_in(sprites, "GFX_c") is .None
 }
 test "a sprite that plays its frames is on its way to the next, and one of another kind is refused" {
     let plain = content.gui.native.sprites.Plain { flip_u: true, frame_direction: 2, ..plain_sprite("a", 4) }
