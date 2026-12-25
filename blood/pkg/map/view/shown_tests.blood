@@ -243,6 +243,20 @@ test "an outline is another one when its area or its colour is" {
     assert hour.outline(Marked { pointed_ring: .Some(Ringed { provinces: other, ..ring }), ..NOBODY }) && hour.outline(Marked { picked_ring: .Some(ring), ..NOBODY })
 }
 
+test "what is left out of an hour is told in the app's words" {
+    let hour = HourShown.new()
+    let (plain, air, navy) = (options_of("default"), options_of("strategic_air"), options_of("strategic_navy"))
+    assert hour.told(plain.mode).is_empty()
+    hour.stripes.refused.push(("no colours", 2))
+    hour.fleets.stripes.refused.push(("no fleet", 1))
+    hour.flights_refused.push("no graph")
+    hour.missions.refused.insert("no arrow", 3)
+    // The stripes are those of the mode. Missions of planes are drawn in the air mode alone, and nothing is told of those of an hour before.
+    assert hour.told(navy.mode).view_of() == ["no graph", "Navy selection: 1 withheld: no fleet", "Occupation country stripes: 2 withheld: no colours"]
+    hour.flies = true
+    assert hour.told(air.mode).view_of() == ["Air mission arrows: 3 refused, no arrow.", "no graph", "Navy selection: 1 withheld: no fleet", "Air assignment stripes: 2 refused regions: no colours"]
+}
+
 test "smoke that is gone is found among the events that smoke or shine" {
     // One model with one part and one state of four events: a sound, smoke, a lamp, and smoke again.
     let happenings = map.models.Happenings { starts: [[[0u32]]], smoke: [(.None, .None), (.Some(3u32), .None), (.None, .Some(1u32)), (.Some(5u32), .None)] }

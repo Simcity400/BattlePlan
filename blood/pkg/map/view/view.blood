@@ -64,6 +64,8 @@ pub linear struct View {
     /// Whether the last picture was a step through the time: another hour than the one before, without anything between them.
     is_dragged: bool = false
     speeds: Option<GameSpeeds>
+    /// Why there are none, for `told`: while the campaign plays day and night do not show then.
+    no_speeds: str = ""
     light: LightGlide = LightGlide {}
     rate: f64 = 1.0
     names_fade: Option<map.names.NamesFade> = .None
@@ -163,7 +165,7 @@ pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, ca
                     let view_ = View {
                         slot: HourSlot.new(history), camera, shape, targets: move held, next_targets: Vec.new_linear<Targets>(), passes: move first, next_passes: Vec.new_linear<PassSet>()
                         figures: FiguresShown.new(), hour: HourShown.new(), own: OwnHeld.nothing(), passed: PassedHours.new(), texts: map.names.FloatingTexts.new(), glides: map.reads.routes.Glides.new(), scripts: ScriptsHeld.new()
-                        speeds: if speeds is .Ok(own) { .Some(own) } else { .None }, lamps: [tiles], ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
+                        speeds: if speeds is .Ok(own) { .Some(own) } else { .None }, no_speeds: if speeds is .Err(failure) { failure.why.clone() } else { "" }, lamps: [tiles], ahead: Vec.new_linear<AheadList>(), ahead_room: Vec.new_linear<AheadList>()
                         pieces: Vec.new_linear<wgpu.Piece>(), work: Vec.new_linear<wgpu.CommandBuffer>(), work_room: Vec.new_linear<wgpu.CommandBuffer>()
                     }
                     view_.open_models(given, card, steps)
@@ -401,8 +403,10 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
             let ask = HourAsk { options: turn.options, camera, ground: view_.sight[0].ground, world: given.world }
             view_.passed.go_through(source, ask, last.hour, now.hour, view_.sight[0], mut view_.texts, mut view_.figures.table, times.ambient)
         }
-        view_.take_texts(given, source, turn, step, times)
     }
+    // Strikes before the texts of the same hour (scene.rs, `present_hours`): a jump forgets what burned before, and what comes down with a text burns behind that.
+    view_.figures.take_strikes(given.world, view_.slot, step, mut view_.taken)
+    if step.is_other { view_.take_texts(given, source, turn, step, times) }
     view_.figures.take(given.world, view_.slot, step, raids, mut view_.taken)
 }
 
