@@ -1,0 +1,273 @@
+/// The divisions that move, and the provinces on their ways.
+namespace collector.divisions.speeds
+
+/// A division on its way.
+@derive(Copy)
+struct Mover {
+    /// Whether it marches over land, which all but the speeds of ships hang on. `.None`: that can't be said.
+    marches: Option<bool>
+    /// Its way ends at an enemy's, or nobody can say that it doesn't.
+    may_attack: bool
+    roster: Option<u32>
+    /// Whom it fights for.
+    owner: Option<u32>
+    logical: Option<u32>
+    template: Option<u64>
+    /// Whether it takes the railway, sails, and is supplied abroad as any other.
+    strategic: Option<u8>
+    transfer: Option<bool>
+    noncore: Option<bool>
+    /// The province it stands in, by its place in `Ground.places`, or `UNREAD`.
+    stands: u32
+    /// Its steps in `Ways.steps`. Without a way they couldn't be read.
+    first: u64
+    count: u64
+    has_way: bool
+}
+/// In the order of the census, a mover for each division but those that stand still. The steps are places in `Ground.places`, or `UNREAD`.
+struct Ways { movers: Vec<Mover>, steps: Vec<u32> }
+fn Ways.steps_of(ways: Ways, mover: Mover) -> [u32] from { ways } { ways.steps[mover.first..mover.first + mover.count] }
+
+const UNREAD: u32 = std.u32.MAX
+
+/// A province that some way has met.
+@derive(Copy)
+struct Place {
+    id: u32
+    /// Whether it could be read, and whether what stays the same of it stands for the next hours as well.
+    is_there: bool
+    is_held: bool
+    pointer: u64
+    state: Option<u64>
+    /// Its strategic region, for ships.
+    sea: Option<u64>
+    flags: Option<u8>
+    /// These two are as of the look `fresh`.
+    controller: Option<u32>
+    area: Option<u64>
+    fresh: u32
+    /// The look in which it was read last.
+    asked: u32
+}
+fn Place.is_land(place: Place) -> Option<bool> { .Some(place.flags? & game.values.native.province.LAND_FLAG != 0) }
+
+/// The provinces that the ways have met, their regions, and what lies between them. It stands as long as the game's list of provinces does and the map isn't edited, else for the hour.
+struct Ground {
+    list: Option<engine.memory.List>
+    places: Vec<Place>
+    /// The place of a province by its number: for the numbers below `LOW`, and for the others.
+    low: Vec<u32>
+    high: Map<u32, u32>
+    /// By both numbers. `.None`: the two don't touch.
+    crossings: Map<u64, Option<u8>>
+    /// The numbers of regions by their addresses.
+    regions: Map<u64, u32>
+    /// The places that this hour has to read, while the ways are looked at.
+    new: Vec<u32>
+}
+priv const LOW: u32 = 65_536
+fn Ground.new() -> Ground { Ground { list: .None, places: [], low: [], high: Map.new(), crossings: Map.new(), regions: Map.new(), new: [] } }
+
+/// Forgets what doesn't stand any more.
+fn Ground.begin(mut ground: Ground, state: u64, is_stable: bool) needs { engine.memory.Game } {
+    let list = engine.memory.Object<engine.world.GameState> { address: state }.list(engine.world.GameState.PROVINCES, 8)
+    if !is_stable || list.is_none() || list != ground.list { ground = Ground.new() }
+    ground.list = list
+}
+
+/// The place of a province. If nothing is known of it yet, it is noted among those to read.
+priv fn Ground.place(mut ground: Ground, id: u32, look: u32) -> u32 {
+    let known = if id < LOW { if id.to_u64() < ground.low.len() { ground.low[id.to_u64()] } else { UNREAD } } else { ground.high.lookup(id) ?? UNREAD }
+    let at = known
+    if at == UNREAD {
+        at = ground.places.len().to_u32()
+        ground.places.push(Place { id, is_there: false, is_held: false, pointer: 0, state: .None, sea: .None, flags: .None, controller: .None, area: .None, fresh: 0, asked: 0 })
+        if id < LOW {
+            while ground.low.len() <= id.to_u64() { ground.low.push(UNREAD) }
+            ground.low[id.to_u64()] = at
+        } else { ground.high.insert(id, at) }
+    }
+    if !ground.places[at.to_u64()].is_held && ground.places[at.to_u64()].asked != look {
+        ground.places[at.to_u64()].asked = look
+        ground.new.push(at)
+    }
+    at
+}
+
+/// Finds the divisions that move, with their steps, and reads the provinces that aren't known yet.
+fn Ground.ways(mut ground: Ground, seeds: [engine.army.DivisionSeed], look: u32) -> Ways needs { engine.memory.Game } {
+    let ways = Ways { movers: [], steps: [] }
+    let numbers: Vec<u32> = []
+    for seed in seeds {
+        let route = way_of(seed)
+        if route is .Some(way) && way.count == 0 { continue }
+        let first = ways.steps.len()
+        let has_way = if route is .Some(way) { ground.push_steps(way, look, mut numbers, mut ways.steps) } else { false }
+        let lent = seed.expeditionary_owner
+        ways.movers.push(Mover {
+            marches: .None
+            may_attack: true
+            roster: seed.roster_owner
+            owner: if lent is .Some(number) { if number != 0 && number <= 0x7fff_ffff { .Some(number) } else { seed.roster_owner } } else { .None }
+            logical: seed.logical_owner
+            template: seed.standard_template
+            strategic: seed.strategic_redeployment
+            transfer: if seed.naval_transfer_membership is .Some(membership) { .Some(membership != 0) } else { .None }
+            noncore: noncore(seed.exiled, seed.noncore_supply_bypass)
+            stands: if number_of(seed) is .Some(id) { ground.place(id, look) } else { UNREAD }
+            first
+            count: ways.steps.len() - first
+            has_way
+        })
+    }
+    ground.read_new(look)
+    ways
+}
+/// The way of a division. `.None` when it can't be read; most have none, and then it is empty.
+fn way_of(seed: engine.army.DivisionSeed) -> Option<engine.memory.List> { engine.memory.List.from_header(seed.ordinary_route?, 4) }
+/// The number of the province that a division stands in.
+priv fn number_of(seed: engine.army.DivisionSeed) -> Option<u32> needs { engine.memory.Game } {
+    let place = seed.location?
+    if place == 0 { return .None }
+    if seed.location_id is .Some(id) { return id }
+    engine.memory.Object<engine.world.Province> { address: place }.read(engine.world.Province.ID)
+}
+/// An exiled division, or one that the game lets off, is supplied abroad as at home.
+priv fn noncore(exiled: Option<u8>, bypass: Option<u8>) -> Option<bool> {
+    if (exiled ?? 0) != 0 || (bypass ?? 0) != 0 { return .Some(false) }
+    if exiled.is_none() || bypass.is_none() { .None } else { .Some(true) }
+}
+/// Pushes the steps of a way. No way has more of them than there are provinces, so a longer one is none.
+priv fn Ground.push_steps(mut ground: Ground, way: engine.memory.List, look: u32, mut numbers: Vec<u32>, mut steps: Vec<u32>) -> bool needs { engine.memory.Game } {
+    let provinces = ground.list ?? engine.memory.List {}
+    if way.count > provinces.count { return false }
+    numbers.clear()
+    if (try way.push_numbers(mut numbers, "division route unreadable")).is_ok() {
+        for number in numbers { steps.push(ground.place(number, look)) }
+        return true
+    }
+    for index in 0..way.count {
+        let step = UNREAD
+        if engine.memory.read<u32>(way.element(index, 4) ?? 0) is .Some(number) { step = ground.place(number, look) }
+        steps.push(step)
+    }
+    true
+}
+
+/// Reads the provinces that the ways of this hour were the first to name.
+priv fn Ground.read_new(mut ground: Ground, look: u32) needs { engine.memory.Game } {
+    let new = std.mem.take(mut ground.new)
+    let .Some(list) = ground.list else { return }
+    if new.is_empty() { return }
+    let places = std.mem.take(mut ground.places)
+    let ids: Vec<u32> = [places[at.to_u64()].id for at in new]
+    let next: u64 = 0
+    engine.world.Province.movement_provinces_with_pointers(list, ids) { id, pointer, province =>
+        let at = new[next].to_u64()
+        next += 1
+        if province is .Ok(facts) {
+            let (state, sea) = (facts.state.clone().ok(), facts.strategic_region.clone().ok())
+            places[at] = Place { id, is_there: true, is_held: pointer.is_some() && state.is_some() && sea.is_some(), pointer: pointer ?? 0, state, sea, flags: facts.terrain_flags.clone().ok(), controller: facts.controller.clone().ok(), area: facts.controller_area.clone().ok(), fresh: look, asked: look }
+        } else {
+            places[at].is_there = false
+        }
+    }
+    ground.places = move places
+}
+
+priv const CHANGING: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([engine.world.Province.CONTROLLER.part(), engine.world.Province.CONTROLLER_AREA.part()])
+/// Reads who controls these provinces now, for those that were read in an earlier hour.
+fn Ground.refresh(mut ground: Ground, wanted: [u32], look: u32) needs { engine.memory.Game } {
+    let old: Vec<u64> = []
+    for one in wanted {
+        let at = one.to_u64()
+        if !ground.places[at].is_there || ground.places[at].fresh == look { continue }
+        ground.places[at].fresh = look
+        ground.places[at].controller = .None
+        ground.places[at].area = .None
+        if ground.places[at].pointer != 0 { old.push(at) }
+    }
+    if old.is_empty() { return }
+    let read = engine.memory.gather([ground.places[at].pointer for at in old], CHANGING)
+    for i in 0..old.len() {
+        ground.places[old[i]].controller = read.read(i, engine.world.Province.CONTROLLER)
+        ground.places[old[i]].area = read.read(i, engine.world.Province.CONTROLLER_AREA)
+    }
+}
+/// A province that could be read.
+fn Ground.there(ground: Ground, at: u32) -> Option<Place> {
+    if at == UNREAD || !ground.places[at.to_u64()].is_there { return .None }
+    .Some(ground.places[at.to_u64()])
+}
+
+/// Which divisions march over land, and which of them against an enemy.
+fn Ground.decide(mut ground: Ground, mut ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32) needs { engine.memory.Game } {
+    let wanted: Vec<u32> = []
+    for i in 0..ways.movers.len() {
+        let mover = ways.movers[i].clone()
+        let marches = ground.marches(mover, ways.steps_of(mover), countries, state)
+        ways.movers[i].marches = marches
+        if marches != .Some(true) { continue }
+        let last = ways.steps[mover.first + mover.count - 1]
+        if last != UNREAD { wanted.push(last) }
+        if mover.noncore == .Some(true) && mover.stands != UNREAD { wanted.push(mover.stands) }
+    }
+    ground.refresh(wanted, look)
+    let hostility = Hostility { ends: Map.new(), pairs: Map.new() }
+    for i in 0..ways.movers.len() {
+        let mover = ways.movers[i].clone()
+        if mover.marches != .Some(true) { continue }
+        let last = ways.steps[mover.first + mover.count - 1]
+        ways.movers[i].may_attack = ground.attacks(last, mover.logical, countries, mut hostility) != .Some(false)
+    }
+}
+priv fn Ground.marches(ground: Ground, mover: Mover, steps: [u32], countries: Option<engine.country.CountryReader>, state: u64) -> Option<bool> needs { engine.memory.Game } {
+    if mover.transfer == .Some(true) { return .Some(false) }
+    if !mover.has_way { return .None }
+    let stands = ground.there(mover.stands)?
+    let found = engine.army.LandSteps.find(ground.step(mover.stands), steps.len().to_u32()) { index => ground.step(steps[index.to_u64()]) }
+    let .Ok(has_one) = found.has_one else { return .None }
+    if !has_one { return .Some(false) }
+    if mover.transfer.is_none() { return .None }
+    if mover.strategic? != 0 {
+        let owner = mover.owner?
+        let .Some(reader) = countries else { return .None }
+        let country = (try reader.resolve(owner)).ok()?
+        let inputs = (try engine.army.Army.strategic_redeployment_inputs(state, owner, country.pointer, mover.roster, { => state_or_why(stands.state) })).ok()?
+        if !inputs.blocked() { return .Some(false) }
+    }
+    .Some(true)
+}
+priv fn state_or_why(state: Option<u64>) -> Result<u64, engine.memory.Refused> { if state is .Some(address) { .Ok(address) } else { .Err(engine.memory.Refused { why: "movement province field unreadable" }) } }
+priv fn Ground.step(ground: Ground, at: u32) -> Result<engine.army.RoutePlace, engine.memory.Refused> {
+    if ground.there(at) is .Some(place) && place.flags is .Some(flags) { return .Ok(engine.army.RoutePlace { id: place.id, flags }) }
+    .Err(engine.memory.Refused { why: "movement province unread" })
+}
+
+/// Whose provinces are at the ends of ways, where the province itself didn't say it, and which countries are at war.
+priv struct Hostility { ends: Map<u32, Option<i32>>, pairs: Map<u64, bool> }
+/// Whether the last step of a way belongs to an enemy. `.None`: that can't be said.
+priv fn Ground.attacks(ground: Ground, last: u32, logical: Option<u32>, countries: Option<engine.country.CountryReader>, mut hostility: Hostility) -> Option<bool> needs { engine.memory.Game } {
+    if last == UNREAD { return .None }
+    let place = ground.places[last.to_u64()]
+    let controller: Option<i32> = if place.is_there && place.controller is .Some(number) { .Some(number.to_i32()) } else { ground.end(place.id, mut hostility)? }
+    let .Some(enemy) = controller else { return .Some(false) }
+    if enemy <= 0 { return .Some(false) }
+    let pair = both(enemy.to_u32(), logical?)
+    if hostility.pairs.lookup(pair) is .Some(known) { return .Some(known) }
+    let .Some(reader) = countries else { return .None }
+    let is_hostile = (try engine.country.Country.movement_enemy_with(reader, enemy.to_u32(), logical?)).ok()?
+    hostility.pairs.insert(pair, is_hostile)
+    .Some(is_hostile)
+}
+/// Who controls a province, as the game finds it out for a way. `.Some(.None)`: there is no such province.
+priv fn Ground.end(ground: Ground, id: u32, mut hostility: Hostility) -> Option<Option<i32>> needs { engine.memory.Game } {
+    if hostility.ends.lookup(id) is .Some(known) { return .Some(known) }
+    let province = (try engine.army.Army.movement_route_destination(ground.list?, id)).ok()?
+    let controller: Option<i32> = .None
+    if province != 0 { controller = .Some((try engine.army.Army.movement_destination_controller(province)).ok()?) }
+    hostility.ends.insert(id, controller)
+    .Some(controller)
+}
+/// Two numbers as one, for looking them up and for putting them in order.
+fn both(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }

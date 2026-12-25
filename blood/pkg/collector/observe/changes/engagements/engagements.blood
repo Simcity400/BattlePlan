@@ -1,0 +1,169 @@
+/// When the game works out anew who sees which side of a battle (Rust: `combat_engagement_refreshes.rs`): a unit joins or leaves it, a country is given to another player, or somebody else is watched. Whose battle
+/// it is gets read before the game's function, and the event is told after it, for a call within it comes first.
+namespace collector.observe.changes.engagements
+
+priv const LAND_SIDE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.LAND_SIDE
+priv const NAVAL_SIDE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.NAVAL_SIDE
+priv const CONTROLLER_TARGET: u8 = record.tables.domains.land.CombatEngagementRefreshRow.CONTROLLER_TARGET
+priv const LOCAL_ALL_SIDES: u8 = record.tables.domains.land.CombatEngagementRefreshRow.LOCAL_ALL_SIDES
+priv const RECORDED: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_RECORDED
+priv const UNITS: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_UNITS
+priv const CACHE_WRITE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_CACHE_WRITE
+
+@derive(Copy)
+enum Spot { UnitJoins, UnitLeaves, TransferJoins, ControllerChanges, VisionIsShared, HourGoesBy }
+
+/// What a hook keeps while the game's function runs: 0 for nothing, or whom the event will be about.
+priv const REFRESH: u64 = 1
+priv const VIEWER: u64 = 2
+priv fn refresh(kind: u8, target: u64, side: u8, viewer: u32, triggers: u8) -> [u64; 2] {
+    [REFRESH | kind.to_u64() << 8 | side.to_u64() << 16 | triggers.to_u64() << 24 | viewer.to_u64() << 32, target]
+}
+
+fn begins(spot: Spot, object: u64, mut kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    kept = [0, 0]
+    match (try looked_at(spot, object)) {
+        .Ok(words) => {
+            kept = words
+            true
+        }
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn looked_at(spot: Spot, object: u64) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match spot {
+        .UnitJoins => side_of(object, RECORDED, false)?
+        .UnitLeaves => side_of(object, UNITS, false)?
+        .TransferJoins => side_of(object, RECORDED, true)?
+        .ControllerChanges => new_controller(object)?
+        .VisionIsShared => {
+            check_manager(object)?
+            refresh(LOCAL_ALL_SIDES, local_viewer()?.to_u64(), 0, 0, RECORDED)
+        }
+        .HourGoesBy => [VIEWER, cached_viewer(object)?.to_u64()]
+    }
+}
+fn ends(object: u64, kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    if kept[0] == 0 { return true }
+    let words = kept
+    if kept[0] == VIEWER {
+        match (try cached_viewer(object)) {
+            .Err(refused) => return collector.observe.changes.tell_refusal(refused.why)
+            .Ok(viewer) => {
+                if viewer.to_u64() == kept[1] { return true }
+                words = refresh(LOCAL_ALL_SIDES, if viewer.to_i32() > 0 { viewer.to_u64() } else { 0 }, 0, 0, RECORDED | CACHE_WRITE)
+            }
+        }
+    }
+    collector.observe.events.notes.Telling.tell([words[0], words[1], 0, 0, 0, 0])
+    true
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn table(of: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { exe.sites.at(of) ?? { return refused(why)? } }
+priv fn word(address: u64, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { engine.memory.read<u64>(address) ?? { return refused(why)? } }
+
+/// The side of a battle that a combatant is. `is_naval`: only one at sea will do.
+priv fn side_of(combatant: u64, triggers: u8, is_naval: bool) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if combatant == 0 { return refused("combat engagement refresh combatant null")? }
+    let class = word(combatant, "combat engagement refresh combatant unreadable")?
+    if class == table(engine.ship.NavalCombatant.VTABLE_RVA, "combat engagement refresh naval combatant vtable withheld")? { return naval_side(combatant, triggers)? }
+    if is_naval { return refused("combat engagement refresh naval combatant unauthenticated")? }
+    let land = table(engine.army.LandCombatant.VTABLE_RVA, "combat engagement refresh land combatant vtable withheld")?
+    let border = table(engine.parts.LandBorderWarCombatant.VTABLE_RVA, "combat engagement refresh border war combatant vtable withheld")?
+    if class != land && class != border { return refused("combat engagement refresh combatant unauthenticated")? }
+    land_side(combatant, triggers)?
+}
+priv fn combat_of(combatant: u64, offset: u64) -> (u64, u64) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let combat = engine.memory.read<u64>(combatant.wrapping_add(offset)) ?? 0
+    if combat == 0 { return refused("combat engagement refresh parent combat unreadable")? }
+    (combat, word(combat, "combat engagement refresh parent combat vtable unreadable")?)
+}
+priv fn naval_side(combatant: u64, triggers: u8) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (combat, class) = combat_of(combatant, engine.ship.NavalCombatant.COMBAT.offset)?
+    if class != table(engine.ship.NavalCombat.VTABLE_RVA, "combat engagement refresh naval combat vtable withheld")? { return refused("combat engagement refresh naval combat unauthenticated")? }
+    let handle = engine.memory.read<u64>(combat.wrapping_add(engine.ship.NavalCombat.HANDLE.offset)) ?? 0
+    if handle == 0 { return refused("combat engagement refresh naval combat handle unreadable")? }
+    let side = which_side(combat, engine.ship.NavalCombat.ATTACKER.offset, engine.ship.NavalCombat.DEFENDER.offset, combatant)?
+    refresh(NAVAL_SIDE, handle, side, local_viewer()?, triggers)
+}
+priv fn land_side(combatant: u64, triggers: u8) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (combat, class) = combat_of(combatant, engine.army.LandCombatant.COMBAT.offset)?
+    let land = table(engine.army.LandCombat.VTABLE_RVA, "combat engagement refresh land combat vtable withheld")?
+    let border = table(engine.parts.LandBorderWarCombat.VTABLE_RVA, "combat engagement refresh border war combat vtable withheld")?
+    let body = if class == land { table(engine.army.LandCombat.BODY_VTABLE_RVA, "combat engagement refresh land combat body vtable withheld")? }
+        else if class == border { table(engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA, "combat engagement refresh border war combat body vtable withheld")? }
+        else { return refused("combat engagement refresh land combat unauthenticated")? }
+    if word(combat.wrapping_add(engine.army.LandCombat.BODY.offset), "combat engagement refresh land combat body unreadable")? != body { return refused("combat engagement refresh land combat body unauthenticated")? }
+    let handle = engine.memory.read<u64>(combat.wrapping_add(engine.army.LandCombat.HANDLE.offset)) ?? 0
+    if handle == 0 { return refused("combat engagement refresh land combat handle unreadable")? }
+    let side = which_side(combat, engine.army.LandCombat.ATTACKER.offset, engine.army.LandCombat.DEFENDER.offset, combatant)?
+    refresh(LAND_SIDE, handle, side, local_viewer()?, triggers)
+}
+/// 0 for the attacker.
+priv fn which_side(combat: u64, attacker_at: u64, defender_at: u64, combatant: u64) -> u8 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let attacker = word(combat.wrapping_add(attacker_at), "combat engagement refresh combat attacker unreadable")?
+    let defender = word(combat.wrapping_add(defender_at), "combat engagement refresh combat defender unreadable")?
+    if attacker == defender { return refused("combat engagement refresh combat sides identical")? }
+    if combatant == attacker { 0 } else if combatant == defender { 1 } else { return refused("combat engagement refresh side backlink mismatch")? }
+}
+/// The country that is played here, or else the one that is watched.
+priv fn local_viewer() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0
+    let game = if singleton == 0 { 0 } else { engine.memory.read<u64>(singleton) ?? 0 }
+    if game == 0 { return refused("combat engagement refresh game state unreadable")? }
+    let both = engine.world.GameState.local_player(game) catch { engine.memory.Refused { .. } => return refused("combat engagement refresh local viewer unreadable")? }
+    for country in both { if country.to_i32() > 0 { return country } }
+    0
+}
+priv fn new_controller(command: u64) -> [u64; 2] needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if command == 0 { return refused("combat engagement refresh controller command null")? }
+    let target = engine.memory.read<u32>(command.wrapping_add(engine.events.CombatEngagementMutations.CHANGE_CONTROLLER_TARGET.offset)) ?? { return refused("combat engagement refresh controller target unreadable")? }
+    // Nobody plays it from now on.
+    if target.to_i32() <= 0 { return [0, 0] }
+    refresh(CONTROLLER_TARGET, target.to_u64(), 0, 0, RECORDED)
+}
+priv fn check_manager(manager: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if manager == 0 { return refused("combat engagement refresh combat manager null")? }
+    let expected = table(engine.events.CombatEngagementMutations.COMBAT_MANAGER_VTABLE_RVA, "combat engagement refresh combat manager vtable withheld")?
+    if word(manager, "combat engagement refresh combat manager unreadable")? != expected { return refused("combat engagement refresh combat manager unauthenticated")? }
+}
+priv fn cached_viewer(manager: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_manager(manager)?
+    engine.memory.read<u32>(manager.wrapping_add(engine.events.CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER.offset)) ?? { return refused("combat engagement refresh combat manager viewer unreadable")? }
+}
+
+/// The refreshes of an hour, in their order. The same battle may stand there more than once.
+pub fn read(events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents) -> collector.observe.changes.Heard<record.tables.domains.land.CombatEngagementRefreshRow> needs { collector.memory.Keeping } {
+    collector.observe.changes.hear(events, .CombatEngagementRefreshes, hour, "combat engagement refresh hooks unavailable (see status unhooked)", 0, { move event, _, mut rows =>
+        let words = event.fields
+        rows.push(record.tables.domains.land.CombatEngagementRefreshRow { kind: (words[0] >> 8).to_u8(), target: words[1], side: (words[0] >> 16).to_u8(), viewer: (words[0] >> 32).to_u32(), triggers: (words[0] >> 24).to_u8() })
+    })
+}
+
+priv fn look_before(spot: Spot, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let kept: [u64; 2] = [0, 0]
+    let is_told = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { begins(spot, call.arguments[0], mut kept) } }
+    }
+    call.kept = kept
+    collector.observe.changes.went_on(is_told)
+}
+priv fn look_after(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { ends(call.arguments[0], call.kept) } }
+    })
+}
+pub fn combatant_add_unit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.UnitJoins, mut call) }
+pub fn combatant_add_unit_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }
+pub fn combatant_remove_unit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.UnitLeaves, mut call) }
+pub fn combatant_remove_unit_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }
+pub fn naval_add_transfer_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.TransferJoins, mut call) }
+pub fn naval_add_transfer_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }
+pub fn change_country_controller_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.ControllerChanges, mut call) }
+pub fn change_country_controller_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }
+pub fn update_shared_vision_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.VisionIsShared, mut call) }
+pub fn update_shared_vision_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }
+pub fn combat_manager_hour_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_before(.HourGoesBy, mut call) }
+pub fn combat_manager_hour_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(call) }

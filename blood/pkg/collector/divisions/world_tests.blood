@@ -1,0 +1,113 @@
+/// A small world for the tests of divisions: two countries with three divisions, two provinces, a template and an army. The places in it are the game's.
+namespace collector.divisions
+
+/// Memory from `GAME` on, all zeros at first, and some globals of the program.
+struct World { bytes: Vec<u8>, globals: Vec<engine.memory.Stretch> }
+const GAME: u64 = 0x1000
+/// The first country is number 3 and stands in the places 1 and 3, the second is number 2.
+const FIRST_LAND: u64 = 0x5000
+const SECOND_LAND: u64 = 0x9000
+/// The lists of their divisions, with an empty place in each.
+const FIRST_ROSTER: u64 = 0x3600
+const SECOND_ROSTER: u64 = 0x3640
+const PROVINCE_LIST: u64 = 0x3200
+const P1: u64 = 0xd000
+const P2: u64 = 0xd400
+const T1: u64 = 0xe000
+const G1: u64 = 0xf000
+/// The divisions. A1 and A2 are the first country's and in the army G1, A3 is the second country's.
+const A1: u64 = 0x1_0000
+const A2: u64 = 0x1_1000
+const A3: u64 = 0x1_2000
+/// From here on a test may put what it likes.
+const FREE: u64 = 0x2_0000
+
+fn reference(id: u32, kind: u32) -> u64 { (id.to_u64() << 32) | kind.to_u64() }
+fn World.empty() -> World { World { bytes: Vec.zeroed_u8(0x4_0000), globals: [] } }
+fn World.u64(mut world: World, at: u64, value: u64) { world.bytes.put_u64_le(at - GAME, value) }
+fn World.i64(mut world: World, at: u64, value: i64) { world.bytes.put_u64_le(at - GAME, value.to_u64()) }
+fn World.u32(mut world: World, at: u64, value: u32) { world.bytes.put_u32_le(at - GAME, value) }
+fn World.u8(mut world: World, at: u64, value: u8) { world.bytes[at - GAME] = value }
+fn World.list(mut world: World, at: u64, data: u64, count: u32) {
+    world.u64(at, data)
+    world.u32(at + 8, count)
+    world.u32(at + 12, count)
+}
+/// A list and what is in it.
+fn World.pointers(mut world: World, at: u64, data: u64, elements: [u64]) {
+    world.list(at, data, elements.len().to_u32())
+    for i in 0..elements.len() { world.u64(data + i * 8, elements[i]) }
+}
+fn World.table(mut world: World, at: u64, table: exe.Rva) { world.u64(at, SITES.base + table.at) }
+/// The words of the program from `rva` on, in place of those that began there.
+fn World.global(mut world: World, rva: exe.Rva, words: [u64]) {
+    let address = SITES.base + rva.at
+    world.globals.retain { stretch => stretch.address != address }
+    let bytes = Vec.zeroed_u8(words.len() * 8)
+    for i in 0..words.len() { bytes.put_u64_le(i * 8, words[i]) }
+    world.globals.push(engine.memory.Stretch { address, bytes: move bytes })
+}
+const SITES: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+
+/// The memory as a reader finds it. The byte at each of these addresses can't be read.
+fn World.torn(world: World, holes: [u64]) -> engine.memory.Image {
+    let sorted = holes.to_vec()
+    sorted.sort()
+    let stretches: Vec<engine.memory.Stretch> = [stretch.clone() for stretch in world.globals]
+    let from: u64 = 0
+    for hole in sorted {
+        let to = hole - GAME
+        if to > from { stretches.push(engine.memory.Stretch { address: GAME + from, bytes: world.bytes.view_of()[from..to].to_vec() }) }
+        from = to + 1
+    }
+    if from < world.bytes.len() { stretches.push(engine.memory.Stretch { address: GAME + from, bytes: world.bytes.view_of()[from..].to_vec() }) }
+    engine.memory.Image.new(move stretches)
+}
+fn World.image(world: World) -> engine.memory.Image { world.torn([]) }
+
+fn small_world() -> World {
+    let world = World.empty()
+    world.pointers(GAME + engine.world.GameState.COUNTRIES.offset, 0x3000, [std.u64.MAX, FIRST_LAND, SECOND_LAND, FIRST_LAND])
+    world.list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x3100, 4)
+    let links = [0u32, 1, 2, 1]
+    for i in 0u64..4 { world.u32(0x3100 + i * 4, links[i]) }
+    for (country, id) in [(FIRST_LAND, 3u32), (SECOND_LAND, 2)] {
+        world.table(country, engine.country.Country.VTABLE_RVA)
+        world.u32(country + engine.country.Country.ID.offset, id)
+    }
+    world.pointers(FIRST_LAND + engine.country.Country.DIVISIONS.offset, FIRST_ROSTER, [A1, 0, A2])
+    world.pointers(SECOND_LAND + engine.country.Country.DIVISIONS.offset, SECOND_ROSTER, [0, A3])
+    world.pointers(GAME + engine.world.GameState.PROVINCES.offset, PROVINCE_LIST, [std.u64.MAX, P1, P2])
+    for (province, id) in [(P1, 1u32), (P2, 2)] {
+        world.table(province, engine.world.Province.VTABLE_RVA)
+        world.u32(province + engine.world.Province.ID.offset, id)
+    }
+    world.table(T1, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    world.u64(T1 + engine.equipment.ReferencedDivisionTemplate.TYPE.offset, reference(6, 52))
+    world.u8(T1 + engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.offset, 1)
+    world.table(G1, engine.army.OrdersGroup.VTABLE_RVA)
+    world.u64(G1 + engine.army.OrdersGroup.HANDLE.offset, reference(57, game.values.native.orders_group.REFERENCE_TYPE))
+    for (at, id, owner, group, place) in [(A1, reference(9, 51), 3u32, G1, P1), (A2, reference(8, 51), 3, G1, P2), (A3, reference(1, 51), 2, 0, P1)] {
+        world.table(at, engine.army.Army.VTABLE_RVA)
+        world.table(at + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA)
+        world.u64(at + engine.army.Unit.HANDLE.offset, id)
+        world.u64(at + engine.army.Army.ORDERS_GROUP.offset, group)
+        world.u32(at + engine.army.Unit.ROSTER_OWNER.offset, owner)
+        world.u32(at + engine.army.Unit.LOGICAL_OWNER.offset, owner)
+        world.u64(at + engine.army.Unit.LOCATION.offset, place)
+        world.u64(at + engine.army.Army.STANDARD_TEMPLATE.offset, T1)
+        world.i64(at + engine.army.Army.STRENGTH.offset, 150_000)
+        world.i64(at + engine.army.Army.ORGANISATION.offset, 200_000)
+    }
+    world
+}
+
+fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: GAME, world: 1, hour, look: (hour + 1).to_u32(), is_forced: false } }
+fn since_ten() -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, 10) }
+/// What a reader has at hand besides the memory.
+bundle Played = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+/// The census of this memory, as a new reader finds it.
+fn census_of(move image: engine.memory.Image) -> Census needs { Played } {
+    let reader = CensusReader.new()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { reader.read_alone(at_hour(10)) }
+}

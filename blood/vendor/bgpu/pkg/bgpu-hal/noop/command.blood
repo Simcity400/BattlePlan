@@ -1,0 +1,95 @@
+/// The commands of the back end that does nothing: only what changes buffers is kept.
+namespace bgpu_hal.noop
+
+@derive(Copy) enum Command {
+    ClearBuffer { buffer: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange },
+    CopyBufferToBuffer { src: bgpu_hal.Buffer, dst: bgpu_hal.Buffer, copy: bgpu_hal.BufferCopy },
+    /// Of an acceleration structure once compacted.
+    WriteSize { buffer: bgpu_hal.Buffer, size: u64 },
+}
+
+linear struct CommandEncoder {
+    /// `.None` in an encoder of another back end.
+    state: Option<std.sync.Shared<std.sync.Mutex<State>>> = .None
+    commands: Vec<Command> = []
+    /// Its number, if calls are written down, and 0 if not.
+    name: u32 = 0
+}
+
+/// What an encoder of another back end holds.
+fn CommandEncoder.empty() -> CommandEncoder { CommandEncoder {} }
+
+fn CommandEncoder.close(move e: CommandEncoder) {
+    let CommandEncoder { state, .. } = move e
+    match move state {
+        .Some(s) => std.sync.Shared.release_mutex(move s),
+        .None => (),
+    }
+}
+
+fn CommandEncoder.begin_encoding(e: CommandEncoder) {
+    assert e.commands.is_empty()
+    e.note(|mut _j: Journal| -> str { "begin" })
+}
+
+fn CommandEncoder.discard_encoding(mut e: CommandEncoder) {
+    e.commands.clear()
+    e.note(|mut _j: Journal| -> str { "discard" })
+}
+
+fn CommandEncoder.end_encoding(mut e: CommandEncoder) -> bgpu_hal.CommandBuffer {
+    let .Some(state) = e.state else { return bgpu_hal.CommandBuffer {} }
+    let commands = std.mem.replace(mut e.commands, std.sync.Shared.with_mutex(state, |mut s: State| -> Vec<Command> { s.spare_commands.try_pop() ?? [] }))
+    let number = e.name
+    let raw: u32 = 0
+    if number != 0 {
+        raw = std.sync.Shared.with_mutex(state, |mut s: State| -> u32 {
+            let n = s.journal.name("c")
+            s.journal.note("e$number end c$n")
+            n
+        })
+    }
+    let entry = std.sync.Shared.with_mutex(state, |mut s: State| -> u32 { s.commands.insert(move commands) })
+    bgpu_hal.CommandBuffer { raw: raw.to_u64(), entry }
+}
+
+fn CommandEncoder.reset_all(e: CommandEncoder, command_buffers: [bgpu_hal.CommandBuffer]) {
+    let .Some(state) = e.state else { return }
+    std.sync.Shared.with_mutex(state, |mut s: State| {
+        for i in 0..command_buffers.len() {
+            let .Some(commands) = s.commands.remove(command_buffers[i].entry) else { continue }
+            commands.clear()
+            s.spare_commands.push(move commands)
+        }
+    })
+}
+
+fn CommandEncoder.clear_buffer(mut e: CommandEncoder, buffer: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange) {
+    e.note(|mut j: Journal| -> str { "clear ${j.buffer(buffer)} ${range.start}..${range.end}" })
+    e.commands.push(.ClearBuffer { buffer, range })
+}
+
+fn CommandEncoder.copy_buffer_to_buffer(mut e: CommandEncoder, src: bgpu_hal.Buffer, dst: bgpu_hal.Buffer, regions: [bgpu_hal.BufferCopy]) {
+    e.note(|mut j: Journal| -> str {
+        let out = "copy ${j.buffer(src)}>${j.buffer(dst)}"
+        for i in 0..regions.len() { out.push(" ${regions[i].src_offset}>${regions[i].dst_offset}*${regions[i].size}") }
+        out
+    })
+    for i in 0..regions.len() { e.commands.push(.CopyBufferToBuffer { src, dst, copy: regions[i] }) }
+}
+
+fn Command.execute(c: Command, s: State) needs { bgpu_hal.Gpu } {
+    match c {
+        .ClearBuffer { buffer, range } => s.slice(buffer, range).fill(0, range.end - range.start),
+        .CopyBufferToBuffer { src, dst, copy } => {
+            let from_ = s.slice(src, bgpu_hal.MemoryRange { start: copy.src_offset, end: copy.src_offset + copy.size })
+            let to = s.slice(dst, bgpu_hal.MemoryRange { start: copy.dst_offset, end: copy.dst_offset + copy.size })
+            to.copy_from(from_, copy.size)
+        }
+        .WriteSize { buffer, size } => {
+            let bytes: Vec<u8> = []
+            for k in 0u64..8 { bytes.push(((size >> (k * 8)) & 0xFF).to_u8()) }
+            bgpu_hal.BufferMapping { ptr: s.slice(buffer, bgpu_hal.MemoryRange { start: 0, end: 8 }), is_coherent: true }.write(0, bytes)
+        }
+    }
+}

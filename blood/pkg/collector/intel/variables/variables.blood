@@ -1,0 +1,85 @@
+/// The variables of the scripts: those of the game, of every country, state and character, and those inside other objects.
+///
+/// What the fifteen hooks touch is here, the three tables of variables in stores.blood.
+namespace collector.intel.variables
+
+/// Whose variables a script may have changed: by the address of their store, the one that `engine.equipment.Variables.walk` is given. In a project, a faction, an organisation or a
+/// character the store lies inside the object; a country, a state and the game itself have a pointer to it. Every store of the game is told of, whoever owns it.
+///
+///     let store = project.address + engine.parts.Project.VARIABLES.offset
+///     if collector.intel.variables.STORES.is_same(store, held.since) { held.since = look } else { .. read the store .. }
+///
+/// - Keep `(value, since)` with the object that has the store, and drop it when the object is gone. A store that is cleared or destroyed is touched, so one that comes to lie
+///   there within the hour is read; one that comes later finds no value held.
+/// - It tells of every write, also one that leaves the value as it was.
+/// - Nobody vouches after an exception in the game, for every store at once (`collector.intel.before_look`), nor while the family `variable_changes` isn't there. Then `is_same` says no.
+/// - `touched` also names the stores of variables that live only while a script runs, one for each thread of the game. Nobody knows them, so skip a key you don't know.
+///
+/// Asking is one look-up in a table, without a lock and without the game's memory. Ask it for each store that you hold, or take the list once with `touched` when you hold many.
+pub const STORES: collector.timing.Watch = collector.timing.Watch.of(.VariableStores)
+
+/// The same writes, but for exceptions: those the tables here notice by the head of a store, which counts its variables, as Rust does. Otherwise one exception would have
+/// every variable of the game read again.
+const WRITES: collector.timing.Watch = collector.timing.Watch.of(.VariableWrites)
+/// The stores whose names may be others than before, at the same number of variables: something was taken out, loaded, or all was cleared. Nobody vouches after an exception.
+const NAMES: collector.timing.Watch = collector.timing.Watch.of(.VariableNames)
+/// The stores that were destroyed. Whoever owned one of them is gone, or has another one.
+const ENDS: collector.timing.Watch = collector.timing.Watch.of(.VariableEnds)
+
+/// An exception has cleared the variables of a script on its way out, where no hook of ours is.
+fn exception_passed() needs { collector.timing.Marking } {
+    STORES.touch_every()
+    NAMES.touch_every()
+}
+
+priv fn store_changes(mut call: collector.core.Call, receiver: engine.events.ScriptVariableMutationsReceiver) -> u64 needs { collector.timing.Marking } {
+    let store = engine.events.ScriptVariableMutations.store(receiver, call.arguments[0], call.arguments[1])
+    STORES.touch(mut call, store)
+    WRITES.touch_also(store)
+    store
+}
+priv fn names_change(mut call: collector.core.Call, receiver: engine.events.ScriptVariableMutationsReceiver) -> bool needs { collector.timing.Marking } {
+    let store = store_changes(mut call, receiver)
+    NAMES.touch_also(store)
+    true
+}
+
+/// Runs very often: once for each variable that a script sets. A new variable changes the head of its store.
+pub fn get_mutable_value_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let _ = store_changes(mut call, .Second)
+    true
+}
+pub fn erase_variable_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { names_change(mut call, .First) }
+pub fn read_variables_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { names_change(mut call, .First) }
+pub fn release_variables_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let store = store_changes(mut call, .Table)
+    NAMES.touch_also(store)
+    ENDS.touch_also(store)
+    true
+}
+pub fn reset_country_variables_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { names_change(mut call, .First) }
+pub fn reset_state_variables_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { names_change(mut call, .First) }
+pub fn reset_global_variables_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { names_change(mut call, .First) }
+
+/// A script is over. It gives the store it worked on its seed for chance back, and leaves the names as they are.
+priv fn context_ends(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let found = try engine.events.ScriptVariableMutations.context_store(call.arguments[0])
+    if found is .Err(_) {
+        STORES.touch_every()
+        WRITES.touch_every()
+        NAMES.touch_every()
+    }
+    if found is .Ok(.Some(store)) {
+        STORES.touch_also(store)
+        WRITES.touch_also(store)
+    }
+    true
+}
+pub fn end_effect_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_effect_command_run_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_effect_execute_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_country_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_delayed_events_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_state_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_scripted_window_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }
+pub fn end_fire_event_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { context_ends(call) }

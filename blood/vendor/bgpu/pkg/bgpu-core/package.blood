@@ -1,0 +1,15 @@
+/// `bgpu-core`: the safe layer of bgpu over the hal, ported from wgpu-core: it checks, tracks and keeps things alive.
+Package {
+    name: "bgpu_core"
+    src: "."
+    deps: [
+        Dep { name: "bgpu_types" }
+        Dep { name: "bgpu_hal", allow_ffi: true }
+        Dep { name: "bnaga" }
+    ]
+    caps: []
+    // Tests use a device from several threads.
+    test_caps: [.Scheduler]
+    // Its functions call C through `bgpu-hal`, and its tests have to wire that.
+    ffi: Ffi {}
+}

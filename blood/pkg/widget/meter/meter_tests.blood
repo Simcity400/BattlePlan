@@ -26,7 +26,8 @@ test "one changed row costs its own part and nothing else" {
             })
         }
         assert built[0] == (built[0].0, 0) && built[0].0 >= 6
-        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+        // The same rows again are not drawn at all.
+        assert built[1] == (1, built[0].0 - 1) && built.len() == 2
     }
 }
 test "a track that means nothing is not drawn, and says why" {

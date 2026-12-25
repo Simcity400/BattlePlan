@@ -1,0 +1,62 @@
+/// Commanders and the modifiers of commanders and countries (Rust: `unit_leader_changes.rs`, `unit_leader_trait_changes.rs`, `retreat_ban_changes.rs`, `naval_tree_changes.rs`).
+/// All are known by their addresses.
+///
+/// The stores that Rust keeps beside its registries (`retreat_ban_changes::Store`, `naval_tree_changes::Store`) hold a value with its certificate for each leader. A reader here keeps
+/// `(value, since)` of its own and asks `is_same`.
+namespace collector.observe.changes.leaders
+
+/// A commander's skill, names, experience, progress and what he costs.
+pub const LEADERS: collector.timing.Watch = collector.timing.Watch.of(.Leaders)
+pub const LEADER_TRAITS: collector.timing.Watch = collector.timing.Watch.of(.LeaderTraits)
+/// The countries into which he may not retreat.
+pub const RETREAT_BANS: collector.timing.Watch = collector.timing.Watch.of(.RetreatBans)
+/// The sum of all modifiers of a commander or a country, which the tooltips take apart.
+pub const MODIFIER_TREES: collector.timing.Watch = collector.timing.Watch.of(.ModifierTrees)
+
+/// He is made, copied or deleted.
+priv fn comes_or_goes(leader: u64) needs { collector.timing.Marking } {
+    MODIFIER_TREES.touch_also(leader)
+    RETREAT_BANS.touch_also(leader)
+    LEADERS.touch_also(leader)
+    LEADER_TRAITS.touch_also(leader)
+}
+
+pub fn recalculate_leader_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { MODIFIER_TREES.touch_also(call.arguments[0]); RETREAT_BANS.touch_also(call.arguments[0]); LEADER_TRAITS.touch_also(call.arguments[0]); true }
+pub fn update_hq_scaled_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { MODIFIER_TREES.touch_also(call.arguments[0]); RETREAT_BANS.touch_also(call.arguments[0]); true }
+pub fn construct_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { comes_or_goes(call.arguments[0]); true }
+pub fn copy_construct_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { comes_or_goes(call.arguments[0]); true }
+pub fn destroy_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { comes_or_goes(call.arguments[0]); true }
+pub fn leader_formation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_skill_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_category_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_army_attack_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_army_defense_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_army_planning_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_army_logistics_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_navy_attack_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_navy_defense_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_navy_maneuvering_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_navy_coordination_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_capture_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_release_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_owner_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_operative_owner_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_exile_generation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_every(); true }
+pub fn leader_exile_removal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_every(); true }
+pub fn leader_set_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_rebuild_derived_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_operative_rebuild_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_link_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_operative_codename_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_operative_admission_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_experience_add_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_experience_add_unchecked_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_daily_progress_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_progress_add_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_progress_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_progress_prune_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_progress_complete_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_factor_set_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_trait_factor_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_deployment_payment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }
+pub fn leader_deployment_payment_refresh_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LEADERS.touch_also(call.arguments[0]); true }

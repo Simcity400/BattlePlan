@@ -51,21 +51,12 @@ priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.
     forget_gone(mut s, family)
     true
 }
-/// Rust forgets in the build itself what is no longer drawn, so that this does not count as another state in the next frame.
+/// The page forgets what is no longer drawn, as Rust does in the build itself. The layout has said so (`BodyLaid.data`), so that this does
+/// not count as another state in the next frame.
 priv fn forget_gone(mut s: Shown, family: Family) {
     match family {
-        .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(laid) {
-            s.chart.state.settle(own, laid)
-            s.given.data = .Some(own.data(s.chart.state))
-        }
-        .Timelines => if s.timeline.given is .Some(own) && s.timeline.laid is .Some(laid) {
-            s.timeline.state.settle(own, laid)
-            s.given.data = .Some(own.data(s.timeline.state))
-        }
-    }
-    if std.mem.replace(mut s.w.kept.given, .None) is .Some(held) {
-        held.data = s.given.data
-        s.w.kept.given = .Some(held)
+        .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(laid) { s.chart.state.settle(own, laid) }
+        .Timelines => if s.timeline.given is .Some(own) && s.timeline.laid is .Some(laid) { s.timeline.state.settle(own, laid) }
     }
 }
 priv fn build_chart(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {

@@ -128,6 +128,37 @@ test "planes at a base come by slot, nobody's too, and room without planes stays
     ]
 }
 
+test "a base that is read alone has the row and the planes that the walk over all of them finds" {
+    let made = room_game()
+    // One base is read by its short list, which names the countries that have planes there.
+    made.list(STATE_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, ROOM_LIST, 2)
+    made.zeros(ROOM_LIST, 16)
+    for i in 0..2u64 { made.u64(ROOM_LIST + i * 8, ROOMS[i]) }
+    let all = bases_of(made)?
+    let (_, walked) = registered(made, false)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert AirBase.read(STATE_BASE, .Some(1))? == all[0] && AirBase.read(SHIP_BASE, .None)? == all[1]
+        assert (try AirBase.read(STATE_BASE, .Some(2))).is_err() && (try AirBase.read(STATE_BASE, .None)).is_err()
+        let countries = engine.country.CountryReader.new(GAME)?
+        let resolved = Resolved.new()
+        let buffers = RegistrationBuffers {}
+        let carrier = CarrierCapture.new(GAME, countries)
+        AirBase.read_registrations(STATE_BASE, STATE_BASE_ID, countries, mut resolved, mut buffers, mut carrier)?
+        assert buffers.registrations == walked.registrations && buffers.wings == walked.wings
+        // The next base goes on behind the first one's planes.
+        AirBase.read_registrations(STATE_BASE, STATE_BASE_ID, countries, mut resolved, mut buffers, mut carrier)?
+        assert buffers.registrations.len() == 4 && buffers.registrations[2].wings_start == walked.wings.len()
+    }
+    made.u64(POOL_WINGS, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(GAME)?
+        let resolved = Resolved.new()
+        let buffers = RegistrationBuffers {}
+        let carrier = CarrierCapture.new(GAME, countries)
+        assert why(try AirBase.read_registrations(STATE_BASE, STATE_BASE_ID, countries, mut resolved, mut buffers, mut carrier)) == "air pool wing pointer unreadable or null"
+    }
+}
+
 test "room that is not sound refuses them all" {
     let country = engine.parts.CountryAirContainer.COUNTRY.offset
     let pool = engine.parts.AirWing.POOL.offset

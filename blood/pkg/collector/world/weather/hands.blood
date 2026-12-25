@@ -1,0 +1,91 @@
+/// How the game's hourly update goes round (Rust: `weather/carry.rs`): it takes so many records from where its hand stands, and leaves the hand behind them. It does so with the provinces and with the regions.
+namespace collector.world.weather
+
+/// A list of the game, where the hand stands in it, and how many records an hour takes.
+@derive(Copy, Eq)
+struct Hand { data: u64, count: u32, cursor: i32, budget: i32 }
+/// `flags`: whether the weather is worked out for the first time, and the two by which it is held still.
+@derive(Copy, Eq)
+struct Hands { manager: u64, provinces: Hand, areas: Hand, flags: [u8; 3] }
+
+/// Some records of a list, from `first` on. Behind the last one the first follows.
+@derive(Copy, Eq)
+struct Run { first: u32, length: u32, count: u32 }
+fn Run.of_all(count: u32) -> Run { Run { first: 0, length: count, count } }
+fn Run.of_none(count: u32) -> Run { Run { first: 0, length: 0, count } }
+@inline
+fn Run.holds(run: Run, place: u32) -> bool { run.length > 0 && (place.to_u64() + run.count.to_u64() - run.first.to_u64()) % run.count.to_u64() < run.length.to_u64() }
+/// Where the hand stands after the run.
+fn Run.end(run: Run) -> u32 { ((run.first.to_u64() + run.length.to_u64()) % run.count.to_u64()).to_u32() }
+/// What is to be read, each piece by its first place and its length: the run, and those of `more` that lie outside it.
+fn Run.pieces(run: Run, more: [u32]) -> Vec<(u32, u32)> {
+    let pieces: Vec<(u32, u32)> = []
+    let front = std.num.min(run.length, run.count - run.first)
+    if front > 0 { pieces.push((run.first, front)) }
+    if run.length > front { pieces.push((0, run.length - front)) }
+    let first: u32 = 0
+    let length: u32 = 0
+    for place in more {
+        if run.holds(place) || place >= run.count { continue }
+        if length > 0 && first + length == place {
+            length += 1
+            continue
+        }
+        if length > 0 { pieces.push((first, length)) }
+        first = place
+        length = 1
+    }
+    if length > 0 { pieces.push((first, length)) }
+    pieces
+}
+
+/// What an hour writes when the hand stood here before it. `.None` when the hand stands nowhere.
+fn Hand.sweep(hand: Hand) -> Option<Run> {
+    let count = hand.count.to_i32()
+    if hand.cursor < 0 || count <= 0 { return .None }
+    let length = if hand.cursor >= count { 0 } else { std.num.min(std.num.max(hand.budget, 1), count) }
+    .Some(Run { first: hand.cursor.to_u32(), length: length.to_u32(), count: hand.count })
+}
+/// The records that were written since, if one hour went by and nothing else moved the hand.
+fn Hand.since(now: Hand, before: Hand) -> Option<Run> {
+    if before.data != now.data || before.count != now.count || before.budget != now.budget { return .None }
+    let run = before.sweep()?
+    if run.length == 0 || now.cursor < 0 || run.end() != now.cursor.to_u32() { return .None }
+    .Some(run)
+}
+
+fn read_hands(reader: engine.world.WeatherManagerReader) -> Option<Hands> needs { engine.memory.Game } {
+    let manager = reader.manager
+    let provinces = manager.list(engine.world.WeatherManager.PROVINCES, engine.world.WeatherManagerProvinceWeather.STRIDE)?
+    let areas = manager.list(engine.world.WeatherManager.REGIONS, engine.world.WeatherManagerRegionWeather.STRIDE)?
+    let province_cursor = manager.read(engine.world.WeatherManager.UPDATE_CURSOR)?
+    let province_budget = manager.read(engine.world.WeatherManager.PROVINCES_PER_UPDATE)?
+    let area_cursor = manager.read(engine.world.WeatherManager.REGION_CURSOR)?
+    let area_budget = manager.read(engine.world.WeatherManager.REGIONS_PER_UPDATE)?
+    let flags: [u8; 3] = [0; 3]
+    if !engine.memory.read_bytes(manager.address_of(engine.world.WeatherManager.INITIAL_MODE), mut flags) { return .None }
+    .Some(Hands {
+        manager: manager.address
+        provinces: Hand { data: provinces.data, count: provinces.count, cursor: province_cursor, budget: province_budget }
+        areas: Hand { data: areas.data, count: areas.count, cursor: area_cursor, budget: area_budget }
+        flags
+    })
+}
+
+/// Copies the parts of so many records of a list from `first` on, side by side, and calls `each` with the place of each, its bytes and how many of its parts could be read: all, or fewer for the first that can't be read whole. `each` is to fail then.
+fn read_records(list: engine.memory.List, stride: u64, parts: [engine.memory.Part], bytes: u64, first: u32, count: u32, each: (u32, [u8], u64) -> () fails E) needs { engine.memory.Game } fails E {
+    let copy = Vec.zeroed_u8(std.num.min(count.to_u64(), engine.memory.PAGE) * bytes)
+    let done: u32 = 0
+    while done < count {
+        let some = std.num.min((count - done).to_u64(), engine.memory.PAGE)
+        let from = list.data.wrapping_add((first + done).to_u64() * stride)
+        let objects: Vec<u64> = [from.wrapping_add(i * stride) for i in 0..some]
+        let whole = engine.memory.Memory.rows(objects, parts, bytes, mut copy[..some * bytes])
+        for i in 0..std.num.min(whole + 1, some) {
+            let copied = parts.len()
+            if i == whole { copied = if engine.memory.read_bytes(objects[i].wrapping_add(parts[0].from), mut copy[i * bytes..i * bytes + parts[0].length]) { 1 } else { 0 } }
+            each(first + done + i.to_u32(), copy.view_of()[i * bytes..(i + 1) * bytes], copied)?
+        }
+        done += some.to_u32()
+    }
+}

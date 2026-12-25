@@ -1,0 +1,143 @@
+/// Names around a ring that has no list beside it: each on its side of the ring, tied to its sector by a line.
+namespace widget.breakdown
+
+/// A sector that a name can lead to. `edge`: how far out it goes, and `length` how long it is there.
+@derive(Copy)
+priv struct Slice { at: (u64, Option<u64>), angle: f32, is_parent: bool, edge: f32, length: f32, amount: f64 }
+
+/// The box of the ring. It leaves room for names on both sides, if that is not too little for it.
+priv fn ring_box(c: Scene, room: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Rect needs { draw.text.Measure } {
+    let st = cx.styles.breakdown
+    let least = st.name_min + st.value_gap + cx.drill_cue_width()
+    let free = room.width() - least - least
+    let width = room.width()
+    if c.own.spec.has_labels && free >= st.ring_compressed {
+        let margin = st.detail_name_min + st.value_gap
+        width = (room.width() - margin - margin).max(st.ring_medium.min(free))
+    }
+    let size = width.min(room.height() * st.ring_height_ratio).max(0.0)
+    let half = size * 0.5
+    draw.marks.Rect.from_size(room.centre().x - half, room.centre().y - half, size, size)
+}
+
+/// `is_exact`: the amount is written in full.
+priv struct RingLabel { slice: Slice, lines: Vec<draw.text.Line>, step: f32, art: Option<RowArt>, amount: draw.text.Line, is_exact: bool, share: Option<draw.text.Line>, width: f32, height: f32 }
+priv fn ring_label(c: Scene, slice: Slice, width: f32, cx: widget.core.Cx) -> Option<RingLabel> needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let s = shown_at(c.level, slice.at)
+    let title = if slice.is_parent { st.open_name_font } else { st.name_font }
+    let number = if slice.is_parent { st.value_font } else { st.sub_value_font }
+    let cue = if s.opens { cx.drill_cue_width() } else { 0.0 }
+    let art: Option<RowArt> = .None
+    let before: f32 = 0.0
+    if row_art(c, s, cx) is .Some(own) { if width - cue - own.width - st.art_gap >= st.name_min { before = own.width + st.art_gap; art = .Some(RowArt { art: own.art.clone(), width: own.width, height: own.height }) } }
+    let room = width - before - cue
+    if room < st.name_min { return .None }
+    let named = caption(s.full, title, room, cx)
+    if named is .None { named = caption(s.name, title, room, cx) }
+    let lines: Vec<draw.text.Line> = []
+    if named is .Some(own) { lines = own } else { lines = cx.wrap_clamped(s.full, title, room, st.hole_name_line_count.to_u64() + 1) }
+    if lines.is_empty() { return .None }
+    let widest: f32 = 0.0
+    for line in lines { widest = widest.max(line.width) }
+    let share: Option<draw.text.Line> = if share_words(s) is .Some(words) { .Some(cx.shape(words, st.share_font, .None)) } else { .None }
+    let share_width: f32 = if share is .Some(line) { st.art_gap + line.width } else { 0.0 }
+    let free = width - cue - share_width
+    let full = cx.fit_entire(amount_words(c, s, false), number, free)
+    let is_exact = full is .Some(_)
+    if !is_exact { full = cx.fit_entire(amount_words(c, s, true), number, width - cue) }
+    let .Some(amount) = full else { return .None }
+    if !(amount.width <= free) { share = .None; share_width = 0.0 }
+    let step = cx.letters(title).line_height
+    let height = step * lines.len().to_f32() + cx.letters(number).line_height
+    let own_width = (widest + before).max(amount.width + share_width) + cue
+    .Some(RingLabel { slice, lines, step, art, amount, is_exact, share, width: own_width, height })
+}
+
+priv fn draw_ring_label(c: Scene, label: RingLabel, rect: draw.marks.Rect, dial: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    let s = shown_at(c.level, label.slice.at)
+    let p = s.piece
+    let selected = is_looked(c, p)
+    let accent = accent_of(s, cx)
+    let colour = dimmed(accent, !selected, cx)
+    let centre = dial.centre()
+    let (sin, cos) = (sys.maths.C.sin(label.slice.angle), sys.maths.C.cos(label.slice.angle))
+    let radius = dial.width() * 0.5
+    let edge = draw.marks.Point { x: centre.x + radius * cos, y: centre.y + radius * sin }
+    let is_left = cos < 0.0
+    let end = draw.marks.Point { x: if is_left { rect.x1 + st.art_gap } else { rect.x0 - st.art_gap }, y: rect.centre().y }
+    let joint = draw.marks.Point { x: if is_left { dial.x0 } else { dial.x1 }, y: edge.y }
+    let half = st.dot_size * 0.5
+    let r = label.slice.edge - st.art_gap
+    let origin = draw.marks.Point { x: centre.x + r * cos, y: centre.y + r * sin }
+    marks.push(.Line { key: piece_key("pin", p), from: origin, to: edge, colour: ink.primary })
+    marks.push(.Band { key: piece_key("dot", p), rect: draw.marks.Rect.from_size(origin.x - half, origin.y - half, st.dot_size, st.dot_size), colour: ink.primary, radius: half })
+    marks.push(.Line { key: piece_key("leader", p), from: edge, to: joint, colour })
+    marks.push(.Line { key: piece_key("elbow", p), from: joint, to: end, colour })
+    toggle_marks(mut marks, s, rect, cx.drill_cue_width())
+    let (x, y) = (rect.x0, rect.y0)
+    if label.art is .Some(art) {
+        marks.push(.Picture { key: piece_key("art", p), rect: draw.marks.Rect.from_size(x, y + draw.marks.midpoint(label.step, -art.height), art.width, art.height), art: art.art.clone() })
+        x += art.width + st.art_gap
+    }
+    let title = if selected { accent } else if label.slice.is_parent { ink.primary } else { ink.secondary }
+    for i in 0..label.lines.len() {
+        let key = piece_key("name", p)
+        marks.push(words_mark(if i + 1 == label.lines.len() { key } else { key.child(i) }, x, y, label.step, label.lines[i].clone(), title))
+        y += label.step
+    }
+    if s.opens {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        let left = rect.x1 - cue.width
+        marks.push(words_mark(piece_key("drill", p), left, rect.y0, label.step, cue, cx.ink(cx.styles.legend.hidden_ink)))
+    }
+    marks.push(words_mark(piece_key(if label.is_exact { "amount" } else { "compact" }, p), rect.x0, y, rect.y1 - y, label.amount.clone(), ink.primary))
+    if label.share is .Some(line) { marks.push(words_mark(piece_key("share", p), rect.x0 + label.amount.width + st.art_gap, y, rect.y1 - y, line.clone(), accent)) }
+}
+
+/// Answers the parts whose share stands beside the ring already.
+priv fn lay_ring_labels(c: Scene, room: draw.marks.Rect, dial: draw.marks.Rect, move slices: Vec<Slice>, mut l: Laid, cx: widget.core.Cx) -> Vec<Piece> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let named: Vec<Piece> = []
+    for n in 0..c.level.parts.len() { for k in 0..c.level.parts[n].own.len() + 1 {
+        let s = shown_at(c.level, (n, if k == 0 { .None } else { .Some(k - 1) }))
+        l.entries.push(Entry { piece: s.piece.clone(), key: s.piece.place(c.is_cell), name: s.name.clone(), span: (0.0, 0.0) })
+        let amount = drawn_figure(s.figure, c.own.spec.format, false)
+        let spoken = amount.1.clone()
+        if share_words(s) is .Some(words) { spoken = "$spoken $words" }
+        l.picture.push(.Said { key: piece_key("said", s.piece), rect: anchor_of(l.anchors, s.piece.place(c.is_cell)) ?? draw.marks.Rect.of(0.0, 0.0, 0.0, 0.0), name: s.full.clone(), spoken, amount: amount.0.clone() })
+    } }
+    if !c.own.spec.has_labels { return named }
+    let gap = st.art_gap
+    let gutter = st.value_gap.max((dial.x0 - room.x0 - st.detail_name_min).min(st.ring_list_gap))
+    let width = dial.x0 - room.x0 - gutter
+    let radius = dial.width() * 0.5
+    slices.sort_by({ a, b => if a.is_parent != b.is_parent { if a.is_parent { .Less } else { .Greater } } else { game.number.total_cmp(b.amount, a.amount) } })
+    let sides: Vec<Vec<RingLabel>> = [[], []]
+    let centres: Vec<Vec<f32>> = [[], []]
+    for slice in slices {
+        let side: u64 = if sys.maths.C.cos(slice.angle) >= 0.0 { 1 } else { 0 }
+        if slice.length < st.dot_size || !slice.is_parent && (width < st.ring_medium || slice.length < st.dot_size + st.dot_size) { continue }
+        let .Some(label) = ring_label(c, slice, width, cx) else { continue }
+        sides[side].push(label)
+        let wanted = [dial.centre().y + radius * sys.maths.C.sin(own.slice.angle) for own in sides[side]]
+        let heights = [own.height for own in sides[side]]
+        let at = wanted.clone()
+        widget.core.separate_labels(mut at, heights, (room.y0, room.y1), gap)
+        let fits = true
+        for i in 0..at.len() { if at[i] + heights[i] * 0.5 > room.y1 || (at[i] - wanted[i]).abs() > heights[i] + gap { fits = false } }
+        if fits { centres[side] = at } else { let _ = sides[side].try_pop() }
+    }
+    for side in 0..2u64 { for i in 0..sides[side].len() {
+        let label = sides[side][i]
+        let piece = shown_at(c.level, label.slice.at).piece
+        let x = if side == 0 { dial.x0 - gutter - label.width } else { dial.x1 + gutter }
+        let rect = draw.marks.Rect.from_size(x, centres[side][i] - label.height * 0.5, label.width, label.height)
+        if label.slice.is_parent && label.share is .Some(_) { named.push(piece.clone()) }
+        l.anchors.push((Piece.Legend(piece.id()).place(c.is_cell), rect))
+        draw_ring_label(c, label, rect, dial, mut l.picture, cx)
+    } }
+    named
+}

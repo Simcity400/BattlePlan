@@ -1,0 +1,171 @@
+/// The sites of the native Linux game. They have the same keys as those of the game for Windows, so a `Located` of either answers alike.
+/// `exe.linux` says where the code and the globals lie; the method tables are found here, by the names of their classes.
+namespace exe.sites
+
+/// Where one site lies in the native game. A key may have several, for the compiler has laid some functions into others.
+@derive(Copy)
+pub struct NativePlace {
+    pub key: u32
+    pub at: u32
+    /// The stretch of code that holds it. Both are 0 for a global or a method table.
+    pub start: u32
+    pub end: u32
+}
+
+/// Why a site of the native game isn't used.
+@derive(Copy, Eq)
+pub enum Missing {
+    /// Nobody has looked for it yet.
+    Unplaced
+    /// Its place is known, but in this unknown build there is nothing to know it by.
+    Unrecorded
+    Changed
+    Ambiguous
+}
+priv fn native_reason(why: Missing) -> Reason { match why { .Unplaced => .Unplaced, .Unrecorded => .Unrecorded, .Changed => .Changed, .Ambiguous => .Ambiguous } }
+/// The site as withheld for this reason.
+pub fn missing(site: exe.Rva, why: Missing) -> exe.Withheld { not_located(site, reason_text(native_reason(why))) }
+
+/// What was found of the lines of sites.tsv.
+pub struct NativeSites {
+    /// In the order of their keys; whoever asks for the address of a key gets the first.
+    pub places: Vec<NativePlace>
+    pub missing: Vec<(u32, Missing)>
+    /// Method tables for which a function that uses the fields of their class was found unchanged, and those for which one was not. Unless
+    /// every class with a `veto` is among the first and not among the second, no site of an unknown build is used.
+    pub proven: Set<u32>
+    pub unproven: Set<u32>
+    /// It is one of the known builds, whose layouts need no proof.
+    pub is_known: bool
+}
+
+/// Every site of the native game in `file`, which would lie at `base`.
+pub fn Located.of_native(file: exe.elf.File, sites: NativeSites, sha256: [u8; 32], base: u64) -> Located {
+    let found: Map<u32, Result<CodeLocation, Reason>> = Map.with_capacity(KEY_COUNT)
+    for place in sites.places { if !found.contains(place.key) { found.insert(place.key, .Ok(CodeLocation { rva: place.at, function: place.start, end: place.end })) } }
+    // A key of which one place is missing would tell a caller from there for somebody else.
+    for (key, why) in sites.missing { found.insert(key, .Err(native_reason(why))) }
+    let tables = native_tables(file)
+    let layout: Option<Reason> = .None
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        let .Vtable(v) = key.kind else {
+            if !found.contains(key.rva) { found.insert(key.rva, .Err(.Unplaced)) }
+            continue
+        }
+        let row = vtable_row(v)
+        let is_shown = sites.is_known || (sites.proven.contains(key.rva) && !sites.unproven.contains(key.rva))
+        let place = found.lookup(key.rva) ?? native_table(tables, row)
+        if place.is_ok() && !is_shown { place = .Err(.Unwitnessed) }
+        found.insert(key.rva, place)
+        // As on Windows: many readers go through these classes without looking at the method table, so one that nothing shows takes every
+        // site with it. Otherwise they would read an updated game at the old offsets without a word.
+        if row.veto && !is_shown && layout.is_none() { layout = .Some(.NativeLayout(v)) }
+    }
+
+    let forward: Vec<(u32, u32)> = []
+    let back: Vec<(u32, u32)> = []
+    let summary = Summary { functions: 0, functions_found: 0, keys: KEY_COUNT, layout_checked: sites.is_known, layout_verified: layout.is_none() }
+    for place in sites.places {
+        if place.end > 0 { summary.functions += 1 }
+        let .Some(.Ok(_)) = found.lookup(place.key) else { continue }
+        if place.end > 0 { summary.functions_found += 1 }
+        if layout.is_some() { continue }
+        forward.push((place.key, place.at))
+        back.push((place.at, place.key))
+    }
+    summary.functions += sites.missing.len()
+    let originals: Vec<Original> = []
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        let place = found.lookup(key.rva) ?? .Err(.Unplaced)
+        if layout is .Some(reason) && place.is_ok() {
+            found.insert(key.rva, .Err(reason))
+            place = .Err(reason)
+        }
+        originals.push(if place is .Ok(code) && key.kind is .Code(_) { native_original(file.program, code.rva, code.end) } else { NO_ORIGINAL })
+        if place is .Ok(code) {
+            summary.keys_verified += 1
+            // Of two pairs with the same key the first counts, so those of the lines stay.
+            forward.push((key.rva, code.rva))
+            back.push((code.rva, key.rva))
+            continue
+        }
+        match key.kind {
+            .Code(_) => { summary.code_withheld += 1 }
+            .Vtable(_) => { summary.vtables_withheld += 1 }
+            .Global(_) => { summary.data_withheld += 1 }
+        }
+    }
+    Located {
+        base
+        identity: .Some(sha256)
+        // Both known builds are of that version.
+        postern_1_20_2: true
+        functions: [.Err(.Unplaced) for _ in 0..FUNCTION_COUNT]
+        vtables: [.Err(.Unplaced) for _ in 0..VTABLE_COUNT]
+        globals: [.Err(.Unplaced) for _ in 0..GLOBAL_COUNT]
+        by_live: []
+        live_code_end: 0
+        places: pairs_of(forward)
+        keys: pairs_of(back)
+        originals
+        alternate_code: found
+        layout
+        summary
+    }
+}
+
+/// The method tables of the classes that have a key, by the hash of their names on Windows: the first table of each class, and the other
+/// one of a class that has two. Which of several Windows means can't be seen from its place there, for the offsets differ.
+priv struct NativeTables { first: Map<u64, Result<u32, Reason>>, second: Map<u64, Result<u32, Reason>> }
+
+priv fn native_tables(file: exe.elf.File) -> NativeTables {
+    let wanted: Set<u64> = Set.new()
+    for i in 0..VTABLE_COUNT { let _ = wanted.insert(vtable_row(i).name) }
+    let tables = NativeTables { first: Map.new(), second: Map.new() }
+    let names: Map<u32, Option<u64>> = Map.new()
+    for table in file.tables() {
+        if !names.contains(table.class) { names.insert(table.class, wanted_name(file, table.class, wanted)) }
+        let .Some(name) = names.lookup(table.class) ?? .None else { continue }
+        if table.offset == 0 { note_table(mut tables.first, name, table.vtable) } else { note_table(mut tables.second, name, table.vtable) }
+    }
+    tables
+}
+priv fn note_table(mut tables: Map<u64, Result<u32, Reason>>, name: u64, vtable: u32) {
+    let is_second = tables.contains(name)
+    tables.insert(name, if is_second { .Err(.SeveralTables) } else { .Ok(vtable) })
+}
+/// The hash of the name that Windows gives a class, if a key asks for it. Only Windows tells classes from structs.
+priv fn wanted_name(file: exe.elf.File, class: u32, wanted: Set<u64>) -> Option<u64> {
+    let name = exe.elf.windows_name((try file.class_name(class)).ok()?)?
+    for whole in [name.clone(), ".?AU${name[4..]}"] {
+        let hash = fingerprint(whole, NO_MASKS)
+        if wanted.contains(hash) { return .Some(hash) }
+    }
+    .None
+}
+priv fn native_table(tables: NativeTables, vtable: Vtable) -> Result<CodeLocation, Reason> {
+    let found = (if vtable.offset == 0 { tables.first.lookup(vtable.name) } else { tables.second.lookup(vtable.name) }) ?? .Err(.Unplaced)
+    match found { .Ok(at) => .Ok(CodeLocation { rva: at, function: 0, end: 0 }), .Err(why) => .Err(why) }
+}
+
+priv fn native_original(program: exe.program.Program, at: u32, end: u32) -> Original {
+    let original = NO_ORIGINAL
+    if at >= end { return original }
+    let count = std.num.min((end - at).to_u64(), ORIGINAL)
+    let .Ok(bytes) = try program.bytes_at(at, count) else { return original }
+    sys.bytes.copy(mut original.bytes[..count], bytes)
+    original.verified = count
+    original
+}
+/// The code at a place of the native game, for a hook. It is never the reference build's.
+pub fn Code.of_native(program: exe.program.Program, place: NativePlace, base: u64) -> Code {
+    Code {
+        address: base + place.at.to_u64()
+        function: base + place.start.to_u64()
+        end: base + place.end.to_u64()
+        original: native_original(program, place.at, place.end)
+        is_alternate: true
+    }
+}

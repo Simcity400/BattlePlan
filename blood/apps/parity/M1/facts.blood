@@ -1,0 +1,364 @@
+/// The rules that need only the game's files, asked as reference/facts.rs asks them.
+namespace parity_m1
+
+/// The same row of numbers on both sides.
+struct Dice { now: u64 }
+fn Dice.next(mut dice: Dice) -> u64 {
+    dice.now = dice.now ^ (dice.now << 13)
+    dice.now = dice.now ^ (dice.now >> 7)
+    dice.now = dice.now ^ (dice.now << 17)
+    dice.now
+}
+fn Dice.below(mut dice: Dice, count: u64) -> u64 { dice.next() % count }
+
+fn icon_of(name: str) -> Option<(u32, i64)> {
+    let at = name.len() % 4
+    if at == 0 { .None } else { .Some((2, at.to_i64() - 1)) }
+}
+fn answer(held: Result<str, content.Refused>) -> str { match held { .Ok(text) => text.clone(), .Err(refused) => "!${refused.why}" } }
+fn maybe<T: std.Show>(held: Option<T>) -> str { if held is .Some(value) { "$value" } else { "-" } }
+fn hex32(value: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for at in 0u64..8 {
+        let digit = (value >> (28 - 4 * at).to_u8() & 15).to_u64()
+        out.push_str(digits[digit..digit + 1])
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+fn float_bits(values: [f32]) -> str { std.text.join([hex32(value.to_bits()) for value in values], " ") }
+
+priv fn failed(failure: content.Failure) -> Broken { Broken { why: failure.why.clone() } }
+priv fn wrong(refused: content.Refused) -> Broken { Broken { why: refused.why.clone() } }
+
+/// Every rule of the kind.
+fn facts(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+    let layers = basis.layers()
+    texts(basis, mut out)?
+    sheet(basis, mut out)?
+    sites(basis, mut out)?
+    let adjacency = content.map.railways.RailwayAdjacency.read_with_map(layers, basis.provinces) catch { failure => fail failed(failure) }
+    let topology = map.base.sight.Topology.of(basis.provinces, adjacency) catch { failure => fail failed(failure) }
+    let defines = map.base.sight.FogDefines.of(basis.rules) catch { failure => fail failed(failure) }
+    let lines: Vec<str> = []
+    basis.provinces.definitions.for_each { id, _ =>
+        let beside = if topology.neighbors(id) is .Some(list) { std.text.join(["$next" for next in list], " ") } else { "-" }
+        lines.push("$id ${topology.is_land(id)} ${topology.is_sea(id)} $beside")
+    }
+    for own in defines.intel_maximums { lines.push("$own") }
+    lines.push("${defines.radar_effect}")
+    for own in defines.map_cutoffs { lines.push("$own") }
+    lines.push("${defines.air_icon_threshold}")
+    for own in defines.air_detail_thresholds { lines.push("$own") }
+    lines.push("${defines.air_plane_fuzzy_range}")
+    for own in defines.naval_detail_thresholds { lines.push("$own") }
+    let known = map.base.sight.TemplateDefines.of(basis.rules) catch { failure => fail failed(failure) }
+    for own in [known.army_maximum, known.basic, known.standard, known.count[0], known.count[1], known.count[2]] { lines.push("$own") }
+    let border = map.base.sight.BorderDefines.of(basis.rules) catch { failure => fail failed(failure) }
+    for own in [border.org, border.strength, border.victory] { lines.push("$own") }
+    let tints = map.base.sight.Tints.read(basis.rules) catch { failure => fail failed(failure) }
+    for own in [tints.of(.Ours), tints.of(.Allied), tints.of(.Enemy), tints.of(.Other)] { lines.push(float_bits(own)) }
+    out.lines("fog content", lines)
+    numbers(defines, mut out)
+    limitations(mut out)
+    let units = content.names.unit_leader.sub_units.sub_units(layers) catch { failure => fail failed(failure) }
+    let spelled = [std.text.from_utf8_lossy(name) for name in units.registered()]
+    let keys: Result<content.tables.table_access.TokenKeys, str> = .Ok(content.tables.table_access.TokenKeys.new(spelled))
+    let sea = map.base.sight.SeaTerrain.of(basis.terrain, basis.regions)
+    let told: Vec<str> = []
+    let areas = basis.regions.keys_cloned()
+    areas.push(0)
+    areas.push(99999)
+    for area in areas {
+        for class in ["", "destroyer", "Submarine", "carrier", "nothing", "!"] {
+            let own = try sea.movement(area, keys, { => if class == "!" { .Err("no class") } else if class.is_empty() { .Ok(.None) } else { .Ok(.Some(class.clone())) } })
+            told.push(match own { .Ok(value) => "$area $value", .Err(refused) => "$area !${refused.why}" })
+        }
+    }
+    out.lines("sea terrain", told)
+}
+
+priv fn made_seen(shift: u64) -> Vec<map.hour.Seen> {
+    let seen: Vec<map.hour.Seen> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        seen.push(if shift == 99 { .Complete } else { match (id + shift) % 5 { 0 => .Complete, 1 => .NotRead, 2 => .Truncated { missing: id.to_u32() }, 3 => .Unavailable { reason: "gone" }, _ => .NotRecorded { capture: .Map } } })
+    }
+    seen
+}
+/// Every sentence of the report, with every way in which a table can stand.
+priv fn limitations(mut out: Out) {
+    let lines: Vec<str> = []
+    let counters: [Option<bool>; 4] = [.None, .Some(true), .Some(false), .None]
+    let displays: Vec<Option<Option<str>>> = [.None, .Some(.None), .Some(.Some("unavailable")), .Some(.Some("not recorded"))]
+    for shift in [0u64, 1, 2, 3, 4, 99] {
+        for turn in 0u64..4 {
+            let own = map.base.Limitations.told(made_seen(shift))
+            own.note_tables(map.layers.run.RowFacts { unreadable_naval_bases: turn, divisions: turn > 0, task_forces: turn > 1, unreadable_templates: turn, ship_counters: counters[turn], weather: turn == 2, weather_display: displays[turn].clone() })
+            for line in own.lines { lines.push(line.clone()) }
+        }
+        let own = map.base.Limitations.told(made_seen(shift))
+        own.note_aircraft()
+        own.note_trains()
+        own.note_fog_on_sight()
+        own.note_point_lights()
+        for count in 0u64..3 {
+            own.note_battle_plan(count)
+            own.note_raid_arrows(count, count / 2)
+        }
+        let ways: Vec<map.base.sight.Resolution> = [.Recorded, .Requested, .NoPlayer, .Absent("country slot 7")]
+        for resolution in ways { for fog in [false, true] { own.note_perspective("GER", resolution, fog) } }
+        own.note_undecided_sight("UnitIntel")
+        own.note_fog_of_war(17, 0.0)
+        own.note_fog_of_war(17, 0.12345)
+        own.note_visibility_gap("RadarCoverage")
+        for table in ["UnitIntel", "CountryIntel"] { own.note_truncated_perspective(table) }
+        for count in [0u32, 1, 2, 8, 9] {
+            let ids = [id for id in 0..count]
+            own.note_unreadable_names(ids)
+        }
+        for line in own.lines { lines.push(line.clone()) }
+    }
+    out.lines("limitations", lines)
+}
+
+priv const RECORDED: [str; 7] = ["-", "", "Berlin", "\u{1}", "\u{0}x", "VICTORY_POINTS_3838", "OK"]
+/// The third of the names that no text can hold.
+priv fn recorded_name(at: u64) -> Option<Vec<u8>> { if at == 0 { .None } else if at == 3 { .Some([0xff, 0xfe]) } else { .Some(std.bytes.of_str(RECORDED[at])) } }
+
+priv fn texts(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+    let english = content.texts.localisation.read(basis.layers(), "english") catch { failure => fail failed(failure) }
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    for province in basis.provinces.definitions.keys_cloned() {
+        at += 1
+        if (at - 1) % 5 != 0 { continue }
+        for which in ["-", "", "GER", "SOV", "POL"] {
+            let tag: Option<str> = if which == "-" { .None } else { .Some(which.clone()) }
+            let held = recorded_name(province.to_u64() % 7)
+            let name = if held is .Some(bytes) { try map.base.label_name(english, .Some(bytes), tag, province) } else { try map.base.label_name(english, .None, tag, province) }
+            lines.push(match name { .Ok(own) => "$province ${maybe(own)}", .Err(refused) => "$province !${refused.why()}" })
+            lines.push(std.text.join(map.base.victory_point_keys(tag, province), " "))
+        }
+    }
+    for place in 1u64..7 { if recorded_name(place) is .Some(bytes) { lines.push("${map.base.overrides_ladder(bytes)} ${map.base.unreadable(bytes)}") } }
+    let provinces = [399 - place for place in 0u32..400]
+    let labels = map.base.label_anchors(provinces, { own => if own % 3 != 0 { .Some([own.to_f32(), 1.0, -2.0]) } else { .None } }, { own => own % 5 == 0 })
+    labels.anchors.for_each { own, place => lines.push("$own ${float_bits(place)}") }
+    lines.push("[${std.text.join(["$own" for own in labels.fallbacks], ", ")}]")
+    for id in 0u32..33 { lines.push(answer(try map.base.combat_word(id))) }
+    out.lines("labels", lines)
+    hover_texts(english, mut out)
+    recorded_texts(basis, english, mut out)?
+}
+
+priv fn hover_texts(english: content.texts.localisation.Localisation, mut out: Out) {
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("NAME", .Text("Name")), ("VALUE", .Int32(-3)), ("COUNT", .Int32(17))]
+    english.for_each { key, _ =>
+        at += 1
+        if (at - 1) % 151 == 0 {
+            lines.push("$key ${answer(try map.base.drawn_text(english, key, arguments, { name => icon_of(name) }))}")
+            lines.push("$key ${answer(try map.base.drawn_text(english, key, [], { name => icon_of(name) }))}")
+            if (try english.localise(key)) is .Ok(text) { lines.push(match (try map.base.check_text(text, true, { name => icon_of(name) })) { .Ok(_) => text.clone(), .Err(refused) => "!${refused.why}" }) }
+            lines.push(answer(try map.base.country_localised(english, if (at - 1) % 2 == 0 { .Ok("GER") } else { .Err("nobody knows it") }, key)))
+            lines.push(answer(try map.base.country_description(english, .Ok("ENG"), key)))
+            lines.push(answer(try map.base.wing_short_name(english, "USA", key)))
+        }
+    }
+    for text in ["\u{13}abc x", "\u{13}ab x", "\u{13}a x", "\u{13}abcd x", "\u{13}abc|4 x", "@GER x", "\u{a7}Yyellow\u{a7}!", "\u{14}x", "\u{1a}icon x"] {
+        for flags in [false, true] { lines.push(match (try map.base.check_text(text, flags, { name => icon_of(name) })) { .Ok(_) => text.clone(), .Err(refused) => "!${refused.why}" }) }
+    }
+    for key in ["fascism", "democratic", "communism_ADJ", "fighter", "cas", "tac_bomber", "neutrality_DEF"] {
+        for tag in ["GER", "SOV", "XXX"] {
+            lines.push(answer(try map.base.country_localised(english, .Ok(tag.clone()), key)))
+            lines.push(answer(try map.base.country_description(english, .Ok(tag.clone()), key)))
+            lines.push(answer(try map.base.wing_short_name(english, tag, key)))
+        }
+    }
+    let lows: Vec<Option<i32>> = [.None, .Some(3), .Some(-2)]
+    let highs: Vec<Option<i32>> = [.None, .Some(3), .Some(9)]
+    for low in lows { for high in highs { lines.push(answer(try map.base.value_limit(english, low, high))) } }
+    let names: Vec<(Vec<u8>, Vec<u8>)> = [([], []), (std.bytes.of_str("Own"), []), ([], std.bytes.of_str("Theirs")), ([0xff], std.bytes.of_str("x"))]
+    for (custom, owner) in names {
+        for language in ["english", "german"] {
+            lines.push(answer(try map.base.state_name(english, language, 12, custom, owner, { => if language == "german" { fail content.Refused { why: "no file" } } else { "File" } })))
+        }
+    }
+    let tip = map.base.Tooltip.default()
+    let given: Vec<(bool, u64, Result<str, str>)> = [(false, 1, .Ok("Title")), (false, 2, .Ok("Second\n")), (false, 1, .Ok("Third")), (true, 1, .Ok("")), (true, 3, .Ok("Body")), (true, 0, .Ok("same")), (true, 2, .Err("gone")), (true, 2, .Err("gone"))]
+    for (body, gap, value) in given { tip.line(body, gap, "line", value) }
+    lines.push("${tip.title}|${tip.body}")
+    tip.refused.for_each { why, count => lines.push("$why $count") }
+    for count in [0u64, 1, 8, 9, 30] { lines.push(map.base.examples(["n$own" for own in 0..count])) }
+    out.lines("hover texts", lines)
+}
+
+priv fn recorded_texts(basis: map.world.Basis, english: content.texts.localisation.Localisation, mut out: Out) needs { All } fails { Broken } {
+    let german = content.texts.localisation.read(basis.layers(), "german") catch { failure => fail failed(failure) }
+    let prepared = map.base.RecordedLabels.prepare("german", "english", basis.layers())
+    let given = map.base.RecordedLabels.of(german)
+    let lines: Vec<str> = [prepared.language.clone()]
+    let some: Vec<Vec<u8>> = [[], [0xff], std.bytes.of_str("nowhere to be found"), std.bytes.of_str("\u{13}GFX_x "), std.bytes.of_str("\u{13}pol_power|H Berlin")]
+    let at: u64 = 0
+    german.for_each { key, _ =>
+        at += 1
+        if (at - 1) % 307 == 0 && (try german.localise(key)) is .Ok(text) {
+            some.push(std.bytes.of_str("\u{13}icon_${(at - 1) % 9} $text"))
+            some.push(std.bytes.of_str(text))
+        }
+    }
+    for text in some {
+        let own = answer(try prepared.text(english, text, "a name"))
+        if own != answer(try given.text(english, text, "a name")) { lines.push("prepared and given differ") }
+        lines.push(own)
+        lines.push(answer(try prepared.text(german, text, "a name")))
+    }
+    lines.push(answer(try map.base.RecordedLabels.prepare("german", "german", basis.layers()).text(english, std.bytes.of_str("Berlin"), "a name")))
+    out.lines("recorded labels", lines)
+}
+
+priv fn sheet(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+    let sprites = content.graphics.gfx.read(basis.layers()) catch { failure => fail failed(failure) }
+    let read = map.base.TypeAtlas.read(basis.layers(), sprites, basis.decode)
+    let atlas: view map.base.TypeAtlas = read.atlas
+    let lines: Vec<str> = ["${atlas.size[0]} ${atlas.size[1]} ${atlas.len()}"]
+    for name in sprites.names() {
+        let .Some(own) = atlas.sheet(name) else { continue }
+        for frame in 0..own.frames {
+            let cell = own.first + frame
+            lines.push("$name $frame $cell ${float_bits(atlas.uv(cell))} ${float_bits(atlas.frame_size(cell))} ${own.texture[0]} ${own.texture[1]} ${own.grid[0]} ${own.grid[1]}")
+        }
+    }
+    for name in ["infantry", "armor", "nothing", "cavalry"] {
+        for custom in [-1i32, 0, 1, 7, 300, 70000, 32767, 32768] {
+            for nato in [false, true] {
+                let icon = map.base.type_icon(name, custom, nato, { own => atlas.declares(own) })
+                lines.push("${icon.sprite} ${icon.frame} ${maybe(atlas.cell(icon))}")
+                lines.push("${map.base.counter_custom_icon(custom, (custom % 2).to_u8(), nato)} ${maybe(map.base.custom_icon_index(custom))} ${map.base.no_intel_icon(nato).frame}")
+            }
+        }
+    }
+    for name in sprites.names() {
+        let .Some(own) = atlas.sheet(name) else { continue }
+        for _ in 0..own.frames { for frame in [0u32, 1, 2, 9] { lines.push("$name $frame ${maybe(atlas.cell(map.base.TypeIcon { sprite: name.clone(), frame }))}") } }
+    }
+    for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push("$name ${map.base.is_counter_picture(name)} ${atlas.declares(name)}") }
+    for warning in read.warnings { lines.push(warning.clone()) }
+    out.lines("counter pictures", lines)
+    out.put("counter picture sheet", read.picture.pixels)
+}
+
+priv fn sites(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+    let layers = basis.layers()
+    let types = content.names.buildings.read(layers, basis.names.names) catch { failure => fail failed(failure) }
+    let roster = content.map.mesh.descriptors.Roster.read(layers) catch { failure => fail failed(failure) }
+    let positions = content.map.positions.read_buildings(layers) catch { failure => fail failed(failure) }
+    let slots = map.base.SiteSlots.of(positions, types, { x, z => map.base.ProvinceMap.of(basis.provinces).at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => roster.has_entity(name) }) == .Admitted })
+    let counts: [u64; 3] = [0, 0, 0]
+    for position in positions {
+        let .Some(slot) = types.slot(position.kind) else { continue }
+        match map.base.admit_slot(slot.spawn(), position, map.base.ProvinceMap.of(basis.provinces).at(position.x, position.z), basis.provinces, basis.states, { name => roster.has_entity(name) }) {
+            .Admitted => counts[0] += 1
+            .Unregistered => counts[1] += 1
+            .Outside => counts[2] += 1
+        }
+    }
+    let lines: Vec<str> = ["${counts[0]} ${counts[1]} ${counts[2]}"]
+    let keys: Vec<(u32, map.base.SiteKind)> = []
+    slots.for_each_base { state, kind, site => lines.push("base $state ${std.arena.Ordinal.index(kind)} ${if site is .Some(at) { float_bits(at) } else { "?" }}") }
+    for own in positions { for kind in map.base.SITE_KINDS { keys.push((own.state, kind)) } }
+    keys.sort()
+    keys.dedup()
+    for (state, kind) in keys { if slots.first_province(state, kind) is .Some(own) { lines.push("first $state ${std.arena.Ordinal.index(kind)} ${if own is .Some(at) { "$at" } else { "?" }}") } }
+    for kind in map.base.SITE_KINDS {
+        slots.icons(kind).for_each { province, icon =>
+            let shown = match icon.anchor { .Ok(.Record(at)) => float_bits(at), .Ok(.Province) => "province", .Err(why) => "!$why" }
+            lines.push("icon ${std.arena.Ordinal.index(kind)} $province ${icon.state} $shown")
+        }
+    }
+    slots.refused.for_each { name, count => lines.push("$name $count") }
+    for flags in [0u32, 1] {
+        for country in [0u32, 5, 0xffff_ffff] {
+            for word in ["none", "no", "false", "true"] {
+                for ours in [5u32, 6, 9] {
+                    let own = map.base.is_detected(flags, 7, country, ours, { yes, place => if yes || place == 8 { .Some(6) } else { .None } }, { raw => if raw != 5 { .Some(raw) } else { .None } }, { => target_of(word) })
+                    lines.push("$word ${maybe(own)}")
+                }
+            }
+        }
+    }
+    out.lines("building sites", lines)
+}
+priv fn target_of(word: str) -> Option<Option<bool>> { if word == "none" { .None } else if word == "no" { .Some(.None) } else { .Some(.Some(word == "true")) } }
+
+priv fn numbers(fog: map.base.sight.FogDefines, mut out: Out) {
+    let dice = Dice { now: 20261224 }
+    let lines: Vec<str> = []
+    for _ in 0u32..20000 {
+        let counts: [i32; 3] = [dice.below(5).to_i32() - 1, dice.below(400).to_i32(), dice.next().to_i32()]
+        let count = counts[dice.below(3)]
+        let all: [[i64; 3]; 3] = [[20000, 80000, 30000], [0, 0, 5000], [dice.below(100001).to_i64(), dice.below(100001).to_i64(), dice.below(200001).to_i64()]]
+        let limits = all[dice.below(3)]
+        let intel = dice.below(120000).to_i64() - 5000
+        let seed = dice.next().to_u32()
+        let guess = map.base.guessed_count(count, intel, seed, 43_800_000 + dice.below(200000).to_i32() - 1000, limits)
+        lines.push("${guess[0]} ${guess[1]}")
+        let a = dice.next().to_i64()
+        a = a >> dice.below(60).to_i64()
+        let b = dice.next().to_i64()
+        b = b >> dice.below(60).to_i64()
+        lines.push("${map.base.fixed_ratio(a, b)} ${map.base.sight.enemy_ratio([a, b])}")
+        let mission = dice.below(12).to_u32()
+        let small = dice.below(3).to_u8()
+        let paths = dice.below(3).to_u32()
+        let fights = dice.next().to_u32()
+        let place = dice.below(2).to_u32()
+        let detached = dice.next().to_i32()
+        let rule = dice.below(6).to_i32() - 1
+        lines.push("${map.base.is_idle(paths, fights)} ${map.base.is_mission_active(small, mission, place)} ${map.base.needs_regions(mission)} ${map.base.effective_mission(mission, small.to_i32(), detached)} ${maybe(map.base.is_engagement_refused(small / 2, rule, mission, [0, 1, 200000]))}")
+        let raws: [Option<i64>; 3] = [.None, .Some(dice.next().to_i64()), .Some(dice.below(200).to_i64() * 100_000)]
+        let raw = raws[dice.below(3)]
+        for mask in [0u32, 0x20] { for shared in [false, true] { for seen in [false, true] {
+            lines.push("${maybe(map.base.sight.AirDefines.of(fog, mask).level(raw, shared, seen))} ${maybe(map.base.sight.NavalDefines.of(fog, mask).level(raw, shared, seen))}")
+        } } }
+        let base = dice.below(300).to_u16()
+        let modifier = dice.below(400_001).to_i64() - 200_000
+        lines.push("${map.base.sight.unit_byte(base, modifier)} ${map.base.sight.map_cutoff(fog.map_cutoffs, dice.below(120_000).to_i64())}")
+        let cutoff = dice.below(600).to_i32() - 300
+        lines.push("${map.base.sight.network_term(cutoff, dice.below(200_001).to_i64())}")
+        let pieces: Vec<(i64, i64)> = []
+        for _ in 0..dice.below(4) {
+            let quantity = dice.below(2).to_i64()
+            pieces.push((quantity, dice.below(100).to_i64() - 60))
+        }
+        lines.push("${map.base.sight.with_equipment(dice.below(50).to_i64(), pieces)}")
+    }
+    for class in [map.base.CounterClass.Division, map.base.CounterClass.RailwayGun, map.base.CounterClass.TaskForce] { for land in [false, true] { lines.push("${class.standstill(land)} ${class.directional(land)}") } }
+    for (tag, picture) in [("GER", "a.dds"), ("", "a"), ("X", ""), ("A", "b/c")] { lines.push(if map.base.leader_picture_path(tag, picture) is .Some(path) { std.text.from_utf8_lossy(path) } else { "-" }) }
+    for x in [-1.0f32, 0.0, 5.0, 10.0] { for y in [2.0f32, 3.0, 7.5] { lines.push("${map.base.rect_holds([0.0, 3.0, 10.0, 4.5], [x, y])}") } }
+    out.lines("numbers", lines)
+    sorted(mut dice, mut out)
+}
+
+/// Comparisons that hold, that contradict themselves, and that take equal for less, with the number of questions asked.
+priv fn sorted(mut dice: Dice, mut out: Out) {
+    let lines: Vec<str> = []
+    let sizes: [u64; 6] = [5, 34, 70, 140, 600, 3000]
+    let spreads: [u64; 3] = [3, 40, 100_000]
+    for turn in 0u64..3000 {
+        let count = dice.below(sizes[turn % 6]).to_u32()
+        let spread = spreads[turn / 6 % 3]
+        let values: Vec<(u32, u32)> = []
+        for at in 0..count { values.push((dice.below(spread).to_u32(), at)) }
+        if turn % 7 == 0 { values.sort() }
+        let asked: u64 = 0
+        let order = map.base.game_order(values.len()) { one, other =>
+            asked += 1
+            let (a, b) = (values[one].0, values[other].0)
+            match turn % 4 { 0 | 1 => a < b, 2 => a % 3 < b % 3 || (a ^ b) % 5 == 1, _ => a <= b }
+        }
+        lines.push("$asked ${std.text.join(["${values[at].1}" for at in order], " ")}")
+    }
+    out.lines("sorted", lines)
+}

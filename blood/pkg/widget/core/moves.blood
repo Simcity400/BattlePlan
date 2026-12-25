@@ -19,13 +19,13 @@ pub struct Moving { pub key: draw.marks.Key, pub x: f32 = 0.0f32, pub y: f32 = 0
 
 /// A slot that goes to a new place in both directions. `enter`: where it comes from, and at which scale. `listed`: it is a
 /// row of a list, and comes and goes with the others.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Slide { pub key: draw.marks.Key, pub listed: bool = false, pub at: draw.marks.Point = draw.marks.Point {}, pub offset: draw.marks.Point = draw.marks.Point {}, pub enter: Option<(draw.marks.Point, draw.marks.Point)> = .None, pub leave: Option<Leave> = .None, pub opacity: f32 = 1.0f32 }
 pub fn Slide.row(key: draw.marks.Key, y: f32, offset: f32) -> Slide { Slide { key, listed: true, at: draw.marks.Point { x: 0.0, y }, offset: draw.marks.Point { x: 0.0, y: offset } } }
 /// Something that grows out of one box into another.
 pub fn Slide.growing(key: draw.marks.Key, from: draw.marks.Rect, to: draw.marks.Rect) -> Slide { Slide { key, enter: .Some(fitting(from, to)) } }
 /// Where a slot goes when it is gone. `fit`: the scale it shrinks to and the box that is in it.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Leave { pub x: Option<Exit> = .None, pub y: Option<Exit> = .None, pub fit: Option<(draw.marks.Point, draw.marks.Rect)> = .None }
 /// It leaves only once `member` is gone from `Moves.members`. While that is still there, it goes along with the slot `along`.
 @derive(Copy, Eq)
@@ -44,7 +44,7 @@ priv fn fitting(rect: draw.marks.Rect, content: draw.marks.Rect) -> (draw.marks.
 priv const NOBODY: (Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None)
 /// A row of a ranking and the slots that go along with it. A cue is shown when its `place` changes. `enter` and `leave`:
 /// from where a new row comes and to where an old one goes. Rows with the same `tie` do not change places.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Ranked { pub row: draw.marks.Key, pub with: (Option<draw.marks.Key>, Option<draw.marks.Key>) = NOBODY, pub place: u32, pub enter: Option<f32> = .None, pub leave: Option<f32> = .None, pub up: draw.marks.Key, pub down: draw.marks.Key, pub tie: Option<u64> = .None }
 pub fn Ranked.keys(ranked: Ranked) -> Vec<draw.marks.Key> {
     let out = Vec.filled(1, ranked.row)
@@ -63,10 +63,10 @@ pub struct BarLength { pub key: draw.marks.Key, pub length: draw.marks.Tween<f32
 
 /// A mark whose four numbers ease to new ones: the edges of a box, the angles of a sector, the ends of a band. It rides on
 /// the slot `within`. `shift`: they are a place and a scale instead.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Eased { pub key: draw.marks.Key, pub within: draw.marks.Key, pub to: draw.marks.Tween<[f32; 4]>, pub shade: draw.marks.Tween<f32>, pub shift: bool = false, pub enter: Option<[f32; 4]> = .None, pub phases: Option<Phases> = .None }
 /// A mark that comes in two steps: first to `via`, then to its place, with a colour of its own in one of them.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Phases { pub via: [f32; 4], pub tint: [f32; 3], pub tint_first: bool, pub first: draw.style.Motion, pub second: draw.style.Motion }
 priv const STILL: draw.marks.Tween<f32> = draw.marks.Tween { from: 0.0f32, to: 0.0f32 }
 pub fn Eased.rect(key: draw.marks.Key, within: draw.marks.Key, rect: draw.marks.Tween<draw.marks.Rect>) -> Eased { Eased { key, within, to: draw.marks.Tween { from: rect.from.to_list(), to: rect.to.to_list() }, shade: STILL } }
@@ -113,10 +113,19 @@ pub fn Eased.placed(eased: Eased, rides: draw.marks.Transform, lanes: [f32; 4]) 
 pub struct RingLevel { pub path: draw.marks.Key, pub source: Option<(draw.marks.Key, draw.marks.Key)> = .None, pub labels: draw.marks.Key }
 
 @derive(Eq)
-priv enum Said {
-    Moving(Moving), Slide(Slide), Length(BarLength), Eased(Eased), Labels(AxisLabels), Ranked(Ranked), Pulse(Pulse), Axis(ScaleAxis), Domain(Domain), Projection(Projection), Stack(LabelStack)
-    Painted(Vec<(draw.marks.Key, f32)>), Glide(f32), Hour(i32)
+priv enum Said { Axis(ScaleAxis), Domain(Domain), Labels(AxisLabels), Stack(LabelStack), Painted(Vec<(draw.marks.Key, f32)>), Glide(f32), Hour(i32) }
+/// Where the things a part said begin or end in the lists of `Moves`, and in `Moves.said` what is said but seldom.
+@derive(Copy)
+priv struct Reached { moving: u32 = 0, slides: u32 = 0, lengths: u32 = 0, eased: u32 = 0, ranked: u32 = 0, pulses: u32 = 0, projections: u32 = 0, said: u32 = 0 }
+/// How clearly things were said to be seen, without how clearly the body was: for each of `moving` and the others the same place here.
+priv struct OwnOpacities { moving: Vec<f32> = [], slides: Vec<f32> = [], projections: Vec<f32> = [], pulses: Vec<(f32, f32)> = [] }
+/// Puts it where the last of `count` things stands. What was said without it is no part's, and nobody says it again.
+priv fn put_own<T: std.Copy>(mut list: Vec<T>, count: u64, own: T) {
+    list.truncate(count - 1)
+    while list.len() < count { list.push(own.clone()) }
 }
+/// What the last build said, for the parts of it that are kept in this one.
+priv struct SaidLast { moving: Vec<Moving> = [], slides: Vec<Slide> = [], lengths: Vec<BarLength> = [], eased: Vec<Eased> = [], ranked: Vec<Ranked> = [], pulses: Vec<Pulse> = [], projections: Vec<Projection> = [], said: Vec<Said> = [], parts: Vec<(Reached, Reached)> = [], own: OwnOpacities = OwnOpacities {} }
 
 pub struct Moves {
     pub moving: Vec<Moving>
@@ -141,63 +150,138 @@ pub struct Moves {
     /// Everything there is, drawn or not: what is missing here is gone.
     pub members: Set<draw.marks.Key>
     pub hour: Option<i32>
-    /// The marks that ride on each slot.
-    priv riders: Map<draw.marks.Key, Vec<draw.marks.Key>>
+    /// Another number for each build.
+    pub number: u64
     /// Where the pose has the rows, for the order they are painted in.
     pub held: Map<draw.marks.Key, f32>
-    priv open: Option<Vec<Said>>
-    priv kept: Map<draw.marks.Key, Vec<Said>>
-    priv before: Map<draw.marks.Key, Vec<Said>>
+    /// Whether a part is being drawn, what parts said that is said but seldom, and by the place of a part in its build what it said.
+    priv is_open: bool
+    priv open_from: u64
+    priv said: Vec<Said>
+    priv parts: Vec<(Reached, Reached)>
+    priv own: OwnOpacities
+    priv last: SaidLast
 }
 pub fn Moves.new() -> Moves {
-    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, riders: Map.new(), held: Map.new(), open: .None, kept: Map.new(), before: Map.new() }
+    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, number: 0, held: Map.new(), is_open: false, open_from: 0, said: [], parts: [], own: OwnOpacities {}, last: SaidLast {} }
 }
 /// Begins a build. `held`: `Pose.held` of the last one.
 pub fn Moves.begin(mut moves: Moves, held: Map<draw.marks.Key, f32>) {
-    let last = std.mem.replace(mut moves, Moves.new())
-    moves.before = move last.kept
+    std.mem.swap(mut moves.moving, mut moves.last.moving)
+    std.mem.swap(mut moves.slides, mut moves.last.slides)
+    std.mem.swap(mut moves.lengths, mut moves.last.lengths)
+    std.mem.swap(mut moves.eased, mut moves.last.eased)
+    std.mem.swap(mut moves.ranked, mut moves.last.ranked)
+    std.mem.swap(mut moves.pulses, mut moves.last.pulses)
+    std.mem.swap(mut moves.projections, mut moves.last.projections)
+    std.mem.swap(mut moves.said, mut moves.last.said)
+    std.mem.swap(mut moves.parts, mut moves.last.parts)
+    std.mem.swap(mut moves.own, mut moves.last.own)
+    moves.moving.clear()
+    moves.slides.clear()
+    moves.lengths.clear()
+    moves.eased.clear()
+    moves.ranked.clear()
+    moves.pulses.clear()
+    moves.projections.clear()
+    moves.said.clear()
+    moves.parts.clear()
+    moves.labels.clear()
+    moves.row_clips.clear()
+    moves.axes.clear()
+    moves.domains.clear()
+    moves.stacks.clear()
+    moves.painted.clear()
+    moves.glide = .None
+    moves.level = .None
+    moves.partition = .None
+    moves.members.clear()
+    moves.hour = .None
+    moves.is_open = false
+    moves.number += 1
+    moves.held.clear()
     held.for_each { key, y => { let _ = moves.held.insert(key, y) } }
 }
+priv fn Moves.reached(moves: Moves) -> Reached { Reached { moving: moves.moving.len().to_u32(), slides: moves.slides.len().to_u32(), lengths: moves.lengths.len().to_u32(), eased: moves.eased.len().to_u32(), ranked: moves.ranked.len().to_u32(), pulses: moves.pulses.len().to_u32(), projections: moves.projections.len().to_u32(), said: moves.said.len().to_u32() } }
 
 /// Draws a part, or says again what it said when it is kept.
 pub fn Moves.part(mut moves: Moves, mut out: draw.marks.Out, key: draw.marks.Key, stamp: draw.marks.Stamp, build: (mut draw.marks.Out, mut Moves) -> ()) {
+    let seen = body_opacity(out)
+    let from = moves.reached()
     let is_built = false
-    moves.open = .Some([])
+    moves.is_open = true
+    moves.open_from = moves.said.len()
     out.part(key, stamp) { out =>
         is_built = true
         build(mut out, mut moves)
     }
-    let said = std.mem.replace(mut moves.open, .None) ?? []
-    if !is_built { said = moves.before.remove(key) ?? [] }
+    moves.is_open = false
     // What a part with a fault in it said is dropped with the part.
-    if out.dropped.contains(key) { return }
-    let seen = body_opacity(out)
-    for own in said { moves.land(own, seen) }
-    let _ = moves.kept.insert(key, said)
+    if out.dropped.contains(key) { moves.forget_from(from); return }
+    let (at, was) = out.last_place()
+    if is_built { for i in moves.open_from..moves.said.len() { let said = moves.said[i].clone(); moves.land(said, seen) } } else if was < moves.last.parts.len() {
+        moves.say_again(was, seen)
+        // What eases rides on a slot that may have moved while the part stayed as it is. How clearly that is seen fades by itself.
+        for i in from.eased.to_u64()..moves.eased.len() {
+            let own = moves.eased[i]
+            let seen = out.slot_transform(own.key) ?? draw.marks.Transform.IDENTITY
+            let _ = out.slot(own.key, eased_slot(out, own).with_opacity(seen.opacity))
+        }
+    }
+    while moves.parts.len() < at { moves.parts.push((Reached {}, Reached {})) }
+    moves.parts.push((from, moves.reached()))
+}
+priv fn Moves.forget_from(mut moves: Moves, from: Reached) {
+    moves.moving.truncate(from.moving.to_u64())
+    moves.slides.truncate(from.slides.to_u64())
+    moves.lengths.truncate(from.lengths.to_u64())
+    moves.eased.truncate(from.eased.to_u64())
+    moves.ranked.truncate(from.ranked.to_u64())
+    moves.pulses.truncate(from.pulses.to_u64())
+    moves.projections.truncate(from.projections.to_u64())
+    moves.said.truncate(from.said.to_u64())
+}
+/// What part `at` of the last build said. `seen`: how clearly the body is drawn now.
+priv fn Moves.say_again(mut moves: Moves, at: u64, seen: f32) {
+    let (a, b) = moves.last.parts[at]
+    for i in a.moving..b.moving { let own = moves.last.moving[i.to_u64()]; moves.add_moving(Moving { opacity: moves.last.own.moving[i.to_u64()], ..own }, seen) }
+    for i in a.slides..b.slides { let own = moves.last.slides[i.to_u64()]; moves.add_slide(Slide { opacity: moves.last.own.slides[i.to_u64()], ..own }, seen) }
+    for i in a.lengths..b.lengths { let own = moves.last.lengths[i.to_u64()]; moves.lengths.push(own) }
+    for i in a.eased..b.eased { let own = moves.last.eased[i.to_u64()]; moves.eased.push(own) }
+    for i in a.ranked..b.ranked { let own = moves.last.ranked[i.to_u64()]; moves.ranked.push(own) }
+    for i in a.pulses..b.pulses { let own = moves.last.pulses[i.to_u64()]; let was = moves.last.own.pulses[i.to_u64()]; moves.add_pulse(Pulse { low: was.0, high: was.1, ..own }, seen) }
+    for i in a.projections..b.projections { let own = moves.last.projections[i.to_u64()]; moves.add_projection(Projection { opacity: moves.last.own.projections[i.to_u64()], ..own }, seen) }
+    for i in a.said..b.said {
+        let own = std.mem.replace(mut moves.last.said[i.to_u64()], .Hour(0))
+        moves.land(own, seen)
+        moves.said.push(own)
+    }
+}
+// These take what is said without the opacity of the body.
+priv fn Moves.add_moving(mut moves: Moves, own: Moving, seen: f32) {
+    moves.moving.push(Moving { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.moving, moves.moving.len(), own.opacity)
+}
+priv fn Moves.add_slide(mut moves: Moves, own: Slide, seen: f32) {
+    moves.slides.push(Slide { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.slides, moves.slides.len(), own.opacity)
+}
+priv fn Moves.add_projection(mut moves: Moves, own: Projection, seen: f32) {
+    moves.projections.push(Projection { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.projections, moves.projections.len(), own.opacity)
+}
+priv fn Moves.add_pulse(mut moves: Moves, own: Pulse, seen: f32) {
+    moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own })
+    put_own(mut moves.own.pulses, moves.pulses.len(), (own.low, own.high))
 }
 priv fn Moves.say(mut moves: Moves, out: draw.marks.Out, said: Said) {
-    if std.mem.replace(mut moves.open, .None) is .Some(all) {
-        all.push(said.clone())
-        moves.open = .Some(all)
-        return
-    }
-    moves.land(said, body_opacity(out))
+    // In a part it counts once the part stands.
+    if moves.is_open { moves.said.push(said.clone()) } else { moves.land(said, body_opacity(out)) }
 }
 /// `seen`: how clearly the body is drawn. Opacities are said without it.
 priv fn Moves.land(mut moves: Moves, said: Said, seen: f32) {
     match said {
-        .Moving(own) => moves.moving.push(Moving { opacity: own.opacity * seen, ..own })
-        .Slide(own) => moves.slides.push(Slide { opacity: own.opacity * seen, ..own.clone() })
-        .Length(own) => moves.lengths.push(own)
-        .Eased(own) => {
-            let on = moves.riders.remove(own.within) ?? []
-            on.push(own.key)
-            let _ = moves.riders.insert(own.within, on)
-            moves.eased.push(own.clone())
-        }
         .Labels(own) => moves.labels.push(AxisLabels { opacity: own.opacity * seen, ..own.clone() })
-        .Ranked(own) => moves.ranked.push(own.clone())
-        .Pulse(own) => moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own })
         .Axis(own) => {
             moves.axes.retain { held => held.key != own.key }
             moves.axes.push(own)
@@ -206,7 +290,6 @@ priv fn Moves.land(mut moves: Moves, said: Said, seen: f32) {
             moves.domains.retain { held => held.key != own.key }
             moves.domains.push(own)
         }
-        .Projection(own) => moves.projections.push(Projection { opacity: own.opacity * seen, ..own.clone() })
         .Stack(own) => moves.stacks.push(LabelStack { opacity: own.opacity * seen, ..own.clone() })
         .Painted(rows) => moves.painted.push(rows.clone())
         .Glide(own) => moves.glide = .Some(if moves.glide is .Some(held) { held.max(own) } else { own })
@@ -217,14 +300,14 @@ priv fn Moves.land(mut moves: Moves, said: Said, seen: f32) {
 pub fn Moves.axis_of(moves: Moves, key: draw.marks.Key) -> Option<ScaleAxis> {
     let found: Option<ScaleAxis> = .None
     for own in moves.axes { if own.key == key { found = .Some(own) } }
-    if moves.open is .Some(all) { for said in all { if said is .Axis(own) { if own.key == key { found = .Some(own) } } } }
+    if moves.is_open { for i in moves.open_from..moves.said.len() { if moves.said[i] is .Axis(own) { if own.key == key { found = .Some(own) } } } }
     found
 }
 /// The ends of an axis of this build while nothing moves.
 priv fn Moves.rest_of(moves: Moves, key: draw.marks.Key) -> Option<(f32, f32)> {
     let found: Option<(f32, f32)> = .None
     for own in moves.domains { if own.key == key { found = .Some(own.at_rest()) } }
-    if moves.open is .Some(all) { for said in all { if said is .Domain(own) { if own.key == key { found = .Some(own.at_rest()) } } } }
+    if moves.is_open { for i in moves.open_from..moves.said.len() { if moves.said[i] is .Domain(own) { if own.key == key { found = .Some(own.at_rest()) } } } }
     found
 }
 
@@ -235,7 +318,7 @@ pub fn Moves.show_hour(mut moves: Moves, mut out: draw.marks.Out, hour: i32) {
 }
 pub fn Moves.set_axis(mut moves: Moves, out: draw.marks.Out, axis: ScaleAxis) { moves.say(out, .Axis(axis)) }
 pub fn Moves.set_domain(mut moves: Moves, out: draw.marks.Out, domain: Domain) { moves.say(out, .Domain(domain)) }
-pub fn Moves.set_length(mut moves: Moves, out: draw.marks.Out, length: BarLength) { moves.say(out, .Length(length)) }
+pub fn Moves.set_length(mut moves: Moves, out: draw.marks.Out, length: BarLength) { let _ = out; moves.lengths.push(length) }
 /// Rows glide in this many seconds from here on; the longest wish counts.
 pub fn Moves.glide_in(mut moves: Moves, out: draw.marks.Out, seconds: f32) { moves.say(out, .Glide(seconds)) }
 priv fn put_slot(mut out: draw.marks.Out, key: draw.marks.Key, at: draw.marks.Transform) -> draw.marks.SlotId {
@@ -252,30 +335,38 @@ pub fn Moves.carry(mut moves: Moves, mut out: draw.marks.Out, moving: Moving) ->
         scale = 0.0
         if moves.axis_of(on.0) is .Some(axis) { scale = on.1 * axis.scale_at(axis.target.max(axis.data.from).max(axis.data.to)) }
     }
-    moves.say(out, .Moving(moving))
-    let opacity = moving.opacity * body_opacity(out)
+    let seen = body_opacity(out)
+    let opacity = moving.opacity * seen
+    moves.add_moving(moving, seen)
     put_slot(mut out, moving.key, draw.marks.Transform { translate: draw.marks.Point { x: moving.x, y: moving.offset + moving.y }, scale: draw.marks.Point { x: scale, y: 1.0 }, opacity })
 }
 pub fn Moves.slide(mut moves: Moves, mut out: draw.marks.Out, slide: Slide) -> draw.marks.SlotId {
-    moves.say(out, .Slide(slide.clone()))
-    let opacity = slide.opacity * body_opacity(out)
+    let clear = body_opacity(out)
+    let opacity = slide.opacity * clear
+    moves.add_slide(slide, clear)
     put_slot(mut out, slide.key, draw.marks.Transform { translate: draw.marks.Point { x: slide.offset.x + slide.at.x, y: slide.offset.y + slide.at.y }, opacity })
 }
 pub fn Moves.ease(mut moves: Moves, mut out: draw.marks.Out, eased: Eased) -> draw.marks.SlotId {
-    moves.say(out, .Eased(eased.clone()))
+    moves.eased.push(eased)
+    let at = eased_slot(out, eased)
+    put_slot(mut out, eased.key, at)
+}
+priv fn eased_slot(out: draw.marks.Out, eased: Eased) -> draw.marks.Transform {
     let rides = out.slot_transform(eased.within) ?? draw.marks.Transform.IDENTITY
-    put_slot(mut out, eased.key, if eased.shift { eased.placed(rides, eased.to.from) } else { rides })
+    if eased.shift { eased.placed(rides, eased.to.from) } else { rides }
 }
 pub fn Moves.project(mut moves: Moves, mut out: draw.marks.Out, projection: Projection) -> draw.marks.SlotId {
-    moves.say(out, .Projection(projection.clone()))
     let domain: Option<(f32, f32)> = if projection.y is .Some(axis) { moves.rest_of(axis.0) } else { .None }
-    let seen = Projection { opacity: projection.opacity * body_opacity(out), ..projection.clone() }
+    let clear = body_opacity(out)
+    let seen = Projection { opacity: projection.opacity * clear, ..projection }
+    moves.add_projection(projection, clear)
     put_slot(mut out, projection.key, seen.transform(0.0, domain))
 }
 /// Something that breathes. Unlike `begin_pulse` this can stand in a part.
 pub fn Moves.pulse(mut moves: Moves, mut out: draw.marks.Out, pulse: Pulse) -> draw.marks.SlotId {
-    moves.say(out, .Pulse(pulse))
-    let opacity = pulse.high * body_opacity(out)
+    let seen = body_opacity(out)
+    let opacity = pulse.high * seen
+    moves.add_pulse(pulse, seen)
     put_slot(mut out, pulse.key, draw.marks.Transform.IDENTITY.with_opacity(opacity))
 }
 
@@ -283,13 +374,13 @@ pub fn Moves.pulse(mut moves: Moves, mut out: draw.marks.Out, pulse: Pulse) -> d
 
 /// The slots of the cues that a row went up or down.
 pub fn Moves.rank(mut moves: Moves, mut out: draw.marks.Out, ranked: Ranked) -> (draw.marks.SlotId, draw.marks.SlotId) {
-    moves.say(out, .Ranked(ranked.clone()))
+    moves.ranked.push(ranked)
     let hidden = draw.marks.Transform.IDENTITY.with_opacity(0.0)
     let up = out.slot(ranked.up, hidden)
     (up, out.slot(ranked.down, hidden))
 }
 /// A row whose order is held, without cues.
-pub fn Moves.order(mut moves: Moves, out: draw.marks.Out, ranked: Ranked) { moves.say(out, .Ranked(ranked.clone())) }
+pub fn Moves.order(mut moves: Moves, out: draw.marks.Out, ranked: Ranked) { let _ = out; moves.ranked.push(ranked) }
 pub fn Moves.label_axis(mut moves: Moves, mut out: draw.marks.Out, labels: AxisLabels, scale: f32, shown: f32) -> Vec<draw.marks.SlotId> {
     let placed = labels.placed(scale, shown)
     let seen = labels.opacity * body_opacity(out)

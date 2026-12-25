@@ -1,0 +1,185 @@
+/// From a hook to what it means: which of the game's functions was given what.
+///
+/// A capture reads only while none of these functions is under way. So where the game goes on to change something, it is enough to say which
+/// object it is, and the capture reads it: a delivery puts a mark on its agreement. Only what the game erases before the next capture is copied here:
+/// the totals of an agreement that ends or begins anew, the terms of a request that is taken back, the last state of a contract.
+namespace collector.observe.events.market
+
+/// One for each callback, in the order of the lines of hooks.def.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Spot {
+    AgreementAmended, AgreementRemoved, AgreementFuelSent, AgreementDelivered, AgreementLost
+    StockReserved, StockReleased, StockReturned, StockCommitted
+    PricesSet, SubsidyGranted, SubsidyUsed, SubsidyReturned, OptionsSet
+    AgreementOnceApplied, ContractRegistered, RequestCreated, RequestRemoved, ContractDestroyed
+    ContractDelivery, ContractPaid, ContractDaily, ContractRouteRebuilt, AgreementFuelLost, ContractRemoved
+}
+
+/// Tells what the game does at this place. False when there was no memory for it: then the recording can't go on.
+pub fn act(spot: Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) -> bool needs { Seeing } {
+    match (try see(spot, is_after, mut seen)) {
+        .Ok(_) => true
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+
+priv fn see(spot: Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Seeing } fails { engine.memory.Refused } {
+    let (first, second) = (seen.arguments[0], seen.arguments[1])
+    match spot {
+        .AgreementAmended => if is_after { amended(first)? } else { totals(first)? }
+        .AgreementRemoved => {
+            totals(first)?
+            tell(Head { what: .AgreementGone, root: agreement(first)? })
+        }
+        .AgreementDelivered => mark_agreement(first, engine.production.LendLeaseExchange.DELIVERED.offset, READ_DELIVERED, DESTINATION)?
+        .AgreementLost => mark_agreement(first, engine.production.LendLeaseExchange.SUNK.offset, READ_SUNK, DESTINATION)?
+        .AgreementOnceApplied => mark_agreement(first, engine.production.LendLeaseExchange.ONCE_NEED.offset, READ_ONCE, "lend-lease once operand invalid")?
+        .AgreementFuelSent | .AgreementFuelLost => fuel(seen.register(.Rsi), seen.register(.Rax), spot == .AgreementFuelLost)?
+        .StockReserved | .StockReleased | .StockReturned | .StockCommitted => {
+            let offset = engine.production.MarketLedger.STOCKPILE_EQUIPMENT.offset
+            if first < offset { return refused("market stockpile operand invalid")? }
+            let country = value<u32>(first - offset, STOCKPILE_COUNTRY)?
+            tell(Head { what: .Stock, root: Root { id: 0, country, partner: 0, hour: hour_now()? } })
+        }
+        .PricesSet => touch(owner_of(first)?, PART_PRICES)
+        .SubsidyGranted | .SubsidyUsed | .SubsidyReturned => touch(owner_of(first)?, PART_SUBSIDIES)
+        .OptionsSet => touch(value<u32>(first, COMMAND_COUNTRY)?, PART_OPTIONS)
+        .ContractRegistered => {
+            if !is_after {
+                let given = engine.memory.read<u64>(second)
+                seen.kept = [given ?? 0, if given.is_some() { 1 } else { 0 }]
+            } else if seen.kept[1] == 1 { created(seen.kept[0], false)? }
+            else { return refused("market registered contract operand unreadable")? }
+        }
+        .RequestCreated => created(seen.result, true)?
+        .RequestRemoved => request_gone(second)?
+        .ContractDestroyed => contract_gone(first, true)?
+        .ContractRemoved => contract_gone(second, false)?
+        .ContractDelivery => {
+            let under_way = collector.slots.Local.MarketDelivery
+            if is_after {
+                under_way.store(seen.kept[0])
+                return
+            }
+            seen.kept[0] = under_way.load()
+            under_way.store(0)
+            tell(Head { what: .Delivery, kind: READ_RUNTIME | READ_PURCHASE_TOTAL, root: contract(first)?, first: first })
+            under_way.store(first)
+        }
+        .ContractDaily => tell(Head { what: .ContractMarked, kind: READ_RUNTIME, root: contract(first)?, first: first })
+        .ContractRouteRebuilt => tell(Head { what: .ContractMarked, kind: READ_RUNTIME | READ_ROUTE, root: contract(first)?, first: first })
+        .ContractPaid => {
+            let contract = collector.slots.Local.MarketDelivery.load()
+            if contract == 0 { return refused("market payment has no native contract scope")? }
+            tell(Head { what: .Paid, first: second, second: contract })
+        }
+    }
+}
+
+/// The country whose stockpile in the market this is, and the one that a command is for.
+priv const STOCKPILE_COUNTRY: u64 = 0x20
+priv const COMMAND_COUNTRY: u64 = 0x28
+priv const DESTINATION: str = "market delivery destination invalid"
+
+priv fn owner_of(status: u64) -> u32 needs { Seeing } fails { engine.memory.Refused } {
+    let country = field(status, engine.production.MarketLedger.COUNTRY_BACKLINK)?
+    field(country, engine.country.Country.ID)?
+}
+priv fn touch(country: u32, part: u8) needs { Seeing } { tell(Head { what: .Touched, kind: part, root: Root { id: 0, country, partner: 0, hour: 0 } }) }
+
+priv fn agreement(exchange: u64) -> Root needs { Seeing } fails { engine.memory.Refused } {
+    let known = engine.production.LendLeaseExchange.identity(exchange)?
+    Root { id: known.id, country: known.giver, partner: known.receiver, hour: hour_now()? }
+}
+priv fn mark_agreement(pool: u64, offset: u64, demand: u8, why: str) needs { Seeing } fails { engine.memory.Refused } {
+    if pool < offset { return refused(why)? }
+    let exchange = pool - offset
+    tell(Head { what: .AgreementMarked, kind: demand, root: agreement(exchange)?, first: exchange })
+}
+priv fn fuel(exchange: u64, amount: u64, is_lost: bool) needs { Seeing } fails { engine.memory.Refused } {
+    if amount != 0 { tell(Head { what: .Fuel, kind: if is_lost { 1 } else { 0 }, root: agreement(exchange)?, first: amount }) }
+}
+
+/// The new terms: the date, the fuel, and what is to be sent every month, as a share and for once.
+priv fn amended(exchange: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let root = agreement(exchange)?
+    let note = collector.observe.events.notes.Note.new()
+    note.int(field(exchange, engine.production.LendLeaseExchange.ACTIVE_SINCE)?)
+    note.long(field(exchange, engine.production.LendLeaseExchange.FUEL_DAILY)?.to_u64())
+    note.long(field(exchange, engine.production.LendLeaseExchange.FUEL_PERCENTAGE)?.to_u64())
+    let flags: u8 = 0
+    let count: u64 = 0
+    let places: [u64; 3] = [engine.production.LendLeaseExchange.MONTHLY_NEED.offset, engine.production.LendLeaseExchange.PERCENTAGE_NEED.offset, engine.production.LendLeaseExchange.ONCE_NEED.offset]
+    for i in 0..3u64 { places[i] = exchange.wrapping_add(places[i]) }
+    let _ = engine.production.LendLeaseExchange.schedules(places, { shape =>
+        for i in 0..3u64 {
+            if shape.allow_zero[i] { flags |= 1u8 << i.to_u8() }
+            count += shape.counts[i].to_u64()
+        }
+        if count > std.u32.MAX.to_u64() { return refused("market schedule size exceeds occurrence framing")? }
+    }, { item =>
+        note.byte(item.mode)
+        note.word(item.ordinal)
+        note.long(item.variant)
+        note.long(item.amount_raw.to_u64())
+    })?
+    tell_noted(Head { what: .Amended, flags, count: count.to_u32(), root }, mut note)?
+}
+
+/// Everything in a pool: whether it keeps entries of nothing, how many entries, and each design with its amount.
+priv fn put_pool(mut note: collector.observe.events.notes.Note, pool: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    note.flag(field(pool, engine.equipment.EquipmentVariantPool.ALLOW_ZERO)? != 0)
+    note.word(entries.count)
+    engine.equipment.EquipmentEntry.each(entries, "market final entry address overflow") { entry =>
+        note.long(entry.variant_handle)
+        note.long(entry.amount_raw.to_u64())
+    }?
+}
+priv fn totals(exchange: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let root = agreement(exchange)?
+    let note = collector.observe.events.notes.Note.new()
+    put_pool(mut note, exchange.wrapping_add(engine.production.LendLeaseExchange.DELIVERED.offset))?
+    put_pool(mut note, exchange.wrapping_add(engine.production.LendLeaseExchange.SUNK.offset))?
+    tell_noted(Head { what: .Totals, root }, mut note)?
+}
+
+/// A contract or a request: both begin the same.
+priv fn contract(address: u64) -> Root needs { Seeing } fails { engine.memory.Refused } {
+    Root {
+        id: field(address, engine.production.PurchaseContract.ID_TYPE)?
+        country: field(address, engine.production.PurchaseContract.SELLER)?
+        partner: field(address, engine.production.PurchaseContract.BUYER)?
+        hour: hour_now()?
+    }
+}
+priv fn created(address: u64, is_request: bool) needs { Seeing } fails { engine.memory.Refused } {
+    tell(Head { what: .Created, kind: if is_request { 0 } else { 1 }, root: contract(address)?, first: address })
+}
+priv fn request_gone(address: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let root = contract(address)?
+    let note = collector.observe.events.notes.Note.new()
+    put_pool(mut note, address.wrapping_add(engine.production.MarketLedger.DRAFT.offset + engine.production.MarketLedger.DRAFT_EQUIPMENT.offset))?
+    tell_noted(Head { what: .RequestGone, root }, mut note)?
+}
+
+/// A contract ends. The game takes it out of its list, which gives it the number of nobody, and destroys it later. Whichever comes first is told.
+priv fn contract_gone(address: u64, is_destroyed: bool) needs { Seeing } fails { engine.memory.Refused } {
+    let invalid = "market removal contract identity invalid"
+    let id = field(address, engine.production.PurchaseContract.ID_TYPE)?
+    let number = (id >> 32).to_u32()
+    if number == engine.production.MarketMutations.RETIRED_REFERENCE_ID && field(address, engine.production.PurchaseContract.REGISTERED)? == 0 {
+        return if is_destroyed { () } else { refused(invalid)? }
+    }
+    if id.to_u32() != engine.production.PurchaseContract.TYPE || number == 0 { return refused(invalid)? }
+    let root = contract(address)?
+    let draft = address.wrapping_add(engine.production.MarketLedger.DRAFT.offset)
+    tell(Head {
+        what: .ContractGone
+        flags: if value<u8>(draft, engine.production.MarketLedger.DEFINITION_COST_VALID.offset)? != 0 { 1 } else { 0 }
+        count: field(address, engine.production.PurchaseContract.COMPLETED)?.to_u32()
+        root
+        first: field(address, engine.production.PurchaseContract.EQUIPMENT_PROGRESS)?.to_u64()
+        second: value<i64>(draft, engine.production.MarketLedger.DEFINITION_TOTAL_COST.offset)?.to_u64()
+    })
+}

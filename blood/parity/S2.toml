@@ -1,0 +1,105 @@
+unit = "S2"
+folders = ["pkg/script/texts", "pkg/script/texts/variants", "pkg/script/texts/units", "pkg/script/texts/countries", "pkg/script/texts/templates", "pkg/script/texts/organisations", "pkg/script/texts/rules", "pkg/script/texts/sub_units"]
+compare = "python blood/apps/parity/S2/compare.py run --rust OUT/reference.exe --blood PROGRAM --work DIR"
+reference = "a checkout of the branch blood-reference (7270d3776a) into which blood/apps/parity/S1/reference.py and then blood/apps/parity/S2/reference.py lay the command `gametexts`; it calls the app's own functions for every answer. compare.py says how it is built"
+
+[[case]]
+kind = "campaign"
+inputs = "ten hours of long8 with the scripts that it holds itself, in English. Every text of the language that has a bracket (17,553), each word that the game's program answers behind 46 ways to say whom it is about, 64 numbers with their formats, and every name that scripts define behind six ways (9,372); each asked for countries, for a country that another one looks at, in an event with FROM, PREV and saved targets, in a state, for a character, a commander, a province, an organisation or a battle, for a faction, for an event with the names of its time, without a random seed, and in a script that has set variables; which of these nine depends on the hour. Texts and pictures for whoever shows them outside the game's windows. Every block of conditions of decisions, focuses, ideas and occupation laws, told in the game's words. Every country, state, faction, party, organisation, design, division template, division, task force, headquarters, flag and ruling group of the hour with its names, the provinces with victory points and a fortieth of the others, a seventh of the divisions' histories, every cost of a policy and occupation law; and 25,000 made-up numbers for the rules that need no hour"
+compares = "every text word for word, or the reason why there is none; which of both it is"
+
+[[case]]
+kind = "campaign-kept, uk-kept"
+inputs = "the same hours and questions as campaign and uk, one after another on one thread, while our side takes along everything that may be kept from hour to hour: World.after, Names.after, one Expander, the names of equipment and the kinds of units. That is how an open campaign works; the other cases begin anew with each hour and each part of it. The made-up numbers need no hour and are asked of neither side here"
+compares = "the same"
+
+[[case]]
+kind = "campaign-german"
+inputs = "the same with the German texts of the same content"
+compares = "the same; names that the recording keeps in English are refused with the reason"
+
+[[case]]
+kind = "uk"
+inputs = "the same with uk8, a campaign from 1939 to 1943 with a mod of its own"
+compares = "the same"
+
+[[case]]
+kind = "modded, modded-french"
+inputs = "the texts and scripts of a large mod (Workshop item 1521695605) at the ten hours of long8, in English and in French"
+compares = "the same; much of what the mod names is not in the recording, so many answers are refusals"
+
+[[case]]
+kind = "vanilla"
+inputs = "the texts and scripts of the game without mods at the ten hours of long8"
+compares = "the same"
+
+[[case]]
+kind = "fixture8, fixture6, open8"
+inputs = "one hour each of three short recordings, one of them in format 6 and one that is still being written, each read with the scripts it holds itself"
+compares = "the same"
+
+
+[cost]
+how = "both programs in turn on one Boat machine, twice each, thread time on one thread, five rounds of each row. The ratio is ours to Rust's, with the smallest and the largest one. Both sides told the same number of things and letters. No row is slower than Rust. The largest ratio of `needs` on uk8, 1.008, sets the slowest of ten rounds against the fastest of Rust's ten; the clock of a thread counts in steps of 10 ms under Wine. The lead on the rows near 0.5 to 0.65: enough here"
+columns = ["what", "things", "ours, ms", "Rust, ms", "ratio", "smallest to largest"]
+small = "hour 60776323 of long8, at e00b621025"
+rows = [
+  ["one text", "1", "0.001", "0.665", "0.002", "0.002 to 0.003"],
+  ["a hundred texts", "100", "0.333", "7.464", "0.045", "0.034 to 0.060"],
+  ["every text of the language", "17553", "88", "795", "0.110", "0.082 to 0.122"],
+  ["names of all countries", "1317", "1.019", "3.829", "0.266", "0.158 to 0.388"],
+  ["names of provinces with victory points", "1502", "0.766", "6.668", "0.115", "0.083 to 0.171"],
+  ["names of all designs", "4785", "2.965", "17", "0.177", "0.099 to 0.246"],
+  ["order of all designs", "4785", "1.265", "2.540", "0.498", "0.403 to 0.570"],
+  ["needs of all division templates", "1264", "0.636", "0.983", "0.647", "0.504 to 0.927"],
+  ["sheets of all division templates", "1264", "10", "64", "0.156", "0.125 to 0.231"],
+  ["sheet of one division template", "1", "0.008", "0.060", "0.130", "0.072 to 0.184"],
+  ["names of all divisions", "1324", "0.040", "0.121", "0.326", "0.204 to 0.516"],
+  ["civil wars and looks of all countries", "439", "0.150", "0.414", "0.362", "0.298 to 0.531"],
+  ["flags of all countries", "447", "0.217", "0.844", "0.257", "0.148 to 0.433"],
+  ["costs of policies of all organisations", "3179", "10", "80", "0.128", "0.085 to 0.192"],
+  ["five hundred blocks of conditions in words", "500", "6.158", "37", "0.167", "0.105 to 0.218"],
+]
+large = "hour 60819710 of uk8, late in 1943, at 9697edb185, on a machine that others used too"
+large_rows = [
+  ["one text", "1", "0.002", "1.032", "0.002", "0.001 to 0.004"],
+  ["a hundred texts", "100", "0.607", "11", "0.053", "0.027 to 0.070"],
+  ["every text of the language", "17553", "110", "1185", "0.093", "0.070 to 0.118"],
+  ["names of all countries", "1317", "1.859", "6.454", "0.288", "0.183 to 0.403"],
+  ["names of provinces with victory points", "1503", "1.669", "8.536", "0.196", "0.095 to 0.247"],
+  ["names of all designs", "6954", "4.774", "26", "0.184", "0.122 to 0.235"],
+  ["order of all designs", "6954", "2.819", "4.701", "0.600", "0.358 to 0.927"],
+  ["needs of all division templates", "1106", "1.014", "1.304", "0.778", "0.601 to 1.008"],
+  ["sheets of all division templates", "1106", "14", "75", "0.192", "0.156 to 0.250"],
+  ["sheet of one division template", "1", "0.016", "0.069", "0.225", "0.169 to 0.268"],
+  ["names of all divisions", "2084", "0.078", "0.186", "0.416", "0.207 to 0.661"],
+  ["civil wars and looks of all countries", "439", "0.649", "1.324", "0.490", "0.367 to 0.770"],
+  ["flags of all countries", "444", "0.352", "1.632", "0.216", "0.154 to 0.372"],
+  ["costs of policies of all organisations", "3173", "16", "175", "0.090", "0.068 to 0.143"],
+  ["five hundred blocks of conditions in words", "500", "9.211", "60", "0.154", "0.088 to 0.259"],
+]
+opening = "ours reads all texts and scripts of the content at once: 0.6 to 0.7 s of all threads, and 0.12 to 0.14 s for the first pass over every text; Rust reads when it is asked: 2.05 to 2.08 s for the same first pass. On uk8 ours 0.80 and 1.08 s, then 0.14 and 0.16 s; Rust 0.94 s, then 1.45 and 1.92 s"
+memory = "the most of a whole run over every text of the language at one hour of long8, with the recording open: ours 417 MB, Rust 927 MB"
+
+[reuse]
+rows = [
+  ["RecordedNames, LexicalNames, the reserved tag and the World in a ScriptedText's OnceLocks, for one hour", "lists of script.triggers.World, handed to the next hour by World.after; Expander.names"],
+  ["ScriptedContent with its prepared OnceLocks, ScriptedKey's entries", "script.texts.Content and script.triggers.Facts, read once for a campaign; Expander.entries"],
+  ["CachedResult of Database and SubUnits", "sub_units.Content, read once"],
+  ["balances of power by the modifiers of the hour", "Names.after: made again, out of files that Content.read has read, only when the modifiers of the hour are others"],
+  ["expansions kept over hours by the columns they read (recording-identities, 1,024 texts)", "not here: it belongs to the unit that ports recording-identities. A text costs 0.005 ms here, 0.045 ms there"],
+]
+
+[wrong]
+how = "python blood/apps/parity/S2/compare.py wrong-tree CHECKOUT; 39 in one program, each switched on alone, one hour of campaign. None on: 0 differ. After the review eleven of them, one or two of each folder, and the one about what is kept were tried at the reported state. Three rules that no recording shows were broken in the code instead, and the tests found each: a word's number without the word (sub_units), balances kept although the modifiers are others, a text without the battle of its trigger (texts)"
+folders = [
+  ["texts", "a country's name with its article in conditions", "1,943 conditions in words"],
+  ["texts, kept from hour to hour", "a country keeps its name when others rule it", "14 countries, at three hours that lie far apart"],
+  ["texts/variants", "a design of the original country named as another one", "162 names of designs"],
+  ["texts/units", "the first day of a month as the 0th", "219 lines of histories"],
+  ["texts/countries", "a country with five states or fewer counts as one without", "26 looks and garrisons"],
+  ["texts/templates", "every value is said to be the country's own", "677 templates"],
+  ["texts/organisations", "a price below zero is rounded the other way", "2,966 costs of policies"],
+  ["texts/rules", "the last place for a battle's name instead of the best", "1,301 rules with made-up numbers"],
+  ["texts/sub_units", "units with a token are left out of the needs", "1,264 templates"],
+]

@@ -1,0 +1,101 @@
+/// Which countries' battalions are read again. Two tables go by it: a country's own versions of battalions, in every hour, and all designs of battalions, once a day.
+///
+/// A country keeps its rows as long as the game's list of countries has it at the same place, nobody has touched its battalions since the last frame that was staged, and, when somebody else's were touched, its deployment and the
+/// list in it still lie where they lay. The rows themselves are not kept. When the table has to be told whole, for a lost frame or because the recording refused a row, every country is read.
+namespace collector.designs.subunits
+
+/// A country, or with the number 0 the game's own definitions. `print` is that of its rows, from the hour in which it was read last. The rows of one that was read in this hour begin at `first_row` and end where those of the next one begin.
+@derive(Copy)
+struct Nation { country: engine.memory.Country, deployment: engine.research.Deployment, print: Option<u64>, first_row: u64, is_read: bool }
+
+struct Nations {
+    /// As the last frame that was staged has them, by their places, and the look of that frame.
+    told: Vec<Nation>
+    since: u32
+    /// Those of the hour at hand, once they were read.
+    now: Vec<Nation>
+    look: u32
+    is_read: bool
+    /// Whether a part of the table will do in this hour, and whether a country may keep its rows.
+    stands: bool
+    may_keep: bool
+}
+fn Nations.new() -> Nations { Nations { told: [], since: 0, now: [], look: 0, is_read: false, stands: false, may_keep: false } }
+
+/// Begins an hour. `stands`: the recording has the table as it was told last.
+fn Nations.begin(mut nations: Nations, look: u32, stands: bool, may_keep: bool) {
+    nations.now.clear()
+    nations.look = look
+    nations.is_read = false
+    nations.stands = stands
+    nations.may_keep = stands && may_keep
+}
+/// The game's own definitions, whose rows come first and are always read.
+fn Nations.begin_with_all(mut nations: Nations) {
+    let print: Option<u64> = if nations.told.is_empty() { .None } else { nations.told[0].print }
+    let nobody = engine.research.Deployment { status: 0, clones: engine.memory.List {} }
+    nations.now.push(Nation { country: engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 }, deployment: nobody, print, first_row: 0, is_read: true })
+}
+
+/// Where a country stands in `told`, or the number of them when it isn't the one that was told.
+priv fn Nations.place(nations: Nations, country: engine.memory.Country) -> u64 {
+    let at = std.slice.partition_point(nations.told) { one => one.country.canonical_slot < country.canonical_slot }
+    if at < nations.told.len() && nations.told[at].country == country { at } else { nations.told.len() }
+}
+/// What is to be read of a country. `is_quiet`: nobody's battalions were touched, so that not even its deployment is looked at.
+fn Nations.wanted(nations: Nations, country: engine.memory.Country, is_quiet: bool) -> engine.research.DeploymentSelection needs { collector.timing.Marking } {
+    let at = nations.place(country)
+    if !nations.may_keep || at == nations.told.len() { return .Read }
+    let deployment = nations.told[at].deployment
+    if is_quiet { return .Keep }
+    if LOCAL_SUBUNITS.is_same(deployment.status, nations.since) { .Confirm(deployment) } else { .Read }
+}
+/// The country that the reader is done with.
+fn Nations.visited(nations: Nations, visit: engine.research.DeploymentVisit) -> Nation {
+    let at = nations.place(visit.country)
+    let print: Option<u64> = if at < nations.told.len() { nations.told[at].print } else { .None }
+    let deployment = if visit.deployment is .Some(seen) { seen } else { nations.told[at].deployment }
+    Nation { country: visit.country, deployment, print, first_row: visit.first_row, is_read: visit.is_read }
+}
+/// Whether nobody's battalions were touched since `told`.
+fn Nations.are_quiet(nations: Nations) -> bool needs { collector.timing.Marking } { nations.may_keep && LOCAL_SUBUNITS.is_quiet(nations.since) }
+
+/// Tells the rows of the countries that were read, `count` in all, unless they are what they were. `print` answers one number for the rows from one place up to another, and `row` makes the row at a place.
+fn Nations.tell<R: record.rows.Row>(mut nations: Nations, mut keys: collector.projection.Keys, at: collector.projection.Moment, count: u64, print: (u64, u64) -> u64, row: u64 -> R from {}) -> collector.projection.Told<R> from {} {
+    let covers: Vec<collector.projection.Range> = []
+    let rows: Vec<R> = []
+    if !nations.stands { rows.reserve(count) }
+    for i in 0..nations.now.len() {
+        if !nations.now[i].is_read { continue }
+        let first = nations.now[i].first_row
+        let end = if i + 1 < nations.now.len() { nations.now[i + 1].first_row } else { count }
+        let says = print(first, end)
+        let is_same = nations.now[i].print == .Some(says)
+        nations.now[i].print = .Some(says)
+        if nations.stands && is_same { continue }
+        covers.push(collector.projection.Range.from_owner<R>(nations.now[i].country.id))
+        for place in first..end { rows.push(row(place)) }
+    }
+    nations.is_read = true
+    if !nations.stands { return keys.tell_whole(at, .Rows(rows.len()), move rows) }
+    nations.push_gone<R>(mut covers)
+    keys.tell(at, covers, move rows)
+}
+/// Pushes the rows of every country that isn't there any more, or that has another number.
+priv fn Nations.push_gone<R: record.rows.Row>(nations: Nations, mut covers: Vec<collector.projection.Range>) {
+    let is_same = nations.told.len() == nations.now.len()
+    if is_same { for i in 0..nations.now.len() { if nations.told[i].country != nations.now[i].country { is_same = false } } }
+    if is_same { return }
+    let numbers: Vec<u32> = Vec.from_fn(nations.now.len()) { i => nations.now[i].country.id }
+    numbers.sort()
+    for one in nations.told { if (try numbers.binary_search(one.country.id)).is_err() { covers.push(collector.projection.Range.from_owner<R>(one.country.id)) } }
+}
+
+/// The frame with what was told is staged.
+fn Nations.settled(mut nations: Nations) {
+    if !nations.is_read { return }
+    std.mem.swap(mut nations.told, mut nations.now)
+    nations.now.clear()
+    nations.since = nations.look
+    nations.is_read = false
+}

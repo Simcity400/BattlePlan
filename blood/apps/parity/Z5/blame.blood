@@ -7,7 +7,7 @@ const TURNS: u64 = 20
 const HANDED_BACK: u64 = 32
 
 /// What each kind of job gets wrong, by the library's name for the call.
-priv fn mistake(job: u64) -> str { if job % 4 == 1 { "wgpuDeviceCreateBuffer" } else { "wgpuCommandEncoderFinish" } }
+priv fn mistake(job: u64) -> str { if job % 4 == 1 { "Device::create_buffer" } else { "CommandEncoder::finish" } }
 
 /// Makes a buffer, of more bytes than any card has where it is to be wrong.
 priv fn make_one(card: wgpu.Card, wrong: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -56,7 +56,7 @@ priv fn told_nothing(move encoder: wgpu.Encoder) -> bool needs { wgpu.Gpu } {
             commands.discard()
             false
         }
-        .Err(fault) => fault.why.contains("wgpuRenderPassEncoderSetVertexBuffer")
+        .Err(fault) => fault.why.contains("RenderPass::set_vertex_buffer")
     }
 }
 

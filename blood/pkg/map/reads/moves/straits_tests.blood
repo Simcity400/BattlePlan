@@ -1,0 +1,16 @@
+namespace map.reads.moves
+
+priv fn told_at(verdicts: StraitVerdicts, country: u32, hour: i32) -> Option<Option<content.map.adjacency_rules.Verdict>> fails { content.Refused } { verdicts.verdict(0, country, record.file.RunHour { run: 2, hour })? }
+
+test "a standing is told for the hours it holds, and nothing where nobody has worked it out" {
+    let verdicts = StraitVerdicts {
+        countries: [3u32, 8], rules: 1, refusals: ["a table is missing"], runs: [RunVerdicts { run: 2, first: 10, last: 40, is_whole: true, tracks: [[Since { hour: 10, told: 3 }, Since { hour: 20, told: 0 }, Since { hour: 30, told: 5 }], [Since { hour: 10, told: 2 }]] }]
+        ..StraitVerdicts.nothing()
+    }
+    assert (try told_at(verdicts, 3, 10)) == .Ok(.Some(.Some(.Friend))) && (try told_at(verdicts, 3, 19)) == .Ok(.Some(.Some(.Friend))) && (try told_at(verdicts, 3, 20)) == .Ok(.Some(.None)) && (try told_at(verdicts, 8, 40)) == .Ok(.Some(.Some(.Enemy)))
+    assert (try told_at(verdicts, 3, 30)) is .Err(_)
+    assert (try told_at(verdicts, 3, 9)) == .Ok(.None) && (try told_at(verdicts, 3, 41)) == .Ok(.None) && (try told_at(verdicts, 5, 20)) == .Ok(.None)
+    assert (try verdicts.verdict(1, 3, record.file.RunHour { run: 2, hour: 20 })) == .Ok(.None) && (try verdicts.verdict(0, 3, record.file.RunHour { run: 1, hour: 20 })) == .Ok(.None)
+    let span = verdicts.span(0, 3, record.file.RunHour { run: 2, hour: 25 })
+    assert span is .Some(own) && own.first == 20 && own.last == 29
+}

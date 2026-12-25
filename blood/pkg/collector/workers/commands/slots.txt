@@ -1,0 +1,2 @@
+PlayerCommands what the players do, while a recording runs
+PlayerCommandsEnded whether the last of it was handed over
