@@ -1,4 +1,4 @@
-"""Refuse `std.path.join(` in Blood product code (Python 3.11+).
+"""Refuse `std.path.join` in Blood product code (Python 3.11+).
 
 usage: python tools/check-blood-paths.py [ROOT]
 
@@ -8,60 +8,78 @@ inside verbatim long-form folders (`\\\\?\\...`, `\\\\?\\UNC\\...`). Product cod
 `sys.files.join` for filesystem paths, or `std.path.join_in(.Posix, ...)` for slash-separated
 keys.
 
-Comments and plain string/byte/char literal text are ignored; `${...}` interpolations inside
-strings are checked as code. Exits 1 on any finding.
+Linux `/proc` paths (such as `blood/pkg/exe/linux/running.blood:24-25`, `"$process/auxv"` and
+`"$process/maps"`) are fixed procfs texts and intentionally keep `/`, as do game-file keys,
+archive keys, URLs, and schema references.
+
+The scanner reads Blood tokens across comments, newlines, indirect references (`let f =
+std.path.join`, `(std.path.join)(a, b)`), imports (`use std.path.join`, `use std.path.{join}`),
+and `${...}` interpolations inside string literals. Plain string/byte/char literal text and
+comments are ignored. Exits 1 on any finding.
 """
-import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-JOIN_CALL = re.compile(r"\bstd\s*\.\s*path\s*\.\s*join\s*\(")
 REASON = (
-    "`std.path.join(` always inserts `/`, which Windows refuses (error 123) in verbatim "
+    "`std.path.join` always inserts `/`, which Windows refuses (error 123) in verbatim "
     "`\\\\?\\` folders; use `sys.files.join` for filesystem paths, or "
     "`std.path.join_in(.Posix, ...)` for slash-separated keys."
 )
 
 
-def mask_blood(text):
-    """Return `text` with comments and literal text blanked while keeping newlines, length,
-    and `${...}` interpolations as code."""
-    out = list(text)
+def tokenize_blood(text):
+    """Yield `(kind, value, line)` tokens for Blood source, skipping comments and plain literal
+    text while recursively tokenizing `${...}` string interpolations."""
+    tokens = []
     n = len(text)
+    line = 1
 
-    def blank(lo, hi):
-        for k in range(lo, hi):
-            if out[k] != "\n":
-                out[k] = " "
+    def is_ident_start(ch):
+        return ch.isalpha() or ch == "_"
+
+    def is_ident_part(ch):
+        return ch.isalnum() or ch == "_"
 
     def scan(i, stop_at_brace):
+        nonlocal line
         depth = 0
         while i < n:
             c = text[i]
+            if c == "\n":
+                line += 1
+                i += 1
+                continue
+            if c.isspace():
+                i += 1
+                continue
             if stop_at_brace:
                 if c == "{":
                     depth += 1
+                    tokens.append(("PUNCT", "{", line))
                     i += 1
                     continue
                 if c == "}":
                     if depth == 0:
                         return i + 1
                     depth -= 1
+                    tokens.append(("PUNCT", "}", line))
                     i += 1
                     continue
             if c == "/" and i + 1 < n and text[i + 1] == "/":
-                start = i
                 end = text.find("\n", i + 2)
-                i = n if end < 0 else end
-                blank(start, i)
+                if end < 0:
+                    return n
+                i = end
                 continue
             if c == "/" and i + 1 < n and text[i + 1] == "*":
-                start = i
                 i += 2
                 cdepth = 1
                 while i < n and cdepth > 0:
-                    if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    if text[i] == "\n":
+                        line += 1
+                        i += 1
+                    elif text[i] == "/" and i + 1 < n and text[i + 1] == "*":
                         cdepth += 1
                         i += 2
                     elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
@@ -69,45 +87,48 @@ def mask_blood(text):
                         i += 2
                     else:
                         i += 1
-                blank(start, i)
                 continue
-            if c == "b" and i + 1 < n and text[i + 1] == '"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-                start = i
+            if c == "b" and i + 1 < n and text[i + 1] == '"' and (i == 0 or not is_ident_part(text[i - 1])):
                 i += 2
-                while i < n:
-                    if text[i] == "\\":
-                        i += 2
-                    elif text[i] == '"':
-                        i += 1
-                        break
-                    else:
-                        i += 1
-                blank(start, i)
-                continue
-            if c == '"':
-                seg_start = i
-                i += 1
                 while i < n:
                     ch = text[i]
                     if ch == "\\":
+                        if i + 1 < n and text[i + 1] == "\n":
+                            line += 1
                         i += 2
-                    elif ch == "$" and i + 1 < n and text[i + 1] == "$":
-                        i += 2
-                    elif ch == "$" and i + 1 < n and text[i + 1] == "{":
-                        blank(seg_start, i + 2)
-                        i = scan(i + 2, True)
-                        seg_start = i - 1
-                        blank(seg_start, i)
-                        seg_start = i
+                    elif ch == "\n":
+                        line += 1
+                        i += 1
                     elif ch == '"':
                         i += 1
                         break
                     else:
                         i += 1
-                blank(seg_start, i)
+                tokens.append(("LIT", "bytes", line))
+                continue
+            if c == '"':
+                i += 1
+                while i < n:
+                    ch = text[i]
+                    if ch == "\\":
+                        if i + 1 < n and text[i + 1] == "\n":
+                            line += 1
+                        i += 2
+                    elif ch == "\n":
+                        line += 1
+                        i += 1
+                    elif ch == "$" and i + 1 < n and text[i + 1] == "$":
+                        i += 2
+                    elif ch == "$" and i + 1 < n and text[i + 1] == "{":
+                        i = scan(i + 2, True)
+                    elif ch == '"':
+                        i += 1
+                        break
+                    else:
+                        i += 1
+                tokens.append(("LIT", "str", line))
                 continue
             if c == "'" and i + 1 < n:
-                start = i
                 if text[i + 1] == "\\" and i + 2 < n:
                     j = i + 3
                     if text[i + 2] == "u" and j < n and text[j] == "{":
@@ -116,18 +137,35 @@ def mask_blood(text):
                     elif text[i + 2] == "x":
                         j = i + 5
                     if j < n and text[j] == "'":
-                        blank(start, j + 1)
+                        tokens.append(("LIT", "char", line))
                         i = j + 1
                         continue
                 elif i + 2 < n and text[i + 2] == "'":
-                    blank(start, i + 3)
+                    tokens.append(("LIT", "char", line))
                     i += 3
                     continue
+            if c == "r" and i + 2 < n and text[i + 1] == "#" and is_ident_start(text[i + 2]):
+                start_line = line
+                j = i + 2
+                while j < n and is_ident_part(text[j]):
+                    j += 1
+                tokens.append(("IDENT", text[i + 2:j], start_line))
+                i = j
+                continue
+            if is_ident_start(c):
+                start_line = line
+                j = i + 1
+                while j < n and is_ident_part(text[j]):
+                    j += 1
+                tokens.append(("IDENT", text[i:j], start_line))
+                i = j
+                continue
+            tokens.append(("PUNCT", c, line))
             i += 1
         return i
 
     scan(0, False)
-    return "".join(out)
+    return tokens
 
 
 def product_files(root=ROOT):
@@ -149,11 +187,42 @@ def product_files(root=ROOT):
 
 
 def scan_text(text):
-    """Return 1-based line numbers of `std.path.join(` calls in `text`."""
-    if JOIN_CALL.search(text) is None:
+    """Return 1-based line numbers of forbidden `std.path.join` references in `text`."""
+    if "join" not in text or "path" not in text:
         return []
-    masked = mask_blood(text)
-    return [masked.count("\n", 0, match.start()) + 1 for match in JOIN_CALL.finditer(masked)]
+    tokens = tokenize_blood(text)
+    count = len(tokens)
+    lines = []
+    i = 0
+    while i + 4 < count:
+        if (
+            (i == 0 or tokens[i - 1][:2] != ("PUNCT", "."))
+            and tokens[i][:2] == ("IDENT", "std")
+            and tokens[i + 1][:2] == ("PUNCT", ".")
+            and tokens[i + 2][:2] == ("IDENT", "path")
+            and tokens[i + 3][:2] == ("PUNCT", ".")
+        ):
+            nxt = tokens[i + 4]
+            if nxt[:2] == ("IDENT", "join"):
+                lines.append(tokens[i][2])
+                i += 5
+                continue
+            if nxt[:2] == ("PUNCT", "{"):
+                j = i + 5
+                depth = 1
+                while j < count and depth > 0:
+                    if tokens[j][:2] == ("PUNCT", "{"):
+                        depth += 1
+                    elif tokens[j][:2] == ("PUNCT", "}"):
+                        depth -= 1
+                    elif depth == 1 and tokens[j][:2] == ("IDENT", "join"):
+                        if tokens[j - 1][:2] != ("IDENT", "as"):
+                            lines.append(tokens[j][2])
+                    j += 1
+                i = j
+                continue
+        i += 1
+    return lines
 
 
 def check_tree(root=ROOT):
@@ -180,7 +249,7 @@ def main(argv=None):
     failures = check_tree(root)
     if failures:
         print("\n".join(failures))
-        print(f"{len(failures)} forbidden `std.path.join(` call(s) in Blood product code.")
+        print(f"{len(failures)} forbidden `std.path.join` reference(s) in Blood product code.")
         return 1
     return 0
 

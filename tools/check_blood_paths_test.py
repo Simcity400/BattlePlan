@@ -19,8 +19,25 @@ class CheckBloodPathsTests(unittest.TestCase):
             "fn b(d: str) -> str { \"at ${std.path.join(d, \"y\")}\" }\n"
             "fn c(d: str) -> str { std.path.join_in(.Posix, d, \"z\") }\n"
             "fn d(d: str) -> str { sys.files.join(d, \"w\") }\n"
+            "fn proc_ok(process: str) -> str { \"$process/auxv\" }\n"
         )
         self.assertEqual(checker.scan_text(code), [2, 3])
+
+    def test_finds_comment_split_indirect_and_imported_references(self):
+        code = (
+            "namespace demo\n"
+            "use std.path.join as j\n"
+            "use std.path.{parent_in, join}\n"
+            "fn split_c(d: str) -> str { std /* a */ . path // b\n"
+            "    . /* c */ join /* d */ (d, \"x\") }\n"
+            "fn indirect(d: str) -> str {\n"
+            "    let f = std.path.join\n"
+            "    let g = (std.path.join)(d, \"y\")\n"
+            "    f(d, g)\n"
+            "}\n"
+            "use std.path.{join_in as join}\n"
+        )
+        self.assertEqual(checker.scan_text(code), [2, 3, 4, 7, 8])
 
     def test_ignores_comments_and_plain_strings(self):
         code = (
