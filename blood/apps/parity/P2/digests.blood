@@ -1,0 +1,163 @@
+/// The lines that `reference digests` prints for columns, worked out from traces. What they mean stands in
+/// blood/apps/parity/R3/digests.blood: the sum over every change of a cell of a mix of its key, its hour and its new cell.
+namespace parity_p2
+
+priv const K: u64 = 0x9e37_79b9_7f4a_7c15
+priv const ABSENT_CELL: u64 = 5
+
+@inline @overflow(wrap)
+priv fn mix(value: u64) -> u64 {
+    let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    y ^ (y >> 31)
+}
+
+@overflow(wrap)
+priv fn hash_bytes(bytes: [u8]) -> u64 {
+    let hash = mix(bytes.len() + K)
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        hash = mix(hash ^ std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let tail: u64 = 0
+    for i in 0..bytes.len() - whole { tail |= bytes[whole + i].to_u64() << (8 * i) }
+    mix(hash ^ tail)
+}
+
+@inline @overflow(wrap)
+priv fn tagged(tag: u64, value: u64) -> u64 { mix(mix(value) + K * (tag + 1)) }
+
+@inline @overflow(wrap)
+priv fn event(place: u64, hour: i32, cell: u64) -> u64 { mix(place + mix(cell ^ (hour.to_i64().to_u64() * K))) }
+
+@inline @overflow(wrap)
+priv fn chained(digest: u64, value: u64) -> u64 { mix((digest * K) ^ value) }
+
+@overflow(wrap)
+priv fn hash_of_key(key: record.file.Key) -> u64 { mix(key.low + mix(key.high + K)) }
+
+priv fn hash_of_reason(words: [u64], reason: i64) -> u64 {
+    if reason < 0 || reason >= std.u32.MAX.to_i64() { return tagged(3, 0) }
+    if reason.to_u64() < words.len() { tagged(2, words[reason.to_u64()]) } else { tagged(6, reason.to_u64()) }
+}
+
+/// The hash of every cell of a trace.
+priv fn cells_of(trace: record.file.Trace, words: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(trace.cells.len())
+    for cell in 0..trace.cells.len() {
+        out.push(match trace.cells.states[cell] {
+            .Value => if trace.kind == .Bytes { tagged(1, hash_bytes(trace.cells.bytes(cell))) } else { tagged(0, trace.cells.numbers[cell].to_u64()) }
+            .Missing => hash_of_reason(words, trace.cells.numbers[cell])
+            .Unrecorded => tagged(4, 0)
+            .Absent => tagged(ABSENT_CELL, 0)
+        })
+    }
+    out
+}
+
+/// A column as far as its epochs were walked.
+priv struct Told { epochs: u64, held: Vec<u64>, digest: u64, moves: u64, changes: u64, jumps: u64, stretches: Vec<(i32, i32)> }
+
+@inline @overflow(wrap)
+priv fn Told.put(mut told: Told, keys: [u64], row: u64, hour: i32, cell: u64) -> bool {
+    while told.held.len() <= row { told.held.push(tagged(ABSENT_CELL, 0)) }
+    if told.held[row] == cell { return false }
+    told.held[row] = cell
+    told.digest += event(if row < keys.len() { keys[row] } else { row }, hour, cell)
+    told.moves += 1
+    true
+}
+
+priv fn Told.add(mut told: Told, trace: record.file.Trace, words: [u64], keys: [u64], wrong: u64) {
+    let cells = cells_of(trace, words)
+    for row in 0..std.num.max(trace.start.len(), told.held.len()) {
+        let jumped = told.put(keys, row, trace.first, cells[if row < trace.start.len() { trace.start[row].to_u64() } else { 0 }])
+        if jumped && told.epochs > 0 { told.jumps += 1 }
+    }
+    let changes = trace.changes()
+    let at: u64 = 0
+    for run in trace.runs {
+        for _ in 0..run.changes {
+            let hour = trace.first + (changes[at] >> 32).to_i32() + (if wrong == 1 && at == 0 { 1 } else { 0 })
+            let _moved = told.put(keys, run.row.to_u64(), hour, cells[changes[at] & 0xffff_ffff])
+            at += 1
+        }
+    }
+    told.epochs += 1
+    told.changes += changes.len()
+    let count = told.stretches.len()
+    if count > 0 && trace.first.to_i64() <= told.stretches[count - 1].1.to_i64() + 1 { told.stretches[count - 1].1 = std.num.max(told.stretches[count - 1].1, trace.last) } else { told.stretches.push((trace.first, trace.last)) }
+}
+
+priv fn hex(digest: u64) -> str { std.text.fmt_hex_u64(digest, 16) }
+
+priv fn field_text(field: record.file.Field) -> str {
+    match field {
+        .Alive => "Alive"
+        .Read => "Read"
+        .Slot => "Slot"
+        .Value(index) => "Value($index)"
+    }
+}
+
+priv fn label_of(root: record.file.Root, table: record.file.TableId) -> str {
+    match table {
+        .Recorded(id) => "recorded $id"
+        .Form(id) => if id.to_u64() < root.forms.len() { "form ${root.forms[id.to_u64()].name}" } else { "form $id" }
+        .Carry(id) => if id.to_u64() < root.forms.len() { "carry ${root.forms[id.to_u64()].name}" } else { "carry $id" }
+    }
+}
+
+/// The keys of a table's rows, as they enter the digests.
+priv fn keys_of(container: record.file.Container, table: record.file.TableDirectory) -> Vec<u64> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+    [hash_of_key(key) for key in sections.keys(table.key_blocks)?]
+}
+
+pub fn digest_columns(path: str, wrong: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
+    defer on.close()
+    let words: Vec<Vec<u64>> = [[hash_bytes(word) for word in run.words] for run in on.runs]
+    let tables: Vec<(u64, u64)> = []
+    for run in 0..on.runs.len() { for table in 0..on.runs[run].directory.tables.len() { tables.push((run, table)) } }
+    let done = std.tasks.par_map_dynamic(tables, 1) { at => try told_table(on.container, on.runs, at, words[at.0], wrong) }
+    for one in move done { out.push_bytes((move one)?) }
+    0
+}
+
+/// The lines of one table. Its epochs are walked and let go before the next table's.
+priv fn told_table(container: record.file.Container, runs: Vec<record.file.Run>, at: (u64, u64), words: Vec<u64>, wrong: u64) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let out = std.bytes.Bytes.new()
+    let table: view record.file.TableDirectory = runs[at.0].directory.tables[at.1]
+    if table.shape == .Log { return out }
+    let keys = keys_of(container, table)?
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let uses = uses_of(container, runs, .Some(at), mut unpacker)?
+    // The columns of a bundle open at the same hour, and the epochs of a column come in their order.
+    uses.sort_by { a, b => a.place.entry.first.cmp(b.place.entry.first).then(a.place.parts[0].section.extent.offset.cmp(b.place.parts[0].section.extent.offset)).then(a.column.cmp(b.column)).then(a.order.cmp(b.order)) }
+    let walker = container.walker()
+    defer walker.close()
+    let columns: Vec<Told> = [Told { epochs: 0, held: [], digest: 0, moves: 0, changes: 0, jumps: 0, stretches: [] } for _ in table.columns]
+    for one in uses {
+        walker.walk(container, one.place, record.file.EVERY_CHUNK)?
+        columns[one.column].add(walker.trace, words, keys, wrong)
+    }
+    for i in 0..columns.len() {
+        let one: view Told = columns[i]
+        let (hours, stretched): (i64, u64) = (0, 0)
+        for (first, last) in one.stretches {
+            hours += last.to_i64() - first.to_i64() + 1
+            stretched = chained(chained(stretched, first.to_i64().to_u64()), last.to_i64().to_u64())
+        }
+        out.push_str("run ${runs[at.0].directory.run} ${label_of(container.root, table.table)} column ${field_text(table.columns[i].field)} epochs ${one.epochs} ")
+        out.push_str("changes ${one.changes} jumps ${one.jumps} moves ${one.moves} digest ${hex(one.digest)} hours $hours in ${one.stretches.len()} digest ${hex(stretched)}\n")
+    }
+    out
+}

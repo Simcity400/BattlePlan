@@ -22,6 +22,15 @@ priv enum Section {
 
 pub fn Shelf.empty() -> Shelf { Shelf { extents: [], held: [] } }
 
+/// A thread that reads keeps some two million bytes for itself from then on, so another one has to be worth that: it has this much to unpack.
+priv const WORTH_A_READER: u64 = 2_000_000
+
+/// Even a small campaign opens later than in the Rust app with fewer than these.
+priv const LEAST_READERS: u64 = 3
+
+/// How many threads read `raw` bytes in `jobs` pieces.
+pub fn readers_for(raw: u64, jobs: u64) -> u64 needs { std.tasks.Tasks } { std.num.min(std.num.min(raw / WORTH_A_READER + LEAST_READERS, std.num.max(jobs, 1)), std.tasks.Tasks.width()) }
+
 /// How many raw bytes are worth handing to another thread.
 const WORTH_A_JOB: u64 = 131_072
 
@@ -35,6 +44,13 @@ pub fn Container.sections(container: Container, move wanted: Vec<Extent>, mut un
 
 priv fn Container.read_one(container: Container, extent: Extent, mut unpacker: Unpacker) -> Section needs { Reading } {
     try { Section.Raw(container.section(extent, mut unpacker)?) } catch { refused => Section.Refused(refused) }
+}
+
+/// How many bytes the sections have together when each is unpacked once.
+pub fn raw_bytes_of(move wanted: Vec<Extent>) -> u64 {
+    let bytes: u64 = 0
+    for extent in distinct(move wanted) { bytes += extent.raw.to_u64() }
+    bytes
 }
 
 priv fn distinct(move wanted: Vec<Extent>) -> Vec<Extent> {
@@ -68,16 +84,18 @@ priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Se
     order.sort_by { a, b => extents[b.to_u64()].raw.cmp(extents[a.to_u64()].raw).then(a.cmp(b)) }
     let batches: Vec<Batch> = []
     let from: u64 = 0
-    let bytes: u64 = 0
+    let (bytes, all): (u64, u64) = (0, 0)
     for i in 0..order.len() {
         bytes += extents[order[i].to_u64()].raw.to_u64()
+        all += extents[order[i].to_u64()].raw.to_u64()
         if bytes >= WORTH_A_JOB || i + 1 == order.len() {
             batches.push(Batch { from, to: i + 1 })
             from = i + 1
             bytes = 0
         }
     }
-    let read = std.tasks.par_map_dynamic(batches, 1) { batch =>
+    let read = std.tasks.for_n_bounded(batches.len(), readers_for(all, batches.len())) { number =>
+        let batch = batches[number]
         let unpacker = container.unpacker()
         defer unpacker.close()
         [container.read_one(extents[order[i].to_u64()], mut unpacker) for i in batch.from..batch.to]

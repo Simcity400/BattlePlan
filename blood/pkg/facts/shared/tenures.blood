@@ -89,6 +89,14 @@ pub fn Tenures.changes_in(tenures: Tenures, after: i32, through: i32) -> bool {
 /// The finding of a run: each stretch in which a tag held a slot. In hours in which the table of holders was not whole nobody did.
 @derive(Eq, record.rows.Value)
 pub struct TenureRows { pub spans: Vec<TenureSpan>, pub tags: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for TenureRows {
+    fn name() -> str { "tenures" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: TenureRows, first: i32, through: i32) -> bool {
+        found.spans.all({ span => span.tag.to_u64() < found.tags.len() && first <= span.first && span.first <= span.last && span.last <= through })
+    }
+    fn memory(found: TenureRows) -> u64 { facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.tags) }
+}
 /// `tag`: the place in `tags`.
 @derive(Copy, Eq, record.rows.Value)
 pub struct TenureSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32 }

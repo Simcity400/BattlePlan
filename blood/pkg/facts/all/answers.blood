@@ -76,7 +76,7 @@ priv fn with_all(move fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) -> 
     for field in more { if !all.contains(field) { all.push(field) } }
     all
 }
-priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
+fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
 
 /// The figures of all asks. What they read at one hour is read together, each section once, and only the columns that may be
 /// others than at the hour before. `out` holds what was given before, for these questions or for others, of the same recording: an

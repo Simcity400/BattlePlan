@@ -5,3 +5,13 @@ namespace facts.all
 pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands }
 /// While nothing is known of either. `why`: what a dataset says that rests on one of them.
 pub fn LineFacts.none(why: str) -> LineFacts { LineFacts { tenures: facts.shared.Tenures.none(why), commands: facts.shared.Commands.none(why) } }
+/// The tenures of a line, out of what was found in its runs, or nothing while one of them lacks it. Made once a line, never in a frame.
+pub fn tenures_over(found: [Found], line: record.hour.Line) -> Option<facts.shared.Tenures> {
+    let runs: Vec<facts.shared.TenureStretch> = []
+    for stretch in line.stretches {
+        let place = place_of_run(found, stretch.run)?
+        let rows = lent(found[place].tenures)?
+        runs.push(facts.shared.TenureStretch { first: stretch.first, last: stretch.last, rows })
+    }
+    .Some(facts.shared.Tenures.over(runs))
+}

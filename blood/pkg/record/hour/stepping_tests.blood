@@ -1,0 +1,65 @@
+namespace record.hour
+
+/// Whether every place at which two planes differ is told, and only places that they have.
+priv fn tells(before: record.file.Plane, after: record.file.Plane, told: [u32], mut changed: u64) -> bool {
+    for place in 0..std.num.max(before.len(), after.len()) {
+        if after.same_cell(place, before, place) { continue }
+        changed += 1
+        if told.find_index({ named => named.to_u64() == place }) is .None { return false }
+    }
+    true
+}
+
+test "a step tells the rows that came or went, the ones that were read, and the hours it holds for" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        // Without columns only the rows and the marks of a truncated table can change, and end the hours.
+        let bare = [Wish { table: .Recorded(200), fields: [], rows: .All }, Wish { table: .Recorded(200), fields: [], rows: .Rows([2, 5, 21]) }]
+        let (rows, marks) = (0u64, 0u64)
+        for (from, through) in [(1_150i32, 1_290i32), (4_000, 4_099)] {
+            let over = steps(on, Kept.nothing(), bare, 1, from, through)
+            let planes = read(on, Kept.nothing(), bare, [record.file.RunHour { run: 1, hour: from }])
+            for to in [through, from + 1, from + 41, from + 42, from + 90, from] {
+                for i in 0..bare.len() {
+                    let before = planes[i].clone()
+                    let moved = Moved.nothing()
+                    assert planes[i].step(over[i], to, mut moved) && planes[i].held.holds(to)
+                    assert tells(before.alive, planes[i].alive, moved.alive, mut rows)
+                    if before.read is .Some(was) && planes[i].read is .Some(now) { assert tells(was, now, moved.read, mut marks) }
+                    for other in [planes[i].held.from, planes[i].held.until - 1] {
+                        let there = read(on, Kept.nothing(), bare[i..i + 1], [record.file.RunHour { run: 1, hour: std.num.max(other, on.runs[0].directory.first) }])
+                        assert same_cells(planes[i], there[0])
+                    }
+                }
+            }
+        }
+        assert rows > 0 && marks > 0
+    }
+}
+
+test "steps are refused by planes that they were not read for" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let over = steps(on, Kept.nothing(), [stock(.All), stock(.Rows([2, 5, 21]))], 1, 8_600, 8_620)
+        let moved = Moved.nothing()
+        // The same table and hour, but fewer rows, other rows, other columns or another run.
+        for rows in [Which.Rows([2, 5, 21]), Which.Rows([2, 5, 22]), Which.Rows([])] {
+            let planes = read(on, Kept.nothing(), [stock(rows)], [record.file.RunHour { run: 1, hour: 8_600 }])
+            assert !planes[0].step(over[0], 8_601, mut moved)
+        }
+        let others = read(on, Kept.nothing(), [stock(.Rows([2, 5, 22]))], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert !others[0].step(over[1], 8_601, mut moved)
+        let bare = read(on, Kept.nothing(), [Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert !bare[0].step(over[0], 8_601, mut moved)
+        let later = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 2, hour: 8_600 }])
+        assert !later[0].step(over[0], 8_601, mut moved)
+        let own = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 8_600 }])
+        assert own[0].step(over[0], 8_601, mut moved) && !own[0].step(over[0], 8_621, mut moved)
+    }
+}

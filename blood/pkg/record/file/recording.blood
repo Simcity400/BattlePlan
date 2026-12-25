@@ -46,23 +46,30 @@ pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Re
 /// The same at the newest whole revision, whether the game was saved then or not.
 pub fn Recording.open_newest(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_with_records(path, .Newest, mut unpacker)? }
 
-priv fn Recording.open_with_records(path: str, revision: Revision, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
-    let recording = Recording.open_at(path, revision, .Today, mut unpacker)?
-    errdefer recording.close()
-    recording.records = recording.container.records(mut unpacker) catch { refused => fail .File(refused) }
-    recording.has_records = true
-    recording
-}
+priv fn Recording.open_with_records(path: str, revision: Revision, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_at(path, revision, .Today, true, mut unpacker)? }
 
 /// The newest whole revision without the recorder's own records, for whoever asks only for the runs and their tables.
-pub fn Recording.open_runs(path: str, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_at(path, .Newest, cells, mut unpacker)? }
+pub fn Recording.open_runs(path: str, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_at(path, .Newest, cells, false, mut unpacker)? }
 
-priv fn Recording.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+priv fn Recording.open_at(path: str, revision: Revision, cells: Cells, has_records: bool, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
     let container = Container.open_at(path, revision, cells, mut unpacker)?
     errdefer container.close()
-    let runs = container.every_run() catch { refused => fail .Contents(refused) }
+    let (read, told) = container.every_run(has_records)
+    let runs: Vec<Run> = Vec.with_capacity(read.len())
+    // When several are damaged, the first by number is the one that is told.
+    for one in move read {
+        match move one {
+            .Ok(run) => runs.push(run)
+            .Err(refused) => fail .Contents(refused)
+        }
+    }
     container.check_facts() catch { refused => fail .Contents(refused) }
-    Recording { container: move container, runs, records: Records.none(), has_records: false, holds_epochs: false, revision }
+    let records = Records.none()
+    match move told {
+        .Ok(all) => records = move all
+        .Err(refused) => fail .File(refused)
+    }
+    Recording { container: move container, runs, records, has_records, holds_epochs: false, revision }
 }
 
 /// Reads the pages of the directory that say where the epochs of finished years are. Worth it for whoever asks often: from
@@ -81,7 +88,7 @@ pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recordin
     let .Some(container) = move container else { return .None }
     errdefer container.close()
     container.decoder = on.container.decoder
-    let read = std.tasks.par_map(container.runs) { listed => try container.read_run_after(listed, on) }
+    let read = std.tasks.for_n_bounded(container.runs.len(), readers_for(container.bytes_to_open(on.has_records), container.runs.len())) { number => try container.read_run_after(container.runs[number], on) }
     let runs: Vec<Run> = Vec.with_capacity(read.len())
     for result in move read {
         match move result {
@@ -101,18 +108,56 @@ pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {
     container.close()
 }
 
-/// Reads the runs side by side. When several are damaged, the first by number is the one that is told.
-priv fn Container.every_run(container: Container) -> Vec<Run> needs { Reading, std.tasks.Tasks } fails { Refused } {
-    let read = std.tasks.par_map(container.runs) { listed => try container.read_run(listed) }
-    let runs: Vec<Run> = Vec.with_capacity(read.len())
-    for result in move read { runs.push((move result)?) }
-    runs
+/// The bytes of the runs' directories and, if they are wanted, of the newest of the recorder's records.
+priv fn Container.bytes_to_open(container: Container, has_records: bool) -> u64 {
+    let bytes: u64 = 0
+    for run in container.runs { if run.directory is .Some(extent) { bytes += extent.raw.to_u64() } }
+    if has_records { for named in container.root.named { if named.name == RECORDS { bytes += named.extent.raw.to_u64() } } }
+    bytes
+}
+
+/// Reads the runs side by side, and the recorder's records if they are wanted, which take as long as several runs.
+priv fn Container.every_run(container: Container, has_records: bool) -> (Vec<Result<Run, Refused>>, Result<Records, Refused>) needs { Reading, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new(if has_records { 0u64 } else { 1u64 })
+    let read = std.tasks.run_workers(readers_for(container.bytes_to_open(has_records), container.runs.len() + 1)) { _worker => container.some_runs(next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let records: Result<Records, Refused> = .Ok(Records.none())
+    let runs: Vec<Result<Run, Refused>> = [.Err(Refused.NoRevision) for _ in container.runs]
+    for own in move read {
+        for (at, one) in move own {
+            match move one {
+                .Run(run) => runs[at] = move run
+                .Records(all) => records = move all
+            }
+        }
+    }
+    (runs, records)
+}
+
+/// What one job of opening gives.
+priv enum OpenedPart { Run(Result<Run, Refused>), Records(Result<Records, Refused>) }
+
+/// Takes one job after another until none is left: number 0 is the records, then come the runs.
+priv fn Container.some_runs(container: Container, next: std.sync.Atomic<u64>) -> Vec<(u64, OpenedPart)> needs { Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (read, room): (Vec<(u64, OpenedPart)>, Vec<u8>) = ([], [])
+    loop {
+        let job = next.fetch_add(1, .Relaxed)
+        if job > container.runs.len() { return read }
+        if job == 0 { read.push((0, .Records(try container.records(mut unpacker)))) } else { read.push((job - 1, .Run(try container.read_run_in(container.runs[job - 1], mut unpacker, mut room)))) }
+    }
 }
 
 pub fn Container.read_run(container: Container, listed: RunRef) -> Run needs { Reading } fails { Refused } {
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let directory = container.run_directory(listed, mut unpacker)?
+    let room: Vec<u8> = []
+    container.read_run_in(listed, mut unpacker, mut room)?
+}
+
+priv fn Container.read_run_in(container: Container, listed: RunRef, mut unpacker: Unpacker, mut room: Vec<u8>) -> Run needs { Reading } fails { Refused } {
+    let directory = container.run_directory_in(listed, mut unpacker, mut room)?
     let words = container.lexicon(directory, mut unpacker)?
     Run { directory, words }
 }
