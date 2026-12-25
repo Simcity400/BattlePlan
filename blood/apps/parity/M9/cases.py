@@ -32,13 +32,12 @@ def told(path):
     for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n"):
         word = line.split(" ", 2)
         if word[0] == "model":
-            own = {"name": word[1], "states": [], "pieces": 0, "skinned": False, "is_clear": False, "events": 0, "levels": 1, "bodies": 0}
+            own = {"name": word[1], "states": [], "pieces": 0, "skinned": False, "events": 0, "levels": 1, "bodies": 0}
             own["bound"] = struct.unpack(">f", bytes.fromhex(line.split(" bound=")[1][:8]))[0]
             out.append(own)
         elif word[0] == "piece":
             own["pieces"] += 1
             own["skinned"] |= "skinned=true" in line
-            own["is_clear"] |= "shader='PdxMeshTrain'" in line
         elif word[0] == "body":
             own["bodies"] += 1
             own["levels"] = max(own["levels"], int(line.rsplit("levels=", 1)[1]))
@@ -95,8 +94,8 @@ def clocks(draw, out, figures, states, now):
         put_figure(out, own)
 
 
-def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False, clip=None):
-    """`kinds` is a list of (kind, names). With `clip` every figure has these four numbers, by which trains come out of a tunnel."""
+def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False, stands=None, stride=40.0):
+    """`kinds` is a list of (kind, names). `stands` is what holds for every figure whatever was drawn for it."""
     out.u(quality)
     out.texts(states)
     out.u(len(kinds))
@@ -129,7 +128,7 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                 for at in moved:
                     one = held[kind][at]
                     px, py, pz = one["position"]
-                    one["position"], one["turn"] = (px + draw.uniform(-40, 40), py, pz + draw.uniform(-40, 40)), draw.uniform(-3, 3)
+                    one["position"], one["turn"] = (px + draw.uniform(-stride, stride), py, pz + draw.uniform(-stride, stride)), draw.uniform(-3, 3)
                     out.u(at)
                     put_figure(out, one)
             if changes == 1:
@@ -138,7 +137,8 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                     serial += 1
                     own.insert(draw.randrange(len(own) + 1), figure(draw, names, states, x, z + height * 0.35, spread, kind, serial))
                 for one in own:
-                    one["clip"] = clip or one["clip"]
+                    if stands and "clock" not in one:
+                        one.update(stands, position=(one["position"][0], 9.5 + serial % 5 * 0.3, one["position"][2]))
                     if "clock" not in one:
                         one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), asked=[])
                 held[kind] = own
@@ -195,20 +195,21 @@ def pictures(models, only=()):
     return bytes(out.bytes)
 
 
+GLASS = ["ENG_train_locomotive_equipment_1_entity", "FRA_train_locomotive_equipment_2_entity", "GER_train_locomotive_equipment_1_entity", "SOV_train_locomotive_equipment_2_entity"]
+
+
 def glass(models, only=()):
-    """Waggons and engines of several models that stand within each other and shine through, in no order by model: each pixel shows who was
-    drawn before whom."""
+    """Engines of four models that stand within each other and shine through, in no order by model: each pixel shows who was drawn before whom."""
     out = Out()
     m5.hour_pictures(out, random.Random(5))
-    seen = [own["name"] for own in models if own["is_clear"]]
     out.u(2)
     out.u(1, 4)
     chosen = [int(at) for at in only] or range(4)
     out.u(len(chosen))
     for turn in chosen:
         draw = random.Random(9000 + turn)
-        kinds = [(kind, seen) for kind in ([TRAINS], [UNITS], [TRAINS, UNITS], [BUILDINGS, TRAINS])[turn]]
-        scene(draw, out, kinds, ["idle", "move"], 4, turn % 2, (3150.0, 1300.0, 45.0, None), 3.0, 18, (960, 540), clip=[0.0, 0.0, 1.0, 1.0])
+        kinds = [(kind, GLASS) for kind in ([TRAINS], [UNITS], [TRAINS, UNITS], [BUILDINGS, TRAINS])[turn]]
+        scene(draw, out, kinds, ["idle", "move"], 4, turn % 2, (3150.0, 1300.0, 45.0, None), 3.0, 18, (960, 540), stands=dict(clip=[0.0, 0.0, 1.0, 1.0], scale=1.0, pitch=0.0), stride=2.0)
     return bytes(out.bytes)
 
 
