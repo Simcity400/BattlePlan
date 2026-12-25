@@ -11,6 +11,15 @@ fn value_of<T: std.Clone>(cell: record.rows.Recorded<T>, field: str) -> T fails 
 }
 fn column_in(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.Column from { frame } fails { content.Refused } { frame.column(table, name) catch { record.Invalid { why } => fail content.Refused { why } } }
 fn loose_column_in(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.LooseColumn from { frame } fails { content.Refused } { frame.loose_column(table, name) catch { record.Invalid { why } => fail content.Refused { why } } }
+/// The countries and the sources of planes' range, or why they are not known: written out, for the same reason.
+fn countries_in(frame: record.derive.Frame) -> Result<map.reads.air.Countries, str> from { frame } {
+    let read = map.reads.air.Countries.read(frame) catch { record.Invalid { why } => return .Err(why) }
+    .Ok(read)
+}
+fn sources_in(frame: record.derive.Frame) -> Result<map.reads.air.FrameSources, str> from { frame } {
+    let read = map.reads.air.FrameSources.read(frame) catch { record.Invalid { why } => return .Err(why) }
+    .Ok(read)
+}
 fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
     match move answer {
         .Ok(value) => value

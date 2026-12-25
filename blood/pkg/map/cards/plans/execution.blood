@@ -297,7 +297,7 @@ priv fn Readiness.planes_for(own: Readiness, order: record.tables.domains.land.A
     let run = Paradrop {
         own, frame, area
         registry: match move registry { .Ok(.Some(held)) => .Ok(held), .Ok(.None) => .Err("the paradrop's AirReferenceWitnesses table is not complete"), .Err(refusal) => .Err(refusal.why.clone()) }
-        sources: (try map.reads.air.FrameSources.read(frame)).map_err({ move refusal => refusal.why })
+        sources: map.cards.sources_in(frame)
     }
     let out = Planes.default()
     let shape: Option<map.reads.air.AreaGeometry> = .None

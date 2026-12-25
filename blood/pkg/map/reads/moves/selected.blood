@@ -121,8 +121,7 @@ impl content.units.unit_path.selected.cursor.CursorFacts for Pointing {
     fn reveal_skip(own: Pointing, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { own.moves.division(unit.handle, "order cursor: division ${record.derive.hex(unit.handle)} is missing from Divisions")?.reveal_skip != 0 }
     fn finds_path(own: Pointing, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { own.moves.finds_path(unit, target)? }
     fn finds_transport(own: Pointing, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } {
-        let said = ""
-        own.moves.sends_ships(unit, target, mut said, content.units.unit_path.selected.Silent {})?
+        own.moves.denies_ships(unit, target)? is .None
     }
 }
 priv fn last_of(path: [u32]) -> Option<u32> { if path.is_empty() { .None } else { .Some(path[path.len() - 1]) } }

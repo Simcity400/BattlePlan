@@ -120,7 +120,7 @@ test "what can't be told is refused by name, as often as it comes, and the rest 
         "common/made effect strange_effect: key strange_effect: effect key strange_effect description is unsupported"
         "common/made effect unused_effect: key unused_effect: zero reach across the inventory effective stacks; native description is not ported"
     ]
-    assert own.text == "Made text" && own.refusals == [(why[0], 1u64), (why[1], 2), (why[2], 1)]
+    assert own.text == "Made text" && own.refusals == [(why[0].clone(), 1u64), (why[1].clone(), 2), (why[2].clone(), 1)]
     // Whoever tells them inside another text gets each as often as it came.
     assert own.unsaid == [why[0], why[1], why[1], why[2]]
 }

@@ -24,15 +24,7 @@ priv fn FuelDefines.highest_cost(defines: FuelDefines) -> i64 fails { content.Re
 /// What the wings of one base burn. The nights of a region are worked out once.
 priv struct Burning { desk: Desk, countries: Result<map.reads.air.Countries, str>, sources: Result<map.reads.air.FrameSources, str>, nights: Vec<(u32, Result<i64, str>)> }
 priv fn Burning.of(desk: Desk) -> Burning from { desk } {
-    Burning { desk, countries: countries_in(desk), sources: sources_in(desk), nights: [] }
-}
-priv fn countries_in(desk: Desk) -> Result<map.reads.air.Countries, str> from { desk } {
-    let read = map.reads.air.Countries.read(desk.frame()) catch { record.Invalid { why } => return .Err(why) }
-    .Ok(read)
-}
-priv fn sources_in(desk: Desk) -> Result<map.reads.air.FrameSources, str> from { desk } {
-    let read = map.reads.air.FrameSources.read(desk.frame()) catch { record.Invalid { why } => return .Err(why) }
-    .Ok(read)
+    Burning { desk, countries: countries_in(desk.frame()), sources: sources_in(desk.frame()), nights: [] }
 }
 priv const FUEL_KEY: u32 = game.values.native.country.AIR_MODIFIER_KEYS[std.arena.Ordinal.index(map.reads.air.CountryModifier.Fuel)]
 

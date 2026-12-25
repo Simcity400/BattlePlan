@@ -264,7 +264,7 @@ fn tell_scripted(bench: Bench, on: record.file.Recording, hours: Vec<record.file
             continue
         }
         let world = script.triggers.World.read(on, kept, at, at.hour)
-        world.learn(bench.basis.layers())
+        world.learn_roles(bench.basis.layers())
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: bench.basis.layers().words(), battle: .None, code, texts: .Some(bench.basis.texts) }
         for mode in modes.scripted.modes {
