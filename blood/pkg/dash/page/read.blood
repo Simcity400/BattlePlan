@@ -50,8 +50,11 @@ struct Field {
     said_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
     seen: Option<SeenTrack> = .None
     is_due: bool = true
-    /// Whether this campaign was read since the last build.
+    /// Whether this campaign was read since the last build, and whether it was before that one.
     is_read: bool = false
+    is_open: bool = false
+    /// What its board was asked since then.
+    did: campaign.open.Did = campaign.open.Did {}
 }
 @derive(Eq)
 struct SeenTrack { extent: game.time.Extent, name: Option<str>, follow: dash.countries.Follow, player: Option<u32>, is_choosing: bool, has_countries: bool, groups: Vec<dash.groups.Known>, colours: Option<std.BTreeMap<str, [u8; 3]>> }
@@ -220,12 +223,15 @@ priv fn read_leaf(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>
     }
     ask(mut tiles, mut field, mut stands, nobody, track, campaign, now)?
     let turned = campaign.turn(track.line, now, mut field.board)
+    field.did = field.board.did()
     if turned is .Rewritten { return .Rewritten }
     // A view that follows a rule knows what else to ask only once it has seen the rows to choose from.
     if tiles.any({ tile => tile.waits && tile.role == .Some(track.role) && !tile.is_hidden }) {
         if follow_rules(mut tiles, mut field, mut stands, track, campaign, now)? {
             ask(mut tiles, mut field, mut stands, nobody, track, campaign, now)?
             turned = campaign.turn(track.line, now, mut field.board)
+            let more = field.board.did()
+            field.did = campaign.open.Did { asked: field.did.asked + more.asked, made: field.did.made + more.made }
             if turned is .Rewritten { return .Rewritten }
         }
     }

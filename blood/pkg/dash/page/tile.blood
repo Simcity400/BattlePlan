@@ -97,6 +97,8 @@ struct Tile {
     /// Its options are to be worked out again although nothing about its campaign is new.
     wants_options: bool = false
     sheet: Option<draw.card.SheetId> = .None
+    /// How often its sheet became another one.
+    changed: u64 = 0
     fault: Option<str> = .None
     /// The user wants it tried again; the page does so after the input.
     wants_retry: bool = false

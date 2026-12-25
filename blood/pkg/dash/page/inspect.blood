@@ -33,3 +33,38 @@ priv fn Tile.draw_as(mut tile: Tile, cx: widget.core.Cx, design: draw.style.Desi
     tile.tell(cx)
     tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
 }
+
+/// What was counted of a widget. `asked`: how often its questions had to be put to the recording, because the answers it had did not hold for the
+/// hour or the options; 0 for one that is out of sight, nothing for one whose campaign is not open. `changed`: how often its sheet became another
+/// one. `next`: the hour whose picture lies ready; nothing while time stands or goes faster than the frames, and where that hour shows the same.
+/// `source`: what it reads, in words; widgets that share their answers have the same.
+@derive(Eq)
+pub struct ReadCounts { pub asked: Option<u64> = .None, pub changed: u64 = 0, pub next: Option<i32> = .None, pub source: Option<str> = .None }
+/// For reports, after `build`. `at`: a place in `Page.widgets`.
+pub fn Page.read_counts(page: Page, at: u64) -> ReadCounts {
+    if page.is_blank() || at >= page.leaves[page.at].tiles.len() { return ReadCounts {} }
+    let leaf: view Leaf = page.leaves[page.at]
+    let tile: view Tile = leaf.tiles[at]
+    let counts = ReadCounts { changed: tile.changed }
+    let place = leaf.fields.find_index({ own => own.is_open && tile.role == .Some(own.role) })
+    if place is .Some(of) {
+        let board: view campaign.open.Board = leaf.fields[of].board
+        let shown: view campaign.open.Shown = board.shown(tile.key())
+        counts.asked = .Some(board.asked(tile.key()))
+        if !tile.is_hidden && !tile.is_next_same && shown.next == tile.next_hour { counts.next = shown.next }
+        let source = tile.questions.text()
+        if tile.is_asking && !source.is_empty() { counts.source = .Some(source) }
+    }
+    counts
+}
+/// What the last turn asked of all campaigns of the page, and how many answers were new.
+pub fn Page.turned(page: Page) -> (u64, u64) {
+    let (asked, made): (u64, u64) = (0, 0)
+    if page.is_blank() { return (asked, made) }
+    for field in page.leaves[page.at].fields {
+        if !field.is_open { continue }
+        asked += field.did.asked
+        made += field.did.made
+    }
+    (asked, made)
+}
