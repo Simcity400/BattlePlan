@@ -19,6 +19,8 @@ pub struct Library {
     /// What was listed last, also while the folder is read again.
     priv entries: Vec<Entry>
     priv unread: Vec<Entry>
+    /// Counts up whenever the list may be another one.
+    priv edition: u64
     priv mint: settings.machine.Mint
 }
 @derive(Eq, game.json.Serde)
@@ -37,9 +39,16 @@ pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token>
 pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path }
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
-pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], mint: settings.machine.Mint.new() } }
+pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], edition: 0, mint: settings.machine.Mint.new() } }
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
 pub fn Library.entries(library: Library) -> [Entry] from { library } { library.entries }
+pub fn Library.edition(library: Library) -> u64 { library.edition }
+/// Another list in place of the one that was there.
+priv fn Library.hold(mut library: Library, move entries: Vec<Entry>, move unread: Vec<Entry>) {
+    library.entries = move entries
+    library.unread = move unread
+    library.edition += 1
+}
 /// The files that can't be read.
 pub fn Library.unread(library: Library) -> [Entry] from { library } { library.unread }
 /// Whether there is something to show.
@@ -73,10 +82,7 @@ priv fn Library.ask_again(mut library: Library) -> Option<ListFolder> fails { se
 pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<ListFolder> fails { settings.machine.Undone } {
     let is_same = library.folder is .Some(own) && own == chosen
     if is_same && library.awaited().is_some() { return library.ask_again()? }
-    if !is_same {
-        library.entries = []
-        library.unread = []
-    }
+    if !is_same { library.hold([], []) }
     library.folder = .Some(chosen.clone())
     library.read()?
 }
@@ -84,8 +90,7 @@ pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
     if library.state is .NoFolder { fail .NotNow }
     library.state = .NoFolder
     library.folder = .None
-    library.entries = []
-    library.unread = []
+    library.hold([], [])
 }
 pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFolder> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, library.awaited())? }
@@ -97,8 +102,7 @@ pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFol
         }
         .Listed(e) => {
             let .Reading { again, .. } = library.state else { fail .NotNow }
-            library.entries = [entry.clone() for entry in e.entries if entry.unread.is_none()]
-            library.unread = [entry.clone() for entry in e.entries if entry.unread.is_some()]
+            library.hold([entry.clone() for entry in e.entries if entry.unread.is_none()], [entry.clone() for entry in e.entries if entry.unread.is_some()])
             if again { return library.read()? }
             library.state = .Listed
             .None

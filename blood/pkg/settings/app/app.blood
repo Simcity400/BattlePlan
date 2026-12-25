@@ -52,6 +52,11 @@ pub struct App {
     priv notes: settings.machine.Persisted<settings.campaigns.CampaignNotes>
     /// The notes on the disk couldn't be read. They are not written over until the user changes one.
     priv notes_refused: bool
+    /// Counts up whenever the notes are others.
+    priv notes_edition: u64
+    /// Which entries of the library are pinned, in their order, and the editions of the notes and of the library that say so.
+    priv pinned: Vec<bool>
+    priv pinned_at: Option<(u64, u64)>
     priv playback: settings.play.Playback
     priv speeds: settings.play.SurfaceSpeeds
     priv pages: settings.pages.Pages
@@ -119,7 +124,7 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let notes_refused = notes.is_none() && !has_none
     let app = App {
         location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),
-        notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
+        notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, notes_edition: 0, pinned: [], pinned_at: .None, playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
         layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
         leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
         details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
@@ -135,6 +140,7 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
         if start.content_ready && !(held.location is .Settings(_)) { app.location = held.location }
         add(mut effects, try app.step(.Load(held.path.clone())))
     }
+    app.follow_pins()
     (app, effects)
 }
 /// The effects of something that may have done nothing.
@@ -149,6 +155,14 @@ pub fn App.campaigns(app: App) -> view settings.campaigns.Campaigns from { app }
 pub fn App.library(app: App) -> view settings.library.Library from { app } { app.library }
 pub fn App.edits(app: App) -> view settings.library.Edits from { app } { app.edits }
 pub fn App.notes(app: App) -> view settings.machine.Persisted<settings.campaigns.CampaignNotes> from { app } { app.notes }
+/// Which entries of the library are pinned, in the order of `library().entries()`.
+pub fn App.pinned(app: App) -> [bool] from { app } { app.pinned }
+fn App.follow_pins(mut app: App) {
+    let now = (app.notes_edition, app.library.edition())
+    if app.pinned_at == .Some(now) { return }
+    app.pinned = [app.notes.value().is_pinned(entry.id, entry.path) for entry in app.library.entries()]
+    app.pinned_at = .Some(now)
+}
 pub fn App.playback(app: App) -> settings.play.Playback { app.playback }
 pub fn App.pages(app: App) -> view settings.pages.Pages from { app } { app.pages }
 pub fn App.layouts(app: App) -> view settings.machine.Persisted<settings.pages.PagesDocument> from { app } { app.layouts }
