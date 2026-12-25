@@ -163,6 +163,7 @@ pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
     match ask {
         .Land(own) => {
             join_reads(mut out, LAND_READS)
+            join_reads(mut out, SUPPLY_READS)
             join_reads(mut out, ARRIVAL_READS)
             join_reads(mut out, record.derive.movement.READS)
             join_reads(mut out, script.texts.templates.READS)
@@ -177,6 +178,7 @@ pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
         }
         .Force(_) | .Port(_) => {
             join_reads(mut out, FORCE_READS)
+            join_reads(mut out, SUPPLY_READS)
             join_reads(mut out, ARRIVAL_READS)
             add_modifiers(mut out)
             add_bases(mut out)

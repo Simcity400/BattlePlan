@@ -323,15 +323,30 @@ fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
         on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters
         style: map.cards.CardStyle { nato: false, diagnostics: true }
     }
-    let room = map.cards.CardRoom.new()
-    for ask in asked_cards(of)? {
-        // How cards are written stands in the name.
-        let style = map.cards.CardStyle { nato: ask.0.starts_with("nato "), diagnostics: !ask.0.starts_with("plain ") }
-        let made = room.make(map.cards.CardGiven { style, ..given }, ask.1)
-        let lines: Vec<str> = ["ask: ${ask_line(ask.1)}", "title: ${made.tip.title}", made.tip.body.clone()]
-        made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
-        out.lines(ask.0, lines)
+    let asks = asked_cards(of)?
+    let kinds: Vec<str> = [columns_asked(own.1) for own in asks]
+    let begun: std.BTreeSet<str> = std.BTreeSet.new()
+    for first in 0..asks.len() {
+        if !begun.insert(kinds[first].clone()) { continue }
+        // A room for each set of columns: in one for all, a card that forgets a column finds it there from a card of another kind and nobody notices.
+        let room = map.cards.CardRoom.new()
+        for at in first..asks.len() {
+            if kinds[at] != kinds[first] { continue }
+            let ask: view (str, map.cards.Ask) = asks[at]
+            // How cards are written stands in the name.
+            let style = map.cards.CardStyle { nato: ask.0.starts_with("nato "), diagnostics: !ask.0.starts_with("plain ") }
+            let made = room.make(map.cards.CardGiven { style, ..given }, ask.1)
+            let lines: Vec<str> = ["ask: ${ask_line(ask.1)}", "title: ${made.tip.title}", made.tip.body.clone()]
+            made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
+            out.lines(ask.0, lines)
+        }
     }
+}
+/// The columns that a card asks for, as a word to compare.
+priv fn columns_asked(ask: map.cards.Ask) -> str {
+    let told: Vec<str> = []
+    for own in record.derive.gathered(ask.reads()) { told.push("${own.table.id()}:${own.mask}") }
+    std.text.join(told, " ")
 }
 
 /// The asks of a file, or so many of each family.

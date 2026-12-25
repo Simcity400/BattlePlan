@@ -1,6 +1,12 @@
 /// How much supply units ask for, what reaches them, and from where: the lower part of a counter's card.
 namespace map.cards
 
+/// The columns that name the places which supplies come from, besides those of the countries' names. Every card with `Desk.supply_lines` asks for them.
+const SUPPLY_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .ProvinceNames, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "*" }
+]
+
 /// The supply of several units together.
 struct SupplySum { own: record.tables.base.UnitSupplyInputs, known: bool, requested: i64, received: i64, places: Vec<(i32, i64)> }
 
