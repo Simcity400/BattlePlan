@@ -2,7 +2,7 @@
 namespace game.time
 
 /// The hours a branch holds.
-@derive(Copy, Eq)
+@derive(Copy, Eq, game.json.Serde)
 pub struct Extent { pub first: i32, pub last: i32 }
 
 pub fn Extent.holds(extent: Extent, position: f64) -> bool {

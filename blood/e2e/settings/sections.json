@@ -2,6 +2,7 @@
  "about": "Every section of the settings as it opens",
  "recording": "long8",
  "stack": "campaign",
+ "chance": {"why": "the blurred ground behind glass rounds one way or the other in single texels"},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],

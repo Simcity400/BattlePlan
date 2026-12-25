@@ -1,5 +1,5 @@
 {
- "about": "Equipment without modules in the older designer: the design, a draft of it and one upgrade level more",
+ "about": "Equipment without modules in the older designer: the design, its team hovered, a draft of it and one upgrade level more",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -11,8 +11,8 @@
   ["app", "widget", "Equipment Designs", "--expand"],
   {"row": "Sd.Kfz. 11 Q", "in": "Equipment Designs"},
   {"keep": "design"},
-  {"hover": "{\"l\":{\"tank_armor_upgrade\":1}}", "in": "Equipment Designer"},
-  {"keep": "upgrade-hovered"},
+  {"hover": "Opel", "in": "Equipment Designer"},
+  {"keep": "team-hovered"},
   {"click": "Duplicate", "in": "Equipment Designer"},
   {"keep": "draft"},
   {"click": "{\"l\":{\"tank_armor_upgrade\":1}}", "in": "Equipment Designer"},

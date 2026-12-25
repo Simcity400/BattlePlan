@@ -1,0 +1,49 @@
+/// What spool.rs handed over, hour by hour. Numbers have the lowest byte first, bytes stand behind their count.
+namespace parity_r6
+
+struct Given { bytes: Vec<u8>, at: u64 }
+
+fn Given.u8(mut given: Given) -> u8 {
+    given.at += 1
+    given.bytes[given.at - 1]
+}
+
+fn Given.u32(mut given: Given) -> u32 {
+    given.at += 4
+    std.bytes.load_u32_le(given.bytes, given.at - 4)
+}
+
+fn Given.u64(mut given: Given) -> u64 {
+    given.at += 8
+    std.bytes.load_u64_le(given.bytes, given.at - 8)
+}
+
+fn Given.key(mut given: Given) -> uint.U128 {
+    let low = given.u64()
+    let high = given.u64()
+    uint.U128.from_halves(high, low)
+}
+
+fn Given.field(mut given: Given) -> Vec<u8> {
+    let length = given.u32().to_u64()
+    given.at += length
+    given.bytes[given.at - length..given.at].to_vec()
+}
+
+fn Given.rows(mut given: Given, table: record.tables.Table) -> record.tables.TableRows fails { Differs } {
+    let count = given.u32().to_u64()
+    let bytes = given.field()
+    let at: u64 = 0
+    let rows = record.tables.TableRows.take(table, count, bytes, mut at) catch { record.Invalid { why } => fail Differs { why: "the rows of ${table.name()} are not read: $why" } }
+    if at != bytes.len() { fail Differs { why: "the rows of ${table.name()} are not read whole" } }
+    rows
+}
+
+/// Rows that changed, what is gone, and the columns that rows leave out.
+fn Given.changed(mut given: Given, table: record.tables.Table, since: i32) -> record.frame.TableGiven fails { Differs } {
+    let gone: Vec<uint.U128> = []
+    for _ in 0..given.u32() { gone.push(given.key()) }
+    let kept: Vec<u64> = []
+    for _ in 0..given.u32() { kept.push(given.u64()) }
+    .Changed { since, rows: given.rows(table)?, gone, kept }
+}

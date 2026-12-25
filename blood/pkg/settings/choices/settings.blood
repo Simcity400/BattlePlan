@@ -1,0 +1,383 @@
+/// Everything the user can set, as it lies in `settings.json`.
+namespace settings.choices
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Scheme { System, Light, Dark }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Motion { System, Full, Reduced }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Transparency { System, On, Off }
+@derive(Copy, Eq, game.json.Serde)
+pub enum ChartMotion { Snappy, Smooth, Cinematic }
+pub fn ChartMotion.drawn(motion: ChartMotion) -> draw.style.ChartMotion { match motion { .Snappy => .Snappy, .Smooth => .Smooth, .Cinematic => .Cinematic } }
+@derive(Copy, Eq, game.json.Serde)
+pub enum FrameRate { Thirty, Sixty, HundredTwenty, Uncapped }
+@derive(Copy, Eq, game.json.Serde)
+pub enum CountryColours { @game.json.Serde(rename: "Fixed") Adjusted, Raw }
+@derive(Copy, Eq, game.json.Serde)
+pub enum ExpandedAlign { TopCentre, TopLeft }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Appearance.usual)
+pub struct Appearance {
+    pub scheme: Scheme
+    pub theme: str
+    pub motion: Motion
+    @game.json.Serde(default: true) pub transparency: Transparency
+    pub chart_motion: ChartMotion
+    @game.json.Serde(default: true) pub smooth_numbers: bool
+    pub frame_rate: FrameRate
+    @game.json.Serde(default: true) pub country_colours: CountryColours
+    @game.json.Serde(default: true) pub expanded_align: ExpandedAlign
+    /// Per cent.
+    @game.json.Serde(default: true) pub colour_saturation: u16
+}
+pub fn Appearance.usual() -> Appearance {
+    Appearance {
+        scheme: .Dark, theme: DEFAULT_THEME, motion: .System, transparency: .System, chart_motion: .Smooth, smooth_numbers: true, frame_rate: .Sixty,
+        country_colours: .Adjusted, expanded_align: .TopCentre, colour_saturation: 120,
+    }
+}
+pub fn Appearance.saturation(appearance: Appearance) -> f32 { appearance.colour_saturation.to_f32() / 100.0f32 }
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct Sidebar { pub shown: bool, pub width: u16 }
+/// The folders that were chosen. Those of the user and of the recordings lie in a file that the recorder shares, not here.
+@derive(Eq, game.json.Serde)
+pub struct Folders {
+    pub game: Option<settings.paths.Path>
+    @game.json.Serde(skip: true) pub user: Option<settings.paths.Path>
+    @game.json.Serde(skip: true) pub recordings: Option<settings.paths.Path>
+}
+pub fn Folders.none() -> Folders { Folders { game: .None, user: .None, recordings: .None } }
+pub fn not_full(what: str, path: settings.paths.Path) -> str { "The $what must be a full path on this computer, and “${path.text}” isn\u{2019}t one. Choose the folder again." }
+/// Each folder with its name.
+pub fn Folders.named(folders: Folders) -> [(str, Option<settings.paths.Path>); 3] {
+    [("game folder", folders.game.clone()), ("user folder", folders.user.clone()), ("recordings folder", folders.recordings.clone())]
+}
+pub fn Folders.check(folders: Folders, syntax: settings.paths.PathSyntax) fails { settings.machine.Undone } {
+    let (_, dropped) = folders.kept(syntax)
+    if dropped.len() > 0 { fail settings.machine.refused(dropped[0]) }
+}
+/// Those of these folders that are set, else those of `saved`.
+pub fn Folders.over(folders: Folders, saved: Folders) -> Folders {
+    Folders { game: settings.machine.either(folders.game.clone(), saved.game.clone()), user: settings.machine.either(folders.user.clone(), saved.user.clone()), recordings: settings.machine.either(folders.recordings.clone(), saved.recordings.clone()) }
+}
+priv fn unless_same(held: Option<settings.paths.Path>, aside: Option<settings.paths.Path>) -> Option<settings.paths.Path> { if held == aside { .None } else { held.clone() } }
+pub fn Folders.without(folders: Folders, aside: Folders) -> Folders {
+    Folders { game: unless_same(folders.game, aside.game), user: unless_same(folders.user, aside.user), recordings: unless_same(folders.recordings, aside.recordings) }
+}
+priv fn chosen(next: Option<settings.paths.Path>, base: Option<settings.paths.Path>, onto: Option<settings.paths.Path>) -> Option<settings.paths.Path> { if next != base { next.clone() } else { onto.clone() } }
+/// `onto` with what differs here from `base`.
+pub fn Folders.changed_from(folders: Folders, base: Folders, onto: Folders) -> Folders {
+    Folders { game: chosen(folders.game, base.game, onto.game), user: chosen(folders.user, base.user, onto.user), recordings: chosen(folders.recordings, base.recordings, onto.recordings) }
+}
+/// The full paths, and what is said about the others.
+pub fn Folders.kept(folders: Folders, syntax: settings.paths.PathSyntax) -> (Folders, Vec<str>) {
+    let kept = folders.clone()
+    let dropped: Vec<str> = []
+    for item in folders.named() { if item.1 is .Some(path) && !syntax.is_full(path) { dropped.push(not_full(item.0, path)) } }
+    if kept.game is .Some(path) && !syntax.is_full(path) { kept.game = .None }
+    if kept.user is .Some(path) && !syntax.is_full(path) { kept.user = .None }
+    if kept.recordings is .Some(path) && !syntax.is_full(path) { kept.recordings = .None }
+    (kept, dropped)
+}
+
+/// Where the full-screen controls stand, in ten thousandths of the screen.
+@derive(Copy, Eq, game.json.Serde)
+pub struct OverlayPlace { pub x: u16, pub y: u16 }
+pub const PLACE_WHOLE: u16 = 10000
+const BAD_OVERLAY_PLACE: str = "The full-screen controls are placed within the screen."
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: MapSettings.usual)
+pub struct MapSettings {
+    pub vsync: bool
+    /// Per cent. It scales the whole app, not only the map.
+    pub interface_scale: u16
+    pub map_scale: Option<u16>
+    pub frame_limit: Option<u16>
+    pub fog: bool
+    pub diagnostics: bool
+    @game.json.Serde(default: true) pub muted: bool
+    @game.json.Serde(default: true) pub choices: MapChoices
+    @game.json.Serde(default: true, leave_out: true) pub overlay: Option<OverlayPlace>
+}
+pub fn MapSettings.usual() -> MapSettings {
+    MapSettings { vsync: true, interface_scale: DEFAULT_INTERFACE_SCALE, map_scale: .Some(UNSCALED), frame_limit: .None, fog: true, diagnostics: false, muted: true, choices: MapChoices.new(), overlay: .None }
+}
+/// Which versions of the app are offered.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Channel { Stable, Nightly }
+/// What makes films.
+@derive(Eq, game.json.Serde)
+pub enum ExportBackend { Auto, MediaFoundation, Ffmpeg(Option<settings.paths.Path>) }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum BattleSide { Details, Map }
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum DossierColumns { One, Two }
+/// How the windows of battles were left.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true)
+pub struct BattleView { pub land: BattleSide, pub naval: BattleSide, pub collapsed: bool, pub folds: std.BTreeMap<str, bool>, pub choices: std.BTreeMap<str, u8> }
+pub fn BattleView.new() -> BattleView { BattleView { land: .Details, naval: .Details, collapsed: false, folds: std.BTreeMap.new(), choices: std.BTreeMap.new() } }
+/// A design that the user made out of a recorded one.
+@derive(Eq, game.json.Serde)
+pub struct CustomDesign {
+    pub recording: str
+    pub branch: u64
+    pub source: str
+    pub hour: i32
+    pub edit: str
+    @game.json.Serde(default: true, leave_out: true) pub name: Option<str>
+}
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true, blank: WindowViews.usual)
+pub struct WindowViews {
+    pub battle: BattleView
+    pub dossier_columns: DossierColumns
+    pub designers_unlocked_only: bool
+    @game.json.Serde(leave_out: true) pub designs: Vec<CustomDesign>
+}
+pub fn WindowViews.usual() -> WindowViews { WindowViews { battle: BattleView.new(), dossier_columns: .One, designers_unlocked_only: true, designs: [] } }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum CatalogueLook { List, Gallery }
+@derive(Copy, Eq, game.json.Serde)
+pub enum GalleryColumns { Two, Three }
+pub fn GalleryColumns.count(columns: GalleryColumns) -> u64 { if columns is .Two { 2 } else { 3 } }
+/// How widgets are listed that can be added.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(default: true)
+pub struct CatalogueView { pub look: CatalogueLook, pub columns: GalleryColumns }
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Settings.new)
+pub struct Settings {
+    pub appearance: Appearance
+    @game.json.Serde(default: true) pub typography: settings.look.Typography
+    pub sidebar_icons: std.BTreeMap<str, settings.look.IconStyle>
+    pub widget_icons: std.BTreeMap<str, settings.look.IconStyle>
+    pub themes: Vec<settings.look.Theme>
+    @game.json.Serde(default: true, leave_out: true) pub backdrops: Vec<settings.look.StoredImage>
+    pub sidebar: Sidebar
+    pub folders: Folders
+    /// The user is asked for the folders before anything else.
+    @game.json.Serde(default: true, leave_out: true) pub review_folders: bool
+    pub map: MapSettings
+    pub channel: Channel
+    pub export_backend: ExportBackend
+    @game.json.Serde(default: true) pub catalogue: CatalogueView
+    @game.json.Serde(default: true) pub show_hidden: bool
+    @game.json.Serde(default: true) pub windows: WindowViews
+    @game.json.Serde(default: true, leave_out: true) pub widgets: settings.widgets.WidgetDefaults
+    /// Chords by the id of the action.
+    @game.json.Serde(default: true, leave_out: true) pub keys: std.BTreeMap<str, Vec<settings.keys.Chord>>
+    /// Entries that can't be read are dropped, the others stay.
+    @game.json.Serde(default: true, leave_out: true) pub exports: settings.export.Exports
+}
+pub const DEFAULT_THEME: str = "battleplan"
+pub const SIDEBAR_WIDTH_LEAST: u16 = 200
+pub const SIDEBAR_WIDTH_MOST: u16 = 400
+pub fn Settings.new() -> Settings {
+    Settings {
+        appearance: Appearance.usual(), typography: settings.look.Typography.usual(), sidebar_icons: std.BTreeMap.new(), widget_icons: std.BTreeMap.new(), themes: [], backdrops: [],
+        sidebar: Sidebar { shown: true, width: 232 }, folders: Folders.none(), review_folders: false, map: MapSettings.usual(), channel: .Stable, export_backend: .Auto,
+        catalogue: CatalogueView { look: .List, columns: .Two }, show_hidden: false, windows: WindowViews.usual(), widgets: settings.widgets.WidgetDefaults {}, keys: std.BTreeMap.new(),
+        exports: settings.export.Exports.new(),
+    }
+}
+
+pub const UNSCALED: u16 = 100
+pub const DEFAULT_INTERFACE_SCALE: u16 = 100
+/// What is called 100 per cent is drawn at 90.
+priv const INTERFACE_BASE_PERCENT: u32 = 90
+pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300]
+/// The app has to fit at least this many pixels of its own.
+const SMALLEST_LAYOUT: [u32; 2] = [800, 600]
+priv fn basis_points(scale: u16) -> u32 { scale.to_u32() * INTERFACE_BASE_PERCENT }
+pub fn interface_zoom(scale: u16) -> f32 { basis_points(scale).to_f32() / 10000.0f32 }
+/// The window that a scale needs.
+pub fn interface_needs(scale: u16) -> [u32; 2] { [(SMALLEST_LAYOUT[0] * basis_points(scale) + 9999) / 10000, (SMALLEST_LAYOUT[1] * basis_points(scale) + 9999) / 10000] }
+pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
+    let needs = interface_needs(scale)
+    scale <= UNSCALED || (room[0] >= needs[0] && room[1] >= needs[1])
+}
+/// The chosen scale, or the largest below it that fits the window.
+pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {
+    if interface_fits(chosen, room) { return chosen }
+    let best = DEFAULT_INTERFACE_SCALE
+    let found = false
+    for step in INTERFACE_SCALES { if step < chosen && interface_fits(step, room) { best = step; found = true } }
+    if found { best } else { DEFAULT_INTERFACE_SCALE }
+}
+pub const MAP_SCALE_LEAST: u16 = 50
+pub const MAP_SCALE_MOST: u16 = 300
+pub fn map_percent(scale: f32) -> u16 { (scale * 100.0f32).round().clamp(MAP_SCALE_LEAST.to_f32(), MAP_SCALE_MOST.to_f32()).to_u16() }
+priv fn check_within(number: u16, least: u16, most: u16, what: str) fails { settings.machine.Undone } { if number < least || number > most { fail settings.machine.refused("$what runs from $least to $most.") } }
+
+pub const NAME_A_THEME: str = "Enter a theme name."
+pub const CLEAR_NOT_AVAILABLE: str = "A clear backdrop isn\u{2019}t available yet. Choose another backdrop to save this theme."
+pub fn built_in(name: str) -> str { "“$name” is the name of a built-in theme. Choose another name." }
+priv fn theme_taken(name: str) -> str { "“$name” is already a theme. Choose another name." }
+priv fn same_name(name: str) -> str { game.text.lower(game.text.trim(name).to_owned()) }
+
+priv fn check_themes(themes: [settings.look.Theme]) fails { settings.machine.Undone } {
+    for i in 0..themes.len() {
+        let theme = themes[i]
+        if game.text.trim(theme.name).is_empty() { fail settings.machine.refused(NAME_A_THEME) }
+        for j in 0..i { if themes[j].id == theme.id || same_name(themes[j].name) == same_name(theme.name) { fail settings.machine.refused(theme_taken(theme.name)) } }
+        if theme.is_bare() { fail settings.machine.refused("The theme “${theme.name}”: ${settings.look.NO_VARIANT}") }
+        settings.look.check_style(theme.style) catch { settings.look.NoLook { why } => fail settings.machine.refused("The theme “${theme.name}”: $why") }
+    }
+}
+priv fn check_icons(what: str, styles: std.BTreeMap<str, settings.look.IconStyle>) fails { settings.machine.Undone } {
+    for item in styles.entries_cloned() {
+        if item.1.colour is .Some(colour) {
+            let _ = settings.look.parse_colour(colour) catch { settings.look.NoLook { why } => fail settings.machine.refused("The $what icon colour for “${item.0}”: $why") }
+        }
+        if item.1.icon is .Some(icon) && icon is .Image(name) && !settings.look.is_stored_name(name) { fail settings.machine.refused("The $what icon image for “${item.0}” isn\u{2019}t one BattlePlan stored.") }
+    }
+}
+impl settings.machine.Document for Settings {
+    fn name() -> str { "settings" }
+    fn version() -> u32 { 2 }
+    fn converts(version: u32) -> bool { version == 1 }
+    /// Version 1 called 90 what is 100 now.
+    fn converted(move value: std.json.Value, _version: u32) -> std.json.Value {
+        let map = game.json.copy_at(value, "map")
+        if game.json.copy_at(map, "interface_scale") is .Number { value: scale } && scale.text == "90" {
+            let _ = game.json.put(mut map, "interface_scale", game.json.of_u64(UNSCALED.to_u64()))
+            let _ = game.json.put(mut value, "map", map)
+        }
+        value
+    }
+    fn check(x: Settings) fails { settings.machine.Undone } {
+        check_within(x.typography.size.to_u16(), 12, 20, "The text size")?
+        if x.sidebar.width < SIDEBAR_WIDTH_LEAST || x.sidebar.width > SIDEBAR_WIDTH_MOST { fail settings.machine.refused("The sidebar is between 200 and 400 pixels wide.") }
+        check_within(x.map.interface_scale, 50, 300, "Interface scale")?
+        check_within(x.appearance.colour_saturation, 50, 200, "Colour saturation")?
+        if x.map.map_scale is .Some(scale) { check_within(scale, MAP_SCALE_LEAST, MAP_SCALE_MOST, "Map interface scale")? }
+        if x.map.frame_limit is .Some(limit) { check_within(limit, 1, 1000, "The map frame rate limit")? }
+        x.map.choices.check()?
+        settings.keys.check_overrides(x.keys)?
+        if x.map.overlay is .Some(place) && (place.x > PLACE_WHOLE || place.y > PLACE_WHOLE) { fail settings.machine.refused(BAD_OVERLAY_PLACE) }
+        check_themes(x.themes)?
+        for i in 0..x.backdrops.len() {
+            let image = x.backdrops[i]
+            let is_twice = false
+            for j in 0..i { if x.backdrops[j].name == image.name { is_twice = true } }
+            if is_twice || !settings.look.is_stored_name(image.name) { fail settings.machine.refused("The backdrop image “${image.label}” isn\u{2019}t one BattlePlan stored.") }
+        }
+        check_icons("sidebar", x.sidebar_icons)?
+        check_icons("widget", x.widget_icons)?
+    }
+}
+
+/// What a picture is for that the app is to keep.
+@derive(Eq, game.json.Serde)
+pub enum ImageUse { Backdrop, MainBackdrop, SidebarIcon(str), WidgetIcon(str) }
+/// What stood where a picture was to go when it was asked for. If it is another one when the picture is there, the picture isn't used.
+@derive(Eq)
+pub enum Before { Backdrop(Option<(settings.look.Backdrop, Option<settings.look.Ground>)>), Icon(Option<settings.look.Icon>) }
+priv fn icon_of(styles: std.BTreeMap<str, settings.look.IconStyle>, id: str) -> Before { if styles.get_view(id) is .Some(style) { .Icon(style.icon.clone()) } else { .Icon(.None) } }
+pub fn Settings.before(s: Settings, use_for: ImageUse, editing: Option<view settings.look.Theme>) -> Before {
+    match use_for {
+        .SidebarIcon(id) => icon_of(s.sidebar_icons, id)
+        .WidgetIcon(kind) => icon_of(s.widget_icons, kind)
+        _ => if editing is .Some(theme) { .Backdrop(.Some((theme.style.backdrop.clone(), theme.style.main.clone()))) } else { .Backdrop(.None) }
+    }
+}
+priv fn put_icon(mut styles: std.BTreeMap<str, settings.look.IconStyle>, id: str, image: str) {
+    let style = styles.remove(id) ?? settings.look.IconStyle { colour: .None, icon: .None }
+    style.icon = .Some(.Image(image.clone()))
+    styles.insert(id.clone(), style)
+}
+/// With a stored picture where it is wanted.
+pub fn Settings.with_image(s: Settings, image: str, label: str, use_for: ImageUse) -> Settings {
+    let next = s.clone()
+    match use_for {
+        .SidebarIcon(id) => put_icon(mut next.sidebar_icons, id, image)
+        .WidgetIcon(kind) => put_icon(mut next.widget_icons, kind, image)
+        _ => if !next.backdrops.any({ held => held.name == image }) { next.backdrops.push(settings.look.StoredImage { name: image.clone(), label: label.clone() }) }
+    }
+    next
+}
+pub fn Settings.with_theme(s: Settings, theme: settings.look.Theme, replacing: Option<str>) -> Settings {
+    let next = s.clone()
+    let at: Option<u64> = .None
+    if replacing is .Some(id) { at = next.themes.find_index({ held => held.id == id }) }
+    if at is .Some(place) { next.themes[place] = theme.clone() } else { next.themes.push(theme.clone()) }
+    next
+}
+pub fn Settings.without_backdrop(s: Settings, name: str) -> Settings {
+    let next = s.clone()
+    next.backdrops.retain({ held => held.name != name })
+    next
+}
+priv fn has_icon(styles: std.BTreeMap<str, settings.look.IconStyle>, name: str) -> bool {
+    let found = false
+    styles.for_each { _, style => if style.icon is .Some(icon) && icon is .Image(own) && own == name { found = true } }
+    found
+}
+/// Whether a stored picture is still needed.
+pub fn Settings.uses_image(s: Settings, name: str) -> bool {
+    s.backdrops.any({ held => held.name == name }) || s.themes.any({ theme => theme.images().contains(name) }) || has_icon(s.sidebar_icons, name) || has_icon(s.widget_icons, name)
+}
+pub fn Settings.without_theme(s: Settings, id: str) -> Settings {
+    let next = s.clone()
+    next.themes.retain({ theme => theme.id != id })
+    if next.appearance.theme == id { next.appearance.theme = DEFAULT_THEME }
+    next
+}
+pub fn Settings.free_theme_id(s: Settings) -> str {
+    let at: u32 = 1
+    loop {
+        let id = "theme-$at"
+        if !s.themes.any({ theme => theme.id == id }) && settings.look.built_in(id).is_none() { return id }
+        at += 1
+    }
+}
+priv fn Settings.is_named(s: Settings, name: str) -> bool { s.themes.any({ theme => same_name(theme.name) == same_name(name) }) || settings.look.is_built_in_name(game.text.trim(name)) }
+/// The name, with a number if it is taken.
+pub fn Settings.free_theme_name(s: Settings, wanted: str) -> str {
+    if !s.is_named(wanted) { return wanted.clone() }
+    let at: u32 = 2
+    loop {
+        let name = "$wanted $at"
+        if !s.is_named(name) { return name }
+        at += 1
+    }
+}
+/// A theme with the name of a built-in one is refused.
+pub fn Settings.check_names(s: Settings) fails { settings.machine.Undone } { for theme in s.themes { if settings.look.is_built_in_name(game.text.trim(theme.name)) { fail settings.machine.refused(built_in(theme.name)) } } }
+
+/// The theme that is chosen, or the one the app comes with.
+pub fn Settings.theme(s: Settings) -> settings.look.Theme {
+    let id = s.appearance.theme
+    for theme in s.themes { if theme.id == id { return theme.clone() } }
+    settings.look.theme_of(settings.look.built_in(id) ?? settings.look.reference())
+}
+/// The mode that is drawn when `wanted` is asked for: a theme may have only one.
+pub fn Settings.shown_mode(s: Settings, wanted: draw.style.Mode) -> draw.style.Mode { s.theme().shown(settings.look.Half.of(wanted)).mode() }
+/// The theme as it is drawn, or why it can't be.
+pub fn drawn_theme(design: draw.style.Design, theme: settings.look.Theme, mode: draw.style.Mode, motion: ChartMotion) -> draw.style.Theme needs { sys.maths.C64 } fails { settings.look.NoLook } {
+    let half = settings.look.Half.of(mode)
+    let .Some(values) = theme.half(half) else { fail settings.look.NoLook { why: "it has no ${half.word()} variant" } }
+    let (inputs, overrides) = settings.look.inputs(values, mode)?
+    let own = design.theme(mode).to_owned()
+    if !overrides.is_empty() || inputs != own.inputs {
+        own = draw.style.Theme.overridden(design, inputs, overrides) catch { error => fail settings.look.NoLook { why: error.text() } }
+    }
+    let opacity = theme.style.opacity
+    let appearance = draw.style.Appearance { opacity: [opacity.menus, opacity.hovers, opacity.popups, opacity.dialogs], ..draw.style.Appearance.of(settings.look.drawn_style(theme.style), motion.drawn()) }
+    own.with_appearance(design, appearance)
+}
+pub fn Settings.drawn(s: Settings, design: draw.style.Design, mode: draw.style.Mode) -> draw.style.Theme needs { sys.maths.C64 } fails { settings.look.NoLook } {
+    let theme = s.theme()
+    drawn_theme(design, theme, mode, s.appearance.chart_motion) catch { settings.look.NoLook { why } => fail settings.look.NoLook { why: "The theme “${theme.name}” can\u{2019}t be drawn in ${settings.look.Half.of(mode).word()} mode: $why" } }
+}
+/// What is drawn when the chosen theme can't be.
+pub fn fallback(design: draw.style.Design, mode: draw.style.Mode, motion: ChartMotion) -> draw.style.Theme {
+    design.theme(mode).with_appearance(design, draw.style.Appearance.of(draw.style.BUILT_IN_THEMES[0].style, motion.drawn()))
+}
+pub fn page_icon(id: settings.pages.PageId) -> str { "page:${id.text}" }

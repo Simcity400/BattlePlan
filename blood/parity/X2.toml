@@ -1,0 +1,231 @@
+unit = "X2"
+folders = ["pkg/ui"]
+rust = "bash blood/apps/parity/X2/oracle/build.sh CHECKOUT OUT [app], which gives OUT/x2-reference.exe: the app's own menus, layouts, places, fields and spoken nodes with egui 0.36.2 at the reference commit; with `app` also OUT/app/battleplan.exe, which writes down its own layouts and turns"
+blood = "python tools/blood.py build parity.x2.main -o OUT/x2.exe"
+compare = "python blood/apps/parity/X2/compare.py OUT/x2-reference.exe OUT/x2.exe WORK --seeds 1 2 3 4 5 --scenes SCENES --tape NAME.tape .."
+wrong = "python blood/apps/parity/X2/wrong.py TREE OUT/x2-reference.exe WORK --scenes SCENES --tape NAME.tape"
+scenes = "D3's shapes-reference (blood/apps/parity/D3/oracle/build.sh): surfaces controls, surfaces boxes and surfaces pages. Compared on Windows only, because under Wine the Rust side rounds some corners in another way"
+tapes = "python blood/apps/parity/X2/explore.py APP RECORDING NAME SIZE SCALE SCHEME SEED PRESSES SECOND"
+inputs = "every page, box, text and event is drawn by the Rust side, and its answers stand beside them; nothing comes from the Blood side"
+
+[cost]
+how = "python blood/apps/parity/X2/cost.py OUT/x2.exe OUT/x2-reference.exe, on one Boat machine, both in turn, twice five rounds, thread time"
+columns = "name; ours: ns of one turn in the quickest and slowest round, of the very first turn, requests for memory in a turn; Rust: the same; how many times as fast"
+table = """
+layout-quick-4                16602      17578     55500      4.0       105469     113281    114800   1452.0   6.4
+build-4                         793        824      1700      4.0
+layout-quick-40              160156     175781    283800     40.0      1031250    1093750   1029300  14330.0   6.4
+build-40                       7813       9277      8900     40.0
+layout-quick-400            1593750    1875000   2138100    400.0     11500000   12500000  11981400 142875.0   7.2
+build-400                     91797      97656     98700    400.0
+layout-4                      38086      44922     65600      4.0       125000     148438    131700   1452.0   3.3
+layout-4-unchanged                4          4       900      0.0
+layout-40                    390625     468750    476800     40.0      1281250    1312500   1319400  14330.0   3.3
+layout-40-unchanged               4          4       900      0.0
+layout-400                  4000000    4500000   4967900    400.0     13000000   14250000  13045300 142875.0   3.2
+layout-400-unchanged              4          4       900      0.0
+open-menu-10                    141        156      9600      0.0        89844     107422    532500    291.4   637.2
+open-menu-100                   702        748      2400      0.0       812500     968750   1262500   1763.9   1157.4
+pointer-40                      420        473      5400      0.0         9766      10010    339700     17.2   23.3
+pointer-200                    2075       2197     18000      0.0        36133      39062    401900     18.0   17.4
+pointer-1000                   9766      10254    524000      0.0       167969     187500    681800     21.7   17.2
+typing-20                        59         63      3600      0.0         5249       5859    657800     39.0   89.0
+typing-200                      191        214      4600      1.5         5615       5981    721600     39.0   29.4
+typing-2000                    1251       1312      4800      1.5         8545       9033   1385300     39.0   6.8
+spoken-still-50                  12         13      1200      0.0          141        153       900      2.0   11.8
+spoken-changed-50              3174       3662     40800     68.0        22461      24902     82900    335.0   7.1
+spoken-still-500                 12         13       800      0.0          141        156       800      2.0   11.8
+spoken-changed-500            34180      54688    182000    527.0       226562     265625    562500   3045.0   6.6
+spoken-still-5000                12         19       900      0.0          141        149      1500      2.0   11.8
+spoken-changed-5000          937500    1500000   2095500   5039.0      2875000    4937500   5748600  30056.0   3.1
+buttons-40                    11230      16602   1248900     88.0        52734      80078   1093900    179.1   4.7
+"""
+after_the_review = "Run again from 0b64db4ae4 on a busy machine, whose rounds lie up to three times apart. Quickest rounds, Rust to ours: open menus 414 and 724, the pointer 21 to 28, typing 5 to 89, a changed widget for a reader 5.7, 4.9 and 3.0, a page laid out anew 6 to 10, buttons 4.6. The table above is from a quieter machine and is the one that counts"
+like_for_like = "The letters of the layouts are made up on both sides. layout, spoken: the same work on both sides, the same sizes. buttons: both make the shapes and list what can be pressed. pointer: 40 to 1,000 places on both sides, but Rust's is a whole empty frame of egui. open-menu: the Rust app builds, lays out and paints an open menu again in every frame; ours finds that nothing changed and only places it, listens and steps, the drawing of its marks is not in the number. typing: Rust's holds the letters' layout and the shapes of the field, ours the text, the caret and what can be taken back"
+reuse = "What the Rust app keeps here, and where ours has it. Laid of the last frame for the keyboard, rails and places (host.rs, last_laid): Form keeps its boxes until its stamp changes. Scroll offsets by id: Form.offsets by key. Fades, sessions and openers of popups: Popups. Widths of texts (scene-text's cache behind TextMeasure): draw.text behind Measure, not ui. taffy's nine sizes for each box: Flex.kept, the same nine. Published's stamps, numbers and nodes for readers: Page's groups with stamps and the nodes of before. The kept pieces of the frame around the page (chrome.rs, kept.rs) belong to the bars themselves, which other units port; Form.needs is what they can ask"
+
+[[case]]
+kind = "vectors"
+part = "boxes"
+what = "ui.flex and ui.form: 300 made-up layouts for each seed with every option that the app uses, texts of every kind, lists that scroll: the place of every box, what cuts it, the lines of its text and how far each list is scrolled"
+
+[[case]]
+kind = "vectors"
+part = "app NAME boxes"
+what = "ui.flex and ui.form: every layout that the app itself builds while somebody walks through 19 of its pages and presses 475 things and 60 of what opens, in six windows from 900 x 620 to 3840 x 2160 at the scales 1, 1.25, 1.5 and 2 in both schemes"
+
+[[case]]
+kind = "vectors"
+part = "words, reasons"
+what = "ui.form and ui.controls: where texts break in every way the app breaks them, and which words of a failure are its reason"
+
+[[case]]
+kind = "scripts"
+part = "pages"
+what = "ui.route: 150 test pages for each seed with places on several layers, menus and dialogs, and a hand and a keyboard that do what they like: after every turn what is pointed at, held, clicked how often, dragged, and what has the keyboard"
+
+[[case]]
+kind = "scripts"
+part = "app NAME turns, app NAME routes"
+what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs, and what the app's own router gave to widgets, maps and windows, on the same walks"
+
+[[case]]
+kind = "scripts"
+part = "popups"
+what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips, pressed with every button and with a finger that also rests: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is"
+
+[[case]]
+kind = "vectors"
+part = "spots"
+what = "ui.popup: where menus, dialogs, notices, tips and the cards of widgets stand"
+
+[[case]]
+kind = "scripts"
+part = "fields"
+what = "ui.field: 300 texts for each seed that are written in: letters of many scripts, words, selection with keys and pointer, copy, cut, paste, compositions of an input method with their marks, taking back and doing again over time; the text, the caret, what is selected and what the field answers"
+
+[[case]]
+kind = "vectors"
+part = "spoken"
+what = "ui.spoken: the nodes of every kind of control and of made-up widgets in windows of 100, 125, 150 and 200 percent, their order, places, values, actions and what holds what. The marks are given as their sheet has them, in pixels"
+
+[[case]]
+kind = "marks"
+part = "controls"
+what = "ui.controls: the scenes controls and boxes of D3 and the update button of its scenes pages: every shape, and every corner and triangle that draw.shapes makes of them, in both schemes, with large letters and with a theme's own fonts, at the scales 0.9, 1, 1.25, 1.5 and 2, at rest, pointed at, pressed and with the keyboard"
+
+[[allowed]]
+case = "popups"
+line = "Tab past an open menu"
+lines = 2481
+reason = "Tab or Shift+Tab with a menu open that does not have the keyboard: the Rust app gives the keyboard to something in the menu that closes at that moment, so that it is lost, or goes one place too far. Ours goes on from where the keyboard was, and Shift+Tab from nowhere goes into the open menu."
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
+
+[[allowed]]
+case = "app NAME routes"
+line = "Tab in a bar"
+lines = 973
+reason = "As `Tab past an open menu` in `popups`. The app's own tape does not say where the keyboard is in its bars, so Tab is not compared there. The number is that of the tape a"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
+
+[[allowed]]
+case = "popups"
+line = "the keyboard is lost with a dialog"
+lines = 214
+reason = "When a dialog closes, nothing has the keyboard in the Rust app. Ours gives it back to what opened the dialog, as menus do in both"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app loses the keyboard"
+
+[[allowed]]
+case = "popups"
+line = "the arrows leave a dialog"
+lines = 127
+reason = "In the Rust app an arrow goes from a dialog to a button of the page beneath, which the pointer can't reach. Ours stays in the dialog"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app reaches what the pointer cannot"
+
+[[allowed]]
+case = "popups"
+line = "an arrow in the first turn of a field"
+lines = 25
+reason = "egui gives a field its arrows a turn after the keyboard came, so that an arrow in that very turn leaves the field again. Ours has them at once"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "popups"
+line = "a panel opens beside a menu"
+lines = 5
+reason = "On the test page nothing closes one when the other opens by the keyboard. The app has one of them open at a time, and Popups.open_menu does that by itself"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
+
+[[allowed]]
+case = "popups"
+line = "a tip goes a turn later"
+lines = 387
+reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "popups"
+line = "a menu in a panel that still moves"
+lines = 4268
+reason = "For the same reason a list in a panel that still comes in follows it one frame earlier in ours"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "popups"
+line = "pressed on the edge of a menu that moves"
+lines = 206
+reason = "For the same reason a press within three points of an edge that moves can fall on the other side of it"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "popups"
+line = "an arrow while a menu still moves"
+lines = 1
+reason = "The same cause again: an arrow key pressed in the tenth of a second in which a menu still comes in, with two places above or below that are as near to within a point. egui measures at the end of the frame, when the menu has moved on, ours at its beginning. Once in 4,800 drawn pages"
+approved = true
+agreed = "the lead, 2026-12-25, 12:14: yes to both entries"
+
+[[allowed]]
+case = "popups"
+line = "a chooser that was open when its panel closed"
+lines = 5
+reason = "When a panel or a dialog closes while a chooser in it is open, by Tab or by a key on another button, the Rust app keeps in mind that the chooser is open, and shows it at once when the panel opens the next time, although nobody asked for it. Ours closes it with the panel"
+approved = true
+agreed = "the lead, 2026-12-25, 12:14: yes to both entries, the Rust app's own fault"
+
+[[allowed]]
+case = "app NAME turns"
+line = "the first turn of a layer"
+lines = 9
+reason = "In the turn in which a bar or a menu appears, egui hits its places by the list of the turn before, in which it is not. Ours hits what stands on the page it is given. Only this one turn differs. The number is that of the tape a"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "pages"
+line = "two places as near for an arrow"
+lines = 1
+reason = "When two places are equally near in the direction of an arrow, egui takes the one that its table of numbers names first, which is another one on another day. Ours takes the first in the order of the page. Twice in 1,800 drawn pages"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app depends on the order of a hash table"
+
+[[allowed]]
+case = "app NAME routes"
+line = "left as soon as a menu lies over it"
+lines = 1
+reason = "When a menu opens over a widget, ours tells the widget at once that the pointer left it; the Rust app says so when the pointer moves next, or never when the menu closes before. The number is that of the tape a"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes, the Rust app is one turn late"
+
+[[allowed]]
+case = "spoken"
+line = "an entry whose list is out of sight"
+lines = 2535
+reason = "The Rust app writes the count of a list on every entry, also where the list is scrolled away. Ours has the count on the list"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
+
+[[allowed]]
+case = "spoken"
+line = "a widget out of sight"
+lines = 2298
+reason = "The Rust app gives it a box whose right side lies left of its left one. Ours has a box without width"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
+
+[[allowed]]
+case = "controls"
+line = "letters lie elsewhere in the texture"
+lines = 6
+reason = "In six scenes a text lies wholly out of sight. The Rust app lays it out although it does not draw it, which moves later letters in the texture; every shape and every place on the window is equal"
+approved = true
+agreed = "the lead, 2026-12-25, 07:48: yes to all eleven"
