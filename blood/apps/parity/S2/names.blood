@@ -42,16 +42,15 @@ priv fn Lines.put(mut lines: Lines, id: str, answers: [Result<str, content.Refus
 priv fn rendered(made: Result<script.texts.templates.Rendered, content.Refused>) -> Vec<Result<str, content.Refused>> { match made { .Ok(own) => [ok(own.text.clone()), ok(debug_pairs(own.refused))], .Err(why) => [no(why.why.clone())] } }
 priv fn objection(text: str) -> Option<str> { if text.contains("x") && text.len() % 5 == 0 { .Some("the font lacks $text") } else { .None } }
 
-fn names_told(ask: Ask, frame: record.derive.Frame) -> str {
+fn names_told(ask: Ask, mut keep: Keep, frame: record.derive.Frame) -> str {
     let lines = Lines { only: ask.only.to_vec(), out: "" }
-    let x = script.texts.Expander.new()
-    of_world(ask, mut lines, mut x)
+    of_world(ask, mut lines, mut keep.x)
     let linked = invalid(try record.derive.Links.read(frame))
     match linked {
         .Err(why) => lines.put("no-links", [no(why.clone())])
         .Ok(links) => {
-            of_designs(ask, mut lines, frame, links)
-            of_templates(ask, mut lines, frame, links)
+            of_designs(ask, mut keep, mut lines, frame, links)
+            of_templates(ask, mut keep, mut lines, frame, links)
             of_countries(ask, mut lines, frame, links)
             of_organisations(ask, mut lines, frame, links)
         }
@@ -95,23 +94,21 @@ priv fn of_world(ask: Ask, mut lines: Lines, mut x: script.texts.Expander) {
     lines.put("nd0", dates)
 }
 
-priv fn of_designs(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+priv fn of_designs(ask: Ask, mut keep: Keep, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
     let read = ask.read
     let tags = match (try script.texts.variants.Tags.read(frame)) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
     let .Ok(units) = read.beside.units else { return lines.put("nv0", [no(if read.beside.units is .Err(why) { why.clone() } else { "" })]) }
     let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = match (try frame.complete<record.tables.domains.economy.VariantDefinitionRow>()) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
     let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
-    let said = script.texts.variants.Said.nothing()
-    let kinds = script.texts.sub_units.Kinds.nothing()
     let listing = script.texts.variants.Listing.read(ask.texts.given.words, frame, links) catch { why => return lines.put("nv0", [no(why.why.clone())]) }
     let orders: Vec<script.texts.variants.Order> = []
     let tokens = try script.texts.sub_units.Sources.read(frame, links)
     for row in rows {
         let raw = match (try script.texts.variants.RawVariant.of(row, tags, frame)) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
-        let (name, kind) = raw.names(words, mut said)
+        let (name, kind) = raw.names(words, mut keep.said)
         let own: Result<str, content.Refused> = match (try raw.own_name(words)) { .Ok(own) => ok(debug_option(own)), .Err(why) => .Err(why) }
         let shape: Result<str, content.Refused> = no("no such equipment")
-        let place: Option<u64> = if tokens is .Ok(own) { kinds.place(units, own, row.equipment_token) } else { units.equipment.get(raw.token) }
+        let place: Option<u64> = if tokens is .Ok(own) { keep.kinds.place(units, own, row.equipment_token) } else { units.equipment.get(raw.token) }
         if place is .Some(at) {
             let order = try listing.order(units.equipment, at, row)
             match order {
@@ -171,15 +168,14 @@ priv fn needs_told(mut known: script.texts.sub_units.Kinds, units: Result<script
         }
     }
 }
-priv fn of_templates(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+priv fn of_templates(ask: Ask, mut keep: Keep, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
     let read = ask.read
     if (try frame.complete<record.tables.domains.presentation.DivisionTemplateIconRow>()) is .Ok(rows) {
         let sources = try script.texts.sub_units.Sources.read(frame, links)
-        let known = script.texts.sub_units.Kinds.nothing()
         for row in rows {
             let answers: Vec<Result<str, content.Refused>> = [try script.texts.templates.display_name(frame, row.template, read.localisation)]
             for answer in rendered(try script.texts.templates.template(frame, row.template, read.localisation, { text => objection(text) })) { answers.push(answer.clone()) }
-            answers.push(needs_told(mut known, read.beside.units, sources, row))
+            answers.push(needs_told(mut keep.kinds, read.beside.units, sources, row))
             lines.put("nt${lower_hex(row.template)}", answers)
         }
     }

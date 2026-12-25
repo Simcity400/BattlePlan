@@ -67,6 +67,14 @@ class Refusals(unittest.TestCase):
                         "HERE=1 BOAT_REFUSED=1 python tools/blood.py check"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
+    def test_our_programs_run_on_boat(self):
+        for command in ("cd work && ./ours.exe answers a.battleplan", "C:/x/battleplan-blood/r4-work/r4.exe treat a b", "time timeout 600 $W/bin/m9.exe poses 0 40 > a.out",
+                        "for i in 1 2; do ./ours.exe $i & done", "A=1 nohup '/c/x/my programs/s1.exe' 3"):
+            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["runs-on-boat"], command)
+        for command in ("HERE=card ./m5.exe pictures", "cd x && HERE=short timeout 20 ./ours.exe 1", "python scripts/boat-run.py --send a/ours.exe -- \"ours.exe 1\"",
+                        "ls -la out/ours.exe", "sha256sum ours.exe", "python.exe -c 1", "nvidia-smi.exe", "cp a.exe b.exe"):
+            self.assertEqual(agent_guard.on_boat(command), [], command)
+
     def test_the_leads_message_reaches_those_it_names_once(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)

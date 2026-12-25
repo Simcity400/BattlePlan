@@ -1,0 +1,95 @@
+/// What no recording shows: words that get other numbers when the game starts again, and definitions with mistakes in them.
+namespace script.texts.sub_units
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${path[..path.rfind("/") ?? 0]}")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+/// Two kinds of units and two kinds of equipment.
+priv fn small_content(folder: str) -> Content needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    put("$root/game/common/units/equipment/made.txt", "equipments = { gun = { is_archetype = yes } horse = { is_archetype = yes } }")?
+    put("$root/game/common/units/made.txt", "sub_units = { infantry = { } cavalry = { } }")?
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = made_words()
+    let read = try small_read(mount.layers())
+    let _ = mount.close()
+    read?
+}
+/// The words of the triggers' tests with the lists that equipment is read with, all but empty.
+priv fn made_words() -> content.script.Vocabulary {
+    let own = script.triggers.sample_words()
+    let auxiliary = own.auxiliary.clone()
+    auxiliary.equipment_categories = .Ok([(30, 1, "infantry")])
+    auxiliary.category_names = .Ok([("infantry", 1)])
+    auxiliary.stat_metadata = .Ok([("made_speed", "", true)])
+    content.script.Vocabulary.new(own.keywords.clone(), own.registries.clone(), .Ok(auxiliary), own.variables.clone())
+}
+priv fn small_read(layers: content.layers.Layers) -> Content needs { content.Reading } fails { content.Failure } {
+    let equipment = content.names.equipment.read(layers, content.script.key_names.KeyNames.default())?
+    Content.read(layers, equipment)?
+}
+/// An hour at which the game has these words under these numbers.
+priv fn hour_with(words: [(u32, str)]) -> record.derive.Frame fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    for (token, word) in words {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.from_u64(token.to_u64()))
+        row.literal = std.bytes.of_str(word)
+        rows.push(row)
+    }
+    let frame = record.derive.Frame.empty(0)
+    frame.put(record.derive.Held.without(.CountryLinks, .Complete))
+    frame.put(record.derive.Held.without(.CountryLocalSubunits, .Complete))
+    frame.put(record.derive.Held.of_rows_in(.LexicalTokens, rows, .Complete, .None)?)
+    frame
+}
+/// The equipment that 7 stands for and the kind of unit that 5 stands for.
+priv fn meant(own: Content, mut kinds: Kinds, frame: record.derive.Frame) -> str fails { record.Invalid, content.Refused, content.Failure } {
+    let links = record.derive.Links.read(frame)?
+    let sources = Sources.read(frame, links)?
+    let row: record.tables.domains.presentation.DivisionTemplateIconRow = record.rows.Row.blank(uint.U128.from_u64(1))
+    let group = own.group(mut kinds, row, sources, 5, 0, 1)?
+    let equipment: str = if kinds.place(own, sources, 7) is .Some(at) { own.name(at)? } else { "nothing" }
+    "${(own.units())[group.unit].key} $equipment"
+}
+
+test "a word that has another number after the game was started again means what it says, not what the number meant before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = small_content(folder.join("small")?)?
+        let kinds = Kinds.nothing()
+        let first = hour_with([(5, "infantry"), (7, "gun")])?
+        let second = hour_with([(5, "cavalry"), (7, "horse")])?
+        let third = hour_with([(5, "infantry"), (7, "infantry")])?
+        for _ in 0..2 {
+            assert meant(own, mut kinds, first)? == "infantry gun"
+            assert meant(own, mut kinds, second)? == "cavalry horse"
+            assert meant(own, mut kinds, third)? == "infantry nothing"
+        }
+    }
+}
+
+priv fn read_again(before: Option<view SubUnit>, text: str) -> SubUnit fails { content.Failure } {
+    let document = content.parser.parse(std.bytes.of_str(text)) catch { failure => fail content.Failure.invalid(failure.why.clone()) }
+    let .Some(fields) = document.items[0].value.items() else { fail content.Failure.invalid("no block") }
+    SubUnit.read("inf", before, fields)?
+}
+priv fn reasons(unit: SubUnit) -> str { std.text.join(["${own.field}: ${own.why}" for own in unit.sheet.refused], " | ") }
+
+test "fields that can't be read are told, in their order" {
+    let unit = read_again(.None, "inf = { combat_width = abc manpower = 1.5 categories = yes training_time = 90 deployment_cost = x forest = { attack = y movement = 0.5 } battalion_mult = { category = a add = maybe hard = 1 } own_equipment_fuel_consumption_mult = z }")?
+    assert reasons(unit) == "combat_width: sub-unit inf: combat_width is not a number | manpower: sub-unit inf: manpower is not a whole number | categories: sub-unit inf: categories is not a list | deployment_cost: sub-unit inf: deployment_cost is not a number | forest: sub-unit inf: forest attack is not a number | battalion_mult: sub-unit inf: battalion_mult a flag is Some(\"maybe\"), not yes or no | own_equipment_fuel_consumption_mult: sub-unit inf: own_equipment_fuel_consumption_mult is not a number"
+    assert unit.sheet.training_time == 90 && unit.sheet.adjuster("Forest").movement == 50_000 && unit.sheet.grants.len() == 1
+}
+test "a second definition keeps what it does not name" {
+    let first = read_again(.None, "inf = { combat_width = 2 manpower = 1000 categories = { a b } abbreviation = I affects_speed = no hard = 1 essential = nothing own_equipment_fuel_consumption_mult = z transport = truck }")?
+    let unit = read_again(.Some(first), "INF = { abbreviation = J categories = { B c } own_equipment_fuel_consumption_mult = 0.5 }")?
+    assert unit.key == "inf" && unit.sheet.combat_width == 0 && unit.sheet.manpower == 0
+    assert unit.sheet.categories == ["a", "b", "c"] && unit.sheet.transport == .Some("truck") && unit.sheet.own_fuel_consumption == .Some(50_000)
+    assert unit.sheet.words == [("affects_speed", "no"), ("abbreviation", "J")]
+    assert reasons(unit) == "essential: sub-unit inf: essential is not a list"
+}

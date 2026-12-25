@@ -52,6 +52,10 @@ pub fn Role.code(role: Role) -> u8 {
         .ColorWell => 55
         .GenericContainer => 14
         .TextRun => 1
+        .Figure => 73
+        .Region => 103
+        .Grid => 76
+        .GridCell => 77
     }
 }
 
