@@ -1,6 +1,7 @@
 Unit G1, round state-later: what the state follows of pull requests #2113, #2138 and #2141, and what NS3, NS9, A1, A5 and A7 asked of it.
 Below it stands the record of G1 itself (719ba0ef0f), which still holds for all that this round did not touch
-commit     1d094f0535 on blood/G1-later, with t3/rewrite-repo-in-blood-1 at 790ddc7ccb merged last. After it: this file and G1.toml only
+commit     1d094f0535 on blood/G1-later, with t3/rewrite-repo-in-blood-1 at 790ddc7ccb merged last. After it: this file, G1.toml, and in App.light
+           one `.clone()` less, of a value that copies itself
 reference  crates/ of 236b92d96d with blood/parity/G1/reference as crates/parity-g1. Nothing else in it was changed. The first record had the
            older pin; the four files of app-state that differ between them are app.rs, details.rs, library.rs and snapshot.rs
 compiler   PATCHED=1; the judged program with FRESH=1 and --final
