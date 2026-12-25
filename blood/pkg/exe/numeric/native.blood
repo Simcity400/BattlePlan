@@ -14,7 +14,7 @@ priv fn native_scope(scope: Scope) -> NativeScope {
     }
 }
 priv const NATIVE_LOOKUP: u64 = 19
-/// `lea rax, [name]`, `mov [row], rax`, `mov dword [row+8], number`
+/// Loads the name pointer into `rax`, stores it in the row's first word and stores the 32-bit ordinal in the next word.
 priv const NATIVE_ROW: u64 = 24
 
 /// The names of the callbacks side by side, and the code that registers them in the same order.

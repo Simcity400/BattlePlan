@@ -192,12 +192,12 @@ priv fn Shaper.body_value(shaper: Shaper, token: u32, field: content.script.nati
         .NavalStrengthComparisonTrigger => if key == "sub_unit_def_weights" { .Object(Node.ScalarFields) } else { .One }
         .HasAvailableIdeaWithTraitsTrigger | .HasAllowedIdeaWithTraitsTrigger => if key is "idea" | "ignore" && opens { .RawList } else { .One }
         .AmountTakenIdeasTrigger => if key is "categories" | "slots" && opens { .CheckedList { stores_value: false } } else { .One }
-        .NonDamagedBuildingLevelTrigger => if key == "building" { shaper.building(field, false, "140491A40") } else { .One }
+        .NonDamagedBuildingLevelTrigger => if key == "building" { shaper.building(field, false, 0x140491A40) } else { .One }
         .ArmyManpowerInStateTrigger | .DivisionsInBorderStateTrigger => if key == "type" && opens { .Skip } else { .One }
         .CareerProfileCheckRatioTrigger | .CareerProfileCheckPlaythroughRatioTrigger => if key == "compare" && !is_comparison(field) { .Skip } else { .One }
         .AnyProvinceBuildingLevelTrigger => match key {
             "province" => .Object(Node.KeyReader(0x140491320))
-            "building" => shaper.building(field, true, "140491100")
+            "building" => shaper.building(field, true, 0x140491100)
             "level" => if field.compares() { .One } else { .Skip }
             _ => .One
         }
@@ -249,12 +249,12 @@ priv fn collection_operator(field: content.script.native.Field, key: str) -> con
 priv fn collection(field: content.script.native.Field) -> content.script.native.Shape<Node> { if field.opens() { .Object(Node.KeyReader(0x140A6A4C0)) } else { .One } }
 
 /// A building that must stand in a province, or must not; another one is passed over.
-priv fn Shaper.building(shaper: Shaper, field: content.script.native.Field, provincial: bool, reader: str) -> content.script.native.Shape<Node> {
+priv fn Shaper.building(shaper: Shaper, field: content.script.native.Field, provincial: bool, address: u64) -> content.script.native.Shape<Node> {
     let .Some(names) = shaper.names else { return refuse_field(field) }
     let .Some(name) = field.value.lookup() else { return .Skip }
     match names.province_buildings.get_cloned(content.parser.lower(name)) {
         .Some(.Some(value)) => if value == provincial { .One } else { .Skip }
-        .Some(.None) => .Unsettled("ambiguous provincial building in ${content.script.native.lossy(field.key.c_str())} ($reader)")
+        .Some(.None) => .Unsettled("ambiguous provincial building in ${content.script.native.lossy(field.key.c_str())} (${std.text.ascii_upper_str(std.text.fmt_hex_u64(address, 0))})")
         .None => .Skip
     }
 }

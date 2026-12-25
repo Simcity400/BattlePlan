@@ -4,7 +4,7 @@
 /// gate: what the game stored lies there. Only how often the grants of a country grew a day older can't be read afterwards, so that is an event (`doctrine_daily_grants`), whose
 /// first number is the country's doctrine status.
 ///
-/// **What the tracks gain in a day** is stored by the game's workers at midnight, for all countries at once (`CDoctrineSystem::DailyUpdate`). Rust taps the two places where they store it. Here no hooked function
+/// **What the tracks gain in a day** is stored by the game's workers at midnight, for all countries at once. Rust taps the two places where they store it. Here no hooked function
 /// is under way on those threads, and a tap outside of one ends the recording (`INSIDE` in tools/blood/join.py). It isn't needed: once the workers are done, the same function goes over the same statuses and has
 /// the grants of each grow a day older, on the thread that runs the hour. So `doctrine_daily_grants` tells that what stands in the status's folders is new as well.
 namespace collector.observe.changes.doctrines
