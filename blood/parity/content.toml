@@ -27,3 +27,46 @@ ours = "nobody reads these at an opening yet: whoever ports the reader puts `lay
 [[reuse]]
 rust = "unused states of a stack are removed after the first picture"
 ours = "a changed installation or version takes the place of the last one of its stack, a layer whose folder is gone loses its file after the first picture"
+
+# Milliseconds elapsed / of all threads, ours : Rust; first start with an empty cache folder, then the median of the later ones (smallest to
+# largest). Both programs in turn on one computer, Windows, 8 cores that many others used as well. Rust is M1's reference: the mount and the
+# app's readers, one after the other. It reads no windows and no sprites, ours does; and its later rows run the readers without the app's own
+# caches, so that of a later start only the mount compares like with like.
+[[cost]]
+what = "the plain game, first start: mount and all readers"
+table = "4,029 / 10,406 : 15,225 / 22,344"
+[[cost]]
+what = "the plain game, later: ours whole, Rust's mount alone"
+table = "132 (98 to 179) / 444 (332 to 475) : 1,783 (1,411 to 3,042) / 1,688 (1,656 to 1,922); our mount alone 61 (36 to 70) / 158 (122 to 181). Rust's windows and sprites from its caches: 0 to 31 more (M11)"
+[[cost]]
+what = "a large mod, first start"
+table = "4,914 / 14,078 : 13,775 / 29,500"
+[[cost]]
+what = "a large mod, later: ours whole, Rust's mount alone"
+table = "182 (172 to 251) / 658 (574 to 744) : 3,393 (2,730 to 3,930) / 2,570 (2,438 to 2,672); our mount alone 65 (60 to 118) / 271 (252 to 326)"
+[[cost]]
+what = "the plain game, ours on four cores that others used as well"
+table = "first 5,657 / 10,439; later 241 (174 to 338) / 394 (323 to 465). The aim of 100 is MISSED here: 140 of the 390 are Windows listing 1,137 folders"
+[[cost]]
+what = "the same on Boat (Wine 9, eight cores), the plain game, whole process"
+table = "first 18,005 / 26,970 : 67,512 / 87,975; later 3,629 (2,643 to 6,929) / 1,973 : 37,364 (36,623 to 39,963) / 32,889. A folder's listing costs many times as much there"
+[[cost]]
+what = "memory at most, MiB"
+table = "the plain game: first 483 : 344, later 261 (258 to 267) : 341; a large mod: first 619 : 428, later 447 (441 to 459) : 414. MORE at a first start: of the 483 the windows and sprites, which Rust's program does not read, are about 90, and pieces that wait to be written 46. With no cache folder and one reader after the other ours took 447, of which the windows and sprites added 84: about 363 for what Rust reads, which is still a little more"
+
+[[case]]
+name = "kept layers"
+kind = "tests"
+what = "a later mount gives the answers of a fresh one after nine kinds of change, of a recording too; files with two names, files that another program is writing; every kept file bent in seven places and cut"
+[[case]]
+name = "kept pieces"
+kind = "tests"
+what = "a piece comes back for the same files, tables, version and form alone, with what its reader noted; nothing is kept of files that change, that cannot be read, or that a recording carries and nobody compared; two recordings keep theirs side by side"
+[[case]]
+name = "form"
+kind = "bytes"
+what = "again: the pieces of four stacks decoded and written once more, 26 of 26 the same bytes on each; `provinces` and `terrain-marks` are not asked there but by M1's basis from the shelf"
+[[case]]
+name = "answers"
+kind = "comparisons"
+what = "C1 (changes, sizes, helpers, packs, visual, extra, mounts, recorded, hashes), C3 (windows, sprites, shaders, models, provinces, texts, rest, small), M1 (basis of eight stacks, facts of two) and M11 (five parts), the last two made anew and from what was kept"

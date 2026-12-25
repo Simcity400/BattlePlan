@@ -464,8 +464,17 @@ test "a file that another program holds open and writes is mounted as it is now"
             let settled = try settled_read(root, "gfx/flags/GER.tga", mut memory)
             answers.push(if written is .Ok(_) && settled is .Ok(said) { said.clone() } else { "nothing" })
         }
+        // The folder still tells of the time before; a layer whose files nobody hashes has nothing else to go by.
+        let game = "$root/steamapps/common/Game"
+        let doubted: Set<str> = Set.new()
+        let _ = doubted.insert(book_name("$game/gfx/flags/GER.tga"))
+        let seen = Seen.doubting(doubted)
+        let (listed, now) = (try take_inventory(.Folder(game.clone()), true, mut seen), try own_stamp("$game/gfx/flags/GER.tga"))
         std.sys.Fs.close_quiet(move file)
         assert answers == ["flag", "FLAG", "Flag"]
+        let own = listed?
+        let member = member_of(own, b"gfx/flags/GER.tga") ?? own.members.len()
+        assert own.members[member].stamp == .Some(now?)
     }
 }
 /// What a file says once the mount that it was read from stands, or what it says at the third one.
