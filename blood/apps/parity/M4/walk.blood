@@ -49,7 +49,13 @@ fn walk(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.fil
         walked.fights(stage, basis, at, mut out)
     }
     // Hours as they are shown before the history is filled, and behind its end while somebody records: straight from the file.
-    for i in 0..5i32 { walked.unread(basis, on, map.hour.Moment { at: record.file.RunHour { run: middle.run, hour: first + (through - first) / 6 * (i + 1) }, read_from: std.i32.MIN }, rules, mut out) }
+    for i in 0..5i32 {
+        let at = record.file.RunHour { run: middle.run, hour: first + (through - first) / 6 * (i + 1) }
+        stage.show(on, at)
+        stage.build(basis)
+        let is_plain = if stage.layers.slot(.Vision) is .Some(slot) { slot.out.vision[0].is_plain } else { false }
+        walked.unread(basis, on, map.hour.Moment { at, read_from: std.i32.MIN }, rules, is_plain, mut out)
+    }
     out.text.push_str("${walked.asked} hours, ${walked.battles} marks of battles, ${walked.marked} of them followed, ${walked.orders} orders, ${walked.wrong} differ\n")
     if walked.wrong > 0 { fail Broken { why: "${walked.wrong} differ" } }
 }
@@ -140,8 +146,8 @@ priv fn Walked.marks_told(mut walked: Walked, layers: map.layers.run.Layers, hou
     told
 }
 
-/// An hour that is read straight from the file: the vision has to go the short way there too, and tell the same as the long one.
-priv fn Walked.unread(mut walked: Walked, basis: map.world.Basis, on: record.file.Recording, moment: map.hour.Moment, rules: map.reads.UnitRules, mut out: Out) needs { All } {
+/// An hour that is read straight from the file: the vision has to go the short way there too when it does so out of a history (`is_plain`), and tell the same as the long one.
+priv fn Walked.unread(mut walked: Walked, basis: map.world.Basis, on: record.file.Recording, moment: map.hour.Moment, rules: map.reads.UnitRules, is_plain: bool, mut out: Out) needs { All } {
     let looks: [map.layers.run.Layer; 3] = [.Viewer, .Vision, .Engagements]
     let options = every_option()
     let camera = map.layers.run.Heights { height: 60.0f32, target: .None }
@@ -169,7 +175,7 @@ priv fn Walked.unread(mut walked: Walked, basis: map.world.Basis, on: record.fil
     let (.Some(first), .Some(second)) = (layers.slot(.Viewer), layers.slot(.Vision)) else { return walked.note(moment.at, "no layer", mut out) }
     if second.fault is .Some(why) { return walked.note(moment.at, "unread: ${why.why}", mut out) }
     let vision: view map.reads.Vision = second.out.vision[0]
-    if !vision.is_plain { walked.note(moment.at, "unread: the long way because of ${vision.doubt()}", mut out) }
+    if is_plain && !vision.is_plain { walked.note(moment.at, "unread: the long way because of ${vision.doubt()}", mut out) }
     match (try vision.check(columns.look(history), first.out.viewer[0], rules, true)) {
         .Ok(.None) => {}
         .Ok(.Some(what)) => walked.note(moment.at, "unread vision: $what", mut out)

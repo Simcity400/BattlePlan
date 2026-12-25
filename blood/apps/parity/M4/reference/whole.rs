@@ -6,7 +6,12 @@ use recording::{At, Cell, ColumnId, Field, Follow, Generation, Keys, Standing, T
 use replay::campaign::recorded::Threads;
 use std::{collections::BTreeMap, io, path::Path, time::Instant};
 
+fn refused(why: recording::Refusal) -> io::Error {
+    io::Error::other(format!("{why:?}"))
+}
+
 pub fn told(out: &mut Out, recording: &str, cache: &str) -> io::Result<()> {
+    catalogue::install(&catalogue_native::REGISTRY);
     let wanted = recorder_forms::cache::groups_for_dataset(form::NAME).into_iter().collect();
     let control = OpenControl { wanted_groups: Some(wanted), cache_root: Some(Path::new(cache).join("forms")), ..Default::default() };
     let begun = Instant::now();
@@ -22,7 +27,7 @@ pub fn told(out: &mut Out, recording: &str, cache: &str) -> io::Result<()> {
     let mut told = BTreeMap::new();
     for branch in reader.branches().tips(&choices) {
         let line = reader.line(branch.id, &choices).map_err(io::Error::other)?;
-        for stretch in &line.stretches {
+        for stretch in line.stretches.iter() {
             for hour in stretch.first..=stretch.last {
                 if told.contains_key(&(stretch.run.0, hour)) {
                     continue;
@@ -33,7 +38,7 @@ pub fn told(out: &mut Out, recording: &str, cache: &str) -> io::Result<()> {
                 let alive = batch.alive(&at, table, Keys::All);
                 let values = batch.column(&at, ColumnId { table, field: Field::Value(form::VALUE) }, Keys::All);
                 let mut answers = batch.run(None);
-                let (alive, values) = (answers.take(alive).map_err(io::Error::other)?, answers.take(values).map_err(io::Error::other)?);
+                let (alive, values) = (answers.take(alive).map_err(refused)?, answers.take(values).map_err(refused)?);
                 let mut rows = BTreeMap::new();
                 for (key, _) in alive.keys.iter() {
                     let Cell::Value(scalar) = values.values.get(key) else { return Err(io::Error::other(format!("row {key:x} has no number at hour {hour}"))) };
