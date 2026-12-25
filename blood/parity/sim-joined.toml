@@ -59,9 +59,9 @@ reason = "The name of the art's state. C1 makes art_stack_key with BLAKE3 where 
 [wrong]
 1 = "a rivalry does not count in the hunt"
 2 = "`<=` for `<` where a force is whole enough to be sent"
-3 = "faster fighters have no upper end"
+3 = "of equal favourites of two lanes the first lane wins, not the first ship"
 4 = "of two equal carriers the last guards the convoys"
-5 = "a wing whose ace fell can get another"
+5 = "sixteen ships keep the weight of their heaviest after she has gone"
 6 = "the sums of an admiral's ships do not hear that he has learned"
 7 = "the sums of a ship do not hear that her crew has risen a level"
 8 = "a ship that is hit keeps her weight as a target"
@@ -75,16 +75,72 @@ reason = "A battle whose settings leave no answer (NNavy.MAX_ANTI_AIR_REDUCTION_
 approved = true
 agreed = "the lead, 2026-12-25, 10:37"
 
+[[case]]
+name = "searches"
+kind = "replies"
+compares = "14 searches of 60 to 90 fleets, Australia against the Netherlands of 1936: all six goals, both sides, everything free, doctrines and research alone, two further enemies, limits on year, experience, admiral and production; tried, battles, your fleet's score and the best with scores, changes and experience, against `battleplan-cli simulator search` (parity/sim-joined/searches.py)"
+
+[[case]]
+name = "shared"
+kind = "self"
+compares = "a search and a battle in all its rounds side by side on the same threads give what each gives alone; stopped after 0 to 1,100 ms each has said what the whole run says up to there, and the search once more at its end. Rust's loop, read beside ours, ends in the same places: behind a brood, or behind one that was not proven"
+
+[[case]]
+name = "kept"
+kind = "tests"
+compares = "the lab made anew, made with a cache folder and read from it: catalogue, navies and stats are equal; an order of battle, a text and a file of the ships that change each make their own pieces anew and no others. On the real game the catalogue has the same bytes from the pieces as from the files"
+
+[[allowed]]
+case = "plans"
+line = "a battle where a file of scripted effects cannot be read"
+reason = "The effects are read for the countries' starts alone, so a battle and a recording without starts open without them. The Rust app reads them with the ships and opens nothing then"
+
 [cost]
-measured = "prove.py's yardsticks of starts.vanilla on the computer they are written on, which others used too: navy-shipped and ours in turn, three rounds, 60 battles against 600 (yard-small 3,000 of each), one thread, its thread time without the opening. The clock moves in steps of 15.6 ms"
-rows = "yardstick | ms a battle, ours, smallest to largest round | the same, Rust | Rust : ours, smallest to largest pair"
+measured = "the computer it is written on, Windows, which others used too: both programs in turn (`time` of navy-shipped and of ours), three rounds, 20 battles against 200 and 3,000 against 6,000 for yard-small, one thread, its thread time without the opening. The clock moves in steps of 15.6 ms"
+rows = "yardstick | ms a battle, ours, smallest to largest round | the same, Rust | Rust : ours, least to most"
 table = [
-  "yard-small, 12 ships, 50 hours | 0.13 to 0.17 | 0.39 to 0.40 | 2.3 to 3.1",
-  "yard-middle, 392 ships, 100 hours | 6.3 to 6.5 | 41.9 to 44.5 | 6.6 to 6.9",
-  "yard-large, 610 ships, 202 hours | 21.3 to 22.6 | 185.7 to 209.1 | 8.7 to 9.3",
-  "yard-hunt, 670 ships, 10 hours of hunting and 118 of battle | 2.3 to 2.6 | 49.0 to 54.4 | 19.6 to 22.2",
+  "yard-small, 12 ships, 50 hours | 0.11 to 0.13 | 0.36 to 0.40 | 2.9 to 3.5",
+  "yard-middle, 392 ships, 100 hours | 6.0 to 6.8 | 33.6 to 42.2 | 4.9 to 7.0",
+  "yard-large, 610 ships, 202 hours | 21.4 to 21.6 | 177 to 197 | 8.2 to 9.2",
+  "yard-hunt, 670 ships, 10 hours of hunting and 118 of battle | 2.0 to 2.3 | 46 to 57 | 20 to 28",
 ]
-missed = "A tenth is reached by the hunt alone. Of the large battle 75 percent are the rounds, some 780 cycles for each fighting ship and hour: four attacks worked out anew for every ship and hour, and the numbers of a target for every shot at her; 10 percent what crews learn, 10 the survey. Before the totals of targets were kept along it was 26.3 ms, and 7.2 for the middle pair"
-once = "assemble with nothing kept 1.6 ms for the largest pair against 7.0 to 8.6, coarse"
-memory = "after its first battles a room asks for nothing more (a test with a budget), where Rust asks 18,119 times and for 16.3 MiB in a large battle. The whole program with the opening of the game peaks at 196 to 203 MiB against 153 to 156: MORE than Rust, not looked into"
-opening = "warm 3.7, 9.4 and 10.8 s, of them 1.8, 5.6 and 5.6 for Content.read, against 2.9, 3.1 and 6.4 of Rust, which keeps products on the disk: NOT FASTER. blood/content brings that keeping"
+missed = "A tenth is reached by the hunt alone. Of the large battle 75 percent are the rounds: four attacks worked out anew for every ship and hour, and the numbers of a target for every shot at her. The favourite is looked for among blocks of sixteen now: twelve ships 9 to 15 percent quicker, nothing that can be told apart for the others"
+once = "assemble with nothing kept 1.6 ms for the largest pair against 7.0 to 8.6, coarse; after its first battles a room asks for nothing more"
+
+# Whole processes on the plain game, Windows, both in turn: seconds of all threads / MiB private at the peak, smallest to largest. Later rounds were
+# run with the reported program and the two before it, which differ in when memory is given back.
+[[opening]]
+what = "later, content and catalogue with every starting navy: what the page waits for"
+table = "0.30 to 0.45 / 106 to 109 : 11.3 to 11.7 / 205 to 209 (Rust); four cores 0.20 to 0.28 / 106 : 10.6 / 202 to 203. Before this unit, on the same branch, 6.8 to 7.0 / 255"
+[[opening]]
+what = "later, content alone"
+table = "0.34 to 0.52 / 108 to 109 : 3.9 to 4.3 / 180 to 182. One round of three is below ten times: the mount is most of ours"
+[[opening]]
+what = "the first after an installation, every cache empty, content and catalogue"
+table = "8.4 / 202 : 22.4 / 210, once with the reported program; with the two before it 8.3 to 8.9 / 209 to 211 : 21.9 to 22.1 / 211"
+[[opening]]
+what = "the pieces gone, the rest of the cache there"
+table = "2.6 to 3.1 / 202 to 208, three rounds. Rust has no such state; its later opening takes 205 to 209 MiB"
+[[opening]]
+what = "with a recording that carries its files (long8): made anew each time but for the installed game's part, decision 7"
+table = "1.7 to 2.3 / 230 to 232, measured before the last three changes. No row of Rust: its program reads the recording's battles as well in that command"
+
+# What each reader takes with nothing kept, one after the other: ms of all threads (steps of 15.6) / MiB held afterwards. `simulator costs` makes the table.
+[[owner]]
+table = [
+  "mount and words, later | 31 / 54",
+  "names of keys and equipment | 171 / 13",
+  "ideas | 171 / 18",
+  "organisations | 62 / 35, now only what they do for a design is held",
+  "scripted effects | 46 / 10, now let go of behind the starts",
+  "advisors' traits | 15 / 8",
+  "scripted triggers | 31 / 6",
+  "doctrines with technologies | 31 / 5",
+  "leaders' traits | under 16 / 3",
+  "dynamic modifiers | 15 / 3",
+  "defines | under 16 / 1",
+  "texts | 1,156 / 24, now let go of behind the page",
+  "the content, all of it | 609 / 67",
+  "the page behind it, with every country's start | some 600 / 9"
+]
+files = "simulator 8.0 MB, simulator-page 3.3, names 0.9 and texts-english 16.0, the last two shared with the map"

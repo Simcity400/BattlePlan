@@ -155,11 +155,13 @@ priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary
     equipment.complete()?
     let years = years_in(layers)?
     let doctrines = content.military.doctrines.read(layers, names, equipment)?
+    // Read whole they are the largest thing here, so nothing that can come later lies beside them. A fault of theirs is told in its turn.
+    let makers = try makers_in(layers, names)
     let known: view content.script.terrain.TerrainDefinitions = terrain
     let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(known), { _ => .None })?
     let (traits, _) = content.military.leader_traits.read(layers, names)?
     let rest = simulator.loadout.history.Rest.read(recorded, names, equipment, rules, dlc)?
-    let makers = Makers.of(content.military.mio_traits.read(layers, names)?)
+    let makers = makers?
     let medals = medals_in(layers, names)?
     let aces = aces_in(layers)?
     let projects = projects_in(layers)?
@@ -169,6 +171,7 @@ priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary
     let aimed_by_variable = aimed_ideas(library.ideas)
     Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready }
 }
+priv fn makers_in(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Makers needs { content.Reading } fails { content.Failure } { Makers.of(content.military.mio_traits.read(layers, names)?) }
 /// Lent, for `is` on the field itself copies all of them.
 priv fn listed_in(names: content.script.key_names.KeyNames) -> Option<view content.script.sub_units.SubUnits> from { names } { if names.sub_units is .Some(units) { .Some(units) } else { .None } }
 

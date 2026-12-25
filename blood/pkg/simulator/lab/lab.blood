@@ -69,6 +69,8 @@ priv fn Page.made(layers: content.layers.Layers, own: simulator.loadout.Content,
     // What waits to be written would lie beside all that follows. One of an installed game needs no second look; whoever keeps the last piece
     // hears why one can't be written.
     if starts is .Own { let _ = layers.mount.keep_made() }
+    // The parsed files of the ships and the texts are gone by now, and the heap would keep their room.
+    sys.heap.return_freed()
     let Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders } = Scripts.read(layers)
     let tags = tags?
     let folders = folders?
