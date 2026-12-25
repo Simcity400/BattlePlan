@@ -30,12 +30,8 @@ fn orders_of(on: record.file.Recording, lines: [record.hour.Line], stop: record.
     match read {
         .Ok(records) => {
             let kept = record.hour.Kept.nothing()
-            let orders: Vec<facts.all.LineFacts> = Vec.with_capacity(lines.len())
-            for line in lines {
-                let commands = campaign.content.commands_of(on, kept, line, records, stop)
-                if stop.is_asked() { fail Unmade.Stopped }
-                orders.push(facts.all.LineFacts.of(facts.shared.Tenures.none(facts.shared.NO_TENURES), move commands))
-            }
+            let orders = std.tasks.par_map(lines) { line => facts.all.LineFacts.of(facts.shared.Tenures.none(facts.shared.NO_TENURES), campaign.content.commands_of(on, kept, line, records, stop)) }
+            if stop.is_asked() { fail Unmade.Stopped }
             orders
         }
         .Err(why) => {

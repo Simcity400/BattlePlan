@@ -53,7 +53,7 @@ pub struct CountryPlaces { pub country: u32, pub from: Vec<(i32, Result<u32, str
 pub struct Commands { sessions: Vec<TimedOrders>, places: Vec<CountryPlaces>, covered: Vec<(i32, i32)>, recorded: bool, refused: Option<str> }
 /// A session, and by the place of a span what had passed before it: ticks without the pauses, ticks in all, spans that were not whole, and
 /// breaks between two spans. `controls`: whether the speed is known in all of them.
-priv struct TimedOrders { of: SessionOrders, playing: Vec<uint.U128>, present: Vec<uint.U128>, faults: Vec<u32>, breaks: Vec<u32>, controls: bool }
+struct TimedOrders { of: SessionOrders, playing: Vec<uint.U128>, present: Vec<uint.U128>, faults: Vec<u32>, breaks: Vec<u32>, controls: bool }
 /// Said while nobody has read them.
 pub const NO_COMMANDS: str = "Player commands are read from a written recording's command packets, and none were given here"
 pub fn Commands.none(why: str) -> Commands { Commands { sessions: [], places: [], covered: [], recorded: false, refused: .Some(why.clone()) } }
@@ -132,9 +132,9 @@ pub fn Commands.covers(commands: Commands, hour: i32) -> bool {
 
 /// The spans of an hour in a session, by their places, `to` not included.
 @derive(Copy)
-priv struct HourSpans { from: u64, to: u64, begins: u64, ends: u64, is_unknown: bool }
-priv fn TimedOrders.contains(session: TimedOrders, hour: i32) -> bool { session.of.hours.0 <= hour && hour <= session.of.hours.1 }
-priv fn TimedOrders.hour_spans(session: TimedOrders, hour: i32) -> Option<HourSpans> {
+struct HourSpans { from: u64, to: u64, begins: u64, ends: u64, is_unknown: bool }
+fn TimedOrders.contains(session: TimedOrders, hour: i32) -> bool { session.of.hours.0 <= hour && hour <= session.of.hours.1 }
+fn TimedOrders.hour_spans(session: TimedOrders, hour: i32) -> Option<HourSpans> {
     if !session.contains(hour) || session.of.frequency == 0 { return .None }
     let spans = session.of.spans.view_of()
     let from = spans.partition_point({ span => span.hour < hour })
@@ -142,12 +142,12 @@ priv fn TimedOrders.hour_spans(session: TimedOrders, hour: i32) -> Option<HourSp
     let to = from + spans[from..].partition_point({ span => span.hour <= hour })
     .Some(HourSpans { from, to, begins: spans[from].from, ends: spans[to - 1].to, is_unknown: holds_hour(session.of.unknown_hours, hour) })
 }
-priv fn holds_hour(hours: [i32], hour: i32) -> bool {
+fn holds_hour(hours: [i32], hour: i32) -> bool {
     let at = hours.partition_point({ own => own < hour })
     at < hours.len() && hours[at] == hour
 }
 /// The time from one tick to another within an hour, or nothing when the two do not meet it.
-priv fn TimedOrders.measured(session: TimedOrders, hour: HourSpans, begins: u64, ends: u64) -> Option<ClockTicks> {
+fn TimedOrders.measured(session: TimedOrders, hour: HourSpans, begins: u64, ends: u64) -> Option<ClockTicks> {
     if begins >= ends || ends <= hour.begins || begins >= hour.ends { return .None }
     let spans = session.of.spans.view_of()
     let own = spans[hour.from..hour.to]
@@ -166,7 +166,7 @@ priv fn TimedOrders.measured(session: TimedOrders, hour: HourSpans, begins: u64,
 /// Whether the spans are whole and follow each other.
 priv fn TimedOrders.is_whole(session: TimedOrders, from: u64, to: u64) -> bool { session.faults[to] == session.faults[from] && session.breaks[to] == session.breaks[from + 1] }
 /// Where a country's number stands at an hour, or why nowhere.
-priv fn Commands.placed(commands: Commands, country: u32, hour: i32) -> Result<u32, str> {
+fn Commands.placed(commands: Commands, country: u32, hour: i32) -> Result<u32, str> {
     let at = commands.places.view_of().partition_point({ place => place.country < country })
     if at == commands.places.len() || commands.places[at].country != country { return .Err(NO_LINKS) }
     let from = commands.places[at].from.view_of()
@@ -174,7 +174,7 @@ priv fn Commands.placed(commands: Commands, country: u32, hour: i32) -> Result<u
     if count == 0 { .Err(NO_LINKS) } else { from[count - 1].1.clone() }
 }
 priv const NO_LINKS: str = "Countries were not recorded at this hour"
-priv fn Commands.actor_country(commands: Commands, country: u32, tag: Option<str>, hour: i32) -> ActorCountry {
+fn Commands.actor_country(commands: Commands, country: u32, tag: Option<str>, hour: i32) -> ActorCountry {
     if country == 0 { return if tag is .Some(_) { .Unplaced { country: 0, tag: tag.clone(), why: "This order names no country" } } else { .Observer } }
     match commands.placed(country, hour) {
         .Ok(slot) => .Placed { slot, tag: tag.clone() }
@@ -182,11 +182,11 @@ priv fn Commands.actor_country(commands: Commands, country: u32, tag: Option<str
     }
 }
 /// What a player gave as orders in an hour, and whether some may be missing.
-priv fn Observation.counts_at(seen: Observation, hour: i32) -> (OrderCounts, bool) {
+fn Observation.counts_at(seen: Observation, hour: i32) -> (OrderCounts, bool) {
     let at = seen.counts.view_of().partition_point({ entry => entry.hour < hour })
     if at < seen.counts.len() && seen.counts[at].hour == hour { (seen.counts[at].counts, seen.counts[at].incomplete) } else { (NO_ORDERS, false) }
 }
-priv const NO_ORDERS: OrderCounts = OrderCounts { orders: 0, paused: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0 }
+const NO_ORDERS: OrderCounts = OrderCounts { orders: 0, paused: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0 }
 
 // Each of these is a search in the lists of the sessions at the hour, and as much more as it gives back.
 pub fn Commands.clock(commands: Commands, hour: i32) -> Vec<ClockReading> {
@@ -294,7 +294,7 @@ priv fn put_player(mut players: Vec<CountryPlayer>, id: str, seen: Observation) 
     if at < players.len() && players[at].player_id == id { players[at] = player } else { players.insert(at, player) catch { _ => assert false } }
 }
 /// The time that at least one of several was there. Those who overlap count once.
-priv fn TimedOrders.time_of(session: TimedOrders, hour: HourSpans, times: [(u64, u64)]) -> Option<ClockTicks> {
+fn TimedOrders.time_of(session: TimedOrders, hour: HourSpans, times: [(u64, u64)]) -> Option<ClockTicks> {
     let sorted = times.to_vec()
     sorted.sort()
     let together: Vec<(u64, u64)> = []

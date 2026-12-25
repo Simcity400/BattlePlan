@@ -117,9 +117,10 @@ priv fn note_hour(mut hours: Vec<(i32, i32)>, hour: i32) {
 }
 
 /// The orders of a line on their way. `country_at`, `player_at`: the place of a lane, by slot and by slot and player. `player_of`: the place of
-/// a player among the names. `unplaced_at`: the last entry of a country without a slot.
-priv struct Making { played: Played, country_at: Map<u32, u32>, player_at: Map<(u32, u32), u32>, player_of: Map<str, u32>, unplaced_at: Map<u32, u32> }
-priv fn Making.new() -> Making { Making { played: Played.nothing(.None, true), country_at: Map.new(), player_at: Map.new(), player_of: Map.new(), unplaced_at: Map.new() } }
+/// a player among the names. `unplaced_at`: the last entry of a country without a slot. `known`: the places in
+/// `known_as` of what was seen already.
+priv struct Making { played: Played, country_at: Map<u32, u32>, player_at: Map<(u32, u32), u32>, player_of: Map<str, u32>, unplaced_at: Map<u32, u32>, known: Map<(u64, u64, u64), u32>, known_as: Vec<KnownAs> }
+priv fn Making.new() -> Making { Making { played: Played.nothing(.None, true), country_at: Map.new(), player_at: Map.new(), player_of: Map.new(), unplaced_at: Map.new(), known: Map.new(), known_as: [] } }
 priv fn Making.done(move made: Making) -> Played {
     let Making { played, .. } = move made
     played.countries.sort_by_key { lane => lane.slot }
@@ -197,36 +198,92 @@ priv fn side_of(change: facts.shared.ClockChangeHour) -> ChangeSide {
     }
 }
 
+/// A country in an hour, while its players are gone through. `key`: 0 and its slot, or 1 and its number where it has none. `own`: its time in the
+/// running session while one of its players was there, `first` and `more`: from when until when each of them was. Those who overlap count once.
+priv struct CountryHere { key: (u32, u32), counts: facts.shared.OrderCounts, is_incomplete: bool, is_pause_unknown: bool, times: Vec<facts.shared.ClockTicks>, own: Option<facts.shared.ClockTicks>, first: (u64, u64), more: Vec<(u64, u64)>, why: str }
+/// What a player is known by for as long as nothing is seen anew of them: their place among the names and what they are called.
+priv struct KnownAs { player: u32, name: str }
+
 /// Everybody who gave orders or was there in an hour, by country and by player.
+///
+/// This is the inner loop of all orders: some 20 players in each of 60,000 hours. So nothing of a player is spelled or copied here that was
+/// known an hour ago.
 priv fn Making.take_orders(mut made: Making, commands: facts.shared.Commands, hour: i32) {
-    for country in commands.countries(hour, false) {
-        match country.country {
-            .Observer => {}
-            .Unplaced { country: id, why, .. } => made.note_unplaced(id, hour, why)
-            .Placed { slot, .. } => {
-                if !made.country_at.contains(slot) {
-                    made.country_at.insert(slot, made.played.countries.len().to_u32())
-                    made.played.countries.push(Lane { slot, player: 0, stays: [] })
+    let here: Vec<CountryHere> = []
+    let order: u32 = 0
+    for at in 0..commands.sessions.len() {
+        let session: view facts.shared.TimedOrders = commands.sessions[at]
+        if !session.contains(hour) { continue }
+        let spans = session.hour_spans(hour)
+        let is_pause_unknown = facts.shared.holds_hour(session.of.paused_unknown_hours, hour)
+        for who in 0..session.of.actors.len() {
+            let actor: view facts.shared.ActorTimeline = session.of.actors[who]
+            for sight in 0..actor.observations.len() {
+                let seen: view facts.shared.Observation = actor.observations[sight]
+                let time: Option<facts.shared.ClockTicks> = if spans is .Some(own) { session.measured(own, seen.at, seen.end) } else { .None }
+                let (counts, is_incomplete) = seen.counts_at(hour)
+                if time is .None && counts == facts.shared.NO_ORDERS && !is_incomplete { continue }
+                order += 1
+                let slot: Option<u32> = if seen.country == 0 { .None } else { (commands.placed(seen.country, hour)).ok() }
+                let key: (u32, u32) = (if slot is .Some(_) { 0 } else { 1 }, slot ?? seen.country)
+                if slot is .None && commands.actor_country(seen.country, seen.tag, hour) is .Observer { continue }
+                let place = here.find_index({ own => own.key == key }) ?? here.len()
+                if place == here.len() {
+                    let why: str = if slot is .Some(_) { "" } else { why_unplaced(commands.actor_country(seen.country, seen.tag, hour)) }
+                    here.push(CountryHere { key, counts: facts.shared.NO_ORDERS, is_incomplete: false, is_pause_unknown: false, times: [], own: .None, first: (0, 0), more: [], why })
                 }
-                let at = (made.country_at.get_cloned(slot) ?? 0).to_u64()
-                add_stay(mut made.played.countries[at].stays, made.played.breaks, made.played.frequency, Did { hour, order: 0, counts: country.counts, is_incomplete: country.counts_incomplete, is_pause_unknown: country.pause_unknown }, country.times)
+                here[place].counts = here[place].counts.and(counts)
+                if is_incomplete { here[place].is_incomplete = true }
+                if time is .Some(own) {
+                    if here[place].own is .None {
+                        here[place].own = .Some(own)
+                        here[place].first = (seen.at, seen.end)
+                    } else { here[place].more.push((seen.at, seen.end)) }
+                }
+                let .Some(country) = slot else { continue }
+                let player = made.player((at, who, sight), actor.player_id, seen, hour)
+                if !made.player_at.contains((country, player)) {
+                    made.player_at.insert((country, player), made.played.players.len().to_u32())
+                    made.played.players.push(Lane { slot: country, player, stays: [] })
+                }
+                let lane = (made.player_at.get_cloned((country, player)) ?? 0).to_u64()
+                let did = Did { hour, order, counts, is_incomplete, is_pause_unknown: time is .Some(_) && is_pause_unknown }
+                if time is .Some(own) { add_stay(mut made.played.players[lane].stays, made.played.breaks, made.played.frequency, did, [own]) } else { add_stay(mut made.played.players[lane].stays, made.played.breaks, made.played.frequency, did, []) }
             }
         }
-    }
-    let order: u32 = 0
-    for actor in commands.actors(hour) {
-        order += 1
-        let .Placed { slot, .. } = actor.country else { continue }
-        let player = made.player(actor, hour)
-        if !made.player_at.contains((slot, player)) {
-            made.player_at.insert((slot, player), made.played.players.len().to_u32())
-            made.played.players.push(Lane { slot, player, stays: [] })
+        let .Some(own_spans) = spans else { continue }
+        for country in mut here {
+            let .Some(alone) = country.own else { continue }
+            let time: Option<facts.shared.ClockTicks> = .Some(alone)
+            if !country.more.is_empty() {
+                let together: Vec<(u64, u64)> = [country.first]
+                together.append_copy(country.more)
+                time = session.time_of(own_spans, together)
+            }
+            if time is .Some(ticks) {
+                country.times.push(ticks)
+                if is_pause_unknown { country.is_pause_unknown = true }
+            }
+            country.own = .None
+            country.more.clear()
         }
-        let at = (made.player_at.get_cloned((slot, player)) ?? 0).to_u64()
-        let times: Vec<facts.shared.ClockTicks> = if actor.time is .Some(own) { [own] } else { [] }
-        add_stay(mut made.played.players[at].stays, made.played.breaks, made.played.frequency, Did { hour, order, counts: actor.counts, is_incomplete: actor.counts_incomplete, is_pause_unknown: actor.pause_unknown }, times)
+    }
+    here.sort_by_key { own => own.key }
+    for country in here {
+        let (kind, number) = country.key
+        if kind == 1 {
+            made.note_unplaced(number, hour, country.why)
+            continue
+        }
+        if !made.country_at.contains(number) {
+            made.country_at.insert(number, made.played.countries.len().to_u32())
+            made.played.countries.push(Lane { slot: number, player: 0, stays: [] })
+        }
+        let at = (made.country_at.get_cloned(number) ?? 0).to_u64()
+        add_stay(mut made.played.countries[at].stays, made.played.breaks, made.played.frequency, Did { hour, order: 0, counts: country.counts, is_incomplete: country.is_incomplete, is_pause_unknown: country.is_pause_unknown }, country.times)
     }
 }
+priv fn why_unplaced(country: facts.shared.ActorCountry) -> str { if country is .Unplaced { why, .. } { why.clone() } else { "" } }
 priv fn Making.note_unplaced(mut made: Making, country: u32, hour: i32, why: str) {
     if made.unplaced_at.get_cloned(country) is .Some(place) {
         let at = place.to_u64()
@@ -235,20 +292,26 @@ priv fn Making.note_unplaced(mut made: Making, country: u32, hour: i32, why: str
     made.unplaced_at.insert(country, made.played.unplaced.len().to_u32())
     made.played.unplaced.push(Unplaced { country, first: hour, last: hour, why: why.clone() })
 }
-/// The place of a player among the names. One without a name is known by the game's number for it.
-priv fn Making.player(mut made: Making, actor: facts.shared.ActorHour, hour: i32) -> u32 {
-    let key: str = if actor.name is .Set(_) { "id ${actor.player_id}" } else { "key ${actor.player}" }
-    let name = actor.name.label(actor.player)
-    let .Some(place) = made.player_of.get_cloned(key) else {
-        let own = made.played.names.len().to_u32()
-        made.player_of.insert(key, own)
-        made.played.names.push([NameFrom { hour, name }])
-        return own
+/// The place of a player among the names. One without a name is known by the game's number for it. `sight`: which session, player and sighting.
+priv fn Making.player(mut made: Making, sight: (u64, u64, u64), id: str, seen: facts.shared.Observation, hour: i32) -> u32 {
+    if !made.known.contains(sight) {
+        let key: str = if seen.name is .Set(_) { "id $id" } else { "key ${seen.player}" }
+        let place = made.player_of.get_cloned(key) ?? made.played.names.len().to_u32()
+        if place.to_u64() == made.played.names.len() {
+            made.player_of.insert(key, place)
+            made.played.names.push([])
+        }
+        made.known.insert(sight, made.known_as.len().to_u32())
+        made.known_as.push(KnownAs { player: place, name: seen.name.label(seen.player) })
     }
-    let at = place.to_u64()
+    let known: view KnownAs = made.known_as[(made.known.get_cloned(sight) ?? 0).to_u64()]
+    let (player, at) = (known.player, known.player.to_u64())
     let count = made.played.names[at].len()
-    if made.played.names[at][count - 1].name != name { made.played.names[at].push(NameFrom { hour, name }) }
-    place
+    if count == 0 || made.played.names[at][count - 1].name != known.name {
+        let name = known.name.clone()
+        made.played.names[at].push(NameFrom { hour, name })
+    }
+    player
 }
 /// What somebody did in an hour.
 @derive(Copy)
