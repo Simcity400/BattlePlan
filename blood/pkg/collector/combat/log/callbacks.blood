@@ -1,6 +1,7 @@
 /// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
 ///
-/// `log_template` is a tap in the middle of the function that `log_result` stands around (0xd3b290, 1079 bytes), so it only ever comes inside of that one.
+/// `log_template` is a tap in the middle of the function that `log_result` stands around (0xd3b290, 1079 bytes), so it only ever comes inside of that one. It is LOOKS and not INSIDE all the same: it marks nothing, `log_result`
+/// holds the gate for it, and a thread that was already in the function when the hooks were placed would end the recording with INSIDE.
 namespace collector.combat.log
 
 priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the combat log came before the game was located") }

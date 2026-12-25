@@ -8,7 +8,7 @@ HOOK(log_enemy, combat_log_history, NO_MARKS, WRITES, AFTER, 0xd39440, u64, 2, (
 HOOK(log_recovered, combat_log_history, NO_MARKS, WRITES, AFTER, 0xd3a140, u64, 2, (u64, u64))
 HOOK(log_manpower, combat_log_history, NO_MARKS, WRITES, AFTER, 0xd3a3f0, u64, 3, (u64, u64, u64))
 HOOK(log_result, combat_log_history, NO_MARKS, WRITES, AFTER, 0xd3b290, u64, 4, (u64, u64, u64, u64))
-TAP(log_template, combat_log_history, NO_MARKS, INSIDE, NOTICE, 0xd3b44c)
+TAP(log_template, combat_log_history, NO_MARKS, LOOKS, NOTICE, 0xd3b44c)
 HOOK(log_group_pruned, combat_log_history, NO_MARKS, WRITES, BOTH, 0xd3aae0, u64, 1, (u64))
 HOOK(log_group_destroyed, combat_log_history, NO_MARKS, WRITES, BEFORE, 0xd38570, u64, 1, (u64))
 HOOK(log_battle_allocated, combat_log_history, NO_MARKS, WRITES, BOTH, 0xd394e0, u64, 1, (u64))
