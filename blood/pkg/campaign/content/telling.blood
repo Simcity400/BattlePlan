@@ -40,8 +40,8 @@ fn Told.keep(mut all: Told, key: str, held: record.hour.Held, answer: Result<str
 struct KeptTelling { worlds: Vec<Standing>, told: Told, expander: script.texts.Expander, waiting: std.BTreeMap<(u32, i32), Vec<Waiting>>, has_told: bool, going_on: Option<script.texts.Names> }
 struct Waiting { at: record.file.RunHour, floor: i32, name: str, asked: Asked, key: str, text: str }
 
-/// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hour that
-/// it was told for. One for each campaign and task; it needs no telling when the content grows.
+/// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hours that
+/// it holds for. One for each campaign and task; it needs no telling when the content grows.
 ///
 /// It reads no world itself: a world is read by many threads, and `Recorded` lends what one task holds. A text whose world is not there is
 /// noted; whoever asked reads the worlds that are wanted and asks again (`facts.kit.bring_worlds`, which `facts.all` calls wherever it
@@ -207,8 +207,7 @@ fn Content.bring(own: Content, telling: Telling, on: record.file.Recording, kept
     telling.kept.with { mut own_kept => own_kept.told.is_held = false }
 }
 
-/// What the game would show at the hour of this world. It counts for this hour alone until the names of an hour (S2) and the triggers (S1) say
-/// which tables they looked at: right, but told anew for each hour.
+/// What the game would show at the hour of this world. It counts for all hours around it in which no table changes that was looked at on the way.
 priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, means: Means, standing: u64, asking: Waiting) -> Stood {
     let (asked, key, text) = (asking.asked.clone(), asking.key.clone(), asking.text.clone())
     let choices: content.script.scripted_keys.ScriptedKey = content.script.scripted_keys.ScriptedKey { cases: [] }
@@ -222,10 +221,11 @@ priv fn KeptTelling.answer(mut kept: KeptTelling, own: Content, means: Means, st
     let missing = kept.worlds[standing].world.learn(means.roles)
     if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
     let code = script.triggers.Code.new(.Caller)
+    kept.worlds[standing].world.begin_looks()
     let given = script.triggers.Given { world: kept.worlds[standing].world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
     let told = script.texts.Texts { given, content: means.scripts.texts, names: kept.worlds[standing].names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None }
     let answer: Result<str, str> = match (try shown_as(told, mut kept.expander, asked, key, text, choices)) { .Ok(shown) => .Ok(shown.clone()), .Err(refused) => .Err(refused.why.clone()) }
-    Stood { answer, held: if missing.is_empty() { record.hour.Held.at(kept.worlds[standing].at.hour) } else { record.hour.Held.NEVER } }
+    Stood { answer, held: if missing.is_empty() { kept.worlds[standing].world.holds_for() } else { record.hour.Held.NEVER } }
 }
 /// How far two hours are apart; another run is farther than any hour.
 priv fn apart(one: record.file.RunHour, other: record.file.RunHour) -> u64 { (one.hour.to_i64() - other.hour.to_i64()).unsigned_abs() + if one.run == other.run { 0 } else { 1u64 << 40 } }

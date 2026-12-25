@@ -2,15 +2,18 @@
 namespace script.triggers
 
 fn World.character_at(world: World, mut notes: Notes, id: u32) -> Option<u64> fails { Failure } {
+    world.look_at(.Characters)
     world.whole(mut notes, .Characters)?
     let at = at_number(world.rows.characters, id)
     if at is .None && id != 0 { let _ = notes.lost_reference(.Characters, .Some(.Character(id))) }
     at
 }
 pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { world } fails { Failure } {
+    world.look_at(.Characters)
     if world.character_at(mut notes, id)? is .Some(at) { .Some(world.rows.characters[at]) } else { .None }
 }
 fn World.leader_at(world: World, mut notes: Notes, reference: u64) -> Option<u64> fails { Failure } {
+    world.look_at(.UnitLeaders)
     world.whole(mut notes, .UnitLeaders)?
     let at = at_key(world.rows.unit_leaders, uint.U128.from_u64(reference))
     if at is .None && reference != 0 { let _ = notes.lost_reference(.UnitLeaders, .None) }
@@ -18,18 +21,21 @@ fn World.leader_at(world: World, mut notes: Notes, reference: u64) -> Option<u64
 }
 /// A commander, by his full reference.
 pub fn World.unit_leader(world: World, mut notes: Notes, reference: u64) -> Option<view record.tables.domains.intelligence.UnitLeaderRow> from { world } fails { Failure } {
+    world.look_at(.UnitLeaders)
     if world.leader_at(mut notes, reference)? is .Some(at) { .Some(world.rows.unit_leaders[at]) } else { .None }
 }
 /// The character that the commander is.
 fn World.character_of_leader(world: World, mut notes: Notes, reference: u64, why: str) -> u32 fails { Failure } {
+    world.look_at(.UnitLeaders)
     if world.leader_at(mut notes, reference)? is .Some(at) { world.rows.unit_leaders[at].character_id } else { fail notes.refuse(why) }
 }
 
 /// The tables that tell who a character is have to be whole, in the words of that lookup.
 priv fn World.whole_people(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
-    if world.rows.state(table).refusal(table, world.hour()) is .Some(why) { fail notes.input(table, "", .None, "${table.words()} is not complete this hour: $why") }
+    if world.refusal(table) is .Some(why) { fail notes.input(table, "", .None, "${table.words()} is not complete this hour: $why") }
 }
 priv fn World.person(world: World, mut notes: Notes, character: u32) -> u64 fails { Failure } {
+    world.look_at(.Characters)
     world.whole_people(mut notes, .Characters)?
     if at_number(world.rows.characters, character) is .Some(at) { at } else { fail notes.input(.Characters, "", .Some(.Character(character)), "character $character has no Characters row") }
 }
@@ -38,6 +44,7 @@ priv fn World.person(world: World, mut notes: Notes, character: u32) -> u64 fail
 @derive(Copy)
 priv enum Commander { Direct(u64), Referenced(u64) }
 priv fn World.commander_of(world: World, mut notes: Notes, character: u32) -> Option<Commander> fails { Failure } {
+    world.look_at(.CharacterOperatives)
     world.whole_people(mut notes, .UnitLeaders)?
     let found: Vec<u64> = []
     world.commanders().each_of(character, { at =>
@@ -56,6 +63,9 @@ fn World.canonical(world: World, mut notes: Notes, raw: u32) -> u32 fails { Fail
 }
 /// Whether the character serves the country.
 fn World.character_tag(world: World, mut notes: Notes, character: u32, tagged: u32) -> bool fails { Failure } {
+    world.look_at(.UnitLeaders)
+    world.look_at(.CharacterOperatives)
+    world.look_at(.Characters)
     let country = match world.commander_of(mut notes, character)? {
         .Some(.Direct(at)) => world.rows.unit_leaders[at].owner
         .Some(.Referenced(at)) => world.rows.character_operatives[at].owner
@@ -65,6 +75,8 @@ fn World.character_tag(world: World, mut notes: Notes, character: u32, tagged: u
     world.canonical(mut notes, country)? == tagged
 }
 fn World.character_skill(world: World, mut notes: Notes, character: u32) -> i32 fails { Failure } {
+    world.look_at(.UnitLeaders)
+    world.look_at(.CharacterOperatives)
     match world.commander_of(mut notes, character)? {
         .None => 0
         .Some(.Direct(at)) => {
@@ -81,6 +93,8 @@ fn World.character_skill(world: World, mut notes: Notes, character: u32) -> i32 
 }
 /// Whether the character no longer serves: his country has retired one with his name.
 fn World.character_retired(world: World, mut notes: Notes, character: u32) -> bool fails { Failure } {
+    world.look_at(.Characters)
+    world.look_at(.CountryRetiredCharacters)
     let own = world.rows.characters[world.person(mut notes, character)?]
     if own.country.to_i32() <= 0 { return true }
     let country = world.canonical(mut notes, own.country)?
@@ -98,6 +112,9 @@ fn Facts.trait_names(facts: Facts, mut notes: Notes) fails { Failure } { if fact
 
 /// Whether the character has the trait.
 fn World.character_has_trait(world: World, facts: Facts, mut notes: Notes, character: u32, operand: [u8]) -> bool fails { Failure } {
+    world.look_at(.UnitLeaders)
+    world.look_at(.CharacterOperatives)
+    world.look_at(.UnitLeaderTraits)
     facts.trait_names(mut notes)?
     let commander = world.commander_of(mut notes, character)?
     let category: i32 = match commander { .Some(.Direct(at)) => world.rows.unit_leaders[at].category, .Some(.Referenced(at)) => world.rows.character_operatives[at].category, .None => 0 }
@@ -135,6 +152,7 @@ priv fn first_leader_trait(traits: content.military.leader_traits.LeaderTraits, 
 }
 
 priv fn World.role_has_trait(world: World, facts: Facts, mut notes: Notes, character: u32, operand: [u8]) -> bool fails { Failure } {
+    world.look_at(.CharacterRoleTraits)
     let traits = facts.traits.of(mut notes)?
     let shown = lossy(operand)
     world.whole_people(mut notes, .CharacterRoleTraits)?
@@ -149,7 +167,10 @@ priv fn World.role_has_trait(world: World, facts: Facts, mut notes: Notes, chara
     false
 }
 /// The rows of all roles of a character.
-priv fn role_rows(world: World, character: u32) -> (u64, u64) { rows_of(world.rows.character_role_traits, character, { row => row.character }) }
+priv fn role_rows(world: World, character: u32) -> (u64, u64) {
+    world.look_at(.CharacterRoleTraits)
+    rows_of(world.rows.character_role_traits, character, { row => row.character })
+}
 
 @derive(Copy, Eq)
 enum RoleKinds { All, SkipScientists }
@@ -182,6 +203,8 @@ pub struct PartyLeaders { pub party: u32, pub ruling: bool, pub leaders: Vec<Par
 
 /// The parties of a country with their leaders, by the number of the ideology.
 pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<PartyLeaders> fails { Failure } {
+    world.look_at(.PoliticalParties)
+    world.look_at(.PartyLeaders)
     world.whole(mut notes, .PoliticalParties)?
     if world.note_stray(mut notes, .PoliticalParties) is .Some(_) { fail world.unlinked(mut notes, "political parties") }
     let parties: Vec<PartyLeaders> = []
@@ -210,6 +233,7 @@ pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<Par
 }
 /// Whoever is in the country's service, in the order of its list.
 pub fn World.country_characters(world: World, mut notes: Notes, slot: u32) -> Vec<Option<u32>> fails { Failure } {
+    world.look_at(.CountryCharacters)
     world.whole(mut notes, .CountryCharacters)?
     if world.note_stray(mut notes, .CountryCharacters) is .Some(_) { fail world.unlinked(mut notes, "country characters") }
     let out: Vec<Option<u32>> = []
@@ -222,6 +246,8 @@ pub fn World.country_characters(world: World, mut notes: Notes, slot: u32) -> Ve
 
 /// Whether the country's leader has the trait.
 fn World.leader_has_trait(world: World, facts: Facts, mut notes: Notes, slot: u32, name: str) -> bool fails { Failure } {
+    world.look_at(.CountryLeaderRoles)
+    world.look_at(.CharacterRoleTraits)
     if facts.traits.why is .Some(why) { fail notes.refuse(why).within("the country-leader traits are unavailable") }
     let traits = facts.traits.of(mut notes)?
     let known = first_leader_trait(traits.leaders, name) catch { content.Refused { why } => fail notes.refuse("which country-leader trait definition the lookup finds for $name is unknown: $why") }
@@ -247,6 +273,7 @@ fn World.leader_has_trait(world: World, facts: Facts, mut notes: Notes, slot: u3
 
 /// The country's scientists, in the order of its list.
 fn World.country_scientists(world: World, mut notes: Notes, slot: u32) -> Vec<u32> fails { Failure } {
+    world.look_at(.Scientists)
     world.whole(mut notes, .Scientists)?
     let rostered: Vec<(u32, u32)> = []
     for row in world.rows.scientists { if world.slot_in(mut notes, row.country, "scientists")? == slot { rostered.push((row.ordinal, row.character)) } }
@@ -255,6 +282,8 @@ fn World.country_scientists(world: World, mut notes: Notes, slot: u32) -> Vec<u3
 }
 /// The scientist's row; none if the character is known not to be one.
 priv fn World.scientist_at(world: World, mut notes: Notes, character: u32) -> Option<u64> fails { Failure } {
+    world.look_at(.Scientists)
+    world.look_at(.CountryCharacters)
     world.whole(mut notes, .Scientists)?
     if at_number(world.rows.scientists, character) is .Some(at) { return .Some(at) }
     world.whole(mut notes, .CountryCharacters)?
@@ -262,10 +291,13 @@ priv fn World.scientist_at(world: World, mut notes: Notes, character: u32) -> Op
     fail notes.refuse("character $character is in no recorded roster, so whether it holds a scientist role is not recorded")
 }
 fn World.scientist_active(world: World, mut notes: Notes, character: u32) -> Option<u8> fails { Failure } {
+    world.look_at(.Scientists)
     let .Some(at) = world.scientist_at(mut notes, character)? else { return .None }
     .Some(notes.captured(world.rows.scientists[at].active, .Scientists, "active", .Some(.Character(character)))?)
 }
 fn World.scientist_level(world: World, mut notes: Notes, character: u32, specialization: u32) -> Option<i32> fails { Failure } {
+    world.look_at(.ScientistSkills)
+    world.look_at(.Scientists)
     let .Some(at) = world.scientist_at(mut notes, character)? else { return .None }
     world.whole(mut notes, .ScientistSkills)?
     let (r#from, until) = rows_of(world.rows.scientist_skills, character, { row => row.character })

@@ -161,7 +161,10 @@ fn Rows.after(move before: Rows, mut marks: Marks, on: record.file.Recording, ke
     }
     for short in cut_short { rows.take_cut_short(on, kept, run, at, part_of_table(TABLES[short])) }
     if rows.is_complete(.StateResistance) {
-        match (try marks.last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
+        match (try marks.last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => {
+            rows.set_state(.StateResistance, .Unavailable { reason: refused.text() })
+            rows.held[place_of(.StateResistance)] = record.hour.Held.at(at.hour)
+        } }
     }
     same.members = same.holds([.Provinces]) || same_members(before.provinces, rows.provinces)
     (rows, same)

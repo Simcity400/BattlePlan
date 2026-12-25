@@ -2,6 +2,8 @@
 namespace script.triggers
 
 pub fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
+    world.look_at(.ReservedCountryNaming)
+    world.look_at(.FactionMembers)
     if slot == 0 {
         world.whole(mut notes, .ReservedCountryNaming)?
         if world.rows.reserved_country_naming.len() != 1 { fail notes.refuse("reserved country naming does not hold one reserved country") }
@@ -30,11 +32,13 @@ pub fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fail
 }
 /// Whether a war that goes on has the one country first and the other second.
 priv fn World.fights(world: World, first: u32, second: u32) -> bool {
+    world.look_at(.WarRelations)
     let rows = world.rows.war_relations.view_of()
     for one in world.numbers_of(first) { for other in world.numbers_of(second) { if at_key(rows, pair(one, other)) is .Some(at) && content.tables.ongoing(rows[at].start_hour, rows[at].end_hour, world.hour()) { return true } } }
     false
 }
 pub fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
+    world.look_at(.Subjects)
     world.whole(mut notes, .Subjects)?
     let numbers = world.numbers_of(subject)
     let found: Option<u32> = .None
@@ -44,14 +48,15 @@ pub fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u3
 
 /// The number of the tag that the country has or once had.
 fn World.original_reference(world: World, mut notes: Notes, slot: u32) -> i32 fails { Failure } {
+    world.look_at(.CountryAppearance)
     if slot == 0 { return world.reserved_original(mut notes)? }
     let .Some(place) = world.country_at(slot) else {
-        let scope: Option<content.tables.Store> = if world.rows.is_complete(.Countries) { .Some(.Country(slot)) } else { .None }
+        let scope: Option<content.tables.Store> = if world.is_complete(.Countries) { .Some(.Country(slot)) } else { .None }
         fail notes.input(.Countries, "", scope, "country slot $slot has no Countries row")
     }
     let own = world.country_row(place).id
     let .Some(at) = at_number(world.rows.country_appearance, own) else {
-        let scope: Option<content.tables.Store> = if world.rows.is_complete(.CountryAppearance) { .Some(.Country(slot)) } else { .None }
+        let scope: Option<content.tables.Store> = if world.is_complete(.CountryAppearance) { .Some(.Country(slot)) } else { .None }
         fail notes.input(.CountryAppearance, "", scope, "country slot $slot has no country appearance row")
     }
     let raw = match world.rows.country_appearance[at].original_tag_reference {
@@ -69,6 +74,7 @@ fn World.same_tag(world: World, mut notes: Notes, a: i32, b: i32) -> bool fails 
 }
 
 fn World.has_focus(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.CompletedFocuses)
     world.whole(mut notes, .CompletedFocuses)?
     let rows = world.rows.completed_focuses.view_of()
     let stray = world.note_stray(mut notes, .CompletedFocuses)
@@ -81,6 +87,8 @@ fn World.has_focus(world: World, mut notes: Notes, slot: u32, name: [u8]) -> boo
 }
 
 fn World.has_tech(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.TechnologyDefinitions)
+    world.look_at(.ResearchTechnologies)
     world.whole(mut notes, .TechnologyDefinitions)?
     world.whole(mut notes, .ResearchTechnologies)?
     let known = world.rows.technology_definitions.view_of()
@@ -107,11 +115,13 @@ fn World.has_tech(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool
 }
 /// Whether the country has a row for the technology.
 pub fn World.research_status(world: World, mut notes: Notes, slot: u32, database_index: i32) -> bool fails { Failure } {
+    world.look_at(.ResearchTechnologies)
     world.whole(mut notes, .ResearchTechnologies)?
     for raw in world.numbers_of(slot) { if world.rows.research_technologies.place(raw, database_index) is .Some(_) { return true } }
     false
 }
 fn World.completed_project(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.Projects)
     let .Some(token) = world.token_of(mut notes, name)? else { return false }
     world.whole(mut notes, .Projects)?
     let rows = world.rows.projects.view_of()
@@ -124,6 +134,7 @@ fn World.completed_project(world: World, mut notes: Notes, slot: u32, name: [u8]
 }
 
 fn World.government(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {
+    world.look_at(.PoliticalParties)
     let _ = world.ideologies(mut notes)?
     let rows = world.rows.political_parties.view_of()
     let found: Option<u32> = .None
@@ -135,12 +146,14 @@ fn World.government(world: World, mut notes: Notes, slot: u32) -> Option<u32> fa
 }
 /// The ideology of this name: its number, and how the recording writes it.
 pub fn World.named_ideology(world: World, mut notes: Notes, token: [u8]) -> (u32, Vec<u8>) fails { Failure } {
+    world.look_at(.PoliticalParties)
     let parties = world.ideologies(mut notes)?
     world.note_strays(mut notes, .PoliticalParties)
     let .Some(at) = world.party_with(parties, { row => content.parser.same_word(row.token, token) }) else { fail notes.refuse("ideology ${lossy(token)} has no recorded native ID/token") }
     (world.rows.political_parties[at].id, world.rows.political_parties[at].token.clone())
 }
 fn World.ideology_name(world: World, mut notes: Notes, id: u32) -> Option<Vec<u8>> fails { Failure } {
+    world.look_at(.PoliticalParties)
     let parties = world.ideologies(mut notes)?
     world.note_strays(mut notes, .PoliticalParties)
     if world.party_with(parties, { row => row.id == id }) is .Some(at) { return .Some(world.rows.political_parties[at].token.clone()) }
@@ -148,12 +161,14 @@ fn World.ideology_name(world: World, mut notes: Notes, id: u32) -> Option<Vec<u8
     .None
 }
 priv fn World.ruling_row(world: World, mut notes: Notes, slot: u32) -> Option<Option<u32>> fails { Failure } {
+    world.look_at(.Politics)
     world.whole(mut notes, .Politics)?
     let found: Option<Option<u32>> = if world.politics_at(slot) is .Some(at) { .Some(world.rows.politics[at].ruling_party) } else { .None }
     world.found_in(mut notes, .Politics, found)?
 }
 /// The place of the country's row in Politics.
 priv fn World.politics_at(world: World, slot: u32) -> Option<u64> {
+    world.look_at(.Politics)
     let found: Option<u64> = .None
     for raw in world.numbers_of(slot) { if at_number(world.rows.politics, raw) is .Some(at) { found = .Some(at) } }
     found
@@ -165,6 +180,7 @@ fn World.ruling_party(world: World, mut notes: Notes, slot: u32) -> Option<u32> 
     fail notes.input(.Politics, "ruling_party", .Some(.Country(slot)), "Politics lacks country slot $slot").within(what)
 }
 fn World.scoped_ruling_ideology(world: World, mut notes: Notes, slot: u32) -> (u32, Vec<u8>) fails { Failure } {
+    world.look_at(.PoliticalParties)
     let .Some(.Some(id)) = world.ruling_row(mut notes, slot)? else { fail notes.refuse("Politics lacks ruling ideology") }
     let parties = world.ideologies(mut notes)?
     world.note_strays(mut notes, .PoliticalParties)
@@ -173,6 +189,7 @@ fn World.scoped_ruling_ideology(world: World, mut notes: Notes, slot: u32) -> (u
     (id, name)
 }
 fn World.has_elections(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } {
+    world.look_at(.Politics)
     world.whole(mut notes, .Politics)?
     let .Some(at) = world.found_in(mut notes, .Politics, world.politics_at(slot))? else { fail notes.refuse("Politics lacks country slot $slot") }
     match world.rows.politics[at].has_elections {
@@ -185,6 +202,7 @@ fn World.has_elections(world: World, mut notes: Notes, slot: u32) -> bool fails 
 @derive(Copy)
 struct Flag { value: i16, set_hour: i32, remaining_days: i16 }
 fn World.flag(world: World, mut notes: Notes, kind: u8, id: u32, name: [u8]) -> Option<Flag> fails { Failure } {
+    world.look_at(.ScriptFlags)
     let .Some(token) = world.token_of(mut notes, name)? else { return .None }
     world.whole(mut notes, .ScriptFlags)?
     let .Some(at) = at_key(world.rows.script_flags, of_kind(kind, id, token)) else { return .None }
@@ -193,6 +211,7 @@ fn World.flag(world: World, mut notes: Notes, kind: u8, id: u32, name: [u8]) -> 
 }
 
 fn World.has_country_modifier(world: World, mut notes: Notes, slot: u32, name: [u8], target: Option<Scope>) -> bool fails { Failure } {
+    world.look_at(.DynamicModifiers)
     world.whole(mut notes, .DynamicModifiers)?
     let rows = world.rows.dynamic_modifiers.view_of()
     let entries: Vec<(u32, i32)> = []
@@ -209,6 +228,7 @@ fn World.has_country_modifier(world: World, mut notes: Notes, slot: u32, name: [
     found?
 }
 fn World.has_state_modifier(world: World, mut notes: Notes, state: u32, name: [u8], target: Option<Scope>) -> bool fails { Failure } {
+    world.look_at(.StateDynamicModifiers)
     world.whole(mut notes, .StateDynamicModifiers)?
     let rows = world.rows.state_dynamic_modifiers.view_of()
     let (r#from, until) = rows_of(rows, state, { row => row.state })
@@ -238,6 +258,8 @@ priv fn World.modifier_matches(world: World, mut notes: Notes, entries: [(u32, i
 }
 
 pub fn World.building_level(world: World, mut notes: Notes, province: bool, location: u32, building: u32) -> Option<i16> fails { Failure } {
+    world.look_at(.ProvinceBuildings)
+    world.look_at(.StateBuildings)
     let rows = if province {
         world.whole(mut notes, .ProvinceBuildings)?
         world.rows.province_buildings.view_of()
@@ -250,17 +272,23 @@ pub fn World.building_level(world: World, mut notes: Notes, province: bool, loca
 
 /// The row of a country's own counts.
 fn World.counts_at(world: World, mut notes: Notes, slot: u32) -> u64 fails { Failure } {
+    world.look_at(.CountryCounterInputs)
     world.whole(mut notes, .CountryCounterInputs)?
     let raw = world.own_number(mut notes, slot)?
     if at_number(world.rows.country_counter_inputs, raw) is .Some(at) { at } else { fail notes.input(.CountryCounterInputs, "", .Some(.Country(slot)), "country $raw has no country counter inputs row") }
 }
-pub fn World.country_counter_inputs(world: World, mut notes: Notes, slot: u32) -> view record.tables.domains.presentation.CountryCounterInputRow from { world } fails { Failure } { world.rows.country_counter_inputs[world.counts_at(mut notes, slot)?] }
+pub fn World.country_counter_inputs(world: World, mut notes: Notes, slot: u32) -> view record.tables.domains.presentation.CountryCounterInputRow from { world } fails { Failure } {
+    world.look_at(.CountryCounterInputs)
+    world.rows.country_counter_inputs[world.counts_at(mut notes, slot)?]
+}
 fn World.owned_state_count(world: World, mut notes: Notes, slot: u32) -> i32 fails { Failure } {
+    world.look_at(.CountryCounterInputs)
     if slot == 0 { world.owned_states(mut notes, 0)? } else { world.rows.country_counter_inputs[world.counts_at(mut notes, slot)?].owned_state_count }
 }
 /// Whether the country has a state.
 pub fn World.exists(world: World, mut notes: Notes, slot: u32) -> bool fails { Failure } { world.owned_state_count(mut notes, slot)? > 0 }
 fn World.controlled_state_count(world: World, mut notes: Notes, slot: u32) -> i32 fails { Failure } {
+    world.look_at(.CountryCounterInputs)
     let raw = world.own_number(mut notes, slot)?
     world.whole(mut notes, .CountryCounterInputs)?
     if at_number(world.rows.country_counter_inputs, raw) is .Some(at) { world.rows.country_counter_inputs[at].controlled_state_count } else { fail notes.refuse("country $raw has no country counter inputs row") }
@@ -301,6 +329,8 @@ fn World.is_ally_with(world: World, mut notes: Notes, slot: u32, ally: Option<u3
 
 /// Whom the country fights, in the game's order where it is recorded.
 fn World.enemies(world: World, mut notes: Notes, slot: u32) -> Vec<u32> fails { Failure } {
+    world.look_at(.CountryWars)
+    world.look_at(.WarRelations)
     world.whole(mut notes, .CountryWars)?
     for row in world.rows.country_wars {
         if world.slot(mut notes, row.country) != .Some(slot) || row.enemies_read == 0 { continue }
@@ -320,6 +350,7 @@ fn World.enemies(world: World, mut notes: Notes, slot: u32) -> Vec<u32> fails { 
     out
 }
 priv fn World.civil_war_countries(world: World, mut notes: Notes, raw: u32) -> Vec<u32> fails { Failure } {
+    world.look_at(.CountryCivilWars)
     world.whole(mut notes, .CountryCivilWars)?
     let (r#from, until) = rows_of(world.rows.country_civil_wars, raw, { row => row.country })
     [row.target for row in world.rows.country_civil_wars[r#from..until]]
@@ -343,6 +374,8 @@ priv fn World.advisor_token(world: World, mut notes: Notes, name: [u8]) -> bool 
     world.places_called(.Advisors, name) is .Some(_)
 }
 fn World.has_idea(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.HiredAdvisors)
+    world.look_at(.FactionAdvisors)
     if !world.advisor_token(mut notes, name)? { return world.active_idea(mut notes, slot, name)? }
     world.whole(mut notes, .HiredAdvisors)?
     for row in world.rows.hired_advisors { if world.slot(mut notes, row.country) == .Some(slot) && row.idea.view_of() == name { return true } }
@@ -354,6 +387,7 @@ fn World.has_idea(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool
 }
 /// Reads the table in its order: a country that no link holds counts only if it stands before the idea.
 priv fn World.active_idea(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
+    world.look_at(.ActiveIdeas)
     world.whole(mut notes, .ActiveIdeas)?
     let rows = world.rows.active_ideas.view_of()
     let stray = world.note_stray(mut notes, .ActiveIdeas)
@@ -372,6 +406,7 @@ priv fn World.active_idea(world: World, mut notes: Notes, slot: u32, name: [u8])
 }
 
 fn World.opinion(world: World, mut notes: Notes, owner: u32, target: Option<u32>) -> i64 fails { Failure } {
+    world.look_at(.RelationOpinions)
     let slot = target ?? 0
     if slot == 0 { fail notes.refuse_token("opinion: country zero reads reserved relation slot zero, which relation opinions does not record") }
     let _ = world.own_number(mut notes, owner)?
@@ -386,6 +421,7 @@ fn World.opinion(world: World, mut notes: Notes, owner: u32, target: Option<u32>
 
 /// What the game computes for a country instead of storing it.
 fn World.builtin_variable(world: World, mut notes: Notes, store: content.tables.Store, name: [u8]) -> Option<i64> fails { Failure } {
+    world.look_at(.CountryFactories)
     let .Country(slot) = store else { return .None }
     if name == b"num_owned_states" { return .Some(world.owned_state_count(mut notes, slot)?.to_i64().wrapping_mul(ONE)) }
     if name == b"num_owned_controlled_states" { return .Some(world.owned_controlled_count(mut notes, slot)?.to_i64() * ONE) }
@@ -398,6 +434,7 @@ fn World.builtin_variable(world: World, mut notes: Notes, store: content.tables.
 }
 
 pub fn World.appearance(world: World, mut notes: Notes, slot: u32) -> view record.tables.domains.presentation.CountryAppearanceRow from { world } fails { Failure } {
+    world.look_at(.CountryAppearance)
     world.whole(mut notes, .CountryAppearance)?
     let found: Option<u64> = .None
     for raw in world.numbers_of(slot) { if at_number(world.rows.country_appearance, raw) is .Some(at) { found = .Some(at) } }
@@ -407,6 +444,7 @@ pub fn World.appearance(world: World, mut notes: Notes, slot: u32) -> view recor
 
 /// Bombs of the first kind, in the game's numbers.
 fn World.nukes(world: World, mut notes: Notes, slot: u32) -> i64 fails { Failure } {
+    world.look_at(.Nukes)
     world.whole(mut notes, .Nukes)?
     for row in world.rows.nukes {
         if row.nuke_type != 0 || world.slot(mut notes, row.country) != .Some(slot) { continue }
@@ -415,6 +453,7 @@ fn World.nukes(world: World, mut notes: Notes, slot: u32) -> i64 fails { Failure
     fail notes.refuse("country slot $slot has no Nukes row")
 }
 fn World.focus_tree(world: World, mut notes: Notes, raw: u32) -> Option<Vec<u8>> fails { Failure } {
+    world.look_at(.Focus)
     world.whole(mut notes, .Focus)?
     if at_number(world.rows.focus, raw) is .Some(at) { world.rows.focus[at].tree.clone() } else { fail notes.refuse("country $raw has no Focus row") }
 }

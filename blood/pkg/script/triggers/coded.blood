@@ -445,14 +445,17 @@ priv fn Evaluator.listed(mut e: Evaluator, given: Given, links: [u32], country: 
     result
 }
 priv fn Evaluator.cores_at(mut e: Evaluator, given: Given, state: u32) -> u64 fails { Failure } {
+    given.world.look_at(.StateCores)
     given.world.whole(mut e.notes, .StateCores)?
     if at_number(given.world.rows.state_cores, state) is .Some(at) { at } else { fail e.notes.refuse("state $state has no state cores row") }
 }
 priv fn Evaluator.is_core_of(mut e: Evaluator, given: Given, state: u32, country: Option<u32>) -> Eval fails { Failure } {
+    given.world.look_at(.StateCores)
     let at = e.cores_at(given, state)?
     e.listed(given, given.world.rows.state_cores[at].cores, country, "state cores")
 }
 priv fn Evaluator.is_claimed_by(mut e: Evaluator, given: Given, state: u32, country: Option<u32>) -> Eval fails { Failure } {
+    given.world.look_at(.StateCores)
     let at = e.cores_at(given, state)?
     match given.world.rows.state_cores[at].claims {
         .Value(claims) => e.listed(given, claims, country, "claims of state cores")
@@ -526,6 +529,7 @@ priv fn Evaluator.is_country_leader(mut e: Evaluator, given: Given, character: u
     false
 }
 priv fn Evaluator.has_ideology(mut e: Evaluator, given: Given, place: Place, character: u32) -> bool fails { Failure } {
+    given.world.look_at(.CountryLeaderRoles)
     let world = given.world
     if character == 0 || world.character_retired(mut e.notes, character)? { return false }
     if given.facts.scripted_refused is .Some(why) { fail e.notes.refuse(why) }
@@ -621,6 +625,7 @@ priv fn Evaluator.has_country_leader(mut e: Evaluator, given: Given, place: Plac
 
 /// `has_naval_invasion_against_state`
 priv fn Evaluator.naval_invasion_against(mut e: Evaluator, given: Given, place: Place, slot: u32, scopes: Scopes) -> Eval fails { Failure } {
+    given.world.look_at(.Provinces)
     let name = "has_naval_invasion_against_state"
     let bound: Option<(content.parser.Operator, i64)> = .None
     let activated: Option<bool> = .None

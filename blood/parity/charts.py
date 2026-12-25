@@ -14,6 +14,7 @@ import sys
 SEEN = 9
 UNREAD = re.compile(r"game content|^Country identities are read only|no game$|^Line battalions and support companies cannot be told apart|^The recording's names do not hold how")
 DECIDED = {("production.produced-models", "payload")}   # made from the figure columns when somebody asks (notes/units/F5.md)
+KEPT_FREE = ("politics.focus", "politics.active-ideas", "production.civilian-use")   # tables whose rows of slots that nobody holds are a fault of the app (charts.toml)
 NAMELESS = (("notApplicable", "This dataset holds no name column, so its rows are named by their key only."),)
 
 
@@ -180,8 +181,8 @@ def differences(hour, ours, theirs, free):
         # Lines of a chart: ours leaves the country's name, colour and flag to the chart.
         rows = {key[key.index("#"):]: {name: held for name, held in row.items() if name not in ("name", "paint", "art")} for key, row in rows.items()}
     for key in rows.keys() - own.keys():
-        # The app keeps rows of places that are only kept free for a country, out of what the recorder stored; ours has none for them.
-        if not is_kept_free(key, free):
+        # Three tables of the app list places that are only kept free for a country, as the recorder stored them.
+        if out.dataset not in KEPT_FREE or not is_kept_free(key, free):
             out.note("rows of the app alone", key, None, rows[key])
     for key in own.keys() - rows.keys():
         out.note("rows of ours alone", key, own[key], None)

@@ -194,6 +194,7 @@ pub fn Evaluator.temp_destination(mut e: Evaluator, given: Given, fields: [conte
 }
 /// How many trucks or trains a country has or needs, as an effect writes it into a variable.
 pub fn Evaluator.description_supply_temp(mut e: Evaluator, given: Given, item: content.parser.Item, scopes: Scopes, least_trains: Result<i64, str>) fails { Failure } {
+    given.world.look_at(.TrainInventory)
     let variable = unread_operand()
     let kind: Option<str> = .None
     let fields: [content.parser.Item] = if item.value.items() is .Some(items) { items } else { [] }
