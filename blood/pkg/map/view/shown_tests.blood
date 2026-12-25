@@ -87,6 +87,20 @@ test "the clocks of a picture" {
     assert Times.of(turn_of(options, .Jumps, camera, nobody), .None).jumps && Pace.Stands.rate() is .None
 }
 
+test "a map whose motion is held asks for a picture only while something glides" {
+    // Water moves in every picture. With its clock standing the picture stays right, however long the other clock runs.
+    let water = Due { moves: .Some(0.0f32) }
+    assert !water.stands(0.016f32, 0.016f32) && water.stands(0.0f32, 0.016f32) && water.stands(0.0f32, 90.0f32) && water.stands(0.0f32, 0.0f32)
+    assert water.seconds(false) == .Some(0.0f32) && water.seconds(true) is .None
+    // What glides comes to its end on such a map too.
+    let gliding = Due { glides: true, moves: .Some(0.0f32) }
+    assert !gliding.stands(0.0f32, 0.016f32) && gliding.stands(0.0f32, 0.0f32) && gliding.seconds(true) == .Some(0.0f32)
+    // A train comes into view in two seconds, and otherwise nothing ever moves.
+    let train = Due { moves: .Some(2.0f32) }
+    assert train.stands(1.9f32, 1.9f32) && !train.stands(2.0f32, 2.0f32) && train.seconds(false) == .Some(2.0f32)
+    assert Due {}.stands(500.0f32, 500.0f32) && Due {}.seconds(false) is .None
+}
+
 test "what glides lies behind the clock only while the campaign plays" {
     // Lists that stand in a constant cannot be lent.
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }

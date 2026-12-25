@@ -118,7 +118,8 @@ priv fn Drawing.shadows(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgp
         if key.cast == .Draw {
             drawing.figures.models.draw(drawing.figures.cast_list, drawing.arts(), drawing.constants, mut pass)
             if key.trees { drawing.passes.trees[0].draw_casting(drawing.world.parts.trees[0], mut pass) }
-            for ribbons in drawing.passes.bands { for copy in 0u32..key.copies { ribbons.draw(.Shadow, copy, drawing.constants, mut pass) } }
+            // Ribbons that are switched off were not laid out for this picture: they still name the draws and constants of an older one.
+            if drawing.key.over.ribbons { for copy in 0u32..key.copies { drawing.passes.bands[0].draw(.Shadow, copy, drawing.constants, mut pass) } }
         }
         pass.end()
     }

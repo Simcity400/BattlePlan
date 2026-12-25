@@ -404,28 +404,32 @@ fn Shows.table(shows: Shows) -> map.models.TableOptions { map.models.TableOption
 /// Moves everything else, in the order of the Rust app: trains, units with the buildings of each province before them, houses and planes. Missiles that came
 /// down begin to burn when the table is moved.
 fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: map.reads.routes.Glides, mut lines: map.lines.LinesView) needs { sys.maths.C } {
-    let (world, now, times, graphics) = (turn.world, turn.now, turn.times, turn.shows.graphics)
-    let layers = world.basis().layers()
-    let given = map.buildings.FiguresGiven { camera: now.camera, size: now.size, time: times.ambient, copies: now.copies, is_on: true, jumps: times.jumps }
-    if !world.parts.trains.is_empty() {
-        let _ = own.trains.crowd.recover(world.parts.trains[0].library, layers)
+    // No local lends anything of `turn` here: the compiler refuses it where it is used last in a call (UseUninit).
+    let graphics = turn.shows.graphics
+    if !turn.world.parts.trains.is_empty() {
+        let _ = own.trains.crowd.recover(turn.world.parts.trains[0].library, turn.world.basis().layers())
         // They run on unseen as long as railways show, for their smoke does too.
         let plan: view map.lines.TrainPlan = if turn.slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }
-        own.trains.advance(world.parts.trains[0], plan, map.buildings.FiguresGiven { is_on: own.rail_fade.shows(), ..given })
+        own.trains.advance(turn.world.parts.trains[0], plan, turn.given(own.rail_fade.shows()))
         own.is_on[FigureKind.Trains.place()] = own.train_fade.shows() && graphics.supply_trains()
     }
-    own.advance_units(turn, given, mut glides)
-    if !world.parts.rails.is_empty() && !lines.rails.is_empty() {
-        let _ = lines.rails[0].bridges.recover(world.parts.rails[0].library, layers)
+    own.advance_units(turn, turn.given(true), mut glides)
+    if !turn.world.parts.rails.is_empty() && !lines.rails.is_empty() {
+        let _ = lines.rails[0].bridges.recover(turn.world.parts.rails[0].library, turn.world.basis().layers())
         own.is_on[FigureKind.Bridges.place()] = own.rail_fade.shows() && graphics.railway_bridges()
     }
-    if !world.parts.sprawl.is_empty() {
+    if !turn.world.parts.sprawl.is_empty() {
         let is_on = graphics.city_sprawl && turn.shows.near_towns
-        let _ = own.sprawl.crowd.recover(world.parts.sprawl[0].library, layers)
-        own.sprawl.advance(world.parts.sprawl[0], map.buildings.FiguresGiven { is_on, ..given })
+        let _ = own.sprawl.crowd.recover(turn.world.parts.sprawl[0].library, turn.world.basis().layers())
+        own.sprawl.advance(turn.world.parts.sprawl[0], turn.given(is_on))
         own.is_on[FigureKind.Sprawl.place()] = is_on
     }
     own.advance_planes(turn)
+}
+
+/// The picture as trains, houses and buildings are told of it.
+priv fn FiguresTurn.given(turn: FiguresTurn, is_on: bool) -> map.buildings.FiguresGiven from { turn } {
+    map.buildings.FiguresGiven { camera: turn.now.camera, size: turn.now.size, time: turn.times.ambient, copies: turn.now.copies, is_on, jumps: turn.times.jumps }
 }
 
 priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, given: map.buildings.FiguresGiven, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
@@ -536,12 +540,14 @@ fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.
     own.learn_happenings(turn.world)
     let events = std.mem.replace(mut own.events, [])
     events.clear()
+    // What an event looks like stands in the part with the weather. The table is there before it, and where that part is refused it never comes.
+    let is_known = times.ambient > 0.0f32 && !turn.world.parts.weather.is_empty()
     for at in 0..FIGURE_KINDS {
         let kind = FigureKind.of(at)
-        if times.ambient > 0.0f32 && own.tells(kind, turn.shows) { own.happenings[at].gather(own.crowd(lines, kind), at.to_u32(), own.hides(kind, graphics), mut events) }
+        if is_known && own.tells(kind, turn.shows) { own.happenings[at].gather(own.crowd(lines, kind), at.to_u32(), own.hides(kind, graphics), mut events) }
         own.ends[at] = events.len()
     }
-    if times.ambient > 0.0f32 && own.person.is_there() { own.happenings[own.person.kind().place()].gather(own.person.crowd, FIGURE_KINDS.to_u32(), false, mut events) }
+    if is_known && own.person.is_there() { own.happenings[own.person.kind().place()].gather(own.person.crowd, FIGURE_KINDS.to_u32(), false, mut events) }
     if turn.world.parts.weather.is_empty() || own.weather.is_empty() || !turn.shows.has_particles {
         own.events = events
         own.drop_smoke(lines)
@@ -737,14 +743,19 @@ priv fn FiguresShown.note_casting(mut own: FiguresShown) {
     own.casting.push(if !own.person.is_there() { 0 } else if own.person.crowd.counted.played > 0 { own.number << 1 | 1 } else { own.person.crowd.version << 1 })
 }
 
-/// In how many seconds figures look different although hour and camera stand. 0: in the next picture. The cheap questions come first.
+/// Whether railways or trains still come or go, or a unit still grows: by the clock of what glides.
+fn FiguresShown.are_changing(own: FiguresShown, turn: FiguresTurn) -> bool {
+    if turn.times.jumps { return false }
+    if !turn.world.parts.rails.is_empty() && own.rail_fade.is_moving(turn.now.camera) { return true }
+    if !turn.world.parts.trains.is_empty() && own.train_fade.is_moving(turn.now.camera) { return true }
+    turn.shows.graphics.unit_figures() && own.units.is_growing()
+}
+
+/// In how many seconds of the clock of idle figures some look different although hour and camera stand. 0: in the next picture. The cheap questions come first.
 fn FiguresShown.next_due(mut own: FiguresShown, turn: FiguresTurn, mut lines: map.lines.LinesView) -> Option<f32> needs { sys.maths.C } {
     let (world, now, times, graphics) = (turn.world, turn.now, turn.times, turn.shows.graphics)
-    let parts: view map.world.Parts = world.parts
-    if !times.jumps {
-        if !parts.rails.is_empty() && own.rail_fade.is_moving(now.camera) || !parts.trains.is_empty() && own.train_fade.is_moving(now.camera) { return .Some(0.0f32) }
-        if graphics.unit_figures() && own.units.is_growing() || graphics.buildings && own.buildings.is_growing() { return .Some(0.0f32) }
-    }
+    if !times.jumps && graphics.buildings && own.buildings.is_growing() { return .Some(0.0f32) }
+    // A map that is held still keeps its ships where they are (pull request #2060), so they ask for no picture of their own there.
     if own.units.is_sailing() && graphics.unit_figures() { return .Some(0.0f32) }
     if !own.weather.is_empty() && own.weather[0].moving { return .Some(0.0f32) }
     if own.table.strikes.is_seen(now.camera, now.size, turn.shows.table()) { return .Some(0.0f32) }

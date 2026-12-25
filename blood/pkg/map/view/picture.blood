@@ -82,6 +82,26 @@ fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
     out
 }
 
+/// When a picture is another one although hour and camera stand. Its two clocks are asked one by one: while a person has motion switched off, and on a map of the
+/// dashboard that is paused, only that of what glides goes on, and water and idle figures ask for no picture (Rust: `PausedMotion::Held`).
+@derive(Copy, Eq)
+struct Due {
+    /// Whether something still glides, fades or grows: then the next picture is another one.
+    glides: bool = false
+    /// In how many seconds of the other clock something moves: 0 in the next picture, none when nothing will.
+    moves: Option<f32> = .None
+}
+
+/// Whether the picture is still right when its clocks have gone on by so many seconds.
+fn Due.stands(due: Due, ambient: f32, gliding: f32) -> bool {
+    if due.glides && gliding > 0.0f32 { return false }
+    if ambient == 0.0f32 { return true }
+    if due.moves is .Some(seconds) { ambient < seconds } else { true }
+}
+
+/// In how many seconds the next one is due. `is_held`: the clock of water and idle figures stands.
+fn Due.seconds(due: Due, is_held: bool) -> Option<f32> { if due.glides { .Some(0.0f32) } else if is_held { .None } else { due.moves } }
+
 priv fn Pace.starts(pace: Pace) -> bool { if pace is .Film { starts, .. } { starts } else { false } }
 
 /// Whether the time runs, and how many hours a second.

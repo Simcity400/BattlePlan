@@ -129,25 +129,27 @@ pub struct ViewSound {
     pub in_combat: bool
 }
 
-priv fn FiguresShown.heard(own: FiguresShown, lines: map.lines.LinesView, kind: FigureKind, is_person: bool) -> view map.models.Crowd from { own, lines } { if is_person { own.person.crowd } else { own.crowd(lines, kind) } }
 /// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
 /// come from the layer of sounds. Once a picture; some ns for each.
 pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) {
-    // Behind the figures of all kinds comes the one that somebody walks as.
-    for at in 0..FIGURE_KINDS + 1 {
-        let is_person = at == FIGURE_KINDS
-        if if is_person { !view_.figures.person.is_there() } else { !view_.figures.is_on[at] } { continue }
-        let kind = if is_person { view_.figures.person.kind() } else { FigureKind.of(at) }
-        let .Some(library) = view_.figures.library(world, kind) else { continue }
-        view_.figures.heard(view_.passes.lines, kind, is_person).each_sound(library) { event =>
-            if library.event(event).sound is .Some(name) {
-                // On the table only what comes down belongs to a fight.
-                let in_combat = if kind == .Table && !is_person { !world.parts.table.is_empty() && view_.figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
-                tell(name.clone(), ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
-            }
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if !view_.figures.is_on[at] { continue }
+        if view_.figures.library(world, kind) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.crowd(view_.passes.lines, kind), library, at, tell) }
+    }
+    if view_.figures.person.is_there() && view_.figures.library(world, view_.figures.person.kind()) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.person.crowd, library, FIGURE_KINDS, tell) }
+    for own in view_.figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
+}
+
+/// Tells the sounds of one crowd, whose kind is `number`. By itself, for the compiler refuses a callback that is called once more behind a closure that calls it.
+priv fn FiguresShown.tell_sounds(own: FiguresShown, world: map.world.World, crowd: map.models.Crowd, library: map.models.Library, number: u64, tell: (str, ViewSound) -> ()) {
+    crowd.each_sound(library) { event =>
+        if library.event(event).sound is .Some(name) {
+            // On the table only what comes down belongs to a fight.
+            let in_combat = if number == FigureKind.Table.place() { !world.parts.table.is_empty() && own.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
+            tell(name.clone(), ViewSound { maker: .Model(model_sound(number, event.key)), position: event.transform.translation, age: event.age, in_combat })
         }
     }
-    for own in view_.figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
 }
 
 /// One number out of several that belong together.
@@ -244,7 +246,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     out.append_cloned(notes)
     for own in view_.passes.bands { out.append_cloned(own.refusals) }
     for own in view_.passes.moving {
-        tell_arrows(own, mut out)
+        if view_.key.over.arrows { tell_arrows(own, mut out) }
         out.append_cloned(own.notes)
     }
     if !view_.figures.weather.is_empty() { view_.figures.weather[0].refusals.for_each { why => out.push(why.clone()) } }
@@ -273,7 +275,8 @@ priv const WATER_SHADOW_NOTE: str = "Map shader water: half-size shadow buffer"
 priv fn tell_arrows(own: MovingArrows, mut out: Vec<str>) {
     for refusal in own.refusals {
         let count: u64 = 0
-        for one in own.draws { if own.arrows[one.arrow.to_u64()].way.style.name() == refusal.pass { count += 1 } }
+        // Behind `take`, and as long as arrows are switched off, the draws are those of an older picture, which had other arrows.
+        for one in own.draws { if one.arrow.to_u64() < own.arrows.len() && own.arrows[one.arrow.to_u64()].way.style.name() == refusal.pass { count += 1 } }
         if count > 0 { out.push("selected movement arrows: $count refused draws: ${refusal.why}") }
     }
 }

@@ -95,7 +95,9 @@ pub linear struct View {
     pieces: Vec<wgpu.Piece>
     work: Vec<wgpu.CommandBuffer>
     work_room: Vec<wgpu.CommandBuffer>
-    due: Option<f32> = .None
+    due: Due = Due {}
+    /// Whether the clock of water and idle figures has stood since the last picture while the other one went on.
+    is_held: bool = false
     /// Whether `draw` has written down what `go` found out. Until then the picture on the card is an old one, or half of one.
     is_drawn: bool = false
     told_counts: ViewCounted = ViewCounted {}
@@ -228,6 +230,7 @@ pub enum Gone {
 /// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
 pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } {
     if view_.targets.is_empty() || given.world.parts.relief.is_empty() { return .Same }
+    view_.is_held = view_.before is .Some((clocks, _)) && turn.clocks.ambient == clocks.ambient && turn.clocks.gliding > clocks.gliding
     if view_.stands(given, source, turn) { return .Same }
     let moment = try map.hour.Moment.of(source.line, turn.hour)
     // Whoever asks for an hour that is not there keeps what he sees.
@@ -249,7 +252,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn,
     let news = view_.hour.marked.follow(turn.marked)
     if step.is_other || is_asked_anew || news.air || news.fleets || news.units { view_.hour.lay_stripes(read) }
     take_ground(given, view_.slot, view_.hour, turn.options.mode, step, times, has_ring, mut view_.passes, mut view_.taken)
-    let (light, light_moves) = view_.light_of_hour(turn, times, shows)
+    let (light, light_moves) = view_.light_of_hour(turn, step, times, shows)
     view_.now = .Some(PictureNow {
         times, moved, shows, light, light_moves, interface: turn.interface, casts: false, receives: false, shadows: .None, is_halved: false, shows_radar: turn.radar
         names: region_names(given.world, turn)
@@ -285,8 +288,7 @@ priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn
     if pace.jumps() != turn.pace.jumps() || turn.pace is .Film { .. } { return false }
     let (ambient, gliding) = (turn.clocks.ambient - clocks.ambient, turn.clocks.gliding - clocks.gliding)
     if ambient < 0.0f32 || gliding < 0.0f32 { return false }
-    if ambient == 0.0f32 && gliding == 0.0f32 { return true }
-    if view_.due is .Some(seconds) { ambient.max(gliding) < seconds } else { true }
+    view_.due.stands(ambient, gliding)
 }
 
 /// Whether everything but the hour, the camera, the clocks, the person's own figure and what is marked is as in the picture before.
@@ -344,8 +346,9 @@ priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times:
     HourStep { is_other: view_.shown != .Some(now), goes_on: view_.went != .Anew, time: times.ambient }
 }
 
-/// The light of the hour. While the campaign plays it glides from hour to hour (app.rs, `frame_light`).
-priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, times: Times, shows: Shows) -> (DayNight, bool) {
+/// The light of the hour. While the campaign plays it glides from hour to hour (app.rs, `frame_light`). Behind a jump or a gap, and when another country
+/// looks, it is there at once (`present_continuity`).
+priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, step: HourStep, times: Times, shows: Shows) -> (DayNight, bool) {
     let rate = turn.pace.rate()
     let is_shown = if view_.speeds is .Some(speeds) { speeds.shows_cycle(rate is .Some(_), rate ?? 0.0) } else { rate is .None }
     if rate is .Some(own) && own > 0.0 { view_.rate = own }
@@ -357,7 +360,7 @@ priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, times: Times, shows:
         return (light, false)
     }
     let goal = DayNight.at(turn.hour).with_cycle(has_cycle)
-    if times.jumps {
+    if times.jumps || (step.is_other && view_.went != .On) {
         view_.light.stand(turn.hour, goal, time)
         return (goal, false)
     }
