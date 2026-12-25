@@ -34,18 +34,12 @@ fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: 
     if game.values.raids.known_phase_key(raid.phase) is .Some(own_key) { named = worded(try own.plain(own_key)) } else { tip.refuse("raid_inst_progress_desc", "unsupported raid phase (${raid.phase})") }
     tip.line(false, 2, "raid_inst_progress_desc", worded(try own.progress_text(raid, scope, kind, named)))
     if raid.phase == game.values.raids.PHASE_ASSEMBLING || raid.phase == PREPARED { own.put_reasons(mut tip, mut pen, raid, scope, kind) }
-    match (try own.unit_of_raid(raid)) {
-        .Ok(.Some(name)) => tip.line(true, 1, "tooltip_launch_button_right_click", worded(try own.with_name("tooltip_launch_button_right_click", "NAME", name)))
-        .Ok(.None) => ()
-        .Err(refusal) => tip.refuse("tooltip_launch_button_right_click", refusal.why)
-    }
     tip
 }
 priv fn RaidDesk.with_name(own: RaidDesk, key: str, argument: str, name: Result<str, str>) -> str fails { content.Refused } {
     let text = map.cards.lent(name)?.to_owned()
     own.say(key, [(argument.clone(), .Text(text))])?
 }
-priv fn RaidDesk.unit_of_raid(own: RaidDesk, raid: record.tables.domains.projects.RaidRow) -> Option<Result<str, str>> fails { content.Refused } { own.names_of(raid)?.assigned(own)? }
 priv fn RaidDesk.raid_text(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, is_over: bool) -> str fails { content.Refused } {
     let target = if is_over { own.location(mut pen, scope)? } else { own.target_name(mut pen, scope, .Some(kind))? }
     let name = own.type_name(kind)?
@@ -58,7 +52,6 @@ priv fn RaidDesk.put_result(own: RaidDesk, mut tip: map.base.Tooltip, outcome: i
         named = .Ok("Unsupported outcome ($outcome)")
     }
     tip.line(false, 0, "tooltip_raid_result", worded(try own.result_text(description, named)))
-    own.put(mut tip, true, 0, "tooltip_raid_close_report_prompt", [])
 }
 priv fn RaidDesk.result_text(own: RaidDesk, description: Result<str, str>, outcome: Result<str, str>) -> str fails { content.Refused } {
     let (what, how) = (map.cards.lent(description)?.to_owned(), map.cards.lent(outcome)?.to_owned())
@@ -126,7 +119,7 @@ priv fn RaidDesk.put_reasons(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: 
 priv struct OfferDesk { launcher: Launcher, ways: LaunchRoom }
 
 /// The card of the offers at a province, or of a single kind of raid from the open list.
-fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget], is_icon: bool) -> map.base.Tooltip needs { std.tasks.Tasks } {
+fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget]) -> map.base.Tooltip needs { std.tasks.Tasks } {
     let tip = map.base.Tooltip.default()
     let count = own.types().len()
     for target in targets { for kind in target.kinds { if kind.to_u64() >= count {
@@ -135,7 +128,6 @@ fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, tar
     } } }
     let out = OfferDesk { launcher: Launcher.new(), ways: LaunchRoom.new() }
     let is_compact = targets.len() != 1 || targets[0].kinds.len() != 1
-    let quick: Result<bool, str> = .Ok(false)
     for target in targets {
         let answers: Vec<Result<bool, str>> = []
         let any: script.triggers.Eval = .False
@@ -146,15 +138,9 @@ fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, tar
             answers.push(told)
         }
         let allowed = worded(try decided(any))
-        if is_icon && targets.len() == 1 && target.kinds.len() == 1 { quick = allowed.clone() }
         own.put_target(mut tip, mut pen, target, allowed)
         if target.kinds.len() > 1 { own.put(mut tip, false, 2, "TOOLTIP_POTENTIAL_TARGET_MULTIPLE_RAIDS", []) }
         for at in 0..target.kinds.len() { own.put_kind(mut tip, mut pen, given, mut out, target.kinds[at], target.scope, scopes, answers[at], is_compact) }
-    }
-    match quick {
-        .Ok(true) => own.put(mut tip, false, 2, "RAID_SHIFT_CLICK_QUICK_START", [])
-        .Ok(false) => ()
-        .Err(why) => tip.refuse("RAID_SHIFT_CLICK_QUICK_START", why)
     }
     tip
 }

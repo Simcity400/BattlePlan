@@ -77,6 +77,8 @@ pub struct WindowRoom {
     flags_in: record.hour.Held
     /// The tag of the country that looks.
     tag: Result<str, str>
+    /// When the recorder read each table of a run, and up to which hour that is known here. Nothing or one.
+    marks: Vec<RunMarks> = []
     scripts: ScriptRoom
     speech: Speech
     lacks: std.sync.Atomic<u32>
@@ -84,6 +86,8 @@ pub struct WindowRoom {
 /// The columns of a table that are there, and the hours in which nothing in them changes.
 @derive(Copy)
 struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
+
+priv struct RunMarks { run: u32, through: i32, read: Option<record.hour.ReadMarks> }
 
 pub fn WindowRoom.new() -> WindowRoom {
     WindowRoom {
@@ -130,6 +134,20 @@ priv fn WindowRoom.fill(mut room: WindowRoom, given: WindowGiven, reads: [record
         if own.table == .CountryLinks { room.links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([]) }
     }
     room.span(wanted)
+}
+/// Notes when the recorder read who rules the seas. No column tells it, and without it a sea region refuses to say who does. It belongs to the hour
+/// and not to the rows, so it is noted also when they stay.
+priv fn WindowRoom.note_dominance(mut room: WindowRoom, given: WindowGiven) needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    let .Some(run) = given.on.run(at.run) else { return }
+    if room.marks.is_empty() || room.marks[0].run != at.run || room.marks[0].through != run.directory.through {
+        let unpacker = given.on.container.unpacker()
+        defer unpacker.close()
+        // Notes that cannot be read leave it unsaid, and the region says why it does not tell.
+        room.marks = match (try given.on.read_marks(run, mut unpacker)) { .Ok(read) => [RunMarks { run: at.run, through: run.directory.through, read }], .Err(_) => [] }
+    }
+    if room.marks.is_empty() { return }
+    record.derive.note_sampled(given.on, given.kept, mut room.frame, .NavalSupremacy, at, room.marks[0].read, given.moment.read_from)
 }
 priv fn WindowRoom.place_of(room: WindowRoom, table: record.tables.Table) -> Option<u64> { room.read.find_index({ own => own.wanted.table == table }) }
 /// The hours in which nothing in these tables changes.
@@ -263,6 +281,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
         return made
     }
     let held = room.fill(given, reads_of(given.world, ask.selection))
+    if ask.selection is .NavalRegion(_) { room.note_dominance(given) }
     let is_shown = match standing_of(room.frame, given.engagements, ask.selection) {
         .Close => return made
         .Hold(undecided) => {

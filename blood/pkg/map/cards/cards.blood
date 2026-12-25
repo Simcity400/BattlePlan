@@ -185,7 +185,7 @@ fn missing_of(held: [record.derive.Wanted], wanted: [record.derive.Wanted]) -> V
     out
 }
 /// Brings the rows to the hour, with at least these columns. The answer says in which hours nothing in the asked columns changes.
-priv fn CardRoom.fill(mut room: CardRoom, given: CardGiven, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
+fn CardRoom.fill(mut room: CardRoom, given: CardGiven, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
     let at = given.moment.at
     if room.at != .Some(at) {
         room.frame = record.derive.Frame.empty(at.hour)
@@ -223,7 +223,7 @@ pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card nee
     Card { tip, held: if ask.outlives_hour() { held } else { record.hour.Held.at(given.moment.at.hour) } }
 }
 /// The rows, the rules and the texts of the room's hour, or why there are no cards at all.
-priv fn CardRoom.desk(room: CardRoom, given: CardGiven) -> Desk from { room, given } fails { content.Refused } {
+fn CardRoom.desk(room: CardRoom, given: CardGiven) -> Desk from { room, given } fails { content.Refused } {
     Desk { given, rows: RowsGiven { world: given.world, frame: room.frame, links: room.links }, cards: cards_of(given.world)?, scripts: room.scripts }
 }
 priv fn CardRoom.written(mut room: CardRoom, given: CardGiven, ask: Ask) -> map.base.Tooltip {

@@ -72,7 +72,8 @@ priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Tran
             }
         }
         if total > 0.0f32 { posed = [posed[0] / total, posed[1] / total, posed[2] / total] } else { posed = point }
-        let [x, y, z] = placement.transform_point(posed)
+        let placed = placement.transform_point(posed)
+        let (x, y, z) = (placed[0], placed[1], placed[2])
         let depth = z * cosine + x * sine
         out.push([z * sine - x * cosine, -y + depth * FROM_ABOVE, depth + y * FROM_ABOVE])
     }
@@ -125,7 +126,7 @@ priv fn render(parts: Vec<Painted>, side: u64, middle: [f32; 2], scale: f32) -> 
     content.image.Rgba { width: side.to_u32(), height: side.to_u32(), pixels }
 }
 priv fn paint(part: Painted, side: u64, corners: [[f32; 3]; 3], uv: [[f32; 2]; 3], mut pixels: Vec<u8>, mut depths: Vec<f32>) {
-    let [a, b, c] = corners
+    let (a, b, c) = (corners[0], corners[1], corners[2])
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
     if area.abs() <= NO_AREA { return }
     let across = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) / area
