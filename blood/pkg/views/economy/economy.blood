@@ -202,8 +202,3 @@ fn amounts() -> value.format.Format { .Number(value.format.NumberFormat { decima
 /// A name that is written like this.
 fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_WORDS)) }
 priv const NO_WORDS: str = "Not recorded at this hour"
-/// A country in a cell.
-fn country_who(world: views.shared.World, slot: u32) -> widget.table.Who {
-    let own = world.who(slot)
-    widget.table.Who { name: own.name.clone(), paint: own.paint, art: own.art.clone() }
-}

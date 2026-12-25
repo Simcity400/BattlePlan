@@ -60,15 +60,7 @@ pub fn PlayersView.make(view: PlayersView, options: views.shared.Options, on: vi
             }
             .Table(Box.new(views.shared.table_of(on, options, look, 0, mut work)?))
         }
-        .ApmPlayers => {
-            let columns: Vec<views.shared.TableColumn> = [views.shared.TableColumn { shown: .Words("player"), is_identity: true }]
-            for column in rate_columns(measure, has_paused) { columns.push(column.clone()) }
-            let look = views.shared.TableLook {
-                who: "Country", columns, sort: .Some(("eapm", .Descending)), absent: "This player was not seen since this history's first hour.", empty: "No Player Commands", noun: .Some(("Player", "Players"))
-                basis: .Some("Since This History Began")
-            }
-            .Table(Box.new(views.shared.table_of(on, options, look, 0, mut work)?))
-        }
+        .ApmPlayers => .Table(Box.new(players_table(options, on, measure, has_paused, mut work)?))
     }
 }
 /// The rate, the orders, those during pauses and the time. With pauses the rate and the time are called otherwise.
@@ -78,6 +70,51 @@ priv fn rate_columns(measure: str, has_paused: bool) -> Vec<views.shared.TableCo
         views.shared.TableColumn { shown: .Measured { key: "paused", unit: .None, short: .Some("Paused") } }
         views.shared.TableColumn { shown: .Figure("played"), label: if has_paused { .Some("Present") } else { .None }, format: .Some(.ClockSeconds) }
     ]
+}
+
+priv const PLAYER_UNSEEN: str = "This player was not seen since this history's first hour."
+/// The players with what they did for each country. A country may have several, so the key of a row is the country's with the player's number
+/// behind a point, `GER#5.1`. In a frame: a row for each player.
+priv fn players_table(options: views.shared.Options, on: views.shared.Ground, measure: str, has_paused: bool, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let columns = work.columns(0)
+    let table = widget.table.Builder.new(on.hour())
+    let country = table.names("country", "Country")
+    table.pin(country)
+    let player = table.words("player", "Player")
+    table.columns[player.at].can_hide = false
+    let rate = table.figures("eapm", measure, .Decimal1)
+    let orders = table.figures("orders", "Actions", .Integer)
+    let paused = table.figures("paused", "Paused Actions", .Integer)
+    table.columns[paused.at].short = .Some("Paused")
+    let played = table.figures("played", if has_paused { "Present" } else { "Played" }, .ClockSeconds)
+    let shown: [(str, widget.table.Col<widget.table.Figure>); 4] = [("eapm", rate), ("orders", orders), ("paused", paused), ("played", played)]
+    for (_, column) in shown {
+        table.columns[column.at].has_bars = true
+        table.fill(column, value.not_recorded(value.Reason.of(PLAYER_UNSEEN)))
+    }
+    table.sort(rate, .Descending)
+    views.shared.rank_countries(options, on, work.answer(0)?, mut table)
+    work.has_countries(on)
+    let rows: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    for row in 0..rows.len() {
+        let slot = answer.keys[row].high.to_u32()
+        let key = views.shared.country_row_key(on.world, slot)
+        let line = widget.table.Line.new("$key.${answer.keys[row].low}")
+        line.put(country, views.shared.country_cell(on, options, slot))
+        line.put(player, widget.table.Words { text: views.shared.text_at(names, columns.text("player"), row, PLAYER_UNSEEN) })
+        for (name, column) in shown {
+            let figure = columns.figure(name)
+            if !answer.is_nothing(figure, row) { line.amount(column, answer.figure(figure, row)) }
+        }
+        line.info.country = .Some(views.shared.tag_part(key).to_owned())
+        table.push(move line)
+    }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Player Commands" }) }
+    table.spec.noun = .Some(("Player", "Players"))
+    table.spec.foot_unit = .Some("Since This History Began")
+    views.shared.built(move table)?
 }
 
 priv const NO_CLOCK_FIGURE: str = "No campaign clock figure was recorded in this history."

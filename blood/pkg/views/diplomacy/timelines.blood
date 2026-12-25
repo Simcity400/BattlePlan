@@ -35,14 +35,25 @@ priv fn chosen_countries(options: views.shared.Options, on: views.shared.Ground,
     .Some(chosen)
 }
 
+/// A country as it was called then, in the colour that the user chose for it.
+priv fn painted_then(options: views.shared.Options, on: views.shared.Ground, slot: u32, hour: i32) -> views.shared.Who needs { facts.kit.Content } {
+    let who = views.shared.who_then(on.tenures, slot, hour)
+    if on.tenures.only_tag(slot, hour) is .Some(tag) { who.painted(options, "$tag#$slot") } else { who }
+}
+/// The same for the page's own hour.
+priv fn painted_now(options: views.shared.Options, on: views.shared.Ground, slot: u32) -> views.shared.Who { on.world.who(slot).painted(options, views.shared.country_row_key(on.world, slot)) }
+
 // Subjects.
 
 /// A country as a lane names it. `country`: its place among those of the line, if one country held the slot then.
 priv struct LaneWho { key: str, country: Option<u32>, who: views.shared.Who }
-priv fn lane_who(on: views.shared.Ground, tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> LaneWho needs { facts.kit.Content } {
-    if country_at(tenancy, slot, hour) is .Some(place) { return LaneWho { key: "c:${tenancy.countries[place.to_u64()].id}", country: .Some(place), who: tenancy.countries[place.to_u64()].who.clone() } }
+priv fn lane_who(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> LaneWho needs { facts.kit.Content } {
+    if country_at(tenancy, slot, hour) is .Some(place) {
+        let own: view views.shared.LineCountry = tenancy.countries[place.to_u64()]
+        return LaneWho { key: "c:${own.id}", country: .Some(place), who: own.who.painted(options, own.key) }
+    }
     // Without who held what there are only the countries of the hour.
-    LaneWho { key: "s:$slot", country: .None, who: if on.tenures.refused() is .Some(_) { on.world.who(slot) } else { views.shared.who_then(on.tenures, slot, hour) } }
+    LaneWho { key: "s:$slot", country: .None, who: if on.tenures.refused() is .Some(_) { painted_now(options, on, slot) } else { painted_then(options, on, slot, hour) } }
 }
 /// `spans`: their places in the history.
 priv struct HeldSubject { who: LaneWho, since: i32, is_ongoing: bool, spans: Vec<u64> }
@@ -135,8 +146,8 @@ priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenanc
     let below: Map<str, u64> = Map.new()
     for at in 0..spans.spans.len() {
         let span = spans.spans[at]
-        let lord = lane_who(on, tenancy, facts.diplomacy.overlord_of(span.key), span.start)
-        let held = lane_who(on, tenancy, facts.diplomacy.subject_of(span.key), span.start)
+        let lord = lane_who(options, on, tenancy, facts.diplomacy.overlord_of(span.key), span.start)
+        let held = lane_who(options, on, tenancy, facts.diplomacy.subject_of(span.key), span.start)
         let pair = "${lord.key}/${held.key}"
         if !places.contains(lord.key) {
             places.insert(lord.key.clone(), all.len())
@@ -241,7 +252,7 @@ fn pacts_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
                     lanes.push(widget.timeline.Lane { key: value.RowKey.of("$group:${way.slug()}"), name: words(if way == .Outgoing { "Outgoing" } else { "Incoming" }), kind: .Heading, parent: .Some(value.RowKey.of(group)) })
                     is_headed = true
                 }
-                push_partner(mut lanes, mut runs, on, spans, kind, own)
+                push_partner(mut lanes, mut runs, options, on, spans, kind, own)
             }
         }
     }
@@ -249,9 +260,9 @@ fn pacts_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
     if kinds.is_empty() { spec.empty = "No Agreements" }
     views.shared.timeline_from(on, options, move spec, move lanes, runs)?
 }
-priv fn push_partner(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, on: views.shared.Ground, spans: facts.kit.Spans, kind: PactKind, own: Partner) {
+priv fn push_partner(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, options: views.shared.Options, on: views.shared.Ground, spans: facts.kit.Spans, kind: PactKind, own: Partner) {
     let lane = "pact:${kind.kind}:${own.way.slug()}:${own.slot}"
-    let who = on.world.who(own.slot)
+    let who = painted_now(options, on, own.slot)
     lanes.push(widget.timeline.Lane { key: value.RowKey.of(lane), name: who.name.clone(), parent: .Some(value.RowKey.of("kind:${kind.kind}")), swatch: views.shared.data_paint(who.paint), flag: who.art.clone() })
     let ordered = own.spans.clone()
     ordered.sort_by({ a, b => spans.spans[a].start.cmp(spans.spans[b].start).then(spans.spans[a].id.cmp(spans.spans[b].id)) })
@@ -323,7 +334,7 @@ fn civil_wars_timeline(options: views.shared.Options, on: views.shared.Ground, m
     if episodes.is_empty() { spec.empty = if chosen is .Some(_) && matched == 0 { "No Civil Wars For These Countries" } else if matched > 0 { "No Ongoing Civil Wars" } else { "No Civil Wars Yet" } }
     let lanes: Vec<widget.timeline.Lane> = []
     let runs: Vec<widget.timeline.Run> = []
-    for own in episodes { push_episode(mut lanes, mut runs, on, tenancy, own, annexations) }
+    for own in episodes { push_episode(mut lanes, mut runs, options, on, tenancy, own, annexations) }
     views.shared.timeline_from(on, options, move spec, move lanes, runs)?
 }
 /// The wars to show, those that go on first and then the latest, and how many there are of the chosen countries whether shown or not.
@@ -376,9 +387,9 @@ priv fn outcome_of(own: Episode, annexations: [Annexation], tenures: facts.share
     let winner = views.shared.who_then(tenures, left[0], own.last).name
     if winner.measured() is .Some(name) { value.relabelled(winner, "Won by ${name.text()}") } else { winner }
 }
-priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, on: views.shared.Ground, tenancy: views.shared.Tenancy, own: Episode, annexations: [Annexation]) needs { facts.kit.Content } {
+priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, own: Episode, annexations: [Annexation]) needs { facts.kit.Content } {
     let war = "cw:${own.id}"
-    let lead = views.shared.who_then(on.tenures, if own.sides.is_empty() { 0 } else { own.sides[0].slot }, own.first)
+    let lead = painted_then(options, on, if own.sides.is_empty() { 0 } else { own.sides[0].slot }, own.first)
     let paint = views.shared.data_paint(lead.paint)
     let end: Option<i32> = if own.is_ongoing { .None } else { .Some(std.num.max(own.last, own.first)) }
     let began = value.date.format_day(own.first)
@@ -401,7 +412,7 @@ priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.
     runs.push(move run)
     for side in own.sides {
         let key = "$war:s:${side.slot}"
-        let who = views.shared.who_then(on.tenures, side.slot, side.first)
+        let who = painted_then(options, on, side.slot, side.first)
         let colour = views.shared.data_paint(who.paint)
         lanes.push(widget.timeline.Lane { key: value.RowKey.of(key), name: who.name.clone(), parent: .Some(value.RowKey.of(war)), swatch: colour, flag: who.art.clone() })
         let part = run_of(key, "s:${side.slot}", side.first, if side.is_ongoing { .None } else { .Some(side.last) })

@@ -178,7 +178,7 @@ fn ledger_table(options: views.shared.Options, on: views.shared.Ground, mut work
     views.shared.log_order(options, LEDGER_SORTS, mut table)
     let slots: Vec<i64> = []
     for tag in options.countries(views.shared.COUNTRIES) { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot.to_i64()) } }
-    for row in page.rows { push_deal(mut table, columns, on, page, names, row, slots) }
+    for row in page.rows { push_deal(mut table, columns, options, on, page, names, row, slots) }
     views.shared.log_counted(page, "Contract", "Contracts", mut table)
     let is_kept_out = !(options.toggle(OPEN_REQUESTS) && options.toggle(ENDED))
     views.shared.log_built(on, options, move table, page, "No Matching Market Contracts", "No Market Contracts", is_kept_out)?
@@ -217,9 +217,9 @@ priv fn deal_status(names: facts.kit.Names, step: Option<facts.economy.DealStep>
     widget.table.Status { word, mark, tone }
 }
 /// A side of a deal, or nothing for one that is not there.
-priv fn push_party(mut parties: Vec<widget.table.Who>, world: views.shared.World, answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64) {
+priv fn push_party(mut parties: Vec<widget.table.Who>, options: views.shared.Options, on: views.shared.Ground, answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64) {
     match answer.figure(figure.place(), row) {
-        .Known(slot) => parties.push(country_who(world, slot.trunc().to_i64_wrapping().to_u32()))
+        .Known(slot) => parties.push(views.shared.country_cell(on, options, slot.trunc().to_i64_wrapping().to_u32()))
         .Absent { gap: .NotApplicable, .. } => ()
         .Absent { reason, .. } => parties.push(widget.table.Who { name: value.not_recorded(reason) })
         _ => ()
@@ -227,7 +227,7 @@ priv fn push_party(mut parties: Vec<widget.table.Who>, world: views.shared.World
 }
 
 /// The row of a deal and one for each thing that happened to it.
-priv fn push_deal(mut table: widget.table.Builder, columns: LedgerColumns, on: views.shared.Ground, page: facts.kit.Page, names: facts.kit.Names, own: facts.kit.PageRow, slots: [i64]) {
+priv fn push_deal(mut table: widget.table.Builder, columns: LedgerColumns, options: views.shared.Options, on: views.shared.Ground, page: facts.kit.Page, names: facts.kit.Names, own: facts.kit.PageRow, slots: [i64]) {
     let answer: view facts.kit.Answer = page.answer
     let row = own.first.to_u64()
     let key = "${own.born}-${own.id}"
@@ -237,8 +237,8 @@ priv fn push_deal(mut table: widget.table.Builder, columns: LedgerColumns, on: v
     let (seller, buyer) = (is_chosen(answer, .Seller, row, slots), is_chosen(answer, .Buyer, row, slots))
     let is_bought = buyer && !seller
     let parties: Vec<widget.table.Who> = []
-    push_party(mut parties, on.world, answer, .Seller, row)
-    push_party(mut parties, on.world, answer, .Buyer, row)
+    push_party(mut parties, options, on, answer, .Seller, row)
+    push_party(mut parties, options, on, answer, .Buyer, row)
     let started = deal_hour(answer, row)
     let line = widget.table.Line.new(key)
     line.at_hour(columns.date, started)

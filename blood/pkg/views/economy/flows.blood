@@ -193,7 +193,7 @@ fn trade_table(options: views.shared.Options, on: views.shared.Ground, mut work:
     for own in partners {
         let key: str = if on.world.key(own.slot) is .Some(held) { held.to_owned() } else { "#${own.slot}" }
         let line = widget.table.Line.new(key)
-        line.put(partner, country_who(on.world, own.slot))
+        line.put(partner, views.shared.country_cell(on, options, own.slot))
         for (place, column) in shown { line.amount(column, own.parts[place]) }
         line.amount(net, own.net)
         line.info.country = .Some(views.shared.tag_part(key).to_owned())
