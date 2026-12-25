@@ -98,8 +98,9 @@ test "a share is written with a decimal only below ten" {
 
 test "each design of a country falls into the widest gap that the shades before it leave" {
     assert shade(0) == 0.0 && shade(3) == 0.7
-    let next = shade(5)
-    assert next > 0.5 && next < 0.7
+    // Between 0 and 0.25, then between 0.5 and 0.7.
+    assert shade(5) == 0.125
+    assert (shade(6) - 0.6).abs() < 0.0001
 }
 
 // What was produced.

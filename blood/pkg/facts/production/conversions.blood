@@ -150,7 +150,7 @@ impl facts.sweep.Sweep for ConversionSweep {
             if held != since {
                 if held != UNSEEN { leaving.push(row) }
                 if since != UNSEEN { coming.push((row, since)) }
-            } else if sweep.converts[row.to_u64()] == .Yes && (output.number(OUTPUT_ENDED, row) ?? 0) != 0 { ending.push(row) }
+            } else if held != UNSEEN && sweep.converts[row.to_u64()] == .Yes && (output.number(OUTPUT_ENDED, row) ?? 0) != 0 { ending.push(row) }
         }
         if !leaving.is_empty() { sweep.leave(leaving, mut past) }
         for (row, since) in coming { if sweep.come(past.tables, row, since) { ending.push(row) } }

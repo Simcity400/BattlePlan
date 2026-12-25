@@ -34,14 +34,20 @@ test "an ace is seen, dies and leaves the list" {
     assert state_of(entry, found, 14, 4) is .Some(gone) && !gone.listed && gone.since == 10
 }
 
+/// What a run gets that read the last hour of the one before again. That hour counts as the new run read it, so the one before it is handed on.
+priv fn into_reread(hour: i32) -> facts.kit.Handover {
+    facts.kit.Handover { at: made_at(hour - 1), from: hour, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: hour, first: hour, handed: hour - 1 }) }
+}
 test "what a line knows of an ace goes over a load, but not over hours that nobody saw" {
     let before = Aces { read: .Some(10), sights: [sight(10, 4, .Listed, false), sight(20, 4, .Killed, true), sight(10, 6, .Listed, false)], texts: [] }
-    let entry = AceEntry.first(10).handed_on(read_again(60), before)
+    let entry = AceEntry.first(10).handed_on(into_reread(60), before)
     // The new run reads one of them killed, and has never heard of the other.
     let next = Aces { read: .Some(60), sights: [sight(60, 4, .Killed, false)], texts: [] }
     assert state_of(entry, next, 61, 4) is .Some(dead) && dead.since == 10 && dead.died == .Some(20) && dead.dated
-    let missed = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 60, first: 65, handed: 60 }), ..read_again(60) }
-    assert state_of(AceEntry.first(10).handed_on(missed, before), next, 66, 4) is .Some(anew) && anew.since == 60 && !anew.dated
+    assert state_of(entry, next, 61, 6) is .Some(lost) && !lost.listed && lost.since == 10
+    let missed = facts.kit.Handover { at: made_at(60), from: 65, whole: true, joined: false, seam: .Some(facts.kit.Seam { last: 60, first: 65, handed: 60 }) }
+    let later = Aces { read: .Some(65), sights: [sight(65, 4, .Killed, false)], texts: [] }
+    assert state_of(AceEntry.first(10).handed_on(missed, before), later, 66, 4) is .Some(anew) && anew.since == 65 && !anew.dated
 }
 
 test "a name out of the recording is trimmed, and refused when it is no text" {
