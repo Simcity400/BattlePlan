@@ -1,10 +1,11 @@
 """Lays the source of the C libraries that blood/libs/*.toml pins into blood/ (Python 3.11+).
 
-    python tools/blood/libs.py [--from DIR ...]
+    [WGPU=bgpu] python tools/blood.py libs [--from DIR ...]
 
 Each archive is taken from a DIR or Cargo's own download folder when it lies there, and else from its address. What does
 not have the pinned SHA-256 is refused. A library with a [cargo] table is built here instead (cargo_lib.py). One that is
-already there is left alone.
+already there is left alone. With WGPU=bgpu our own graphics library (bgpu.py) lies in the place of wgpu-native, beside its
+headers and what programs are linked with, which hold for both.
 """
 import argparse
 import hashlib
@@ -97,6 +98,23 @@ def install(manifest, folders):
     return f"laid into blood/{pin['into']}"
 
 
+def in_its_place(manifest):
+    """Lays our own graphics library where wgpu-native lies."""
+    import bgpu
+
+    pin = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    made, folder, name = bgpu.built(), TREE / pin["into"], bgpu.SYSTEMS[bgpu.HERE][0]
+    both = f"{cargo_lib.mark(manifest, pin)} {made.name}"
+    if (folder / MARK).is_file() and (folder / MARK).read_text() == both:
+        return "is there"
+    install(manifest, [])
+    # Whatever ends this in between, the next call begins again.
+    (folder / MARK).unlink()
+    shutil.copy2(made / name, folder / name)
+    (folder / MARK).write_text(both)
+    return f"{made.name} laid into blood/{pin['into']} in the place of wgpu-native"
+
+
 def stand_in():
     """The graphics library for Linux when this is Windows: every function ends the program. Tests that draw nothing link with
     it on Boat; it never leaves this computer in a program of ours."""
@@ -122,9 +140,12 @@ def main():
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[], help="a folder that may hold the archives")
     folders = [*parser.parse_args().folders, *cargo_downloads()]
+    ours = os.environ.get("WGPU") or "wgpu-native"
     try:
+        if ours not in ("wgpu-native", "bgpu"):
+            raise Refused(f"WGPU is bgpu, or nothing for wgpu-native, and not {ours}")
         for manifest in sorted((TREE / "libs").glob("*.toml")):
-            print(f"{manifest.stem}: {install(manifest, folders)}")
+            print(f"{manifest.stem}: {in_its_place(manifest) if (manifest.stem, ours) == ('wgpu-native', 'bgpu') else install(manifest, folders)}")
         if os.name == "nt":
             print(f"wgpu-native for Linux: {stand_in()}")
     except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:

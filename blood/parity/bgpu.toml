@@ -1,0 +1,115 @@
+unit = "bgpu"
+folders = ["pkg/wgpu/bgpu", "vendor/bgpu"]
+compare = "python blood/apps/parity/X1/compare.py --program X1 --oracle X1-ORACLE --out DIR --z5 Z5 --reference proofs/map/ref --game GAME --compiler DXC --card NAME/BACKEND ... && python blood/apps/parity/bgpu/compare.py --program PARITY_BGPU --card NAME/BACKEND ... && python blood/apps/parity/bgpu/faces.py blood/pkg/wgpu"
+reference = """
+The wgpu crate 30.0.1 in X1's small Rust program, the same one that wgpu-native is held against (parity/X1.toml), and the Rust viewer's
+captured frames. What several tasks do at once has no counterpart in the Rust app: there wgpu-native behind the same interface is the
+measure, or the same pictures recorded in turn. The member `pkg/wgpu/bgpu` or `pkg/wgpu/native` of blood/workspace.blood chooses the
+library; every program and comparison is built with either."""
+
+[cost]
+how = """
+python blood/apps/parity/X1/cost.py, as in parity/X1.toml: both programs in turn, the calling thread's own work without waiting for the
+card, ours : Rust, the middle of the rounds with the smallest and the largest. All on busy computers. Boat: Mesa's llvmpipe, both native,
+5 rounds; the frames of 6,000 draws came to 0.86 [0.73, 1.00] in 4 rounds more, and to 1.50 [1.10, 2.12] in 7 with a program from
+before the last repairs. Direct3D 12: 6 rounds; 5 rounds just before gave 1.36 to 1.57 for uploads up to 4 MiB and 1.12 for a window, with Rust
+against itself up to 7.57, which did not come again. The AMD chip was not timed with this copy.
+Slower than Rust is only the saved store, taken out and up again at an opening: 53,000 cycles, or 2 us on Boat. Ours works out a checksum
+that Rust does not have. How much of an empty frame, an upload and a window is the driver's own work was not measured."""
+rows = [
+    "                       Boat                 RTX 5090, Vulkan     RTX 5090, D3D 12     pieces of memory",
+    "open a card            0.77 [0.22, 1.08]    0.97 [0.95, 1.09]    1.02 [0.65, 1.24]    0",
+    "frame of 0 draws       0.96 [0.41, 1.74]    1.00 [0.91, 1.16]    0.91 [0.60, 1.32]    0",
+    "frame of 100 draws     0.67 [0.28, 0.74]    0.75 [0.68, 0.83]    0.66 [0.56, 0.78]    0",
+    "frame of 1,000 draws   0.67 [0.55, 1.03]    0.62 [0.61, 0.63]    0.47 [0.39, 0.53]    0",
+    "frame of 6,000 draws   1.11 [0.83, 1.52]    0.46 [0.42, 0.52]    0.39 [0.35, 0.44]    0",
+    "upload of 4 KiB        0.82 [0.53, 4.23]    0.99 [0.89, 1.80]    0.98 [0.44, 1.57]    0",
+    "upload of 256 KiB      0.92 [0.54, 4.71]    0.99 [0.82, 1.00]    1.07 [0.65, 1.45]    0",
+    "upload of 4 MiB        1.08 [0.73, 4.97]    0.96 [0.92, 0.99]    0.97 [0.71, 1.76]    0",
+    "upload of 32 MiB       0.97 [0.63, 1.91]    0.76 [0.76, 0.94]    1.01 [0.91, 1.13]    0",
+    "100 textures           0.99 [0.86, 1.07]    0.71 [0.49, 0.87]    0.87 [0.73, 1.15]    1118",
+    "6 kept pipelines       0.91 [0.46, 2.24]    0.58 [0.35, 0.71]    0.70 [0.52, 0.93]    1741",
+    "saved store            1.54 [1.15, 1.76]    3.32 [2.39, 3.70]    none                 6",
+    "picture in a window    none                 0.94 [0.90, 1.19]    1.00 [0.85, 1.28]    3",
+]
+
+[[case]]
+name = "X1"
+kind = "passes"
+what = "every case of parity/X1.toml, on the RTX 5090 and the AMD chip, each with Vulkan and Direct3D 12, and on Mesa's software driver"
+
+[[case]]
+name = "side, makers"
+kind = "passes"
+what = "4, 16 and 32 lists written side by side draw what the same lists draw in turn; tasks that make and release buffers, pictures, groups and pipelines at once leave nothing on the card"
+
+[[case]]
+name = "waits"
+kind = "passes"
+what = "while one task waits for the card another makes lists: none of them may wait for the card too"
+
+[[case]]
+name = "storm, gone, yank"
+kind = "passes"
+what = """
+The card stays or goes while tasks write lists, finish them, poll and fill mapped memory. No crash and no hang; where the card stays,
+nothing is left on it. (Where it goes, the comparison's own tasks stop halfway and keep what they had made, so that is not counted.)
+`gone` holds that nothing is destroyed while another task still makes its calls, `yank` that mapped memory stays until it is released."""
+
+[[case]]
+name = "frames, shown"
+kind = "passes"
+what = "the pieces of heap and the objects of the card that a frame leaves behind (none) and takes (none; three for a picture shown in a window)"
+
+[[case]]
+name = "loops"
+kind = "passes"
+what = "64 numbers that the end of a loop makes of what its body worked out before the variables changed, against the same sums in Blood"
+
+[[case]]
+name = "faces"
+kind = "names"
+what = "both bindings offer the same names with the same signatures"
+
+[[case]]
+name = "damaged shaders"
+kind = "passes"
+what = """
+python blood/apps/parity/bgpu-shaders/fuzz.py PROGRAM MODE FILES FROM TO, on a computer without a card: shaders of the game and of mods with
+one to three things changed go through the compiler, which may refuse them and never ends the program."""
+
+[[allowed]]
+approved = false
+part = "X1 cases"
+reason = """
+Eight refusals are said in the words of wgpu 31, whose port bgpu is, instead of wgpu 30's (WORDS_OF_31 in X1's compare.py holds each of
+them). The same jobs are refused."""
+lines = 8
+
+[[allowed]]
+approved = false
+part = "X1 memory"
+reason = """
+With Vulkan bgpu describes a texture from outside in 256 bytes where wgpu 30 needs 208, and what is soon given back has blocks of
+its own, which is one more block of 4 MiB on a software driver, whose memory is all of one kind. memory_of_31 in X1's compare.py allows
+just that."""
+
+[[allowed]]
+approved = false
+part = "damaged shaders"
+reason = """
+A shader in which a value is made of one that was never worked out is refused by name. naga 30.0.2 takes it and writes the missing value
+out in full at every use, which used up all memory for one damaged shader of 48 million. None of the 8,676 shaders of the game, of mods
+and of X4 that were tried is refused for it. It matters only where shaders are translated: Direct3D 12, or OWN_SPIRV=0."""
+
+[[allowed]]
+approved = false
+part = "X1 stale"
+reason = """
+A released handle that is used again is refused by name as a value, where wgpu-native ends the program with the same words."""
+
+[[allowed]]
+approved = false
+part = "X1 window"
+reason = """
+A size that the driver refuses behind a frame that failed leaves the window as it was, where wgpu-native has it set up again."""

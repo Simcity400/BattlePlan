@@ -57,21 +57,21 @@ priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface) -> bool needs { wg
 /// What goes wrong with buffers, shaders and commands. None of it loses the card.
 priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     tally.refused("an adapter nobody has", opened("no such adapter"), "no graphics adapter is named like", false)?
-    tally.refused("WGSL that is none", try card.new_wgsl("broken", "fn main( {"), "wgpuDeviceCreateShaderModule", false)?
+    tally.refused("WGSL that is none", try card.new_wgsl("broken", "fn main( {"), "Device::create_shader_module", false)?
     tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "does not hold together", false)?
-    tally.refused("a buffer larger than the card", try card.new_buffer(wgpu.BufferAsk { size: 1u64 << 60, usage: wgpu.BufferUsage.COPY_DST }), "wgpuDeviceCreateBuffer", false)?
-    tally.refused("a picture without a side", try card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 0, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST }), "wgpuDeviceCreateTexture", false)?
+    tally.refused("a buffer larger than the card", try card.new_buffer(wgpu.BufferAsk { size: 1u64 << 60, usage: wgpu.BufferUsage.COPY_DST }), "Device::create_buffer", false)?
+    tally.refused("a picture without a side", try card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 0, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST }), "Device::create_texture", false)?
     let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.STORAGE })?
     defer buffer.release()
-    tally.refused("bytes past the end of a buffer", try card.write(buffer, 60, [0, 1, 2, 3, 4, 5, 6, 7]), "wgpuQueueWriteBuffer", false)?
+    tally.refused("bytes past the end of a buffer", try card.write(buffer, 60, [0, 1, 2, 3, 4, 5, 6, 7]), "Queue::write_buffer", false)?
     let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4, moves: false } }])?
     defer layout.release()
-    tally.refused("a group without its buffer", try card.new_group(layout, []), "wgpuDeviceCreateBindGroup", false)?
+    tally.refused("a group without its buffer", try card.new_group(layout, []), "Device::create_bind_group", false)?
     let shapes = card.new_layout([layout])?
     defer shapes.release()
     let module = card.new_wgsl("fill", FILL)?
     defer module.release()
-    tally.refused("a pipeline without its entry", try card.new_compute_pipeline("fill", shapes, wgpu.Stage { module, entry: "nobody" }), "wgpuDeviceCreateComputePipeline", false)?
+    tally.refused("a pipeline without its entry", try card.new_compute_pipeline("fill", shapes, wgpu.Stage { module, entry: "nobody" }), "Device::create_compute_pipeline", false)?
     sending(mut tally, mut card, buffer)?
     nothing(mut tally, mut card, buffer, layout)?
     card.check()?
@@ -81,25 +81,25 @@ priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sy
 /// Sizes of nothing, as a layer with nothing to show has them.
 priv fn nothing(mut tally: Tally, mut card: wgpu.Card, buffer: wgpu.Buffer, layout: wgpu.BindGroupLayout) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let none = wgpu.Span { buffer, at: 0, len: 0 }
-    tally.refused("a binding of no bytes", try card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(none) }]), "wgpuDeviceCreateBindGroup", false)?
+    tally.refused("a binding of no bytes", try card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(none) }]), "Device::create_bind_group", false)?
     let size = wgpu.Extent { width: 4, height: 4 }
     let picture = card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST | wgpu.TextureUsage.RENDER_ATTACHMENT })?
     defer picture.release()
-    tally.refused("a view of no mips", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, mips: 0 }), "wgpuTextureCreateView", false)?
-    tally.refused("a view of no layers", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, layers: 0 }), "wgpuTextureCreateView", false)?
-    tally.refused("texels in rows of no bytes", try card.write_texture(wgpu.Texels.of(picture), [0, 0, 0, 0], 0, 0, size), "wgpuQueueWriteTexture", false)?
+    tally.refused("a view of no mips", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, mips: 0 }), "Texture::create_view", false)?
+    tally.refused("a view of no layers", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, layers: 0 }), "Texture::create_view", false)?
+    tally.refused("texels in rows of no bytes", try card.write_texture(wgpu.Texels.of(picture), [0, 0, 0, 0], 0, 0, size), "Queue::write_texture", false)?
     let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
     defer view.release()
     let vertices = card.encoder()
     let pass = vertices.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
     pass.set_vertex(0, none)
     wgpu.RenderPass.end(move pass)
-    tally.refused("vertices of no bytes", finished(move vertices), "wgpuRenderPassEncoderSetVertexBuffer", false)?
+    tally.refused("vertices of no bytes", finished(move vertices), "RenderPass::set_vertex_buffer", false)?
     let indices = card.encoder()
     let other = indices.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
     other.set_index(none, .Uint16)
     wgpu.RenderPass.end(move other)
-    tally.refused("indices of no bytes", finished(move indices), "wgpuRenderPassEncoderSetIndexBuffer", false)?
+    tally.refused("indices of no bytes", finished(move indices), "RenderPass::set_index_buffer", false)?
     let copy = card.encoder()
     copy.copy_span(none, buffer, 0)
     let sent = finished(move copy)
@@ -131,10 +131,10 @@ priv fn refused_first(mut tally: Tally, mut card: wgpu.Card, mut ring: wgpu.Ring
     let span = piece.write { mut part => part.put_words([1, 2, 3, 4]) }
     let over = card.encoder()
     over.copy_span(span, buffer, 56)
-    tally.refused("a copy past the end", finished(move over), "wgpuCommandEncoderFinish", false)?
+    tally.refused("a copy past the end", finished(move over), "CommandEncoder::finish", false)?
     let early = card.encoder()
     early.copy_span(span, buffer, 0)
-    tally.refused("sending without the piece it reads", try { card.send_one(early.finish()?)? }, "wgpuQueueSubmitForIndex", false)?
+    tally.refused("sending without the piece it reads", try { card.send_one(early.finish()?)? }, "Queue::submit", false)?
     let right = card.encoder()
     right.copy_span(span, buffer, 0)
     let commands = right.finish()?
@@ -161,14 +161,14 @@ priv fn open_window() -> u64 needs { Windows } {
 /// What goes wrong with a window that is there all the time.
 priv fn window_mistakes(mut tally: Tally, mut card: wgpu.Card, mut surface: wgpu.Surface) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     tally.refused("the picture of a window that was not set up", try surface.acquire(card), "not been set up", false)?
-    tally.refused("a window without a side", try surface.configure(card, wgpu.SurfaceAsk { width: 0, ..WINDOW }), "wgpuSurfaceConfigure", false)?
-    tally.refused("a window in a format it cannot show", try surface.configure(card, wgpu.SurfaceAsk { format: .R8Uint, ..WINDOW }), "wgpuSurfaceConfigure", false)?
+    tally.refused("a window without a side", try surface.configure(card, wgpu.SurfaceAsk { width: 0, ..WINDOW }), "Surface::configure", false)?
+    tally.refused("a window in a format it cannot show", try surface.configure(card, wgpu.SurfaceAsk { format: .R8Uint, ..WINDOW }), "Surface::configure", false)?
     surface.configure(card, WINDOW)?
     tally.say(paint(mut card, mut surface)?, "after three refusals the same window is set up and shows a picture")?
-    tally.refused("showing a picture nobody took", try surface.present(card), "wgpuSurfacePresent", false)?
+    tally.refused("showing a picture nobody took", try surface.present(card), "Queue::present", false)?
     let acquired = surface.acquire(card)?
     if acquired is .Ready { texture, .. } {
-        tally.refused("setting up a window whose picture is out", try surface.configure(card, WINDOW), "wgpuSurfaceConfigure", false)?
+        tally.refused("setting up a window whose picture is out", try surface.configure(card, WINDOW), "Surface::configure", false)?
         texture.release()
     } else {
         tally.say(false, "the window gave no second picture")?
