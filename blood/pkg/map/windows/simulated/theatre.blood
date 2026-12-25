@@ -122,7 +122,7 @@ fn Pages.ask(mut pages: Pages, play: Play) -> Option<Scene> {
     if pages.asked.len() > 0 || play.hours == 0 { return .None }
     let hour = std.num.min(play.hour ?? 0, play.hours - 1)
     if pages.on_stage.len() > 0 && pages.on_stage[0].is_of(play, hour) { return .None }
-    let scene = Scene { title: title_or_unnamed(play.name), hour, report: play.report, art: play.art }
+    let scene = Scene { title: title_or_unnamed(play.name.to_owned()), hour, report: play.report, art: play.art }
     pages.asked.push(scene.clone())
     .Some(scene)
 }
@@ -292,7 +292,7 @@ fn Pages.take_tip(mut pages: Pages, words: Option<view str>) -> bool {
             if pages.has_tip && pages.marked == own { return false }
             pages.has_tip = true
             pages.marked = own.to_owned()
-            pages.tip = map.gui.sprites.strip_markup(own)
+            pages.tip = map.gui.sprites.strip_markup(pages.marked)
         }
         .None => {
             if !pages.has_tip { return false }

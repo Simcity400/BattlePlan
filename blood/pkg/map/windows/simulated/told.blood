@@ -278,7 +278,7 @@ priv fn Told.skill(told: Told, mut kept: Kept, which: u64, level: i32) -> str {
 priv fn Told.country(told: Told) -> str fails { content.Refused } {
     let tag = first_tag(told.given.setup, 0)
     let countries: view Vec<naval.setup.Country> = told.given.catalogue.countries
-    let name = if std.slice.find_index(countries, { own => own.tag == tag }) is .Some(at) { countries[at].name.clone() } else { map.base.country_localised(told.words.texts, .Ok(tag), tag)? }
+    let name = if std.slice.find_index(countries, { own => own.tag == tag }) is .Some(at) { countries[at].name.clone() } else { map.base.country_localised(told.words.texts, .Ok(tag.clone()), tag)? }
     "\u{11}H$name\u{11}!"
 }
 /// The damage that the side has done.
@@ -494,6 +494,8 @@ priv fn Told.sorties(told: Told, ship: Option<u64>, is_fighter: bool) -> str fai
     }
     text
 }
+/// The name of a ship that planes hit, by the app's rule for names that a recording stores: without a known language there are none.
+priv fn Told.stored(told: Told, name: str) -> str fails { content.Refused } { content.tables.stored_text(told.words.texts.language, told.words.texts.language, name, "plane damaged-ship name")? }
 /// Wings that fly together, by their numbers. The first one says for which country and from where.
 @overflow(wrap)
 priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windows.naval_combat.Flight fails { content.Refused } {
@@ -516,8 +518,7 @@ priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windo
         for (enemy, count) in held.kills { kills.push((if enemy < foes.squadrons.len() { foes.squadrons[enemy].category } else { 0 }, count)) }
         for (ship, damage, is_last) in held.hits {
             let name: str = if ship < foes.ships.len() { foes.ships[ship].name.clone() } else { "" }
-            let language: view str = told.words.texts.language
-            hits.push(map.windows.naval_combat.PlaneHit { ship: try content.tables.stored_text(language, language, name, "plane damaged-ship name"), damage, denominator: naval.setup.SCALE, last_hit: is_last })
+            hits.push(map.windows.naval_combat.PlaneHit { ship: try told.stored(name), damage, denominator: naval.setup.SCALE, last_hit: is_last })
         }
     }
     let from: str = if kite.from is .Some(ship) && ship < roll.ships.len() { roll.ships[ship].name.clone() } else { "" }

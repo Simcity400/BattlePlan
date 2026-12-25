@@ -42,8 +42,7 @@ pub fn BattleWindow.show(mut window: BattleWindow, given: map.gui.files.Given<ma
     window.form.tell(map.windows.host.Told { title: .Some(shown.title.clone()) })
     for side in 0u64..2 {
         let own: view SideShown = shown.sides[side]
-        // As long as the window's own pictures are not here it has no elements, and `place` may not be asked.
-        if window.form.element("") is .Some(_) && portrait_of(own, pictures) is .Some(portrait) {
+        if portrait_of(own, pictures) is .Some(portrait) {
             let at = window.form.place(given, "header_container/leader_${part_of(side)}")
             window.form.picture(at, portrait)
         }
@@ -94,7 +93,8 @@ fn skies(shown: Shown) -> Vec<str> {
     let active: Vec<str> = [own.0.clone() for own in shown.weather]
     let weather = map.windows.naval_combat.weather_suffix(active)
     let names = map.windows.naval_combat.picture_names(.Some(shown.terrain.clone()), shown.night, weather, true)
-    for name in map.windows.naval_combat.picture_names(.Some(shown.terrain.clone()), shown.night, weather, false) { names.push(name) }
+    let alone = map.windows.naval_combat.picture_names(.Some(shown.terrain.clone()), shown.night, weather, false)
+    for name in move alone { names.push(name) }
     names
 }
 priv fn BattleWindow.write_figures(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: Figures, wing: str) {
@@ -134,7 +134,7 @@ priv fn BattleWindow.write_weather(mut window: BattleWindow, given: map.gui.file
     for (name, texts) in weather {
         // Its picture stands in the game's texts, as `SPRITE:FRAME`.
         let .Some(written) = given.texts.get("${short_weather(name)}_icon") else { continue }
-        let .Some((sprite, frame)) = icon_of(written) else { continue }
+        let .Some((sprite, frame)) = icon_of(written.to_owned()) else { continue }
         if window.form.first_sprite(given, [sprite.clone()]) is .None { continue }
         badges.push(Badge { sprite, frame, hover: hover_of(texts) })
     }
@@ -150,9 +150,9 @@ fn short_weather(name: str) -> str {
 /// The sprite and its frame, the first being 1. None for a frame that is no number.
 fn icon_of(written: str) -> Option<(str, i32)> {
     let colon = std.bytes.find_byte(written, 0, written.len(), ':')
-    if colon >= written.len() { return .Some((written.to_owned(), 1)) }
+    if colon >= written.len() { return .Some((written.clone(), 1)) }
     let frame = try std.num.parse_i32(game.text.trim(written[colon + 1..]))
-    if frame is .Ok(own) { .Some((written[..colon].to_owned(), own)) } else { .None }
+    if frame is .Ok(own) { .Some((written[..colon].clone(), own)) } else { .None }
 }
 
 // The boxes
@@ -310,6 +310,7 @@ priv fn BattleWindow.write_box(mut window: BattleWindow, given: map.gui.files.Gi
 }
 /// Where the entries of a box lie in its grid, each with its size. None as long as the window or its pictures are not here, and for a box that the installed window lacks.
 priv fn BattleWindow.places(window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, grid: str, column: map.windows.naval_combat.Column, sizes: Vec<[i32; 2]>) -> Vec<([i32; 2], [i32; 2])> fails { content.Refused } {
+    let .Some(around) = window.form.window() else { return [] }
     let .Some(holder) = window.form.holder(grid) else { return [] }
     let .Some(element) = window.form.element(grid) else { return [] }
     let .Some(number) = given.interface.number(map.windows.naval_combat.ENTRY) else { return [] }
@@ -318,7 +319,7 @@ priv fn BattleWindow.places(window: BattleWindow, given: map.gui.files.Given<map
     let frame = map.gui.files.container_frame(container, .Some(map.windows.host.VIEWPORT), root.path) catch { map.gui.files.NoParent { why } => fail content.Refused { why } }
     if column != .Sunk {
         let entries: Vec<(map.gui.files.Frame, [i32; 2])> = [(frame, size) for size in sizes]
-        return map.windows.naval_combat.rectangles(window.form.kit.windows[window.form.template.to_u64()], holder.path, holder.content, entries) catch { map.gui.files.Refusals { all } => fail content.Refused { why: map.windows.host.refusals_text(all) } }
+        return map.windows.naval_combat.rectangles(around, holder.path, holder.content, entries) catch { map.gui.files.Refusals { all } => fail content.Refused { why: map.windows.host.refusals_text(all) } }
     }
     let .Some(own) = element.grid() else { fail content.Refused { why: "${element.path} is not a gridBoxType" } }
     let items: Vec<map.gui.files.GridItem> = Vec.filled(sizes.len(), map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None })
