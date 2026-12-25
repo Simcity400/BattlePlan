@@ -36,6 +36,10 @@
 #include "lua/src/ltablib.c"
 #pragma clang diagnostic pop
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)
+__asm__(".symver fmod, fmod@GLIBC_2.2.5");
+#endif
+
 #include <stdint.h>
 
 #define HELD_BY_MLUA 3864

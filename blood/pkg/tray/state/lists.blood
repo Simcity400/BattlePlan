@@ -117,3 +117,44 @@ pub enum Opens {
     /// The file marked in its folder.
     InFolder(str)
 }
+
+// For a panel in another program than its recorder.
+
+priv fn json_text(value: Option<str>) -> std.json.Value { if value is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn json_flag(value: Option<bool>) -> std.json.Value { if value is .Some(own) { game.json.of_bool(own) } else { .Null } }
+
+pub fn SettingsView.to_json(shown: SettingsView) -> std.json.Value {
+    game.json.object([
+        ("chosenUserFolder", json_text(shown.chosen_user_folder)), ("foldersUnread", json_text(shown.folders_unread)), ("recordingsFolder", game.json.of_text(shown.recordings_folder))
+        ("settings", game.json.of_text(std.json.encode(shown.settings))), ("startsWithWindows", game.json.of_bool(shown.starts_with_windows)), ("userFolder", json_text(shown.user_folder)), ("warning", json_text(shown.warning))
+    ])
+}
+pub fn SettingsView.of_json(value: std.json.Value) -> SettingsView fails { game.json.Unread } {
+    let .Some(settings) = game.json.text_at(value, "settings") else { fail game.json.Unread { why: "the recorder told no settings" } }
+    SettingsView {
+        settings: record.settings.RecorderSettings.parse(std.bytes.of_str(settings))?, recordings_folder: game.json.text_at(value, "recordingsFolder") ?? "", user_folder: game.json.text_at(value, "userFolder")
+        chosen_user_folder: game.json.text_at(value, "chosenUserFolder"), folders_unread: game.json.text_at(value, "foldersUnread"), starts_with_windows: game.json.bool_at(value, "startsWithWindows") ?? false, warning: game.json.text_at(value, "warning")
+    }
+}
+priv fn next_name(next: Option<record.settings.NextLoad>) -> std.json.Value { match next { .Some(.Continue) => game.json.of_text("continue"), .Some(.NewFile) => game.json.of_text("newFile"), .None => .Null } }
+pub fn SettingsPatch.to_json(patch: SettingsPatch) -> std.json.Value {
+    game.json.object([
+        ("autoSave", json_flag(patch.auto_save)), ("campaigns", game.json.list([game.json.object([("campaign", game.json.of_text(own.campaign)), ("next", next_name(own.next)), ("record", json_flag(own.record))]) for own in patch.campaigns]))
+        ("recordEveryCampaign", json_flag(patch.record_every_campaign)), ("recordingsFolder", json_text(patch.recordings_folder)), ("showAfterSave", json_flag(patch.show_after_save))
+        ("startWithReplay", json_flag(patch.start_with_replay)), ("startWithWindows", json_flag(patch.start_with_windows)), ("userFolder", json_text(patch.user_folder))
+    ])
+}
+pub fn SettingsPatch.of_json(value: std.json.Value) -> SettingsPatch fails { game.json.Unread } {
+    let patch = SettingsPatch {
+        record_every_campaign: game.json.bool_at(value, "recordEveryCampaign"), auto_save: game.json.bool_at(value, "autoSave"), show_after_save: game.json.bool_at(value, "showAfterSave"), start_with_windows: game.json.bool_at(value, "startWithWindows")
+        start_with_replay: game.json.bool_at(value, "startWithReplay"), recordings_folder: game.json.text_at(value, "recordingsFolder"), user_folder: game.json.text_at(value, "userFolder")
+    }
+    if value.get_view("campaigns") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let .Some(campaign) = game.json.text_at(items[i], "campaign") else { fail game.json.Unread { why: "a choice names no campaign" } }
+            let next: Option<record.settings.NextLoad> = match game.json.text_at(items[i], "next") ?? "" { "continue" => .Some(.Continue), "newFile" => .Some(.NewFile), "" => .None, _ => fail game.json.Unread { why: "nobody knows what comes next for campaign $campaign" } }
+            patch.campaigns.push(CampaignPatch { campaign, record: game.json.bool_at(items[i], "record"), next })
+        }
+    }
+    patch
+}

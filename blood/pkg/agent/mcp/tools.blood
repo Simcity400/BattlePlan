@@ -153,7 +153,7 @@ pub fn tool(command: agent.registry.Command) -> std.json.Value {
     let destructive = command.effect() == .WritesFile || command.name() == "record stop"
     game.json.object([
         ("annotations", game.json.object([("destructiveHint", game.json.of_bool(destructive)), ("openWorldHint", game.json.of_bool(false)), ("readOnlyHint", game.json.of_bool(command.effect() == .Read))])),
-        ("description", game.json.of_text(in_tool_words("${agent.registry.COMMANDS[command.at].summary} ${effect(command)}"))), ("inputSchema", input_schema(command)), ("name", game.json.of_text(command.tool())),
+        ("description", game.json.of_text(in_tool_words("${command.summary()} ${effect(command)}"))), ("inputSchema", input_schema(command)), ("name", game.json.of_text(command.tool())),
     ])
 }
 pub fn tools(groups: [str]) -> std.json.Value { game.json.object([("tools", game.json.list([tool(command) for command in offered(groups)]))]) }

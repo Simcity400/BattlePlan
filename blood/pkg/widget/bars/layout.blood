@@ -817,7 +817,7 @@ priv fn lay_net_heads(spec: Spec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> V
     out
 }
 /// What the legend says besides its entries: what the figures beside the bars are.
-priv fn layout_note(l: Layout) -> Option<str> { if l.spec.form is .Race | .Shares && l.g.show_readout { l.spec.readout_header } else { .None } }
+priv fn layout_note(l: Layout) -> Option<str> { if l.spec.form is .Race | .Shares && l.g.show_readout { l.spec.readout_header.clone() } else { .None } }
 priv fn layout_legend_stops(l: Layout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
     let .Some(rect) = l.legend else { return [] }
     widget.family.entry_stops(l.entries, widget.core.legend_places(l.entries, rect, if l.legend_at is .Side { .None } else { layout_note(l) }, l.legend_at, cx))

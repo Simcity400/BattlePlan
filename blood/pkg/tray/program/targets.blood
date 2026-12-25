@@ -26,10 +26,15 @@ struct Places {
     user: Option<str> = .None
     /// The environment as it was at the start: a task can't ask the system for it.
     variables: std.sys.EnvMap
+    identity: Identity
     /// The program's name and version.
     name: str
     version: str
 }
+/// On Linux BattlePlan has the folders, and starts this program when it is needed.
+fn Places.is_battleplans(places: Places) -> bool { places.linux.is_some() || places.is_unseen }
+/// The folder that everything of this recorder lies in, for requests that name one by `--data`. Under Proton nothing: whoever asks there names it as Linux does.
+fn Places.data(places: Places) -> Option<str> { if places.linux.is_some() { .None } else { (try places.folders.data()).ok() } }
 fn Places.store(places: Places) -> record.settings.FolderStore fails { tray.state.Fault } {
     record.settings.FolderStore.of(places.folders) catch { none => fail tray.state.Fault { cause: .Unknown, details: .Some(none.why.clone()) } }
 }
@@ -61,6 +66,13 @@ fn Places.shelves(places: Places, exit: record.settings.Exit) -> Shelves needs {
     let (folders, default, unread) = places.shared(exit)
     Shelves { settings, folders, default, unread }
 }
+/// The player's folder that a game reads its mods and DLC from. `launched`: the one that it was given when this recorder launched it (`Control.user_of`), whatever was chosen before or since.
+fn Shelves.player(shelves: Shelves, launched: Option<str>) -> str needs { publish.games.Native, std.sys.Fs, std.sys.Env } fails { publish.Failed } {
+    if launched is .Some(own) { return own.clone() }
+    if shelves.folders.user is .Some(chosen) { chosen.clone() } else { publish.games.user_folder()? }
+}
+/// The same for a game that runs: the one place that says which folder its recording and its flag are made with.
+fn Held.player_of(held: Held, shelves: Shelves, pid: u32, start: u64) -> str needs { publish.games.Native, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { publish.Failed } { shelves.player(held.control.user_of(pid, start))? }
 fn true_path(path: str) -> str needs { std.sys.Fs, sys.files.Native } { sys.files.canonical(path) ?? path.clone() }
 /// The folder of the recordings, made if it isn't there. Why not, in words that `tray.state.Notice.of_recording` knows.
 fn Shelves.made_root(shelves: Shelves) -> str needs { std.sys.Fs, sys.files.Native } fails { publish.Failed } {

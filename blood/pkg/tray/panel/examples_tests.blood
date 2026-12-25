@@ -6,12 +6,12 @@ priv layer Far: tray.state.Recorder {
     let last: Mutex<tray.state.Snapshot> = Mutex.new<tray.state.Snapshot>(tray.state.Snapshot {})
 
     fn snapshot() -> tray.state.Snapshot { last.with { mut last => last.clone() } }
-    fn begin() {}
+    fn begin() fails { tray.state.Fault } {}
     fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> { .None }
-    fn stop_trying() {}
+    fn stop_trying() fails { tray.state.Fault } {}
     fn stop(_discard: bool, session_key: u64) fails { tray.state.Fault } { if session_key == 0 { fail tray.state.Fault { cause: .Gone } } }
     fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
-    fn cancel(_prompt: u64) {}
+    fn cancel(_prompt: u64) fails { tray.state.Fault } {}
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/home/a/recordings" } }
     fn remains() -> tray.state.Remains { tray.state.Remains { why: "", recordings_folder: "/home/a/recordings" } }
     fn change(_patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
@@ -20,7 +20,7 @@ priv layer Far: tray.state.Recorder {
     fn waiting() -> Vec<tray.state.Waited> { [] }
     fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
-    fn launch(_resumes: bool) fails { tray.state.Fault } {}
+    fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault { cause: .Unknown } }
 }
 

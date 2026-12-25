@@ -239,7 +239,10 @@ def commands():
     """`battleplan-cli record ..` of the Rust app, which finds the recorder beside itself, asks it, and starts it."""
     program = start("--startup")
     ask(word("status"))
-    for words in (["status"], ["settings"], ["settings", "--set", "autoSave=off"], ["settings", "--set", "autoSave=often"], ["stop"], ["stop", "--waiting", "none"], ["start", "--timeout", "1"]):
+    # The last one names another folder than the recorder's: refused by ours, passed over by the Rust one.
+    for words in (["status"], ["settings"], ["settings", "--set", "autoSave=off"], ["settings", "--set", "autoSave=often"], ["settings", "--set", f"saveFolder={win(data / 'saves')}"], ["settings", "--set", "saveFolder=here"],
+                  ["settings", "--set", "nothing=on"], ["settings", "--set", f"gameUserFolder={win(data / 'user')}"], ["settings", "--campaign", "a65471ca-a1de-4239-976c-b1ea62fd4460=off,new-file"], ["settings", "--campaign", "x=on"], ["stop"],
+                  ["stop", "--discard"], ["stop", "--waiting", "none"], ["start", "--timeout", "1"], ["status", "--pretty"], ["status"], ["stop", "--discard", "--data", win(data / "user")]):
         cli("record", *words)
     ask("setup C", "gone")
     ended(program, "the recorder")

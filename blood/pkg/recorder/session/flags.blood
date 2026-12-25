@@ -4,16 +4,17 @@ namespace recorder.session
 /// Where a flag is looked for.
 @derive(Eq)
 pub enum FlagFrom {
-    /// In the content that this session was recorded with, to the byte.
-    Session(str)
-    /// In the game as it is installed now, with the mods that are enabled in the player's folder.
-    Installed { game: str, user: str }
+    /// In the content that this session was recorded with, to the byte. `game` and `user`: the folders of the game that runs, which may be others than those that were chosen.
+    Session { session: str, game: str, user: str }
+    /// In the game as it is installed now, with the mods that are enabled in the player's folder. `start`: when the running game was started.
+    Installed { start: u64, game: str, user: str }
 }
 
 /// Width, height, and red, green, blue and opacity of each pixel, for the first of `keys` that has a flag which the game would show. At most 128 pixels on the longer side.
-/// The helper mounts the content for it: tenths of a second, or seconds when files have to be hashed first.
+/// The helper mounts the content for it, a second, or more when files have to be hashed first, and keeps it: the next question about the same session, or the same start of the game,
+/// takes a millisecond.
 ///
-///     let found = names.flag(.Session(session), ["GER_fascism", "GER"])?
+///     let found = names.flag(.Session { session, game, user }, ["GER_fascism", "GER"])?
 pub fn WaitingNames.flag(names: WaitingNames, from: FlagFrom, keys: [str]) -> Option<(u32, u32, Vec<u8>)> needs { System } fails { publish.Failed } {
     let asked = keys.to_vec()
     let found = names.held.with { mut held => try held.ask_flag(from, asked, names.folders) }
@@ -28,9 +29,10 @@ pub fn WaitingNames.flag(names: WaitingNames, from: FlagFrom, keys: [str]) -> Op
     }
 }
 priv fn NamesHeld.ask_flag(mut held: NamesHeld, from: FlagFrom, keys: Vec<str>, folders: sys.process.Folders) -> Option<FlagNews> needs { System } fails { publish.Failed } {
+    let cache = cache_dir(folders)?
     let order = match from {
-        .Session(session) => FlagOrder { session: .Some(session.clone()), keys: keys.clone(), installation: held.installation.get(folders) }
-        .Installed { game: own, user } => FlagOrder { session: .None, keys: keys.clone(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache_dir(folders)?, why: .None } }
+        .Session { session, game: own, user } => FlagOrder { session: .Some(session.clone()), start: .None, keys: keys.clone(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
+        .Installed { start, game: own, user } => FlagOrder { session: .None, start: .Some(start), keys: keys.clone(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
     }
     match held.answer(.Flag(order)) {
         .Said(.Flag(found)) => found.clone()
@@ -41,13 +43,31 @@ priv fn NamesHeld.ask_flag(mut held: NamesHeld, from: FlagFrom, keys: Vec<str>, 
 
 priv const LONGEST_SIDE: u32 = 128
 
+/// The content in which a flag was looked for last, and how large the game shows one there.
+linear struct FlagStack { priv session: Option<str>, priv start: Option<u64>, priv installation: Installation, priv cell: [u32; 2], priv mount: content.layers.Mount }
+priv fn FlagStack.is_for(own: FlagStack, order: FlagOrder) -> bool { own.session == order.session && own.start == order.start && own.installation == order.installation }
+fn FlagStack.close(move own: FlagStack) {
+    let FlagStack { mount, .. } = move own
+    let _ = mount.close()
+}
+
 /// In the helper.
 fn Stacks.flag(mut stacks: Stacks, order: FlagOrder) -> Option<FlagNews> needs { Helping } fails { publish.Failed } {
     if order.installation.why is .Some(why) { fail failed(why) }
-    let mount = stacks.mount_for(order)?
-    let found = try flag_in(mount.layers(), order.keys)
-    let _ = mount.close()
-    match found { .Ok(flag) => flag.clone(), .Err(failure) => fail failed(failure.why) }
+    let is_mounted = if stacks.flags.is_empty() { false } else { stacks.flags[0].is_for(order) }
+    if !is_mounted {
+        let before = std.mem.replace(mut stacks.flags, Vec.new_linear<FlagStack>())
+        before.drain_with({ move own => own.close() })
+        let mount = stacks.mount_for(order)?
+        match (try cell_of(mount.layers())) {
+            .Ok(cell) => stacks.flags.push_linear(FlagStack { session: order.session.clone(), start: order.start, installation: order.installation.clone(), cell, mount: move mount })
+            .Err(failure) => {
+                let _ = mount.close()
+                fail failed(failure.why)
+            }
+        }
+    }
+    flag_in(stacks.flags[0].mount.layers(), stacks.flags[0].cell, order.keys) catch { failure => fail failed(failure.why) }
 }
 priv fn Stacks.mount_for(mut stacks: Stacks, order: FlagOrder) -> content.layers.Mount needs { Helping } fails { publish.Failed } {
     let options = order.installation.options()
@@ -76,8 +96,8 @@ priv fn Stacks.mount_for(mut stacks: Stacks, order: FlagOrder) -> content.layers
     }
 }
 
-priv fn flag_in(layers: content.layers.Layers, keys: [str]) -> Option<FlagNews> needs { Helping } fails { content.Failure } {
-    let cell = content.gui.flags.FlagSet.cell(.Normal, content.defines.read(layers)?)?
+priv fn cell_of(layers: content.layers.Layers) -> [u32; 2] needs { Helping } fails { content.Failure } { content.gui.flags.FlagSet.cell(.Normal, content.defines.read(layers)?)? }
+priv fn flag_in(layers: content.layers.Layers, cell: [u32; 2], keys: [str]) -> Option<FlagNews> needs { Helping } fails { content.Failure } {
     for key in keys {
         if !is_plain_key(key) { return .None }
         let read = try layers.read_uncovered(std.bytes.of_str("${content.gui.flags.FlagSet.directory(.Normal)}$key.tga"))

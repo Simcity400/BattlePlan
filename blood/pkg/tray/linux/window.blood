@@ -1,0 +1,403 @@
+/// `battleplan --recorder` on Linux: the recorder's panel in a window like any other. The recorder goes on when it is closed, and it closes at once, whatever the recorder does.
+namespace tray.linux
+
+pub const TITLE: str = "BattlePlan Recorder"
+/// The first word of the command line that opens it.
+pub const WINDOW: str = "--recorder"
+/// Whether a command line asks for the window, and for which `--data`. Memory only.
+///
+///     if recorder_window(["--recorder"]) is .Some(data) { return run(data) }
+pub fn recorder_window(words: [str]) -> Option<Option<str>> {
+    if words.is_empty() || words[0] != WINDOW { return .None }
+    if words.len() == 1 { return .Some(.None) }
+    if words.len() == 3 && words[1] == "--data" && words[2].starts_with("/") { .Some(.Some(words[2].clone())) } else { .None }
+}
+
+/// All that the window takes from outside.
+pub bundle Showing = { tray.panel.Painting, window.System, Forwarded, std.sys.Env }
+
+priv const PANEL: window.Id = window.Id { number: 1 }
+/// No window: `Redraw` of it only wakes the panel's task.
+priv const NOBODY: window.Id = window.Id { number: 0 }
+
+/// Shows the window until somebody closes it, and gives the exit code. On the main thread. `data`: BattlePlan's own `--data`.
+///
+/// Who plays the game under Proton gets the Windows recorder's own window instead. A game without a player's folder, or settings that can't be read, are said in the window, and the code is 1.
+pub fn run(data: Option<str>) -> u8 needs { Showing } {
+    if !(std.os.target() is .Linux) { return 1 }
+    let setup = setup_of(data) catch { refused => return show_reason(sys.process.Folders.from_env(), data, refused.why) }
+    match (try recorder.native.Chosen.find(setup)) {
+        .Ok(.Some(_)) => show_recorder(setup, data)
+        .Ok(.None) => match (try recorder.proton.show_panel(setup)) { .Ok(_) => 0, .Err(refused) => show_reason(setup.folders, data, refused.why) }
+        .Err(refused) => show_reason(setup.folders, data, refused.why)
+    }
+}
+priv fn show_recorder(setup: recorder.proton.Setup, data: Option<str>) -> u8 needs { Showing } {
+    let name = tray.program.pipe_name() catch { broken => return show_reason(setup.folders, data, broken.why) }
+    let profile = setup.folders.config() catch { none => return show_reason(setup.folders, data, none.why) }
+    let variables = std.sys.Env.snapshot()
+    provide { There.Live(name, profile) } { provide { Remote(data, variables.clone()) } { show(setup, variables, true) } }
+}
+/// Says in the window why there is no recorder. BattlePlan can be opened from it, where that is mended.
+priv fn show_reason(folders: sys.process.Folders, data: Option<str>, why: str) -> u8 needs { Showing } {
+    let (setup, variables) = (recorder.proton.Setup.new(folders), std.sys.Env.snapshot())
+    provide { There.Live("", "") } {
+        There.hears(unavailable(why, 0))
+        provide { Remote(data, variables.clone()) } { show(setup, variables, false) }
+    }
+}
+/// What the panel shows while no recorder answers.
+fn unavailable(why: str, revision: u64) -> tray.state.Snapshot { tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NO_RECORDER, tray.state.Fault.said(why))), revision } }
+/// What the panel's task hears beside the desk.
+enum Word {
+    Answered(tray.panel.Reply)
+    /// A recorder answers, another one than before.
+    Met(tray.state.Snapshot)
+    Another(tray.state.Snapshot)
+    Settings
+    Recordings
+    Flag(tray.state.Flag)
+    /// None answers, and why.
+    Lost(str)
+}
+/// Tells the panel's task something and wakes it.
+priv fn tell(words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>, move word: Word) {
+    let _ = words.send(move word)
+    let _ = told.send(.Redraw(NOBODY))
+}
+
+/// The desk on this thread, and beside it the panel, the line to the recorder and what they ask for.
+priv fn show(setup: recorder.proton.Setup, variables: std.sys.EnvMap, follows: bool) -> u8 needs { Showing, There, tray.state.Recorder } {
+    let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
+    let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
+    let words: std.sync.Channel<Word> = std.sync.Channel.unbounded()
+    let fonts: std.sync.Channel<glyph.InstalledFonts> = std.sync.Channel.unbounded()
+    let code: u8 = match move (try window.Desk.open(window.About { name: TITLE, identifier: "BattlePlan.Recorder" }, asks, told)) {
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t open a window: ${refused.why}")
+            window.dialog.alert(TITLE, "BattlePlan Recorder Couldn\u{2019}t Start\n\nDetails: ${refused.why}")
+            1
+        }
+        .Ok(desk) => {
+            let code = show_beside(desk, setup, variables, follows, asks, told, words, fonts)
+            desk.close()
+            code
+        }
+    }
+    asks.release()
+    told.release()
+    words.release()
+    fonts.release()
+    code
+}
+priv fn show_beside(
+    desk: window.Desk, setup: recorder.proton.Setup, variables: std.sys.EnvMap, follows: bool
+    asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, fonts: std.sync.Channel<glyph.InstalledFonts>
+) -> u8 needs { Showing, There, tray.state.Recorder } {
+    let bell = desk.bell
+    let whereabouts = glyph.fonts.Whereabouts.read()
+    let is_done = std.sync.Atomic<bool>.new(false)
+    // The program's exit code, also when its tasks don't end in time.
+    let exits = std.sync.Atomic<u8>.new(if follows { 0 } else { 1 })
+    scope {
+        let front = fork {
+            let code = show_panel(setup.folders, follows, told, words, asks, bell, fonts, exits)
+            There.close()
+            bell.ask(asks, .Leave)
+            code
+        }
+        let line = fork { if follows { provide { std.sys.Env.Fixed(variables.clone()) } { keep_following(setup, words, told) } } }
+        let reads = fork {
+            let _ = fonts.send(glyph.InstalledFonts.read(whereabouts))
+            let _ = told.send(.Redraw(NOBODY))
+        }
+        let ends = fork { end_in_time(is_done, exits) }
+        if (try desk.run()) is .Err(refused) { std.sys.Stdio.eprintln("BattlePlan Recorder\u{2019}s window loop stopped: ${refused.why}") }
+        There.close()
+        let _ = told.send(.Redraw(NOBODY))
+        let code = std.tasks.Task.join_ok(move front)
+        std.tasks.Task.join_ok(move line)
+        std.tasks.Task.join_ok(move reads)
+        is_done.store(true, .Release)
+        std.tasks.Task.join_ok(move ends)
+        code
+    }
+}
+/// How long the window's tasks have to end after it has gone: a file may still be copied, or a disk sleep. Nothing of theirs has to be saved.
+priv const LONGEST_END: u64 = 2 * SECOND
+priv fn end_in_time(is_done: std.sync.Atomic<bool>, exits: std.sync.Atomic<u8>) needs { There, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let until: u64 = std.u64.MAX
+    while !is_done.load(.Acquire) {
+        let now = std.sys.Clock.now()
+        if There.is_closing() { until = std.num.min(until, now + LONGEST_END) }
+        if now >= until { std.sys.Process.exit(exits.load(.Acquire)) }
+        let _ = try std.tasks.sleep(std.time.millis(20))
+    }
+}
+
+/// How long a recorder that was started may take until it answers, and how long it may be silent: it gives a sign each second.
+priv const STARTS: u64 = 10 * SECOND
+priv const SILENT: u64 = 10 * SECOND
+/// How the line to the recorder ended.
+@derive(Eq)
+enum LineEnd { Absent, Leaving, Refused(str), Broken }
+/// Keeps the line to the recorder for as long as the window is open, starts one when none answers, and says when it has gone and when another one is there.
+fn keep_following(setup: recorder.proton.Setup, words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>) needs { There, Asking, recorder.proton.System } {
+    let started: Option<u64> = .None
+    let is_told = false
+    while !There.is_closing() {
+        let end = follow(words, told)
+        if There.is_closing() { return }
+        let (wait, why): (i64, str) = (100, "")
+        match end {
+            .Absent => {
+                let now = std.sys.Clock.now()
+                let is_time = if started is .Some(at) { now.saturating_sub(at) >= STARTS } else { true }
+                if is_time {
+                    if started.is_some() { why = "BattlePlan Recorder didn\u{2019}t answer within ${STARTS / SECOND} seconds of its start." }
+                    if (try recorder.native.start(.Stand, setup)) is .Err(refused) { why = refused.why.clone() }
+                    started = .Some(now)
+                }
+            }
+            .Leaving => started = .None
+            .Refused(own) => {
+                why = own.clone()
+                wait = 1_000
+            }
+            .Broken => {
+                // It was there until now. The hours of its session are safe, and the next one saves them.
+                There.loses()
+                tell(words, told, .Lost("BattlePlan Recorder stopped. It is being started again."))
+                started = .None
+                is_told = false
+            }
+        }
+        if !why.is_empty() && !is_told {
+            tell(words, told, .Lost(why))
+            is_told = true
+        }
+        let _ = try std.tasks.sleep(std.time.millis(wait))
+    }
+}
+/// Hears one recorder until it or the window has gone.
+fn follow(words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>) -> LineEnd needs { There, Asking } {
+    let last = std.sync.Atomic<u64>.new(std.sys.Clock.now())
+    let (is_silent, has_met) = (std.sync.Atomic<bool>.new(false), std.sync.Atomic<bool>.new(false))
+    let ended = try listen(There.name(), request(tray.answers.FOLLOW, There.profile(), .None, []), .None, { =>
+        let is_late = has_met.load(.Acquire) && std.sys.Clock.now().saturating_sub(last.load(.Acquire)) >= SILENT
+        if is_late && !is_silent.swap(true, .AcqRel) { tell(words, told, .Lost("BattlePlan Recorder isn\u{2019}t answering.")) }
+        There.is_closing()
+    }, { note =>
+        last.store(std.sys.Clock.now(), .Release)
+        if is_silent.swap(false, .AcqRel) { tell(words, told, .Another(There.snapshot())) }
+        if hear(note, words, told) { has_met.store(true, .Release) }
+    })
+    match ended {
+        .Ok(envelope) => {
+            let .Some(reply) = agent.Reply.from_envelope(envelope) else { return .Refused(UNREAD.clone()) }
+            let .Err(failure) = reply.result else { return .Broken }
+            if failure.code == tray.answers.LEAVING { .Leaving } else { .Refused(failure.message.clone()) }
+        }
+        .Err(.Absent) => .Absent
+        .Err(silence) => if has_met.load(.Acquire) { .Broken } else { .Refused("BattlePlan Recorder didn\u{2019}t answer: ${silence.why()}") }
+    }
+}
+/// Passes on what one note says. True when it is the first of a recorder.
+priv fn hear(note: std.json.Value, words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>) -> bool needs { There } {
+    let heard = tray.answers.Heard.read(note) catch { refused => {
+        tell(words, told, .Lost("BattlePlan Recorder said something that can\u{2019}t be read: ${refused.text()}"))
+        return false
+    } }
+    let is_first = heard.generation.is_some()
+    if heard.generation is .Some(own) { There.meets(own) }
+    // The picture is there before anything names it.
+    for flag in heard.flags { tell(words, told, .Flag(flag.copied())) }
+    if heard.snapshot is .Some(now) {
+        There.hears(now)
+        tell(words, told, if is_first { .Met(now.clone()) } else { .Another(now.clone()) })
+    }
+    if is_first { return true }
+    if heard.has_settings { tell(words, told, .Settings) }
+    if heard.has_recordings { tell(words, told, .Recordings) }
+    false
+}
+
+/// How long the window waits for the recorder before it comes up without one.
+priv const SHOWS_ANYWAY: u64 = 700_000_000
+/// The panel in its window.
+priv linear struct Front {
+    model: tray.panel.Model
+    /// One, once the desk has opened its window.
+    panels: Vec<tray.panel.PanelWindow>
+    screens: Vec<window.Screen>
+    is_dark: bool
+    is_asked: bool
+    is_shown: bool
+    /// When it comes up, also without a word of the recorder.
+    shows_at: u64
+    /// What came before there was a window.
+    flags: Vec<tray.state.Flag>
+    fonts: Option<glyph.InstalledFonts>
+    /// Something is known of the recorder, good or bad.
+    knows: bool
+    again_at: Option<u64>
+    stays: bool
+    code: u8
+}
+/// What a turn leaves for others.
+priv struct Out { asks: Vec<window.Ask> = [], works: Vec<tray.panel.Work> = [] }
+/// Until when the task may sleep. Nothing: until something is heard.
+priv fn Front.wait(front: Front, now: u64) -> Option<u64> {
+    let at = front.again_at
+    if !front.is_shown && !front.panels.is_empty() { at = .Some(std.num.min(at ?? front.shows_at, front.shows_at)) }
+    if at is .Some(own) { .Some(own.saturating_sub(now)) } else { .None }
+}
+priv fn Front.carry_out(mut front: Front, move effects: Vec<tray.panel.Effect>, mut out: Out) {
+    for effect in move effects {
+        match move effect {
+            .Run(work) => out.works.push(move work)
+            .Close => front.stays = false
+            .Hide { keep } => if keep { out.asks.push(.Minimise(PANEL)) } else { front.stays = false }
+            // Folders are BattlePlan's to choose (`Can.IN_A_WINDOW`), and this recorder asks no questions of its own.
+            .Pick { .. } | .PromptSeen(_) => ()
+        }
+    }
+}
+priv fn Front.hear(mut front: Front, told: window.Told, folders: sys.process.Folders, mut out: Out) needs { tray.panel.Painting, sys.files.Native, std.sys.Stdio } {
+    if !front.panels.is_empty() { front.panels[0].hear(PANEL, told) }
+    match told {
+        .Screens(screens) => {
+            front.screens = screens.clone()
+            if front.is_asked || screens.is_empty() { return }
+            front.is_asked = true
+            out.asks.push(.Open { window: PANEL, wish: tray.panel.wish(TITLE, tray.panel.Looks.read(folders, front.is_dark), screens[0].scale, false) })
+        }
+        .Theme { dark } => front.is_dark = dark
+        .Opened { window: of, native, shape } => { if of == PANEL { front.take_window(native, shape, folders) } }
+        .NotOpened { window: of, why } => { if of == PANEL { front.fails("BattlePlan Recorder\u{2019}s window didn\u{2019}t open: $why") } }
+        .CloseAsked(of) | .Closed(of) => { if of == PANEL { front.stays = false } }
+        .Refused { ask, why } => std.sys.Stdio.eprintln("BattlePlan Recorder: $ask: $why")
+        _ => ()
+    }
+}
+priv fn Front.take_window(mut front: Front, native: window.Native, shape: window.Shape, folders: sys.process.Folders) needs { tray.panel.Painting, sys.files.Native, std.sys.Stdio } {
+    match move (try tray.panel.PanelWindow.open(native, shape, tray.panel.Looks.read(folders, front.is_dark))) {
+        .Ok(panel) => {
+            let flags = std.mem.replace(mut front.flags, [])
+            for flag in move flags { panel.add_flag(move flag) }
+            if front.fonts is .Some(own) { panel.take_fonts(own) }
+            front.panels.push_linear(move panel)
+        }
+        .Err(fault) => front.fails("BattlePlan Recorder can\u{2019}t be drawn: ${fault.why}")
+    }
+}
+priv fn Front.fails(mut front: Front, why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    front.code = 1
+    front.stays = false
+}
+priv fn Front.take(mut front: Front, move word: Word, mut out: Out) {
+    match move word {
+        .Answered(reply) => {
+            let more = front.model.reply(move reply)
+            front.carry_out(move more, mut out)
+        }
+        .Met(now) => {
+            front.knows = true
+            let more = front.model.meets_another(move now)
+            front.carry_out(move more, mut out)
+        }
+        .Another(now) => front.model.status(move now)
+        .Settings => {
+            let more = front.model.settings_changed()
+            front.carry_out(move more, mut out)
+        }
+        .Recordings => front.model.recordings_changed()
+        .Flag(flag) => { if front.panels.is_empty() { front.flags.push(move flag) } else { front.panels[0].add_flag(move flag) } }
+        // Nothing of the session that was shown can be done any more, so nothing of it is offered.
+        .Lost(why) => {
+            front.knows = true
+            let revision = front.model.snapshot.revision
+            front.model.status(unavailable(why, revision))
+        }
+    }
+}
+priv fn Front.turn(mut front: Front, now: u64, mut out: Out) needs { tray.panel.Painting, std.sys.Stdio, std.sys.Clock } {
+    if front.panels.is_empty() { return }
+    let clock = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+    match move (try front.panels[0].turn(mut front.model, tray.panel.Now { seconds: now.to_f64() / 1e9, clock })) {
+        .Ok(turned) => {
+            let tray.panel.Turned { effects, asks, height, again_in, .. } = move turned
+            for ask in move asks { out.asks.push(move ask) }
+            if height.is_some() && !front.screens.is_empty() { out.asks.push(.Resize { window: PANEL, size: front.panels[0].size(front.screens[0]) }) }
+            front.again_at = if again_in is .Some(wait) { .Some(now + (wait * 1e9).to_u64()) } else { .None }
+            front.carry_out(move effects, mut out)
+            if !front.is_shown && (front.knows || now >= front.shows_at) {
+                front.is_shown = true
+                out.asks.push(.Show(PANEL))
+                out.asks.push(.ToFront(PANEL))
+            }
+        }
+        .Err(fault) => front.fails("BattlePlan Recorder can\u{2019}t be drawn any more: ${fault.why}")
+    }
+}
+
+/// The panel's task, until somebody closes the window. Answers the exit code. What it asked for ends by itself then: `There.close`.
+priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>, exits: std.sync.Atomic<u8>) -> u8 needs { tray.panel.Painting, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, There, tray.state.Recorder } {
+    let front = Front {
+        model: tray.panel.Model.new(There.snapshot(), if follows { tray.panel.Can.IN_A_WINDOW } else { tray.panel.Can.NOTHING }, false, .None), panels: Vec.new_linear<tray.panel.PanelWindow>(), screens: [], is_dark: true, is_asked: false, is_shown: false
+        shows_at: std.sys.Clock.now() + SHOWS_ANYWAY, flags: [], fonts: .None, knows: !follows, again_at: .None, stays: true, code: if follows { 0 } else { 1 }
+    }
+    let orders: std.sync.Channel<tray.panel.Work> = std.sync.Channel.unbounded()
+    scope {
+        let works = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // As many answers are still to come.
+        let open: u64 = 0
+        while front.stays {
+            let limit = front.wait(std.sys.Clock.now())
+            let first: Option<window.Told> = if limit is .Some(wait) { (told.recv_timeout(wait)).ok() } else { (try told.recv()).ok() }
+            let out = Out {}
+            let now = std.sys.Clock.now()
+            if first is .Some(own) { front.hear(own, folders, mut out) }
+            while (told.try_recv()).ok() is .Some(own) { front.hear(own, folders, mut out) }
+            while (fonts.try_recv()).ok() is .Some(own) { if front.panels.is_empty() { front.fonts = .Some(own) } else { front.panels[0].take_fonts(own) } }
+            while move (words.try_recv()).ok() is .Some(own) {
+                if own is .Answered(_) { open -= 1 }
+                front.take(move own, mut out)
+            }
+            if There.is_closing() { front.stays = false }
+            if front.stays { front.turn(now, mut out) }
+            if front.stays && follows && front.knows { if front.model.next_listing() is .Some(work) { out.works.push(work) } }
+            let Out { asks: own_asks, works: own_works } = move out
+            for ask in move own_asks { bell.ask(asks, move ask) }
+            if !front.stays { break }
+            for work in move own_works {
+                let _ = orders.send(move work)
+                open += 1
+                works.push_linear(fork { carry_out_work(orders, words, told) })
+            }
+            // They have all given their answer, so nobody is waited for here.
+            if open == 0 && !works.is_empty() {
+                works = all_joined(move works)
+            }
+        }
+        // Gone before anybody waits for what is still being asked.
+        exits.store(front.code, .Release)
+        bell.ask(asks, .Hide(PANEL))
+        There.close()
+        for own in move works { std.tasks.Task.join_ok(move own) }
+    }
+    let Front { panels, code, .. } = move front
+    Vec.drain_with(move panels) { move panel => panel.close() }
+    bell.ask(asks, .Close(PANEL))
+    orders.release()
+    code
+}
+priv fn all_joined(move works: Vec<std.tasks.Task<(), std.tasks.NoError>>) -> Vec<std.tasks.Task<(), std.tasks.NoError>> needs { std.tasks.Tasks } {
+    for own in move works { std.tasks.Task.join_ok(move own) }
+    Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+}
+priv fn carry_out_work(orders: std.sync.Channel<tray.panel.Work>, words: std.sync.Channel<Word>, told: std.sync.Channel<window.Told>) needs { tray.state.Recorder } {
+    let .Some(work) = (try orders.recv()).ok() else { return }
+    tell(words, told, .Answered(tray.panel.run(work)))
+}

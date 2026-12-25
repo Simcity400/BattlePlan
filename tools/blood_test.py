@@ -319,7 +319,7 @@ class Tool(Shared):
         packages = self.tree / "pkg"
         sites, air = packages / "exe" / "linux" / "sites.tsv", packages / "collector" / "air"
         head = "KEY\tKIND\tNATIVE\tFROM\n"
-        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tlayout\t0x300\tc\n0x20\tclass\t5CUnit+2\td\n"
+        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tclass\t5CUnit+2\td\n"
         self.write(sites, head + good)
         self.write(air / "hooks.def", "FAMILY(air, \"air\", OPTIONAL)\nHOOK(wings, air, NO_MARKS, WRITES, AFTER, 0x40, u64, 1, (u64))\nTAP(bases, air, NO_MARKS, LOOKS, NOTICE, 0x30)\n"
                                       "HOOK(costs, air, NO_MARKS, WRITES, BEFORE, 0x50, u64, 3, (u64, u64, u32))\nTAP(ships, air, NO_MARKS, LOOKS, NOTICE, 0x60)\n")
@@ -327,7 +327,7 @@ class Tool(Shared):
                                       "JUMP(bases, 0x600, PADDING, 0x700)\nAT(costs, 0x800, RESULT_IN_RAX)\nNONE(ships, bases)\n")
         blood.join.join(packages)
         joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
-        for line in ("SITES: [(u32, Kind, u32); 3]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n",
+        for line in ("SITES: [(u32, Kind, u32); 2]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n",
                      'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 4]",
                      "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false, is_entered: false, is_tap: true, only: .Always, first: 0, givens: 2 }\n"
                      "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, is_tap: false, only: .Always, first: 2, givens: 1 }\n"
@@ -476,14 +476,17 @@ class Tool(Shared):
         with mock.patch.object(blood, "compiler", return_value=0) as compiler, mock.patch.object(blood, "wide_instructions", return_value=1):
             self.assertEqual(blood.main(["build", "collector", "--dev"]), 1)
         out = str(self.tree / "build" / "dev" / f"collector{blood.LIBRARY}")
-        compiler.assert_called_once_with("build", ["collector_app", "--emit", "cdylib", "--dev", "-o", out], BLOOD_CPU="generic")
+        compiler.assert_called_once_with("build", ["collector_app", "--emit", "cdylib", "--dev", "-o", out], BLOOD_CPU="generic", BLOOD_NO_RELR="1")
         compiler.reset_mock()
-        with mock.patch.object(blood, "compiler", compiler), mock.patch.object(blood, "wide_instructions", return_value=0):
+        with mock.patch.object(blood, "compiler", compiler), mock.patch.object(blood, "wide_instructions", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=0) as checked:
             self.assertEqual([blood.main(command) for command in (["build", "collector"], ["build", "k7.main", "--final", "-o", "k7"], ["build", "k7.main", "-o", "k7"])], [0, 0, 0])
         out = str(self.tree / "build" / "release" / f"collector{blood.LIBRARY}")
-        self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", FRESH="1"),
-                                                   mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", FRESH="1"),
-                                                   mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic")])
+        self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
+                                                   mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", BLOOD_NO_RELR="1", FRESH="1"),
+                                                   mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic", BLOOD_NO_RELR="1")])
+        self.assertEqual(checked.call_args_list, [mock.call(Path(out)), mock.call(self.tree / "k7"), mock.call(self.tree / "k7")])
+        with mock.patch.object(blood, "compiler", return_value=0), mock.patch.object(blood.glibc, "check_file", return_value=1):
+            self.assertEqual(blood.main(["build", "k7.main", "-o", "k7"]), 1)
         for name in ("k7.main", "cli"):
             self.assertIn("--dev or --final", self.refusal("build", name, "--dev", "--final"))
         wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",

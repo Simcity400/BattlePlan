@@ -13,6 +13,18 @@ test "the later build has pieces of its code further on, and its data in the sam
     assert Layout.of(changed).is_none() && (try Layout.of_file(exe.synthetic_elf.Synthetic.new().read()?, changed)).is_err()
 }
 
+test "in a build that nobody knows a place moves with the piece that holds it or with both beside it" {
+    let pieces: Vec<Piece> = [Piece { from: 0x5171c0, to: 0x5171c0, at: 0x5171c0 }, Piece { from: 0x600000, to: 0x600100, at: 0x600000 }, Piece { from: 0x700000, to: 0x700100, at: 0x700040 }
+        Piece { from: 0x368effe, to: 0x368effe, at: 0x368f03e }]
+    let layout = Layout.Other(pieces)
+    assert layout.address(0x550000) == 0x550000 && layout.address(0x6000ff) == 0x6000ff && layout.address(0x700010) == 0x700050 && layout.address(0x800000) == 0x800040
+    // Something between the two pieces got longer, and nobody knows where.
+    assert layout.address(0x650000) == NOWHERE && layout.span(0x600000, 0x650000).0 == NOWHERE && layout.span(0x700000, 0x800000) == (0x700040, 0x800040)
+    assert layout.address(0x3690000) == 0x3690000
+    for place in [0x5171c0u32, 0x6000ff, 0x700010, 0x800000, 0x3690000] { assert layout.first(layout.address(place)) == place }
+    assert layout.first(0x650000) == NOWHERE && Layout.Hotfix.first(0xa376d0) == 0xa376a0 && Layout.Hotfix.first(0xa3769f) == 0xa3769f
+}
+
 test "the program is the one for Windows if both are there" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("game")?
@@ -103,9 +115,27 @@ test "in a build that nobody knows code is found once, or not at all" {
     let once = (18u32, code_hash(program, THIRD, THIRD + 18)?)
     for one in [twice, once, (18, 5), (7, 5)] { let _ = wanted.insert(one) }
     let starts = starts_of(program, wanted)
-    assert starts.lookup(twice) == .Some(.Err(.Ambiguous)) && starts.lookup(once) == .Some(.Ok(THIRD)) && starts.lookup((18, 5)).is_none()
+    assert starts.lookup(twice) == .Some([FIRST, SECOND]) && starts.lookup(once) == .Some([THIRD]) && starts.lookup((18, 5)).is_none()
+    assert front_hash(program, FIRST, 1).is_none() && front_hash(program, SECOND, 1) == .Some(mixed(0, twice.1)) && front_hash(program, THIRD, 2) == .Some(mixed(mixed(0, twice.1), twice.1))
     let finder = finder_for(program, .None, [0x1accbb0])
     assert find_code(finder, program, 0x1accbb1) == .Err(.Unrecorded) && find_data(finder, program, 5) == .Err(.Unrecorded)
+}
+test "of functions that are alike it is the one behind the same functions as before" {
+    let program = three_pieces()?
+    let hash = code_hash(program, FIRST, FIRST + 18)?
+    let wanted: Set<(u32, u64)> = Set.new()
+    let _ = wanted.insert((18, hash))
+    let finder = Finder { layout: .None, starts: starts_of(program, wanted) }
+    let second = KnownCode { offset: 7, len: 18, hash, fronts: 1, front: mixed(0, hash) }
+    assert place_of(finder, program, second) == .Ok(Found { at: SECOND + 7, start: SECOND, end: SECOND + 18 })
+    assert place_of(finder, program, KnownCode { fronts: 0, ..second }) == .Err(.Ambiguous)
+    // The second was edited, and its twin is not taken for it.
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(piece(FIRST, 0x5010, 1, SECOND))
+    image.function(piece(SECOND, 0x5020, 3, THIRD))
+    let edited = image.read()?
+    finder.starts = starts_of(edited.program, wanted)
+    assert finder.starts.lookup((18, hash)) == .Some([FIRST]) && place_of(finder, edited.program, second) == .Err(.Changed)
 }
 
 priv const HOOKED: exe.Rva = exe.Rva { at: 0x1163cd0 }
@@ -114,7 +144,7 @@ test "a hook goes in where its lines say, with the bytes that lie there" {
     let image = exe.synthetic_elf.Synthetic.new()
     image.function(piece(FIRST, 0x5010, 1, SECOND))
     let file = image.read()?
-    let known = exe.sites.NativeSites { places: [], missing: [], merged: [], proven: Set.new(), unproven: Set.new(), is_known: true }
+    let known = exe.sites.NativeSites { places: [], missing: [], merged: [], objects: .Known }
     let located = exe.sites.Located.of_native(file, known, BUILD_1_20_2.exe_sha256, 0x10000000)
     let found = entries_at(file.program, located, HOOKED, 40, [line(FIRST, .Here, FIRST, false), line(FIRST + 12, .After, FIRST + 7, false), line(FIRST + 17, .Padding, FIRST + 18, true)])?
     assert found.len() == 3 && found[0].line == 40 && found[2].line == 42 && found[0].code.address == 0x10001000 && found[0].jump.address == 0x10001000 && !found[0].is_end

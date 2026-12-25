@@ -1,0 +1,161 @@
+/// Whether an update of the native Linux game has moved the members of its objects.
+///
+/// Our readers look for a member at a number, and nothing in the program says what lies there. But the game's own functions use the same
+/// numbers. When a member moves, or two change places, each function that uses it is compiled with another number and is otherwise the same,
+/// also the many that nobody edits: loops over lists, copies, destructors. So every function of an unknown build is compared with those of
+/// a known one, and a single one that differs in nothing but such numbers says that objects have changed. Nobody has to list what our
+/// readers read, or which function belongs to which table, and nobody can forget a line.
+///
+/// A function that was edited says nothing. So of a class that a reader stands on, not all methods of its own may have been edited
+/// (`exe.sites.Objects`); in a game that was compiled in another way they are.
+///
+/// It doesn't see a member whose every user was edited in the same update, and no value of an enumeration that got another number.
+namespace exe.linux
+
+/// `form` is a function's instructions without the addresses and members in them, `members` the numbers that can be places in an object, in
+/// their order. A shape is 24 bits of the hash of the first and 16 of the other.
+priv const MEMBER_BITS: u64 = 16
+
+@overflow(wrap)
+priv fn mixed(hash: u64, word: u64) -> u64 {
+    let next = (hash ^ word) * 0x9e3779b97f4a7c15
+    next ^ (next >> 29)
+}
+
+/// The shape of a function, or nothing when it uses no member.
+priv fn shape_of(program: exe.program.Program, start: u32, end: u32) -> Option<u64> {
+    let .Ok(code) = try program.bytes_at(start, (end - start).to_u64()) else { return .None }
+    let (from, to) = (program.address_of(start), program.address_of(end))
+    let decoder = x86.Decoder.new(code, from)
+    let form: u64 = 1
+    let members: u64 = 1
+    let count: u64 = 0
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        let does = i.mnemonic()
+        // It fills up to where a loop begins, so its length follows from the instructions in front.
+        if does == .Nop { continue }
+        form = mixed(form, std.arena.Ordinal.index(does))
+        let flow = i.flow_control()
+        // The number is a place in a method table then. A class that gets a method has not moved its members.
+        let is_method = flow == .IndirectCall || flow == .IndirectBranch
+        // The step to a member or to the next object of a list.
+        let is_step = (does == .Add || does == .Sub || does == .Imul) && i.op0_register().is_gpr64() && i.op0_register() != .RSP
+        for n in 0..i.op_count() {
+            match i.op_kind(n) {
+                .Register => { form = mixed(form, 0x100 + std.arena.Ordinal.index(i.op_register(n))) }
+                .NearBranch16 | .NearBranch32 | .NearBranch64 => {
+                    let target = i.near_branch_target()
+                    form = mixed(form, if target >= from && target < to { 2 } else { 3 })
+                }
+                .Memory => {
+                    let base = i.memory_base()
+                    form = mixed(form, 0x1000 + std.arena.Ordinal.index(base))
+                    form = mixed(form, std.arena.Ordinal.index(i.memory_index()) << 8 | i.memory_index_scale())
+                    form = mixed(form, std.arena.Ordinal.index(i.memory_size()) << 16 | std.arena.Ordinal.index(i.segment_prefix()))
+                    if i.is_ip_rel_memory_operand() { continue }
+                    let number = i.memory_displacement64()
+                    if is_method || base == .RSP { form = mixed(form, number) } else {
+                        members = mixed(members, number)
+                        count += 1
+                    }
+                }
+                .Immediate8 | .Immediate8_2nd | .Immediate16 | .Immediate32 | .Immediate64 | .Immediate8to16 | .Immediate8to32 | .Immediate8to64 | .Immediate32to64 => {
+                    if is_step {
+                        members = mixed(members, i.immediate(n))
+                        count += 1
+                    } else { form = mixed(form, i.immediate(n)) }
+                }
+                _ => { form = mixed(form, 4) }
+            }
+        }
+    }
+    if count == 0 { return .None }
+    .Some(form >> 40 << MEMBER_BITS | members >> (64 - MEMBER_BITS))
+}
+
+/// How many functions of the known build have each shape.
+priv fn known_shapes() -> Map<u64, u64> { shapes_in(KNOWN_SHAPES) }
+
+/// Compares every function of an unknown build with the shapes of a known one.
+priv fn objects_in(program: exe.program.Program, move known: Map<u64, u64>) -> exe.sites.Objects {
+    let unchanged: Set<u32> = Set.new()
+    let edited: Set<u32> = Set.new()
+    let others: Vec<u64> = []
+    for (start, end) in program.functions() {
+        let .Some(shape) = shape_of(program, start, end) else { continue }
+        let left = known.lookup(shape) ?? 0
+        if left == 0 {
+            others.push(shape)
+            let _ = edited.insert(start)
+            continue
+        }
+        known.insert(shape, left - 1)
+        let _ = unchanged.insert(start)
+    }
+    // The forms of the functions that aren't there any more. What has such a form and is new, is one of them with other numbers.
+    let gone: Set<u64> = Set.new()
+    for shape in known.keys_view() { if (known.lookup(shape) ?? 0) > 0 { let _ = gone.insert(shape >> MEMBER_BITS) } }
+    let moved: u64 = 0
+    for shape in others { if gone.contains(shape >> MEMBER_BITS) { moved += 1 } }
+    .Compared { moved, unchanged, edited }
+}
+
+/// The list as it lies in shapes.blood: for each shape, in order, its distance from the one before and how many functions have it. A number
+/// is written in digits of five bits, the lowest first, each a letter from `0` on without the backslash; 32 is added to all but the last.
+priv fn shapes_in(letters: [u8]) -> Map<u64, u64> {
+    let shapes: Map<u64, u64> = Map.new()
+    let at: u64 = 0
+    let shape: u64 = 0
+    while at < letters.len() {
+        shape += take_number(letters, mut at)
+        shapes.insert(shape, take_number(letters, mut at))
+    }
+    shapes
+}
+priv fn take_number(letters: [u8], mut at: u64) -> u64 {
+    let number: u64 = 0
+    let shift: u64 = 0
+    while at < letters.len() {
+        let letter = letters[at].to_u64()
+        at += 1
+        let digit = letter - (if letter > 0x5c { 0x31 } else { 0x30 })
+        number |= (digit & 31) << shift
+        shift += 5
+        if digit < 32 { break }
+    }
+    number
+}
+priv fn put_number(mut letters: Vec<u8>, number: u64) {
+    let left = number
+    while true {
+        let digit = (left & 31) + (if left > 31 { 32 } else { 0 })
+        letters.push((digit + (if digit >= 0x2c { 0x31 } else { 0x30 })).to_u8())
+        left = left >> 5
+        if left == 0 { break }
+    }
+}
+priv fn letters_of(program: exe.program.Program) -> Vec<u8> {
+    let shapes: Vec<u64> = []
+    for (start, end) in program.functions() { if shape_of(program, start, end) is .Some(shape) { shapes.push(shape) } }
+    shapes.sort()
+    let letters: Vec<u8> = []
+    let before: u64 = 0
+    let i: u64 = 0
+    while i < shapes.len() {
+        let next = i + 1
+        while next < shapes.len() && shapes[next] == shapes[i] { next += 1 }
+        put_number(mut letters, shapes[i] - before)
+        put_number(mut letters, next - i)
+        before = shapes[i]
+        i = next
+    }
+    letters
+}
+
+/// The text of `shapes.blood`, from the file of a known build. `parity_lx3 shapes` writes it.
+pub fn shapes_source(file: exe.elf.File, identity: exe.build.Identity) -> str fails { exe.Invalid } {
+    if Layout.of(identity).is_none() { fail invalid("only the code of a known build can be recorded") }
+    let letters = std.text.from_utf8_lossy(letters_of(file.program))
+    "/// The shape of every function of the native game that uses members, see `shapes_in`. `parity_lx3 shapes` writes this file from the game's own.\nnamespace exe.linux\n\npriv const KNOWN_SHAPES: Vec<u8> = b\"$letters\"\n"
+}

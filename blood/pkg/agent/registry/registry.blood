@@ -236,7 +236,7 @@ pub fn Command.needs_one_of(command: Command) -> Vec<str> {
 /// Its own errors, then those of its kind; of equal codes the first.
 pub fn Command.known_errors(command: Command) -> Vec<Known> {
     let row = COMMANDS[command.at]
-    let all = row.errors.clone()
+    let all = joined([more_errors(row.name), row.errors])
     if row.runs != .Here { all = joined([all, SESSION_ERRORS]) }
     if row.runs == .App { all = joined([all, APP_ERRORS]) }
     if row.group == .Record { all = joined([all, RECORDER_ERRORS]) }

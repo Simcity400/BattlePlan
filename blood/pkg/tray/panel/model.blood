@@ -1,5 +1,5 @@
 /// The recorder's panel: what is open in it, what somebody does in it and what follows from that (`Model`), and its window (`PanelWindow`).
-/// It is one panel. On Windows `tray.program` shows it at the icon; on Linux LX10 shows it in a window like any other. What one of them can't do is
+/// It is one panel. On Windows `tray.program` shows it at the icon; on Linux `tray.linux` shows it in a window like any other. What one of them can't do is
 /// not offered there (`Can`).
 ///
 /// ```
@@ -38,8 +38,10 @@ pub const Can.AT_THE_ICON: Can = Can { hides: true, starts_by_itself: true, chan
 /// The Windows recorder that BattlePlan started on Linux (`recorder.proton.from_linux` is there): it has its icon, as in #1949, but when it starts, its version and its folders are
 /// BattlePlan's to decide.
 pub const Can.UNDER_PROTON: Can = Can { hides: true, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
-/// The recorder of the native game (LX10).
+/// The recorder of the native game (`tray.linux`).
 pub const Can.IN_A_WINDOW: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: true }
+/// The same window where there is no recorder to ask, and only a reason to read.
+pub const Can.NOTHING: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
 
 @derive(Copy, Eq)
 pub enum Retry { Stop { discard: bool, session_key: u64 }, Cancel { prompt: u64 } }
@@ -158,25 +160,16 @@ pub enum Reply {
 pub fn run(work: Work) -> Reply needs { tray.state.Recorder } {
     match work {
         .Stop { discard, session_key } => .Prompt { result: try tray.state.Recorder.stop(discard, session_key), retry: .Stop { discard, session_key } }
-        .Cancel { prompt } => {
-            tray.state.Recorder.cancel(prompt)
-            .Prompt { result: .Ok(()), retry: .Cancel { prompt } }
-        }
-        .Record => {
-            tray.state.Recorder.begin()
-            .Recorded(.Ok(()))
-        }
-        .StopTrying => {
-            tray.state.Recorder.stop_trying()
-            .Recorded(.Ok(()))
-        }
+        .Cancel { prompt } => .Prompt { result: try tray.state.Recorder.cancel(prompt), retry: .Cancel { prompt } }
+        .Record => .Recorded(try tray.state.Recorder.begin())
+        .StopTrying => .Recorded(try tray.state.Recorder.stop_trying())
         .ReadSettings { asked } => .Settings { asked, result: try tray.state.Recorder.settings() }
         .Save(save) => .Saved { result: try saved(save), save: save.clone() }
         .List { visit, is_open } => .Listed(try tray.state.Recorder.recordings(visit, is_open))
         .Open(what) => .Opened { result: try tray.state.Recorder.open(what), what: what.clone() }
         .Waiting { session, campaign, discard } => .Waiting { result: try tray.state.Recorder.finish_waiting(session, campaign, discard), session: session.clone(), campaign: campaign.clone(), discard }
         .Update { action, from } => .Updated { result: try tray.state.Recorder.renew(action), action, from }
-        .Launch { resumes } => .Launched(try tray.state.Recorder.launch(resumes))
+        .Launch { resumes } => .Launched(try tray.state.Recorder.launch(tray.state.Launch { resumes }))
     }
 }
 /// Nothing when somebody closed the dialog without choosing.
@@ -340,6 +333,21 @@ pub fn Model.status(mut model: Model, move next: tray.state.Snapshot) {
     if model.snapshot.phase != phase || model.view is .Recordings { model.want_list() }
 }
 priv fn Model.want_list(mut model: Model) { if !model.is_compact { model.wants_list = true } }
+/// Another recorder answers than before, for the last one has ended: its counts begin anew, so what was asked of the last one is forgotten and all is read again.
+pub fn Model.meets_another(mut model: Model, move first: tray.state.Snapshot) -> Vec<Effect> {
+    model.snapshot.revision = 0
+    model.snapshot.session_key = .None
+    model.snapshot.prompt = .None
+    model.opened = .None
+    model.stepped = .None
+    model.answering = .None
+    model.prompt_failure = .None
+    model.failure = .None
+    model.confirming_waiting = .None
+    model.status(move first)
+    model.want_list()
+    model.settings_changed()
+}
 /// Some recording came, went or has another name now: the list is asked for anew, if anybody looks at it.
 pub fn Model.recordings_changed(mut model: Model) { model.want_list() }
 /// Something else than this panel changed the settings.

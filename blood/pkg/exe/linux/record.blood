@@ -28,22 +28,40 @@ pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str nee
         if line.way == .After { check_place(file.program, layout, .Inside, line.jump)? }
         natives.push(line.jump)
     }
+    for native in READ_FROM { natives.push(native) }
+    for native in exe.registries.native_reader_places() { natives.push(native) }
     for (_, name, number) in CLASSES { if table_of_class(file, name, number).is_none() { fail invalid("no class $name has a table number $number") } }
     natives.sort()
     natives.dedup()
     data.sort()
     data.dedup()
 
-    let code: Vec<str> = []
+    let rows: Vec<(u32, u32, u32, u64)> = []
+    let wanted: Set<(u32, u64)> = Set.new()
     for native in natives {
         let (start, end) = stretch_of(file.program, layout, native)?
-        let hash = exe.build.hexadecimal(code_hash(file.program, start, end)?)
-        code.push("    (${shown(native)}, ${layout.address(native) - start}, ${end - start}, $hash)\n")
+        let hash = code_hash(file.program, start, end)?
+        rows.push((native, start, end, hash))
+        let _ = wanted.insert((end - start, hash))
+    }
+    let starts = starts_of(file.program, wanted)
+    let code: Vec<str> = []
+    for (native, start, end, hash) in rows {
+        let twins = starts.lookup((end - start, hash)) ?? []
+        let fronts: u32 = 0
+        let front: u64 = 0
+        while twins.len() > 1 {
+            fronts += 1
+            let .Some(own) = front_hash(file.program, start, fronts) else { fail invalid("nothing tells the code at ${shown(native)} from its twins") }
+            front = own
+            twins = [twin for twin in twins if front_hash(file.program, twin, fronts) == .Some(own)]
+        }
+        code.push("    (${shown(native)}, ${layout.address(native) - start}, ${end - start}, ${exe.build.hexadecimal(hash)}, $fronts, ${exe.build.hexadecimal(front)})\n")
     }
     let users = data_users(file.program, layout, data)?
     let text = "/// What the code at the places of places.blood looks like. `parity_lx3 known` writes this file from the native game's own (`known_source`).\nnamespace exe.linux\n\n"
-    text.push("/// (place in 1.20.2.0, where it lies in its stretch of code, that stretch's length and hash), by place.\n")
-    text.push("priv const KNOWN_CODE: [(u32, u32, u32, u64); ${code.len()}] = [\n${std.text.join(code, "")}]\n\n")
+    text.push("/// (place in 1.20.2.0, where it lies in its stretch of code, that stretch's length and hash, and for one with twins how many functions in front tell it from them and their hash), by place.\n")
+    text.push("priv const KNOWN_CODE: [(u32, u32, u32, u64, u32, u64); ${code.len()}] = [\n${std.text.join(code, "")}]\n\n")
     text.push("/// (data in 1.20.2.0, length and hash of a function that uses it, where in it the distance to the data lies, from where that counts), by data.\n")
     text.push("priv const KNOWN_USERS: [(u32, u32, u64, u32, u32); ${users.len()}] = [\n${std.text.join(users, "")}]\n")
     text
@@ -93,7 +111,7 @@ priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) ->
             let hash = code_hash(program, start, start + len)?
             let wanted: Set<(u32, u64)> = Set.new()
             let _ = wanted.insert((len, hash))
-            if starts_of(program, wanted).lookup((len, hash)) != .Some(.Ok(start)) { continue }
+            if (starts_of(program, wanted).lookup((len, hash)) ?? []) != [start] { continue }
             let i = x86.decode(program.bytes_at(reference, (start + len - reference).to_u64())?, program.address_of(reference))
             let field = reference - start + i.constant_offsets().displacement_offset.to_u32()
             rows.push("    (${shown(data[n])}, $len, ${exe.build.hexadecimal(hash)}, $field, ${reference - start + i.len().to_u32()})\n")
