@@ -1,18 +1,20 @@
-/// `every RECORDING [TAG]`: every dataset with its names, then every view as it begins and once more about one country, at the last hour and
-/// in the middle of the longest history. A line for each says what came of it. Nothing is compared: it shows that nothing stops the program.
+/// Every dataset with its names and every view as it begins and once more about one country, at the last hour and in the middle of the longest
+/// history, on a real recording. A line for each says what came of it. Nothing is compared: it shows that nothing stops the program. A program
+/// that stops ends with it, so each piece of work says its number first and `FROM` goes on behind it (`every.sh` does that).
 namespace parity_charts
 
 struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-const USAGE: str = "every RECORDING [TAG]\n    asks every dataset and draws every view once
-findings RECORDING PART PARTS\n    makes ready each dataset of one part alone and says its name first, so that a program that stops says where"
+const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets and draws the views of one part, from number FROM on (TAG: a country, or - for the first one)
+findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
+content RECORDING\n    reads what names are told with, without a game"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
         if args.len() < 2 { fail failed(USAGE) }
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-            if args[0] == "every" { every(args[1], if args.len() > 2 { args[2].clone() } else { "" })? } else if args[0] == "findings" && args.len() == 4 { findings(args[1], number_of(args[2])?, number_of(args[3])?)? } else { fail failed(USAGE) }
+            if args[0] == "every" && args.len() == 6 { every(args[1], if args[2] == "-" { "" } else { args[2].clone() }, Share.of(args[3], args[4], args[5])?)? } else if args[0] == "findings" && args.len() == 5 { findings(args[1], Share.of(args[2], args[3], args[4])?)? } else if args[0] == "content" { read_content(args[1])? } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -28,22 +30,55 @@ priv fn opened(path: str) -> campaign.open.Campaign needs { record.file.Reading,
     campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stop) catch { why => fail failed(why.text()) }
 }
 priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
-priv fn findings(path: str, part: u64, parts: u64) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
-    if parts == 0 { fail failed(USAGE) }
+/// Which pieces of work are this program's.
+@derive(Copy)
+struct Share { part: u64, parts: u64, from: u64 }
+priv fn Share.of(part: str, parts: str, from: str) -> Share fails { Failed } {
+    let share = Share { part: number_of(part)?, parts: number_of(parts)?, from: number_of(from)? }
+    if share.part >= share.parts { fail failed(USAGE) }
+    share
+}
+priv fn Share.holds(share: Share, at: u64) -> bool { at >= share.from && at % share.parts == share.part }
+
+priv fn findings(path: str, share: Share) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
     let own = opened(path)?
     defer own.close()
     let datasets = facts.all.every_dataset()
     provide { NoGame } {
         for at in 0..datasets.len() {
-            if at % parts != part { continue }
-            say("${datasets[at].descriptor().name} ${datasets[at].descriptor().choices}")?
+            if !share.holds(at) { continue }
+            say("@$at ${datasets[at].descriptor().name} ${datasets[at].descriptor().choices}")?
             own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
         }
     }
-    say("part $part of $parts: all made ready")?
+    say("part ${share.part} of ${share.parts}: all made ready")?
+}
+priv fn every(path: str, tag: str, share: Share) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    let own = opened(path)?
+    defer own.close()
+    let .Some(line) = own.main_line() else { fail failed("$path holds no history") }
+    let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
+    let (first, last) = (stretches[0].first, stretches[stretches.len() - 1].last)
+    let hours: Vec<i32> = [last, first + (last - first) / 2]
+    let (datasets, all_views) = (facts.all.every_dataset(), views.all.every_view())
+    provide { NoGame } {
+        for at in 0..datasets.len() {
+            if !share.holds(at) { continue }
+            say("@$at ${datasets[at].descriptor().name} ${datasets[at].descriptor().choices}")?
+            own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
+            for hour in hours { say("$hour ${asked(own, line, hour, datasets[at])?}")? }
+        }
+        for at in 0..all_views.len() {
+            let number = datasets.len() + at
+            if !share.holds(number) { continue }
+            say("@$number ${all_views[at].sheet().kind}/${all_views[at].sheet().view}")?
+            for hour in hours { drawn(mut own, line, hour, tag, all_views[at])? }
+        }
+    }
+    say("part ${share.part} of ${share.parts}: all asked and drawn")?
 }
 /// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
-priv fn every(path: str, tag: str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+priv fn read_content(path: str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
     let beside = opened(path)?
     defer beside.close()
     let own = opened(path)?
@@ -58,23 +93,12 @@ priv fn every(path: str, tag: str) needs { campaign.content.Reading, record.file
     defer files.close()
     let known = campaign.content.Content.nothing(files)
     defer known.close()
-    let datasets = facts.all.every_dataset()
-    known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
+    known.read(files, campaign.content.parts_of(facts.all.every_dataset()), stop) catch { failure => fail failed(failure.why) }
     let book = campaign.content.NameBook.new()
     let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
     say("${countries.len()} tags; ${known.surprises().is_empty()}")?
     // `campaign.content.Recorded` belongs here. No program can be built with it yet: the compiler refuses a layer that holds something lent and whose
     // answers fork (notes/units/charts-joined.md).
-    provide { NoGame } {
-        own.prepare(datasets) catch { why => fail failed(why.text()) }
-        let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
-        let (first, last) = (stretches[0].first, stretches[stretches.len() - 1].last)
-        for hour in [last, first + (last - first) / 2] {
-            say("# hour $hour of $first to $last")?
-            for dataset in datasets { say(asked(own, line, hour, dataset)?)? }
-            drawn(own, line, hour, tag)?
-        }
-    }
 }
 
 /// A game that has no files: for what is told without names.
@@ -131,31 +155,38 @@ priv fn asked(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.
     said
 }
 
-/// Each view with the options it begins with, and then about a country wherever it can be about one.
-priv fn drawn(own: campaign.open.Campaign, line: u64, hour: i32, tag: str) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio } fails { Failed } {
+/// A view with the options it begins with, and then about a country if it can be about one.
+priv fn drawn(mut own: campaign.open.Campaign, line: u64, hour: i32, tag: str, view: views.all.View) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio } fails { Failed } {
     let world = views.shared.World.nobody()
     let tables = facts.kit.Tables.none()
     let .At(at) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
     world.go_to(own.recording, own.held_columns(), mut tables, at) catch { why => fail failed(why.text()) }
     let slots = world.all_slots()
     let shown: str = if !tag.is_empty() { tag.clone() } else if slots.is_empty() { "GER" } else if world.tag(slots[0]) is .Some(first) { first.to_owned() } else { "GER" }
-    let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(line).tenures, at, began: own.began(line), own_hours: record.hour.Held.at(hour) }
-    for view in views.all.every_view() {
-        let sheet = view.sheet()
-        for country in ["", shown.clone()] {
-            let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
-            if !country.is_empty() { for offer in sheet.offers { if offer.kind is .Country { given.insert(offer.name.clone(), .Country(.Some(country.clone()))) } else if offer.kind is .Countries { given.insert(offer.name.clone(), .Countries([country.clone()])) } } }
-            if !country.is_empty() && given.is_empty() { continue }
-            let options = views.shared.Options.of(sheet, given) catch { why => fail failed(why.detail) }
-            let told = drawn_once(view, options, own, on, line, hour)?
-            say("${sheet.kind}/${sheet.view} ${if country.is_empty() { "as it begins" } else { country }}: $told")?
-        }
+    let sheet = view.sheet()
+    for country in ["", shown.clone()] {
+        let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+        if !country.is_empty() { for offer in sheet.offers { if offer.kind is .Country { given.insert(offer.name.clone(), .Country(.Some(country.clone()))) } else if offer.kind is .Countries { given.insert(offer.name.clone(), .Countries([country.clone()])) } } }
+        if !country.is_empty() && given.is_empty() { continue }
+        let options = views.shared.Options.of(sheet, given) catch { why => fail failed(why.detail) }
+        let questions = asked_by(view, options, own, world, line, hour)
+        let needed: Vec<facts.all.Dataset> = [question.dataset for question in questions.0.rows]
+        for question in questions.0.lines { needed.push(question.dataset) }
+        for question in questions.0.pages { needed.push(question.dataset) }
+        for question in questions.0.spans { needed.push(question.dataset) }
+        own.prepare(needed) catch { why => fail failed(why.text()) }
+        let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(line).tenures, at, began: own.began(line), own_hours: record.hour.Held.at(hour) }
+        let told = drawn_once(view, options, own, on, line, hour)?
+        say("$hour ${if country.is_empty() { "as it begins" } else { country }}: $told")?
     }
 }
-priv fn drawn_once(view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, on: views.shared.Ground, line: u64, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+priv fn asked_by(view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, world: views.shared.World, line: u64, hour: i32) -> (facts.all.Questions, Vec<facts.all.Places>) {
     let asks = views.shared.Asks.nothing()
-    view.ask(options, views.shared.Known { hour, world: on.world, tenures: on.tenures, room: views.shared.Room { across: 400 } }, mut asks)
-    let (questions, places) = facts.all.joined([asks.questions])
+    view.ask(options, views.shared.Known { hour, world, tenures: own.of_line(line).tenures, room: views.shared.Room { across: 400 } }, mut asks)
+    facts.all.joined([asks.questions])
+}
+priv fn drawn_once(view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, on: views.shared.Ground, line: u64, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let (questions, places) = asked_by(view, options, own, on.world, line, hour)
     let work = views.shared.Work.nothing()
     own.answers(line, hour, questions, mut work.answers) catch { why => fail failed(why.text()) }
     let made = views.shared.made(on, mut work, places[0], options, .None, { mut asked => try view.make(options, on, mut asked) }) catch { why => fail failed(why.text()) }
