@@ -15,13 +15,13 @@ rust = "the tables of the installed program (executable.with_installed_tables)"
 ours = "`layers/words-*.bin`"
 [[reuse]]
 rust = "windows for each size, their definitions in memory"
-ours = "the parts `windows-files`, one for each file, laid out for the size that is asked for; another size later lays the same windows out anew and reads no file"
+ours = "`windows`, the windows of all files joined; for a recording with files of its own the parts `windows-files`, one for each file. Laid out for the size that is asked for; another size later lays the same windows out anew and reads no file"
 [[reuse]]
 rust = "sprites, lazy sprites, objects beside the models"
-ours = "the parts `sprites-files`, one for each file, shared by the map and the game's own windows"
+ours = "`sprites`, those of all files joined; for a recording with files of its own the parts `sprites-files`, one for each file. Shared by the map and the game's own windows"
 [[reuse]]
 rust = "localisation; names of keys; descriptors of models; regions, borders, geometry; states; movement; marks of the map's pictures; shader files"
-ours = "the parts `texts-files`, `objects-files`, `assets-files`, `character-names-files`, `effect-names-files`, `trigger-names-files`; the pieces `names`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
+ours = "the pieces `texts-LANGUAGE`, `models`, `names`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`; for a recording with files of its own the parts `texts-files`, `objects-files`, `assets-files`, `character-names-files`, `effect-names-files`, `trigger-names-files`, which an installation keeps up once a recording has begun them"
 [[reuse]]
 rust = "the same for a recording that carries its files (`map-cache/stacks/STACK/recorded`), whatever is installed today; campaigns with other versions of a mod keep their own"
 ours = "NOT kept, on purpose (decision 7): such a recording takes from the shelf the installed game's pieces and parts whose files it has as well, and makes the others anew in memory at every opening. Of the readers of many files that is one part for each file that is another"
@@ -62,11 +62,11 @@ table = "first 114,268 / 40,780 : 306,139 / 92,505; later 6,418 (5,070 to 7,530)
 what = "Spain's content on four cores (0x5500) of a full computer, Windows, ours alone: 92 of its 6,331 files are not the installed ones, 23 of 30 pieces from the shelf. Budget (plan.md 670): longest chain 450, all threads 1,500"
 table = "first start 12,264 (3,015 in another run) / 2,890, and once 449 / 606 behind the first picture to compare and write; later 921 (559 to 1,312, n 8) / 1,517 (1,452 to 1,622), of these the mount 168 (108 to 309) / 179. All threads MISS by 1 in 100. Elapsed MISSES: the longest chain by its own thread is some 350 (mount 170, texts 170), the rest is waiting for a processor. Without the shelf 2,127 / 2,327"
 [[cost]]
-what = "Spain's content later, on four cores (0x5500) of a full computer, the program before the pieces of single files and the one with them in turn (99d39c934e, windows and models joined at each opening)"
-table = "before 1,092 (734 to 1,873, n 8) / 1,461 (1,367 to 1,703), now 618 (388 to 1,265, n 14) / 606 (546 to 720). Elapsed MISSES the 450. MiB at most 679, now 549"
+what = "Spain's content later, four cores (0x5500), Windows: the joined branch c23df0e9dc and this branch on it, one compiler (41cda90), in turn; ms elapsed / of all threads. Budget 450 / 1,500"
+table = "before 578 (495 to 887, n 8) / 1,436 (1,334 to 1,517), now 252 (164 to 505, n 14) / 546 (439 to 643); on a quieter computer 482 / 1,305 and 176 / 466. MiB at most 584, now 446. The first start with an empty cache folder: 1,236 / 2,812, now 1,755 / 2,788 (n 1 each): MORE elapsed once, because the words of the installed game's program are found before any reader begins: about 300 once for each version of the game"
 [[cost]]
-what = "the same state, installations without a recording, later (n 8 each), ms elapsed / of all threads"
-table = "SLOWER than before: the plain game 528 / 394, now 673 / 550; a large mod 666 / 618, now 922 / 872; uk 349 / 375, now 571 / 510. NOT MENDED. 620526ddc4 (blood/content-pieces-mend) is an attempt: a test fails with it and it is not timed"
+what = "the same two programs, installations without a recording, later (n 11 each)"
+table = "the plain game 213 (121 to 245) / 320, now 173 (116 to 376) / 307; a large mod 211 (182 to 266) / 491, now 190 (169 to 216) / 452; uk 199 (157 to 309) / 322, now 228 (169 to 321) / 318, and in another 15 rounds 114.4 / 305, now 114.4 / 303. MiB later 254, now 247; 413, now 411; 251, now 247; at a first start 486, now 431; 613, now 572; 483, now 432. The cache folder 56.1 MB, now 55.0; the large mod's 100.0, now 97.6"
 [[cost]]
 what = "what Spain makes anew at every opening, before the pieces of single files, ms of all threads, one reader after the other"
 table = "models 844 and sprites and windows 640 (interface/ideas.gfx is another file, and the installed game has one .gui file more), texts 281 (10 files), names 140 (13), states 94 (5), land and its four pictures 62, mount 179"
@@ -105,6 +105,10 @@ what = "parity_content recorded GAME USER CACHE OUT PACK, Spain's pack: made ane
 name = "parts"
 kind = "tests"
 what = "a recording beside an installed game with another file of the same length, of another length, one more and one less, opened first and second: the right answers, only the parts of its own files made, none of them written, the installed game's kept; an update makes only what changed; bent files; a piece behind one that was not wholly read; the joined list of files against sorting all of them"
+[[case]]
+name = "joined"
+kind = "tests"
+what = "an installation keeps what is joined and no parts, until a recording has begun these; two readers whose parts lie in one file, in one opening and in two; a recording that adds a part beside the installed game's others; 100 openings that read the sprites of the shown files and of the recording's own side by side; 1,000 sprites joined with fewer than 100 allocations"
 [[case]]
 name = "answers"
 kind = "comparisons"
