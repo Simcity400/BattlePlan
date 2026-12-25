@@ -43,7 +43,7 @@ priv fn TemperatureCheck.compare(mut check: TemperatureCheck, branch: u64, hour:
     check.anchored_hours += 1
     let held = std.mem.replace(mut check.before, .None)
     if rows[0].temperature_pass is .Value(.Some(pass)) && pass.anchor == hour {
-        let is_next = if held is .Some(own) { own.0 == branch && own.1.hour.checked_add(1) == .Some(hour) } else { false }
+        let is_next = if held is .Some(own) { own.0 == branch && own.1.hour.to_i64() + 1 == hour.to_i64() } else { false }
         if is_next && pass.anchor_seed is .Some(seed) && check.plan.is_ok() {
             if move held is .Some((_, worked_out)) { check.compare_anchor(branch, hour, rows, move worked_out, seed, pass.cursor) }
         } else { check.anchors_unproven += 1 }

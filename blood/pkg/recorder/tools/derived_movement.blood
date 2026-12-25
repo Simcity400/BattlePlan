@@ -87,7 +87,7 @@ fn SpeedCheck.observe(mut check: SpeedCheck, branch: u64, frame: record.derive.F
 }
 priv fn SpeedCheck.follow(mut check: SpeedCheck, branch: u64, frame: record.derive.Frame, move now: Vec<OnTheWay>, status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>) {
     if std.mem.replace(mut check.before, .None) is .Some(held) {
-        if held.0 == branch && held.1.checked_add(1) == .Some(frame.hour) { check.compare(held.2, now, frame.hour, status) }
+        if held.0 == branch && held.1.to_i64() + 1 == frame.hour.to_i64() { check.compare(held.2, now, frame.hour, status) }
     }
     check.before = .Some((branch, frame.hour, move now))
 }

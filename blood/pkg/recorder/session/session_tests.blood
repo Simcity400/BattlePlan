@@ -256,7 +256,7 @@ test "a list of what waits tells its folder and its hours" {
 test "an odd waiting list is refused whole" {
     let uuid = "0123abcd-0123-4567-89ab-0123456789ab"
     let good = game.json.object([("target", game.json.of_text("C:/r")), ("waiting", game.json.list([waiting_json(uuid, .None), waiting_json(uuid, .None)]))])
-    assert waiting_ids("w", good)? == [uuid]
+    assert waiting_ids("w", good)? == [uuid.clone()]
     check_waiting_target("w", good, "C:/r")?
     assert (try check_waiting_target("w", good, "C:/s")) is .Err(refused) && refused.why == "w: waiting hours belong to C:/r. Use that folder as --out."
     let odd = game.json.object([("waiting", game.json.list([waiting_json("a", .None)]))])

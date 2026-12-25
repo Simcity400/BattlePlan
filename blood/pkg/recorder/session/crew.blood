@@ -3,7 +3,8 @@
 namespace recorder.session
 
 linear struct Crew {
-    priv helper: Option<Helper>
+    /// One, or none while the last one is gone.
+    priv helpers: Vec<Helper>
     priv gather: GatherOrder
     /// What it writes, as things stand now. Nothing before there is a session.
     priv write: Option<WriteOrder>
@@ -20,14 +21,14 @@ linear struct Crew {
 fn Crew.start(gather: GatherOrder) -> Crew needs { System } fails { publish.Failed } {
     let helper = Helper.start()?
     let _ = helper.tell(.Gather(gather.clone()))
-    Crew { helper: .Some(move helper), gather: gather.clone(), write: .None, is_promoted: false, is_resting: false, choices: [], lost: .None, again: Backoff.up_to(60 * SECOND) }
+    Crew { helpers: one_helper(move helper), gather: gather.clone(), write: .None, is_promoted: false, is_resting: false, choices: [], lost: .None, again: Backoff.up_to(60 * SECOND) }
 }
 fn Crew.close(move crew: Crew) needs { System } {
-    let Crew { helper, .. } = move crew
-    if move helper is .Some(helper) { helper.close() }
+    let Crew { helpers, .. } = move crew
+    close_helpers(move helpers)
 }
-fn Crew.is_alive(crew: Crew) -> bool { crew.helper.is_some() }
-fn Crew.pid(crew: Crew) -> Option<u32> { if crew.helper is .Some(helper) { .Some(helper.pid()) } else { .None } }
+fn Crew.is_alive(crew: Crew) -> bool { !crew.helpers.is_empty() }
+fn Crew.pid(crew: Crew) -> Option<u32> { if crew.is_alive() { .Some(crew.helpers[0].pid()) } else { .None } }
 fn Crew.why_lost(crew: Crew) -> str { crew.lost.clone() ?? "the recorder's helper is gone" }
 
 /// Starts another one, and tells it all that the one before was told and that still holds.
@@ -40,41 +41,31 @@ fn Crew.begin_again(mut crew: Crew) needs { System } fails { publish.Failed } {
         if crew.is_promoted { let _ = helper.tell(.Promote) }
         if crew.is_resting { let _ = helper.tell(.Rest) }
     }
-    crew.helper = .Some(move helper)
+    crew.helpers.push_linear(move helper)
 }
-fn Crew.tell(mut crew: Crew, order: Order) {
-    let kept = std.mem.replace(mut crew.helper, .None)
-    if move kept is .Some(helper) {
-        let _ = helper.tell(order)
-        crew.helper = .Some(move helper)
-    }
-}
+fn Crew.tell(mut crew: Crew, order: Order) { if crew.is_alive() { let _ = crew.helpers[0].tell(order) } }
 
 /// The next word, or none within so many nanoseconds. While hours are written, a helper that has ended is followed by a new one: after
 /// five seconds first, then after twice as long each time.
 fn Crew.hear(mut crew: Crew, within: u64) -> Option<News> needs { System } {
-    let kept = std.mem.replace(mut crew.helper, .None)
-    let .Some(helper) = move kept else {
+    if !crew.is_alive() {
         if !crew.is_resting && crew.again.is_due(std.sys.Clock.now()) {
             if (try crew.begin_again()) is .Err(refused) { crew.lose(refused.why) }
         }
         std.sys.Clock.sleep(std.time.nanos(within))
         return .None
     }
-    match helper.hear(within) {
+    match crew.helpers[0].hear(within) {
         .Said(news) => {
-            crew.helper = .Some(move helper)
             if news is .SetAside(told) { for done in told.done { crew.choices.retain { own => own.campaign != done.campaign } } }
             // An answer about a campaign can be older than the last choice for it: what is left to do, the helper knows best.
             if news is .Rested(left) { crew.choices = left.clone() }
             .Some(news)
         }
-        .Quiet => {
-            crew.helper = .Some(move helper)
-            .None
-        }
+        .Quiet => .None
         .Gone(why) => {
-            helper.close()
+            let gone = std.mem.replace(mut crew.helpers, Vec.new_linear<Helper>())
+            close_helpers(move gone)
             crew.lose(why)
             .None
         }
@@ -89,7 +80,7 @@ priv fn Crew.lose(mut crew: Crew, why: str) needs { std.sys.Clock, std.sys.Stdio
 /// From now on it writes the session's recordings.
 fn Crew.write(mut crew: Crew, order: WriteOrder) {
     crew.write = .Some(order.clone())
-    crew.tell(.Write(order))
+    crew.tell(.Write(order.clone()))
 }
 /// Every two seconds. It is only told what has changed, because a word interrupts it.
 fn Crew.look(mut crew: Crew, now: Looked) {
@@ -100,13 +91,13 @@ fn Crew.look(mut crew: Crew, now: Looked) {
     for own in now.left { left.push(own.clone()) }
     order.now = Looked { loaded: now.loaded.clone(), saves_by_itself: now.saves_by_itself, wants_names: now.wants_names, left }
     crew.write = .Some(order)
-    crew.tell(.Look(now))
+    crew.tell(.Look(now.clone()))
 }
 /// Hands on what somebody chose for campaigns that the game has left.
 fn Crew.choose(mut crew: Crew, choices: Vec<Choice>) {
     if choices.is_empty() { return }
     for own in choices { crew.choices.push(own.clone()) }
-    crew.tell(.SetAside(choices))
+    crew.tell(.SetAside(choices.clone()))
 }
 /// The choices that nobody carried out. It doesn't hear of them again.
 fn Crew.take_choices(mut crew: Crew) -> Vec<Choice> { std.mem.replace(mut crew.choices, []) }

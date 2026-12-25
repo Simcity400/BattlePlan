@@ -141,7 +141,8 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
             let verdict = content_verdict(writing.places.session)
             if !(verdict is .Awaited) { texts = read_and_close(std.mem.replace(mut held, .None), identity, verdict) }
         }
-        for saved in std.mem.replace(mut writing.game_saves, []) { live.game_saved(saved.campaign, saved.hour) }
+        let game_saves: Vec<GameSaved> = std.mem.replace(mut writing.game_saves, [])
+        for saved in game_saves { live.game_saved(saved.campaign, saved.hour) }
         let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
         let (saves, is_promoted, yield_at) = (writing.saves(), writing.is_promoted, lag.looked + LOOK_AGAIN)
         let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
@@ -288,7 +289,8 @@ priv fn Writing.save(writing: Writing, mut live: publish.session.Live, campaign:
 /// Carries out what was chosen for campaigns that the game has left, saves the others when they are saved by themselves, and tells what
 /// has changed. Nothing is looked at twice while nothing changes.
 priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) needs { Helping } fails { publish.Failed } {
-    let requests = latest_choices(std.mem.replace(mut writing.requests, []))
+    let asked_for: Vec<Choice> = std.mem.replace(mut writing.requests, [])
+    let requests = latest_choices(asked_for)
     let done: Vec<SettledNews> = []
     let campaigns = live.unsaved_campaigns()
     let before = writing.settled.len()
@@ -360,7 +362,8 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
         writing.note(SettledCampaign { campaign: campaign.clone(), unsaved, waiting: .Some(waiting), is_undecided, has_failed: false })
     }
     if saves && !is_refusal_noted(writing.places.session) {
-        for campaign in std.mem.replace(mut writing.left, []) {
+        let gone: Vec<str> = std.mem.replace(mut writing.left, [])
+        for campaign in gone {
             if campaigns.contains(campaign) { continue }
             if writing.now.loaded == .Some(campaign.clone()) || !writing.borrow(campaign, inbox) {
                 writing.left.push(campaign.clone())
@@ -424,7 +427,8 @@ priv fn run_session(order: WriteOrder, move taken: Taken, inbox: Inbox, lent: pu
     }
     let live = publish.session.Live.new()
     let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
-    tell(.Rested(std.mem.replace(mut writing.requests, [])))
+    let undone: Vec<Choice> = std.mem.replace(mut writing.requests, [])
+    tell(.Rested(undone))
     let naming = publish.session.Naming { texts: lent_texts(texts), settings: order.settings.clone(), exit }
     while inbox.wait() is .Some(next) {
         match next {

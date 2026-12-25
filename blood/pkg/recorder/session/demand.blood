@@ -30,7 +30,7 @@ fn reaches_sharing(items: [content.parser.Item], templates: content.script.scrip
     false
 }
 
-fn read_demand(layers: content.layers.Layers, language: str) -> Demand needs { content.Reading } fails { content.Failure } {
+fn read_demand(layers: content.layers.Layers, language: str) -> Demand needs { content.Reading, lua.Native } fails { content.Failure } {
     let modes = content.map.scripted_map_modes.read(layers)?
     let demand = Demand { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: std.BTreeSet.new() }
     if modes.modes.is_empty() { return demand }
@@ -65,8 +65,8 @@ priv fn look_at_layer(layer: content.map.scripted_map_modes.Layer, templates: co
     if !named.arrays.is_empty() { demand.all_controllers = true }
     for target in named.targets {
         let text = (try std.text.from_utf8_slice(target)).ok() ?? ""
-        let number = try std.num.parse_u32(text)
-        if number is .Ok(state) { if state > 0 { let _ = demand.controller_states.insert(state) } } else { demand.all_controllers = true }
+        let number: Option<u32> = try std.num.parse_u32(text)
+        if number is .Some(state) { if state > 0 { let _ = demand.controller_states.insert(state) } } else { demand.all_controllers = true }
     }
 }
 priv fn asks_for_sharing(items: [content.parser.Item], templates: content.script.scripted_trigger_grammar.ScriptedTriggers) -> bool {

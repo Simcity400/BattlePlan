@@ -4,8 +4,6 @@ namespace recorder.session
 
 struct Admission { places: publish.session.Places, seen: Vec<CampaignLoad>, admitted: publish.session.Admissions }
 
-enum Decision { Seen, Admitted, Refused }
-
 /// With everything that was decided before, by whichever recorder.
 fn Admission.resume(places: publish.session.Places) -> Admission needs { System } fails { publish.Failed } {
     let admission = Admission { places: places.clone(), seen: [], admitted: publish.session.Admissions.nothing() }
@@ -23,19 +21,22 @@ fn Admission.admit_opening(mut admission: Admission, at: CampaignLoad) needs { S
     if !admission.has_seen(at) { admission.seen.push(at.clone()) }
     admission.admitted.admit(admission.places, at.campaign, at.load)?
 }
-/// Asks about a load once. `ask` says why it stays out, if it does.
-fn Admission.check(mut admission: Admission, at: CampaignLoad, ask: () -> Option<publish.session.Refusal>) -> Decision needs { System } fails { publish.Failed } {
-    if admission.has_seen(at) { return .Seen }
+/// Whether nobody was asked about this load yet. From now on somebody was.
+fn Admission.is_new(mut admission: Admission, at: CampaignLoad) -> bool {
+    if admission.has_seen(at) { return false }
     admission.seen.push(at.clone())
-    let answer = ask()
-    let .Some(refusal) = answer else {
+    true
+}
+/// Decides about a load. `refusal` says why it stays out, if it does. Whether it was let in.
+fn Admission.decide(mut admission: Admission, at: CampaignLoad, refusal: Option<publish.session.Refusal>) -> bool needs { System } fails { publish.Failed } {
+    let .Some(why) = refusal else {
         admission.admitted.admit(admission.places, at.campaign, at.load)?
-        return .Admitted
+        return true
     }
-    if (try admission.admitted.refuse(admission.places, at.campaign, at.load, refusal)) is .Err(refused) {
+    if (try admission.admitted.refuse(admission.places, at.campaign, at.load, why)) is .Err(refused) {
         std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign}: its refusal could not be recorded: ${refused.why}")
     }
-    .Refused
+    false
 }
 /// The campaigns of which a load was let in.
 fn Admission.campaigns(admission: Admission) -> Vec<str> { admission.admitted.loads.keys_cloned() }

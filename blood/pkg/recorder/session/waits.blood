@@ -46,8 +46,8 @@ priv fn steps_of(text: str) -> Vec<(u64, str)> {
         let bytes: [u8] = line
         let space = std.bytes.find_byte(bytes, 0, bytes.len(), ' ')
         if space == bytes.len() { continue }
-        let number = try std.num.parse_u64(line[..space])
-        if number is .Ok(millis) { steps.push((millis, "${line[space + 1..]}")) }
+        let number: Option<u64> = try std.num.parse_u64(line[..space])
+        if number is .Some(millis) { steps.push((millis, "${line[space + 1..]}")) }
     }
     steps
 }
@@ -55,8 +55,8 @@ priv fn tenths(millis: u64) -> str { game.text.fixed(millis.to_f64() / 1000.0, 1
 fn last_step(text: str) -> Option<str> {
     let steps = steps_of(text)
     if steps.is_empty() { return .None }
-    let (millis, step) = steps[steps.len() - 1]
-    .Some("$step at ${tenths(millis)} s")
+    let last = steps.len() - 1
+    .Some("${steps[last].1} at ${tenths(steps[last].0)} s")
 }
 /// What the time went into from the last step called `from` to the next one called `to`.
 fn steps_between(text: str, from_: str, to: str) -> Option<str> {
