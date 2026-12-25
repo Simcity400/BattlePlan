@@ -349,3 +349,57 @@ test "a conversion makes a new file and leaves the old one as it was" {
         assert (try convert(own, third, .None, never)) is .Err(.New(.Misused { .. })) && std.sys.Fs.read(own)? == whole && !std.sys.Fs.exists(third)?
     }
 }
+
+/// What somebody does to the old file while it is converted.
+@derive(Copy, Eq)
+priv enum Meddling { Nothing, Adds, PutsAnother }
+
+priv fn meddle(meddling: Meddling, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let whole = std.sys.Fs.read(path)?
+    match meddling {
+        .Nothing => ()
+        .Adds => {
+            for byte in std.bytes.of_str("more hours") { whole.push(byte) }
+            std.sys.Fs.write(path, whole)?
+        }
+        // The same bytes, but whoever put it there may have written on already.
+        .PutsAnother => {
+            std.sys.Fs.rename(path, "$path.aside")?
+            std.sys.Fs.write(path, whole)?
+        }
+    }
+}
+
+/// `place_new` as `convert` calls it, with somebody at the old file: why there is no new one, or nothing.
+priv fn placed_after(from_: str, to: str, meddling: Meddling) -> Option<str> needs { Working } fails { record.file.NotOpened, record.write.NotWritten, std.sys.IoError } {
+    let old = std.sys.Fs.open(from_, .Read)?
+    defer std.sys.Fs.close_quiet(move old)
+    let was = std.sys.Fs.stat_fd(old)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(from_, .Today, mut unpacker)?
+    defer on.close()
+    let never = record.write.Stop.new()
+    let worked = work_out(on, .None, never)?
+    let into = unfinished_path(to)
+    meddle(meddling, from_)?
+    let file = begin_file(into, old)?
+    let made = try place_new(on, worked, .None, from_, old, was, to, into, move file, never)
+    let _ = try std.sys.Fs.remove(into)
+    if made is .Err(why) { .Some(why.text()) } else { .None }
+}
+
+test "hours that are added while a recording is converted are not lost without a word" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (from_, to) = (std.path.join(folder.path(), "old.battleplan"), std.path.join(folder.path(), "new.battleplan"))
+        write_recording(from_, 3_000, .Saved, false)?
+        let whole = std.sys.Fs.read(from_)?
+        for meddling in [Meddling.Adds, Meddling.PutsAnother] {
+            assert placed_after(from_, to, meddling)? == .Some("the recording changed while it was being converted") && !std.sys.Fs.exists(to)?
+            std.sys.Fs.write(from_, whole.clone())?
+        }
+        assert placed_after(from_, to, .Nothing)? == .None && std.sys.Fs.exists(to)? && std.sys.Fs.read(from_)? == whole
+    }
+}
