@@ -1,48 +1,60 @@
 Unit V1: pkg/derived/kit, pkg/derived/politics and pkg/derived/economy, with the nineteen writers of derived tables that belong there
-commit     9b4517d500 on blood/V1, with t3/rewrite-repo-in-blood-1 as of 25 December, 02:05, blood/C5 and blood/R7 (ab242ccfea) merged in. After it:
+commit     a152537944 on blood/V1, with t3/rewrite-repo-in-blood-1 as of 25 December, 08:40, and blood/for-merged as of 10:08 merged in. After it:
            this file, V1.toml. Nothing below pkg or apps
+program    the long comparison ran with a91e0edca2. The commit above brought the shared type of temperatures and Rows.name, which no writer of V1
+           uses; with its own program ran the scenes, a sample of 12 cases (3,636 hours, 28,014 answers, 0 differ), 22,536
+           hours of uk8, the definitions and the cost
 reference  crates/ at 19f46a0997, asked by blood/parity/V1/reference, a crate of its own. Not one line of the Rust app was changed for it
-compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the folders and passes the same tests
-           The judged program and the one with the wrong values were built with FRESH=1
-reader     none yet
+compiler   the pin of blood/toolchain/pin.toml. Every program that was compared or timed was built from an empty store with --lto thin
+reader     one, on 9b4517d500: five points that had to be mended and four small ones. This is the state after that
 
 COMPARED, on Boat under Wine 9 (V1.toml says what each kind asks). The Rust side makes the rows from the recorded hours; the rows that a
 recording holds are not looked at. An answer is one table at one hour, one saved state, or what is said to one damaged state
-    all writers together, 47 cases       143,791 hours, 181 runs, 303 resumes: 928,624 answers, 0 differ
-        of these as recorded              97,691 hours: long8 whole (8 runs), loads8 whole (3 runs), uk8 whole (modded), fixture8 whole
-        noise, wild, extreme              46,100 hours of long8, uk8 and loads8, with loads and resumes
-        damaged saved states             121,200, 400 at each resume: taken, or refused in the same words
-    each writer alone, 76 cases          266,000 hours of long8, wild and extreme: 949,485 answers, 0 differ
-    definitions of loads8, long8, uk8 and main7   527 lines, 0 differ. main7 holds a small made-up pack: 11 of its 14 lines are refusals
-Last line of the comparison: TOTAL 143791 hours, 928624 answers of Rust, 0 differ
-Everything that ran on Boat on 24 and 25 December between 21:52 and 01:56 was repeated, because Wine 12 left game content out there. Of two
-cases of uk8 the Rust side then gave other answers than before
+    all writers together, as recorded     26 cases   97,691 hours    397,813 answers, 0 differ
+        long8 whole (8 runs), loads8 whole (3 runs), uk8 whole (modded), fixture8 whole
+        noise, wild, extreme              28 cases   49,772 hours    595,174 answers, 0 differ
+        the reader's own seven cases       7 cases    6,336 hours    120,969 answers, 0 differ
+        with the case maker of that day: extreme numbers on uk8 and fixture8, six of which differed then
+    each writer alone, wild and extreme   76 cases  266,000 hours    947,583 answers, 0 differ
+    altogether                           137 cases  419,799 hours  2,061,539 answers, 0 differ
+    28 scenes made by hand, with 400 damaged saved states where there is a resume: 28 scenes, 0 differ
+    definitions of loads8, long8, uk8 and main7: 527 lines, 0 differ. main7 holds a small made-up pack: 11 of its 14 lines are refusals
 
-FOUND ON THE WAY, repaired
-    rows named that did not change (military aid, three ways); amounts of supply read in steps; a level count of a damaged recording that
-    ended the program where Rust wraps; a damaged daily cost in a run's first hour that was not refused; construction lines of a loaded state
-    that were saved again without their rows; refusals of damaged states in other words, or later than Rust's
-    In the comparison: texts and logs lost at a resume, tables not thawed before one, deletions of rows that came and went within an hour
+THE COST, five rounds in turn on one Boat machine (the table, and every reuse of Rust's with ours beside it, are in V1.toml)
+    all writers together, microseconds an hour of recording, Rust and ours: long8 1,522 and 743 (0.49, rounds 0.42 to 0.74), uk8 961 and 495
+    (0.51, rounds 0.47 to 0.57); an ordinary hour 945 and 377, 485 and 187; the worst 16,555 and 7,718, 9,350 and 5,922
+    Before: 0.85 and 1.07. Requests for memory an hour 1,243 and 2,281, before 7,568 and 20,625 (over 1,500 hours)
+
+MENDED AFTER THE FIRST READING
+    Aid was 19 to 30 times as slow as Rust, Research 3 to 5 times, Peace and the power ledger 1.0 to 1.4 times: the index from a division to
+    the senders that rest on it had been left out, and lists were copied to be changed. Now 18 of the 19
+    are faster than Rust's on both recordings. Aid is faster on uk8 and level on long8, 1.5 to 1.4 microseconds an hour
+    Hour.row says why it refuses a row in Rust's words. A command power hold of exactly the largest i64 is kept
+    The kit tells how long each writer took (Writers.spent), which replay-live's report shows
+    Found on the way: a country in slot 4294967295 got a row of supply, and military aid would have stopped; a supply row that can't be read
+    was passed over when nothing was known of a transfer; both only in a damaged recording
 
 WRONG VALUES
-36 in one build, chosen by a letter that stands in the finished program: all 36 found, each in the table that it breaks (wrong.py names them;
-E by the definitions). 7 in the kit, 17 in politics, 12 in economy. In the first rounds 10 were not found: 9 were replaced
-by sharper ones, for one (R) a case was chosen that reaches it
+124 in one build, chosen by a letter or a number that stands in the finished program: the unit's 36 (wrong.py) and the reader's 88. The scenes
+find 98 of them. Of the 36 they miss E and U, which the comparison of 9b4517d500 had found, by the definitions and by recorded hours. Of the reader's 88 they miss 24;
+34 were found by nothing before there were scenes. The 24 are named in the notes for later; each place was read once more beside the Rust code
 
 TESTS
 python tools/blood.py test pkg/derived
-    ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
-The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler.
+    ok listed=0 picked=50 executed=50 passed=50 failed=0 skipped=0 refused=0
+28 of them play the scenes without Rust. The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler.
 The Rust crates of this unit have no unit tests to port.
-check of pkg/derived and apps/parity/V1: ok. lint of the same: 0 warnings, 26 advices (large values that copy, names with `of_`, flags).
-check of the whole tree refuses 7 definitions of pkg/content/units/unit_path.blood since C5 and R7 are together: `.controller` is ambiguous
+check of pkg/derived and apps/parity/V1: ok, also with the patched compiler. lint of pkg/derived: advices only
+check of the whole tree refuses one definition that is not ours: pkg/facts/sweep/sweep.blood:66, `sweep.hour(mut past)`, is ambiguous as soon as
+derived.kit.Writer has an `hour` too. `Sweep.hour(mut sweep, mut past)` says which
 
 NOT COVERED
     Peace conferences are made up: no recording has one. Outcomes of peaces without a conference come from the recording.
     The watches `.Appended` and `.Deleted` and a log as an input: no writer of V1 uses them; tests only show that wrong plans are refused.
     Rust refuses to save a power ledger whose batches are impossible; ours saves it and refuses it at loading. No case led there.
     The definitions are compared, but V1's writers use only defines; areas, regions, needs and weather are V2's.
-LEFT OUT, because nothing uses it: Hour.format, spent, past_key_bytes, Keys::Run (a saved state holds 0 for it; one with more is not taken up).
+    A writer that asks for a table of its own ends the program; Rust stops only that writer. No writer does.
+LEFT OUT, because nothing uses it: Hour.format, Keys::Run (a saved state holds 0 for it; one with more is not taken up). Rust's past_key_bytes, which
+replay-live's report of memory shows, is 0 for that reason, so the kit has no function for it.
 catch_unwind: one in these crates, `guarded` in definitions.rs. The readers' failures are values here.
 Functions that nothing but their own definition names: none. That was looked up by name, not by what ran.
-speed: not timed.
