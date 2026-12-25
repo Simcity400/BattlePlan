@@ -15,6 +15,7 @@ pub struct Start {
     pub pages: settings.machine.Restored<settings.pages.PagesDocument>
     pub settings: settings.machine.Restored<settings.choices.Settings>
     pub notes: settings.machine.Restored<settings.campaigns.CampaignNotes>
+    pub simulator: settings.machine.Restored<settings.simulator.Shelf>
     /// Why this installation can't update itself.
     pub updates_off: Option<str>
     /// The game's files can be read already, so the map can be shown at once.
@@ -55,6 +56,7 @@ pub struct App {
     /// The places of the pinned recordings in the list, and the edition of the library that they are of.
     priv pinned: Vec<u64>
     priv pinned_at: Option<u64>
+    priv simulator: settings.simulator.Simulator
     priv playback: settings.play.Playback
     priv speeds: settings.play.SurfaceSpeeds
     priv pages: settings.pages.Pages
@@ -120,9 +122,10 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let has_none = start.notes is .Missing
     let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(move start.notes, mut notices)
     let notes_refused = notes.is_none() && !has_none
+    let shelf = settings.machine.restore<settings.simulator.Shelf>(move start.simulator, mut notices) ?? settings.simulator.Shelf.new()
     let app = App {
         location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),
-        notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, pinned: [], pinned_at: .None, playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
+        notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, pinned: [], pinned_at: .None, simulator: settings.simulator.Simulator.new(move shelf), playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
         layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
         leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
         details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
@@ -142,11 +145,12 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     (app, effects)
 }
 fn put_aside(what: str, folder: settings.paths.Path) -> settings.machine.Notice { settings.machine.Notice.refusal("settings", "The saved $what ${folder.text} $SET_ASIDE it was not changed.") }
-/// A copy of the state for a question or a trial: an agent's look, or whether an event would be refused. It leaves out what only jobs take along.
+/// A copy of the state for a question or a trial: an agent's look, or whether an event would be refused. It leaves out what only jobs take along and what is large
+/// about the simulator; whether an event of the simulator would be refused only a whole copy (`clone`) knows.
 pub fn App.light(app: App) -> App {
     App {
         location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
-        pinned: app.pinned.clone(), pinned_at: app.pinned_at, playback: app.playback, speeds: app.speeds.clone(), pages: app.pages.clone(), layouts: app.layouts.clone(),
+        pinned: app.pinned.clone(), pinned_at: app.pinned_at, simulator: app.simulator.light(), playback: app.playback, speeds: app.speeds.clone(), pages: app.pages.clone(), layouts: app.layouts.clone(),
         layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
         session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
         width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(),
@@ -161,12 +165,13 @@ fn add(mut effects: Vec<AppEffect>, move more: Result<Vec<AppEffect>, settings.m
 pub fn App.location(app: App) -> Location { app.location }
 /// The user is asked for the folders before anything is opened.
 pub fn App.is_reviewing_folders(app: App) -> bool { app.settings.value().review_folders && app.campaigns.shown().is_none() && !(app.location is .Settings(_)) }
-/// The map or the pages: where the settings lead back to, or where the user is.
+/// The map, the simulator or the pages: where the settings lead back to, or where the user is.
 pub fn App.page(app: App) -> Location { if app.location is .Settings(_) { app.back } else { app.location } }
 pub fn App.campaigns(app: App) -> view settings.campaigns.Campaigns from { app } { app.campaigns }
 pub fn App.library(app: App) -> view settings.library.Library from { app } { app.library }
 pub fn App.edits(app: App) -> view settings.library.Edits from { app } { app.edits }
 pub fn App.notes(app: App) -> view settings.machine.Persisted<settings.campaigns.CampaignNotes> from { app } { app.notes }
+pub fn App.simulator(app: App) -> view settings.simulator.Simulator from { app } { app.simulator }
 /// The places of the pinned recordings in `library().entries()`, in their order: what `settings.library.find` is offered while the list is folded.
 pub fn App.pinned(app: App) -> view Vec<u64> from { app } { app.pinned }
 fn App.follow_pins(mut app: App) {
@@ -349,6 +354,7 @@ pub fn App.unsaved(app: App) -> Unsaved {
     if pending(own) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.choices.Settings>(), state })) }
     if pending(app.layouts.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.pages.PagesDocument>(), state })) }
     if pending(app.notes.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.campaigns.CampaignNotes>(), state })) }
+    if pending(app.simulator.shelf().status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.simulator.Shelf>(), state })) }
     if app.files.state() is .Failed { .. } && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
     if app.files.is_saving() && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
     if app.edits.task() is .Running { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }

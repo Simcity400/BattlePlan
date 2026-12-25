@@ -3,7 +3,7 @@ namespace settings.app
 priv fn started() -> App { started_in(settings.choices.Folders.none()) }
 priv fn started_in(session: settings.choices.Folders) -> App {
     let (app, _) = App.new(Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
         set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
     })
     app
@@ -122,6 +122,51 @@ test "at the smallest scale the shortcut changes nothing, not even a save that f
     let effects = app.step(.Input(pressed))?
     assert effects.len() == 1 && effects[0] is .Input(own_effect) && own_effect is .Shortcut(action) && action is .InterfaceSmaller
     assert app.settings().kind() == "failed"
+}
+test "the simulator reads the game's ships when the user comes to it" {
+    let app = started()
+    let first = settings.machine.Token { number: 1 }
+    assert app.step(event("{\"Go\":\"Simulator\"}"))? == [AppEffect.Simulator(.Read { token: first, recording: .None })]
+    assert app.step(.Width(900))?.is_empty() && app.map_place().is_none()
+    assert app.simulated(.Read { token: first, result: .Err("no game") })?.is_empty() && app.simulator().why_unread() == .Some("no game")
+    assert (try app.simulated(.Ended { token: first, failed: .None })) is .Err(.Stale)
+}
+/// Where the user is after control and this key.
+priv fn turned(mut app: App, key: settings.keys.Key) -> Location fails { settings.machine.Undone } {
+    let pressed: InputEvent = .KeyDown(KeyPressed { code: 1, key, mods: settings.keys.Mods { ctrl: true }, repeat: false })
+    let _ = app.step(.Input(pressed))?
+    app.location()
+}
+test "the page keys go from the map over the simulator to the pages and round" {
+    let app = started()
+    assert turned(mut app, .PageDown)? == .Simulator
+    // The first page is shown already, so only the place changes.
+    assert turned(mut app, .PageDown)? == .Analytics
+    assert turned(mut app, .PageUp)? == .Simulator
+    assert turned(mut app, .PageUp)? == .Map
+    assert turned(mut app, .PageUp)? == .Analytics
+    let pages = app.pages().document().pages.len()
+    assert app.pages().shown() == app.pages().document().pages[pages - 1].id
+    assert turned(mut app, .PageDown)? == .Map
+}
+test "a share code changes nothing before it is unpacked" {
+    let app = started()
+    assert (try app.step(.Simulator(.Run))) is .Err(.Refused { .. })
+    let changes = app.changes()
+    assert app.step(.Simulator(.Import("x")))? == [AppEffect.Simulator(.Unpack("x"))]
+    assert app.changes() == changes && app.notices().shown().len() == 1 && app.notices().shown()[0].text == settings.simulator.NOT_READ
+    assert (try app.simulated(.Unpacked(.Err(.NotACode)))) is .Err(.Refused { .. })
+    assert app.changes() == changes + 1 && app.notices().shown().len() == 1 && app.notices().shown()[0].text == "The code was not used: this is not a BattlePlan naval code."
+    // A code that works ends the notice.
+    let _ = app.simulated(.Unpacked(.Ok(.Fleet(naval.setup.Side { radar: 1, ..naval.setup.Side.usual() }))))?
+    assert app.notices().shown().is_empty() && app.simulator().setup().sides[0].radar == 1
+}
+test "while the app closes only answers reach the simulator" {
+    let app = started()
+    let _ = app.step(event("{\"MapChoice\":{\"Fog\":false}}"))?
+    let _ = app.step(.Leave(.Close))?
+    assert (try app.step(.Simulator(.Import("x")))) is .Err(.Refused { why }) && why == LEAVING_NOW
+    assert (try app.simulated(.Ended { token: settings.machine.Token { number: 9 }, failed: .None })) is .Err(.Stale)
 }
 test "an agent reads the state in short" {
     let text = game.json.to_text(started().snapshot())

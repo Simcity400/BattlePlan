@@ -1,0 +1,165 @@
+/// What changes the battle: the user's own steps back and forth, navies that arrive, codes and saved battles. Every other battle is
+/// written to the shelf and fought anew.
+namespace settings.simulator
+
+/// Puts another battle in place of this one, as a step of its own.
+fn Simulator.change(mut simulator: Simulator, move setup: naval.setup.Setup) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    if setup == simulator.setup { fail .Unchanged }
+    simulator.put(move setup, .None)
+}
+/// The same for a battle that is known to be another one. Changes in a row with the same `step` are undone together.
+fn Simulator.put(mut simulator: Simulator, move setup: naval.setup.Setup, step: Option<str>) -> Vec<SimulatorEffect> {
+    let before = std.mem.replace(mut simulator.setup, move setup)
+    if step.is_none() || simulator.step != step {
+        simulator.undo.push(move before)
+        if simulator.undo.len() > MOST_UNDONE { simulator.undo.drop_front(1) }
+    }
+    simulator.step = step.clone()
+    simulator.redo = []
+    simulator.follow_battle()
+}
+fn Simulator.turn_back(mut simulator: Simulator, redo: bool) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let taken = if redo { simulator.redo.try_pop() } else { simulator.undo.try_pop() }
+    let next = taken ?? fail settings.machine.Undone.NotNow
+    let now = std.mem.replace(mut simulator.setup, move next)
+    if redo { simulator.undo.push(move now) } else { simulator.redo.push(move now) }
+    simulator.step = .None
+    simulator.sailing = []
+    simulator.follow_battle()
+}
+/// What hangs on the battle after it has changed. The effects come in this order: write it, stop a search that asked about something
+/// else, stop the battles of the earlier one, fight.
+priv fn Simulator.follow_battle(mut simulator: Simulator) -> Vec<SimulatorEffect> {
+    simulator.revision += 1
+    simulator.editions.setup += 1
+    simulator.settle()
+    // The saved battles stay where they are, also in each frame of a slider that moves.
+    let current: Option<naval.setup.Setup> = .Some(simulator.setup.clone())
+    let writes = try simulator.shelf.change_with({ mut shelf => std.mem.swap(mut shelf.current, mut current); shelf.current != current })
+    let effects: Vec<SimulatorEffect> = if move writes is .Ok(found) { written(found) } else { [] }
+    if !simulator.is_search_right() { simulator.abandon(mut effects) }
+    simulator.fight(mut effects)
+    effects
+}
+/// Keeps the chosen countries and designs within the lists.
+fn Simulator.settle(mut simulator: Simulator) {
+    for side: u64 in 0..2 {
+        let nations = simulator.setup.sides[side].nations.len()
+        let nation = std.num.min(simulator.view.nation[side], nations.saturating_sub(1))
+        let designs: u64 = if nation < nations { simulator.setup.sides[side].nations[nation].designs.len() } else { 0 }
+        let design = std.num.min(simulator.view.design[side], designs.saturating_sub(1))
+        simulator.view.nation[side] = nation
+        simulator.view.design[side] = design
+    }
+}
+
+/// Writes the shelf, unless it is so already.
+fn Simulator.shelve(mut simulator: Simulator, move shelf: Shelf) -> Vec<SimulatorEffect> { if (try simulator.shelf.change(move shelf)) is .Ok(writes) { written(writes) } else { [] } }
+fn written(move writes: Vec<settings.machine.Write<Shelf>>) -> Vec<SimulatorEffect> {
+    let out: Vec<SimulatorEffect> = []
+    for write in move writes { out.push(.Write(move write)) }
+    out
+}
+/// Saves the battle under a name, in place of the one that has it. A new name alone is no other battle: nothing is undone or fought.
+fn Simulator.save(mut simulator: Simulator, name: str) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let own = game.text.trim(name).to_owned()
+    if own.is_empty() { fail settings.machine.refused(NAME_IT) }
+    simulator.setup.name = own.clone()
+    simulator.editions.setup += 1
+    simulator.editions.saved += 1
+    let shelf = Shelf { current: .Some(simulator.setup.clone()), saved: simulator.shelf.value().saved.clone() }
+    let known = shelf.saved.find_index({ held => held.name == own })
+    let entry = Saved { name: own, held: .Battle(simulator.setup.clone()) }
+    if known is .Some(at) { shelf.saved[at] = entry } else { shelf.saved.push(entry) }
+    simulator.shelve(move shelf)
+}
+
+/// Whether it goes to this side or beside it.
+priv fn Berth.is_on(berth: Berth, side: u8) -> bool { berth == .Side(side) || berth == .Ally(side) }
+/// Another navy is asked for. Those that would come to the same place are waited for no more; allies come beside each other.
+fn Simulator.board(mut simulator: Simulator, berth: Berth) -> settings.machine.Token {
+    let token = simulator.mint.next()
+    match berth {
+        .Whole => simulator.sailing = []
+        .Side(side) => simulator.relieve(side)
+        .Ally(_) => simulator.sailing.retain({ held => !(held.berth is .Whole) })
+    }
+    simulator.sailing.push(Sailing { token, berth })
+    token
+}
+/// A side is filled otherwise, so what was on its way there or to the whole battle is not waited for.
+fn Simulator.relieve(mut simulator: Simulator, side: u8) { simulator.sailing.retain({ held => !(held.berth is .Whole) && !held.berth.is_on(side) }) }
+/// Whether somebody still waited for this navy. Now nobody does.
+fn Simulator.has_landed(mut simulator: Simulator, token: settings.machine.Token) -> bool {
+    let .Some(at) = simulator.sailing.find_index({ held => held.token == token }) else { return false }
+    let _ = simulator.sailing.try_remove(at)
+    true
+}
+
+/// Puts a fleet in place of a side, or as an ally beside those who are there. An ally's task forces keep the admiral they came with.
+priv fn board_side(mut held: naval.setup.Side, ally: bool, move arrived: naval.setup.Side) {
+    if !ally || held.nations.is_empty() {
+        held = move arrived
+        return
+    }
+    let naval.setup.Side { nations, commander, admirals, gaps, .. } = move arrived
+    for nation in mut nations { for force in mut nation.forces { if force.admiral.is_none() { force.admiral = .Some(commander.clone()) } } }
+    for nation in move nations { held.nations.push(move nation) }
+    for admiral in move admirals { if !held.admirals.contains(admiral) { held.admirals.push(move admiral) } }
+    for gap in move gaps { if !held.gaps.contains(gap) { held.gaps.push(move gap) } }
+}
+/// The starting navy of a country. The first one brings its year along.
+fn Simulator.take_navy(mut simulator: Simulator, side: u8, ally: bool, move navy: naval.setup.Navy) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let naval.setup.Navy { year, side: fleet, .. } = move navy
+    let is_first = simulator.setup.sides[0].nations.is_empty() && simulator.setup.sides[1].nations.is_empty()
+    let setup = simulator.setup.clone()
+    board_side(mut setup.sides[side_at(side)], ally, move fleet)
+    if is_first { setup.conditions.year = year }
+    simulator.change(move setup)?
+}
+fn Simulator.take_recorded(mut simulator: Simulator, move taken: Taken) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    match move taken {
+        .Fleets { side, ally, held } => {
+            let setup = simulator.setup.clone()
+            board_side(mut setup.sides[side_at(side)], ally, move held)
+            simulator.change(move setup)?
+        }
+        .Battle(battle) => simulator.change(move battle)?
+    }
+}
+/// Uses what a code or a saved battle holds: a fleet for the side whose editor is open, a design for the country that is shown there.
+/// Nothing changes when the game or its mods lack something of it.
+fn Simulator.take(mut simulator: Simulator, move shared: naval.setup.Shared) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    let side: u64 = if simulator.view.panel is .Some(open) { side_at(open.0) } else { 0 }
+    let berth: Berth = match shared {
+        .Battle(_) => .Whole
+        .Fleet(_) => .Side(side.to_u8())
+        .Design(_) => .Ally(side.to_u8())
+    }
+    let shown = simulator.view.design[side]
+    let setup = simulator.setup.clone()
+    match move shared {
+        .Battle(battle) => setup = move battle
+        .Fleet(fleet) => setup.sides[side] = move fleet
+        .Design(design) => {
+            let at = simulator.view.nation[side]
+            if at >= setup.sides[side].nations.len() { fail settings.machine.refused(NO_COUNTRY) }
+            let added = move design
+            let name = setup.sides[side].nations[at].unused_name(added.name)
+            added.name = name
+            setup.sides[side].nations[at].designs.push(move added)
+            shown = setup.sides[side].nations[at].designs.len() - 1
+        }
+    }
+    if simulator.catalogue() is .Some(catalogue) {
+        let missing = catalogue.missing(setup)
+        if !missing.is_empty() { fail settings.machine.refused("Your game and mods don\u{2019}t have ${std.text.join(missing, ", ")}. Turn on the mods this was made with.") }
+    }
+    match berth {
+        .Whole => simulator.sailing = []
+        .Side(own) => simulator.relieve(own)
+        .Ally(_) => {}
+    }
+    simulator.view.design[side] = shown
+    simulator.change(move setup)?
+}
