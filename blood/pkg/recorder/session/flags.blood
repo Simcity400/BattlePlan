@@ -31,8 +31,8 @@ pub fn WaitingNames.flag(names: WaitingNames, from: FlagFrom, keys: [str]) -> Op
 priv fn NamesHeld.ask_flag(mut held: NamesHeld, from: FlagFrom, keys: Vec<str>, folders: sys.process.Folders) -> Option<FlagNews> needs { System } fails { publish.Failed } {
     let cache = cache_dir(folders)?
     let order = match from {
-        .Session { session, game: own, user } => FlagOrder { session: .Some(session.clone()), start: .None, keys, installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
-        .Installed { start, game: own, user } => FlagOrder { session: .None, start: .Some(start), keys, installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
+        .Session { session, game: own, user } => FlagOrder { session: .Some(session.clone()), start: .None, keys: keys.clone(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
+        .Installed { start, game: own, user } => FlagOrder { session: .None, start: .Some(start), keys: keys.clone(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
     }
     match held.answer(.Flag(order)) {
         .Said(.Flag(found)) => found.clone()
