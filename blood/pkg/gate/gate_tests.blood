@@ -38,6 +38,24 @@ test "what stands beside a row has the row's number and a hundred more" {
     }
 }
 
+/// A button that is held, a widget that fills the window or shows a step below its subject, a window of the map.
+fn is_left_over(own: MadeUp) -> bool { own.is_held || own.expanded.is_some() || own.drilled.is_some() || own.has_window }
+
+test "a row leaves nothing behind for the one that comes after it in the same process" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        // Moving a chart both ways, a widget that fills the window, a step down, a click on the map, the slider.
+        for (row, rounds) in [(15u32, 6u64), (16, 6), (22, 1), (23, 1), (24, 1), (25, 1), (46, 1), (47, 1), (59, 16)] {
+            let (gate, own) = (paced_gate(), MadeUp {})
+            gate.begin_turn(turn_of(row, 0, rounds))
+            conducted(mut gate, mut own)
+            assert is_left_over(own)
+            gate.begin_turn(turn_of(5, 0, 3))
+            conducted(mut gate, mut own)
+            assert !is_left_over(own) && own.told.to_u64() == rounds + 3 && own.page == 1 && !own.is_map
+        }
+    }
+}
+
 /// The hour that the last turn asked for.
 fn asked_hour(own: MadeUp) -> i32 {
     for event in own.last.events {

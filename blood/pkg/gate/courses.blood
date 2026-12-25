@@ -131,15 +131,18 @@ fn map_course(room: [f32; 4], camera: Option<settings.map.Place>, seconds: f64, 
     }
     for is_cold in [true, false] {
         scenes.push(Scene { take: at_once([.Left]), presents: .Each, is_anchor: true })
-        scenes.push(Scene { take: heard(typed(.Escape)), until: .Still, only_if: .MapWindow, is_reset: true })
+        scenes.push(closes_window())
         scenes.push(Scene {
             forget: caches(is_cold), take: at_once(clicked(if is_cold { centre } else { near(centre, 40.0f32, -20.0f32) })), until: if is_until_window { .MapWindow } else { .Still }, presents: .Each, limit: seconds
             slot: if is_cold { .ClickCold } else { .ClickWarm }
         })
+        // For the row that comes after this one.
+        scenes.push(closes_window())
     }
     scenes.push(Scene { take: at_once([.Left]), presents: .Each })
     scenes
 }
+priv fn closes_window() -> Scene { Scene { take: heard(typed(.Escape)), until: .Still, only_if: .MapWindow, is_reset: true } }
 priv fn near(at: window.input.Point, x: f32, y: f32) -> window.input.Point { window.input.Point { x: at.x + x, y: at.y + y } }
 
 /// Each hour is asked for, all of them with nothing worked out first and then once more.
@@ -262,5 +265,16 @@ fn scenes_to(course: [Scene], last: Option<u64>, at: u64) -> Vec<Scene> {
     }
     let scenes: Vec<Scene> = if is_next { [] } else { bringing(course[at].from_) }
     for i in begin..=at { scenes.push(course[i].clone()) }
+    scenes
+}
+/// What is still to be done of a course when another row comes after it: the scenes up to where a round may begin anew. They let go of the button, scroll and zoom back and close what was opened, for rows
+/// share their processes. Nothing where each scene is come to from a state of its own.
+fn scenes_behind(course: [Scene], last: Option<u64>) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    let .Some(done) = last else { return scenes }
+    for i in done + 1..course.len() {
+        if course[i].is_anchor || !(course[i].from_ is .Nowhere) { break }
+        scenes.push(course[i].clone())
+    }
     scenes
 }

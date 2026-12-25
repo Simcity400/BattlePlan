@@ -174,8 +174,8 @@ struct Watch {
     /// When the next turn may begin, and whether the last scene went by the beat.
     beat: u64 = 0
     is_beating: bool = false
-    /// Something was sent that nobody has waited for.
-    is_unfinished: bool = false
+    /// Something may have been sent that nobody has waited for: before each round that is timed the card has to be done, also right behind another one.
+    is_unfinished: bool = true
     quiet: u32 = 0
     turns: u32 = 0
     drawn_before: u64 = 0
@@ -267,7 +267,7 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
             .Again => {
                 gate.part = .Look
                 gate.turn_begins()
-                return .Turn(Take { seconds: A_FRAME })
+                return .Turn(Take { seconds: if gate.holds_time(stands) { 0.0 } else { A_FRAME } })
             }
             .Common => {
                 gate.part = .Place
@@ -320,6 +320,7 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
             .Answer => {
                 if gate.rows.is_seen && stands.said is .Some(digest) { pace.answer(digest) }
                 pace.behind(gate.rows.off)
+                gate.watch.is_unfinished = true
                 gate.pass()
                 return .Rest { seconds: 0.0 }
             }
@@ -328,6 +329,8 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
 }
 /// Whether `pace` times the scene that is done now.
 priv fn Gate.is_timed(gate: Gate) -> bool { gate.is_paced && gate.rows.timed == .Some(gate.at) }
+/// Where a round may take as long as it likes, time that plays stands still until the picture is whole: else it would be that of a later hour, and not the one that the Rust app answers with.
+priv fn Gate.holds_time(gate: Gate, stands: Stands) -> bool needs { pace.Harness } { gate.is_timed() && stands.sample is .Some(sample) && sample.playing && pace.settled() }
 priv fn Gate.pass(mut gate: Gate) {
     gate.at += 1
     gate.part = .Common
@@ -387,7 +390,8 @@ pub enum Do {
     Await { seconds: f64 }
     /// Nobody asks for anything for so long, as between two frames of a drag: the app does what it does then (`App.after`) and sleeps for the rest of it. Never within a round.
     Rest { seconds: f64 }
-    /// Waits for the card, `pace.wait` before it and `pace.mark` after it. The old way does so within its clock, the new one only before a round.
+    /// Waits for the card, `pace.wait` before it and `pace.mark` after it. The old way does so within its clock, the new one before every round: what was sent until then is no part of the round and is
+    /// not told of by `Tell`.
     Present
     /// Outside the clock.
     Forget(Forget)
@@ -421,7 +425,7 @@ pub enum Forget { Caches, Map { is_kept: bool }, Recording { is_kept: bool } }
 /// leads out of a widget's step. `Room`: the page's or the map's part of the window. `PreviewDate`: the slider of the export dialog.
 @derive(Copy, Eq)
 pub enum Find { Widgets, Marks(settings.pages.PlacementId), WayBack(settings.pages.PlacementId), Room, PreviewDate }
-/// `rect`: left, top, right, bottom, in points of the window, as far as it is seen.
+/// `rect`: left, top, right, bottom, in points of the window: the whole box, also where a part of it isn't seen. The gate cuts it to the `Room` itself, and the middle of a mark is that of the whole.
 @derive(Copy, Eq)
 pub struct Found { pub placement: Option<settings.pages.PlacementId> = .None, pub kind: FoundKind, pub rect: [f32; 4] }
 /// `Chart`: a widget that has lines or points, which zooms. `Map`: one that shows the map.

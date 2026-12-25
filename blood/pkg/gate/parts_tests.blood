@@ -72,6 +72,8 @@ test "a scene is come to from the last anchor, or from where the row is" {
     // A seek begins at the hour of the one before it.
     let seeks = seek_course([5, 6, 7], true, 1.0)
     assert scenes_to(seeks, .Some(0), 1).len() == 1 && scenes_to(seeks, .Some(1), 1).len() == 2 && scenes_to(seeks, .None, 0)[0].until == .Seen(Wanted { hour: .Some(7) })
+    // Behind the last notch down come six up and the pointer that leaves. A seek leaves nothing.
+    assert scenes_behind(course, .Some(down_[5])).len() == 7 && scenes_behind(course, .None).is_empty() && scenes_behind(seeks, .Some(1)).is_empty()
     assert once_through(course).len() == 13
 }
 

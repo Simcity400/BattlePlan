@@ -3,7 +3,8 @@
 ///
 /// **Where each row begins.** The recording is open and nothing is left to work out. The pages show page A, the map lies where it lay when it was shown first, time stands still at 0.85 of the
 /// campaign, the pointer is outside of the window. From there a row is a course (`courses.blood`), and what is timed is one scene of it. The scenes before it are done outside of the clock, or a
-/// shorter way where there is one: the page and the hour before change i of a storm are asked for and not stormed to. So a round finds the same whichever round was done before it.
+/// shorter way where there is one: the page and the hour before change i of a storm are asked for and not stormed to. So a round finds the same whichever round was done before it, and a row the same
+/// whichever row: what the last one has begun is brought to its end first (`scenes_behind`).
 ///
 /// The Rust app's `dev pace` (T4, on a branch of the reference) does the same rounds by the same numbers. Whoever changes something here changes it there.
 namespace gate
@@ -184,6 +185,7 @@ fn Gate.begin_turn(mut gate: Gate, turn: pace.Turn) needs { pace.Harness } {
     }
     let .Some(row) = Row.of(turn.operation) else { return }
     if gate.rows.row != .Some(row) {
+        gate.scenes.append_move(scenes_behind(gate.rows.course, gate.rows.last))
         gate.rows.row = .Some(row)
         gate.rows.course = []
         gate.rows.last = .None
@@ -415,7 +417,7 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
         .PageReturn => [shows_map(), timed(shows_page(a), .None)]
         .MapReturn => [shows_page(a), timed(shows_map(), .None)]
         .Previews => preview_course(gate.rows.in_range(PREVIEWS), true, PATIENCE)
-        .Slider => slider_course(gate.rows.slider ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32], if gate.rows.range is .Some(range) { range.first } else { 0 }, SLIDER_STEPS, PATIENCE)
+        .Slider => if gate.rows.slider is .Some(slider) && is_there(slider) && gate.rows.range is .Some(range) { slider_course(slider, range.first, SLIDER_STEPS, PATIENCE) } else { [] }
     }
 }
 priv fn Rows.in_range(rows: Rows, shares: [f64]) -> Vec<i32> { if rows.range is .Some(range) { [hour_at(range, share) for share in shares] } else { [] } }

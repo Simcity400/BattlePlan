@@ -171,4 +171,4 @@ fn common_part(a: [f32; 4], b: [f32; 4]) -> [f32; 4] { [a[0].max(b[0]), a[1].max
 fn holds_point(rect: [f32; 4], at: window.input.Point) -> bool { at.x >= rect[0] && at.x <= rect[2] && at.y >= rect[1] && at.y <= rect[3] }
 
 /// The hour at this share of the campaign, `measure::hour_at`.
-fn hour_at(extent: game.time.Extent, share: f64) -> i32 { extent.first + ((extent.last - extent.first).to_f64() * share.clamp(0.0, 1.0)).round().to_i32() }
+fn hour_at(extent: game.time.Extent, share: f64) -> i32 { (extent.first.to_i64() + ((extent.last.to_i64() - extent.first.to_i64()).to_f64() * share.clamp(0.0, 1.0)).round().to_i64()).to_i32() }

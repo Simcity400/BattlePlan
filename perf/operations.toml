@@ -115,7 +115,7 @@ rust = "headless.rs:17"
 
 [provides.settled]
 unit = "T4, in the Rust app"
-what = "when pace.settled() says so, a frame is not finished before its picture is exact. Only the Rust app is asked for it, behind the pairs, where it showed other hours"
+what = "when pace.settled() says so, a frame is not finished before its picture is exact, and time that plays stands still until then. The Rust app is asked for it behind the pairs, where it showed other hours, and both are asked once for every input before anything is timed (gate.py)"
 rust = "Pace::wait_woken until measure::census has every widget at the hour"
 
 [provides.command]
