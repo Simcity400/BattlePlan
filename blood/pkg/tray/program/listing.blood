@@ -1,0 +1,196 @@
+/// What the panel's list and the pipe show of recordings, and saving or discarding what waits.
+namespace tray.program
+
+/// What the list has to know of the recording that runs, and the flags that were found so far.
+priv fn Held.running(held: Held) -> (Running, std.BTreeMap<str, tray.state.FlagId>) {
+    held.known.with { mut known =>
+        let shown = known.course.snapshot()
+        let running = Running { names: known.course.names.clone(), set_aside: known.course.set_aside.clone(), hour: shown.hour }
+        if known.course.is_capturing { running.places = known.course.places.clone() }
+        if shown.phase is .Recording { running.campaign = shown.campaign.clone() }
+        (running, known.course.flags.clone())
+    }
+}
+/// `visit` and `is_open` as in `tray.state.Recorder.recordings`. The first time each recording is opened, afterwards only those that have changed.
+fn Held.recordings(held: Held, visit: u64, is_open: bool) -> tray.state.Recordings needs { Outside } {
+    let is_seen = held.names.with { mut names => names.sees(visit, is_open) }
+    let shelves = held.places.shelves(held.exit)
+    let (running, flags) = held.running()
+    let list = tray.state.Recordings {}
+    let rows: Vec<Gathered> = held.library.with { mut library =>
+        let rows = library.gather(shelves, running, flags)
+        let (saved, unreadable) = library.saved(shelves, rows, flags)
+        list.saved = saved
+        list.unreadable = unreadable
+        rows
+    }
+    forget_settled(held.exit, held.places, shelves, running)
+    held.name_rows(mut rows, shelves, running, is_seen)
+    list.unsaved = [own.row.clone() for own in rows]
+    list
+}
+/// The recorder that runs knows the names of its own rows; the others are worked out for as long as somebody looks at the list.
+priv fn Held.name_rows(held: Held, mut rows: Vec<Gathered>, shelves: Shelves, running: Running, is_seen: bool) needs { Outside } {
+    let own_folder = if running.places is .Some(places) { places.recordings.clone() } else { "" }
+    let (asked, places): (Vec<Asked>, Vec<u64>) = ([], [])
+    let around = Around { user: shelves.folders.user.clone(), installation: "", settings: stamp_of(held.places.settings) }
+    for at in 0..rows.len() {
+        let campaign = rows[at].row.campaign.clone()
+        if !own_folder.is_empty() && record.settings.same_path(rows[at].folder, own_folder) {
+            rows[at].row.name = running.names.get_cloned(campaign)
+            continue
+        }
+        if !is_seen { continue }
+        // Some file reads, once for a list.
+        if around.installation.is_empty() { around.installation = match (try recorder.session.installation(held.places.folders)) { .Ok(found) => "${found.game_dir}|${found.user_dir}", .Err(refused) => refused.why.clone() } }
+        let listed = held.library.with { mut library => library.listed(rows[at].folder) }
+        let key = NameKey.of(rows[at], listed, shelves.settings.name_chosen(rows[at].folder, campaign), around)
+        asked.push(Asked { folder: rows[at].folder.clone(), campaign, session: rows[at].row.session.clone(), key })
+        places.push(at)
+    }
+    if !is_seen { return }
+    let now = std.sys.Clock.now()
+    let (found, begins) = held.names.with { mut names => names.take(asked, around.user, around.settings, now) }
+    for i in 0..places.len() { rows[places[i]].row.name = found[i].clone() }
+    if begins { held.names_wanted.release(1) }
+}
+
+/// The task that works names out. The helper that knows the game's texts lives for as long as the list is open.
+fn Held.name_recordings(held: Held) needs { Outside } {
+    let helpers: Vec<recorder.session.WaitingNames> = []
+    let generation: u64 = 0
+    loop {
+        held.names_wanted.acquire(1)
+        if held.is_over.load(.Acquire) { break }
+        let next = held.names.with { mut names => names.next() }
+        let .Some((own, asked)) = next else {
+            // The list was closed.
+            close_names(mut helpers)
+            continue
+        }
+        if own != generation { close_names(mut helpers) }
+        generation = own
+        if helpers.is_empty() { helpers.push(recorder.session.WaitingNames.new(held.places.folders)) }
+        let found = helpers[0].predict([(row.session.clone(), row.campaign.clone()) for row in asked])
+        let now = std.sys.Clock.now()
+        let _ = held.names.with { mut names => names.settle(own, asked, found, now) }
+        held.tell(.Recordings)
+    }
+    close_names(mut helpers)
+}
+priv fn close_names(mut helpers: Vec<recorder.session.WaitingNames>) needs { recorder.session.System } { while helpers.try_pop() is .Some(own) { own.close() } }
+
+/// The task that finds flags. Its helper goes as soon as nobody asks for another.
+fn Held.find_flags(held: Held) needs { Outside } {
+    loop {
+        held.flags_wanted.acquire(1)
+        if held.is_over.load(.Acquire) { return }
+        let names = recorder.session.WaitingNames.new(held.places.folders)
+        while held.flags.with({ mut flags => flags.next() }) is .Some(ask) {
+            let flag = picture_of(names, ask)
+            let id: Option<tray.state.FlagId> = if flag is .Some(own) { .Some(own.id) } else { .None }
+            if !held.flags.with({ mut flags => flags.settle(ask, id) }) { continue }
+            // The picture is there before anything names it.
+            if flag is .Some(own) { held.tell(.Flag(own)) }
+            held.change { mut known => known.course.flag_found(ask.campaign, id) }
+        }
+        names.close()
+    }
+}
+fn Held.ask_flag(held: Held, ask: FlagAsk) { if held.flags.with({ mut flags => flags.ask(ask) }) { held.flags_wanted.release(1) } }
+
+/// One line for each campaign and session, for the pipe.
+fn Held.waiting(held: Held) -> Vec<tray.state.Waited> needs { Outside } {
+    let running = held.running().0
+    let rows: Vec<tray.state.Waited> = []
+    if running.places is .Some(places) {
+        for own in running.set_aside {
+            rows.push(tray.state.Waited { campaign: own.campaign.clone(), status: if own.is_saving { .Saving } else { .Waiting }, first_hour: own.first_hour, last_hour: own.last_hour, spool_bytes: publish.session.unsaved_bytes(places, own.campaign), session: places.session.clone(), folder: places.recordings.clone() })
+        }
+    }
+    let (folders, default, _) = held.places.shared(held.exit)
+    for root in folders.session_roots(default) {
+        let sessions = recorder.session.session_folders(true_path(root))
+        sessions.sort_by { a, b => b.cmp(a) }
+        for session in sessions {
+            if running.places is .Some(places) { if record.settings.same_path(places.session, session) { continue } }
+            for own in recorder.session.waiting_campaigns(session) {
+                let places = publish.session.Places { session: session.clone(), recordings: own.target.clone() }
+                rows.push(tray.state.Waited { campaign: own.campaign.clone(), status: if own.recovered { .Recovered } else { .Waiting }, first_hour: own.first_hour, last_hour: own.last_hour, spool_bytes: publish.session.unsaved_bytes(places, own.campaign), session: session.clone(), folder: own.target.clone() })
+            }
+        }
+    }
+    rows
+}
+
+/// Saves or discards what waits: by the recording that runs, if the hours go into its folder, else here, seconds. Answers why the country is called by its tag, if it is.
+fn Held.finish_waiting(held: Held, session: str, campaign: str, discard: bool) -> Option<str> needs { Outside } fails { tray.state.Fault } {
+    let folder = sys.files.canonical(session) catch { refused => fail tray.state.Fault.of(refused, "$session: ${sys.files.why_unreadable(session) ?? refused.kind.message()}") }
+    tray.state.check_campaign(campaign)?
+    let live = held.running().0.places
+    let is_live = if live is .Some(places) { record.settings.same_path(places.session, folder) } else { false }
+    if !is_live && !held.is_known_session(folder) { fail tray.state.Fault { cause: .Gone, details: .Some("$folder isn\u{2019}t in a recordings folder") } }
+    let target: Option<str> = if is_live { if live is .Some(places) { .Some(places.recordings.clone()) } else { .None } } else { try recorder.session.waiting_folder(folder, campaign) }
+    let receipt = held.admit(.WaitingRecording)?
+    let is_taken = if target is .Some(own) { held.goes_to_running(own, campaign, discard) } else { false }
+    let done: Result<Option<str>, publish.Failed> = if is_taken { .Ok(.None) } else { try held.finish_here(folder, campaign, discard) }
+    held.gives_back(move receipt)
+    if !is_taken { held.tell(.Recordings) }
+    match done { .Ok(by_tag) => by_tag.clone(), .Err(refused) => fail tray.state.Fault.said(refused.why) }
+}
+priv fn Held.is_known_session(held: Held, session: str) -> bool needs { Outside } {
+    let (folders, default, _) = held.places.shared(held.exit)
+    let parent = game.text.parent_path(session) ?? ""
+    folders.session_roots(default).any({ root => record.settings.same_path(true_path(game.text.join_path(root, "sessions")), parent) })
+}
+/// Whether the recording that runs writes into this folder and does it.
+priv fn Held.goes_to_running(held: Held, folder: str, campaign: str, discard: bool) -> bool {
+    let is_there = held.known.with { mut known => if known.course.is_capturing && known.course.places is .Some(places) { record.settings.same_path(places.recordings, folder) } else { false } }
+    is_there && held.control.set_aside(campaign, discard)
+}
+priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool) -> Option<str> needs { Outside } fails { publish.Failed } {
+    let waiting = recorder.session.lock_waiting(session, campaign)?
+    defer waiting.release()
+    if discard {
+        waiting.discard(held.places.folders)?
+        return .None
+    }
+    waiting.save(held.places.folders)?.by_tag
+}
+
+/// How often it is looked whether the pass is to stop.
+priv const LOOK_FOR_STOP: i64 = 100
+/// The task that packs finished recordings tighter. A game that starts, or the end of the program, stops it within some hundredths of a second.
+fn Held.treat_recordings(held: Held) needs { Outside } {
+    loop {
+        held.treats_wanted.acquire(1)
+        if held.is_over.load(.Acquire) { return }
+        let files = held.treats.with { mut files => std.mem.replace(mut files, []) }
+        if files.is_empty() || held.stops_treating.load(.Acquire) { continue }
+        match move (try recorder.session.Treating.start(files, held.places.folders)) {
+            .Err(refused) => std.sys.Stdio.eprintln("Saved recordings are not packed tighter: ${refused.why}")
+            .Ok(treating) => {
+                held.treat_with(treating)
+                treating.end()
+            }
+        }
+    }
+}
+priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {
+    let is_done = std.sync.Atomic<bool>.new(false)
+    scope {
+        let watching = fork { held.stop_when_asked(treating, is_done) }
+        while treating.next() is .Some(done) {
+            if done.outcome.line(done.path) is .Some(line) { if done.outcome is .Failed(_) { std.sys.Stdio.eprintln(line) } else { let _ = try std.sys.Stdio.write_out("$line\n") } }
+            if done.outcome is .Treated(_) { held.tell(.Recordings) }
+        }
+        is_done.store(true, .Release)
+        watching.join_ok()
+    }
+}
+priv fn Held.stop_when_asked(held: Held, treating: recorder.session.Treating, is_done: std.sync.Atomic<bool>) needs { recorder.session.System } {
+    while !is_done.load(.Acquire) {
+        if held.stops_treating.load(.Acquire) { return treating.stop() }
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_FOR_STOP))
+    }
+}

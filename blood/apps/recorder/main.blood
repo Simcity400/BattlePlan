@@ -1,0 +1,21 @@
+/// The recorder's program. Everything it does stands in `tray.program`; here is only what a release writes into it, and what the system gives.
+namespace battleplan_recorder
+
+/// The version, where updates come from and the first version with a setup of today's kind. The release tool writes these three (T3); a build without it looks for no updates.
+pub const MADE: update.Made = update.Made { version: "0.0.0", releases: .None, min_native: "0.0.0" }
+
+pub fn main() -> u8 {
+    let words = std.os.args()
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.Unsafe
+        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.pipes.Native, sys.maths.C, sys.maths.C64
+        codec.zstd.Library, lua.Native, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, wgpu.Calls, wgpu.Memory
+        window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, window.Callbacks, window.download.Callbacks
+        publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks
+        update.control.Pipes, update.control.Callbacks, update.saving.Native, update.saving.Callbacks, update.session.Native, update.session.Callbacks, update.install.Shell, tray.program.Native
+    } {
+        // Before anything else: the recorder starts this program again to do what may trap.
+        if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
+        tray.program.run(words, MADE)
+    }
+}

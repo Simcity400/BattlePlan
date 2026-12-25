@@ -1,0 +1,76 @@
+namespace tray.program
+
+priv fn a_screen(x: i32, scale: f32) -> window.Screen { window.Screen { area: window.Area { x, y: 0, width: 1920, height: 1080 }, free: window.Area { x, y: 0, width: 1920, height: 1040 }, scale, rate: 60.0 } }
+priv const SIZE: window.Size = window.Size { width: 360, height: 200 }
+
+test "the panel opens above the icon, stays on its screen, and goes where somebody put it" {
+    let screens = [a_screen(0, 1.0f32), a_screen(1920, 1.0f32)]
+    let icon = window.Area { x: 1700, y: 1048, width: 24, height: 24 }
+    let screen = screen_for(screens, .Some(icon), .None)?
+    assert screen == screens[0]
+    // 12 points of room, above the taskbar and centred over the icon as far as the screen allows.
+    assert place_on(screen, .Some(icon), .None, SIZE) == window.Place { x: 1532, y: 828 }
+    assert place_on(screen, .Some(window.Area { x: 1890, y: 1048, width: 24, height: 24 }), .None, SIZE) == window.Place { x: 1548, y: 828 }
+    assert place_on(screen, .None, .None, SIZE) == window.Place { x: 1548, y: 828 }
+    // Put half beyond the edge it comes back in, without room at the edge.
+    let there = window.Place { x: 3700, y: 1000 }
+    assert screen_for(screens, .Some(icon), .Some(there))? == screens[1]
+    assert place_on(screens[1], .Some(icon), .Some(there), SIZE) == window.Place { x: 3480, y: 840 }
+    // Beyond all screens the nearest counts.
+    assert screen_for(screens, .None, .Some(window.Place { x: 9000, y: 10 }))? == screens[1] && screen_for([], .Some(icon), .None).is_none()
+}
+
+test "a taskbar at another edge" {
+    let screen = window.Screen { area: window.Area { x: 0, y: 0, width: 1000, height: 800 }, free: window.Area { x: 0, y: 40, width: 1000, height: 760 }, scale: 2.0f32, rate: 60.0 }
+    assert place_on(screen, .Some(window.Area { x: 480, y: 8, width: 24, height: 24 }), .None, SIZE) == window.Place { x: 312, y: 64 }
+    let left = window.Screen { free: window.Area { x: 60, y: 0, width: 940, height: 800 }, ..screen }
+    assert place_on(left, .Some(window.Area { x: 10, y: 600, width: 24, height: 24 }), .None, SIZE) == window.Place { x: 84, y: 512 }
+}
+
+test "the click that takes the keyboard from the panel does not open it again, and a change under way keeps it" {
+    let showing = Showing {}
+    assert showing.opened(.None, false) == 1
+    showing.is_shown = true
+    showing.has_keyboard = true
+    assert showing.loses_keyboard() && !showing.loses_keyboard()
+    showing.requests = 1
+    assert showing.waits_to_close() && showing.answered() && !showing.answered()
+    assert showing.retire(5_000_000_000) && !showing.retire(5_000_000_000)
+    assert showing.was_just_closed(5_100_000_000) && !showing.was_just_closed(5_400_000_000)
+}
+
+test "only a drag moves the panel for good" {
+    let showing = Showing {}
+    let _ = showing.opened(.None, false)
+    showing.is_shown = true
+    showing.placed = .Some(window.Place { x: 10, y: 10 })
+    showing.is_at(window.Place { x: 50, y: 50 })
+    assert showing.at().is_none()
+    showing.was_dragged = true
+    showing.is_at(window.Place { x: 50, y: 50 })
+    assert showing.at() == .Some(window.Place { x: 50, y: 50 })
+    let _ = showing.opened(.None, true)
+    assert showing.at().is_none()
+    let _ = showing.opened(.None, false)
+    assert showing.at() == .Some(window.Place { x: 50, y: 50 })
+}
+
+test "a failure opens the panel once, a full screen puts it off, and what is over closes it" {
+    let alerts = Alerts {}
+    let failing = tray.state.Snapshot { problem: .Some(tray.state.Notice.of_recording(recorder.session.Failed { trouble: .NotStarted, why: "x" })) }
+    assert alerts.raise(failing, false) == .Some(.Panel) && alerts.raise(failing, false).is_none()
+    alerts.opened()
+    assert !alerts.is_resolved(failing) && alerts.is_resolved(tray.state.Snapshot {})
+    assert alerts.raise(tray.state.Snapshot {}, false).is_none()
+    assert alerts.raise(failing, true) is .Some(.Message(_))
+    assert alerts.is_waiting() && !alerts.is_released(true) && alerts.is_released(false) && !alerts.is_waiting()
+}
+
+test "a recording that was saved shows only while it is the one that is shown" {
+    let alerts = Alerts {}
+    let saved = tray.state.Snapshot { phase: .Saved, recording: .Some("/r/a.battleplan") }
+    assert alerts.shows_saved(saved, "/r/a.battleplan", false) && !alerts.shows_saved(saved, "/r/b.battleplan", false)
+    assert !alerts.shows_saved(saved, "/r/a.battleplan", true) && alerts.is_waiting()
+    let _ = alerts.raise(tray.state.Snapshot {}, true)
+    assert !alerts.is_waiting()
+}

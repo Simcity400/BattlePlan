@@ -1,0 +1,223 @@
+/// The list of recordings: what is saved, what waits, and what each will be called. Everything that was read once is kept for as long as its file is the same.
+namespace tray.program
+
+/// Another stamp means another file.
+@derive(Copy, Eq)
+struct Stamp { modified: i64, length: u64 }
+fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(found) { .Some(Stamp { modified: found.modified.ns, length: found.len }) } else { .None }
+}
+priv struct FolderOf { listed: Vec<record.settings.ListedFile>, found: Vec<record.settings.CampaignFiles> }
+priv struct SpanOf { stamp: Option<Stamp>, span: Option<(i32, i32)> }
+priv struct SessionOf { stamp: Option<Stamp>, waiting: Vec<recorder.session.WaitingCampaign> }
+/// What was read before: the hours of each recording, what waits in each session, and whose recordings lie in each folder.
+struct Library { priv spans: std.BTreeMap<str, SpanOf>, priv sessions: std.BTreeMap<str, SessionOf>, priv folders: std.BTreeMap<str, FolderOf> }
+fn Library.new() -> Library { Library { spans: std.BTreeMap.new(), sessions: std.BTreeMap.new(), folders: std.BTreeMap.new() } }
+
+/// The first and the last hour that were saved. Opens the file's index and no hour of it.
+fn span_of(path: str) -> Option<(i32, i32)> needs { record.file.Reading } {
+    let read: Option<Option<(i32, i32)>> = try saved_span(path)
+    read ?? .None
+}
+priv fn saved_span(path: str) -> Option<(i32, i32)> needs { record.file.Reading } fails { record.file.Refused } {
+    let newest = record.session.Newest.of(path)?
+    let place = newest.saved ?? newest.revision
+    let container = record.file.Container.open_until(path, place.length)?
+    defer container.close()
+    let span: Option<(i32, i32)> = .None
+    for run in container.runs {
+        if run.first > run.through { continue }
+        span = if span is .Some((first, last)) { .Some((std.num.min(first, run.first), std.num.max(last, run.through))) } else { .Some((run.first, run.through)) }
+    }
+    span
+}
+
+priv fn Library.folder(mut library: Library, folder: str) needs { record.file.Reading, sys.files.Native } {
+    let listed: Vec<record.settings.ListedFile> = record.settings.listing(folder) ?? []
+    if library.folders.get_view(folder) is .Some(known) { if known.listed == listed { return } }
+    let found: Vec<record.settings.CampaignFiles> = record.settings.recordings(folder) ?? []
+    library.folders.insert(folder.clone(), FolderOf { listed, found })
+}
+/// The files of a folder as they were when it was looked at last.
+fn Library.listed(library: Library, folder: str) -> Vec<record.settings.ListedFile> { if library.folders.get_view(folder) is .Some(known) { known.listed.clone() } else { [] } }
+/// The one recording of a campaign in a folder.
+priv fn Library.recording(mut library: Library, folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    library.folder(folder)
+    let wanted = game.text.lower(campaign)
+    let .Some(known) = library.folders.get_view(folder) else { return .None }
+    for own in known.found { if own.campaign == wanted { return if own.paths.len() == 1 { .Some(own.paths[0].clone()) } else { .None } } }
+    .None
+}
+priv fn Library.campaign_of(mut library: Library, folder: str, path: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    library.folder(folder)
+    let .Some(known) = library.folders.get_view(folder) else { return .None }
+    for own in known.found { if own.paths.contains(path) { return .Some(own.campaign.clone()) } }
+    .None
+}
+priv fn Library.span(mut library: Library, path: str, stamp: Option<Stamp>) -> Option<(i32, i32)> needs { record.file.Reading } {
+    if library.spans.get_view(path) is .Some(known) { if known.stamp == stamp { return known.span } }
+    let span = span_of(path)
+    library.spans.insert(path.clone(), SpanOf { stamp, span })
+    span
+}
+/// What waits in a session. A session that is not over yet has no record, and is read each time.
+priv fn Library.waiting(mut library: Library, session: str) -> Vec<recorder.session.WaitingCampaign> needs { recorder.session.Files } {
+    let stamp = stamp_of(game.text.join_path(session, "completed.json"))
+    if stamp.is_some() { if library.sessions.get_view(session) is .Some(known) { if known.stamp == stamp { return known.waiting.clone() } } }
+    let waiting = recorder.session.waiting_campaigns(session)
+    library.sessions.insert(session.clone(), SessionOf { stamp, waiting: waiting.clone() })
+    waiting
+}
+/// Forgets what is not among these any more.
+priv fn keep<T>(mut held: std.BTreeMap<str, T>, wanted: Vec<str>) {
+    let gone: Vec<str> = []
+    held.for_each { own, _ => if !wanted.contains(own) { gone.push(own.clone()) } }
+    for own in gone { let _ = held.remove(own) }
+}
+
+/// The recording that runs, for the list.
+struct Running {
+    /// The session and where its recordings go.
+    places: Option<publish.session.Places> = .None
+    campaign: Option<str> = .None
+    hour: Option<i32> = .None
+    set_aside: Vec<recorder.session.Waiting> = []
+    names: std.BTreeMap<str, str>
+}
+/// Hours that wait, with the folder that they go to and all sessions that have some of them.
+struct Gathered { folder: str, sessions: Vec<str>, row: tray.state.Unsaved }
+
+priv fn earlier(a: Option<i32>, b: Option<i32>) -> Option<i32> { if a is .Some(x) { if b is .Some(y) { .Some(std.num.min(x, y)) } else { a } } else { b } }
+priv fn later(a: Option<i32>, b: Option<i32>) -> Option<i32> { if a is .Some(x) { if b is .Some(y) { .Some(std.num.max(x, y)) } else { a } } else { b } }
+priv fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> { .Some(a?.saturating_add(b?)) }
+/// One row for each campaign and folder, whatever number of sessions it waits in.
+priv fn add(mut rows: Vec<Gathered>, folder: str, move row: tray.state.Unsaved) {
+    let found = rows.find_index({ own => own.folder == folder && own.row.campaign == row.campaign })
+    let .Some(at) = found else {
+        rows.push(Gathered { folder: folder.clone(), sessions: [row.session.clone()], row })
+        return
+    }
+    rows[at].row.first_hour = earlier(rows[at].row.first_hour, row.first_hour)
+    rows[at].row.last_hour = later(rows[at].row.last_hour, row.last_hour)
+    if rows[at].row.session == row.session { return }
+    rows[at].row.spool_bytes = sum(rows[at].row.spool_bytes, row.spool_bytes)
+    rows[at].sessions.push(row.session.clone())
+}
+priv fn flag_of(flags: std.BTreeMap<str, tray.state.FlagId>, campaign: str) -> Option<tray.state.FlagId> {
+    let found: Option<tray.state.FlagId> = .None
+    flags.for_each { own, flag => if std.text.eq_ignore_ascii_case(own, campaign) { found = .Some(flag) } }
+    found
+}
+
+/// All that waits: in the recording that runs, and in the sessions of every folder that ever was chosen, the latest first.
+fn Library.gather(mut library: Library, shelves: Shelves, running: Running, flags: std.BTreeMap<str, tray.state.FlagId>) -> Vec<Gathered> needs { recorder.session.System } {
+    let rows: Vec<Gathered> = []
+    if running.places is .Some(places) {
+        if running.campaign is .Some(campaign) {
+            if !running.set_aside.any({ own => own.campaign == campaign }) {
+                add(mut rows, places.recordings, tray.state.Unsaved { session: places.session.clone(), campaign: campaign.clone(), last_hour: running.hour, spool_bytes: publish.session.unsaved_bytes(places, campaign), status: .Recording, flag: flag_of(flags, campaign) })
+            }
+        }
+        for own in running.set_aside {
+            add(mut rows, places.recordings, tray.state.Unsaved { session: places.session.clone(), campaign: own.campaign.clone(), first_hour: own.first_hour, last_hour: own.last_hour, spool_bytes: publish.session.unsaved_bytes(places, own.campaign), status: if own.is_saving { .Saving } else { .Waiting }, flag: flag_of(flags, own.campaign) })
+        }
+    }
+    let sessions: Vec<str> = []
+    for root in shelves.folders.session_roots(shelves.default) { for session in recorder.session.session_folders(true_path(root)) { sessions.push(session) } }
+    // Their names begin with the time.
+    sessions.sort_by { a, b => game.text.path_name(b).cmp(game.text.path_name(a)).then(b.cmp(a)) }
+    keep(mut library.sessions, sessions)
+    for session in sessions {
+        if running.places is .Some(places) { if record.settings.same_path(places.session, session) { continue } }
+        for own in library.waiting(session) {
+            let places = publish.session.Places { session: session.clone(), recordings: own.target.clone() }
+            add(mut rows, own.target, tray.state.Unsaved { session: session.clone(), campaign: own.campaign.clone(), first_hour: own.first_hour, last_hour: own.last_hour, spool_bytes: publish.session.unsaved_bytes(places, own.campaign), status: if own.recovered { .Recovered } else { .Waiting }, flag: flag_of(flags, own.campaign) })
+        }
+    }
+    for at in 0..rows.len() { rows[at].row.recording = library.recording(rows[at].folder, rows[at].row.campaign) }
+    rows
+}
+
+/// The files of the folder and of the folders in it, and what of that could not be read.
+struct Files { paths: Vec<str> = [], unreadable: Option<tray.state.Unreadable> = .None }
+priv fn Files.miss(mut files: Files, is_whole: bool, folder: str, refused: std.sys.IoError) needs { sys.files.Native } {
+    if files.unreadable.is_none() { files.unreadable = .Some(tray.state.Unreadable { is_whole, detail: "$folder: ${sys.files.why_unreadable(folder) ?? refused.kind.message()}" }) }
+}
+/// `is_usual`: the program makes this folder itself when it needs it, so it may be missing.
+fn saved_files(root: str, is_usual: bool) -> Files needs { std.sys.Fs, sys.files.Native, Native } {
+    let files = Files {}
+    let entries = std.sys.Fs.list(root) catch { refused => {
+        if !(is_usual && refused.kind is .NotFound) { files.miss(true, root, refused) }
+        return files
+    } }
+    for entry in entries {
+        let path = game.text.join_path(root, entry.name)
+        if entry.kind is .File { if record.settings.is_recording(path) { files.paths.push(path) } }
+        else if entry.kind is .Dir && entry.name != "sessions" && !entry.name.starts_with(".") && !is_hidden(path) {
+            match (try std.sys.Fs.list(path)) {
+                .Ok(own) => for inner in own { let below = game.text.join_path(path, inner.name); if inner.kind is .File && record.settings.is_recording(below) { files.paths.push(below) } }
+                .Err(refused) => files.miss(false, path, refused)
+            }
+        }
+    }
+    files
+}
+/// What is saved, the latest first. A recording that is new or has changed is opened; the others cost a look at the folder.
+fn Library.saved(mut library: Library, shelves: Shelves, waiting: [Gathered], flags: std.BTreeMap<str, tray.state.FlagId>) -> (Vec<tray.state.Saved>, Option<tray.state.Unreadable>) needs { std.sys.Fs, codec.zstd.Library, sys.files.Native, Native } {
+    let root = shelves.root()
+    let files = saved_files(true_path(root), record.settings.same_path(root, shelves.default))
+    let folders: Vec<str> = [own.folder.clone() for own in waiting]
+    let rows: Vec<(i64, tray.state.Saved)> = []
+    for path in files.paths {
+        let .Some(stamp) = stamp_of(path) else { continue }
+        let span = library.span(path, .Some(stamp))
+        let folder = game.text.parent_path(path) ?? ""
+        if !folders.contains(folder) { folders.push(folder) }
+        let campaign = library.campaign_of(folder, path)
+        let (first_hour, last_hour): (Option<i32>, Option<i32>) = if span is .Some((first, last)) { (.Some(first), .Some(last)) } else { (.None, .None) }
+        rows.push((stamp.modified, tray.state.Saved { path: path.clone(), first_hour, last_hour, bytes: stamp.length, flag: if campaign is .Some(own) { flag_of(flags, own) } else { .None } }))
+    }
+    keep(mut library.spans, files.paths)
+    keep(mut library.folders, folders)
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    ([row.1.clone() for row in rows], files.unreadable.clone())
+}
+
+/// Whether nothing waits below a folder and nothing is unclear there, so that nobody needs to look into it any more.
+priv fn is_settled(root: str) -> bool needs { recorder.session.Files } {
+    if !is_folder(root) { return false }
+    let sessions = std.sys.Fs.list(game.text.join_path(root, "sessions")) catch { refused => return refused.kind is .NotFound }
+    for entry in sessions {
+        if !(entry.kind is .Dir) { continue }
+        let bytes = try std.sys.Fs.read(game.text.join_path(game.text.join_path(game.text.join_path(root, "sessions"), entry.name), "completed.json"))
+        let .Ok(held) = bytes else { return false }
+        let .Ok(ended) = try game.json.read(held) else { return false }
+        if !(ended is .Object { .. }) { return false }
+        if ended.get_view("waiting") is .Some(waiting) { if !(waiting is .List { items } && items.is_empty()) { return false } }
+    }
+    true
+}
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat is .Ok(found) && found.kind is .Dir
+}
+/// Folders that were chosen before are forgotten once nothing waits in them.
+fn forget_settled(exit: record.settings.Exit, places: Places, shelves: Shelves, running: Running) needs { recorder.session.Files, std.sys.Stdio } {
+    if places.linux.is_some() { return }
+    let roots = shelves.folders.session_roots(shelves.default)
+    let settled: Vec<str> = []
+    for root in roots.slice(1, roots.len()) {
+        let own = true_path(root)
+        if running.places is .Some(live) { if record.settings.same_path(game.text.parent_path(game.text.parent_path(live.session) ?? "") ?? "", own) { continue } }
+        if is_settled(own) { settled.push(root.clone()) }
+    }
+    if settled.is_empty() { return }
+    let .Ok(store) = try places.store() else { return }
+    // Looked at again under the lock: a recorder may have begun there.
+    let done = try store.change(exit, { mut held => for folder in settled { if is_settled(true_path(folder)) { held.forget_recordings(folder) } }; Result<(), record.settings.Failed>.Ok(()) })
+    match done {
+        .Ok(applied) => if applied.warning is .Some(warning) { std.sys.Stdio.eprintln("Earlier recordings folders: $warning") }
+        .Err(refused) => std.sys.Stdio.eprintln("Earlier recordings folders could not be forgotten: ${refused.why}")
+    }
+}

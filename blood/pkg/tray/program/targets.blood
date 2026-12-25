@@ -1,0 +1,139 @@
+/// Where recordings go: the folders of this moment, which of them a campaign is recorded into, and which file it has there.
+namespace tray.program
+
+/// The recorder's settings and the folders that it shares with BattlePlan, read together. A few small files.
+struct Shelves {
+    settings: record.settings.RecorderSettings
+    folders: record.settings.SharedFolders
+    /// Where recordings go when nobody chose.
+    default: str
+    /// Why the shared folders could not be read. The usual ones stand there then.
+    unread: Option<str> = .None
+}
+/// The folder of the recordings and of the sessions beside them.
+fn Shelves.root(shelves: Shelves) -> str { shelves.folders.effective_recordings(shelves.default) }
+
+/// What stays the same while the program runs.
+struct Places {
+    folders: sys.process.Folders
+    /// The recorder's settings.
+    settings: str
+    /// BattlePlan on Linux started this one and decides about folders and updates.
+    linux: Option<recorder.proton.FromLinux> = .None
+    /// The program's name and version.
+    name: str
+    version: str
+}
+fn Places.store(places: Places) -> record.settings.FolderStore fails { tray.state.Fault } {
+    record.settings.FolderStore.of(places.folders) catch { none => fail tray.state.Fault { cause: .Unknown, details: .Some(none.why.clone()) } }
+}
+/// The shared folders, where recordings go when nobody chose, and why the file could not be read.
+fn Places.shared(places: Places, exit: record.settings.Exit) -> (record.settings.SharedFolders, str, Option<str>) needs { recorder.session.Files, std.sys.Stdio } {
+    let (folders, default, unread): (record.settings.SharedFolders, str, Option<str>) = (record.settings.SharedFolders.new(), "", .None)
+    match (try places.store()) {
+        .Ok(store) => {
+            default = store.default_recordings.clone()
+            match (try store.read(exit)) {
+                .Ok(read) => {
+                    for warning in read.warnings { std.sys.Stdio.eprintln("Shared folders: $warning") }
+                    folders = read.folders.clone()
+                }
+                .Err(refused) => unread = .Some(refused.why.clone())
+            }
+        }
+        .Err(fault) => unread = fault.details.clone()
+    }
+    if places.linux is .Some(given) { given.lay_over(mut folders, mut default) }
+    (folders, default, unread)
+}
+fn Places.shelves(places: Places, exit: record.settings.Exit) -> Shelves needs { recorder.session.Files, std.sys.Stdio } {
+    let settings = record.settings.RecorderSettings.load(places.settings) catch { refused => {
+        std.sys.Stdio.eprintln("BattlePlan Recorder settings could not be read: ${refused.why}")
+        record.settings.RecorderSettings.new()
+    } }
+    let (folders, default, unread) = places.shared(exit)
+    Shelves { settings, folders, default, unread }
+}
+fn true_path(path: str) -> str needs { std.sys.Fs, sys.files.Native } { sys.files.canonical(path) ?? path.clone() }
+/// The folder of the recordings, made if it isn't there. Why not, in words that `tray.state.Notice.of_recording` knows.
+fn Shelves.made_root(shelves: Shelves) -> str needs { std.sys.Fs, sys.files.Native } fails { publish.Failed } {
+    let root = shelves.root()
+    std.sys.Fs.make_dir_all(root) catch { refused => fail publish.Failed { why: "Recordings folder $root: ${sys.files.why_unreadable(root) ?? refused.kind.message()}" } }
+    sys.files.canonical(root) catch { refused => fail publish.Failed { why: "Recordings folder $root: ${refused.kind.message()}" } }
+}
+
+/// The recording of a campaign in a folder. Two are none: nobody could say which goes on.
+fn recording_in(folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    let found: Option<Option<str>> = try record.settings.recording_of(folder, campaign)
+    found ?? .None
+}
+/// The file of the campaign that is loaded, asked for every second: opens files only when something in the folder is another.
+struct FileOf { folder: str = "", campaign: str = "", listed: Vec<record.settings.ListedFile> = [], found: Option<str> = .None, is_known: bool = false }
+fn FileOf.get(mut own: FileOf, folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    let listed: Vec<record.settings.ListedFile> = record.settings.listing(folder) ?? []
+    if !own.is_known || own.folder != folder || own.campaign != campaign || own.listed != listed { own = FileOf { folder: folder.clone(), campaign: campaign.clone(), listed, found: recording_in(folder, campaign), is_known: true } }
+    own.found.clone()
+}
+fn file_now(path: Option<str>, was_there: bool) -> Option<tray.state.FileNow> needs { std.sys.Fs } {
+    let .Some(own) = path else { return .None }
+    .Some(tray.state.FileNow { bytes: tray.state.length_of(own), was_there, path: own.clone() })
+}
+
+/// Whether anything of the campaign is in the folder: a recording, hours that are not saved, or a session that waits to go there. A folder that can't be read counts as one that has some.
+priv fn holds_recording(root: str, folder: str, campaign: str) -> bool needs { recorder.session.Files, codec.zstd.Library } {
+    let found = try record.settings.recordings_of(folder, campaign)
+    if found is .Ok(paths) { if !paths.is_empty() { return true } } else { return true }
+    if std.sys.Fs.exists(record.settings.unsaved_path(folder, campaign)) ?? false { return true }
+    recorder.session.session_folders(root).any({ session => recorder.session.waiting_campaigns(session).any({ own => own.campaign == campaign && record.settings.same_path(own.target, folder) }) })
+}
+/// Whether the campaign's recording there holds the map alone, as an earlier version could record it. Such a one can't be gone on with.
+priv fn holds_map_alone(folder: str, campaign: str) -> bool needs { record.file.Reading, sys.files.Native } {
+    let unsaved = record.settings.unsaved_path(folder, campaign)
+    let path: Option<str> = if std.sys.Fs.exists(unsaved) ?? false { .Some(unsaved) } else { recording_in(folder, campaign) }
+    if path is .Some(own) { (try is_map_alone(own)).ok() ?? false } else { false }
+}
+/// One run and one of its tables say it for the whole file.
+priv fn is_map_alone(path: str) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    for listed in container.runs {
+        let run = container.read_run(listed)?
+        if run.directory.tables.any({ table => table.capture is .Map }) { return true }
+    }
+    false
+}
+
+/// Which folder a campaign is recorded into.
+struct Target {
+    folder: str
+    /// Somebody had asked for a new file, and this is it: the settings are others now.
+    is_used_up: bool
+}
+/// `recorded`: this session has hours of the campaign already, so a new file is needed even when none is there yet. Changes the settings only when a new folder is needed.
+fn target_of(exit: record.settings.Exit, settings: str, root: str, campaign: str, recorded: bool) -> Target needs { recorder.session.Files, codec.zstd.Library, std.sys.Stdio } fails { publish.Failed } {
+    let held = record.settings.RecorderSettings.load(settings) catch { refused => fail publish.Failed { why: "BattlePlan Recorder settings couldn\u{2019}t be read: ${refused.why}" } }
+    let current = held.campaign_folder(root, campaign)
+    let wants_new = if held.campaigns.map.get_view(campaign) is .Some(choice) { choice.next == .NewFile } else { false }
+    if !wants_new && !holds_map_alone(current, campaign) { return Target { folder: current, is_used_up: false } }
+    let target = Target { folder: current, is_used_up: false }
+    let applied = record.settings.update_settings(exit, settings, { mut own => target = new_target(mut own, root, campaign, recorded) }) catch { refused => fail publish.Failed { why: "BattlePlan Recorder settings couldn\u{2019}t be saved: ${refused.why}" } }
+    if applied.warning is .Some(warning) { std.sys.Stdio.eprintln("The recording\u{2019}s folder choice: $warning") }
+    target
+}
+/// The same under the lock of the settings, which somebody else may have changed meanwhile.
+priv fn new_target(mut own: record.settings.RecorderSettings, root: str, campaign: str, recorded: bool) -> Target needs { recorder.session.Files, codec.zstd.Library } {
+    let choice = own.campaigns.map.remove(campaign) ?? record.settings.CampaignChoice.nothing()
+    let folder = record.settings.folder_in(root, choice.folder)
+    let (wants_new, is_other) = (choice.next == .NewFile, holds_map_alone(folder, campaign))
+    let target = Target { folder, is_used_up: false }
+    if wants_new || is_other {
+        choice.next = .Continue
+        if !is_other && !recorded && !holds_recording(root, target.folder, campaign) { target.is_used_up = true } else {
+            let name = recorder.session.new_folder_name(root, campaign)
+            target = Target { folder: game.text.join_path(root, name), is_used_up: wants_new }
+            choice.folder = .Some(name)
+        }
+    }
+    own.campaigns.map.insert(campaign.clone(), move choice)
+    target
+}

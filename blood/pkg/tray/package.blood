@@ -4,8 +4,11 @@
 Package {
     name: "tray"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
-    // Shapes go to the card as they lie in memory (std.Unsafe).
-    ffi: Ffi {}
+    // Shapes go to the card as they lie in memory (std.Unsafe); the rest is what `tray.program` asks of Windows.
+    ffi: Ffi {
+        symbols: ["RegGetValueW", "RegSetKeyValueW", "RegDeleteKeyValueW", "GetCurrentProcess", "IsProcessInJob", "AttachConsole", "SHQueryUserNotificationState", "GetFileAttributesW", "ExitProcess"]
+        windows: Link { libs: ["advapi32", "shell32"] }
+    }
     deps: [
         Dep { name: "game" }
         Dep { name: "value" }
@@ -17,6 +20,7 @@ Package {
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
         Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "oracle", caps: [.Clock, .Fs, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }

@@ -11,6 +11,16 @@
 ///     }
 /// }
 /// ```
+///
+/// | File | What | On |
+/// |---|---|---|
+/// | hub | the state behind one lock, and the services over it | every task |
+/// | watch, capture | looks for games, records one | a task of its own; while it records it keeps one place of the pool |
+/// | front, placing | the icon and the panel | a task of its own |
+/// | listing, library, names | the list, names, flags, the pass over finished recordings | the task that asks, and three that rest until something is wanted |
+/// | choices, targets, windows | settings, folders, the registry | the task that asks |
+///
+/// The main thread belongs to the desk (`window.Desk.run`) and to the window that hears the end of the session.
 namespace tray.program
 
 /// The first argument at which the panel stays closed: Windows started the program at sign-in. `record.settings.STARTED_WITH_REPLAY` is the other one.
@@ -18,6 +28,12 @@ pub const STARTUP: str = "--startup"
 /// Where "start with Windows" stands in the person's registry, for setup, which removes it.
 pub const RUN_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
 pub const RUN_VALUE: str = "BattlePlan Recorder"
+
+/// All that the program takes from outside. `main` provides it.
+pub bundle System = {
+    tray.panel.Painting, recorder.session.System, window.System, window.Downloads, agent.channel.System, Native
+    update.control.System, update.saving.System, update.session.Native, update.session.Callbacks, update.install.Shell, sys.blocks.Native, std.sys.Net
+}
 
 /// Runs the program and answers its exit code. `args` are without the program's own name. In this order:
 ///
@@ -28,7 +44,246 @@ pub const RUN_VALUE: str = "BattlePlan Recorder"
 /// 4. The icon, the panel unless `STARTUP` or `STARTED_WITH_REPLAY` say otherwise, the recorder, the pipe, updates.
 ///
 /// It returns when somebody quits, when an update is installed or the session ends, and everything is saved by then.
-pub fn run(args: [str], made: update.Made) -> u8 needs {
-    tray.panel.Painting, recorder.session.System, window.System, window.Downloads, agent.channel.System,
-    update.control.System, update.saving.System, update.session.Native, update.session.Callbacks, std.sys.Net,
-} { sys.missing() }
+pub fn run(args: [str], made: update.Made) -> u8 needs { System } {
+    let folders = sys.process.Folders.from_env()
+    let first = if args.is_empty() { "" } else { args[0].clone() }
+    if first == "dev" { return dev(args[1..], made, folders) }
+    let is_with_replay = first == record.settings.STARTED_WITH_REPLAY
+    let is_quiet = is_with_replay || first == STARTUP
+    if is_with_replay && is_held_by_a_job() { return 0 }
+    let name = update.recorder_name(made)
+    if update.install.refused_during_setup(name) { return 0 }
+    match move (try publish.games.Claim.take(record.settings.RECORDER_INSTANCE)) {
+        .Ok(.None) => {
+            if !is_quiet && !window.tray.call_running(tray.icon.CLASS, tray.icon.SHOW) { std.sys.Stdio.eprintln("BattlePlan Recorder is already running, but its tray icon didn\u{2019}t answer.") }
+            0
+        }
+        .Ok(.Some(claim)) => {
+            let code = run_alone(name, made, folders, !is_quiet)
+            claim.release()
+            code
+        }
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("BattlePlan Recorder could not check for another instance: ${refused.why}")
+            run_alone(name, made, folders, !is_quiet)
+        }
+    }
+}
+
+/// The developer's commands, for a console or a script.
+priv fn dev(args: [str], made: update.Made, folders: sys.process.Folders) -> u8 needs { System } {
+    attach_console()
+    let is_named = !args.is_empty() && !args[0].starts_with("-")
+    let tool = if is_named { args[0].clone() } else { "record" }
+    let rest: Vec<str> = if is_named { args[1..].to_vec() } else { args.to_vec() }
+    let reply = if tool == "panel" { tray.picture.command(rest) } else if tool == "record" && (try recorder.tools.record_output(rest, folders)) is .Ok(.None) {
+        agent.Reply.failed(agent.Failure.usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").with_hint("battleplan-cli dev record --out DIR"))
+    } else {
+        let done: Result<(), publish.Failed> = if tool == "oracle" { checked(rest, folders) } else { try recorder.tools.command(args, oracle.USAGE, made.version, folders) }
+        match done {
+            .Ok(_) => agent.Reply.ok(game.json.object([("exitCode", game.json.of_u64(0))]))
+            .Err(refused) => agent.Reply.failed(agent.Failure.failed("dev.failed", refused.why).with_details(game.json.object([("exitCode", game.json.of_u64(1))])))
+        }
+    }
+    let _ = try std.sys.Stdio.write_out("${sys.json.text(reply.envelope("dev $tool"))}\n")
+    reply.exit()
+}
+
+/// Holds a recorded hour against a save of the same hour.
+priv fn checked(args: [str], folders: sys.process.Folders) -> Result<(), publish.Failed> needs { System } {
+    let cache: Result<str, sys.process.NoFolder> = try record.settings.recorder_cache(folders, std.sys.Env.var(record.settings.CACHE_VARIABLE))
+    let places = oracle.Places {
+        game: found(try publish.games.game_folder()), user: found(try publish.games.user_folder())
+        cache: match cache { .Ok(own) => Result<str, str>.Ok(own.clone()), .Err(none) => .Err(none.why.clone()) }
+    }
+    if (try oracle.command(args, places)) is .Err(refused) { .Err(publish.Failed { why: refused.why.clone() }) } else { .Ok(()) }
+}
+priv fn found(looked: Result<str, publish.Failed>) -> Result<str, str> { match looked { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) } }
+
+/// This is the only recorder of this person. `opens`: the panel comes up by itself.
+priv fn run_alone(name: str, made: update.Made, folders: sys.process.Folders, opens: bool) -> u8 needs { System } {
+    let linux = recorder.proton.from_linux()
+    if linux.is_none() { mark_start_with_windows() }
+    // The main thread has the icon and moves the window, and sleeps otherwise: it answers also while the game has every processor.
+    if (try sys.process.set_level(.High)) is .Err(refused) { std.sys.Stdio.eprintln("The tray\u{2019}s thread keeps normal priority: ${sys.errors.text(refused.code)}") }
+    let settings = record.settings.recorder_settings_path(folders) catch { none => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", none.why) }
+    let data = folders.data() catch { none => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", none.why) }
+    let done = update.session.Done.new() catch { refused => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", refused.why) }
+    let has_updates = linux.is_none()
+    let places = Places { folders: folders.clone(), settings, linux, name: name.clone(), version: made.version.clone() }
+    let servers = std.sync.Channel.unbounded<update.control.Server>()
+    let stoppers = Stoppers { control: .None }
+    let control_error: Option<str> = .None
+    match move (try update.control.open_for(.Recorder, made)) {
+        .Ok(server) => {
+            stoppers.control = .Some(server.stopper())
+            let _ = servers.send(move server)
+        }
+        .Err(refused) => control_error = .Some(refused.why.clone())
+    }
+    let setup = update.Setup { role: .Recorder, source: made.source(), target: update.install.Target.current(data), saved: try update.load_channel(data), data_dir: data, ways: window.download.Ways.read(), control_error, made: update.Made { version: made.version.clone(), releases: made.releases.clone(), min_native: made.min_native.clone() } }
+    let code = provide { Hub.Live(places.clone()) } { provide { Updated, Finishing } { provide { update.Updates.Live(move setup) } { provide { OfProgram } { run_desk(places, done, servers, stoppers, has_updates, opens) } } } }
+    servers.close_drain { move server => server.close() }
+    code
+}
+/// Says why the program can't run, and waits until somebody has read it.
+priv fn tell(name: str, title: str, details: str) -> u8 needs { window.sdl.Sdl, window.win32.Win32 } {
+    window.dialog.alert(name, "$title\n\nDetails: $details")
+    2
+}
+/// What ends the tasks that answer others.
+priv struct Stoppers { control: Option<update.control.Stopper> }
+
+/// The desk on this thread, and everything else beside it.
+priv fn run_desk(places: Places, done: update.session.Done, servers: std.sync.Channel<update.control.Server>, stoppers: Stoppers, has_updates: bool, opens: bool) -> u8 needs { System, Hub, tray.state.Recorder, update.Updates, update.Host, update.saving.Work } {
+    let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
+    let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
+    let fonts: std.sync.Channel<glyph.InstalledFonts> = std.sync.Channel.unbounded()
+    let callers: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
+    let endings: std.sync.Channel<agent.channel.Stopper> = std.sync.Channel.unbounded()
+    let session: std.sync.Channel<update.session.Told> = std.sync.Channel.unbounded()
+    let followers: std.sync.Channel<update.session.Follower> = std.sync.Channel.unbounded()
+    let opened = try window.Desk.open(window.About { name: places.name.clone(), identifier: "BattlePlan.Recorder" }, asks, told)
+    let code: u8 = match move opened {
+        .Err(refused) => tell(places.name, "BattlePlan Recorder Couldn\u{2019}t Start", refused.why)
+        .Ok(desk) => {
+            // Both belong to this thread or to nobody: the window that follows the session, and the name of the pipe.
+            match move (try update.session.watch(places.name, session.sink(), done)) {
+                .Ok((_, follower)) => { let _ = followers.send(move follower) }
+                .Err(refused) => std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t hear Windows end the session, so a sign-out or shutdown may not wait for its recording to be saved: ${refused.why}")
+            }
+            match move (try listen()) {
+                .Ok(listener) => {
+                    let _ = endings.send(listener.stopper())
+                    let _ = callers.send(move listener)
+                }
+                .Err(broken) => std.sys.Stdio.eprintln("BattlePlan Recorder can\u{2019}t take agent requests: ${broken.why}")
+            }
+            let code = run_beside(desk, places, done, stoppers, has_updates, opens, asks, told, fonts, callers, endings, session, followers, servers)
+            desk.close()
+            code
+        }
+    }
+    asks.release()
+    told.release()
+    fonts.release()
+    callers.close_drain { move listener => listener.close() }
+    endings.close_drain { move stopper => stopper.close() }
+    followers.close_drain { move follower => follower.release() }
+    session.release()
+    code
+}
+/// The name of the pipe; a test gives it another, so that the person's own recorder isn't asked.
+priv const PIPE_VARIABLE: str = "BATTLEPLAN_RECORDER_PIPE"
+priv fn listen() -> agent.channel.Listener needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } {
+    let own = std.sys.Env.var(PIPE_VARIABLE) ?? ""
+    let name = if own.is_empty() { agent.channel.endpoint("recorder", [])? } else { own }
+    agent.channel.Listener.bind(name)?
+}
+
+priv fn run_beside(
+    desk: window.Desk, places: Places, done: update.session.Done, stoppers: Stoppers, has_updates: bool, opens: bool, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, fonts: std.sync.Channel<glyph.InstalledFonts>
+    callers: std.sync.Channel<agent.channel.Listener>, endings: std.sync.Channel<agent.channel.Stopper>, session: std.sync.Channel<update.session.Told>, followers: std.sync.Channel<update.session.Follower>, servers: std.sync.Channel<update.control.Server>
+) -> u8 needs { System, Hub, tray.state.Recorder, update.Updates, update.Host, update.saving.Work } {
+    let bell = desk.bell
+    let whereabouts = glyph.fonts.Whereabouts.read()
+    let updates: Option<Result<update.State, str>> = if has_updates { .Some(.Ok(update.Updates.state())) } else { .None }
+    scope {
+        let front = fork { front_and_leave(places, updates, opens, told, asks, bell, fonts) }
+        let leaving = fork { leave_in_order(places.name, done, stoppers, endings) }
+        let others = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        others.push_linear(fork { Hub.record() })
+        others.push_linear(fork { Hub.name_recordings() })
+        others.push_linear(fork { Hub.find_flags() })
+        others.push_linear(fork { Hub.treat_recordings() })
+        others.push_linear(fork { pass_on(told, session) })
+        others.push_linear(fork { read_fonts(whereabouts, fonts, told) })
+        others.push_linear(fork { follow_session(session, followers) })
+        others.push_linear(fork { answer_callers(callers) })
+        others.push_linear(fork { answer_setup(servers) })
+        others.push_linear(fork { if has_updates { update.Updates.poll() } })
+        if (try desk.run()) is .Err(refused) {
+            std.sys.Stdio.eprintln("BattlePlan Recorder\u{2019}s window loop stopped: ${refused.why}")
+            Hub.leaves(false)
+        }
+        let code = std.tasks.Task.join_ok(move front)
+        join_all(move others)
+        Hub.closed()
+        std.tasks.Task.join_ok(move leaving)
+        code
+    }
+}
+
+/// The panel's task, and after it the desk's end.
+priv fn front_and_leave(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let code = show_front(places, updates, opens, told, asks, bell, fonts)
+    // Without an icon the program ends by itself, but in order like always.
+    if code != 0 { Hub.leaves(false) }
+    bell.ask(asks, .Leave)
+    code
+}
+/// Wakes the panel's task for the recorder's news, and the one that follows the session, whose words may be others now.
+priv fn pass_on(told: std.sync.Channel<window.Told>, session: std.sync.Channel<update.session.Told>) needs { Hub } {
+    loop {
+        let goes_on = Hub.rings()
+        let _ = told.send(.Redraw(NOBODY))
+        let _ = session.send(.Retired)
+        if !goes_on { return }
+    }
+}
+/// The computer's fonts for Chinese, Japanese and Korean. They take longer than anybody would wait for the panel.
+priv fn read_fonts(whereabouts: glyph.fonts.Whereabouts, fonts: std.sync.Channel<glyph.InstalledFonts>, told: std.sync.Channel<window.Told>) needs { glyph.fonts.Folders, std.sys.Fs } {
+    let _ = fonts.send(glyph.InstalledFonts.read(whereabouts))
+    let _ = told.send(.Redraw(NOBODY))
+}
+/// Somebody signs out or shuts the computer down: Windows waits while something is being saved, and shows why.
+priv fn follow_session(session: std.sync.Channel<update.session.Told>, followers: std.sync.Channel<update.session.Follower>) needs { Hub, window.win32.Win32, sys.errors.Native, std.sys.Stdio } {
+    let .Ok(follower) = move followers.try_recv() else { return }
+    let shown: Option<str> = .None
+    loop {
+        let .Some(word) = (try session.recv()).ok() else { break }
+        match word {
+            .Drafts { query } => follower.drafts(query, .Clean)
+            .Ends => Hub.leaves(true)
+            .Untold { code } => std.sys.Stdio.eprintln(update.session.untold(code))
+            .Retired => {
+                let now = Hub.saving()
+                if now != shown { follower.saving(now ?? "") }
+                shown = now
+                if Hub.is_over() { break }
+            }
+        }
+    }
+    follower.release()
+}
+priv fn answer_callers(callers: std.sync.Channel<agent.channel.Listener>) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let .Ok(listener) = move callers.try_recv() else { return }
+    tray.answers.serve(mut listener)
+    listener.close()
+}
+priv fn answer_setup(servers: std.sync.Channel<update.control.Server>) needs { update.Host, update.control.System, std.sys.Stdio } {
+    let .Ok(server) = move servers.try_recv() else { return }
+    server.serve()
+    server.close()
+}
+
+/// How long all the others have to end after everything is saved.
+priv const LONGEST_END: u64 = 5 * SECOND
+priv const LOOK_FOR_END: i64 = 20
+/// Waits until the program is to end, and then until everything is saved: the panel is gone by then, and a small window says what is still being done.
+priv fn leave_in_order(name: str, done: update.session.Done, stoppers: Stoppers, endings: std.sync.Channel<agent.channel.Stopper>) needs { Hub, update.Updates, update.saving.Work, update.saving.System, update.control.System, update.session.Native, agent.channel.System, Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    Hub.wait_leaving()
+    Hub.stop_treating()
+    update.saving.wait_until_empty(name, [])
+    update.Updates.stop()
+    if stoppers.control is .Some(stopper) { stopper.stop() }
+    if move endings.try_recv() is .Ok(stopper) { stopper.stop() }
+    done.set()
+    Hub.end()
+    // Everything is saved, so nothing is lost if something hangs.
+    let until = std.sys.Clock.now() + LONGEST_END
+    while !Hub.has_closed() {
+        if std.sys.Clock.now() >= until { end_program() }
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_FOR_END))
+    }
+}
