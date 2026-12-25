@@ -57,10 +57,12 @@ fn result_said(result: u8) -> value.Value<value.Text> {
 @derive(Copy)
 priv struct BattleNumber { word: u32, place: u32, number: u32, from: i32 }
 /// `log`: the rows that begin in this run, and what it says of those of earlier runs. `rows`: for each of them its place in the finding.
-/// `states`: for each of `log.amended` a place in `LandBattles.changes`, or with `BORN` a battle whose first state it is. `origins`: battles
-/// of the finding that began in an earlier run, with that run and the row there.
+/// `states`: for each of `log.amended` a place in `LandBattles.changes`, with `BORN` a battle whose first state it is, or `GONE` where a
+/// battle of an earlier run is not there any more. `origins`: battles of the finding that began in an earlier run, with that run and the
+/// row there.
 pub struct BattleJoin { log: facts.kit.LogRows, rows: Vec<u32>, states: Vec<u32>, numbers: Vec<BattleNumber>, words: Vec<str>, origins: Map<u32, (u32, u32)>, before: Option<(u32, i32)>, next_id: u64 }
 priv const BORN: u32 = 0x8000_0000
+priv const GONE: u32 = std.u32.MAX
 pub fn BattleJoin.memory(join: BattleJoin) -> u64 {
     let bytes = facts.sweep.log_bytes(join.log) + facts.sweep.list_bytes(join.rows) + facts.sweep.list_bytes(join.states) + facts.sweep.list_bytes(join.numbers) + facts.sweep.list_bytes(join.words)
     for word in join.words { bytes += word.len() }
@@ -72,20 +74,23 @@ fn BattleJoin.log_rows(join: BattleJoin) -> view facts.kit.LogRows from { join }
 @derive(Copy, Eq)
 priv enum BattleFate { New, Known, GoesOn { run: u32, row: u32 } }
 
-/// Puts the rows of a run together with those of the runs before it. Those must have theirs already. `from`: how the run goes on.
+/// Puts the rows of a run, which begins with hour `first`, together with those of the runs before it. Those must have theirs already. `from`:
+/// how the run goes on.
 ///
 /// It asks for the name of every place once, some 10 us each, and passes over the battles of the runs before: once at opening.
-fn joined_battles(found: [facts.all.Found], place: u64, from: Option<facts.all.GoesOn>) -> Option<BattleJoin> needs { facts.kit.Content } {
+fn joined_battles(found: [facts.all.Found], place: u64, first: i32, from: Option<facts.all.GoesOn>) -> Option<BattleJoin> needs { facts.kit.Content } {
     let .Some(own) = facts.all.lent(found[place].land_battles) else { return .None }
     let join = BattleJoin { log: facts.kit.LogRows.nothing(), rows: [], states: [], numbers: [], words: [], origins: Map.new(), before: .None, next_id: 0 }
     let fates: Vec<BattleFate> = [BattleFate.New for _ in own.battles]
     let repeated: Set<u32> = Set.new()
     let counts: Map<str, u32> = Map.new()
+    let told: Vec<(facts.kit.Amended, u32)> = []
     if from is .Some(way) {
         join.before = .Some((found[way.before].run, way.hours.last))
         join.next_id = born_by(found, way)
         find_fates(found, own, way, mut fates, mut repeated)
         counts = counted_before(found, way)
+        for origin in gone_between(found, own, way) { told.push((facts.kit.Amended { run: origin.0, row: origin.1, hour: first_told(own.log.dark, first) }, GONE)) }
     }
     let run = found[place].run
     join.log.dark = own.log.dark.clone()
@@ -105,7 +110,6 @@ fn joined_battles(found: [facts.all.Found], place: u64, from: Option<facts.all.G
     }
     for chosen in own.log.chosen { if fates[chosen.row.to_u64()] == .New { join.log.chosen.push(facts.kit.Chosen { row: places[chosen.row.to_u64()], ..chosen }) } }
     join.number(own, counts)
-    let told: Vec<(facts.kit.Amended, u32)> = []
     for row in 0..own.battles.len() { if fates[row] is .GoesOn { run: first, row: at } && !repeated.contains(row.to_u32()) { told.push((facts.kit.Amended { run: first, row: at, hour: own.log.born[row].hour }, BORN | row.to_u32())) } }
     for at in 0..own.log.amended.len() {
         let change = own.log.amended[at]
@@ -123,6 +127,29 @@ fn joined_battles(found: [facts.all.Found], place: u64, from: Option<facts.all.G
     join.states = [one.1 for one in told]
     .Some(join)
 }
+/// The first hour of a run in which its log can be told.
+priv fn first_told(dark: [facts.kit.DarkHours], first: i32) -> i32 {
+    let hour = first
+    for hours in dark { if hours.first <= hour && hour <= hours.last { hour = hours.last.saturating_add(1) } }
+    hour
+}
+/// Battles that were on when the line left the run before and that this run never saw: the run that saw each begin, and its row there.
+priv fn gone_between(found: [facts.all.Found], own: LandBattles, way: facts.all.GoesOn) -> Vec<(u32, u32)> {
+    let gone: Vec<(u32, u32)> = []
+    let (.Some(earlier), .Some(join)) = (facts.all.lent(found[way.before].land_battles), facts.all.lent(found[way.before].battle_join)) else { return gone }
+    let seen: Set<(u64, i32)> = Set.new()
+    for battle in own.battles { if battle.result_hour is .None { let _ = seen.insert((battle.combat, battle.start)) } }
+    let (run, last) = (found[way.before].run, way.hours.last)
+    for row in 0..earlier.battles.len() {
+        if earlier.log.born[row].hour > last { break }
+        let battle = earlier.battles[row]
+        if battle.result_hour is .Some(_) || battle.closed <= last || seen.contains((battle.combat, battle.start)) || earlier.said_at(run, row.to_u32(), last).result == RESULT_VANISHED { continue }
+        gone.push(join.origin_of(run, row.to_u32()))
+    }
+    gone
+}
+/// The run that saw a battle of the finding begin, and its row there. `run`: the one of the finding.
+priv fn BattleJoin.origin_of(join: BattleJoin, run: u32, row: u32) -> (u32, u32) { join.origins.get_cloned(row) ?? (run, join.rows.view_of().partition_point({ held => held < row }).to_u32()) }
 /// The number that the next battle of a line gets when it leaves a run.
 priv fn born_by(found: [facts.all.Found], way: facts.all.GoesOn) -> u64 {
     let .Some(join) = facts.all.lent(found[way.before].battle_join) else { return 0 }
@@ -162,7 +189,7 @@ priv fn find_fates(found: [facts.all.Found], own: LandBattles, way: facts.all.Go
                 continue
             }
             if battle.closed <= last { fates[mine.to_u64()] = .Known } else {
-                let origin: (u32, u32) = join.origins.get_cloned(row.to_u32()) ?? (found[at].run, join.rows.view_of().partition_point({ held => held < row.to_u32() }).to_u32())
+                let origin = join.origin_of(found[at].run, row.to_u32())
                 fates[mine.to_u64()] = .GoesOn { run: origin.0, row: origin.1 }
                 if own.says_the_same(own.battles[mine.to_u64()].said, earlier, earlier.said_at(found[at].run, row.to_u32(), last)) { let _ = repeated.insert(mine) }
             }
@@ -265,6 +292,10 @@ pub fn put_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowA
         let later: view facts.all.Found = found[places[change.run]]
         let (.Some(more), .Some(theirs)) = (facts.all.lent(later.land_battles), facts.all.lent(later.battle_join)) else { continue }
         let state = theirs.states[change.at.to_u64()]
+        if state == GONE {
+            said = BattleSaid { result: RESULT_VANISHED, ..said }
+            continue
+        }
         said = if state & BORN != 0 { more.battles[(state & ~BORN).to_u64()].said } else { more.changes[state.to_u64()] }
         run = later.run
         for side in 0..2u64 {

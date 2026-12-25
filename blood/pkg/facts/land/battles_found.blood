@@ -230,9 +230,9 @@ fn work_lost(tables: facts.kit.Tables, table: facts.kit.TableAt, field: facts.ki
     let .Some(pool) = lost_equipment(table, field, row) else { return .None }
     let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
     let total: i64 = 0
+    if !pool.is_empty() && !stats.complete() { return .None }
     for item in pool {
         if item.amount_raw == 0 { continue }
-        if !stats.complete() { return .None }
         let .Some(price) = design_price(stats, item.variant) else { return .None }
         let .Some(work) = game.model.land_battle.design_ic_fixed5(item.amount_raw, price) else { return .None }
         let sum = try total.checked_add(work)

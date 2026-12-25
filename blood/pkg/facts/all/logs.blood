@@ -35,7 +35,7 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
             let prices: Option<facts.politics.DecisionPrices> = if lent(found[place].decisions) is .Some(own) { .Some(facts.politics.decision_prices(own)) } else { .None }
             found[place].decision_prices = move prices
         }
-        .LandBattlesLog => { let join = facts.land.joined_battles(found, place, from); found[place].battle_join = move join }
+        .LandBattlesLog => { let join = facts.land.joined_battles(found, place, hours.first, from); found[place].battle_join = move join }
         .ServiceRecord => {
             let hidden: Vec<u32> = if from is .Some(way) { facts.land.seen_before(found, place, way) } else { [] }
             let before: Option<(u32, i32)> = if from is .Some(way) { .Some((found[way.before].run, way.hours.last)) } else { .None }

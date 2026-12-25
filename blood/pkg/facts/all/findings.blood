@@ -113,7 +113,10 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
     if commanders is .Some(_) { found.commanders = move commanders }
     if leader_commands is .Some(_) { found.leader_commands = move leader_commands }
-    if land_battles is .Some(_) { found.land_battles = move land_battles }
+    if land_battles is .Some(_) {
+        found.land_battles = move land_battles
+        found.battle_join = .None
+    }
     if battle_courses is .Some(_) { found.battle_courses = move battle_courses }
     if division_events is .Some(_) { found.division_events = move division_events }
     if divisions_seen is .Some(_) { found.divisions_seen = move divisions_seen }
