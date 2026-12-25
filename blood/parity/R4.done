@@ -1,54 +1,80 @@
 Unit R4: pkg/record/write with pkg/record/write/hours, and pkg/record/layout
-commit     ab7a626756 on blood/R4, with t3/rewrite-repo-in-blood-1 at 9410a25958 merged last. Behind it only this record. The
-           comparisons ran at c4d94a6e77, those of spain1, long6, long8 and the answers at its first parent. Nothing that the
-           program is built from in pkg/record changed after that parent, only tests
+commit     7ff9518779 on blood/R4, with t3/rewrite-repo-in-blood-1 at 925ea07890 merged last. Behind it only this record and the
+           unit's description. Calls, hours, kept recordings, sections and tightening ran whole at its parent d1abe400e4; the last
+           commit changes only how a treatment packs long sections, and 25 seeds of each kind ran on it again
 reference  71e97dd60d for the writer (script.rs and hours.rs, built there as an example of recording-writer), f9dbc16b06 for the answers
-compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts parity_r4 and passes the 20 tests of the unit
-           The programs that were compared are Windows programs, built on Boat from an empty store and run there under Wine. An
-           earlier one ran a part on Windows itself: 20 recordings of calls, 40 of hours, fixture8 treated, all the same
-reader     nobody yet
+compiler   the pin of blood/toolchain/pin.toml. Our patched one passes the unit's tests
+           The programs that were compared are Windows programs, built on Boat from an empty store and run there under Wine 9
+reader     one full review of ab7a626756: 11 findings, all right. Repaired here; nobody has read the repairs yet
 
 COMPARED
 r4_script.exe seeds, r4.exe seeds: calls of the writer
-    240 recordings, 237,950,067 bytes the same byte for byte in 239; 1 has the epochs of shared sections in another order
-r4_script.exe hours, r4.exe hours: the store hour by hour, stopped and taken up again
-    240 recordings, 51,634,003 bytes the same byte for byte in 231; 1 has another order; 8 hold only what the Rust side with
+    240 recordings, 260,037,342 bytes the same byte for byte in 237; 3 have the epochs of shared sections in another order
+r4_script.exe hours, r4.exe hours: the store hour by hour, stopped and taken up again, the length and the saved revision told after
+every commit and compaction
+    240 recordings, 69,657,080 bytes the same byte for byte in 232; 3 have another order; 5 hold only what the Rust side with
     tables of its own wrote, so nothing of ours
 r4_script.exe dump and play, r4.exe play: kept recordings as calls, with compactions
     main7, joined7, lowest6, fixture6, fixture8, open8, loads8 whole, uk8 and long8 700 hours a run: 9 of 9 files the same
 r4_script.exe take-up, r4.exe take-up: open8, which was still being written
-    the same: 20559277 bytes and 20559277 from Rust; both said the same
+    the same: 20559291 bytes and 20559291 from Rust; both said the same
 r4.exe anew: every section of ten recordings decoded and written again
     145,421 sections written again byte for byte, 0 differ, 6,392,863,222 raw bytes
+r4_script.exe tighten, r4.exe tighten: eight recordings packed small as they are
+    7 of 8 files the same; loads8 has another base for some shared sections ([[allowed]]), and Rust's own check says that both hold the same
 r4.exe treat, then R3's digests of both files and r4.exe same: our own rule for states, sections by reader and time
-    16 of 16 recordings: every change of every cell the same. spain1 45,641 lines, long6 and long8 46,121, loads8 17,307
-today's Rust exporter answers from the treated file as from the original, 305 answer files at 20 hours
-    fixture8 every answer the same
-    uk8 every answer the same
+    old1, loads8, uk8, long8, long6, spain1, fixture6, fixture8, main7, joined7, lowest6 and five made ones: every cell of both is the
+    same at every hour by our own check. 0 of R3's digests differ in the 14 besides old1 and spain1. spain1 against long8, Rust's own copy of it: 0 columns differ but for two of
+    table 0 that the older Rust app did not know, not recorded in ours
+    each treated once more, which copies the sections: the same length, 0 digests differ (not done for spain1 and old1)
+today's Rust exporter answers from the treated file as from the original, on Windows 11
+    fixture8 at 20 hours                                   305 of 305 answers the same
+    uk8 at four hours                                      305 of 305
+    spain1 treated against long8, runs 0, 1 and 7          2,426 of 2,426 at run 0, and at runs 1 and 7 together
+    long8 treated against long8, runs 0, 1 and 7           the same
+One of these files, image.txt, is the list of what the exporter looked up in the game's content. It is shorter when the exporter's own cache is
+warm, also for the unchanged recording asked twice. So both sides are asked with a cache in the same state: fixture8, uk8 and long8 at run 0
+with a cold one each. With one cold and one warm cache image.txt was the only file that differed.
+Under Wine 9 only files of an earlier program (8671132ef0) were asked: fixture8 at 20 hours and uk8 at two, the same. The campaign's
+exporter was ended there for lack of memory or time, which is why the final runs were made on Windows itself.
 So the format number stays 8.
+The 42 answers of land.army that differed on spain1 before: one sentence, "not available at this hour" in place of "not recorded", because the
+treatment of format 1 left out six tables, some columns and recorder.reads, which Rust's conversion writes as not recorded. early.blood
+writes them now.
 
-SIZE in bytes, treated without findings, against the same recording packed by our port of Rust's tightening
-    long8 and long6 266,122,783 against 253,769,393 (the file that Rust tightened): 4.9 % more
-    spain1 (format 1, the same campaign) 261,830,269: 3.2 % more
-    uk8 235,561,675 against 275,545,652: 14.5 % less. loads8 24,084,369 against 25,831,328: 6.8 % less
-Findings of 7 MB would bring the campaign to 6 to 8 %. No recording with real findings was measured: there is none yet.
-A file that is still written, and one that ended, has Rust's own bytes. With sections grouped by reader it is 3.4 % larger at
-135 KB, 1.1 % at 2 MB, and no more from 5 MB on.
+SIZE in bytes, treated without findings, against the same recording packed by Rust's tightening
+    long8 and long6 266,730,540 against 253,769,393: 5.1 % more
+    spain1 (format 1, the same campaign) 266,852,178: 5.2 % more
+    uk8 236,951,366 against 275,545,652: 14.0 % less. loads8 24,088,033 against 25,684,624: 6.2 % less
+    fixture8 4,429,471 against 4,920,813: 10.0 % less. fixture6 2,047,950 against 1,918,769: 6.7 % more
+What the treatment reckons Rust's packing to take (`Treated.plain`) is right to 0.6 %, for the 43 KB of joined7 to 1.5. With
+findings a file gets at most 10 % more than that; what has no room is left out and named in the mark.
 
-WRONG VALUES
-45 in one program, turned on one at a time by a byte that is read at run time, all in pkg/record/write and write/hours: 45 found
-7 more in one build of the tests, each in a test of its own, 2 of them in pkg/record/layout: 7 found
+WRONG VALUES, turned on in the program before the last three commits and not again since
+64 in one program, turned on one at a time by a byte that is read at run time: 58 found by the comparison (30 seeds of calls, 80 of hours).
+    Not found: an image moved below the floor, columns held down an hour short, deaths that don't make a state cheaper, long runs that are never
+    written early (each held by a test); rows of a log forgotten that came before a take-up, a full block of a log that waits (found by the
+    generator before it was changed, not tried again)
+22 in builds of the tests, each in a test of its own: 20 found, 2 have another test since
 
 TESTS
-python tools/blood.py test pkg/record
-    ok listed=0 picked=256 executed=256 passed=256 failed=0 skipped=0 refused=0
-The 20 of the unit also with BLOOD_RT_SCRUB=1, with --guard (three of them given more time), with BLOOD_CPU=generic and with
-PATCHED=1. check: ok. lint: no warning in the unit's folders, some advice.
+python tools/blood.py test pkg/record/write on the last commit, with the pinned compiler and with PATCHED=1
+    ok listed=0 picked=34 executed=34 passed=34 failed=0 skipped=0 refused=0
+at its parent d1abe400e4: pkg/record with PATCHED=1 BLOOD_RT_SCRUB=1, 372 of 372; pkg/record/write with --guard, 33 of 34 and the last one,
+    the sweep over every write, alone with more time than the 200 s that it had
+check: ok. lint: no warnings in the unit's folders, some advice
+
+STOPPING, MEMORY
+r4.exe stops loads8, four threads under Wine 9 on a busy machine (load 14 to 27 on 8 cores), asked for the end at 16 moments of each
+    treating 21.3 s: half within 36 ms, nine of ten within 51, the longest 72. Checking 9.0 s: half within 5 ms, nine of ten within 36,
+    the longest 61. The program before needed up to 552 ms: at level 19 the library takes in the section in front in one step
+The check of a treated file holds at most 171 MiB (spain1), before the review 1,825. Treating uk8 takes at most 600 MiB. Both measured with
+8671132ef0 and not again.
 
 NOT COVERED
-The Rust app's window did not open a treated file, its exporter did. EquipmentAvailability, which is recorded for the first time,
-is in no recording yet, so its size is unknown. Damaged files have no cases of their own here: R3's reader refuses them.
+The Rust app's window did not open a treated file, its exporter did. EquipmentAvailability is in no recording yet, so its size is unknown.
+No recording with real findings was measured: there is none yet. That more than 24 MiB wait between two commits happens in no kept recording.
 
 catch_unwind: one, in writer/cycle.rs, around a compaction on its own thread. Every failure of `lay_out` is a value here, and
 recording saves in a process of its own (Q1).
-speed: not timed. What a read of one hour has to unpack and replay is counted by `r4.exe weigh`.
+speed: the table in R4.toml.
