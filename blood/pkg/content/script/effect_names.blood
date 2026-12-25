@@ -1,7 +1,7 @@
 /// Names of the content that decide how effects are read. A gap says that names may be missing, and why.
 namespace content.script.effect_names
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct EffectNames {
     pub terrains: std.BTreeSet<Vec<u8>>
     pub terrains_gap: Option<str>

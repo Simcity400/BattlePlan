@@ -47,10 +47,16 @@ pub linear struct Pack {
     priv pieces: Vec<Piece>
     priv chunks: Vec<Chunk>
     priv place: PackPlace
-    /// The chunks that were unpacked last.
-    priv kept: std.sync.Mutex<Vec<(u64, Vec<u8>)>>
+    /// The chunks that were unpacked last, the latest at the end.
+    priv kept: std.sync.Mutex<KeptChunks>
+    /// One for each chunk: whoever unpacks it holds it.
+    priv unpacking: Vec<std.sync.Mutex<()>>
 }
-priv const KEPT_CHUNKS: u64 = 4
+/// `unpacked` counts how often one was, for tests and reports.
+priv struct KeptChunks { chunks: Vec<(u64, Vec<u8>)>, loads: u64, unpacked: u64 }
+/// How many chunks stay unpacked, two megabytes each: while many files are read side by side, and else.
+priv const CHUNKS_IN_LOAD: u64 = 16
+priv const CHUNKS_IN_REST: u64 = 1
 
 priv struct Input { bytes: Vec<u8>, at: u64 }
 priv fn Input.take(mut input: Input, count: u64) -> Vec<u8> fails { content.Failure } {
@@ -154,13 +160,16 @@ pub fn Pack.open(move place: PackPlace, length: u64) -> Pack needs { content.Rea
     for piece in pieces { if piece.offset > start || piece.length > start - piece.offset { fail content.Failure.invalid("fact pack file lies outside its chunks") } }
     // The list says everything there is to know about the pack.
     let fingerprint = std.crypto.sha256(input.bytes)
-    Pack { language, exe_hash, vanilla_hash, layers, executable, install_backed: rule == 2, fingerprint, equipment, pieces, chunks, place, kept: std.sync.Mutex.new([]) }
+    let unpacking: Vec<std.sync.Mutex<()>> = Vec.new_linear()
+    for _ in 0..chunks.len() { unpacking.push_linear(std.sync.Mutex.new(())) }
+    Pack { language, exe_hash, vanilla_hash, layers, executable, install_backed: rule == 2, fingerprint, equipment, pieces, chunks, place, kept: std.sync.Mutex.new(KeptChunks { chunks: [], loads: 0, unpacked: 0 }), unpacking: move unpacking }
 }
 /// How many files it holds. Files with the same bytes are held once.
 pub fn Pack.count(pack: Pack) -> u64 { pack.pieces.len() }
 pub fn Pack.close(move pack: Pack) {
-    let Pack { kept, .. } = move pack
+    let Pack { kept, unpacking, .. } = move pack
     let _ = kept.into_inner()
+    unpacking.drain_with { move one => one.into_inner() }
 }
 
 priv fn pack_layer(mut input: Input) -> PackLayer fails { content.Failure } {
@@ -218,11 +227,16 @@ pub fn PackLayer.find(layer: PackLayer, path: [u8]) -> Option<(Vec<u8>, u32)> {
     let at = std.slice.partition_point(layer.files, { one => std.slice.cmp(one.0, path) == .Less })
     if at < layer.files.len() && layer.files[at].0.view_of() == path { .Some(layer.files[at].clone()) } else { .None }
 }
-/// The files of a layer; the last value says that another spelling of the name counts instead.
-priv fn carried_files(pack: Pack, layer: u64) -> Vec<(Vec<u8>, u32, bool)> {
+/// A file of a layer in the pack. `beaten`: another spelling of the name counts instead.
+priv struct Carried { path: Vec<u8>, file: u32, beaten: bool, length: u64, digest: [u8; 32] }
+priv fn carried_files(pack: Pack, layer: u64) -> Vec<Carried> {
     let own: view PackLayer = pack.layers[layer]
-    let out: Vec<(Vec<u8>, u32, bool)> = []
-    for at in 0..own.files.len() { out.push((own.files[at].0.clone(), own.files[at].1, !own.archive && own.folded.get_cloned(content.parser.lower(own.files[at].0)) != .Some(at))) }
+    let out: Vec<Carried> = []
+    for at in 0..own.files.len() {
+        let (path, file) = own.files[at].clone()
+        let piece = pack.pieces[file.to_u64()]
+        out.push(Carried { beaten: !own.archive && own.folded.get_cloned(content.parser.lower(path)) != .Some(at), path, file, length: piece.length, digest: piece.digest })
+    }
     out
 }
 pub fn PackLayer.count(layer: PackLayer) -> u64 { layer.files.len() }
@@ -233,20 +247,49 @@ pub fn Pack.language_name(pack: Pack) -> str { if pack.language.starts_with("l_"
 
 /// The bytes `from..to` of a chunk.
 priv fn Pack.part(pack: Pack, index: u64, from: u64, to: u64) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
-    let held = pack.kept.with { mut kept =>
-        let found: Option<Vec<u8>> = .None
-        for at in 0..kept.len() { if kept[at].0 == index { found = .Some(kept[at].1[from..to].to_vec()) } }
-        found
-    }
-    if held is .Some(bytes) { return bytes }
+    if pack.held_part(index, from, to) is .Some(bytes) { return bytes }
     let chunk = pack.chunks[index]
-    let raw = unpacked(read_place(pack.place, chunk.at, chunk.packed.to_u64())?, chunk.raw.to_u64())?
-    let part = raw[from..to].to_vec()
-    pack.kept.with { mut kept =>
-        if kept.len() >= KEPT_CHUNKS { let _ = try kept.remove(0) }
-        kept.push((index, raw.clone()))
+    // Nobody else needs a chunk that one file fills.
+    if from == 0 && to == chunk.raw.to_u64() { return pack.unpacked_chunk(index)? }
+    pack.unpacking[index].with_try { mut _gate =>
+        // Whoever waited here finds what the first one has unpacked.
+        if pack.held_part(index, from, to) is .Some(bytes) { bytes } else {
+            let raw = pack.unpacked_chunk(index)?
+            let part = raw[from..to].to_vec()
+            pack.kept.with { mut kept =>
+                kept.chunks.push((index, std.mem.replace(mut raw, [])))
+                kept.leave(if kept.loads > 0 { CHUNKS_IN_LOAD } else { CHUNKS_IN_REST })
+            }
+            part
+        }
     }
-    part
+}
+priv fn Pack.unpacked_chunk(pack: Pack, index: u64) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let chunk = pack.chunks[index]
+    pack.kept.with { mut kept => kept.unpacked += 1 }
+    unpacked(read_place(pack.place, chunk.at, chunk.packed.to_u64())?, chunk.raw.to_u64())?
+}
+priv fn Pack.held_part(pack: Pack, index: u64, from: u64, to: u64) -> Option<Vec<u8>> { pack.kept.with { mut kept => kept.part(index, from, to) } }
+/// Of an unpacked chunk, which then is the last to go.
+priv fn KeptChunks.part(mut kept: KeptChunks, index: u64, from: u64, to: u64) -> Option<Vec<u8>> {
+    for at in 0..kept.chunks.len() {
+        if kept.chunks[at].0 != index { continue }
+        let part = kept.chunks[at].1[from..to].to_vec()
+        for later in at + 1..kept.chunks.len() { kept.chunks.swap(later - 1, later) }
+        return .Some(part)
+    }
+    .None
+}
+priv fn KeptChunks.leave(mut kept: KeptChunks, count: u64) { while kept.chunks.len() > count { let _ = kept.chunks.try_remove(0) } }
+/// How many chunks were unpacked so far, the same one as often as it was, and how many there are.
+pub fn Pack.unpacked(pack: Pack) -> (u64, u64) { (pack.kept.with { mut kept => kept.unpacked }, pack.chunks.len()) }
+/// Many files will be read side by side, until `end_load`.
+fn Pack.begin_load(pack: Pack) { pack.kept.with { mut kept => kept.loads += 1 } }
+fn Pack.end_load(pack: Pack) {
+    pack.kept.with { mut kept =>
+        kept.loads -= 1
+        if kept.loads == 0 { kept.leave(CHUNKS_IN_REST) }
+    }
 }
 
 /// A file of the pack, checked against its digest.

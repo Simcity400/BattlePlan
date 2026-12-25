@@ -153,6 +153,14 @@ agreed = "the lead, 2026-12-24, 23:41: a link that nothing was read behind does 
 
 [[allowed]]
 case = "changes"
+line = "`replaced-carried-in-place`, one line"
+lines = 1
+reason = "The recording carries its game facts, and an installed file of such facts is written through a second name that lies in another folder. Its own folder does not tell. Rust says that the mount is over, ours that it stands: nobody reads that file, both answer with the recording's. Of a file that somebody did read, and of every file that is compared with the recording, ours notes the state one by one as soon as it has a second name."
+approved = true
+agreed = "the lead, 2026-12-25, 18:15: its entry `replaced-carried-in-place`: yes"
+
+[[allowed]]
+case = "changes"
 line = "`listed-overwritten-*`, two lines each"
 lines = 8
 reason = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."

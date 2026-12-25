@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 NAME = "content-hashes-v4.bin"
+# Whole layers, which only our program keeps.
+OURS = "layers"
 CRATES = ["content_reader_layers", "blake3"]
 
 
@@ -96,7 +98,7 @@ def main():
             x, y = (rows(work / "cache" / who / case / NAME) for who in ("rust", "blood"))
             compared += len(x or {})
             wrong += [(key, (x or {}).get(key), (y or {}).get(key)) for key in sorted({*(x or {}), *(y or {})}) if (x or {}).get(key) != (y or {}).get(key)]
-            left = [sorted(p.name for p in (work / "cache" / who / case).glob("*") if p.name != "content-hashes.lock") for who in ("rust", "blood")]
+            left = [sorted(p.name for p in (work / "cache" / who / case).glob("*") if p.name not in ("content-hashes.lock", OURS)) for who in ("rust", "blood")]
             wrong += [] if left[0] == left[1] else [left]
         different += len(wrong)
         print(f"{name}: {len(a)} lines, {len(wrong)} differ")

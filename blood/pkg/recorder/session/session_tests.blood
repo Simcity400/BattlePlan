@@ -318,4 +318,36 @@ test "decisions that were lost are told" {
     assert with_lost_decisions("late", [choice("b", false), choice("a", true)]) == "late; not carried out, so choose again once the session is taken up: Discard of campaign a, Save of campaign b"
 }
 
+/// What the collector must read for the map modes of the installation at `root`, and whether that had to be found out.
+priv fn demand_of(root: str, version: str) -> (std.json.Value, bool) needs { Helping } fails { publish.Failed } {
+    let game = "$root/game"
+    let order = GatherOrder { program: "$game/hoi4.exe", running: "$game/hoi4.exe", installation: Installation { game_dir: game, user_dir: "$root/player", cache_dir: "$root/cache", why: .None }, recorder_version: version.clone() }
+    let (taken, news) = take_content(order, content.layers.Stop.new())?
+    let is_new = taken.mount.made().len() > 0
+    taken.keep()
+    taken.close()
+    if news.refusal is .Some(why) { fail failed(why) }
+    (news.scripted_maps, is_new)
+}
+test "what map modes ask of the collector is found out once, and anew when a file of theirs comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-demand")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for (path, text) in [("game/hoi4.exe", "no program"), ("game/dlc/none.txt", ""), ("player/settings.txt", "language=\"l_english\"\n"), ("player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")] {
+            std.sys.Fs.make_dir_all("$root/${game.text.parent_path(path) ?? ""}")?
+            std.sys.Fs.write("$root/$path", std.bytes.of_str(text))?
+        }
+        let (first, was_new) = demand_of(root, "1")?
+        let (second, is_new) = demand_of(root, "1")?
+        assert was_new && !is_new && first == second && !is_true(first, "all_controllers")
+        assert demand_of(root, "2")?.1
+        // A map mode whose conditions nobody can read without the tables of the game's program: refused, and not answered from what was kept.
+        std.sys.Fs.make_dir_all("$root/game/common/map_modes")?
+        std.sys.Fs.write("$root/game/common/map_modes/own.txt", std.bytes.of_str("scripted_map_modes = { own = { top = { type = state_controller color = { is_in_tech_sharing_group = yes } } } }"))?
+        let changed = try demand_of(root, "2")
+        assert if changed is .Ok(own) { own.1 && own.0 != first } else { true }
+    }
+}
+
 test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }

@@ -16,6 +16,9 @@ fn Missing.facts(missing: Missing, session: str, identity: record.identity.Ident
     if is_packed(path_in(session, record.session.FACTS_FILE), identity) { .Ok(KEPT) } else { .Err(missing.why.clone()) }
 }
 
+/// Writes what had to be found out in the installation, for the next recording. It looks at the files once more, so only after the recorder has its answer.
+fn Taken.keep(taken: Taken) needs { Helping } { for fault in taken.mount.keep_made() { std.sys.Stdio.eprintln("Content cache was not saved: $fault") } }
+
 /// `english` for `l_english`.
 fn plain_language(language: str) -> str { if language.starts_with("l_") { "${language[2..]}" } else { language.clone() } }
 
@@ -38,6 +41,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
         .Ok(made) => {
             let (mount, found) = move made
             mount.words = content.script.Vocabulary.of(installed.tables)
+            if order.installation.cache_dir != "" { mount.keep_in(path_in(order.installation.cache_dir, "recorder"), order.recorder_version) }
             let taken = Taken { mount: move mount, found: move found, program: installed.tables.encode() }
             let news = try taken.news(version, build, order.recorder_version, move lines, std.sys.Clock.now().saturating_sub(began))
             match move news {
@@ -65,7 +69,7 @@ priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, record
     }
     let demand = Demand.everything()
     let refusal: Option<str> = .None
-    match (try read_demand(taken.mount.layers(), plain_language(taken.found.language))) {
+    match (try read_demand(taken.mount.layers().for_load(), plain_language(taken.found.language))) {
         .Ok(read) => demand = move read
         .Err(failure) => {
             if taken.found.withheld.is_empty() {

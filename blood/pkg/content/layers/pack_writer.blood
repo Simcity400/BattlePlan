@@ -68,9 +68,7 @@ priv fn identity_hash(layer: Layer, identity: Identity) -> [u8; 32] fails { cont
         for one in identity.mods { if same_mod_id(one.id, layer.id) { return one.hash } }
         fail content.Failure.invalid("Mod ${layer.id} is not in the recording's identity")
     }
-    let files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
-    for member in layer.inventory.members { if member.covered { files.insert(member.path.clone(), member.digest) } }
-    layer_hash(files)
+    layer_hash(layer.inventory.digests())
 }
 /// A frame that says how long it is, as the pack's reader expects.
 priv fn packed_list(raw: [u8]) -> Vec<u8> needs { codec.zstd.Library } fails { content.Failure } {

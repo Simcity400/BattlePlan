@@ -1,0 +1,258 @@
+/// `parity_content whole GAME USER CACHE OUT`   the mount and the map's basis as the app opens a campaign, and what is kept for the next start.
+/// `parity_content apart GAME USER CACHE OUT [PACK]` the same, each reader by itself, one after the other; of a recording that carries its files.
+/// `parity_content mount GAME USER CACHE OUT N` the mount N times in one process.
+/// `parity_content again GAME USER CACHE OUT`   every piece that `whole` has kept, decoded and written once more: the same bytes.
+/// `parity_content recorded GAME USER CACHE OUT PACK`  the mount of a recording that carries its files: made anew without a cache folder, then with an
+/// empty one, then twice with what it left there. Every part of the basis has the same bytes each time. Then the installed game with USER's mods, which
+/// are the recording's, opens with a cache folder of its own: whatever the recording has written is the same file there. CACHE is new.
+/// Lines `name|ticks|cycles of all threads|allocations`, times of the processor's counter; `ticks|N|us|0` says how fast that runs.
+namespace parity_content
+
+pub shareable extern service Cycles {
+    @target(os = "windows") fn of_process(process: u64, mut cycles: [u64]) -> i32 = "QueryProcessCycleTime"
+}
+/// Cycles of all threads of this program so far; the system's coarser count where it has no other.
+fn spent() -> u64 needs { Cycles, sys.process.Native } {
+    if !(std.os.target() is .Windows) { return sys.process.Native.process_ns() }
+    let told: [u64; 1] = [0]
+    let _ = Cycles.of_process(0xffff_ffff_ffff_ffff, mut told)
+    told[0]
+}
+
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock, Cycles }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: whole|apart|mount|again|recorded GAME USER CACHE OUT [ROUNDS|PACK]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe, Cycles } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let lines: Vec<str> = []
+        let (from, begun) = (sys.process.Native.cycle_counter(), std.sys.Clock.now())
+        let done = try run(args, mut lines)
+        lines.push("ticks|${sys.process.Native.cycle_counter() - from}|${(std.sys.Clock.now() - begun) / 1000}|0")
+        let text = std.text.join(lines, "\n")
+        if (try std.sys.Fs.write(args[4], std.bytes.of_str(text))) is .Err(_) { return 1 }
+        if done is .Err(failure) {
+            std.sys.Stdio.eprintln(failure.why)
+            return 1
+        }
+        0
+    } } }
+}
+
+/// Where a piece of work began, on three counters.
+priv struct Begun { ticks: u64, spent: u64, pieces: u64 }
+
+priv fn begun() -> Begun needs { Cycles, sys.process.Native } {
+    Begun { ticks: sys.process.Native.cycle_counter(), spent: spent(), pieces: std.perf.heap_allocs() }
+}
+/// What was taken since `from`, as a line.
+priv fn told(mut lines: Vec<str>, name: str, from: Begun) needs { Cycles, sys.process.Native } {
+    lines.push("$name|${sys.process.Native.cycle_counter() - from.ticks}|${spent() - from.spent}|${std.perf.heap_allocs() - from.pieces}")
+}
+
+priv fn run(args: Vec<str>, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    let stop = content.layers.Stop.new()
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: if args[3] == "-" { .None } else { .Some("${args[3]}/map") }
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    if args[0] == "mount" {
+        let rounds = if args.len() > 5 { std.num.parse_u32(args[5]) ?? 3 } else { 3 }
+        for round in 0..rounds {
+            let from = begun()
+            let mount = mounted(args)?
+            told(mut lines, "mount $round", from)
+            let _ = mount.close()
+        }
+        return
+    }
+    if args[0] == "again" {
+        let folder = "${args[3]}/map"
+        let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot list $path") }
+        for one in entries { lines.push("${one.name}|${again(one.name, std.sys.Fs.read("$folder/${one.name}") ?? [])}") }
+        return
+    }
+    let shaders = shade.Store.open("", .Some("${args[3]}/shaders"))
+    let done = if args[0] == "recorded" { try recorded(args, ask, shaders, stop, mut lines) } else { try loaded(args, ask, shaders, stop, mut lines) }
+    shaders.close()
+    done?
+}
+priv fn loaded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    if args[0] == "apart" {
+        let from = begun()
+        let mount = if args.len() > 5 { carried(args)? } else { mounted(args)? }
+        told(mut lines, "mount", from)
+        let costs = try map.world.costs_apart(mount.layers(), ask, shaders, true)
+        let _ = mount.close()
+        for own in costs? { lines.push("${own.what}|${own.ticks}|${own.spent}|${own.allocations}") }
+        return
+    }
+    let from = begun()
+    let mount = mounted(args)?
+    told(mut lines, "mount", from)
+    let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { cause, why } => fail content.Failure { cause, why }
+        map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
+    }
+    told(mut lines, "mount and basis", from)
+    for own in basis.costs { lines.push("  ${own.what}, own thread|${own.cycles}|${own.cycles}|0") }
+    let after = begun()
+    let faults = basis.keep()
+    told(mut lines, "kept for the next start", after)
+    basis.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+}
+
+priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    if args.len() < 6 { fail content.Failure.invalid("recorded needs PACK") }
+    let own = own_tables(args)?
+    let mine = own.content_digests()
+    let installed = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }
+    let theirs = installed.tables.content_digests()
+    for at in 0..mine.len() { lines.push("tables ${mine[at].0}: ${if mine[at].1 is .Err(why) { why.reason.clone() } else if mine[at].1 == theirs[at].1 { "the installed game's" } else { "others than the installed game's" }}") }
+    if (try own.keywords.get_view()) is .Ok(a) && (try installed.tables.keywords.get_view()) is .Ok(b) {
+        let (known, others): (Set<str>, Vec<str>) = (Set.new(), [])
+        for (id, name) in b.names { let _ = known.insert("$id $name") }
+        for (id, name) in a.names { if !known.remove("$id $name") { others.push("$id $name") } }
+        known.for_each { name => others.push("installed $name") }
+        lines.push("keywords of ${a.names.len()} and ${b.names.len()} that the installed game has otherwise: ${others.len()} (${std.text.join(others[..std.num.min(others.len(), 40u64)].to_vec(), ", ")})")
+    }
+    for line in own.warnings() { lines.push("the recording's tables: $line") }
+    for line in installed.tables.warnings() { lines.push("the installed tables: $line") }
+    let anew: Vec<(str, [u8; 32])> = []
+    for (name, is_kept) in [("made anew", false), ("first start", true), ("from the shelf", true), ("from the shelf again", true)] {
+        let from = begun()
+        let mount = carried(args)?
+        told(mut lines, "$name: mount", from)
+        if name == "made anew" { for line in mount.lines { lines.push("line: ${line}") } }
+        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: if is_kept { ask.cache.clone() } else { .None }, ..ask.clone() }, shaders, stop) catch {
+            content.Failure { cause, why } => fail content.Failure { cause, why }
+            map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
+        }
+        told(mut lines, "$name: mount and basis", from)
+        let made = basis.mount.made()
+        lines.push("$name: pieces made|${made.len()}|0|0")
+        for own in basis.costs { lines.push("  $name: ${own.what}, own thread|${own.cycles}|${own.cycles}|0") }
+        let (unpacked, chunks) = basis.mount.packs[0].unpacked()
+        lines.push("$name: unpacked of $chunks chunks|$unpacked|0|0")
+        if name == "from the shelf again" {
+            for one in made {
+                let own = basis.mount.own_answers(one)
+                lines.push("made anew: $one, for ${own.len()} of its own, such as ${std.text.join(own[..std.num.min(own.len(), 8u64)].to_vec(), ", ")}")
+            }
+        }
+        let parts = parts_of(basis)
+        let writing = begun()
+        let faults = basis.keep()
+        told(mut lines, "$name: kept for the next start", writing)
+        basis.close()
+        if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+        if anew.is_empty() { anew = parts.clone() }
+        let differ = [parts[at].0.clone() for at in 0..parts.len() if parts[at] != anew[at]]
+        lines.push("$name: parts that differ of ${parts.len()}|${differ.len()}|0|0")
+        if !differ.is_empty() { fail content.Failure.invalid("$name: ${std.text.join(differ, ", ")} differ") }
+    }
+    let own_args = args.clone()
+    own_args[3] = "${args[3]}/installed"
+    let mount = mounted(own_args)?
+    let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: .Some("${own_args[3]}/map"), ..ask.clone() }, shaders, stop) catch {
+        content.Failure { cause, why } => fail content.Failure { cause, why }
+        map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
+    }
+    let faults = basis.keep()
+    basis.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    let written = std.sys.Fs.list("${args[3]}/map") catch { std.sys.IoError { .. } => fail content.Failure.invalid("the recording has written nothing") }
+    let others: Vec<str> = []
+    for one in written { if !content.layers.is_same_piece(std.sys.Fs.read("${args[3]}/map/${one.name}") ?? [], std.sys.Fs.read("${own_args[3]}/map/${one.name}") ?? []) { others.push(one.name.clone()) } }
+    for one in written { lines.push("written: ${one.name}") }
+    lines.push("written, and not the installed game's piece, of ${written.len()}|${others.len()}|0|0")
+    if !others.is_empty() { fail content.Failure.invalid("not the installed game's: ${std.text.join(others, " ")}") }
+}
+/// The parts of the basis that may come from a piece, each by the digest of its bytes.
+priv fn parts_of(basis: map.world.Basis) -> Vec<(str, [u8; 32])> {
+    let boxes = [basis.box_of(province.to_u32()) for province in 0..65536u64]
+    let out: Vec<(str, [u8; 32])> = [
+        ("names", summed(basis.names)), ("texts", summed(basis.texts)), ("regions", summed(basis.regions)), ("states", summed(basis.states)), ("stacks", summed(basis.stacks)), ("boxes", summed(boxes))
+        ("provinces", summed(basis.provinces.province_ids)), ("definitions", summed(basis.provinces.definitions)), ("colours", summed(basis.provinces.country_colors)), ("geometry", summed(basis.geometry))
+        ("snow", summed(basis.bitmaps.permanent_snow)), ("towns", summed(basis.bitmaps.spawn_city)), ("sprites", summed(basis.interface.registry)), ("windows", summed(basis.interface.guis())), ("warnings", summed(basis.warnings))
+    ]
+    if (try basis.movement()) is .Ok(ways) { out.push(("movement", summed(ways.map))) }
+    if (try basis.models()) is .Ok(models) { out.push(("models", summed(models.roster))) }
+    out
+}
+priv fn summed<T: content.kept.Keep>(value: T) -> [u8; 32] { std.hash.blake3(content.kept.kept_bytes(value)) }
+/// What each part of the pack's tables of the game's program means.
+priv fn own_tables(args: Vec<str>) -> exe.tables.Tables needs { content.Reading } fails { content.Failure } {
+    let bytes = std.sys.Fs.read(args[5]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length)?
+    let own = pack.executable.clone()
+    pack.close()
+    let packed = match move own { .Ok(held) => held, .Err(why) => fail content.Failure.invalid(why) }
+    exe.tables.Tables.from_recorded(packed) catch { exe.Invalid { why } => fail content.Failure.invalid(why) }
+}
+/// The mount of a recording with this pack, whose layers name themselves.
+priv fn carried(args: Vec<str>) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let bytes = std.sys.Fs.read(args[5]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length)?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody.clone() } }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash }) }
+    }
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() })?
+    if mount.layers().all_carried() { return mount }
+    let _ = mount.close()
+    fail content.Failure.invalid("the pack only names its files")
+}
+
+/// What decoding a kept file and writing it again gives.
+priv fn again(name: str, bytes: [u8]) -> str {
+    if name.starts_with("shader-") { return written<content.gui.pdxshader.program.Program>(bytes) }
+    let what = name.split("-")[0]
+    match what {
+        "names" => written<content.names.key_name_products.KeyNameProducts>(bytes)
+        "models" | "recorded" => written<content.map.mesh.descriptors.Roster>(bytes)
+        "windows" => written<map.gui.files.Windows>(bytes)
+        "sprites" => written<content.gui.native.resources.Registry>(bytes)
+        "texts" => written<content.texts.localisation.Localisation>(bytes)
+        "regions" => written<content.map.regions.StrategicRegions>(bytes)
+        "states" => written<(content.map.states.States, Vec<str>)>(bytes)
+        "movement" => written<content.map.movement.MovementGround>(bytes)
+        "colours" => written<content.map.CountryColors>(bytes)
+        "stacks" => written<map.view.StackPlaces>(bytes)
+        "boxes" => written<Vec<Option<[f32; 4]>>>(bytes)
+        _ => "not asked"
+    }
+}
+priv fn written<T: content.kept.Keep>(bytes: [u8]) -> str {
+    match (try content.layers.kept_again<T>(bytes)) {
+        .Ok(once_more) => if once_more[content.kept.HEAD..] == bytes[content.kept.HEAD..] { "the same ${bytes.len()} bytes" } else { "OTHER BYTES" }
+        .Err(broken) => "UNREADABLE at ${broken.at}"
+    }
+}
+
+/// The game's files as the user folder has them, with the words of the game's program.
+priv fn mounted(args: Vec<str>) -> content.layers.Mount needs { All } fails { content.Failure } {
+    let options = content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: if args[3] == "-" { "" } else { args[3].clone() }, dlc_order: .None }
+    let (mount, _) = content.layers.gather(options)?
+    mount.words = content.script.Vocabulary.installed(args[1], options.cache_dir, "parity") catch { content.Failure { cause, why } => {
+        let _ = mount.close()
+        fail content.Failure { cause, why }
+    } }
+    mount
+}
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
