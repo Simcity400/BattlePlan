@@ -179,8 +179,8 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
             let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
             defer on.close()
             let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
-            let (whole, _) = drawn_apart(on, Twin {}, first, last, 211, mut unpacker)?
-            let (whole_later, _) = drawn_apart(on, Twin {}, first + 8_765, last, 31, mut unpacker)?
+            let (whole, _) = drawn_apart(on, Twin {}, first, last, 431, mut unpacker)?
+            let (whole_later, _) = drawn_apart(on, Twin {}, first + 8_765, last, 61, mut unpacker)?
             let (tried, hidden, columns_hidden, spared, later_hidden) = (0u64, 0u64, 0u64, 0u64, 0u64)
             // One in thirty of more than two hundred is enough, and the pages of the finished year. The keys of both tables are among them.
             let every = marked_places(on.runs[0])
@@ -192,16 +192,16 @@ test "a damaged part of a table is dark in its own hours and in no others, and n
                 tried += 1
                 for twin in [Twin { is_careful: true }, Twin { looks_back: true }] {
                     if twin.looks_back && tried % 3 != 1 { continue }
-                    let (judged, points) = drawn_apart(on, twin, first, last, 211, mut unpacker)?
+                    let (judged, points) = drawn_apart(on, twin, first, last, 431, mut unpacker)?
                     assert judged.told == ""
                     assert judged.differ == 0 && !points.lost
                     if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
                 }
                 // Hours of the run's second year, into which epochs of the first one reach.
-                let (later, later_points) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 31, mut unpacker)?
+                let (later, later_points) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 61, mut unpacker)?
                 assert later.told == ""
                 if later.dark > whole_later.dark { later_hidden += 1; assert later_points.is_damaged }
-                let (judged, points) = columns_apart(on, first, last, 211, mut unpacker)?
+                let (judged, points) = columns_apart(on, first, last, 431, mut unpacker)?
                 assert judged.told == ""
                 assert judged.differ == 0 && !points.lost
                 if points.is_damaged {
