@@ -3,7 +3,7 @@ namespace parity_ns8
 
 struct Failed { why: str }
 
-const USAGE: str = "listed|recorded|side|time-list|rewritten|replaced|churn --recording FILE --game DIR --user DIR --cache DIR [--hour H] [--part K/N] [--only A,B] [--forces ID,ID] [--rounds N] [--before FILE] [--after FILE] [--work FILE] [--out FILE]"
+const USAGE: str = "listed|recorded|side|time-list|rewritten|replaced|churn --recording FILE --game DIR --user DIR --cache DIR [--hour H] [--part K/N] [--only A,B] [--forces ID,ID] [--rounds N] [--before FILE] [--after FILE] [--work FILE] [--differ yes] [--out FILE]"
 
 struct Asked { words: Vec<str>, named: std.BTreeMap<str, str> }
 priv fn Asked.read(from: Vec<str>) -> Asked fails { Failed } {
@@ -37,10 +37,14 @@ priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { s
 
 /// The list, the first battle and a side as text; empty where they were refused because the file was written anew.
 priv struct Told { list: str, setup: str, side: str, refused: u64 }
-priv fn answers_of(on: campaign.open.Campaign, line: u64, hour: i32, loadout: simulator.loadout.Content, centres: campaign.navies.Centres) -> Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } {
+priv fn is_refusal(why: str) -> bool { why == CHANGED || why == REPLACED }
+priv fn answers_of(on: campaign.open.Campaign, line: u64, loadout: simulator.loadout.Content, centres: campaign.navies.Centres) -> Told needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } {
     let told = Told { list: "", setup: "", side: "", refused: 0 }
+    // The last hour of this recording: the two that take turns need not hold the same ones.
+    let stretches: view Vec<record.hour.Stretch> = on.lines[line].stretches
+    let hour = stretches[stretches.len() - 1].last
     let shown = campaign.navies.listed(on, line, hour).recorded
-    if shown.fleet_gaps == [CHANGED] || shown.battle_gaps == [CHANGED] {
+    if shown.fleet_gaps.any({ why => is_refusal(why) }) || shown.battle_gaps.any({ why => is_refusal(why) }) {
         told.refused += 1
         // Nothing may stand beside the refusal.
         if !shown.fleets.is_empty() || !shown.battles.is_empty() { told.list = "a list beside its refusal" }
@@ -50,13 +54,13 @@ priv fn answers_of(on: campaign.open.Campaign, line: u64, hour: i32, loadout: si
         let read = try campaign.navies.battle(on, line, keys[0], keys[0].first_hour, loadout, centres)
         match move read {
             .Ok(fought) => told.setup = game.json.to_text(fought.setup)
-            .Err(why) => if why.why == CHANGED { told.refused += 1 } else { told.setup = why.why }
+            .Err(why) => if is_refusal(why.why) { told.refused += 1 } else { told.setup = why.why }
         }
     }
     let side = try campaign.navies.side(on, line, hour, [11], loadout)
     match move side {
         .Ok(found) => told.side = game.json.to_text(found)
-        .Err(why) => if why.why == CHANGED { told.refused += 1 } else { told.side = why.why }
+        .Err(why) => if is_refusal(why.why) { told.refused += 1 } else { told.side = why.why }
     }
     told
 }
@@ -316,7 +320,7 @@ priv fn run(words: Vec<str>) needs { campaign.content.Reading, record.file.Readi
                 defer on.close()
                 let .Some(own_line) = on.main_line() else { fail Failed { why: "$still holds no history" } }
                 on.prepare(campaign.navies.needed()) catch { why => fail Failed { why: why.text() } }
-                let told = answers_of(on, own_line, last_hour, loadout, centres)
+                let told = answers_of(on, own_line, loadout, centres)
                 if told.refused > 0 { fail Failed { why: "$still was refused while nobody wrote it" } }
                 lists.push(told.list)
                 setups.push(told.setup)
@@ -328,9 +332,9 @@ priv fn run(words: Vec<str>) needs { campaign.content.Reading, record.file.Readi
                     .Err(_) => unopened += 1
                     .Ok(on) => {
                         defer on.close()
-                        let own_line = on.main_line() ?? on.lines.len()
+                        let .Some(own_line) = on.main_line() else { unopened += 1; continue }
                         if (try on.prepare(campaign.navies.needed())) is .Err(_) { unopened += 1; continue }
-                        let told = answers_of(on, own_line, last_hour, loadout, centres)
+                        let told = answers_of(on, own_line, loadout, centres)
                         for (text, may) in [(told.list, lists.view_of()), (told.setup, setups.view_of()), (told.side, sides.view_of())] {
                             if text.is_empty() { continue }
                             if !may.any({ one => one == text }) { fail Failed { why: "an answer of neither recording: $text" } }
@@ -344,6 +348,8 @@ priv fn run(words: Vec<str>) needs { campaign.content.Reading, record.file.Readi
         }
         let differ = "list ${lists[0] != lists[1]}, setup ${setups[0] != setups[1]}, side ${sides[0] != sides[1]}"
         say("churn: $rounds openings, $right answers right, $refused refused as changed, $moved files written anew meanwhile, $unopened not opened; the two recordings differ: $differ")?
+        // Two that are answered alike would hide an answer that is made of both.
+        if asked.get("differ") is .Some(_) && (lists[0] == lists[1] || setups[0] == setups[1] || sides[0] == sides[1]) { fail Failed { why: "the two recordings are answered alike" } }
         if right == 0 || moved == 0 { fail Failed { why: "nothing was written anew while it was read" } }
         return
     }

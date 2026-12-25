@@ -6,6 +6,7 @@
     python run.py scenarios PROGRAM OUT      a file that another campaign replaced, one that is written anew all the time, and 1, 2 and 16 threads
 """
 import argparse
+import itertools
 import json
 import os
 import re
@@ -216,21 +217,25 @@ def scenarios_cmd(args):
     base = f"./{program.name}"
     flags = f"--recording {rec} --game {game} --user {user}"
     data = [game, user, rec, guns, other]
+    zedland = f"{DRIVE}/reference/inputs/made/navy-of-zedland.battleplan"
+    data.append(zedland)
+    # With the same campaign the program opens the file again and goes on. With another one it may not, and as the two are answered otherwise in
+    # everything, an answer that is made of both would be seen.
+    pairs = {"same": (guns, ""), "other": (zedland, " --differ yes")}
     write = {
         # In place, so that a reader also meets half a file, and by another file under the same name.
-        "in-place": f"cat {guns} > W; sleep 0.004; cat {rec} > W; sleep 0.004",
-        "renamed": f"cat {guns} > W.new; mv -f W.new W; sleep 0.004; cat {rec} > W.new; mv -f W.new W; sleep 0.004",
+        "in-place": f"cat B > W; sleep 0.004; cat {rec} > W; sleep 0.004",
+        "renamed": f"cat B > W.new; mv -f W.new W; sleep 0.004; cat {rec} > W.new; mv -f W.new W; sleep 0.004",
     }
     jobs = [f"{base} replaced {flags} --cache cache-replaced --after {other}"]
-    for name, step in write.items():
-        work = f"work-{name}.battleplan"
-        for threads in (1, 16):
-            own = f"{threads}-{work}"
-            loop = step.replace("W", own)
-            jobs.append(
-                f"cat {rec} > {own}; ( while [ ! -e stop-{own} ]; do {loop}; done ) & "
-                f"BLOOD_THREADS={threads} wine {base} churn {flags} --before {guns} --work {own} --rounds 1500 --cache cache-churn-{name}-{threads}; code=$?; touch stop-{own}; wait; exit $code"
-            )
+    for (name, step), (pair, (before, more)), threads in itertools.product(write.items(), pairs.items(), (1, 16)):
+        work = f"work-{name}-{pair}.battleplan"
+        own = f"{threads}-{work}"
+        loop = step.replace("W", own).replace("B", before)
+        jobs.append(
+            f"cat {rec} > {own}; ( while [ ! -e stop-{own} ]; do {loop}; done ) & "
+            f"BLOOD_THREADS={threads} wine {base} churn {flags} --before {before}{more} --work {own} --rounds 1000 --cache cache-churn-{name}-{pair}-{threads}; code=$?; touch stop-{own}; wait; exit $code"
+        )
     for lab in ("uk8", "long8"):
         lab_game, lab_user, lab_rec, mod, _ = LABS[lab]
         data += [lab_game, lab_user, lab_rec, mod]
@@ -275,7 +280,7 @@ def main(argv):
     p4.add_argument("program")
     p4.add_argument("out")
     p4.add_argument("--other", default="campaign-alpha")
-    p4.add_argument("--before", default="no-admiral", help="a recording of the same campaign that is answered otherwise than plain")
+    p4.add_argument("--before", default="no-admiral", help="a recording of the same campaign as plain")
     p4.add_argument("--only", default="", help="only the commands with this word")
 
     args = p.parse_args(argv)

@@ -26,6 +26,26 @@ name = "rewritten"
 kind = "replies"
 compares = "campaign.navies.battle, side and listed when the open recording file is overwritten on disk with another valid revision of the same branch (guns.battleplan -> plain.battleplan): retries on the new file and matches battle-0-first of recorded.plain.jsonl"
 
+[[case]]
+name = "missing"
+kind = "replies"
+compares = "pkg/campaign/navies/made_tests.blood: made-up recordings whose last hour lacks something, against what battles.rs of #2060 counts: a list of ships cut short or gone, two countries in one slot, a result whose list of ships was left out, is damaged or not recorded, a battle that goes on in the next run. No recording of a game here holds such an hour, so Rust's own program was not asked. With the five repairs taken out again four of the tests fail, and `replaced`"
+
+[[case]]
+name = "replaced"
+kind = "replies"
+compares = "the open file is overwritten with another campaign's (plain.battleplan -> campaign-alpha.battleplan, both with history 0): list, battle and side are refused by name. Without the comparison of the campaigns the list came from the other one"
+
+[[case]]
+name = "churn"
+kind = "replies"
+compares = "another program writes the file anew all the time, in place and by renaming, while 1,000 openings each with 1 and with 16 threads ask for list, battle and side: each answer is that of one of the two files, whole, or a refusal. Once in turns with no-admiral (the same campaign, so it is opened again; answered exactly as plain, so that pair alone would not show a mixture), once with navy-of-zedland (another campaign, answered otherwise in all three). There are no two recordings of one campaign here that are answered otherwise"
+
+[[case]]
+name = "threads"
+kind = "replies"
+compares = "list and every 64th battle of uk8 and long8 with BLOOD_THREADS=1, 2 and 16: the same bytes"
+
 [[allowed]]
 case = "listed"
 line = "battles: combat number reused in the very next hour"
@@ -52,12 +72,17 @@ reason = "Emitted only if a caller asks listed() before Campaign.prepare(campaig
 approved = true
 agreed = "the lead, 26 December"
 
+[[allowed]]
+case = "missing"
+line = "battleGaps: who of a battle's last hour is missing, and of how many battles the result's list of ships is missing or damaged"
+reason = "Rust counts the rows that are there (battles.rs:77-94) and takes a result without its list as one in which nothing more sank (battles.rs:153-158), both without a word, though the collector leaves a list out on purpose where a headquarters could not be read (naval_result_details.rs, refuse_hq). The numbers are the same as Rust's; only the sentences are ours. None of them appears on plain, uk8 or long8"
+approved = false
+
 [cost]
-measured = "run.py time (parity_ns8-final3.exe built from 1b0e90243e with --final vs navy-shipped.exe from 5cab099c3a) on one Boat machine under Wine 9 in 3 paired rounds each (uk8 load 5.7 to 6.3; plain load 3.2; long8 load 13.6 to 15.2). Rust reports wall time of naval_record::battles alone (no fleets); ours reports listed() (both fleets and battles, round 0 first and round 1 warm) as wall / main-thread / process CPU, plus one-time prepare(needed()) sweep"
-rows = "recording (fleets, battles) | ours listed first wall (thread / cpu) | ours listed warm wall (thread / cpu) | ours prepare wall (cpu) | Rust battles wall | ratio ours:Rust (listed wall)"
+measured = "run.py time (parity_ns8.exe, --final, of f601bba86f against navy-shipped.exe of 5cab099c3a) on one Boat machine under Wine 9, 3 rounds in turns, load 5 to 8. Every figure is a new process with the file in the system's cache. Rust's `battles` reads the lifetimes of all battles itself, so ours is prepare(needed()) and the first listed() together; ours also holds the list of fleets, Rust's does not. Rust prints tenths of a second"
+rows = "recording (fleets, battles) | ours cold: prepare and list, wall (cpu) | of it prepare, wall | the list once prepared, wall (cpu) | Rust battles cold, wall | Rust : ours cold, by round"
 table = [
-  "plain (3, 2) | 0 to 1 ms (0 to 10 ms / 0 to 10 ms) | 0 to 1 ms (0 to 10 ms / 0 ms) | 1 to 2 ms (0 ms) | 0.0 s | <=0.01x",
-  "long8 (83, 532) | 100 to 298 ms (10 to 110 ms / 240 to 290 ms) | 95 to 252 ms (10 to 100 ms / 230 to 320 ms) | 557 to 1,135 ms (870 to 1,050 ms) | 0.8 to 2.0 s | 0.11x to 0.20x (5x to 9x faster)",
-  "uk8 (218, 1,686) | 159 to 209 ms (80 to 160 ms / 690 to 800 ms) | 190 to 223 ms (20 to 140 ms / 650 to 840 ms) | 1,499 to 1,572 ms (1,510 to 1,650 ms) | 3.4 to 5.9 s (earlier quiet 2.8 s) | 0.03x to 0.06x (17x to 34x faster; 12.6x to 17.6x vs 2.8 s)",
+  "long8 (83, 532) | 473 to 553 ms (770 to 850 ms) | 399 to 475 ms | 64 to 176 ms (160 to 210 ms) | 0.6 to 0.8 s | 1.1 to 1.7",
+  "uk8 (218, 1,686) | 1,189 to 1,556 ms (1,570 to 1,810 ms) | 1,090 to 1,329 ms | 99 to 227 ms (410 to 520 ms) | 2.0 to 5.3 s | 1.7 to 3.4",
 ]
-where = "listed() is 17x to 34x faster than Rust on uk8 and 5x to 9x on long8 after replacing per-battle Countries lookups with a per-run forward sweep, indexing Results.gone by run/hour, mapping run places once, reading NavalResultSources in parallel across runs via log_born, and splitting NavalCombatResultDetails asks into 128-ask hour-ordered buckets stepped in parallel"
+where = "UNDER ten times when nothing is prepared: 70 to 90 percent of the wait is the sweep over all hours for the finding NavalBattles (facts.naval, F11), which also makes the rows of two other logs. Whoever has the finding, because the file holds it or a page asked before, waits for the list alone. The 17 to 34 times that stood here compared that list with Rust's cold one. The search for the sources of one hour is a binary one now: 200,000 battles that end in one hour are a unit test"
