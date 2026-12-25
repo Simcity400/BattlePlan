@@ -65,7 +65,7 @@ pub fn Layers.parts<T>(layers: Layers, shelf: PartShelf, move read: Vec<Result<P
     if is_carried { if shelf.bytes.len() > FIRST_LEAF { file.push_bytes(shelf.bytes[FIRST_LEAF..]) } } else { for (from, to) in used { file.push_bytes(shelf.bytes[from..to]) } }
     let bytes = std.bytes.Bytes.into_vec(move file)
     let rests: Vec<Answered> = if layers.mount.recording is .Some(_) { shelf.beside.clone() } else { [] }
-    layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), key, file: std.mem.replace(mut bytes, []), rests: rests.clone(), leaves: std.mem.replace(mut fresh, []) }) }
+    layers.mount.wait(Waiting { path: path.clone(), key, file: bytes, rests, leaves: fresh })
     out
 }
 /// Where the first part begins: behind the head and the digest of what all of them rest on.
@@ -140,4 +140,36 @@ priv fn Layers.taken_part<T: content.kept.Keep>(layers: Layers, bytes: [u8], fro
     let value: T = content.kept.Keep.take(bytes, mut at)?
     if at != bytes.len() { fail std.Malformed { at } }
     .Some(Part { name, value, asked: if layers.trail is .Some(_) { [row.asked.clone() for row in rows] } else { [] }, words, notes, place: .Some((from, bytes.len())), made: .None })
+}
+/// How many parts of a file say what a part of the same name in another one says, and how many there are, for tests and reports: what lies beside them may
+/// tell of the same files by their bytes in one and by their dates in the other.
+pub fn parts_in_both(some: [u8], all: [u8]) -> (u64, u64) {
+    let known: Set<str> = Set.new()
+    for own in move part_digests(all) { let _ = known.insert(own) }
+    let (same, count): (u64, u64) = (0, 0)
+    for own in part_digests(some) {
+        count += 1
+        if known.contains(own) { same += 1 }
+    }
+    (same, count)
+}
+priv fn part_digests(file: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = FIRST_LEAF
+    while at + 8 <= file.len() {
+        let to = std.num.min(at + 8 + std.bytes.load_u64_le(file, at), file.len())
+        out.push(part_digest(file[..to], at + 8) ?? "unreadable")
+        at = to
+    }
+    out
+}
+priv fn part_digest(bytes: [u8], from: u64) -> str fails { std.Malformed } {
+    let at = from
+    let name: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+    let _rows: Vec<Answered> = content.kept.Keep.take(bytes, mut at)?
+    let _words: Vec<u32> = content.kept.Keep.take(bytes, mut at)?
+    let all = std.hash.Blake3.new()
+    push_field(mut all, name)
+    all.update(bytes[at..])
+    content.kept.tag(all.finish())
 }

@@ -3,8 +3,8 @@
 /// `parity_content mount GAME USER CACHE OUT N` the mount N times in one process.
 /// `parity_content again GAME USER CACHE OUT`   every piece that `whole` has kept, decoded and written once more: the same bytes.
 /// `parity_content recorded GAME USER CACHE OUT PACK`  the mount of a recording that carries its files: made anew without a cache folder, then with an
-/// empty one, then twice with what it left there. Every part of the basis has the same bytes each time. Then the installed game with USER's mods, which
-/// are the recording's, opens with a cache folder of its own: whatever the recording has written is the same file there. CACHE is new.
+/// empty one, then twice with what it left there, then twice with what the installed game with USER's mods has written. Every part of the basis has the same
+/// bytes each time. Whatever the recording has written says what the installed game's files say, and to those it adds nothing. CACHE is new.
 /// Lines `name|ticks|cycles of all threads|allocations`, times of the processor's counter; `ticks|N|us|0` says how fast that runs.
 namespace parity_content
 
@@ -123,12 +123,19 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
     for line in own.warnings() { lines.push("the recording's tables: $line") }
     for line in installed.tables.warnings() { lines.push("the installed tables: $line") }
     let anew: Vec<(str, [u8; 32])> = []
-    for (name, is_kept) in [("made anew", false), ("first start", true), ("from the shelf", true), ("from the shelf again", true)] {
+    let installed_folder = "${args[3]}/installed/map"
+    let installed_files: Vec<str> = []
+    for (name, is_kept) in [("made anew", false), ("first start", true), ("from the shelf", true), ("from the shelf again", true), ("beside the installed game's", true), ("beside the installed game's again", true)] {
+        let folder: Option<str> = if !is_kept { .None } else if name.starts_with("beside") { .Some(installed_folder.clone()) } else { ask.cache.clone() }
+        if name == "beside the installed game's" {
+            keep_installed(args, ask, shaders, stop, installed_folder)?
+            installed_files = told_files(installed_folder)?
+        }
         let from = begun()
         let mount = carried(args)?
         told(mut lines, "$name: mount", from)
         if name == "made anew" { for line in mount.lines { lines.push("line: ${line}") } }
-        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: if is_kept { ask.cache.clone() } else { .None }, ..ask.clone() }, shaders, stop) catch {
+        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: folder, ..ask.clone() }, shaders, stop) catch {
             content.Failure { cause, why } => fail content.Failure { cause, why }
             map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
         }
@@ -141,7 +148,7 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
         if name == "from the shelf again" {
             for one in made {
                 let own = basis.mount.own_answers(one)
-                lines.push("made anew: $one, for ${own.len()} of its own, such as ${std.text.join(own[..std.num.min(own.len(), 8u64)].to_vec(), ", ")}")
+                lines.push("made anew: $one${if own.is_empty() { "" } else { ", for ${own.len()} of its own, such as ${std.text.join(own[..std.num.min(own.len(), 8u64)].to_vec(), ", ")}" }}")
             }
         }
         let parts = parts_of(basis)
@@ -155,22 +162,56 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
         lines.push("$name: parts that differ of ${parts.len()}|${differ.len()}|0|0")
         if !differ.is_empty() { fail content.Failure.invalid("$name: ${std.text.join(differ, ", ")} differ") }
     }
-    let own_args = args.clone()
-    own_args[3] = "${args[3]}/installed"
-    let mount = mounted(own_args)?
-    let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: .Some("${own_args[3]}/map"), ..ask.clone() }, shaders, stop) catch {
+    // With other mods installed than the recording's it has files of its own beside them.
+    let now = told_files(installed_folder)?
+    for one in installed_files { if !now.contains(one) { fail content.Failure.invalid("the recording has changed the installed game's $one") } }
+    let is_same_stack = now.len() == installed_files.len()
+    let theirs_by_kind: Map<str, str> = Map.new()
+    for one in installed_files {
+        let name = one.split(" ")[0]
+        theirs_by_kind.insert(kind_of(name), name)
+    }
+    let (others, parts, alone): (Vec<str>, u64, u64) = ([], 0, 0)
+    let written = std.sys.Fs.list("${args[3]}/map") catch { std.sys.IoError { .. } => fail content.Failure.invalid("the recording has written nothing") }
+    for one in written {
+        lines.push("written: ${one.name}")
+        let own = std.sys.Fs.read("${args[3]}/map/${one.name}") ?? []
+        let .Some(name) = theirs_by_kind.get_cloned(kind_of(one.name)) else {
+            // The installed game with its own mods had no need of it.
+            alone += 1
+            lines.push("the installed game has none: ${one.name}")
+            continue
+        }
+        let theirs = std.sys.Fs.read("$installed_folder/$name") ?? []
+        if one.name.contains("-files-") {
+            let (same, count) = content.layers.parts_in_both(own, theirs)
+            let (_, all) = content.layers.parts_in_both(theirs, own)
+            parts += count
+            lines.push("parts of ${one.name}: $count of the installed game's $all")
+            if same != count { others.push("${one.name} (${count - same} parts)") }
+        } else if !(if is_same_stack { content.layers.is_same_piece(own, theirs) } else { content.layers.says_the_same(own, theirs) }) { others.push(one.name.clone()) }
+    }
+    lines.push("same stack of mods: $is_same_stack")
+    lines.push("written, and not the installed game's, of ${written.len()} files and $parts parts, $alone with nothing to compare|${others.len()}|0|0")
+    if !others.is_empty() { fail content.Failure.invalid("not the installed game's: ${std.text.join(others, " ")}") }
+}
+/// A kept file's name without its stack of mods.
+priv fn kind_of(name: str) -> str { name[..std.bytes.rfind_byte(std.bytes.of_str(name), '-') ?? name.len()].clone() }
+/// Opens the installed game with a cache folder of its own.
+priv fn keep_installed(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, folder: str) needs { All } fails { content.Failure } {
+    let mount = mounted(args)?
+    let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: .Some(folder.clone()), ..ask.clone() }, shaders, stop) catch {
         content.Failure { cause, why } => fail content.Failure { cause, why }
         map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
     }
     let faults = basis.keep()
     basis.close()
     if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
-    let written = std.sys.Fs.list("${args[3]}/map") catch { std.sys.IoError { .. } => fail content.Failure.invalid("the recording has written nothing") }
-    let others: Vec<str> = []
-    for one in written { if !content.layers.is_same_piece(std.sys.Fs.read("${args[3]}/map/${one.name}") ?? [], std.sys.Fs.read("${own_args[3]}/map/${one.name}") ?? []) { others.push(one.name.clone()) } }
-    for one in written { lines.push("written: ${one.name}") }
-    lines.push("written, and not the installed game's piece, of ${written.len()}|${others.len()}|0|0")
-    if !others.is_empty() { fail content.Failure.invalid("not the installed game's: ${std.text.join(others, " ")}") }
+}
+/// Every file of a folder with the digest of its bytes.
+priv fn told_files(folder: str) -> Vec<str> needs { All } fails { content.Failure } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot list $path") }
+    [("${one.name} ${content.kept.tag(std.hash.blake3(std.sys.Fs.read("$folder/${one.name}") ?? []))}") for one in entries]
 }
 /// The parts of the basis that may come from a piece, each by the digest of its bytes.
 priv fn parts_of(basis: map.world.Basis) -> Vec<(str, [u8; 32])> {

@@ -4,7 +4,7 @@ compare = "the comparisons of C1, C3, M1 and M11 (their own toml), ours twice in
 again = "parity_content again GAME USER CACHE OUT: every kept piece decoded and written once more, the same bytes"
 timed = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust program of M1 (`opening GAME USER CACHE OUT`), in turn"
 wrong = "python blood/apps/parity/content/wrong.py TREE"
-note = "What the installed game's files give is kept in the app's cache folder between starts. With each piece lies what its reader asked for: files, folders listed, words of the game's program. Nothing made from a file that a recording carries is ever written, unless every file and folder that the piece rests on is the same in the installed game (decision 7; the lead, 2026-12-25, 19:38). `Layers.kept` and `Layers.kept_after` say how."
+note = "What the installed game's files give is kept in the app's cache folder between starts. With each piece lies what its reader asked for: files, folders listed, words of the game's program. Nothing made from a file that a recording carries is ever written, unless every file and folder that the piece rests on is the same in the installed game (decision 7; the lead, 2026-12-25, 19:38). `Layers.kept` and `Layers.kept_after` say how. What a reader makes of many files lies there file by file (`Layers.shelf`, `part`, `parts`): one that is another costs itself alone, in a recording and after an update of the game."
 
 # Every reuse between two starts that the Rust app has, and ours.
 [[reuse]]
@@ -15,16 +15,16 @@ rust = "the tables of the installed program (executable.with_installed_tables)"
 ours = "`layers/words-*.bin`"
 [[reuse]]
 rust = "windows for each size, their definitions in memory"
-ours = "the piece `windows` for every size; another size lays the same windows out anew and reads no file"
+ours = "the parts `windows-files`, one for each file, laid out for the size that is asked for; another size later lays the same windows out anew and reads no file"
 [[reuse]]
 rust = "sprites, lazy sprites, objects beside the models"
-ours = "the piece `sprites`, shared by the map and the game's own windows"
+ours = "the parts `sprites-files`, one for each file, shared by the map and the game's own windows"
 [[reuse]]
 rust = "localisation; names of keys; descriptors of models; regions, borders, geometry; states; movement; marks of the map's pictures; shader files"
-ours = "the pieces `texts`, `names`, `models`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
+ours = "the parts `texts-files`, `objects-files`, `assets-files`, `character-names-files`, `effect-names-files`, `trigger-names-files`; the pieces `names`, `regions`, `provinces`, `states`, `movement`, `terrain-marks`, `shader-*`"
 [[reuse]]
 rust = "the same for a recording that carries its files (`map-cache/stacks/STACK/recorded`), whatever is installed today; campaigns with other versions of a mod keep their own"
-ours = "NOT kept, on purpose (decision 7): such a recording takes from the shelf the installed game's pieces whose files it has as well, and makes the others anew in memory at every opening"
+ours = "NOT kept, on purpose (decision 7): such a recording takes from the shelf the installed game's pieces and parts whose files it has as well, and makes the others anew in memory at every opening. Of the readers of many files that is one part for each file that is another"
 [[reuse]]
 rust = "events, division names, scripted localisation, decisions, ideas, traits, tactics, projects, operations, raids, units, equipment graphics, intel and snow cells, railways, asset pictures"
 ours = "nobody reads these at an opening yet: whoever ports the reader puts `layers.kept` around it"

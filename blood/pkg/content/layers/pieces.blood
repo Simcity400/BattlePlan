@@ -41,6 +41,14 @@ priv fn Waiting.where_all(move one: Waiting, may: (Answered) -> bool) -> Option<
     if one.leaves.is_empty() { .None } else { .Some(one) }
 }
 priv fn Waiting.any_answer(one: Waiting, is_so: (Answered) -> bool) -> bool { one.rests.any({ row => is_so(row) }) || one.leaves.any({ leaf => leaf.rests.any({ row => is_so(row) }) }) }
+/// Has a file written later. One that was to come to the same place, because somebody read the same twice, says the same.
+fn Mount.wait(mount: Mount, move one: Waiting) {
+    let own: Vec<Waiting> = [one]
+    mount.pieces.held.with { mut held =>
+        held.waiting.retain { other => other.path != own[0].path }
+        for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
+    }
+}
 fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }) } }
 fn Pieces.close(move pieces: Pieces) {
     let Pieces { held } = move pieces
@@ -112,7 +120,7 @@ pub fn Layers.kept_after<T: content.kept.Keep>(layers: Layers, name: str, form: 
         if layers.mount.carries_files() && rests.any({ row => answering.is_own(row.asked) }) { return value }
     }
     let file = piece_bytes(before, rows, words, notes, value)
-    layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), key, file: std.mem.replace(mut file, []), rests: rests.clone(), leaves: [] }) }
+    layers.mount.wait(Waiting { path, key, file, rests, leaves: [] })
     value
 }
 priv fn piece_bytes<T: content.kept.Keep>(before: [u8; 32], rows: Vec<Answered>, words: Vec<u32>, notes: Notes, value: T) -> Vec<u8> {
@@ -136,9 +144,11 @@ pub fn kept_again<T: content.kept.Keep>(file: [u8]) -> Vec<u8> fails { std.Malfo
     piece_bytes(before, rows, words, notes, value)
 }
 /// Whether two files hold the same piece: what lies beside it may tell of the same files by their bytes in one and by their dates in the other.
-pub fn is_same_piece(a: [u8], b: [u8]) -> bool {
+pub fn is_same_piece(a: [u8], b: [u8]) -> bool { a.len() > content.kept.HEAD && b.len() > content.kept.HEAD && a[8..40] == b[8..40] && says_the_same(a, b) }
+/// The same for pieces of two stacks of mods, whose keys differ.
+pub fn says_the_same(a: [u8], b: [u8]) -> bool {
     let (.Ok(one), .Ok(other)) = (try content_of(a), try content_of(b)) else { return false }
-    a[8..40] == b[8..40] && a[one..] == b[other..]
+    a[one..] == b[other..]
 }
 priv fn content_of(file: [u8]) -> u64 fails { std.Malformed } {
     let at = content.kept.HEAD
