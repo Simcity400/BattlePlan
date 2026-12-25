@@ -30,6 +30,8 @@ pub linear struct LiveMap {
     /// The control that has the keyboard, all where it can stop, and whether it was led there by keys.
     focus: map.windows.land_combat.host.Focus
     stops: Vec<map.windows.land_combat.host.Stop> = []
+    /// The panes, from the lowest up, that `stops` holds for.
+    stops_order: Vec<map.windows.land_combat.host.Pane> = []
     has_ring: bool = false
     pressed_keys: Vec<(map.windows.land_combat.host.FocusTarget, bool)> = []
     /// Where the map lies in the window, in points, and how it was drawn last.
@@ -68,6 +70,11 @@ pub linear struct LiveMap {
     recent: map.counters.base.RecentSounds
     voice: map.counters.base.VoiceGate
     sounds: Vec<Heard> = []
+    /// Where the camera stood in the turn before, if the user has put it there, and which place the app was told last.
+    resting: Option<settings.map.Place> = .None
+    placed: Option<settings.map.Place> = .None
+    /// The hour jumped since somebody last heard the map.
+    has_jumped: bool = false
     /// When its first picture was whole, and whether it is.
     revealed: Option<f64> = .None
     is_whole: bool = false
@@ -146,7 +153,7 @@ pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.
     match (try map.view.steering.CameraLaw.of(basis)) { .Ok(law) => eye.law.push(law), .Err(_) => {} }
     let live = LiveMap {
         view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, number: std.perf.now_ns(), eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture: begins.capture, counts
-        picks: PickRoom.new(), reads: map.view.OwnReads.nothing(), recent: map.counters.base.RecentSounds.new(), voice: map.counters.base.VoiceGate.new()
+        resting: begins.kept.place, placed: begins.kept.place, picks: PickRoom.new(), reads: map.view.OwnReads.nothing(), recent: map.counters.base.RecentSounds.new(), voice: map.counters.base.VoiceGate.new()
     }
     live.view_.push_linear(move view_)
     live.over.push_linear(Overlay.new())
@@ -207,9 +214,14 @@ pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.acc
             own.has_ring = true
             true
         }
-        .Click => {
-            if stop.is_unavailable() { return false }
-            own.pressed_keys.push((stop.target.clone(), false))
+        .Click | .ShowContextMenu => {
+            let (target, is_grey) = (stop.target.clone(), stop.is_unavailable())
+            own.focus.set(.Some(target.clone()))
+            if is_grey {
+                own.has_ring = true
+                return true
+            }
+            own.pressed_keys.push((target, action is .ShowContextMenu))
             own.is_restless = true
             true
         }
@@ -223,6 +235,8 @@ pub fn LiveMap.place(mut own: LiveMap, place: settings.map.Place) {
 }
 /// Glides to a province, also to the one that was asked for last (`app map --frame`). Whether there is one: `basis.box_of(province) is .Some(_)`. Free.
 pub fn LiveMap.look_at(mut own: LiveMap, province: u32) {
+    // The controls do nothing for a province that they were told last, so that one is forgotten first.
+    own.over[0].controls.show_province(.None)
     own.over[0].controls.show_province(.Some(province))
     own.is_restless = true
 }
@@ -283,7 +297,7 @@ pub fn LiveMap.paint(own: LiveMap, given: map.view.MapGiven, card: wgpu.Card, mu
 /// Nothing is there most of the time: 0.1 us. The card for walking 20 us, the list 0.2 ms, each time that it is drawn.
 pub fn LiveMap.paint_over(mut own: LiveMap, mut s: ui.controls.Sketch, area: draw.marks.Rect, look: ui.controls.Look, mut letters: draw.shapes.Letters, seconds: f64) needs { glyph.shape.HarfBuzz, sys.maths.C } {
     let over = own.over_now(area, seconds)
-    let held = OverPointer { at: own.ear.at }
+    let held = OverPointer { at: own.ear.at, points: own.ui_scale / own.scale }
     own.limits.paint(mut s, over, area, look, mut letters, held)
 }
 /// The frame was sent, or never reached the card: then the next picture brings everything.

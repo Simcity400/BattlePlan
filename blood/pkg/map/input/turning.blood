@@ -54,8 +54,13 @@ fn in_area(at: draw.marks.Point, area: draw.marks.Rect) -> [f32; 2] { [at.x - ar
 
 /// A key that went down while the map has the keyboard.
 fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.Mods, repeat: bool) -> bool {
-    if key is .Escape { return own.escape() }
-    if own.over[0].controls.is_typing() {
+    let is_typing = own.over[0].controls.is_typing()
+    if key is .Escape {
+        // With the keyboard on a control it leaves that one alone, and closes the pane that it lies in.
+        if !own.steering.is_captured() && (is_typing || own.focus.focused() is .Some(_)) && own.take_focus_key(.Escape) { return true }
+        return own.escape()
+    }
+    if is_typing {
         let edit: Option<map.windows.controls.EditKey> = match key {
             .Backspace => .Some(.Backspace)
             .Delete => .Some(.Delete)
@@ -71,24 +76,77 @@ fn LiveMap.take_key(mut own: LiveMap, key: window.input.Key, mods: window.input.
         }
     }
     if own.focus.focused() is .Some(_) && !own.eye.is_free() {
-        let step: Option<map.windows.land_combat.host.FocusKey> = match key {
-            .Right | .Down => .Some(.Next)
-            .Left | .Up => .Some(.Previous)
-            .Home => .Some(.First)
-            .End => .Some(.Last)
-            .Enter | .Space => .Some(if mods.shift { .Secondary } else { .Activate })
-            _ => .None
+        let step: Option<map.windows.land_combat.host.FocusKey> = if mods.ctrl || mods.alt { .None } else if mods.shift { if key is .F10 { .Some(.Secondary) } else { .None } } else {
+            match key {
+                .Right | .Down => .Some(.Next)
+                .Left | .Up => .Some(.Previous)
+                .Home => .Some(.First)
+                .End => .Some(.Last)
+                .Enter | .Space => .Some(.Activate)
+                _ => .None
+            }
         }
         if step is .Some(one) && own.take_focus_key(one) { return true }
     }
+    let down = map.input.heard.KeyDown { key: map.input.steer.key_of(key, false), mods, repeat }
+    // The keys that the game's file gives to the question and to the open search.
+    if !repeat && own.reaches() && !own.moves_with(down) && chord_of(down) is .Some(chord) && (own.over[0].question.key(chord) || own.over[0].controls.key(chord)) {
+        own.is_restless = true
+        return true
+    }
+    // A letter goes into the field and is nobody's shortcut.
+    if is_typing { return !mods.ctrl && !mods.alt && down.key is .Char(_) }
     own.ear.key(key, mods, repeat)
-    let down = own.ear.keys[own.ear.keys.len() - 1]
     own.means_something(down)
 }
+/// A key as the game's files write it. None: they have no word for it.
+fn chord_of(down: map.input.heard.KeyDown) -> Option<map.windows.controls.KeyChord> {
+    let word: str = match down.key {
+        .Char(letter) => if letter == ' ' { "space" } else {
+            let own = ""
+            std.text.push_scalar(mut own, letter)
+            own
+        }
+        .F(number) => "f$number"
+        .Escape => "escape"
+        .Up => "up"
+        .Down => "down"
+        .Left => "left"
+        .Right => "right"
+        .Home => "home"
+        .End => "end"
+        .Insert => "insert"
+        .Delete => "delete"
+        .Enter => "enter"
+        .Tab => "tab"
+        .Backspace => "backspace"
+        .NumPlus => "+"
+        .NumMinus => "-"
+        .Menu => "menu"
+        _ => return .None
+    }
+    .Some(map.windows.controls.KeyChord { ctrl: down.mods.ctrl, shift: down.mods.shift, alt: down.mods.alt, key: word })
+}
+priv const WALKING: [settings.keys.Action; 9] = [.WalkForward, .WalkBack, .WalkLeft, .WalkRight, .WalkJump, .WalkGrow, .WalkShrink, .WalkResetSize, .WalkPerson]
+priv const FLYING_FREE: [settings.keys.Action; 8] = [.WalkForward, .WalkBack, .WalkLeft, .WalkRight, .WalkJump, .FlyThrottleUp, .FlyThrottleDown, .WalkResetSize]
+priv const FLYING: [settings.keys.Action; 8] = [.FlyThrottleUp, .FlyThrottleDown, .FlyTurnLeft, .FlyTurnRight, .FlyClimb, .FlyDive, .FlyFreeLook, .FlyView]
+/// Whether whoever walks or flies moves with that key, so that it presses no button.
+fn LiveMap.moves_with(own: LiveMap, down: map.input.heard.KeyDown) -> bool {
+    if !own.eye.is_free() || own.keymap.is_empty() { return false }
+    if own.eye.mode == .Walk { return is_among(own.keymap[0], WALKING, down.key) }
+    if own.eye.flying.moves() { is_among(own.keymap[0], FLYING, down.key) } else { is_among(own.keymap[0], FLYING_FREE, down.key) }
+}
+fn is_among(keys: settings.keys.Keymap, actions: [settings.keys.Action], key: settings.keys.Key) -> bool {
+    for action in actions { for chord in keys.chords(action) { if chord.key == key { return true } } }
+    false
+}
+/// Whether pointer and keys reach the interface: not where there is none, nor while whoever walks or flies looks around with the pointer.
+fn LiveMap.reaches(own: LiveMap) -> bool { !(own.at is .Film(_)) && (!own.eye.is_free() || (own.eye.has_overlays && !own.steering.is_captured())) }
 /// Whether the map does something on that key. Its shortcuts are those of the settings, which knows them all; the app asks so that its own shortcuts stay behind the map's.
 fn LiveMap.means_something(own: LiveMap, down: map.input.heard.KeyDown) -> bool {
-    if own.eye.is_free() { return true }
+    if own.eye.is_free() && (own.steering.is_captured() || own.moves_with(down)) { return true }
     if own.keymap.is_empty() { return false }
+    if own.eye.is_free() && !own.eye.has_overlays { return down.means(own.keymap[0], .CameraNext) }
     for action in [settings.keys.Action.PanUp, .PanDown, .PanLeft, .PanRight, .ZoomIn, .ZoomOut, .Find, .Minimap, .AllModes, .DayNight, .PlayerCounters, .CounterColours, .AlliedPlans, .Fog, .Radar] { if down.means(own.keymap[0], action) { return true } }
     for slot in 1u8..settings.keys.MAP_SLOTS + 1 { if down.means(own.keymap[0], .Slot(slot)) { return true } }
     down.means(own.keymap[0], .CameraNext)
@@ -145,18 +203,24 @@ fn LiveMap.take_typed(mut own: LiveMap, event: window.input.Event) -> bool {
 }
 /// The keyboard goes through the controls. What it presses is carried out with the next picture.
 fn LiveMap.take_focus_key(mut own: LiveMap, key: map.windows.land_combat.host.FocusKey) -> bool {
-    if own.focus.focused() is .None && key is .Tab | .BackTab {
-        own.focus.enter(own.stops, key is .BackTab)
+    let is_typing = own.over[0].controls.is_typing()
+    let field = map.windows.land_combat.host.FocusTarget.Control(map.windows.controls.Control.Find(.Field).key())
+    // Whoever types has the keyboard in the field, also when the pointer has put it there.
+    if own.focus.focused() is .None && is_typing { own.focus.set(.Some(field.clone())) }
+    if own.focus.focused() is .None && key is .BackTab {
+        own.focus.enter(own.stops, true)
         own.has_ring = own.focus.focused() is .Some(_)
         return own.has_ring
     }
     let answer = own.focus.key(own.stops, key)
+    if is_typing && own.focus.focused() != .Some(field) { own.over[0].controls.focus_field(false, own.seconds.to_f32()) }
     if answer.is_taken { own.has_ring = own.focus.focused() is .Some(_) }
     match answer.act {
         .None => {}
         .Some(.Press { target, secondary }) => own.pressed_keys.push((target.clone(), secondary))
         .Some(.Close(pane)) => if pane is .Window { own.over[0].window.close() } else { own.over[0].controls.close(pane) }
     }
+    if answer.act is .Some(_) { own.is_restless = true }
     answer.is_taken
 }
 
@@ -176,6 +240,10 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     let is_film = now.at is .Film(_)
     let extent = map.gui.sprites.extent_of(now.size, own.ui_scale)
     own.steering.begin(now.seconds, now.is_led && !own.over[0].controls.is_typing())
+    if !is_film {
+        own.change_camera()
+        own.tell_modes(given)
+    }
     let changed = !is_film && own.carry_out(given, source, now, extent)
     own.move_eye(given, source, now, wants.keymap)
     let camera = own.eye.look(given.world.basis(), wants.keymap, own.steering, own.hand(now, [], [], []), own.body(given)) ?? own.view_[0].camera
@@ -187,7 +255,6 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     own.limits.counter = under.counter
     own.limits.province = under.province
     own.limits.raid = under.raid
-    own.want_pointer(under)
     let provinces: Vec<u32> = if own.selected.outline is .Some(line) { line.provinces.clone() } else { [] }
     let ring_ = own.ring_under(given, under)
     let marked = map.view.Marked {
@@ -215,7 +282,11 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
         wgpu.CardFault { why: fault, lost } => fail wgpu.CardFault { why: fault, lost }
     }
     own.hour_refused = why
+    // Told once, however long the picture then stands: whoever hears the map lets everything end with it.
+    if gone != .Same && is_behind_jump(own.view_[0]) { own.has_jumped = true }
     own.observe(source)
+    own.follow_looker()
+    own.want_pointer(under)
     own.note_reads()
     own.look_for_names(given.world)
     own.look_for_card(given, source, now, extent, under)
@@ -224,6 +295,34 @@ fn LiveMap.turn(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Sou
     if gone == .Same && (changed || is_restless || own.over[0].is_running()) { gone = .Draw }
     if gone != .Same { own.is_new = true }
     gone
+}
+
+fn is_behind_jump(view_: map.view.View) -> bool { view_.is_dragged || view_.went != .On }
+/// The key that goes from the map to walking, to flying and back, whatever else is shown.
+fn LiveMap.change_camera(mut own: LiveMap) {
+    if own.keymap.is_empty() || own.over[0].controls.is_typing() { return }
+    let is_asked = false
+    for down in own.ear.keys { if !down.repeat && down.means(own.keymap[0], .CameraNext) { is_asked = true } }
+    if !is_asked { return }
+    let next: settings.map.CameraMode = match own.eye.mode { .Map => .Walk, .Walk => .Fly, .Fly => .Map }
+    own.choose_camera(next, own.eye.has_overlays)
+}
+/// Tells the app once which modes the settings may offer.
+fn LiveMap.tell_modes(mut own: LiveMap, given: map.view.MapGiven) {
+    if own.choices.has_told_modes || own.view_[0].slot.shown is .None { return }
+    let fills = given.world.fills() catch { _ => return }
+    let choices = map.windows.controls.mode_choices(given.world, fills.modes, own.capture, own.features)
+    own.choices.tell_modes(choices)
+}
+/// What was worked out for somebody who no longer looks is forgotten: a card, and the pointer over the ground.
+fn LiveMap.follow_looker(mut own: LiveMap) {
+    let viewer: Option<u32> = if own.view_[0].slot.shown is .Some(shown) { shown.viewer } else { .None }
+    let who = CardFor { viewer, fog: own.choices.options.fog, style: map.cards.CardStyle { nato: own.choices.is_nato, diagnostics: own.choices.options.report } }
+    own.card.look_as(who)
+    if own.march.who == .Some(who) { return }
+    own.march.who = .Some(who)
+    own.march.made.clear()
+    own.march.asked.clear()
 }
 
 /// Takes over what is another than in the turn before.
@@ -239,7 +338,8 @@ fn LiveMap.follow_wants(mut own: LiveMap, given: map.view.MapGiven, source: map.
     own.seconds = now.seconds
     own.is_reduced = wants.is_reduced
     own.limits.seek = now.sample.generation
-    own.wanted_shape = .Some(map.view.ViewShape.of(now.size, own.choices.options.graphics, own.counts))
+    // A place without room keeps the picture that it had.
+    if now.size[0] > 0 && now.size[1] > 0 { own.wanted_shape = .Some(map.view.ViewShape.of(now.size, own.choices.options.graphics, own.counts)) }
     own.tell_plane(given)
     own.reveal = wants.reveal
     own.limits.is_open = own.limits.is_open && wants.is_noted
@@ -299,6 +399,8 @@ fn LiveMap.hand(own: LiveMap, now: MapNow, lines: [f32], pulls: [([f32; 2], [f32
     EyeHand { size: now.size, pointer: own.free_pointer(now), is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
 }
 fn LiveMap.is_over_window(own: LiveMap, at: [f32; 2]) -> bool {
+    // Without an interface what the last one had lies there no more.
+    if own.eye.is_free() && !own.eye.has_overlays { return false }
     let point = own.to_interface(at)
     if own.over[0].question.contains(point) || own.over[0].window.dragging { return true }
     if own.over[0].window.drawn() is .Some(drawn) && drawn.contains(point) { return true }
@@ -318,16 +420,20 @@ fn LiveMap.move_eye(mut own: LiveMap, given: map.view.MapGiven, source: map.view
     if own.ear.at is .Some(at) && own.is_over_window(at) { pulls.clear() }
     let lines = own.ear.lines.clone()
     let keys = own.ear.keys.clone()
-    let moved = own.steer_by(basis, now, keymap, lines, pulls, keys)
+    let _ = own.steer_by(basis, now, keymap, lines, pulls, keys)
     if own.over[0].controls.is_going() || !own.eye.map.is_empty() {
         let camera_x = if own.eye.map.is_empty() { 0.0f32 } else { own.eye.map[0].center[0] }
         let markers = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history)).land_markers
         let wish = own.over[0].controls.take_wish(given.world, camera_x, { battle => attacker_of(markers, battle) })
         if wish is .Some(there) { own.eye.go_to(there, basis.picked_land()) }
     }
-    // Where it has come to rest is kept.
-    if moved && !own.eye.moving() && own.eye.place() is .Some(place) { own.choices.changes.push(.Place(place)) }
-    if own.eye.is_free() && own.ear.is_down(.Primary) && own.ear.at is .Some(at) && !own.is_over_window(at) { own.steering.capture() }
+    // Where it has come to rest is kept: where it stands in two turns, one after the other.
+    let place = own.eye.place()
+    if place is .Some(there) && place == own.resting && place != own.placed {
+        own.placed = place
+        own.choices.changes.push(.Place(there))
+    }
+    own.resting = place
 }
 fn LiveMap.steer_by(mut own: LiveMap, basis: map.world.Basis, now: MapNow, keymap: settings.keys.Keymap, lines: [f32], pulls: [([f32; 2], [f32; 2])], keys: [map.input.heard.KeyDown]) -> bool needs { sys.maths.C } {
     let hand = EyeHand { size: now.size, pointer: own.free_pointer(now), is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
@@ -479,8 +585,9 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     let basis = given.world.basis()
     let defines = map.gui.sprites.TooltipDefines.read(basis.rules) catch { _ => return }
     let moment = map.hour.Moment.of(source.line, now.sample.hour()) catch { _ => return }
-    let point: Option<[f32; 2]> = if own.ear.at is .Some(at) && !own.steering.is_captured() && !own.eye.is_choosing() { .Some(own.to_interface(at)) } else { .None }
-    let has_card = under.point is .Some(_) && own.has_interface(now) && !own.over[0].painters.is_empty()
+    let has_tips = own.choices.options.graphics.tooltips
+    let point: Option<[f32; 2]> = if own.ear.at is .Some(at) && !own.steering.is_captured() && own.has_interface(now) { .Some(own.to_interface(at)) } else { .None }
+    let has_card = has_tips && under.point is .Some(_) && !own.eye.is_choosing() && own.has_interface(now) && !own.over[0].painters.is_empty()
     let found: Option<CardUnder> = .None
     if has_card && !given.world.parts.sprites.is_empty() {
         let lines: Vec<map.units.TradeLine> = if under.is_ground { own.lines_under(basis.size().x(), now) } else { [] }
@@ -499,7 +606,7 @@ fn LiveMap.look_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map
     if own.card.rect is .Some(rect) { hover = .Some(map.windows.land_combat.host.MapHover { text: own.card.title, later: .Some(own.card.body), rect, province: own.card.province }) }
     let nanoseconds = (now.seconds.max(0.0) * 1000000000.0).to_u64()
     let was = own.limits.tip.clone()
-    let is_shown = own.over[0].window.point(defines, point, hover, nanoseconds)
+    let is_shown = own.over[0].window.point(defines, point, hover, nanoseconds) && has_tips
     own.limits.tip = if is_shown { .Some(own.over[0].window.tip_text().to_owned()) } else { .None }
     own.limits.tip_due = own.over[0].window.next_tip_change(defines, nanoseconds)
     if own.limits.tip != was { own.is_restless = true }
@@ -565,7 +672,10 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     done?
     filled?
     own.is_whole = own.has_all(given)
-    if own.limits.is_wanted { own.limits.lines = own.list_limits(given, source, .None) }
+    if own.limits.is_wanted {
+        own.limits.lines = own.list_limits(given, source, .None)
+        own.tell_state()
+    }
 }
 /// The ground is written down beside it. `given` is that of `now`: the compiler takes a block that changes one thing and reads another for one that may change both.
 fn lay_beside(mut view_: map.view.View, mut over: Overlay, given: map.view.MapGiven, now: LayGiven, source: map.view.Source, card: wgpu.Card, mut ring: wgpu.Ring) -> Result<(), wgpu.CardFault> needs { MapTurning } { try view_.draw(given, source, card, mut ring) { shown, mut glides => over.lay(now, shown, mut glides) } }

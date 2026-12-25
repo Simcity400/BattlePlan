@@ -3,15 +3,15 @@
 namespace map.input.heard
 
 /// As egui has it: what goes farther, in points, or lasts longer, in seconds, is no click.
-priv const CLICK_DISTANCE: f32 = 6.0f32
+pub const CLICK_DISTANCE: f32 = 6.0f32
 priv const CLICK_SECONDS: f64 = 0.8
 
 /// Who has the pointer somewhere.
 @derive(Copy, Eq)
 pub enum PointerHolder { Question, Controls, Window, Counters }
-/// What lies where a change of the pointer was. `is_on_icon`: something of the map is there, if only a mark. `counter`: the first unit of the counter there, and whether its plate is hit.
+/// What lies where a change of the pointer was. `is_on_icon`: something of the map is there, if only a mark. `is_battle`: that is a battle. `counter`: the first unit of the counter there, and whether its plate is hit.
 @derive(Copy, Eq)
-pub struct UnderChange { pub holder: Option<PointerHolder> = .None, pub is_on_icon: bool = false, pub counter: Option<(map.base.Unit, bool)> = .None }
+pub struct UnderChange { pub holder: Option<PointerHolder> = .None, pub is_on_icon: bool = false, pub is_battle: bool = false, pub counter: Option<(map.base.Unit, bool)> = .None }
 
 @derive(Copy)
 priv struct PressedOn { on: Option<PointerHolder>, from: [f32; 2], since: f64, is_far: bool }
@@ -34,6 +34,8 @@ pub fn Presses.box(own: Presses, scale: f32) -> Option<([f32; 2], [f32; 2])> {
 }
 /// Whether the button went down where a box may begin.
 pub fn Presses.may_box(own: Presses) -> bool { own.box is .Some(_) }
+/// Whether the button is held down and the pointer has gone too far for a click, beside controls and windows.
+pub fn Presses.is_pulled(own: Presses) -> bool { own.on is .Some(pressed) && pressed.is_far && pressed.on is .None | .Some(.Counters) }
 priv fn in_pixels(at: [f32; 2], scale: f32) -> [f32; 2] { [at[0] * scale, at[1] * scale] }
 
 /// `under`: one for each change. `takes_boxes`: the map's own camera looks and nobody chooses a place. `is_held`: the button is down behind the last change.

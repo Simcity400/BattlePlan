@@ -91,6 +91,12 @@ fn MapChoices.observe(mut own: MapChoices, slot: u32, tag: str, microseconds: u6
 }
 fn MapChoices.tell_options(mut own: MapChoices) {
     let told = if own.given.is_empty() { settings.map.ViewerOptions.new() } else { own.given[0].clone() }
+    // The app may not have heard yet of a country that was clicked just before.
+    if country_of(told) != own.options.country {
+        let (country, slot): (Option<str>, Option<u32>) = match own.options.country { .Recorded => (.None, .None), .Tag(tag) => (.Some(tag.clone()), .None), .Slot { slot: number, tag } => (.Some(tag.clone()), .Some(number)) }
+        told.country = country
+        told.country_slot = slot
+    }
     told.map_mode = if own.options.mode.is(.Default) { .None } else { .Some(own.options.mode.token()) }
     told.map_mode_slots = own.slots.clone()
     told.observed = .None

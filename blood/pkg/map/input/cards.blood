@@ -21,12 +21,24 @@ struct CardHeld {
     refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
     /// The one to be read next. One, or none.
     wanted: Vec<CardAsk> = []
+    /// For whom all of it was made.
+    who: Option<CardFor> = .None
 }
+/// Who looks and how a card is written for him. The same thing has another card for somebody else.
+@derive(Copy, Eq)
+struct CardFor { viewer: Option<u32>, fog: bool, style: map.cards.CardStyle }
 /// `still`: how far the still map had come. A card that was made before a small picture of its text was there leaves it out, so it is made again.
 struct CardOf { ask: CardAsk, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp, made: CardMade }
 /// The job that was handed out for one.
 struct CardAsked { ask: CardAsk, at: record.file.RunHour, ticket: u64, still: map.windows.land_combat.host.StillStamp }
 
+/// Forgets what was made and asked for somebody else.
+fn CardHeld.look_as(mut held: CardHeld, who: CardFor) {
+    if held.who == .Some(who) { return }
+    held.who = .Some(who)
+    held.made.clear()
+    held.asked.clear()
+}
 fn CardHeld.show_nothing(mut held: CardHeld) {
     held.rect = .None
     held.province = .None
