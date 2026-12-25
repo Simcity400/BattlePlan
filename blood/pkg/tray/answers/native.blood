@@ -1,0 +1,294 @@
+/// What the recorder of the native Linux game answers. It stands by in a program without a window, so BattlePlan's panel asks at the same pipe as `record ..` does, and is told there what is
+/// new. **None of these words exists on Windows** (`NotStanding`), where the panel is in the recorder's own program.
+///
+/// Each request names the profile that it is for, by the folder of its settings (`"profile"`): one recorder serves a person, and works for one profile (`--data`). One for another profile is
+/// refused with `recorder.busy` before anything is looked at. (`"data"`, a command line's `--data`, is the word of the recorder at the Windows clock.) A panel also names the run of the recorder that it was told of (`"generation"`), because sessions are counted anew in each.
+///
+///     {"command":"record launch","profile":"/home/a/.config/battleplan","args":{"game":"/games/hoi4","user":"/home/a/..","resumes":true,"waits":false}}
+///
+/// | Word | Arguments | Answer |
+/// |---|---|---|
+/// | `record status`, `start`, `stop`, `settings`, `finish` | as on a command line; `start` also `game` and `user` | #1949's fields, and ours beside them |
+/// | `record launch` | `game`, `user`, `resumes`, `waits`: until the game stands | the status |
+/// | `panel follow` | | notes without an end: `generation` in the first, then `snapshot`, `settings`, `recordings`, `flags`, whichever is new, and an empty one each second |
+/// | `panel begin`, `stopTrying`, `stop`, `cancel`, `settings`, `change`, `list`, `finish` | those of `tray.state.Recorder` | what it gives |
+///
+/// A recorder that ends takes nothing new on and says `recorder.leaving`: whoever asked starts another one and asks that.
+namespace tray.answers
+
+pub const LEAVING: str = "recorder.leaving"
+pub const NOT_RUNNING: str = "recorder.notRunning"
+pub const BUSY: str = "recorder.busy"
+pub const FOLLOW: str = "panel follow"
+
+/// Which recorder this is: whose settings it works with, and which run of the program. Another run is another recorder.
+@derive(Eq)
+pub struct Place { pub profile: str, pub generation: str }
+
+/// What came of a wish to record.
+pub enum Begun {
+    /// Nothing yet.
+    Not
+    /// An hour lies in the session.
+    Recording(tray.state.Snapshot)
+    Failed(tray.state.Snapshot)
+    /// The game has ended, and nothing was recorded.
+    Over
+}
+
+/// What a panel in another program was told last, by counts.
+@derive(Copy, Eq)
+pub struct Seen { pub revision: Option<u64> = .None, pub settings: u64 = 0, pub recordings: u64 = 0, pub flags: u64 = 0 }
+/// What is new since then. Each flag comes once.
+pub struct Look { pub told: Seen, pub snapshot: Option<tray.state.Snapshot> = .None, pub has_settings: bool = false, pub has_recordings: bool = false, pub flags: Vec<tray.state.Flag> = [] }
+
+/// What only a recorder does that stands by for a panel in another program. Any task may ask at any time.
+pub shareable service Standing {
+    /// Nothing: this recorder is none of that kind, and nothing else here is asked.
+    fn place() -> Option<Place>
+    /// `waits`: until the game's collector stands or it failed, minutes at the worst. Otherwise that stands in the snapshot.
+    fn launch(wish: tray.state.Launch, waits: bool) fails { tray.state.Fault }
+    /// Records, and launches the game first when it doesn't run.
+    fn start(wish: tray.state.Launch) fails { tray.state.Fault }
+    fn begun() -> Begun
+    /// Ends what is on its way or runs, and waits for how it ended. Nothing: the time was over.
+    fn stop(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault }
+    fn look(told: Seen) -> Look
+    /// A panel is open from here on: names and flags are worked out for it. Answers its number.
+    fn panel_came() -> u64
+    fn panel_went(panel: u64)
+    /// The program ends and takes nothing new on.
+    fn is_leaving() -> bool
+    /// All is saved, and every wait here is over.
+    fn is_over() -> bool
+}
+priv fn not_here() -> tray.state.Fault { tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") } }
+/// The recorder at the Windows clock.
+pub layer NotStanding: Standing {
+    fn place() -> Option<Place> { .None }
+    fn launch(_wish: tray.state.Launch, _waits: bool) fails { tray.state.Fault } { fail not_here() }
+    fn start(_wish: tray.state.Launch) fails { tray.state.Fault } { fail not_here() }
+    fn begun() -> Begun { .Not }
+    fn stop(_discard: bool, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { fail not_here() }
+    fn look(told: Seen) -> Look { Look { told } }
+    fn panel_came() -> u64 { 0 }
+    fn panel_went(_panel: u64) {}
+    fn is_leaving() -> bool { false }
+    fn is_over() -> bool { true }
+}
+/// What answering takes from outside.
+bundle Answering = { tray.state.Recorder, Standing, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+
+/// Without links, for one folder may have two names.
+priv fn resolved(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+priv fn leaving() -> agent.Failure { agent.Failure.busy(LEAVING, "BattlePlan Recorder is quitting, so it starts nothing more.") }
+/// Why this recorder doesn't answer the request at all.
+fn refused_at(request: std.json.Value, own: Place) -> Option<agent.Failure> needs { Standing, std.sys.Fs } {
+    let .Some(asked) = game.json.text_at(request, "profile") else { return .Some(agent.Failure.usage("args.missing", "The request doesn't say which BattlePlan profile it is for.")) }
+    if asked != own.profile && resolved(asked) != resolved(own.profile) {
+        return .Some(agent.Failure.busy(BUSY, "BattlePlan Recorder is working for the BattlePlan profile in ${own.profile}, so nothing was done for the one in $asked.").with_hint("It quits a minute after its last recording is saved and its window is closed.").with_details(game.json.object([("profile", game.json.of_text(own.profile))])))
+    }
+    if game.json.text_at(request, "generation") is .Some(run) && run != own.generation { return .Some(agent.Failure.failed(REFUSED, "BattlePlan Recorder was started again, so nothing was changed.")) }
+    let command = game.json.text_at(request, "command") ?? ""
+    if Standing.is_leaving() && !(command == "record status" || command == "record stop" || command == "panel stop") { return .Some(leaving()) }
+    .None
+}
+/// With the code that it carries, and the class that agents know that code by.
+fn failure_of(fault: tray.state.Fault) -> agent.Failure {
+    let code = fault.code.clone() ?? REFUSED
+    let class: agent.Class = match code { "recorder.nativeLayout" | "recorder.unconfigured" | "recorder.notRunning" => .Unavailable, "recorder.leaving" => .Busy, _ => .Failed }
+    agent.Failure.new(code, class, fault.sentence())
+}
+
+/// The answer to a request for this recorder.
+fn answer_native(request: std.json.Value) -> agent.Reply needs { Answering } {
+    let args = game.json.copy_at(request, "args")
+    match game.json.text_at(request, "command") ?? "" {
+        "record status" => agent.Reply.ok(native_now())
+        "record start" => start_native(args)
+        "record stop" => stop_native(args)
+        "record settings" => match refused_setting(args) { .Some(refused) => agent.Reply.failed(refused.clone()), .None => answer(request, .None) }
+        "record launch" => launch_native(args)
+        "panel begin" => done(try tray.state.Recorder.begin())
+        "panel stopTrying" => done(try tray.state.Recorder.stop_trying())
+        "panel stop" => done(try tray.state.Recorder.stop(game.json.bool_at(args, "discard") ?? false, game.json.u64_at(args, "sessionKey") ?? 0))
+        "panel cancel" => done(try tray.state.Recorder.cancel(game.json.u64_at(args, "prompt") ?? 0))
+        "panel settings" => shown(try tray.state.Recorder.settings())
+        "panel change" => {
+            let patch = tray.state.SettingsPatch.of_json(args) catch { unread => return agent.Reply.failed(agent.Failure.usage("args.invalid", unread.text())) }
+            shown(try tray.state.Recorder.change(patch))
+        }
+        "panel list" => match (try tray.state.Recorder.recordings(game.json.u64_at(args, "visit") ?? 0, game.json.bool_at(args, "isOpen") ?? false)) {
+            .Ok(list) => agent.Reply.ok(game.json.to_value<tray.state.Recordings>(list))
+            .Err(fault) => faulted_panel(fault)
+        }
+        "panel finish" => match (try tray.state.Recorder.finish_waiting(game.json.text_at(args, "session") ?? "", game.json.text_at(args, "campaign") ?? "", game.json.bool_at(args, "discard") ?? false)) {
+            .Ok(by_tag) => agent.Reply.ok(game.json.object([("byTag", of_text(by_tag))]))
+            .Err(fault) => faulted_panel(fault)
+        }
+        _ => answer(request, .None)
+    }
+}
+priv fn faulted_panel(fault: tray.state.Fault) -> agent.Reply { agent.Reply.failed(failure_of(fault).with_details(fault.to_json())) }
+priv fn done(result: Result<(), tray.state.Fault>) -> agent.Reply { match result { .Ok(_) => agent.Reply.ok(game.json.object([])), .Err(fault) => faulted_panel(fault) } }
+priv fn shown(result: Result<tray.state.SettingsView, tray.state.Fault>) -> agent.Reply { match result { .Ok(own) => agent.Reply.ok(own.to_json()), .Err(fault) => faulted_panel(fault) } }
+/// Which game is meant.
+priv fn launch_of(args: std.json.Value) -> tray.state.Launch fails { agent.Failure } {
+    let wish = tray.state.Launch { game: game.json.text_at(args, "game"), user: game.json.text_at(args, "user"), resumes: game.json.bool_at(args, "resumes") ?? false }
+    for (name, folder) in [("game", wish.game.clone()), ("user", wish.user.clone())] {
+        if folder is .Some(own) { if !game.text.is_absolute_path(own) { fail agent.Failure.usage("args.invalid", "$name is a full folder path, not ${game.text.quoted(own)}.") } }
+    }
+    wish
+}
+priv fn launch_native(args: std.json.Value) -> agent.Reply needs { Answering } {
+    let wish = launch_of(args) catch { failure => return agent.Reply.failed(failure.clone()) }
+    match (try Standing.launch(wish, game.json.bool_at(args, "waits") ?? true)) { .Ok(_) => agent.Reply.ok(native_now()), .Err(fault) => agent.Reply.failed(failure_of(fault)) }
+}
+
+/// What this recorder has no use for, by its name, before anything is changed.
+priv fn refused_setting(args: std.json.Value) -> Option<agent.Failure> {
+    for (name, _) in move pairs(args, "set") {
+        let why: str = match name {
+            "saveFolder" | "gameUserFolder" => "$name is chosen in BattlePlan's own settings on Linux."
+            "startWithWindows" | "startWithBattlePlan" => "$name does nothing on Linux: BattlePlan starts the recorder when it is needed."
+            "showAfterSave" => "$name does nothing on Linux: the recorder's window opens only when somebody opens it."
+            _ => continue
+        }
+        return .Some(agent.Failure.usage("setting.value", why))
+    }
+    .None
+}
+
+/// What #1949 calls the states between the launch and the last file. Nothing while no recording is on its way.
+priv fn native_phase(snapshot: tray.state.Snapshot) -> Option<str> {
+    if snapshot.is_launching { return .Some("starting") }
+    match snapshot.phase { .Connecting | .WaitingForCampaign => .Some("waiting"), .Recording => .Some("recording"), .Saving => .Some("saving"), _ => .None }
+}
+priv fn coverage_of(snapshot: tray.state.Snapshot) -> std.json.Value { game.json.of_text(snapshot.coverage.clone() ?? recorder.session.Coverage.of(.None).text) }
+/// `record status`: `{"recorder":"notRunning"}` while nothing is on its way, for whoever asks doesn't care whether a program stands by. Beside it only what somebody has to do something about.
+/// `last` is the last hour that is written down, not the one that the game is at.
+pub fn native_status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = []
+    if native_phase(snapshot) is .Some(phase) {
+        let recording = game.json.object([
+            ("campaign", of_text(snapshot.campaign)), ("first", time(snapshot.first_hour)), ("last", time(snapshot.recorded_hour)), ("missedHours", game.json.of_u64(snapshot.missed_hours ?? 0)), ("name", of_text(snapshot.name))
+            ("session", of_text(snapshot.session)), ("spoolBytes", of_count(snapshot.spool_bytes)), ("state", game.json.of_text(phase)), ("stopping", game.json.of_bool(snapshot.is_stopping))
+        ])
+        members = [
+            ("recorder", game.json.of_text("running")), ("phase", game.json.of_text(phase)), ("campaign", of_text(snapshot.campaign)), ("coverage", coverage_of(snapshot)), ("recording", move recording)
+            ("waiting", waited_rows(around.waiting)), ("settings", settings_of(around))
+        ]
+    } else {
+        members.push(("recorder", game.json.of_text("notRunning")))
+        if !around.waiting.is_empty() { members.push(("waiting", waited_rows(around.waiting))) }
+    }
+    if snapshot.problem is .Some(problem) {
+        let own: Vec<(str, std.json.Value)> = [("details", of_text(problem.details)), ("reason", of_text(problem.reason)), ("title", game.json.of_text(problem.title))]
+        if problem.code is .Some(code) { own.push(("code", game.json.of_text(code))) }
+        members.push(("problem", game.json.object(move own)))
+    }
+    if snapshot.build_warning is .Some(warning) { members.push(("buildWarning", game.json.of_text(warning))) }
+    game.json.object(move members)
+}
+priv fn native_now() -> std.json.Value needs { tray.state.Recorder } { native_status(tray.state.Recorder.snapshot(), around()) }
+
+/// Something else came of it. The code of what failed, if it has one.
+priv fn refused_native(action: str, snapshot: tray.state.Snapshot) -> agent.Reply needs { tray.state.Recorder } {
+    let words = "BattlePlan Recorder didn't $action."
+    let code: Option<str> = .None
+    if snapshot.problem is .Some(problem) {
+        code = problem.code.clone()
+        words.push(" ${problem.title}: ${problem.reason.clone() ?? problem.details.clone() ?? "no reason given"}")
+    }
+    let class = failure_of(tray.state.Fault { cause: .Unknown, code: code.clone() }).class
+    agent.Reply.failed(agent.Failure.new(code ?? REFUSED, class, words).with_details(native_status(snapshot, around())))
+}
+priv const LOOK_FOR_HOUR: i64 = 50
+/// One time for the launch and for the first hour together.
+priv fn start_native(args: std.json.Value) -> agent.Reply needs { Answering } {
+    let until = std.sys.Clock.now().saturating_add(limit_of(args, 120.0))
+    let wish = launch_of(args) catch { failure => return agent.Reply.failed(failure.clone()) }
+    if (try Standing.start(wish)) is .Err(fault) { return agent.Reply.failed(failure_of(fault)) }
+    loop {
+        match Standing.begun() {
+            .Recording(snapshot) => {
+                let reply = agent.Reply.ok(native_status(snapshot, around()))
+                return if snapshot.build_warning is .Some(warning) { reply.warn("game.unrecognisedBuild", warning) } else { reply }
+            }
+            .Failed(snapshot) => return refused_native("start recording", snapshot)
+            .Over => return agent.Reply.failed(agent.Failure.failed(REFUSED, "The native recorder closed before the request completed."))
+            .Not => ()
+        }
+        if Standing.is_leaving() { return agent.Reply.failed(leaving()) }
+        if std.sys.Clock.now() >= until { return agent.Reply.failed(agent.Failure.timeout("The native recorder is still starting. Load a campaign and use record status to check progress.").with_details(native_now())) }
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_FOR_HOUR))
+    }
+}
+priv fn stop_native(args: std.json.Value) -> agent.Reply needs { Answering } {
+    let discard = game.json.bool_at(args, "discard") ?? false
+    let ended = Standing.stop(discard, limit_of(args, 60.0)) catch { fault => return agent.Reply.failed(failure_of(fault)) }
+    let .Some(now) = ended else { return agent.Reply.failed(agent.Failure.timeout("The native recorder is still stopping. Check record status for progress.").with_details(native_now())) }
+    let has_failed = if now.problem is .Some(problem) { problem.is_failure() } else { false }
+    if now.phase is .Unsaved || has_failed { return refused_native(if discard { "discard the recording" } else { "save the recording" }, now) }
+    // Without a campaign there was nothing to save.
+    let phase = match now.phase { .Saved => "saved", .Discarded => "discarded", _ => if discard { "discarded" } else { "stopped" } }
+    if discard != (phase == "discarded") { return agent.Reply.failed(agent.Failure.failed(REFUSED, "The recorder had already started saving.").with_details(native_now())) }
+    agent.Reply.ok(game.json.object([
+        ("recorder", game.json.of_text("notRunning")), ("phase", game.json.of_text(phase)), ("discarded", game.json.of_bool(discard)), ("missedHours", game.json.of_u64(now.missed_hours ?? 0)), ("coverage", coverage_of(now))
+        ("waiting", waited_rows(tray.state.Recorder.waiting()))
+    ]))
+}
+
+/// How often it is looked whether something is new for a panel, and after how many looks it hears that we are there still. It shows by that that it is there itself, too.
+priv const LOOK_FOR_NEWS: i64 = 100
+priv const LOOKS_A_SIGN: u64 = 10
+/// Tells a panel what is new for as long as it listens. It counts as somebody who asks, so the recorder stays.
+priv fn follow(stream: agent.channel.Stream, own: Place) needs { Standing, agent.channel.System, std.sys.Net, std.tasks.Tasks } {
+    let panel = Standing.panel_came()
+    let (told, quiet, is_first): (Seen, u64, bool) = (Seen {}, 0, true)
+    loop {
+        let is_last = Standing.is_over()
+        let look = Standing.look(told)
+        told = look.told
+        let members = news_of(look)
+        if is_first { members.push(("generation", game.json.of_text(own.generation))) }
+        is_first = false
+        quiet = if members.is_empty() { quiet + 1 } else { 0 }
+        if !members.is_empty() || quiet >= LOOKS_A_SIGN {
+            quiet = 0
+            if (try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object(move members))]))).is_err() { break }
+        }
+        if is_last { break }
+        let _ = try std.tasks.sleep(std.time.millis(LOOK_FOR_NEWS))
+    }
+    Standing.panel_went(panel)
+}
+fn news_of(look: Look) -> Vec<(str, std.json.Value)> {
+    let members: Vec<(str, std.json.Value)> = []
+    if look.snapshot is .Some(snapshot) { members.push(("snapshot", snapshot.to_json())) }
+    if look.has_settings { members.push(("settings", game.json.of_bool(true))) }
+    if look.has_recordings { members.push(("recordings", game.json.of_bool(true))) }
+    if !look.flags.is_empty() { members.push(("flags", game.json.list([flag_json(flag) for flag in look.flags]))) }
+    members
+}
+priv fn flag_json(flag: tray.state.Flag) -> std.json.Value {
+    game.json.object([("height", game.json.of_u64(flag.height.to_u64())), ("pixels", game.json.of_text(std.enc.base64_str(flag.pixels, .Standard))), ("width", game.json.of_u64(flag.width.to_u64()))])
+}
+
+/// One note of `panel follow`, for the panel.
+pub struct Heard { pub generation: Option<str> = .None, pub snapshot: Option<tray.state.Snapshot> = .None, pub has_settings: bool = false, pub has_recordings: bool = false, pub flags: Vec<tray.state.Flag> = [] }
+pub fn Heard.read(note: std.json.Value) -> Heard fails { game.json.Unread } {
+    let heard = Heard { generation: game.json.text_at(note, "generation"), has_settings: game.json.bool_at(note, "settings") ?? false, has_recordings: game.json.bool_at(note, "recordings") ?? false }
+    if note.get_view("snapshot") is .Some(own) { heard.snapshot = .Some(tray.state.Snapshot.of_json(own)?) }
+    if note.get_view("flags") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let pixels = std.enc.base64_decode_vec(game.json.text_at(items[i], "pixels") ?? "", .Standard) catch { std.Malformed { .. } => fail game.json.Unread { why: "the pixels of a flag are no base64" } }
+            let (width, height) = (game.json.u64_at(items[i], "width") ?? 0, game.json.u64_at(items[i], "height") ?? 0)
+            if width > 4096 || height > 4096 { fail game.json.Unread { why: "a flag is larger than any" } }
+            let made = tray.state.Flag.of(width.to_u32(), height.to_u32(), move pixels)
+            let .Some(flag) = move made else { fail game.json.Unread { why: "a flag has not as many pixels as its size says" } }
+            heard.flags.push(move flag)
+        }
+    }
+    heard
+}

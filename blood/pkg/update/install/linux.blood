@@ -2,7 +2,7 @@ namespace update.install
 
 priv const DEBIAN_PROGRAM: str = "/usr/lib/battleplan/battleplan"
 /// What the AppImage's own starter puts into the environment.
-priv const STARTER_VARS: [str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]
+pub const STARTER_VARS: [str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]
 
 /// `image` and `folder` are what an AppImage says of itself.
 pub fn linux_target(image: Option<str>, folder: Option<str>, program: str) -> Target needs { std.os.Libc, std.sys.Fs, sys.errors.Native } {

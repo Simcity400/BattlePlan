@@ -447,6 +447,10 @@ priv fn Page.card(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs {
         p.question(at, mut letters)
     }
     p.close_card(at, open)
+    if model.can.launches && !model.snapshot.is_game_running && model.snapshot.phase is .Saved | .Discarded | .Unsaved {
+        p.y += BODY_GAP
+        p.launch(at, mut letters)
+    }
 }
 /// The button at the right of the card.
 priv fn Page.card_button(mut p: Page, at: At, mut letters: draw.shapes.Letters, action: CardAction, middle: f32) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
@@ -539,11 +543,11 @@ priv fn Page.without_campaign(mut p: Page, at: At, mut letters: draw.shapes.Lett
     if model.snapshot.is_trying || is_idle { height = height.max(at.button_height()) }
     if model.snapshot.is_trying || is_idle { let _ = p.card_button(at, mut letters, if model.snapshot.is_trying { .StopTrying } else { .Record }, top + height / 2.0) }
     p.y = top + height
-    if model.can.launches && !model.snapshot.is_game_running {
+    if model.can.launches && !model.snapshot.is_game_running && !model.snapshot.is_launching {
         p.y += BODY_GAP
         p.launch(at, mut letters)
     }
-    if is_idle { return }
+    if is_idle || model.can == Can.NOTHING { return }
     p.y += BODY_GAP
     if model.settings is .Some(shown) {
         let open = p.group(at, mut letters, "")
@@ -676,6 +680,10 @@ priv fn Page.front(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs 
     }
     p.campaign(at, mut letters, mut is_first)
     p.waiting(at, mut letters, mut is_first)
+    for note in window_notes(model.snapshot, model.can) {
+        p.next(mut is_first)
+        p.paragraph(at, mut letters, note, QUIET)
+    }
     p.undim()
     p.y += BODY_GAP
     if asks_update {

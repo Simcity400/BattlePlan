@@ -1,0 +1,8 @@
+namespace tray.program
+
+test "a recorder under test shares no name with the one of a person" {
+    let (usual, own) = (Identity.of(""), Identity.of("\\\\.\\pipe\\proof-1"))
+    assert usual.instance == record.settings.RECORDER_INSTANCE && usual.class == tray.icon.CLASS && usual.run_value == RUN_VALUE && usual.pipe.is_none()
+    assert own.instance == "${record.settings.RECORDER_INSTANCE}.proof-1" && own.class == "${tray.icon.CLASS}.proof-1" && own.run_value == "$RUN_VALUE proof-1" && own.pipe == .Some("\\\\.\\pipe\\proof-1")
+    assert Identity.of("/tmp/proof-2").mark == "proof-2"
+}

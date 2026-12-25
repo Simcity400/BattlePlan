@@ -32,12 +32,14 @@ priv const ALREADY_RUNS: str = "Hearts of Iron IV is running already. Quit it, t
 struct Launching {
     /// One, or none.
     priv games: Vec<publish.games.Started>
+    /// The player's folder that the game was given.
+    priv user: str
     /// The folder of the session that the collector was given, until it says that this one is over.
     priv session: Option<str>
     /// Why the collector in the game can't record.
     priv refusal: Option<str>
 }
-fn Launching.nothing() -> Launching { Launching { games: Vec.new_linear<publish.games.Started>(), session: .None, refusal: .None } }
+fn Launching.nothing() -> Launching { Launching { games: Vec.new_linear<publish.games.Started>(), user: "", session: .None, refusal: .None } }
 fn Launching.let_go(move launching: Launching) needs { publish.games.Native } {
     let Launching { games, .. } = move launching
     games.drain_with({ move started => started.close() })
@@ -126,6 +128,15 @@ pub fn Control.has_game(control: Control) -> bool needs { publish.games.Native, 
     }
 }
 
+/// The player's folder that this game was given when it was launched here: the mods and the DLC that it plays with are those of that folder, whatever was chosen before or since. Nothing for
+/// any other game. Waits and costs as `has_game`.
+///
+///     let user = control.user_of(found.pid, found.start_time) ?? shared.user
+pub fn Control.user_of(control: Control, pid: u32, start_time: u64) -> Option<str> needs { publish.games.Native, std.sys.Clock } {
+    if !(std.os.target() is .Linux) { return .None }
+    control.launching().with { mut held => if held.has(ProcessOf { pid, start_time }) { .Some(held.user.clone()) } else { .None } }
+}
+
 /// The names of a session's events on Linux begin so: files beside its configuration.
 fn event_files(session: str) -> str { path_in(path_in(session, "bin"), "collector") }
 /// Whether the collector of a session in the native game has let it go.
@@ -155,14 +166,15 @@ priv fn Launching.start(mut launching: Launching, folder: str, user: str, resume
     let library = path_in(game.text.parent_path(program) ?? "", publish.games.LIBRARY)
     let libraries = std.sys.Env.var_strict("LD_LIBRARY_PATH") catch { std.Malformed { .. } => fail .Refused { why: "LD_LIBRARY_PATH is no text, so the game can't be given its own folder in it" } }
     let started = publish.games.Start.of(folder, user, resumes, libraries ?? "").run(library) catch { refused => fail .Refused { why: refused.why.clone() } }
-    launching.keep(move started)?
+    launching.keep(move started, user)?
 }
 /// Takes a game that has just been started, and waits for the first word of its collector: as long as it takes to find its places in the game, and at
 /// most as long as anybody waits for a collector that doesn't get on.
-fn Launching.keep(mut launching: Launching, move started: publish.games.Started) -> publish.games.GameProcess needs { publish.games.Native, std.sys.Clock } fails { Unlaunched } {
+fn Launching.keep(mut launching: Launching, move started: publish.games.Started, user: str) -> publish.games.GameProcess needs { publish.games.Native, std.sys.Clock } fails { Unlaunched } {
     let own = started.game
     let first = started.word(.Some(READY_STALL))
     launching.games.push_linear(move started)
+    launching.user = user.clone()
     let why: Option<str> = match first {
         .Some(.Stands) | .Some(.Over) => .None
         .Some(.Refused { why }) => .Some(why.clone())
@@ -181,6 +193,7 @@ priv fn check_build(folder: str) needs { Looking } fails { Unlaunched } {
     if !publish.games.is_native_game(folder) { fail .Refused { why: "No native hoi4 executable in $folder" } }
     let program = path_in(folder, "hoi4")
     let file = std.sys.Fs.read(program) catch { refused => fail .Refused { why: "$program: ${words_for(program, refused)}" } }
+    if !exe.elf.is_elf(file) { fail .Withheld { why: "$program is not a native Linux ELF executable" } }
     let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, 0) catch { withheld => fail .Withheld { why: "$withheld" } }
     check_places(located) catch { refused => fail .Withheld { why: refused.why.clone() } }
 }
@@ -203,6 +216,13 @@ pub struct Coverage {
     pub text: str
     /// Hours of the game that lie between recorded ones and could not be recorded.
     pub missed_hours: u64
+}
+/// The last word of a session whose collector has let go: with the hours that it lost at the very end, of which no `Progress` tells. Nothing when the session's files are gone. One small
+/// file.
+pub fn Coverage.at_the_end(session: str) -> Option<Coverage> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let status = read_status(path_in(session, "status.json"))
+    if status.is_none() { .None } else { .Some(Coverage.of(status)) }
 }
 /// `status` is what the collector wrote last, `Progress.status`. Before a campaign is recorded it tells what is recorded in general. Memory only,
 /// some microseconds: whoever asks in a frame keeps the answer until the status is another.

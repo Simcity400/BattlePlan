@@ -6,7 +6,8 @@ pub shareable extern service Linux {
 }
 
 priv fn refused(code: i32) -> Broken {
-    let kind: Kind = match code { 2 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
+    // `ECONNREFUSED`: the socket of a program that has gone still lies there, and nobody listens at it.
+    let kind: Kind = match code { 2 | 111 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
     Broken { kind, code: code.to_u32(), why: "${(std.os.Errno { code }).message()} (os error $code)" }
 }
 /// The same for an error that the library has sorted.
@@ -67,6 +68,15 @@ priv fn accept_socket(listener: Listener) -> Stream needs { Callbacks, sys.threa
     }
     fail Broken { kind: .Other, why: "nobody listens" }
 }
+
+/// Which file a socket's name leads to, by its device and number. Nothing for a pipe, or when it has gone.
+fn socket_file(name: str) -> Option<(u64, u64)> needs { std.os.Libc } {
+    if !(std.os.target() is .Linux) { return .None }
+    let .Ok(about) = try std.os.lstat(name) else { return .None }
+    .Some((std.sys.stat_dev(about), std.sys.stat_ino(about)))
+}
+/// Takes the name away with its listener, so that nobody calls one that has ended. Another program may have it by now: that one's stays.
+fn take_name_away(name: str, made: Option<(u64, u64)>) needs { std.os.Libc } { if made.is_some() && socket_file(name) == made { let _ = try std.os.unlink(name) } }
 
 /// A socket that a `Stopper` hangs up, and whether somebody may wait there until the other end has room.
 @derive(Copy)

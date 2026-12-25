@@ -38,6 +38,7 @@ pub struct FlagId { pub number: u64 }
 /// Its pixels: red, green, blue, opacity, a byte each, at most 128 on the longer side. They go to the panel once (`PanelWindow.add_flag`), and
 /// from then on only the number goes around; the Rust app copies them with every snapshot and hashes them in every frame.
 pub struct Flag { pub id: FlagId, pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+pub fn Flag.copied(flag: Flag) -> Flag { Flag { id: flag.id, width: flag.width, height: flag.height, pixels: flag.pixels.clone() } }
 /// Nothing when the pixels are not as many as the size says. As long as it takes to hash them: 43 KB, about 20 us.
 pub fn Flag.of(width: u32, height: u32, move pixels: Vec<u8>) -> Option<Flag> {
     let many = width.to_u64() * height.to_u64()
@@ -88,6 +89,9 @@ pub struct Snapshot {
     /// Only from the recorder of the native Linux game: what of the game it records, in sentences, and how many hours it missed.
     @game.json.Serde(leave_out: true) pub coverage: Option<str> = .None
     @game.json.Serde(rename: "missedHours", leave_out: true) pub missed_hours: Option<u64> = .None
+    /// From there too: the last hour of the campaign that lies in the session, where `hour` is the one that the game is at; and whether the game is being launched.
+    @game.json.Serde(rename: "recordedHour", leave_out: true) pub recorded_hour: Option<i32> = .None
+    @game.json.Serde(rename: "isLaunching", leave_out: true) pub is_launching: bool = false
     pub revision: u64 = 0
 }
 /// Whether a campaign is being recorded and nobody has asked for the end.

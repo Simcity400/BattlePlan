@@ -17,9 +17,28 @@ pub enum Cause {
     Unknown
 }
 
-/// Something that was not done. `details`: what the system or a library says of it, shown only to whoever asks.
+/// Something that was not done. `details`: what the system or a library says of it, shown only to whoever asks. `code`: what agents know it by, where that is not `recorder.refused`; only
+/// the recorder of the native Linux game names one.
 @derive(Eq)
-pub struct Fault { pub cause: Cause, pub details: Option<str> = .None }
+pub struct Fault { pub cause: Cause, pub details: Option<str> = .None, pub code: Option<str> = .None }
+pub fn Fault.with_code(move fault: Fault, code: str) -> Fault { Fault { code: .Some(code.clone()), ..fault } }
+/// In one line, for an agent.
+pub fn Fault.sentence(fault: Fault) -> str {
+    let (reason, details) = (fault.reason() ?? "", fault.details.clone() ?? "")
+    if reason.is_empty() || details.is_empty() { "$reason$details" } else { "$reason $details" }
+}
+/// For a panel in another program than its recorder: the cause as well, on which the way out depends that the panel offers.
+pub fn Fault.to_json(fault: Fault) -> std.json.Value {
+    let (cause, words): (str, str) = match fault.cause { .Missing => ("missing", ""), .Denied => ("denied", ""), .InUse => ("inUse", ""), .NotRecording => ("notRecording", ""), .Gone => ("gone", ""), .Said(words) => ("said", words.clone()), .Unknown => ("unknown", "") }
+    let members: Vec<(str, std.json.Value)> = [("cause", game.json.of_text(cause)), ("words", game.json.of_text(words))]
+    if fault.details is .Some(details) { members.push(("details", game.json.of_text(details))) }
+    if fault.code is .Some(code) { members.push(("code", game.json.of_text(code))) }
+    game.json.object(move members)
+}
+pub fn Fault.of_json(value: std.json.Value) -> Option<Fault> {
+    let cause: Cause = match game.json.text_at(value, "cause")? { "missing" => .Missing, "denied" => .Denied, "inUse" => .InUse, "notRecording" => .NotRecording, "gone" => .Gone, "said" => .Said(game.json.text_at(value, "words") ?? ""), _ => .Unknown }
+    .Some(Fault { cause, details: game.json.text_at(value, "details"), code: game.json.text_at(value, "code") })
+}
 
 /// Out of the words of a refusal. They are the reason if they read as a sentence, else the details (`ui.controls.short_reason`).
 ///
@@ -132,6 +151,8 @@ pub struct Notice {
     pub fix: Option<Fix> = .None
     pub reason: Option<str> = .None
     pub details: Option<str> = .None
+    /// `Fault.code` of what failed.
+    pub code: Option<str> = .None
 }
 pub fn Notice.new(tone: ui.controls.Tone, title: str) -> Notice { Notice { tone, title: title.clone() } }
 fn Notice.failed(title: str) -> Notice { Notice.new(.Error, title) }
@@ -139,7 +160,7 @@ fn Notice.warning(title: str) -> Notice { Notice.new(.Warning, title) }
 /// Details without a letter in them are none.
 fn worth_showing(details: str) -> Option<str> { if game.text.trim(details).is_empty() { .None } else { .Some(details.clone()) } }
 /// The notice for something that failed.
-pub fn Notice.of(title: str, fault: Fault) -> Notice { Notice { reason: fault.reason(), details: worth_showing(fault.details.clone() ?? ""), ..Notice.failed(title) } }
+pub fn Notice.of(title: str, fault: Fault) -> Notice { Notice { reason: fault.reason(), details: worth_showing(fault.details.clone() ?? ""), code: fault.code.clone(), ..Notice.failed(title) } }
 pub fn Notice.is_failure(notice: Notice) -> bool { notice.tone is .Error }
 /// More details, below those that it has.
 fn Notice.add_details(mut notice: Notice, more: str) {
@@ -190,15 +211,16 @@ priv struct NoticeForm {
     @game.json.Serde(leave_out: true) fix: Option<Fix>
     @game.json.Serde(leave_out: true) reason: Option<str>
     @game.json.Serde(leave_out: true) details: Option<str>
+    @game.json.Serde(leave_out: true) code: Option<str>
 }
 impl game.json.Serde for Notice {
     fn read(mut r: game.json.Reader, bytes: [u8]) -> Notice fails { game.json.Unread } {
         let form: NoticeForm = game.json.Serde.read<NoticeForm>(mut r, bytes)?
-        let NoticeForm { tone, title, problem, quantity, fix, reason, details } = move form
-        Notice { tone: tone.tone(), title, problem, quantity, fix, reason, details }
+        let NoticeForm { tone, title, problem, quantity, fix, reason, details, code } = move form
+        Notice { tone: tone.tone(), title, problem, quantity, fix, reason, details, code }
     }
     fn write(x: Notice, mut out: str) {
-        let form = NoticeForm { tone: ToneName.of(x.tone), title: x.title.clone(), problem: x.problem, quantity: x.quantity.clone(), fix: x.fix, reason: x.reason.clone(), details: x.details.clone() }
+        let form = NoticeForm { tone: ToneName.of(x.tone), title: x.title.clone(), problem: x.problem, quantity: x.quantity.clone(), fix: x.fix, reason: x.reason.clone(), details: x.details.clone(), code: x.code.clone() }
         game.json.Serde.write<NoticeForm>(form, mut out)
     }
     fn blank() -> Notice { Notice.new(.Quiet, "") }

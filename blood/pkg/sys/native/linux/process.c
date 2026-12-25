@@ -32,9 +32,15 @@ uint64_t sys_process_processors(void) {
 }
 
 static uint64_t field(const char *text, const char *name) {
+    size_t width = strlen(name);
     for (const char *line = text; line; line = strchr(line, '\n')) {
         line += *line == '\n';
-        if (!strncmp(line, name, strlen(name))) return strtoull(line + strlen(name), NULL, 10) * 1024;
+        if (strncmp(line, name, width)) continue;
+        const char *at = line + width;
+        while (*at == ' ' || *at == '\t') at++;
+        uint64_t kb = 0;
+        while (*at >= '0' && *at <= '9') kb = kb * 10 + (uint64_t)(*at++ - '0');
+        return kb * 1024;
     }
     return 0;
 }

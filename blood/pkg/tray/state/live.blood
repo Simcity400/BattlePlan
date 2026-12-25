@@ -62,6 +62,12 @@ pub fn campaign_of(now: recorder.session.Progress) -> Option<str> {
     if now.loaded is .Some(loaded) { return .Some(loaded.at.campaign.clone()) }
     if now.status is .Some(status) { campaign_in(status) } else { .None }
 }
+/// The last hour of that campaign which the collector has written down.
+pub fn recorded_hour_of(now: recorder.session.Progress) -> Option<i32> {
+    let .Some(status) = now.status else { return .None }
+    if campaign_in(status) != campaign_of(now) { return .None }
+    hour_in(status, "last_hour")
+}
 /// Under which names the flag of that campaign's country is looked for, the best first (`record.derive.names.flag_keys`). Nothing until the collector has told of the player.
 pub fn flag_keys_of(now: recorder.session.Progress) -> Option<Vec<str>> {
     let .Some(status) = now.status else { return .None }

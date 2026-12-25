@@ -9,6 +9,29 @@ test "an errand is told in words and read again" {
     for words in odd { assert (try Errand.read(words)) is .Err(refused) && refused.code == "args.invalid" && refused.kind == .Usage }
 }
 
+test "whose settings a recorder works for stands on its command line" {
+    if !(std.os.target() is .Linux) { return }
+    for begin in [Begin { errand: .Stand }, Begin { errand: .Launch { resumes: true }, data: .Some("/home/a/other") }] { assert Begin.read(begin.args())? == begin }
+    let odd: Vec<Vec<str>> = [["--data"], ["--data", "here"], ["--data", "--launch"], ["--data", "/a", "--data", "/b"]]
+    for words in odd { assert (try Begin.read(words)) is .Err(refused) && refused.kind == .Usage }
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/a")])?) } {
+        let setup = recorder.proton.Setup.new(sys.process.Folders.from_env())
+        assert data_of(setup)? == .None
+        setup.folders = sys.process.Folders.under("/home/a/other", "/home/a/other")
+        assert data_of(setup)? == .Some("/home/a/other") && (Begin { errand: .Stand, data: data_of(setup)? }).folders() == setup.folders
+        setup.folders = sys.process.Folders.under("/home/a/other", "/home/a/local")
+        assert (try data_of(setup)) is .Err(refused) && refused.code == recorder.proton.UNREACHABLE
+    }
+}
+
+test "a word that native recording doesn't know is refused by its name" {
+    assert (try refuse_unknown(["--out", "/r", "--once", "--continue-last-save", "--alloc-fault", "a:1", "--cache-dir", "/c"])).is_ok()
+    let odd: Vec<(Vec<str>, str)> = [(["--out", "/r", "--fast"], "argument --fast"), (["--compression", "9"], "--compression was removed"), (["--capture-mode", "map"], "--capture-mode was removed"), (["--once", "x"], "argument x")]
+    for (words, said) in odd {
+        assert (try refuse_unknown(words)) is .Err(refused) && refused.code == "args.invalid" && refused.why.contains(said)
+    }
+}
+
 test "the folders of a tool are whole, and each is named once" {
     if !(std.os.target() is .Linux) { return }
     assert whole_words("record", ["--out", "run1", "--once", "--user-dir", "/u"], "/h")? == ["--out", "/h/run1", "--once", "--user-dir", "/u"]

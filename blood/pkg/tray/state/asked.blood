@@ -4,6 +4,7 @@ namespace tray.state
 
 const SESSION_ENDED: str = "The session you asked about has already ended, so nothing was changed."
 const SESSION_STOPPING: str = "BattlePlan Recorder is already stopping this session."
+priv const OTHER_STOP: str = "The recorder already received a different stop request."
 const SESSION_SAVING: str = "BattlePlan Recorder had already begun saving this session, so nothing was changed."
 
 struct Prompts { asked: Vec<Prompt> = [], next: u64 = 0 }
@@ -33,9 +34,9 @@ fn Prompts.follow(mut prompts: Prompts, session_key: u64) -> Option<u64> {
     .Some(asked.id)
 }
 
-/// Somebody gave up trying to connect, with this load in the game. `load` is nothing when none was known.
+/// Somebody gave up trying to connect, with this load in the game. `load` is nothing when none was known. `is_for_good`: also another load isn't recorded with this game until somebody asks.
 @derive(Eq)
-pub struct GivenUp { pub load: Option<recorder.session.CampaignLoad> }
+pub struct GivenUp { pub load: Option<recorder.session.CampaignLoad>, pub is_for_good: bool = false }
 
 fn Course.new_session(mut course: Course) {
     course.sessions += 1
@@ -87,6 +88,7 @@ pub fn Course.request(mut course: Course) -> bool {
     if course.is_exiting || (course.is_capturing && !course.shown.is_stopping) { return false }
     course.is_requested = true
     course.given_up = .None
+    course.taken_back = .None
     true
 }
 /// Whether somebody asked for a recording since the last time. What comes of it is told by `may_begin`, `fails` or `idle`, whichever is called next.
@@ -117,6 +119,38 @@ pub fn Course.give_up(mut course: Course, control: recorder.session.Control) nee
     }
     course.publish(before)
 }
+/// Whether a recording is on its way, runs or is being saved: from the launch of the game to the last file.
+pub fn Course.is_active(course: Course) -> bool { course.is_launching || course.is_capturing }
+/// Whether a wish to record may still come to something. Not when the game has left meanwhile and nothing was said of it.
+pub fn Course.is_waited_for(course: Course) -> bool { course.is_active() || course.is_requested || course.is_heard || course.is_game_running }
+/// Ends what is on its way or runs, whichever it is, for the recorder of the native Linux game: also before a campaign is there. The same wish twice is heard once; another one than before is refused.
+pub fn Course.stop_any(mut course: Course, control: recorder.session.Control, discard: bool) needs { std.sys.Clock } fails { Fault } {
+    if !course.is_active() { fail Fault.said("The native recorder is idle.").with_code("recorder.notRunning") }
+    if course.taken_back is .Some(before) { if before == discard { return }; fail Fault.said(OTHER_STOP) }
+    if course.shown.phase is .Recording | .Saving && course.is_capturing {
+        let key = course.shown.session_key ?? 0
+        if course.stopped is .Some((stopped, before)) && stopped == key { if before == discard { return }; fail Fault.said(OTHER_STOP) }
+        // It is being saved already, because the program ends or the game has.
+        if course.shown.phase is .Saving && !discard { return }
+        let _ = course.stop(control, discard, key)?
+        return
+    }
+    let before = course.shown.clone()
+    if course.is_capturing {
+        // What is loaded may have hours in the session that nobody has told of yet.
+        let wish: recorder.session.Stop = if discard && course.shown.campaign is .Some(campaign) { .Discard(campaign.clone()) } else { .Save(.None) }
+        if !control.stop(wish) { fail Fault.said(SESSION_SAVING) }
+        course.is_ending = true
+    }
+    course.taken_back = .Some(discard)
+    course.is_requested = false
+    course.is_heard = false
+    course.given_up = .Some(GivenUp { load: course.loaded.clone(), is_for_good: true })
+    course.is_trying = false
+    course.shown.is_trying = false
+    course.publish(before)
+}
+
 /// The tries go on without a word, or end because nobody wants this campaign.
 pub fn Course.lets_go(mut course: Course) {
     let before = course.shown.clone()

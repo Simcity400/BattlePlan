@@ -54,6 +54,9 @@ pub struct Course {
     sessions: u64 = 0
     /// The end that was asked for last.
     stopped: Option<(u64, bool)> = .None
+    /// The recorder of the native Linux game: the game is being launched, and whether somebody took a recording back before there was a campaign, with or without discarding.
+    is_launching: bool = false
+    taken_back: Option<bool> = .None
     is_panel_open: bool = false
     is_seen: bool = false
     /// By panel: the highest question that somebody saw in it, and how many there were when it closed by itself.
@@ -65,6 +68,7 @@ pub fn Course.snapshot(course: Course) -> view Snapshot from { course } { course
 
 /// After every change: the question that stands, and another revision if anything is another than `before`.
 fn Course.publish(mut course: Course, before: Snapshot) {
+    course.shown.is_launching = course.is_launching
     course.shown.prompt = course.prompts.pending(course.live_session())
     course.shown.revision = before.revision
     if course.shown != before {
@@ -166,6 +170,7 @@ pub fn Course.may_begin(mut course: Course) -> bool {
     course.is_capturing = course.given_up.is_none()
     course.is_requested = false
     course.is_heard = false
+    course.taken_back = .None
     // Whoever gives up from here on is heard, also before `begins`.
     course.is_ending = false
     course.publish(before)
@@ -228,19 +233,39 @@ pub fn Course.recording(mut course: Course, now: recorder.session.Progress, file
     if !course.is_ending && !course.shown.is_stopping && !says_nothing { course.follow(now, file, at) }
     course.publish(before)
 }
-/// What the recorder of the native game tells besides, after `recording`.
-pub fn Course.covers(mut course: Course, own: recorder.session.Coverage) {
+/// What the recorder of the native game tells besides, after `recording`. `recorded`: the last hour that is written down, if that is known now.
+pub fn Course.covers(mut course: Course, own: recorder.session.Coverage, recorded: Option<i32>) {
     let before = course.shown.clone()
     course.shown.coverage = .Some(own.text.clone())
     course.shown.missed_hours = .Some(own.missed_hours)
+    if recorded.is_some() { course.shown.recorded_hour = recorded }
     course.publish(before)
 }
-/// Somebody had the game launched from here. A fault stands until it has been seen, a recording begins or a later launch goes well.
+/// Somebody has the game launched from here. `launched` follows.
+pub fn Course.launches(mut course: Course) {
+    let before = course.shown.clone()
+    course.is_launching = true
+    course.taken_back = .None
+    course.sticky = .None
+    course.shown.problem = .None
+    // The last result has been seen by whoever goes on.
+    if !course.is_capturing {
+        course.is_result = false
+        course.shown = Snapshot { is_automatic: before.is_automatic, folders_unread: before.folders_unread.clone() }
+    }
+    course.publish(before)
+}
+/// What came of a launch. A fault stands until it has been seen, a recording begins or a later launch goes well, and it is the answer for whoever waits for a recording.
 pub fn Course.launched(mut course: Course, fault: Option<Fault>) {
     let before = course.shown.clone()
+    course.is_launching = false
     let is_ours = if course.sticky is .Some(held) { held.title == NOT_LAUNCHED } else { false }
-    if fault is .Some(own) { course.sticky = .Some(Notice.of(NOT_LAUNCHED, own)) } else if is_ours { course.sticky = .None } else { return }
-    course.shown.problem = course.sticky.clone()
+    if fault is .Some(own) {
+        course.is_requested = false
+        course.is_heard = false
+        course.sticky = .Some(Notice.of(NOT_LAUNCHED, own))
+    } else if is_ours { course.sticky = .None }
+    if fault.is_some() || is_ours { course.shown.problem = course.sticky.clone() }
     course.publish(before)
 }
 priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: Option<FileNow>, at: u64) {
@@ -253,7 +278,10 @@ priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: 
             course.shown.phase = .Recording
             course.shown.started_at = .Some(at)
         }
-        if course.shown.campaign != live.campaign { course.shown.flag = course.flags.get_cloned(campaign) }
+        if course.shown.campaign != live.campaign {
+            course.shown.flag = course.flags.get_cloned(campaign)
+            course.shown.recorded_hour = .None
+        }
         course.shown.campaign = .Some(campaign.clone())
         course.shown.name = now.names.get_cloned(campaign)
         course.shown.is_continued = if file is .Some(held) { held.was_there } else { false }
@@ -310,6 +338,12 @@ pub fn Course.ended(mut course: Course, ended: recorder.session.Ended, saved: Op
     course.places = .None
     course.set_aside = []
     course.shown.is_stopping = false
+    // Only a recorder that tells it at all (`covers`).
+    if course.shown.coverage.is_some() && ended.status.is_some() {
+        let last = recorder.session.Coverage.of(ended.status)
+        course.shown.coverage = .Some(last.text.clone())
+        course.shown.missed_hours = .Some(last.missed_hours)
+    }
     match ended.result {
         .Err(failed) => course.failed(failed, ended.started, was_shown)
         .Ok(captured) => if captured.discarded { course.discarded(captured) } else { course.captured(captured, saved) }

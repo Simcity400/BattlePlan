@@ -45,7 +45,7 @@ pub fn args_schema(command: agent.registry.Command) -> std.json.Value {
 pub fn entry(command: agent.registry.Command) -> std.json.Value {
     let row = agent.registry.COMMANDS[command.at]
     let members: Vec<(str, std.json.Value)> = [
-        ("name", game.json.of_text(row.name)), ("summary", game.json.of_text(row.summary)), ("effect", game.json.of_text(row.effect.name())), ("args", args_schema(command)),
+        ("name", game.json.of_text(row.name)), ("summary", game.json.of_text(command.summary())), ("effect", game.json.of_text(row.effect.name())), ("args", args_schema(command)),
         ("positional", game.json.of_texts([arg.key() for arg in row.args if arg.positional].view_of())), ("result", command.result()),
         ("errors", game.json.list([game.json.object([("code", game.json.of_text(one.code)), ("class", game.json.of_text(one.class.name())), ("meaning", game.json.of_text(one.meaning))]) for one in command.known_errors()])),
         ("example", game.json.of_texts(words_of(row.example))), ("unstable", game.json.of_bool(command.unstable())),
@@ -54,7 +54,8 @@ pub fn entry(command: agent.registry.Command) -> std.json.Value {
     if !exclusive.is_empty() { members.push(("exclusive", game.json.list([keys_of(names) for names in exclusive]))) }
     let needed = command.needs_one_of()
     if !needed.is_empty() { members.push(("needsOneOf", keys_of(needed))) }
-    if !row.notes.is_empty() { members.push(("notes", game.json.of_text(row.notes))) }
+    let notes = command.notes()
+    if !notes.is_empty() { members.push(("notes", game.json.of_text(notes))) }
     game.json.object(move members)
 }
 priv fn keys_of(names: [str]) -> std.json.Value { game.json.of_texts([agent.registry.camel(name) for name in names].view_of()) }
@@ -111,9 +112,10 @@ priv fn value_name(arg: agent.registry.Arg) -> str {
 
 pub fn help(command: agent.registry.Command) -> str {
     let row = agent.registry.COMMANDS[command.at]
-    let out = "${usage_line(command)}\n${row.summary}\n${command.effect_line()}\n\n"
+    let out = "${usage_line(command)}\n${command.summary()}\n${command.effect_line()}\n\n"
     for arg in row.args { out.push("  ${padded(shown(arg), 20)} ${arg.help}\n") }
-    if !row.notes.is_empty() { out.push("\n${row.notes}\n") }
+    let notes = command.notes()
+    if !notes.is_empty() { out.push("\n$notes\n") }
     let exits: Vec<str> = ["0 done"]
     let known = command.known_errors()
     for class in agent.CLASSES { if known.any({ one => one.class == class }) { exits.push("${class.exit()} ${class.name()}") } }
@@ -124,7 +126,7 @@ pub fn help(command: agent.registry.Command) -> str {
 pub fn group_help(word: str) -> str {
     let commands = group_commands(word)
     let out = "battleplan-cli $word: ${if commands.is_empty() { "" } else { commands[0].group().title() }}\n\n"
-    for command in commands { out.push("  ${padded(command.name(), 22)} ${agent.registry.COMMANDS[command.at].summary}\n") }
+    for command in commands { out.push("  ${padded(command.name(), 22)} ${command.summary()}\n") }
     out.push("\n`battleplan-cli $word COMMAND --help` explains one; `battleplan-cli $word --help --json` gives them all as JSON.\n")
     out
 }
@@ -137,7 +139,7 @@ pub fn overview() -> str {
     for group in agent.registry.GROUPS {
         out.push("${group.title()}:\n")
         for command in agent.registry.shown_commands() {
-            if command.group() == group { out.push("  ${padded(command.name(), 22)} ${agent.registry.COMMANDS[command.at].summary}\n") }
+            if command.group() == group { out.push("  ${padded(command.name(), 22)} ${command.summary()}\n") }
         }
         out.push("\n")
     }

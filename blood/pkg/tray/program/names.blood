@@ -130,7 +130,7 @@ fn Names.settle(mut names: Names, generation: u64, asked: Vec<Asked>, found: [re
 
 /// Where a flag is looked for: in the content that a session was recorded with, or in the game as it is installed now.
 @derive(Eq)
-enum FlagSource { Session(str), Installed { start: u64, game: str, user: str } }
+enum FlagSource { Session { session: str, game: str, user: str }, Installed { start: u64, game: str, user: str } }
 @derive(Eq)
 struct FlagAsk { source: FlagSource, campaign: str, keys: Vec<str> }
 struct FlagAsks {
@@ -139,6 +139,9 @@ struct FlagAsks {
     priv waits: Option<FlagAsk> = .None
     /// The flag for the campaign that is loaded while nothing is recorded.
     priv installed: Option<(FlagAsk, Option<tray.state.FlagId>)> = .None
+    /// The task holds a helper with the content in which it looked last, and is to let go of it.
+    priv is_held: bool = false
+    priv is_done: bool = false
 }
 /// True: the task has something to do.
 fn FlagAsks.ask(mut flags: FlagAsks, ask: FlagAsk) -> bool {
@@ -149,7 +152,11 @@ fn FlagAsks.ask(mut flags: FlagAsks, ask: FlagAsk) -> bool {
 }
 /// A new recording asks anew.
 fn FlagAsks.begin(mut flags: FlagAsks) { flags.asked = .None }
-fn FlagAsks.next(mut flags: FlagAsks) -> Option<FlagAsk> { std.mem.replace(mut flags.waits, .None) }
+/// Whoever takes one has a helper from then on, which keeps the content of the last question mounted for the next one. The game may leave before that helper is there.
+fn FlagAsks.next(mut flags: FlagAsks) -> Option<FlagAsk> {
+    if flags.waits.is_some() { flags.is_held = true }
+    std.mem.replace(mut flags.waits, .None)
+}
 /// False: another one was asked for meanwhile.
 fn FlagAsks.settle(mut flags: FlagAsks, ask: FlagAsk, found: Option<tray.state.FlagId>) -> bool {
     if flags.asked != .Some(ask.clone()) { return false }
@@ -160,9 +167,22 @@ fn FlagAsks.known(flags: FlagAsks, ask: FlagAsk) -> Option<tray.state.FlagId> {
     let .Some(held) = flags.installed else { return .None }
     if held.0 == ask { held.1 } else { .None }
 }
-/// The picture of a flag, at most 128 pixels on its longer side. The helper mounts the content for it.
+/// No game runs any more, and the next one is another. True: the task has something to let go of.
+fn FlagAsks.end(mut flags: FlagAsks) -> bool {
+    if !flags.is_held || flags.is_done { return false }
+    flags.is_done = true
+    true
+}
+/// Whether the helper goes now.
+fn FlagAsks.lets_go(mut flags: FlagAsks) -> bool {
+    if !flags.is_done { return false }
+    flags.is_done = false
+    flags.is_held = false
+    true
+}
+/// The picture of a flag, at most 128 pixels on its longer side. The helper mounts the content for it, unless it is that of the question before.
 fn picture_of(names: recorder.session.WaitingNames, ask: FlagAsk) -> Option<tray.state.Flag> needs { recorder.session.System } {
-    let from: recorder.session.FlagFrom = match ask.source { .Session(session) => .Session(session.clone()), .Installed { game: own, user, .. } => .Installed { game: own.clone(), user: user.clone() } }
+    let from: recorder.session.FlagFrom = match ask.source { .Session { session, game: own, user } => .Session { session: session.clone(), game: own.clone(), user: user.clone() }, .Installed { start, game: own, user } => .Installed { start, game: own.clone(), user: user.clone() } }
     let found = names.flag(from, ask.keys) catch { refused => {
         std.sys.Stdio.eprintln("The flag of ${ask.campaign} could not be resolved: ${refused.why}")
         return .None
