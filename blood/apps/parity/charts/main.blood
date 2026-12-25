@@ -8,7 +8,9 @@ priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets and draws the views of one part, from number FROM on (TAG: a country, or - for the first one)
 findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
 replies RECORDING HOURS IMAGE OUT PART PARTS FROM\n    writes what each dataset answers at the hours of a file (replies.blood)
-named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)"
+named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)
+views RECORDING HISTORY TAG GAME USER CACHE PART PARTS FROM
+    draws the views of one part with the game's names, from number FROM on (named.blood)"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
@@ -23,6 +25,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
                 }
             } else if args[0] == "named" && args.len() > 8 {
                 named(args[1], args[2], args[3], args[4], content.layers.ResolveOptions { game_dir: args[5].clone(), user_dir: args[6].clone(), cache_dir: args[7].clone() }, args[8..])?
+            } else if args[0] == "views" && args.len() == 10 {
+                drawn_named(args[1], args[2], if args[3] == "-" { "" } else { args[3].clone() }, content.layers.ResolveOptions { game_dir: args[4].clone(), user_dir: args[5].clone(), cache_dir: args[6].clone() }, Share.of(args[7], args[8], args[9])?)?
             } else { fail failed(USAGE) }
         }
     }
@@ -81,7 +85,7 @@ priv fn every(path: str, tag: str, share: Share) needs { record.file.Reading, st
             let number = datasets.len() + at
             if !share.holds(number) { continue }
             say("@$number ${all_views[at].sheet().kind}/${all_views[at].sheet().view}")?
-            for hour in hours { drawn(mut own, line, hour, tag, all_views[at])? }
+            for hour in hours { for told in drawn(mut own, line, hour, tag, all_views[at])? { say(told)? } }
         }
     }
     say("part ${share.part} of ${share.parts}: all asked and drawn")?
@@ -141,7 +145,8 @@ priv fn asked(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.
 }
 
 /// A view with the options it begins with, and then about a country if it can be about one.
-priv fn drawn(mut own: campaign.open.Campaign, line: u64, hour: i32, tag: str, view: views.all.View) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio } fails { Failed } {
+priv fn drawn(mut own: campaign.open.Campaign, line: u64, hour: i32, tag: str, view: views.all.View) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let lines: Vec<str> = []
     let world = views.shared.World.nobody()
     let tables = facts.kit.Tables.none()
     let .At(at) = own.lines[line].place(hour) else { fail failed("hour $hour is not in the recording") }
@@ -162,8 +167,9 @@ priv fn drawn(mut own: campaign.open.Campaign, line: u64, hour: i32, tag: str, v
         own.prepare(needed) catch { why => fail failed(why.text()) }
         let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(line).tenures, at, began: own.began(line), own_hours: record.hour.Held.at(hour) }
         let told = drawn_once(view, options, own, on, line, hour)?
-        say("$hour ${if country.is_empty() { "as it begins" } else { country }}: $told")?
+        lines.push("$hour ${if country.is_empty() { "as it begins" } else { country }}: $told")
     }
+    lines
 }
 priv fn asked_by(view: views.all.View, options: views.shared.Options, own: campaign.open.Campaign, world: views.shared.World, line: u64, hour: i32) -> (facts.all.Questions, Vec<facts.all.Places>) {
     let asks = views.shared.Asks.nothing()

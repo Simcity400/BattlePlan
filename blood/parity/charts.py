@@ -3,7 +3,7 @@
 OURS is what `parity_charts replies` wrote, RUST what `reference answers --full on` wrote: DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json.
 Rows are found by their keys and columns by theirs, those of charts by the country's slot; reasons are compared as words. A name, a colour
 or a picture that ours cannot know without the game's files is counted and not compared. A line for each dataset: in how many answers
-nothing differs, and else which columns do, with the first rows that show it. Exit 1 when anything differs."""
+nothing differs, and else which columns do, with the first rows that show it; the equal ones that hold nothing are named. Exit 1 when anything differs."""
 import argparse
 import collections
 import json
@@ -196,6 +196,14 @@ def differences(hour, ours, theirs, free):
     return out
 
 
+def holds_something(reply):
+    """Whether a reply of the app has rows, spans or occurrences: two empty ones are equal and prove nothing."""
+    if not reply.startswith("{"):
+        return False
+    reply = json.loads(reply)
+    return bool(reply["readings"][0].get("rows") if "readings" in reply else reply.get("occurrences") or reply.get("runs"))
+
+
 def is_kept_free(key, free):
     slot = re.match(r"[A-Z0-9]{3}#(\d+)(/|$)", key) or re.match(r"\?>(\d+)>", key)
     return bool(slot) and int(slot[1]) in free
@@ -227,17 +235,19 @@ def main():
     asked.add_argument("--only", default="")
     asked = asked.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    equal, wrong, absent, waiting, free = 0, 0, [], collections.Counter(), {}
+    equal, wrong, absent, empty, waiting, free = 0, 0, [], [], collections.Counter(), {}
     for folder in sorted(path for path in asked.rust.iterdir() if path.is_dir() and path.name.startswith(asked.only)):
         history = folder.name.rpartition("@")[2]
         free.setdefault(history, kept_free(asked.rust, history))
-        found, unread, answers, same = collections.defaultdict(list), collections.Counter(), 0, 0
+        found, unread, answers, same, full = collections.defaultdict(list), collections.Counter(), 0, 0, 0
         for path in sorted(folder.iterdir()):
             mine = place_of(asked.ours, folder.name) / path.name
             if not mine.is_file():
                 continue
             answers += 1
-            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), path.read_text(encoding="utf-8"), free[history].get(path.name, set()))
+            theirs = path.read_text(encoding="utf-8")
+            one = differences(int(path.stem), mine.read_text(encoding="utf-8"), theirs, free[history].get(path.name, set()))
+            full += holds_something(theirs)
             same += not one.wrong
             unread.update(one.unread)
             for what, places in one.wrong.items():
@@ -247,6 +257,8 @@ def main():
             absent.append(folder.name)
         elif not found:
             equal += 1
+            if not full:
+                empty.append(folder.name)
         else:
             wrong += 1
             print(f"{folder.name}: {same} of {answers} answers equal")
@@ -255,6 +267,8 @@ def main():
                 for hour, where, own, other in places[:asked.show]:
                     print(f"        {hour} {where}\n            ours {str(own)[:300]}\n            app  {str(other)[:300]}")
     print(f"not compared, because the program has no game: {sum(waiting.values())} cells, {dict(waiting.most_common(12))}")
+    if empty:
+        print(f"equal, but empty on both sides at every hour, so nothing is shown: {len(empty)}: {' '.join(empty)}")
     print(f"{equal} equal, {wrong} differ, {len(absent)} not answered by ours: {' '.join(absent)}")
     return 1 if wrong or absent else 0
 

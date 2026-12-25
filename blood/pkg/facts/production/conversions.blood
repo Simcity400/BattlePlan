@@ -89,19 +89,22 @@ pub struct FoundConversion { pub hour: i32, pub run: Conversion }
 /// Since when a line that converts something was counted, whatever it did then: the row that says so may go. `observed`: from its creation on.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundLineStart { pub hour: i32, pub line: u64, pub since: i32, pub observed: bool }
-/// Every list in the order of its hours. `dark`: hours in which the output of the lines could not be read; the rows then stay as they were.
+/// Every list in the order of its hours. `starts`: the same as `lines` of every line, also of those that convert nothing: one of them may
+/// begin to in a later run, whose tables count it from the load on. `dark`: hours in which the output of the lines could not be read; the
+/// rows then stay as they were.
 @derive(Eq, record.rows.Value)
-pub struct ConversionsFound { pub begun: Vec<FoundConverting>, pub kept: Vec<FoundConversion>, pub lines: Vec<FoundLineStart>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
-pub fn ConversionsFound.nothing() -> ConversionsFound { ConversionsFound { begun: [], kept: [], lines: [], dark: [], texts: [] } }
+pub struct ConversionsFound { pub begun: Vec<FoundConverting>, pub kept: Vec<FoundConversion>, pub lines: Vec<FoundLineStart>, pub starts: Vec<FoundLineStart>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn ConversionsFound.nothing() -> ConversionsFound { ConversionsFound { begun: [], kept: [], lines: [], starts: [], dark: [], texts: [] } }
 impl facts.sweep.Lasting for ConversionsFound {
     fn name() -> str { "equipment-conversions" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: ConversionsFound, first: i32, through: i32) -> bool {
-        let (begun, kept, lines): (Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.begun], [one.hour for one in found.kept], [one.hour for one in found.lines])
-        facts.sweep.in_hours(begun, first, through) && facts.sweep.in_hours(kept, first, through) && facts.sweep.in_hours(lines, first, through)
+        let (begun, kept): (Vec<i32>, Vec<i32>) = ([one.hour for one in found.begun], [one.hour for one in found.kept])
+        let (lines, starts): (Vec<i32>, Vec<i32>) = ([one.hour for one in found.lines], [one.hour for one in found.starts])
+        facts.sweep.in_hours(begun, first, through) && facts.sweep.in_hours(kept, first, through) && facts.sweep.in_hours(lines, first, through) && facts.sweep.in_hours(starts, first, through)
             && found.kept.all({ one => one.run.why.to_u64() <= found.texts.len() && one.run.state <= FROM_UNREAD }) && are_dark_sound(found.dark, 1, first, through)
     }
-    fn memory(found: ConversionsFound) -> u64 { facts.sweep.list_bytes(found.begun) + facts.sweep.list_bytes(found.kept) + facts.sweep.list_bytes(found.lines) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
+    fn memory(found: ConversionsFound) -> u64 { facts.sweep.list_bytes(found.begun) + facts.sweep.list_bytes(found.kept) + facts.sweep.list_bytes(found.lines) + facts.sweep.list_bytes(found.starts) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 
 pub struct ConversionSweep {
@@ -177,7 +180,11 @@ priv fn ConversionSweep.come(mut sweep: ConversionSweep, tables: facts.kit.Table
     sweep.converts[row.to_u64()] = if converts { .Yes } else { .No }
     let (line, ordinal) = line_and_ordinal(output.key(row))
     let earliest = sweep.lines.get_cloned(line) ?? (std.i32.MAX, false)
-    if since < earliest.0 { sweep.lines.insert(line, (since, (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0)) }
+    if since < earliest.0 {
+        let observed = (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0
+        sweep.lines.insert(line, (since, observed))
+        sweep.found.starts.push(FoundLineStart { hour: tables.hour, line, since, observed })
+    }
     if converts { sweep.found.begun.push(FoundConverting { hour: tables.hour, line, ordinal }) }
     if converts || sweep.noted.contains(line) { sweep.note_line(line, tables.hour) }
     converts && (output.number(OUTPUT_ENDED, row) ?? 0) != 0
@@ -246,7 +253,8 @@ priv fn read_conversion(tables: facts.kit.Tables, row: u32, mut texts: Vec<Vec<u
 /// Since when a line was counted, in all runs, and whether it was so from its creation or from the campaign's beginning.
 @derive(Copy, Eq)
 struct LineStart { line: u64, since: i32, is_whole: bool }
-/// What the runs before this one converted, by the hour in which each count began, line and place, and since when their lines were counted.
+/// What the runs before this one converted, by the hour in which each count began, line and place, and since when every line that they
+/// counted was counted, whatever it made.
 pub struct ConversionTotals { made: Vec<Conversion>, lines: Vec<LineStart>, texts: Vec<Vec<u8>>, uncounted: facts.kit.Uncounted }
 pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], lines: [], texts: [], uncounted: facts.kit.Uncounted.nothing() } }
 /// `found`: what was found in the run that is left.
@@ -254,10 +262,7 @@ pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Ta
     let texts = before.texts.clone()
     let made = before.runs_at(tables, found, over.at.hour, mut texts)
     let start = facts.kit.campaign_start(tables)
-    let lines: Vec<LineStart> = []
-    let seen: Set<u64> = Set.new()
-    for run in made { if seen.insert(run.line) { lines.push(before.line_start(tables, found, over.at.hour, run, start)) } }
-    lines.sort_by_key { one => one.line }
+    let lines = before.starts_at(found.starts, over.at.hour, start)
     let uncounted = before.uncounted.clone()
     let _ = uncounted.taken_over(over, false)
     ConversionTotals { made, lines, texts, uncounted }
@@ -287,6 +292,19 @@ priv fn ConversionTotals.runs_at(before: ConversionTotals, tables: facts.kit.Tab
     let all: Vec<Conversion> = []
     runs.for_each { _, run => all.push(run) }
     all
+}
+/// Every line that was counted by an hour of the run that is left, by its number. The earliest count of a line wins, and of the same hour the
+/// one that was read first.
+fn ConversionTotals.starts_at(before: ConversionTotals, starts: [FoundLineStart], hour: i32, start: Option<i32>) -> Vec<LineStart> {
+    let all: Vec<LineStart> = before.lines.clone()
+    for one in starts {
+        if one.hour > hour { break }
+        all.push(LineStart { line: one.line, since: one.since, is_whole: one.observed || (start is .Some(began) && one.since <= began) })
+    }
+    all.sort_by_key { one => (one.line, one.since) }
+    let lines: Vec<LineStart> = []
+    for one in all { if lines.is_empty() || lines[lines.len() - 1].line != one.line { lines.push(one) } }
+    lines
 }
 /// The first count of a line that anybody read, of all it did. The earliest one wins, and of the same hour the one read first.
 priv fn ConversionTotals.line_start(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, run: Conversion, start: Option<i32>) -> LineStart {

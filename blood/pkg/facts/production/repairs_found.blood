@@ -21,22 +21,24 @@ pub struct FoundRepairGap { pub country: u32, pub hour: i32, pub split: bool, pu
 pub struct FoundRepairer { pub country: u32, pub hour: i32 }
 
 /// `rates`: by country, design and hour. `gaps`: by country and hour, at most one of each kind for a country. `seen`: by country; before
-/// that hour it is not listed. `dark`: hours in which nobody's repairs could be told; every country that was seen before lacks them.
+/// that hour it is not listed. `absent`: by country, the first hour in which one that this run had not seen by then held a slot without any
+/// rate; whoever knows it from an earlier run lacks what it repaired from then on. `dark`: hours in which nobody's repairs could be told; every country that was seen before lacks them.
 @derive(Eq, record.rows.Value)
-pub struct RepairsFound { pub rates: Vec<FoundRepair>, pub gaps: Vec<FoundRepairGap>, pub seen: Vec<FoundRepairer>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
-pub fn RepairsFound.nothing() -> RepairsFound { RepairsFound { rates: [], gaps: [], seen: [], dark: [], texts: [] } }
+pub struct RepairsFound { pub rates: Vec<FoundRepair>, pub gaps: Vec<FoundRepairGap>, pub seen: Vec<FoundRepairer>, pub absent: Vec<FoundRepairer>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn RepairsFound.nothing() -> RepairsFound { RepairsFound { rates: [], gaps: [], seen: [], absent: [], dark: [], texts: [] } }
 
 impl facts.sweep.Lasting for RepairsFound {
     fn name() -> str { "dockyard-repairs" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: RepairsFound, first: i32, through: i32) -> bool {
         for at in 1..std.num.max(found.rates.len(), 1) { let (a, b) = (found.rates[at - 1], found.rates[at]); if (b.country, b.design, b.first) <= (a.country, a.design, a.first) { return false } }
         for at in 1..std.num.max(found.gaps.len(), 1) { if (found.gaps[at].country, found.gaps[at].hour) < (found.gaps[at - 1].country, found.gaps[at - 1].hour) { return false } }
         for at in 1..std.num.max(found.seen.len(), 1) { if found.seen[at].country <= found.seen[at - 1].country { return false } }
+        for at in 1..std.num.max(found.absent.len(), 1) { if found.absent[at].country <= found.absent[at - 1].country { return false } }
         found.rates.all({ one => one.first >= first && one.first <= through }) && found.gaps.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() < found.texts.len() })
-            && found.seen.all({ one => one.hour >= first && one.hour <= through }) && are_dark_sound(found.dark, found.texts.len(), first, through)
+            && found.seen.all({ one => one.hour >= first && one.hour <= through }) && found.absent.all({ one => one.hour >= first && one.hour <= through }) && are_dark_sound(found.dark, found.texts.len(), first, through)
     }
-    fn memory(found: RepairsFound) -> u64 { facts.sweep.list_bytes(found.rates) + facts.sweep.list_bytes(found.gaps) + facts.sweep.list_bytes(found.seen) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
+    fn memory(found: RepairsFound) -> u64 { facts.sweep.list_bytes(found.rates) + facts.sweep.list_bytes(found.gaps) + facts.sweep.list_bytes(found.seen) + facts.sweep.list_bytes(found.absent) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 /// Whether stretches of dark hours follow each other within a run and give reasons that are there.
 fn are_dark_sound(dark: [facts.kit.DarkHours], reasons: u64, first: i32, through: i32) -> bool {
@@ -80,9 +82,12 @@ fn RepairsFound.whole_between(found: RepairsFound, country: u32, from: i32, hour
     for design in found.designs_of(country) { sum = sum.wrapping_add(found.between(country, design, from, hour)) }
     sum
 }
-fn RepairsFound.seen_at(found: RepairsFound, country: u32) -> Option<i32> {
-    let at = found.seen.view_of().partition_point({ one => one.country < country })
-    if at < found.seen.len() && found.seen[at].country == country { .Some(found.seen[at].hour) } else { .None }
+fn RepairsFound.seen_at(found: RepairsFound, country: u32) -> Option<i32> { hour_of(found.seen, country) }
+/// The first hour in which a country that the run had not seen held a slot and had no rate.
+fn RepairsFound.absent_at(found: RepairsFound, country: u32) -> Option<i32> { hour_of(found.absent, country) }
+priv fn hour_of(hours: [FoundRepairer], country: u32) -> Option<i32> {
+    let at = hours.partition_point({ one => one.country < country })
+    if at < hours.len() && hours[at].country == country { .Some(hours[at].hour) } else { .None }
 }
 
 pub struct RepairSweep {
@@ -92,14 +97,17 @@ pub struct RepairSweep {
     running: std.BTreeMap<(u32, u64), u32>
     /// The countries that were seen, and which kinds of gaps each has already: 1 for one of its sums, 2 for one of its designs.
     seen: std.BTreeMap<u32, u8>
+    /// The countries of `found.absent`.
+    absent: Set<u32>
     is_dark: bool
 }
-pub fn RepairSweep.new() -> RepairSweep { RepairSweep { found: RepairsFound.nothing(), holders: facts.sweep.Holders.nothing(), running: std.BTreeMap.new(), seen: std.BTreeMap.new(), is_dark: false } }
+pub fn RepairSweep.new() -> RepairSweep { RepairSweep { found: RepairsFound.nothing(), holders: facts.sweep.Holders.nothing(), running: std.BTreeMap.new(), seen: std.BTreeMap.new(), absent: Set.new(), is_dark: false } }
 pub fn RepairSweep.found(mut sweep: RepairSweep) -> RepairsFound {
     let found = std.mem.replace(mut sweep.found, RepairsFound.nothing())
     found.rates.sort_by_key { one => (one.country, one.design, one.first) }
     found.gaps.sort_by_key { one => (one.country, one.hour) }
     found.seen.sort_by_key { one => one.country }
+    found.absent.sort_by_key { one => one.country }
     found
 }
 impl facts.sweep.Sweep for RepairSweep {
@@ -127,6 +135,15 @@ impl facts.sweep.Sweep for RepairSweep {
         for country in countries_of(sweep.seen) {
             if repairers.any({ one => one.country == country }) || sweep.holders.slots_of(country).is_empty() { continue }
             sweep.lack(country, past.hour, false, SPENDING_NOT_RECORDED)
+        }
+        // Whoever holds a slot is seen or absent after this, so only other holders can bring somebody new.
+        if past.whole || was_dark || moved {
+            for slot in sweep.holders.slots() {
+                for country in sweep.holders.ids_of(slot) {
+                    if sweep.seen.contains(country) || repairers.any({ one => one.country == country }) || !sweep.absent.insert(country) { continue }
+                    sweep.found.absent.push(FoundRepairer { country, hour: past.hour })
+                }
+            }
         }
         let now: Vec<(u32, u64, i64)> = []
         for one in repairers {

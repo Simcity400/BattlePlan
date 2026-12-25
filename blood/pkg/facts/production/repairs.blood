@@ -51,7 +51,7 @@ fn RepairEntry.repairers(entry: RepairEntry, found: RepairsFound, hour: i32) -> 
     countries
 }
 /// What is missing in a country's repairs at an hour. The first thing that went missing is the one that is told.
-priv fn RepairEntry.repairer_at(entry: RepairEntry, found: RepairsFound, country: u32, hour: i32) -> RepairerBefore {
+fn RepairEntry.repairer_at(entry: RepairEntry, found: RepairsFound, country: u32, hour: i32) -> RepairerBefore {
     let at = entry.known.view_of().partition_point({ one => one.country < country })
     let is_old = at < entry.known.len() && entry.known[at].country == country
     let own: RepairerBefore = if is_old { entry.known[at].clone() } else { RepairerBefore { country, gap: .None, split: false } }
@@ -72,11 +72,10 @@ priv fn RepairEntry.repairer_at(entry: RepairEntry, found: RepairsFound, country
         if first is .None || (first is .Some(held) && from < held.0) { first = .Some((from, std.text.from_utf8_lossy(found.texts[dark.why.to_u64()]))) }
         break
     }
-    // One that was known, and that the run does not know from its first hour that can be told.
-    if is_old {
-        let lit = entry.from
-        for dark in found.dark { if dark.first <= lit && lit <= dark.last { lit = dark.last.saturating_add(1) } }
-        if lit <= hour && (seen ?? std.i32.MAX) > lit && (first is .None || (first is .Some(held) && lit < held.0)) { first = .Some((lit, SPENDING_NOT_RECORDED)) }
+    // One that was known, and that held a slot without a rate before the run saw one. While it holds none it has nothing to lack.
+    if is_old && found.absent_at(country) is .Some(lacking) {
+        let from = std.num.max(lacking, entry.from)
+        if from <= hour && (seen ?? std.i32.MAX) > from && (first is .None || (first is .Some(held) && from < held.0)) { first = .Some((from, SPENDING_NOT_RECORDED)) }
     }
     if own.gap is .None && first is .Some(held) { own.gap = .Some(held.1) }
     own

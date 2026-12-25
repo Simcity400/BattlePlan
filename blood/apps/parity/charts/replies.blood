@@ -82,12 +82,16 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
         return out.into_vec()
     }
     if !given.pages.is_empty() {
-        let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+        // The app's reply holds what began in the hour, so nothing else is named: a long log has ten thousand rows.
+        let begun: Vec<facts.kit.PageRow> = [row for row in given.pages[0].page.rows if row.born == hour]
+        given.pages[0].page.rows = begun
+        let rows: Vec<u32> = []
+        for own_row in given.pages[0].page.rows { for place in own_row.first..own_row.first + own_row.count { rows.push(place) } }
         let names = own.page_names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
         push_page(mut out, dataset, given.pages[0].page, names)
         return out.into_vec()
     }
-    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let rows = own.told_order(line, mut given, 0) catch { why => return std.bytes.of_str(why.text()) }
     let names = own.names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
     let keys = own.keys(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
     let answer: view facts.kit.Answer = given.of[0].answer
@@ -99,12 +103,12 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
     push_said(mut out, if answer.population.breakdown is .Some(why) { .Some(why.text().to_owned()) } else { .None })
     out.push_str(",\"unplaced\":${answer.population.unplaced},\"rows\":[")
     let columns = dataset.descriptor().columns
-    for row in 0..answer.keys.len() {
-        if row > 0 { out.push_str(",") }
+    for at in 0..rows.len() {
+        if at > 0 { out.push_str(",") }
         out.push_str("[")
-        std.json.push_str(mut out, keys.spelled[row])
+        std.json.push_str(mut out, keys.spelled[at])
         out.push_str(",")
-        push_cells(mut out, columns, answer, names, row)
+        push_cells(mut out, columns, answer, names, rows[at].to_u64(), at)
         out.push_str("]")
     }
     out.push_str("]}")
@@ -112,8 +116,8 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
 }
 priv fn push_said(mut out: std.bytes.Bytes, why: Option<str>) { if why is .Some(own) { std.json.push_str(mut out, own) } else { out.push_str("null") } }
 
-/// A row's cells by the keys of their columns. A column that has nothing at all for the row is `null`.
-priv fn push_cells(mut out: std.bytes.Bytes, columns: [facts.all.Column], answer: facts.kit.Answer, names: facts.kit.Names, row: u64) {
+/// A row's cells by the keys of their columns. A column that has nothing at all for the row is `null`. `named`: its place among the names.
+priv fn push_cells(mut out: std.bytes.Bytes, columns: [facts.all.Column], answer: facts.kit.Answer, names: facts.kit.Names, row: u64, named: u64) {
     let (figure, text, art, paint, list) = (0u64, 0u64, 0u64, 0u64, 0u64)
     let first = true
     out.push_str("{")
@@ -130,23 +134,23 @@ priv fn push_cells(mut out: std.bytes.Bytes, columns: [facts.all.Column], answer
                 figure += 1
             }
             .Text => {
-                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if text < names.texts.len() { push_name(mut out, names.texts[text][row]) } else { out.push_str("\"no such text\"") }
+                if loose is .Some(place) { push_loose(mut out, answer, answer.loose[place]) } else if text < names.texts.len() { push_name(mut out, names.texts[text][named]) } else { out.push_str("\"no such text\"") }
                 text += 1
             }
             .Art => {
-                if art < names.arts.len() && names.arts[art][row] is .Some(own) { std.json.push_str(mut out, own.handle) } else { out.push_str("null") }
+                if art < names.arts.len() && names.arts[art][named] is .Some(own) { std.json.push_str(mut out, own.handle) } else { out.push_str("null") }
                 art += 1
             }
             .Paint => {
-                if paint < names.paints.len() && names.paints[paint][row] is .Some(own) { push_paint(mut out, own) } else { out.push_str("null") }
+                if paint < names.paints.len() && names.paints[paint][named] is .Some(own) { push_paint(mut out, own) } else { out.push_str("null") }
                 paint += 1
             }
             .List => {
                 out.push_str("[")
                 if list < names.lists.len() {
-                    for item in 0..names.lists[list][row].len() {
+                    for item in 0..names.lists[list][named].len() {
                         if item > 0 { out.push_str(",") }
-                        push_name(mut out, .Some(names.lists[list][row][item].clone()))
+                        push_name(mut out, .Some(names.lists[list][named][item].clone()))
                     }
                 }
                 out.push_str("]")
@@ -215,19 +219,21 @@ priv fn push_gap_of(mut out: std.bytes.Bytes, gap: value.Gap, reason: str) {
     out.push_str("}")
 }
 
-/// A page of a log: its rows, each with its cells and those of the rows below it, and the hours that it does not know.
+/// A page of a log: its rows, whose names stand one behind the other in `names`, each with its cells and those of the rows below it, and the hours that it does not know.
 priv fn push_page(mut out: std.bytes.Bytes, dataset: facts.all.Dataset, page: facts.kit.Page, names: facts.kit.Names) {
     let columns = dataset.descriptor().columns
     out.push_str("{\"missing\":")
     push_said(mut out, if page.answer.missing is .Some(why) { .Some(why.why.clone()) } else { .None })
     out.push_str(",\"occurrences\":[")
+    let named: u64 = 0
     for at in 0..page.rows.len() {
         let row = page.rows[at]
         if at > 0 { out.push_str(",") }
         out.push_str("{\"position\":${row.position},\"id\":${row.id},\"born\":${row.born},\"amended\":${if row.amended is .Some(hour) { "$hour" } else { "null" }},\"cells\":[")
         for place in row.first..row.first + row.count {
             if place > row.first { out.push_str(",") }
-            push_cells(mut out, columns, page.answer, names, place.to_u64())
+            push_cells(mut out, columns, page.answer, names, place.to_u64(), named)
+            named += 1
         }
         out.push_str("]}")
     }

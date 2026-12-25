@@ -112,6 +112,27 @@ test "what a country has repaired holds from one change of a rate to the next, a
     assert found.held_around([1u32], 25) == record.hour.Held { from: 20, until: std.i32.MAX } && found.held_around([2u32], 12) == record.hour.Held { from: std.i32.MIN, until: 15 }
 }
 
+test "a country that was known lacks its repairs only from the hour on in which it holds a slot without a rate" {
+    let entry = RepairEntry { from: 10, before: [], known: [RepairerBefore { country: 4, gap: .None, split: false }] }
+    let found = RepairsFound.nothing()
+    // Nobody holds a slot for it: a country of a civil war that is over.
+    assert entry.repairer_at(found, 4, 50).gap is .None
+    found.absent = [FoundRepairer { country: 4, hour: 20 }]
+    assert entry.repairer_at(found, 4, 19).gap is .None && entry.repairer_at(found, 4, 20).gap == .Some(SPENDING_NOT_RECORDED)
+    // One that the run saw before that lacks nothing, and neither does one that nobody knew.
+    found.seen = [FoundRepairer { country: 4, hour: 10 }]
+    assert entry.repairer_at(found, 4, 50).gap is .None && RepairEntry.first(10).repairer_at(found, 4, 50).gap is .None
+}
+
+test "a line that converts nothing yet is handed on with the hour since which it was counted" {
+    let before = ConversionTotals.nothing()
+    before.lines = [LineStart { line: 5, since: 100, is_whole: false }]
+    let starts: Vec<FoundLineStart> = [FoundLineStart { hour: 200, line: 7, since: 200, observed: true }, FoundLineStart { hour: 210, line: 5, since: 210, observed: true }, FoundLineStart { hour: 300, line: 9, since: 300, observed: true }]
+    assert before.starts_at(starts, 250, .None) == [LineStart { line: 5, since: 100, is_whole: false }, LineStart { line: 7, since: 200, is_whole: true }]
+    // Whatever was counted since the campaign began misses nothing.
+    assert before.starts_at([FoundLineStart { hour: 200, line: 8, since: 40, observed: false }], 250, .Some(40))[1] == LineStart { line: 8, since: 40, is_whole: true }
+}
+
 test "an answer holds on its own side of every change" {
     let held = record.hour.Held.EVER
     for change in [4i32, 10, 25, 17] { turns(mut held, 10, change) }

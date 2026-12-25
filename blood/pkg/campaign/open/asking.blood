@@ -110,6 +110,25 @@ pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, 
     keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     keys
 }
+/// Its rows in the order in which whoever reads a whole dataset gets them (`data read`): as they stand, but for the four tables that the
+/// Rust app puts together out of what each run saw. Behind a load their rows go by their keys as they are spelled, `#100` before `#15`.
+pub fn Campaign.told_order(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
+    let run = out.of[place].answer.at.run
+    let is_joined = campaign.lines[line].joins.any({ join => join.child == run })
+    if !is_joined || !is_united(out.of[place].dataset) { return rows }
+    let keys = campaign.keys(line, mut out, place, rows)?
+    rows.sort_by_key { row => keys.spelled[row.to_u64()].clone() }
+    rows
+}
+/// Whether a table gathers names over all runs of a line (`Union` among the ways of `facts/all/ways.tsv`).
+fn is_united(dataset: facts.all.Dataset) -> bool {
+    match dataset {
+        .LeaderCommandNames | .EquipmentTypeNames | .Technologies => true
+        .Politics(own) => own is .IdeaNames
+        _ => false
+    }
+}
 /// Its rows in another order, `count` of them from place `from` on. Names are only asked for where rows are equal otherwise.
 pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let sorted = facts.all.sorted(campaign.recording, campaign.kept, campaign.found, mut out, place, sort, from, count)?
