@@ -90,7 +90,7 @@ approved = true
 
 [[allowed]]
 where = "EventFeedHistory, `DecisionReenabled` of a decision whose waiting time was the last in its country's list"
-why = "Rust doesn't tell it: the game goes past the place where its tap lies, for there is nothing to swap the last timer for (bugs-found.md, LX7). In the game the decision is available again. The reference is mended for the made-up games (reference.py); in the recorded day such an event stands on our side alone."
+why = "Rust doesn't tell it: the game goes past the place where its tap lies, for there is nothing to swap the last timer for (bugs-found.md, LX7). In the game the decision is available again. The reference is mended for the made-up games (reference.py); the recorded day has no such decision."
 approved = true
 
 [[allowed]]
