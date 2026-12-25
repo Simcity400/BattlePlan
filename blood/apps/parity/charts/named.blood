@@ -47,9 +47,25 @@ fn named(path: str, history: str, hours: str, out: str, places: content.layers.R
                 known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
             }
             for row in provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { named_otherwise(own, line, hour, dataset) } { say("WRONG: row $row of ${folder_of(dataset)} is named otherwise when it is asked alone at $hour")? }
+            if dataset.descriptor().shape == .Log {
+                // What a person waits for: the forty rows that a page shows, with nothing told before, and once more.
+                let fresh = campaign.content.Telling.new()
+                defer fresh.close()
+                for round in ["first", "again"] {
+                    let page = std.time.Timer.start()
+                    provide { campaign.content.Recorded(known, countries, fresh, beside.recording, beside.lines[line], false) } { shown_page(own, line, hour, dataset)? }
+                    say("${folder_of(dataset)} at $hour: 40 rows with their names, $round: ${page.elapsed_ns() / 1000} us")?
+                }
+            }
             std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
             std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
         }
     }
     say("all written after ${clock.elapsed_ms()} ms")?
+}
+priv fn shown_page(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let given = facts.all.Answers.nothing()
+    own.answers(line, hour, facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 40 } }] }, mut given) catch { why => fail failed(why.text()) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+    let _ = own.page_names(line, mut given, 0, rows) catch { why => fail failed(why.text()) }
 }
