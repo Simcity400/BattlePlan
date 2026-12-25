@@ -467,7 +467,7 @@ pub struct Stands {
     /// A window of the map is open and whole, the state's among them: a click on land opens that one.
     pub has_map_window: bool = false
     pub expanded: Option<settings.pages.PlacementId> = .None
-    /// The widget that shows a step below its subject.
+    /// The widget that shows a step below its subject: the step's own picture with its way back, not the old one that is held while the step is read.
     pub drilled: Option<settings.pages.PlacementId> = .None
     /// Where the map is drawn from, also while nobody has moved it yet: the rows put it back there.
     pub camera: Option<settings.map.Place> = .None
