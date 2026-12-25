@@ -129,10 +129,16 @@ priv fn last_name(path: str) -> str {
     let name: view str = path[from..]
     name.to_owned()
 }
-/// The folder a path lies in, empty for a bare name.
+priv fn is_ascii_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
+/// The folder a path lies in, empty for a bare name; drive and filesystem roots keep their separator.
 priv fn folder_of(path: str) -> str {
     let name = last_name(path)
-    if name.len() == path.len() { "" } else { cut(path, 0, path.len() - name.len() - 1) }
+    if name.len() == path.len() { return "" }
+    let sep = path.len() - name.len() - 1
+    let keep = sep == 0
+        || (sep == 2 && is_ascii_letter(path.byte(0)) && path.byte(1) == ':')
+        || (sep == 6 && (path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\")) && is_ascii_letter(path.byte(4)) && path.byte(5) == ':')
+    cut(path, 0, if keep { sep + 1 } else { sep })
 }
 /// Whether the path is the folder or lies in it, both as this system writes them.
 priv fn lies_below(path: str, folder: str) -> bool { path == folder || path.starts_with(folder_prefix(folder)) }

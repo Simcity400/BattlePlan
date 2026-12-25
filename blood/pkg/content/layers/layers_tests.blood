@@ -571,3 +571,19 @@ test "which paths count, and how a request is taken" {
     assert (try normalize_path("a//b")) is .Err(_)
     assert same_mod_id("00111", "111") && !same_mod_id("a", "A")
 }
+
+test "folder_of keeps the separator on Windows drive roots, verbatim drive roots and POSIX root" {
+    assert folder_of("C:\\content-hashes-v4.bin") == "C:\\"
+    assert folder_of("C:/content-hashes-v4.bin") == "C:/"
+    assert folder_of("\\\\?\\C:\\content-hashes-v4.bin") == "\\\\?\\C:\\"
+    assert folder_of("\\\\.\\C:\\content-hashes-v4.bin") == "\\\\.\\C:\\"
+    assert folder_of("/content-hashes-v4.bin") == "/"
+    assert folder_of("C:\\cache\\content-hashes-v4.bin") == "C:\\cache"
+    assert folder_of("/cache/content-hashes-v4.bin") == "/cache"
+    assert folder_of("content-hashes-v4.bin") == ""
+    assert sys.files.join_in(.Windows, folder_of("C:\\content-hashes-v4.bin"), BOOK_LOCK) == "C:\\content-hashes.lock"
+    assert sys.files.join_in(.Windows, folder_of("C:\\content-hashes-v4.bin"), EARLIER_BOOKS[0]) == "C:\\content-hashes-v1.json"
+    assert sys.files.join_in(.Windows, folder_of("\\\\?\\C:\\content-hashes-v4.bin"), BOOK_LOCK) == "\\\\?\\C:\\content-hashes.lock"
+    assert sys.files.join_in(.Posix, folder_of("/content-hashes-v4.bin"), BOOK_LOCK) == "/content-hashes.lock"
+    assert sys.files.join_in(.Posix, folder_of("/content-hashes-v4.bin"), EARLIER_BOOKS[0]) == "/content-hashes-v1.json"
+}
