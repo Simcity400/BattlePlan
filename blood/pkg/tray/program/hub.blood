@@ -91,7 +91,7 @@ fn Held.change<T>(held: Held, work: (mut Known) -> T) -> T needs { std.sys.Clock
         let answer = work(mut known)
         let is_leaving = known.course.settle(held.control)
         if is_leaving && held.exit.seal([]) { held.leaving.release(1) }
-        let now = known.course.snapshot().clone()
+        let now = known.course.snapshot().to_owned()
         if now.revision != before { known.news.push(.Status(now.clone())) }
         let is_saving = is_leaving && (known.course.is_busy() || held.exit.held().is_some())
         let icon = tray.icon.Shown.of(now, held.places.name, known.course.can_start(), is_saving)
@@ -113,10 +113,11 @@ fn Held.change<T>(held: Held, work: (mut Known) -> T) -> T needs { std.sys.Clock
     answer
 }
 fn Held.tell(held: Held, move news: News) {
-    held.known.with { mut known => known.news.push(news) }
+    let more: Vec<News> = [news]
+    held.known.with { mut known => while more.try_pop() is .Some(own) { known.news.push(own) } }
     held.rung.release(1)
 }
-fn Held.snapshot(held: Held) -> tray.state.Snapshot { held.known.with { mut known => known.course.snapshot().clone() } }
+fn Held.snapshot(held: Held) -> tray.state.Snapshot { held.known.with { mut known => known.course.snapshot().to_owned() } }
 
 /// Leave to change something, or why not. `Held.gives_back` ends it.
 fn Held.admit(held: Held, what: record.settings.What) -> record.settings.Receipt needs { std.sys.Clock } fails { tray.state.Fault } {
@@ -174,7 +175,7 @@ priv fn Held.begin_within(held: Held, limit: u64) -> Option<tray.state.Snapshot>
     held.begin()
     let until = std.sys.Clock.now().saturating_add(limit)
     loop {
-        let now: Option<tray.state.Snapshot> = held.known.with { mut known => if known.course.has_begun().is_some() { .Some(known.course.snapshot().clone()) } else { .None } }
+        let now: Option<tray.state.Snapshot> = held.known.with { mut known => if known.course.has_begun().is_some() { .Some(known.course.snapshot().to_owned()) } else { .None } }
         if now.is_some() || std.sys.Clock.now() >= until || held.is_over.load(.Acquire) { return now }
         let _ = try std.tasks.sleep(std.time.millis(LOOK_AGAIN))
     }
@@ -203,7 +204,7 @@ priv fn Held.stop_within(held: Held, discard: bool, session_key: u64, limit: u64
 priv fn Known.take_ended(mut known: Known, ticket: u64, gives_up: bool) -> Option<tray.state.Snapshot> {
     if gives_up { known.waiting.retain({ own => own != ticket }) }
     let at = known.ended.find_index({ own => own.0 == ticket })?
-    let own = known.ended.remove(at)
+    let own = (try known.ended.remove(at)).ok()?
     .Some(own.1)
 }
 
@@ -269,10 +270,15 @@ shareable service Hub {
     fn closed()
     fn has_closed() -> bool
 }
-/// What the hub needs of the system.
+/// What the hub's work needs of the system.
 bundle Outside = { recorder.session.System, Native, update.install.Shell, std.os.Libc, sys.errors.Native, sys.blocks.Native }
+/// The same without the environment: a service that all tasks use can't take that from outside, so each call that reads it gets it in place.
+pub bundle Forwarded = {
+    recorder.session.Native, publish.games.Native, std.sys.SystemFs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.PoolTasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native,
+    sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C, Native, update.install.Shell, std.os.Libc, sys.errors.Native, sys.blocks.Native
+}
 
-layer Hub.Live(move places: Places): Hub needs { Outside } {
+layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     let held: Held = Held.new(places)
 
     fn snapshot() -> tray.state.Snapshot { held.snapshot() }
@@ -296,13 +302,13 @@ layer Hub.Live(move places: Places): Hub needs { Outside } {
     }
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { held.stop_within(discard, session_key, limit)? }
     fn cancel(prompt: u64) { held.change { mut known => known.course.cancel(prompt, held.control) } }
-    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { held.settings()? }
-    fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { held.apply(patch)? }
-    fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { held.choose(which, folder)? }
-    fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { held.recordings(visit, is_open) }
-    fn waiting() -> Vec<tray.state.Waited> { held.waiting() }
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { held.finish_waiting(session, campaign, discard)? }
-    fn open(what: tray.state.Opens) fails { tray.state.Fault } { held.open(what)? }
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.settings()? } }
+    fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.apply(patch)? } }
+    fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.choose(which, folder)? } }
+    fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { provide { std.sys.SystemEnv } { held.recordings(visit, is_open) } }
+    fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.SystemEnv } { held.waiting() } }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.finish_waiting(session, campaign, discard)? } }
+    fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.open(what)? } }
 
     fn save() {
         let done = held.change { mut known => if known.course.live_session() is .Some(key) { try known.course.stop(held.control, false, key) } else { Result<bool, tray.state.Fault>.Ok(false) } }
@@ -327,10 +333,10 @@ layer Hub.Live(move places: Places): Hub needs { Outside } {
     fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { update.Refused } { held.write_preference(path, bytes)? }
     fn update_is(state: update.State) { held.tell(.Update(state.clone())) }
 
-    fn record() { held.record() }
-    fn name_recordings() { held.name_recordings() }
-    fn find_flags() { held.find_flags() }
-    fn treat_recordings() { held.treat_recordings() }
+    fn record() { provide { std.sys.SystemEnv } { held.record() } }
+    fn name_recordings() { provide { std.sys.SystemEnv } { held.name_recordings() } }
+    fn find_flags() { provide { std.sys.SystemEnv } { held.find_flags() } }
+    fn treat_recordings() { provide { std.sys.SystemEnv } { held.treat_recordings() } }
     fn stop_treating() { held.stops_treating.store(true, .Release) }
 
     fn leaves(is_hurried: bool) {

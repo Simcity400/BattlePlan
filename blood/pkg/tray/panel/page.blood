@@ -317,7 +317,7 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
     if fix == .Some(.CheckForUpdates) && (at.model.is_updating || update_action(at.model.updates) != .Some(.Check)) { fix = .Some(.OpenSettings) }
     let status = ui.controls.Status { tone: notice.tone, title: notice.title.clone(), quantity: notice.quantity.clone(), action: if fix is .Some(own) { .Some(own.label()) } else { .None }, reason: notice.reason.clone(), details: notice.details.clone() }
     let kept = ui.controls.Details.new(false)
-    for one in at.boxes { if one.key == key { kept = one.details } }
+    for i in 0..at.boxes.len() { if at.boxes[i].key == key { kept = at.boxes[i].details } }
     let shown = ui.controls.Shown { details: kept, wraps: true, warns: true, is_plain: true, now: at.now.seconds }
     let is_error = notice.tone is .Error
     let (pad_x, pad_y) = (c.notice_pad_x.round(), c.notice_pad_y.round())
@@ -347,7 +347,7 @@ priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name:
     p.said.push((place, window.access.Node { description: notice.reason.clone() ?? "", ..ui.spoken.words(status.role(), status.spoken()) }))
     if notice.reason is .Some(reason) {
         p.places.push(place)
-        if at.router.has_ring(key) { p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: parts.title.x0, y0: parts.title.y1, x1: parts.title.x1, y1: parts.title.y1 + 1.0 }, corners: at.look.corners(0.0), fill: at.look.ink(c.overlay_ink) })) }
+        if at.router.has_ring(key) { p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: parts.title.x0, y0: parts.title.y1, x1: parts.title.x1, y1: parts.title.y1 + 1.0 }, corners: draw.shapes.Corners {}, fill: at.look.ink(c.overlay_ink) })) }
         // A reason that isn't written there is its tip.
         if !(notice.tone is .Error | .Warning) { p.tip(key, reason) }
     }

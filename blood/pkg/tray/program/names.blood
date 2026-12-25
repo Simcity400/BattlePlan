@@ -72,7 +72,7 @@ fn Names.close(mut names: Names) {
     names.is_open = false
 }
 /// Gives the names that are known, in the order of `rows`, and asks for the others. True: the task has something to do.
-fn Names.take(mut names: Names, move rows: Vec<Asked>, user: Option<str>, settings: Option<Stamp>, now: u64) -> (Vec<Option<str>>, bool) {
+fn Names.take(mut names: Names, rows: Vec<Asked>, user: Option<str>, settings: Option<Stamp>, now: u64) -> (Vec<Option<str>>, bool) {
     let around: Option<(Option<str>, Option<Stamp>)> = .Some((user.clone(), settings))
     if names.around != around {
         names.forget()
@@ -89,7 +89,7 @@ fn Names.take(mut names: Names, move rows: Vec<Asked>, user: Option<str>, settin
     let asked: Vec<(str, str)> = [(row.session.clone(), row.campaign.clone()) for row in rows]
     if names.is_busy || !(misses || names.rows != asked) || rows.is_empty() { return (found, false) }
     names.rows = move asked
-    names.asked = move rows
+    names.asked = rows.clone()
     (found, true)
 }
 /// What the task is to work out, once.
@@ -99,11 +99,11 @@ fn Names.next(mut names: Names) -> Option<(u64, Vec<Asked>)> {
     .Some((names.generation, std.mem.replace(mut names.asked, [])))
 }
 /// The answers, in the order of `asked`. True: they still count.
-fn Names.settle(mut names: Names, generation: u64, move asked: Vec<Asked>, found: [recorder.session.Named], now: u64) -> bool {
+fn Names.settle(mut names: Names, generation: u64, asked: Vec<Asked>, found: [recorder.session.Named], now: u64) -> bool {
     names.is_busy = false
     if names.generation != generation || found.len() != asked.len() { return false }
     let at: u64 = 0
-    for own in move asked {
+    for own in asked {
         let named = found[at]
         at += 1
         let held = names.known.find_index({ known => known.folder == own.folder && known.campaign == own.campaign })
@@ -115,7 +115,7 @@ fn Names.settle(mut names: Names, generation: u64, move asked: Vec<Asked>, found
                 retry = before
                 checked = names.known[place].checked
             } else if names.known[place].key == own.key && named.retry && before is .Some(wait) { retry = .Some(std.num.min(wait * 2, LONGEST_RETRY)) }
-            let _ = names.known.remove(place)
+            let _ = try names.known.remove(place)
         }
         names.known.push(KnownName { folder: own.folder.clone(), campaign: own.campaign.clone(), key: own.key.clone(), name: named.name.clone(), checked, retry })
     }

@@ -92,7 +92,7 @@ priv fn earlier(a: Option<i32>, b: Option<i32>) -> Option<i32> { if a is .Some(x
 priv fn later(a: Option<i32>, b: Option<i32>) -> Option<i32> { if a is .Some(x) { if b is .Some(y) { .Some(std.num.max(x, y)) } else { a } } else { b } }
 priv fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> { .Some(a?.saturating_add(b?)) }
 /// One row for each campaign and folder, whatever number of sessions it waits in.
-priv fn add(mut rows: Vec<Gathered>, folder: str, move row: tray.state.Unsaved) {
+fn add(mut rows: Vec<Gathered>, folder: str, move row: tray.state.Unsaved) {
     let found = rows.find_index({ own => own.folder == folder && own.row.campaign == row.campaign })
     let .Some(at) = found else {
         rows.push(Gathered { folder: folder.clone(), sessions: [row.session.clone()], row })
@@ -124,7 +124,7 @@ fn Library.gather(mut library: Library, shelves: Shelves, running: Running, flag
         }
     }
     let sessions: Vec<str> = []
-    for root in shelves.folders.session_roots(shelves.default) { for session in recorder.session.session_folders(true_path(root)) { sessions.push(session) } }
+    for root in shelves.folders.session_roots(shelves.default) { for session in recorder.session.session_folders(true_path(root)) { sessions.push(session.clone()) } }
     // Their names begin with the time.
     sessions.sort_by { a, b => game.text.path_name(b).cmp(game.text.path_name(a)).then(b.cmp(a)) }
     keep(mut library.sessions, sessions)
@@ -173,7 +173,7 @@ fn Library.saved(mut library: Library, shelves: Shelves, waiting: [Gathered], fl
         let .Some(stamp) = stamp_of(path) else { continue }
         let span = library.span(path, .Some(stamp))
         let folder = game.text.parent_path(path) ?? ""
-        if !folders.contains(folder) { folders.push(folder) }
+        if !folders.contains(folder) { folders.push(folder.clone()) }
         let campaign = library.campaign_of(folder, path)
         let (first_hour, last_hour): (Option<i32>, Option<i32>) = if span is .Some((first, last)) { (.Some(first), .Some(last)) } else { (.None, .None) }
         rows.push((stamp.modified, tray.state.Saved { path: path.clone(), first_hour, last_hour, bytes: stamp.length, flag: if campaign is .Some(own) { flag_of(flags, own) } else { .None } }))
@@ -194,7 +194,7 @@ priv fn is_settled(root: str) -> bool needs { recorder.session.Files } {
         let .Ok(held) = bytes else { return false }
         let .Ok(ended) = try game.json.read(held) else { return false }
         if !(ended is .Object { .. }) { return false }
-        if ended.get_view("waiting") is .Some(waiting) { if !(waiting is .List { items } && items.is_empty()) { return false } }
+        if ended.get_view("waiting") is .Some(waiting) { if !(waiting is .List { items } && items.len() == 0) { return false } }
     }
     true
 }

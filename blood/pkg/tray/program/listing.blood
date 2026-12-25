@@ -71,7 +71,8 @@ fn Held.name_recordings(held: Held) needs { Outside } {
         if own != generation { close_names(mut helpers) }
         generation = own
         if helpers.is_empty() { helpers.push(recorder.session.WaitingNames.new(held.places.folders)) }
-        let found = helpers[0].predict([(row.session.clone(), row.campaign.clone()) for row in asked])
+        let rows: Vec<(str, str)> = [(row.session.clone(), row.campaign.clone()) for row in asked]
+        let found = recorder.session.WaitingNames.predict(helpers[0], rows)
         let now = std.sys.Clock.now()
         let _ = held.names.with { mut names => names.settle(own, asked, found, now) }
         held.tell(.Recordings)
@@ -179,7 +180,7 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
 priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {
     let is_done = std.sync.Atomic<bool>.new(false)
     scope {
-        let watching = fork { held.stop_when_asked(treating, is_done) }
+        let watching = fork { provide { std.sys.SystemEnv } { held.stop_when_asked(treating, is_done) } }
         while treating.next() is .Some(done) {
             if done.outcome.line(done.path) is .Some(line) { if done.outcome is .Failed(_) { std.sys.Stdio.eprintln(line) } else { let _ = try std.sys.Stdio.write_out("$line\n") } }
             if done.outcome is .Treated(_) { held.tell(.Recordings) }

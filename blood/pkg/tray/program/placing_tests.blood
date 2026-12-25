@@ -6,7 +6,7 @@ priv const SIZE: window.Size = window.Size { width: 360, height: 200 }
 test "the panel opens above the icon, stays on its screen, and goes where somebody put it" {
     let screens = [a_screen(0, 1.0f32), a_screen(1920, 1.0f32)]
     let icon = window.Area { x: 1700, y: 1048, width: 24, height: 24 }
-    let screen = screen_for(screens, .Some(icon), .None)?
+    let .Some(screen) = screen_for(screens, .Some(icon), .None) else { assert false; return }
     assert screen == screens[0]
     // 12 points of room, above the taskbar and centred over the icon as far as the screen allows.
     assert place_on(screen, .Some(icon), .None, SIZE) == window.Place { x: 1532, y: 828 }
@@ -14,10 +14,10 @@ test "the panel opens above the icon, stays on its screen, and goes where somebo
     assert place_on(screen, .None, .None, SIZE) == window.Place { x: 1548, y: 828 }
     // Put half beyond the edge it comes back in, without room at the edge.
     let there = window.Place { x: 3700, y: 1000 }
-    assert screen_for(screens, .Some(icon), .Some(there))? == screens[1]
+    assert screen_for(screens, .Some(icon), .Some(there)) == .Some(screens[1])
     assert place_on(screens[1], .Some(icon), .Some(there), SIZE) == window.Place { x: 3480, y: 840 }
     // Beyond all screens the nearest counts.
-    assert screen_for(screens, .None, .Some(window.Place { x: 9000, y: 10 }))? == screens[1] && screen_for([], .Some(icon), .None).is_none()
+    assert screen_for(screens, .None, .Some(window.Place { x: 9000, y: 10 })) == .Some(screens[1]) && screen_for([], .Some(icon), .None).is_none()
 }
 
 test "a taskbar at another edge" {

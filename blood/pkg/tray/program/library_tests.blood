@@ -1,0 +1,17 @@
+namespace tray.program
+
+priv fn a_row(session: str, first: Option<i32>, last: Option<i32>, bytes: Option<u64>) -> tray.state.Unsaved { tray.state.Unsaved { session: session.clone(), campaign: "a", first_hour: first, last_hour: last, spool_bytes: bytes, status: .Waiting } }
+
+test "hours of a campaign that wait in several sessions are one row" {
+    let rows: Vec<Gathered> = []
+    add(mut rows, "/r", a_row("/r/sessions/2", .Some(48), .Some(72), .Some(10)))
+    add(mut rows, "/r", a_row("/r/sessions/1", .Some(24), .None, .Some(5)))
+    assert rows.len() == 1 && rows[0].row.first_hour == .Some(24) && rows[0].row.last_hour == .Some(72) && rows[0].row.spool_bytes == .Some(15) && rows[0].sessions.len() == 2
+    // The same session again adds no bytes, and one whose bytes nobody knows makes the sum unknown.
+    add(mut rows, "/r", a_row("/r/sessions/2", .None, .Some(96), .Some(7)))
+    assert rows[0].row.last_hour == .Some(96) && rows[0].row.spool_bytes == .Some(15)
+    add(mut rows, "/r", a_row("/r/sessions/3", .None, .None, .None))
+    assert rows[0].row.spool_bytes == .None
+    add(mut rows, "/other", a_row("/other/sessions/1", .None, .None, .None))
+    assert rows.len() == 2
+}

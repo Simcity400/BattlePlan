@@ -20,7 +20,7 @@ fn Held.apply(held: Held, patch: tray.state.SettingsPatch) -> tray.state.Setting
     let before = held.places.shared(held.exit).0
     let warnings: Vec<str> = []
     let done = try held.apply_parts(patch, mut warnings)
-    if done.is_err() && has_folders { if held.places.store() is .Ok(store) { let _ = try store.change(held.exit, { mut folders => folders = before.clone(); Result<(), record.settings.Failed>.Ok(()) }) } }
+    if done.is_err() && has_folders { if (try held.places.store()) is .Ok(store) { let _ = try store.change(held.exit, { mut folders => folders = before.clone(); Result<(), record.settings.Failed>.Ok(()) }) } }
     held.gives_back(move receipt)
     // The recorder looks at them at once, and the panel shows them, whoever changed them.
     held.wake.release(1)

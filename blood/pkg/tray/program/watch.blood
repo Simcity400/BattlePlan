@@ -187,7 +187,7 @@ priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { 
     watch.is_treating = true
     // The latest first: that is the one somebody opens next.
     let files: Vec<(i64, str)> = []
-    for path in saved_files(true_path(shelves.root()), true).paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path)) } }
+    for path in saved_files(true_path(shelves.root()), true).paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path.clone())) } }
     files.sort_by { a, b => b.0.cmp(a.0) }
     held.treats.with { mut treats => treats = [own.1.clone() for own in files] }
     held.stops_treating.store(false, .Release)
