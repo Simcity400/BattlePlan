@@ -19,8 +19,8 @@ const UNKNOWN_SOURCE: str = "A source country is not known at this hour"
 const OVERFLOW: str = "The occupation reserve manpower total does not fit a number the chart can show"
 
 /// What is known of an amount while it is added up.
-@derive(Copy)
-priv enum Held { Units(i64), Not(u8) }
+@derive(Copy, Eq)
+enum Held { Units(i64), Not(u8) }
 priv const REASONS: [str; 3] = [UNRECORDED_ENTRY, UNKNOWN_SOURCE, OVERFLOW]
 priv fn Held.and(held: Held, amount: i64) -> Held {
     if held is .Units(units) { if (try units.checked_add(amount)) is .Ok(sum) { .Units(sum) } else { .Not(2) } } else { held }
