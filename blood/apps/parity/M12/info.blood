@@ -63,6 +63,30 @@ priv fn hex_of(bytes: [u8]) -> str {
     std.text.trim_start(line.done())
 }
 
+/// Art that comes behind the first pictures, and what a person is told of it.
+fn late(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    for line in lines {
+        let words = Words.of(line)
+        if words.text() != "want" { continue }
+        out.push(line.clone())
+        let kind = words.text()
+        let _ = match kind { "s" => wanted.sprites.insert(words.name()), "f" => wanted.fonts.insert(words.name()), _ => wanted.textures.insert(words.name()) }
+    }
+    let art = map.gui.sprites.Art.begin(given)
+    art.take(art.read(given, map.gui.sprites.Wanted.nothing(), true)?)
+    let version = art.version
+    let read = art.read(given, wanted, false)?
+    for line in art.told_by(read) { out.push("late ${word(std.bytes.of_str(line))}") }
+    art.take(move read)
+    if art.version != version + 1 { out.push("WRONG new art is no other version") }
+    // The same once more brings nothing.
+    let again = art.read(given, wanted, false)?
+    for line in art.told_by(again) { out.push("WRONG told twice: $line") }
+    art.take(move again)
+    if art.version != version + 1 { out.push("WRONG the same art is another version") }
+}
+
 fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
     let wanted = map.gui.sprites.Wanted.nothing()
     for line in lines {

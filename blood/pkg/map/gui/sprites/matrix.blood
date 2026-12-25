@@ -40,8 +40,10 @@ fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
     }
     out
 }
-/// The same as `times` with a matrix that only moves, for one that only scales and moves itself.
+/// The same as `times` with a matrix that only moves, for one that only scales and moves itself. What is no number, or without end, spreads
+/// through the whole product as it does in the game: a sprite of no frames is endlessly wide.
 fn Matrix.then_moving(a: Matrix, x: f32, y: f32, z: f32) -> Matrix {
+    if !(x + y + z + a.of[0] + a.of[5] + a.of[10] + a.of[12] + a.of[13] + a.of[14]).is_finite() { return a.times(Matrix.moving(x, y, z)) }
     let out = a
     out.of[12] = a.of[0] * x + a.of[12]
     out.of[13] = a.of[5] * y + a.of[13]
