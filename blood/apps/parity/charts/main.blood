@@ -8,7 +8,7 @@ priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets and draws the views of one part, from number FROM on (TAG: a country, or - for the first one)
 findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
 replies RECORDING HOURS IMAGE OUT PART PARTS FROM\n    writes what each dataset answers at the hours of a file (replies.blood)
-named RECORDING HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)"
+named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
@@ -21,8 +21,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
                     let image = parity_z10.Image.read(std.sys.Fs.read_text("${args[3]}/image.txt") catch { _ => fail failed("${args[3]} holds no image.txt") })
                     provide { parity_z10.Gathered, parity_z10.Pictured(image) } { replies(args[1], args[2], args[4], share)? }
                 }
-            } else if args[0] == "named" && args.len() > 7 {
-                named(args[1], args[2], args[3], content.layers.ResolveOptions { game_dir: args[4].clone(), user_dir: args[5].clone(), cache_dir: args[6].clone() }, args[7..])?
+            } else if args[0] == "named" && args.len() > 8 {
+                named(args[1], args[2], args[3], args[4], content.layers.ResolveOptions { game_dir: args[5].clone(), user_dir: args[6].clone(), cache_dir: args[7].clone() }, args[8..])?
             } else { fail failed(USAGE) }
         }
     }
