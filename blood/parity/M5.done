@@ -1,6 +1,8 @@
 Unit M5: pkg/map/ground, and of pkg/map/base the files words, writes, constants, tied and moves
-commit     297fb75334 on blood/M5, with blood/M1 at 7ad07d80ad and the joined branch at b0f72f2d42. Behind it only this file, the notes and the
-           costs in M5.toml. The whole comparison ran at 1ec4dd64b7, whose packages are the same byte for byte; the rows ran again here
+commit     c2fd305438 on blood/M5, with blood/M1 at 7ad07d80ad and the joined branch at b0f72f2d42. Behind it only this file, the notes and the
+           costs in M5.toml. The whole comparison ran at 1ec4dd64b7. Behind that Snow gave up its
+           winter (it is the finish's now) and Winter.of came in: what this reaches ran again here, snow of all three stacks, and with it
+           rows and pictures of vanilla. The rows of modded and high ran at 297fb75334, which draws as this one does
 reference  crates/ at 89239618fc, asked by blood/apps/parity/M5/reference (reference.py lays it in, opens what is private and builds it)
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests. The judged programs: build --final
 reader     one full review of c6a0ec723d: one fault that had to go (the kept sea bed did not know that its shadows had changed), gone in
@@ -16,7 +18,7 @@ COMPARED, on Windows, Vulkan, the card that both programs choose by themselves (
     rows       vanilla, modded, high; 525 passes each, 403 drew something    237 pieces, 0 differ
     ahead      vanilla, high, spoilt, modded                                   0 shaders later
 Every second picture is prepared once in vain first, and every third step of snow, as after a lost frame. In the rows both programs drew the
-sea bed anew in the same pictures: 57 of 76. They compare sums of whole pictures
+sea bed anew in the same pictures: 57 of 76. What is compared of a picture is a sum over all its bytes.
 
 MADE-UP SHADERS
 compare.py, and with it wrong.py, looks through every module of `high` and `spoilt` with X4's loops.py and valid.py and draws nothing unless
@@ -25,17 +27,17 @@ names as short and which no pass of this unit draws. Without that exception, and
 
 WRONG VALUES
 55 in one build, in 27 files. The 50 of the first round were all found before the review (A to k at 6e85805f2c, the others at b667ca1484).
-On this state 12 ran again, the ones nearest to what changed, and all were found: a sea bed that does not know of
+At 297fb75334 12 ran again, the ones nearest to what changed, and all were found: a sea bed that does not know of
 other shadows (12 pictures of the rows differ) or lights, a light that moves without its rows, unknown cells kept for other provinces,
 weather of the next region, pictures not tied anew, and six of the first round. With none of them on nothing differs. The other 44 still fit
-the source and are in the same build, but were not run again
+the source and are in the same build, but were not run again.
 
 TESTS
 python tools/blood.py test pkg/map/ground pkg/map/base
     ok picked=66 executed=66 passed=66 failed=0 skipped=0 refused=0
 The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. check: ok with both. lint: advice only.
 
-COST: M5.toml, with what Rust keeps from picture to picture and where ours has it, measured on this state in three
+COST: M5.toml, with what Rust keeps from picture to picture and where ours has it, measured at 297fb75334 in three
 rounds on a computer that others used too. Per drag step weather is 10 to 104 times as fast, snow 11 to 19 times, drawing 1.3 to 2.5 times;
 a load 2.8 times (the first 4.5). The sea bed is now in every row of drawing below 400 high, on both sides.
 
