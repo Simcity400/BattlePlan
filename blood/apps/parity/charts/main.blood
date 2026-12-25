@@ -9,6 +9,8 @@ const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets a
 findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
 replies RECORDING HOURS IMAGE OUT PART PARTS FROM\n    writes what each dataset answers at the hours of a file (replies.blood)
 named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)
+whole RECORDING HISTORY HOURS GAME USER CACHE LOG ..
+    names all rows of these logs at once, up to ten thousand (named.blood)
 views RECORDING HISTORY TAG GAME USER CACHE PART PARTS FROM
     draws the views of one part with the game's names, from number FROM on (named.blood)"
 
@@ -25,6 +27,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
                 }
             } else if args[0] == "named" && args.len() > 8 {
                 named(args[1], args[2], args[3], args[4], content.layers.ResolveOptions { game_dir: args[5].clone(), user_dir: args[6].clone(), cache_dir: args[7].clone() }, args[8..])?
+            } else if args[0] == "whole" && args.len() > 7 {
+                whole_named(args[1], args[2], args[3], content.layers.ResolveOptions { game_dir: args[4].clone(), user_dir: args[5].clone(), cache_dir: args[6].clone() }, args[7..])?
             } else if args[0] == "views" && args.len() == 10 {
                 drawn_named(args[1], args[2], if args[3] == "-" { "" } else { args[3].clone() }, content.layers.ResolveOptions { game_dir: args[4].clone(), user_dir: args[5].clone(), cache_dir: args[6].clone() }, Share.of(args[7], args[8], args[9])?)?
             } else { fail failed(USAGE) }
