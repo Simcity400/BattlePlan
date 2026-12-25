@@ -1,5 +1,5 @@
 {
- "about": "A world news event: its picture, its text and who saw it",
+ "about": "A world news event: its picture and its text. A screen reader is told who saw it; the pointer over the picture shows no card",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -11,6 +11,6 @@
   {"row": "The Fall of Moscow", "in": "Event Feed"},
   {"keep": "news"},
   {"hover": "Seen By 47 Countries", "in": "Event"},
-  {"keep": "seen-by"}
+  {"keep": "seen-by", "same": true}
  ]
 }

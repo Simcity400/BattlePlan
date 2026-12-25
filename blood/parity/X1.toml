@@ -57,28 +57,35 @@ card that is lost to two tasks at once, whichever closes first. x1 damaged: ever
 of zeroes or another end. x1 stays: AMD's driver after its device has gone. x1 wait, x1 asks, x1 formats, x1 stale."""
 
 [[allowed]]
-part = "memory"
-reason = """
-wgpu's check of indirect draws is off in ours, except with DirectX 12 (design-drawing.md 5.1). It holds 32 bytes of the
-card's memory, so the oracle is asked for `memory` without it."""
+case = "card"
+line = "32 bytes of the card's memory for wgpu's check of indirect draws"
+lines = 0
+shown = "apps/parity/X1/compare.py: without wgpu's check of indirect draws"
+reason = "wgpu's check of indirect draws is off in ours, except with DirectX 12 (design-drawing.md 5.1). It holds 32 bytes of the card's memory, so the oracle is asked for `memory` without it."
+approved = false
 
 [[allowed]]
-part = "cases"
-reason = """
-A picture in the format rgb9e5ufloat: AMD's cards offer it, and wgpu 30 ends the Rust program over it. Ours refuses it, and
-`x1 asks` holds it to that."""
+case = "ours alone"
+line = "a picture in the format rgb9e5ufloat"
+lines = 0
+shown = "apps/parity/X1/asks.blood: \"a target of shared exponents\""
+reason = "A picture in the format rgb9e5ufloat: AMD's cards offer it, and wgpu 30 ends the Rust program over it. Ours refuses it, and `x1 asks` holds it to that."
+approved = false
 
 [[allowed]]
-part = "cases"
-reason = """
-Finished SPIR-V that the library translates (OWN_SPIRV=0, and always with DirectX 12): naga 30.0.2 refuses to read five shaders
-that it wrote itself, with bounds checks around layers and storage pictures. The driver takes the same five as they are."""
+case = "finished"
+line = "shaders as finished SPIR-V that the library translates and naga cannot read again"
 lines = 5
+reason = "Finished SPIR-V that the library translates (OWN_SPIRV=0, and always with DirectX 12): naga 30.0.2 refuses to read five shaders that it wrote itself, with bounds checks around layers and storage pictures. The driver takes the same five as they are. compare.py knows the five by name (UNREAD) and lets no other pass"
+approved = false
 
 [[allowed]]
-part = "card"
-reason = """
-WGPU_BACKEND set to nothing: the Rust app then finds no card at all. Ours takes it as not set."""
+case = "choose"
+line = "WGPU_BACKEND set to nothing"
+lines = 0
+shown = "pkg/wgpu/adapter.blood: if backends is .Some(list) && !list.is_empty()"
+reason = "WGPU_BACKEND set to nothing: the Rust app then finds no card at all. Ours takes it as not set."
+approved = false
 
 [cost]
 how = """

@@ -165,12 +165,12 @@ class Comparison:
         """The pairs of lines that differ, and how many more do as parity/X6.toml allows. It says how many lines each meant
         difference has; more or fewer are a difference like any other."""
         left, meant = [pair for pair in zip_longest(theirs, ours, fillvalue="nothing") if pair[0] != pair[1]], 0
-        for entry in (entry for entry in self.allowed if entry["part"] == part):
-            found = [pair for pair in left if entry["ours"] in pair[1]]
-            left = [pair for pair in left if entry["ours"] not in pair[1]]
+        for entry in (entry for entry in self.allowed if entry["case"] == part):
+            found = [pair for pair in left if entry["line"] in pair[1]]
+            left = [pair for pair in left if entry["line"] not in pair[1]]
             meant += len(found)
             if len(found) != entry["lines"]:
-                left.append((f"parity/X6.toml allows {entry['lines']} lines with: {entry['ours']}", f"{len(found)} lines, the last: {found[-1][1] if found else 'none'}"))
+                left.append((f"parity/X6.toml allows {entry['lines']} lines with: {entry['line']}", f"{len(found)} lines, the last: {found[-1][1] if found else 'none'}"))
         return left, meant
 
     def compare(self, part):
