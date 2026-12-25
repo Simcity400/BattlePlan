@@ -2,21 +2,110 @@
 /// asked while a window is written, never in a frame.
 namespace map.windows.equipment
 
+/// Texts may name others in them so many deep. What lies deeper stays as it is written.
+priv const DEEPEST: u64 = 4
+
 /// The game's text with the texts filled in that it names, or the key itself where there is none. A text that the recording withholds says so.
-pub fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { sys.missing() }
+pub fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { written(texts, key) ?? key.clone() }
+/// The same, or none if the game has none of that name or an empty one.
+fn written(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
+    let raw = texts.get(key)?
+    if !raw.contains("$") { return if raw.is_empty() { .None } else { .Some(raw.to_owned()) } }
+    let whole: Option<str> = if texts.reaches_withheld(key) { .None } else { filled(texts, raw, DEEPEST) }
+    let shown = whole ?? content.texts.localisation.WITHHELD_TEXT
+    if shown.is_empty() { .None } else { .Some(shown) }
+}
+/// None: a text that it names is withheld.
+priv fn filled(texts: content.texts.localisation.Localisation, text: str, depth: u64) -> Option<str> {
+    if depth == 0 || !text.contains("$") { return .Some(text.clone()) }
+    let out = ""
+    // Behind every second `$` stands a name. A last one without its partner is only a letter.
+    let parts = text.split("$")
+    for at in 0..parts.len() {
+        if at % 2 == 0 {
+            out.push(parts[at])
+            continue
+        }
+        let is_closed = at + 1 < parts.len()
+        let name = parts[at].split("|")[0].clone()
+        if is_closed && !name.is_empty() && texts.get(name) is .Some(own) {
+            if texts.withheld(name) is .Some(_) { return .None }
+            out.push(filled(texts, own, depth - 1)?)
+            continue
+        }
+        out.push("$")
+        out.push(parts[at])
+        if is_closed { out.push("$") }
+    }
+    .Some(out)
+}
+
 /// A text with `VALUE` in it. None if the game has none of that name, or it can't be filled in.
 ///
 ///     stat_text(texts, "STAT_COMMON_ARMOR_DIFF", .Some(150_000))        // +1.5, in the game's colour
-pub fn stat_text(texts: content.texts.localisation.Localisation, key: str, value: Option<i64>) -> Option<str> { sys.missing() }
+pub fn stat_text(texts: content.texts.localisation.Localisation, key: str, value: Option<i64>) -> Option<str> {
+    if texts.get(key) is .None { return .None }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = if value is .Some(own) { [("VALUE", .Fixed5(own))] } else { [] }
+    told(texts, key, arguments)
+}
+/// A text with these words in it, also a key without a text, which is shown itself as in the game. None if it can't be filled in.
+fn told(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Option<str> {
+    let (made, _) = texts.localise_with_fallbacks(key, arguments)
+    match made { .Ok(text) => .Some(text), .Err(_) => .None }
+}
+/// The same as the designers' modules read it: none for a key without a text and for an empty one, and what is withheld says so.
+fn module_text(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Option<str> {
+    if texts.withheld(key) is .Some(_) { return .Some(content.texts.localisation.WITHHELD_TEXT) }
+    if texts.get(key) is .None { return .None }
+    let (made, _) = texts.localise_with_fallbacks(key, arguments)
+    match made {
+        .Ok(text) => if text.is_empty() { .None } else { .Some(text) }
+        .Err(why) => if why.cause is .Withheld(_) { .Some(content.texts.localisation.WITHHELD_TEXT) } else { .None }
+    }
+}
+/// The same, or the key.
+fn said(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str { module_text(texts, key, arguments) ?? key.clone() }
+/// A country's own text for something, by its tag in capitals before the key.
+fn own_text(texts: content.texts.localisation.Localisation, tag: str, key: str) -> Option<str> {
+    let own = "${std.text.ascii_upper_str(tag)}_$key"
+    if texts.defines(own) { module_text(texts, own, []) } else { .None }
+}
+
+/// The game's marks in a text: a colour until `!`, and a picture until the next blank.
+fn coloured(colour: str, text: str) -> str { "\u{11}$colour$text\u{11}!" }
+fn picture_mark(name: str) -> str { "\u{13}$name " }
 
 /// The arrow behind a value that has changed, ready to be put at the end of a text, or nothing for a change of a thousandth or less. `is_good`:
 /// more of it is better, as `content.script.equipment_stats.stat_metadata` says.
 ///
 ///     row.text(given, "value", "$shown${change_mark(is_good, now - before)}")
-pub fn change_mark(is_good: bool, change: i64) -> str { sys.missing() }
+pub fn change_mark(is_good: bool, change: i64) -> str {
+    if change.unsigned_abs() <= 100 { return "" }
+    picture_mark(if is_good { if change > 0 { "increase_texticon" } else { "decrease_texticon" } } else if change > 0 { "decrease_reversed_texticon" } else { "increase_reversed_texticon" })
+}
 
 /// The frame of a badge for terrain or a mission: 1 for better, 2 for worse, 3 for neither.
-pub fn adjuster_frame(value: i64) -> i32 { sys.missing() }
+pub fn adjuster_frame(value: i64) -> i32 { if value > 0 { 1 } else if value < 0 { 2 } else { 3 } }
 
+priv const WHOLE_LIMIT: i64 = 0x36f9_bfb2
 /// The recorded experience of a country in hundred-thousandths. None if it is out of the game's range.
-pub fn experience_points(raw: i64) -> Option<i64> { sys.missing() }
+pub fn experience_points(raw: i64) -> Option<i64> {
+    let whole = raw >> 15
+    if whole <= -WHOLE_LIMIT || whole >= WHOLE_LIMIT { return .None }
+    let rest = raw - whole * 32_768
+    .Some(whole * 100_000 + ((rest * 100_000 + 16_384) >> 15))
+}
+
+/// How many line ends a text ends with.
+priv fn ends_of(text: str) -> u64 {
+    let bytes: [u8] = text
+    let held: u64 = 0
+    while held < bytes.len() && bytes[bytes.len() - 1 - held] == '\n' { held += 1 }
+    held
+}
+/// Lets a text that says something end with so many line ends at least.
+fn ensure_line_ends(mut text: str, count: u64) {
+    if text.is_empty() { return }
+    for _ in ends_of(text)..std.num.max(count, ends_of(text)) { text.push("\n") }
+}
+fn without_line_ends(text: str) -> str { text[..text.len() - ends_of(text)].clone() }
