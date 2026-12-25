@@ -1,0 +1,370 @@
+namespace ui.route
+
+/// What was meant. Places are named by their keys, points are those of the window.
+pub enum Told {
+    /// With the first button, with a finger, or by keys: this is what presses, opens, chooses and closes. `count`: 2 for the second of two
+    /// quick clicks, 3 for the third. `by_keys`: with Enter, Space or a screen reader.
+    Clicked { key: draw.marks.Key, count: u32, at: draw.marks.Point, mods: window.input.Mods, by_keys: bool }
+    /// With any other button; a finger that rested long counts as the second one. It does nothing, but for a menu of its own that a place
+    /// may have.
+    OtherClicked { key: draw.marks.Key, button: window.input.Button, at: draw.marks.Point, mods: window.input.Mods }
+    /// A button went down, on a place or beside all of them. A popup closes by one that is beside it.
+    Pressed { key: Option<draw.marks.Key>, button: window.input.Button, at: draw.marks.Point, mods: window.input.Mods }
+    /// `from` is where it was pressed.
+    DragBegan { key: draw.marks.Key, from: draw.marks.Point, at: draw.marks.Point }
+    Dragged { key: draw.marks.Key, at: draw.marks.Point }
+    /// `is_lost`: the system took the pointer away, or Escape was pressed, so that nothing should come of it.
+    DragEnded { key: draw.marks.Key, at: draw.marks.Point, is_lost: bool }
+    Focused { from: Option<draw.marks.Key>, to: Option<draw.marks.Key> }
+    /// Tab went on from somewhere else while this layer was open, which is to close it.
+    TabbedAway(draw.marks.Key)
+    /// The arrows chose another one of a choice.
+    Chosen(draw.marks.Key)
+    /// Every key that goes down, before what it does to the keyboard's place. `to` is what had the keyboard.
+    Key { to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, repeat: bool }
+    /// What a field is typed: text, a composition, copy, cut or paste.
+    Typed { to: draw.marks.Key, what: window.input.Event }
+    /// Something with places of its own gets this.
+    Into { key: draw.marks.Key, what: Inner }
+    /// A wheel over the places of a layer: whoever owns it scrolls.
+    Wheel { layer: Option<draw.marks.Key>, at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods }
+}
+/// What a widget or a map is told. After `Tab` it is asked whether the keyboard is still in it; if not, `Router.leave` goes on.
+pub enum Inner {
+    Moved(draw.marks.Point)
+    Left
+    Pressed { at: draw.marks.Point, button: window.input.Button, mods: window.input.Mods }
+    Released { at: draw.marks.Point, button: window.input.Button, mods: window.input.Mods }
+    Wheel { at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit, mods: window.input.Mods }
+    Tab { back: bool }
+    Key { key: window.input.Key, mods: window.input.Mods, repeat: bool }
+    Typed(window.input.Event)
+    Focused(bool)
+}
+
+@derive(Copy)
+priv struct Ended { is_click: bool, count: u32, button: window.input.Button, mods: window.input.Mods, at: draw.marks.Point }
+
+/// The one record. `hovered` is what shows that it is pointed at: what a press would do something to, and what lies above that and
+/// only shows. `under` is all that the pointer is really on. `clicking` and `dragging`: what a held button is on, for a click and
+/// for a drag, which may be two places.
+pub struct Router {
+    pub hovered: Vec<draw.marks.Key>
+    pub under: Vec<draw.marks.Key>
+    pub clicking: Option<draw.marks.Key>
+    pub dragging: Option<draw.marks.Key>
+    pub dragged: Option<draw.marks.Key>
+    pub focused: Option<draw.marks.Key>
+    /// Whether the last thing done was done with keys. Only then a ring shows where the keyboard is.
+    pub is_led_by_keys: bool
+    /// Has the keyboard without a ring, because it got it by itself.
+    priv quiet: Option<draw.marks.Key>
+    /// The widget or map the pointer is in, and the one that holds it while a button is down.
+    pub inner: Option<draw.marks.Key>
+    priv holder: Option<draw.marks.Key>
+    /// Whether what is shown under the pointer belongs to `layers` as they are, or has to be looked at again.
+    priv at: Option<draw.marks.Point>
+    /// Where it was last, also after it has left the window.
+    priv was: Option<draw.marks.Point>
+    priv down: [bool; 5]
+    priv from: Option<draw.marks.Point>
+    priv since: Option<f64>
+    priv moved_far: bool
+    priv was_dragging: bool
+    priv clicked_at: Option<draw.marks.Point>
+    priv clicked: f64
+    priv clicked_before: f64
+    priv fingers: Vec<u64>
+    pub has_touch: bool
+    // Of one turn.
+    priv near: Vec<Near>
+    priv is_pressed: bool
+    priv ended: Vec<Ended>
+}
+priv const LONG_AGO: f64 = -1000000.0
+
+pub fn Router.new() -> Router {
+    Router { hovered: [], under: [], clicking: .None, dragging: .None, dragged: .None, focused: .None, is_led_by_keys: true, quiet: .None, inner: .None, holder: .None, at: .None, was: .None, down: [false; 5], from: .None, since: .None, moved_far: false, was_dragging: false, clicked_at: .None, clicked: LONG_AGO, clicked_before: LONG_AGO, fingers: [], has_touch: false, near: [], is_pressed: false, ended: [] }
+}
+
+pub fn Router.is_hovered(r: Router, key: draw.marks.Key) -> bool { r.hovered.contains(key) }
+pub fn Router.is_held(r: Router, key: draw.marks.Key) -> bool { r.clicking == .Some(key) || r.dragging == .Some(key) }
+pub fn Router.is_dragged(r: Router, key: draw.marks.Key) -> bool { r.dragged == .Some(key) }
+pub fn Router.has_keys(r: Router, key: draw.marks.Key) -> bool { r.focused == .Some(key) }
+/// Whether the ring is to be drawn around it.
+pub fn Router.has_ring(r: Router, key: draw.marks.Key) -> bool { r.focused == .Some(key) && r.is_led_by_keys && r.quiet != .Some(key) }
+/// Where the pointer is, while it is in the window.
+pub fn Router.pointer(r: Router) -> Option<draw.marks.Point> { r.at }
+priv fn Router.any_down(r: Router) -> bool { r.down[0] || r.down[1] || r.down[2] || r.down[3] || r.down[4] }
+
+/// How many of the events belong to the next turn: all up to the first button. What it was pressed on may look different then, and
+/// the next event is to meet what is there by that time.
+pub fn next_turn(events: [window.input.Event]) -> u64 {
+    for i in 0..events.len() { if events[i] is .Button { .. } { return i + 1 } }
+    events.len()
+}
+/// When to look again without an event: when a press has lasted too long to be a click.
+pub fn Router.due(r: Router, now: f64) -> Option<f64> {
+    if !r.any_down() || r.moved_far { return .None }
+    if r.since is .Some(since) { if now - since <= CLICK_SECONDS { return .Some(since + CLICK_SECONDS - now) } }
+    .None
+}
+
+/// Takes the events of one turn, at `now` seconds. `layers`: what is on the screen, from the lowest to the highest; the pointer meets
+/// it as it lies there. What was meant is added to `told`.
+pub fn Router.turn(mut r: Router, layers: [Layer], events: [window.input.Event], now: f64, mut told: Vec<Told>) {
+    r.is_pressed = false
+    r.ended.clear()
+    r.check_focus(layers, mut told)
+    let is_shut = has_popup(layers)
+    for event in events { r.note_led(event) }
+    // A button ends a turn, so what was typed came before it and goes to what had the keyboard then.
+    for event in events { r.type_keys(layers, event, is_shut, mut told) }
+    for event in events { r.point(layers, event, is_shut, now, mut told) }
+    r.meet(layers, now, events, mut told)
+}
+priv fn has_popup(layers: [Layer]) -> bool {
+    for layer in layers { if layer.is_popup { return true } }
+    false
+}
+priv fn point_of(p: window.input.Point) -> draw.marks.Point { draw.marks.Point { x: p.x, y: p.y } }
+priv fn Router.note_led(mut r: Router, event: window.input.Event) {
+    let is_key = if event is .Button { pressed, .. } { if !pressed { return }; false } else { if event is .Key { pressed, .. } { if !pressed { return }; true } else { return } }
+    r.is_led_by_keys = is_key
+    r.quiet = .None
+}
+
+// The pointer.
+
+/// The highest widget or map at a place, unless something lies over it.
+fn inner_at(layers: [Layer], at: draw.marks.Point, is_shut: bool) -> Option<draw.marks.Key> {
+    if is_shut { return .None }
+    for back in 0..layers.len() {
+        let l = layers.len() - 1 - back
+        for i in 0..layers[l].places.len() {
+            let p = layers[l].places[layers[l].places.len() - 1 - i]
+            if p.sense.is_inner && p.seen().contains(at) { return .Some(p.key) }
+        }
+        if layers[l].cover is .Some(rect) { if holds(rect, at) { return .None } }
+    }
+    .None
+}
+/// Goes on to another widget or map, or to none.
+fn Router.enter(mut r: Router, to: Option<draw.marks.Key>, mut told: Vec<Told>) {
+    if r.inner == to { return }
+    if r.inner is .Some(old) { told.push(.Into { key: old, what: .Left }) }
+    r.inner = to
+}
+fn Router.point(mut r: Router, layers: [Layer], event: window.input.Event, is_shut: bool, now: f64, mut told: Vec<Told>) {
+    match event {
+        .Moved(p) => {
+            let at = point_of(p)
+            r.enter(if r.holder is .Some(_) { r.holder } else { inner_at(layers, at, is_shut) }, mut told)
+            r.was = .Some(at)
+            if r.holder is .Some(_) || r.inner is .Some(_) && !r.any_down() {
+                r.at = .Some(at)
+                if r.inner is .Some(key) { told.push(.Into { key, what: .Moved(at) }) }
+                return
+            }
+            r.at = .Some(at)
+            if r.from is .Some(from) { r.moved_far = r.moved_far || distance(from, at) > CLICK_SLOP }
+        }
+        .Left => {
+            r.enter(.None, mut told)
+            r.at = .None
+        }
+        .Button { at: p, button, pressed, mods } => r.press(layers, point_of(p), button, pressed, mods, is_shut, now, mut told)
+        .Finger { finger, touch, .. } => {
+            r.has_touch = true
+            if touch is .Down { if !r.fingers.contains(finger) { r.fingers.push(finger) } } else { if !(touch is .Moved) { r.fingers.retain { one => one != finger } } }
+            if touch is .Lost { r.let_go(mut told) }
+        }
+        .Focused(on) => if !on { r.let_go(mut told) }
+        .Wheel { by, unit, mods } => {
+            let .Some(at) = r.at else { return }
+            let way = draw.marks.Point { x: by.x, y: by.y }
+            let into = if r.holder is .Some(_) { r.holder } else { inner_at(layers, at, is_shut) }
+            if into is .Some(key) { told.push(.Into { key, what: .Wheel { at, by: way, unit, mods } }) } else { told.push(.Wheel { layer: covering(layers, at), at, by: way, unit, mods }) }
+        }
+        _ => {}
+    }
+}
+/// The highest layer that covers a place.
+fn covering(layers: [Layer], at: draw.marks.Point) -> Option<draw.marks.Key> {
+    for back in 0..layers.len() {
+        let layer = layers.len() - 1 - back
+        if layers[layer].cover is .Some(rect) { if holds(rect, at) { return .Some(layers[layer].key) } }
+    }
+    .None
+}
+fn button_place(button: window.input.Button) -> u64 { match button { .Primary => 0, .Secondary => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
+priv fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, button: window.input.Button, pressed: bool, mods: window.input.Mods, is_shut: bool, now: f64, mut told: Vec<Told>) {
+    r.at = .Some(at)
+    r.was = .Some(at)
+    let was_down = r.any_down()
+    if pressed && !was_down {
+        r.enter(inner_at(layers, at, is_shut), mut told)
+        r.holder = r.inner
+    }
+    if r.holder is .Some(key) {
+        r.down[button_place(button)] = pressed
+        if pressed {
+            r.focus(layers, .Some(key), mut told)
+            told.push(.Into { key, what: .Pressed { at, button, mods } })
+        } else { told.push(.Into { key, what: .Released { at, button, mods } }) }
+        if !r.any_down() {
+            r.holder = .None
+            r.enter(inner_at(layers, at, is_shut), mut told)
+        }
+        return
+    }
+    if pressed {
+        r.from = .Some(at)
+        r.since = .Some(now)
+        r.moved_far = false
+        r.is_pressed = true
+        r.down[button_place(button)] = true
+        // The keyboard leaves a widget when something else is pressed.
+        if r.focused is .Some(key) { if is_inner(layers, key) && !is_shut { r.focus(layers, .None, mut told) } }
+        return
+    }
+    let is_click = r.could_be_click(now)
+    let count: u32 = 1
+    if is_click {
+        let is_near = if r.clicked_at is .Some(before) { let (dx, dy) = (before.x - at.x, before.y - at.y); dx * dx + dy * dy < CLICK_SLOP * CLICK_SLOP } else { true }
+        if is_near { if now - r.clicked_before < TWICE_SECONDS * 2.0 { count = 3 } else { if now - r.clicked < TWICE_SECONDS { count = 2 } } }
+        r.clicked_before = r.clicked
+        r.clicked = now
+        r.clicked_at = .Some(at)
+    }
+    r.ended.push(Ended { is_click, count, button, mods, at })
+    r.from = .None
+    r.since = .None
+    r.down[button_place(button)] = false
+}
+fn is_inner(layers: [Layer], key: draw.marks.Key) -> bool { if place_of(layers, key) is .Some(p) { p.sense.is_inner } else { false } }
+/// Whether a button that is down, or has just gone up, may still click.
+fn Router.could_be_click(r: Router, now: f64) -> bool {
+    if !(r.any_down() || !r.ended.is_empty()) || r.moved_far { return false }
+    if r.since is .Some(since) { now - since <= CLICK_SECONDS } else { true }
+}
+fn Router.has_clicked(r: Router) -> bool {
+    for own in r.ended { if own.is_click { return true } }
+    false
+}
+fn Router.is_dragging(r: Router, now: f64) -> bool { (r.any_down() || !r.ended.is_empty()) && !r.is_pressed && !r.could_be_click(now) && !r.has_clicked() }
+/// Everything that is held is let go, and nothing comes of it.
+pub fn Router.let_go(mut r: Router, mut told: Vec<Told>) {
+    if r.dragged is .Some(key) { told.push(.DragEnded { key, at: r.was ?? draw.marks.Point {}, is_lost: true }) }
+    if r.holder is .Some(_) { r.enter(.None, mut told) }
+    r.holder = .None
+    r.dragged = .None
+    r.clicking = .None
+    r.dragging = .None
+    r.down = [false; 5]
+    r.from = .None
+    r.since = .None
+    r.was_dragging = false
+    r.ended.clear()
+}
+
+/// Works out once a turn what the pointer is on and what its buttons did.
+fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.Event], mut told: Vec<Told>) {
+    let hits = Hits {}
+    r.near.clear()
+    if r.inner is .None && r.at is .Some(at) {
+        let near = std.mem.replace(mut r.near, [])
+        find_near(layers, at, mut near)
+        hits = hits_of(near, at)
+        r.near = near
+    }
+    if r.clicking is .Some(key) { if place_of(layers, key) is .None { r.clicking = .None } }
+    let before = r.dragged
+    let drag = before
+    let is_lost = false
+    for event in events { if event is .Key { key, pressed, .. } { if pressed && key is .Escape {
+        is_lost = drag is .Some(_)
+        drag = .None
+        r.dragging = .None
+    } } }
+    let clicked: Option<draw.marks.Key> = .None
+    let is_dragging = r.is_dragging(now)
+    // A finger that rests is what the other button is to a mouse.
+    let is_long = !r.fingers.is_empty() && is_dragging && !r.was_dragging && !r.moved_far && r.down[0]
+    r.was_dragging = is_dragging
+    let at = r.was ?? draw.marks.Point {}
+    if is_long && r.clicking is .Some(key) {
+        drag = .None
+        r.clicking = .None
+        r.dragging = .None
+        clicked = .Some(key)
+        told.push(.OtherClicked { key, button: .Secondary, at, mods: window.input.Mods {} })
+    }
+    if r.is_pressed {
+        if r.clicking is .None && hits.click is .Some(p) {
+            r.clicking = .Some(p.key)
+            // Where there are fingers a field gets it from the click: a press may be meant to move the page.
+            if p.sense.types && p.sense.drags && !r.has_touch { r.focus(layers, .Some(p.key), mut told) }
+        }
+        if r.dragging is .None && hits.drag is .Some(p) { r.dragging = .Some(p.key) }
+        for event in events { if event is .Button { button, pressed, mods, .. } { if pressed { told.push(.Pressed { key: if r.clicking is .Some(_) { r.clicking } else { r.dragging }, button, at, mods }) } } }
+    }
+    for i in 0..r.ended.len() {
+        let own = r.ended[i]
+        if own.is_click && !is_dragging { if r.clicking is .Some(key) { if place_of(layers, key) is .Some(p) {
+            clicked = .Some(key)
+            if own.button is .Primary {
+                if p.sense.types { r.focus(layers, .Some(key), mut told) }
+                told.push(.Clicked { key, count: own.count, at: own.at, mods: own.mods, by_keys: false })
+            } else { told.push(.OtherClicked { key, button: own.button, at: own.at, mods: own.mods }) }
+        } } }
+        r.clicking = .None
+        r.dragging = .None
+        drag = .None
+    }
+    if drag is .None && r.dragging is .Some(key) { if place_of(layers, key) is .Some(p) {
+        let may_click = p.sense.clicks && ((if rank(r.near, key) is .Some(_) { holds(p.seen(), at) } else { false }) || (if hits.click is .Some(on) { on.key == key } else { false }))
+        if p.sense.drags && r.at is .Some(_) && (!p.sense.clicks || is_dragging || !may_click) { drag = .Some(key) }
+    } }
+    if !r.could_be_click(now) { r.clicking = .None }
+    if !r.any_down() || r.at is .None {
+        r.clicking = .None
+        r.dragging = .None
+    }
+    if drag != before {
+        if before is .Some(key) { told.push(.DragEnded { key, at, is_lost }) }
+        if drag is .Some(key) { told.push(.DragBegan { key, from: r.from ?? at, at }) }
+    }
+    r.dragged = drag
+    if drag is .Some(key) { if has_moved(events) { told.push(.Dragged { key, at }) } }
+    r.list_hovered(hits, at, clicked)
+    // A click anywhere else takes the keyboard away.
+    if r.focused is .Some(key) {
+        let is_there = r.hovered.contains(key) && (!r.any_down() || clicked == .Some(key) || before == .Some(key))
+        if r.has_clicked() && !is_there { r.focus(layers, .None, mut told) }
+    }
+    // While a button is down nothing but what it holds shows that it is pointed at.
+    if !r.any_down() { return }
+    let (clicking, dragging) = (r.clicking, r.dragging)
+    r.hovered.retain { key => clicking == .Some(key) || dragging == .Some(key) }
+}
+fn has_moved(events: [window.input.Event]) -> bool {
+    for event in events { if event is .Moved(_) { return true } }
+    false
+}
+/// In the turn of a click nothing but what was clicked shows that it is pointed at.
+fn Router.list_hovered(mut r: Router, hits: Hits, at: draw.marks.Point, clicked: Option<draw.marks.Key>) {
+    r.under.clear()
+    for own in r.near { if holds(own.place.rect, at) { r.under.push(own.place.key) } }
+    for hit in [hits.click, hits.drag] { if hit is .Some(p) { if !r.under.contains(p.key) { r.under.push(p.key) } } }
+    r.hovered.clear()
+    if r.at is .None { return }
+    for key in [clicked, r.dragged] { if key is .Some(own) { r.hovered.push(own) } }
+    if !r.hovered.is_empty() { return }
+    let top = std.num.max(if hits.click is .Some(p) { rank(r.near, p.key) ?? 0 } else { 0 }, if hits.drag is .Some(p) { rank(r.near, p.key) ?? 0 } else { 0 })
+    for hit in [hits.click, hits.drag] { if hit is .Some(p) { if !r.hovered.contains(p.key) { r.hovered.push(p.key) } } }
+    for i in 0..r.near.len() {
+        let p = r.near[i].place
+        if holds(p.rect, at) && !p.sense.clicks && !p.sense.drags && top <= i { r.hovered.push(p.key) }
+    }
+}

@@ -1,0 +1,55 @@
+namespace ui.spoken
+
+priv fn key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+priv fn stamp(n: u64) -> draw.marks.Stamp { draw.marks.Stamp { bits: n } }
+priv const RECT: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 10.0f32, y1: 10.0f32 }
+priv fn build(mut g: Group, text: str) {
+    let menu = g.say(ui.route.Place { key: key("menu"), rect: RECT, sense: ui.route.Sense.HOVER }, holder(.Menu, "Menu"), .None)
+    let _ = g.say(ui.route.Place { key: key("name"), rect: RECT, sense: ui.route.Sense.FIELD }, field("Name", text, .Open), .Some(menu))
+    let _ = g.say(ui.route.Place { key: key("note"), rect: RECT, sense: ui.route.Sense.HOVER }, words(.Label, "Ready"), .None)
+}
+priv fn turn(mut page: Page, names: [str], n: u64, text: str) -> Option<window.access.Tree> {
+    page.begin("App", 100.0, 50.0, 2.0)
+    for name in names { page.group(key(name), stamp(n), RECT, holder(.Group, name), { mut g => if name == "bar" { build(mut g, text) } }) }
+    page.finish(.Some(key("name")))
+}
+
+test "a reader hears everything once and afterwards only what changed" {
+    let page = Page.new()
+    let first = turn(mut page, ["bar", "map"], 1, "a") ?? { assert false; return }
+    assert first.nodes.len() == 6 && first.focus.number == key("name").bits && page.whole().nodes.len() == 6
+    assert turn(mut page, ["bar", "map"], 1, "a") is .None
+    let more = turn(mut page, ["bar", "map"], 2, "b") ?? { assert false; return }
+    assert more.nodes.len() == 1 && more.nodes[0].value == .Some("b") && more.nodes[0].bounds == .Some(window.access.Box { left: 0.0, top: 0.0, right: 20.0, bottom: 20.0 })
+    let less = turn(mut page, ["map"], 2, "b") ?? { assert false; return }
+    assert less.nodes.len() == 1 && less.nodes[0].children.len() == 1 && less.focus == less.root
+}
+test "a request finds its thing and the stamp under which it was said" {
+    let page = Page.new()
+    let _ = turn(mut page, ["bar"], 5, "a")
+    assert page.who(window.access.NodeId { number: key("name").bits }) == .Some((key("bar"), key("name"), stamp(5)))
+    assert page.who(window.access.NodeId { number: 77 }) is .None
+}
+test "a turn in which nothing changed takes no memory" {
+    let page = Page.new()
+    let _ = turn(mut page, ["bar", "map"], 1, "a")
+    let own = holder(.Group, "")
+    page.begin("App", 100.0, 50.0, 2.0)
+    let before = std.perf.heap_allocs()
+    page.group(key("bar"), stamp(1), RECT, own, { mut g => build(mut g, "a") })
+    assert std.perf.heap_allocs() == before
+    assert is_read_before(RECT, draw.marks.Rect.of(1.0, 0.0, 2.0, 1.0)) && !is_read_before(RECT, RECT) && is_read_before(draw.marks.Rect.of(5.0, 0.0, 2.0, 1.0), draw.marks.Rect.of(1.0, 3.0, 2.0, 1.0))
+}
+priv fn mark(n: u64, rect: draw.marks.Rect) -> draw.acts.Spoken { draw.acts.Spoken { said: draw.acts.Said { key: draw.marks.Key { bits: n }, role: .Button, bounds: rect, name: "Button" }, parent: .None, hour: .None } }
+test "the marks of a widget are pixels of its sheet, and lie in the window where they are drawn at every scale" {
+    // A widget at 100, 100 with 400 by 300 points; its sheet has 800 by 600 pixels at a scale of 2.
+    let frame = draw.marks.Rect.of(100.0, 100.0, 500.0, 400.0)
+    let marks = [mark(7, draw.marks.Rect.of(0.0, 0.0, 200.0, 40.0)), mark(8, draw.marks.Rect.of(600.0, 0.0, 900.0, 40.0)), mark(9, draw.marks.Rect.of(810.0, 0.0, 900.0, 40.0))]
+    let page = Page.new()
+    page.begin("", 1000.0, 1000.0, 2.0)
+    page.group(key("widget"), stamp(1), frame, holder(.Group, "Widget"), { mut group => group.sheet(marks, frame, frame, .None, "") })
+    let tree = page.finish(.None) ?? { assert false; return }
+    let said: Vec<window.access.Box> = []
+    for node in tree.nodes { if node.role is .Button { said.push(node.bounds ?? { assert false; return }) } }
+    assert said == [window.access.Box { left: 200.0, top: 200.0, right: 400.0, bottom: 240.0 }, window.access.Box { left: 800.0, top: 200.0, right: 1000.0, bottom: 240.0 }]
+}

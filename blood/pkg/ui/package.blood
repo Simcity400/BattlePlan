@@ -1,0 +1,17 @@
+/// What bars, menus, dialogs and pages stand on: where things lie, what the pointer and the keyboard do to them, fields to type
+/// in, popups, and what is spoken of all that. It draws only through `draw.marks.Out`, or as
+/// `draw.shapes` on pages that are no sheet of marks, and knows no screen of the app.
+Package {
+    name: "ui"
+    caps: [.Env, .Fs, .Scheduler]
+    // The tests provide C's maths and HarfBuzz.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "window", caps: [.Env, .Fs, .Scheduler] }
+    ]
+}
