@@ -41,6 +41,8 @@ priv fn Leaning.take(mut leaning: Leaning, given: Given, place: Place, mut waiti
     let inner = given.block(place)
     match word {
         "tooltip" | "not_tooltip" | "always" | "has_dlc" | "impassable" | "is_coastal" => return
+        // The app does not reproduce these, so they refuse at every hour alike. Should it one day, a trigger that misses its table says so.
+        "has_military_access_to" | "gives_military_access_to" | "has_wargoal_against" | "is_justifying_wargoal_against" => return
         "and" | "or" | "not" | "hidden_trigger" | "custom_trigger_tooltip" | "custom_override_tooltip" | "if" | "else" | "else_if" | "limit" | "this" | "root" | "prev" | "from" | "owner" | "controller" | "overlord" => {
             if inner is .Some(block) { waiting.push(block) } else { leaning.is_steady = false }
             return

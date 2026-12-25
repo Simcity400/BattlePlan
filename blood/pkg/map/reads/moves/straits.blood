@@ -296,7 +296,7 @@ priv fn find_changes(on: record.file.Recording, kept: record.hour.Kept, keys: re
         let table = sources[at].wanted.table
         if table is .Provinces | .States {
             let named = if table == .Provinces { asking.provinces.view_of() } else { asking.states.view_of() }
-            let rows = rows_of(on, keys, run, table, { key => std.slice.any(named, { own => own == key.low.to_u32() }) }) catch { _ => return false }
+            let .Ok(rows) = (try rows_of(on, keys, run, table, { key => std.slice.any(named, { own => own == key.low.to_u32() }) })) else { return false }
             wish.rows = .Rows(rows)
         }
         wishes.push(move wish)
@@ -306,7 +306,7 @@ priv fn find_changes(on: record.file.Recording, kept: record.hour.Kept, keys: re
         let own: view record.hour.Steps = found[at]
         if own.start.standing is .Unreadable(_) { return false }
         let table = sources[first + at].wanted.table
-        let counting = asking.rows_that_count(on, kept, keys, run, hour, until, table, sources[first + at].counting(), own) catch { _ => return false }
+        let .Ok(counting) = (try asking.rows_that_count(on, kept, keys, run, hour, until, table, sources[first + at].counting(), own)) else { return false }
         let changes: Vec<i32> = []
         // Of a table without values here nobody has looked at what comes later.
         for standing in own.standings { if standing.from > hour { if own.start.standing.has_values() { changes.push(standing.from) } else { until = std.num.min(until, standing.from - 1) } } }
