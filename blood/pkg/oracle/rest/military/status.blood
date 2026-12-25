@@ -94,7 +94,7 @@ priv fn check_combat_movement(row: record.tables.domains.land.DivisionStatusRow,
         return
     }
     if entry.is_none() { return }
-    let movements = kept.movements() catch { _ => {
+    let movements = kept.movements() catch { record.Invalid { .. } => {
         report.limitation("DivisionMovement is unavailable, so a recorded combat movement word's combat and withdrawal branch is not checked", label)
         return
     } }
@@ -172,7 +172,7 @@ priv fn compare_organisation(label: str, row: record.tables.domains.land.Divisio
     report.difference("$label.movement_organisation", "flags=$flags, current=${oracle.debugged(own)}, maximum=${oracle.debugged(most)}", "complete exact pair only when the native low-organisation movement factor applies")
 }
 priv fn shown_maximum(division: u64, kept: Kept) -> Option<i64> {
-    let panels = kept.panels() catch { _ => return .None }
+    let panels = kept.panels() catch { record.Invalid { .. } => return .None }
     if division_at(panels.len(), { at => panels[at].division }, division) is .Some(at) { panels[at].maximum_organisation() } else { .None }
 }
 priv fn compare_ordinal(label: str, row: record.tables.domains.land.DivisionStatusRow, expected: Option<u32>, mut report: oracle.Report) {

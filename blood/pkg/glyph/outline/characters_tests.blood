@@ -1,0 +1,63 @@
+namespace glyph.outline
+
+priv fn put(mut out: std.bytes.Bytes, bytes: u32, n: u32) { for i in 0..bytes { out.push_byte((n >> (8 * (bytes - 1 - i))).to_u8()) } }
+
+/// Minimal TrueType font with an OS/2 table (78 bytes, version 0, given fsSelection) and a Microsoft symbol (3, 0) format-4 cmap
+/// mapping `start..=end` with `delta` (matching SimpArabicTest.ttf and TradArabicTest.ttf).
+priv fn symbol_font(fs_selection: u16, start: u16, end: u16, delta: u16, glyphs: u16) -> Vec<u8> {
+    let cmap = std.bytes.Bytes.new()
+    // header (version 0, 1 subtable), encoding record (platform 3, encoding 0, offset 12)
+    for n in [0u32, 1, 3, 0] { put(mut cmap, 2, n) }
+    put(mut cmap, 4, 12)
+    // format 4, length 40, language 0, segCountX2=4 (2 segments: [start..=end] + sentinel 0xFFFF)
+    for n in [4u32, 40, 0, 4, 4, 1, 0] { put(mut cmap, 2, n) }
+    for n in [end.to_u32(), 0xffffu32, 0u32, start.to_u32(), 0xffffu32, delta.to_u32(), 1u32, 0u32, 0u32] { put(mut cmap, 2, n) }
+    let os2 = std.bytes.Bytes.new()
+    for _ in 0..78 { os2.push_byte(0) }
+    let os2_bytes = os2.into_vec()
+    os2_bytes[62] = (fs_selection >> 8).to_u8()
+    os2_bytes[63] = (fs_selection & 0xff).to_u8()
+    let maxp = std.bytes.Bytes.new()
+    for n in [0x10000u32, glyphs.to_u32() << 16] { put(mut maxp, 4, n) }
+    let head = std.bytes.Bytes.new()
+    for _ in 0..54 { head.push_byte(0) }
+    let head_bytes = head.into_vec()
+    head_bytes[18] = 0x03
+    head_bytes[19] = 0xe8
+    let tables = [(0x4f53_2f32u32, os2_bytes), (0x636d_6170, cmap.into_vec()), (0x6865_6164, head_bytes), (0x6d61_7870, maxp.into_vec())]
+    let (out, body) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    put(mut out, 4, TRUE_TYPE)
+    for n in [tables.len().to_u32(), 0, 0, 0] { put(mut out, 2, n) }
+    for (tag, table) in tables {
+        for n in [tag, 0, 12 + 16 * tables.len().to_u32() + body.len().to_u32(), table.len().to_u32()] { put(mut out, 4, n) }
+        body.push_bytes(table)
+        while body.len() % 4 != 0 { body.push_byte(0) }
+    }
+    out.push_bytes(body.into_vec())
+    out.into_vec()
+}
+
+test "legacy Arabic symbol fonts cover Arabic letters through their OS/2 font page" {
+    // Matches SimpArabicTest.ttf (OS/2 v0 fsSelection 0xB240, seg 0xF120..=0xF175 delta 3820 -> 0xF141 maps to glyph 45).
+    let simp_bytes = symbol_font(0xb240, 0xf120, 0xf175, 3820, 300)
+    let simp = Font.read(simp_bytes, 0)?
+    assert simp.covers(0x0627) && simp.glyph(0x0627) == .Some(45)
+    assert simp.covers(0x0628) && simp.glyph(0x0628) == .Some(54)
+    assert simp.covers(0x0020) && simp.glyph(0x0020) == .Some(12)
+    assert !simp.covers(0x0041) && !simp.covers(0x0600)
+    // Matches TradArabicTest.ttf (OS/2 v0 fsSelection 0xB340, seg 0xF20C..=0xF29F delta 3584 -> 0xF241 maps to glyph 65).
+    let trad_bytes = symbol_font(0xb340, 0xf20c, 0xf29f, 3584, 300)
+    let trad = Font.read(trad_bytes, 0)?
+    assert trad.covers(0x0627) && trad.glyph(0x0627) == .Some(65)
+    assert trad.covers(0x0628) && trad.glyph(0x0628) == .Some(76)
+    assert trad.covers(0x0020) && trad.glyph(0x0020) == .Some(32)
+    assert !trad.covers(0x0041) && !trad.covers(0x0600)
+    // Plain symbol fonts (font page 0) still map U+0000..=U+00FF to U+F000..=U+F0FF; unknown pages do not remap.
+    let plain_bytes = symbol_font(0x0040, 0xf020, 0xf07f, 0x0fe1, 300)
+    let plain = Font.read(plain_bytes, 0)?
+    assert plain.covers(0x0041) && plain.glyph(0x0041) == .Some(34)
+    assert !plain.covers(0x0627)
+    let hebrew_bytes = symbol_font(0xb140, 0xf020, 0xf07f, 0x0fe1, 300)
+    let hebrew = Font.read(hebrew_bytes, 0)?
+    assert !hebrew.covers(0x0041) && !hebrew.covers(0x0627)
+}

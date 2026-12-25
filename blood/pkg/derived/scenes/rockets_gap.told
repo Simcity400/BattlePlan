@@ -1,0 +1,11 @@
+100 ProductionTotals complete
+100 ProductionCountryTotals complete
+  + 9 units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0
+100 ProductionCoverage complete
+  + ffffffff00 observation_since=- units_unknown_from=- spending_unknown_from=- spending_reason=0
+  + ffffffff01 observation_since=100 units_unknown_from=- spending_unknown_from=- spending_reason=0
+100 ProductionTypeTotals complete
+102 ProductionTotals unavailable:the recorder stopped working this out: A RocketProductionOutput row's cells are not recorded
+102 ProductionCountryTotals unavailable:the recorder stopped working this out: A RocketProductionOutput row's cells are not recorded
+102 ProductionCoverage unavailable:the recorder stopped working this out: A RocketProductionOutput row's cells are not recorded
+102 ProductionTypeTotals unavailable:the recorder stopped working this out: A RocketProductionOutput row's cells are not recorded

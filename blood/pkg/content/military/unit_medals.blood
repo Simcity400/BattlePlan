@@ -5,6 +5,7 @@ pub struct Medals {
     pub refusals: Vec<str>
 }
 
+@derive(content.kept.Keep)
 pub struct Medal {
     pub name: Vec<u8>
     pub source: str

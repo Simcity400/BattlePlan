@@ -24,11 +24,18 @@ fn LiveWriter.take_up(mut writer: LiveWriter, opening: Opening, lent: Lent) need
     let mode: record.file.CaptureMode = if writer.known.sessions.is_empty() { .Full } else { writer.known.sessions[writer.known.sessions.len() - 1].capture_mode }
     let tables: Vec<record.write.hours.Recorded> = if writer.known.sessions.is_empty() { [] } else { record.write.hours.recorded_tables(mode) }
     let file = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, writer.cadence, move tables) catch { why => fail .Recording(why) }
+    writer.is_own_run = is_own(container)
     let gone_on = try writer.go_on(mut file, container, cursor, opening, lent)
     writer.put_back(move file)
     // Whoever has the whole capture writes no more.
     if writer.is_finished { writer.close_file() }
     gone_on?
+}
+
+priv fn is_own(container: record.file.Container) -> bool needs { publish.Outside } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    record.session.is_ours(container, mut unpacker)
 }
 
 /// Reads the recorder's records, and refuses a recording with damage that would grow by writing on. Returns how far this capture is in it.
@@ -143,6 +150,7 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
             writer.started = .Some(entry)
             writer.run = .Some(run)
             if rebuilt is .Retires {
+                writer.ended = .Some((run.branch, through))
                 writer.run = .Some(RunNow { first_hour: through + 1, hours: 0, ..run })
                 writer.continuing = .Some(record.records.RecoveryNote { session, segment: state.at.segment, valid_bytes: 0, reason: "$OTHER_TABLES; its run ends at hour $through, and its branch goes on in a new run from hour ${through + 1}" })
             }

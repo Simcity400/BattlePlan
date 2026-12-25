@@ -1,5 +1,9 @@
 refused a_get_view_push: cannot_mutate_immutable_borrow
+refused a_let_field: not_copyable
 refused a_let_field_push: use_after_move
+refused a_let_index_call: not_copyable
+refused a_let_index_field: not_copyable
+refused a_let_index_push: not_copyable
 refused a_let_map_index: generics
 refused a_let_map_view: cannot_mutate_immutable_borrow
 refused a_let_slice: cannot_mutate_immutable_borrow
@@ -8,11 +12,18 @@ refused a_let_vec_field: use_after_move
 refused a_let_whole_vec: use_after_move
 refused a_slice_of_slice_mut: cannot_mutate_immutable_borrow
 refused a_vec_slice: invalid_inout_argument
+refused b_is_call: cannot_mutate_immutable_borrow
+refused b_is_field: cannot_mutate_immutable_borrow
+refused b_is_number: cannot_mutate_immutable_borrow
+refused b_is_push: cannot_mutate_immutable_borrow
+refused b_let_else: cannot_mutate_immutable_borrow
 refused b_match_field: cannot_mutate_immutable_borrow
 refused b_match_index: cannot_mutate_immutable_borrow
 refused b_match_named: cannot_mutate_immutable_borrow
 refused b_match_push: cannot_mutate_immutable_borrow
 refused b_match_tuple: cannot_mutate_immutable_borrow
+refused b_mut_param_is: unbound_name
+refused b_while_is: cannot_mutate_immutable_borrow
 refused c_assign_while_walking: aliased_loop_source
 refused c_call_while_walking: aliased_loop_source
 refused c_clear_while_walking: aliased_loop_source
@@ -47,6 +58,7 @@ refused h_capture_same: call_aliases
 refused h_capture_two: call_aliases
 refused h_mut_and_capture: call_aliases
 refused h_mut_and_capture_vec: call_aliases
+refused lead_is: cannot_mutate_immutable_borrow
 refused match_param: live_view
 ok    e_update_move got 9001 want 9001
 ok    e_update_self got 6001 want 6001
@@ -98,22 +110,11 @@ ok    h_capture_loop_var got 6 want 6
 ok    h_edit_after got 15 want 15
 ok    h_early_return got 12 want 12
 ok    h_sort_capture got 1123 want 1123
-WRONG a_let_index_field got 1 want 50
-WRONG a_let_index_push got 1 want 2
-WRONG a_let_index_call got 1001 want 101002
-WRONG a_let_field got 10 want 50
 WRONG a_let_array_elem got 2 want 50
 ok    a_let_map_lookup got 70 want 70
 ok    a_let_view_of_mut got 50 want 50
 ok    a_get_cloned got 1 want 1
-WRONG b_is_field got 20 want 50
-WRONG b_is_push got 1 want 2
-WRONG b_is_call got 20 want 120
-WRONG b_is_number got 1 want 2
-ok    b_while_is got 4 want 4
-ok    b_let_else got 20 want 20
 ok    b_let_struct got 1 want 1
-WRONG b_mut_param_is got 20 want 50
 ok    c_for_mut got 103002 want 103002
 ok    c_for_mut_break got 101102003 want 101102003
 ok    c_for_mut_continue got 205003 want 205003

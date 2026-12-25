@@ -67,12 +67,24 @@ struct State {
     last_submission: u64 = 0
     life: Life = Life {}
     idle_encoders: Vec<u32> = []
+    /// Encoders for the copies of kept lists, which are in [[Gear.encoders]] as well.
+    idle_keepers: Vec<u32> = []
+    kept: Table<KeptList> = Table {}
+    /// See [[bgpu_hal.Device.runs_at_once]].
+    copies_run_at_once: bool = false
+    in_kept: KeptNames = KeptNames {}
+    /// Some of them will never run again, and still have what they needed.
+    has_dead_kept: bool = false
+    /// Textures of which a part may never have been written, or was thrown away.
+    unwritten: IndexSet = IndexSet {}
     /// Things that are not in use, for the memory they have.
     spare_tapes: Vec<EncoderTape> = []
     spare_works: Vec<Vec<Work>> = []
     spare_runs: Vec<Run> = []
     spare_submissions: Vec<Submission> = []
     spare_work_lists: Vec<Vec<Vec<Work>>> = []
+    spare_kept: Vec<KeptList> = []
+    lents: Vec<Lent> = []
     hal_commands: Vec<bgpu_hal.CommandBuffer> = []
     spare_passes: Vec<PassState> = []
     pass_start: PassStart = PassStart {}

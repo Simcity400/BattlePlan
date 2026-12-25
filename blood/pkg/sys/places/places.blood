@@ -7,6 +7,7 @@ pub shareable extern service Native {
     fn replace(from_: [u8], to: [u8]) -> u64 = "sys_place_replace"
     fn rename_new(from_: [u8], to: [u8]) -> u64 = "sys_place_rename_new"
     fn sync(path: [u8]) -> u64 = "sys_place_sync"
+    fn sync_name(path: [u8]) -> u64 = "sys_place_sync_name"
     fn open(path: [u8], alone: u32, mut held: u64) -> u64 = "sys_place_open"
     fn close(held: u64) = "sys_place_close"
     fn rename_held(held: u64, from_: [u8], to: [u8]) -> u64 = "sys_place_rename_held"
@@ -44,6 +45,9 @@ pub fn replace(from_: str, to: str) -> Placed needs { Native } fails { Refused }
 pub fn rename_new(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.rename_new(from_, to))? }
 /// Brings a file and its entry in the folder to the disk.
 pub fn sync(path: str) needs { Native } fails { Refused } { let _ = answered(Native.sync(path))? }
+/// Brings only the entry of a file in its folder to the disk, also while somebody writes the file. A new file needs it, or it may be gone
+/// after a power cut although its contents were brought there.
+pub fn sync_name(path: str) needs { Native } fails { Refused } { let _ = answered(Native.sync_name(path))? }
 /// Keeps people from seeing a folder. Windows only; elsewhere a name with a dot does it.
 pub fn hide(path: str) needs { Native } fails { Refused } { let _ = answered(Native.hide(path))? }
 /// A name beside `path` for the new version of a file, before it takes its place.

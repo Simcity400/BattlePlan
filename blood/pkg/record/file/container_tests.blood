@@ -131,6 +131,48 @@ test "damaged revisions are passed over and counted as in the Rust app" {
     assert cases > 3_000
 }
 
+test "a damaged part is told once with its table and its hours, whoever reads it" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let whole = Container.open("r", .Today)?
+        defer whole.close()
+        assert whole.damaged_parts({ => true }, mut unpacker)? == .Some([]) && whole.damaged_parts({ => false }, mut unpacker)? is .None && damage_told([]) is .None
+        // A column that nobody looks at.
+        let run = whole.run_directory(whole.runs[0], mut unpacker)?
+        let .Some(stocks) = run.table(.Recorded(200)) else { assert false; return }
+        let list = whole.epochs_of_year(stocks.columns[stocks.columns.len() - 1], run.first, 0, mut unpacker)?
+        let entry = list.entries[list.entries.len() / 2]
+        let hurt = file.clone()
+        hurt[list.parts_of(entry)[0].section.extent.offset] ^= 1
+        std.sys.Fs.write("d", hurt)?
+        let on = Container.open("d", .Today)?
+        defer on.close()
+        let parts = on.damaged_parts({ => true }, mut unpacker)? ?? []
+        assert parts.any({ part => part.what == TABLE_NAMES[200] && part.hours is .Some(own) && own.0 <= entry.first && entry.last <= own.1 })
+        assert damage_told(parts) is .Some(text) && text.contains("${TABLE_NAMES[200]}, hours ")
+        // None is overlooked that lets the recording open.
+        let (told, refused) = (0u64, 0u64)
+        let every = whole.extents(mut unpacker)?
+        for at in 0..every.len() {
+            if at % 9 != 0 { continue }
+            let bytes = file.clone()
+            bytes[every[at].offset] ^= 1
+            std.sys.Fs.write("e", bytes)?
+            let answer = try {
+                let held = Container.open("e", .Today)?
+                defer held.close()
+                for listed in held.runs { let _ = held.read_run(listed)? }
+                (held.damaged_parts({ => true }, mut unpacker)? ?? []).len()
+            }
+            if answer is .Ok(count) { assert count > 0; told += 1 } else { refused += 1 }
+        }
+        assert told > 10 && refused < told
+    }
+}
+
 test "a damaged revision is found and counted once wherever the stretches of the search meet" {
     let file = provide { std.sys.Host } { vector("revisions")? }
     let whole = file.len()

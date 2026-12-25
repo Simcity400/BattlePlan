@@ -86,7 +86,7 @@ priv fn add_surface_texture(mut s: State, g: Gear, t: bgpu_hal.SurfaceTexture, c
         raw: t.texture(), surface: .Some(t), desc, features: bgpu_types.TextureFormatFeatures { allowed_usages: bgpu_types.TextureUsages.RENDER_ATTACHMENT, flags },
         init: TextureInitTracker.new(1, 1), clear: ClearMode.RenderPass { views: [clear], is_color: true },
     }, true)
-    s.texture_uses.insert(i, TextureExtent { mips: 1, layers: 1 }, bgpu_types.TextureUses.UNINITIALIZED)
+    s.track_texture(i, TextureExtent { mips: 1, layers: 1 }, bgpu_types.TextureUses.UNINITIALIZED)
     // For the surface, beside the user.
     s.textures.hold(i)
     i

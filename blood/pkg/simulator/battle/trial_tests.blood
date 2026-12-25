@@ -85,6 +85,7 @@ priv fn targets_agree(trial: Trial, battle: Battle, mut tries: Dice) -> bool {
                 }
                 let cell = lane.to_u64() * 4 + gunner
                 if marks.totals[cell] != total || marks.heaviest[cell] != best || marks.favourites[cell] != first { return false }
+                for block in 0..marks.tops.len() / CELLS { if marks.tops[block * CELLS + cell] != marks.top_of(block, lane, gunner).0 { return false } }
             }
         }
     }

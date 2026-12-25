@@ -1,0 +1,807 @@
+From b101e22de0ac477e3c2da424a4b39cb495cd417d Mon Sep 17 00:00:00 2001
+From: Sebastian <hasta84@gmail.com>
+Date: Wed, 23 Dec 2026 04:36:41 +0100
+Subject: [PATCH 24/33] fix(resolve,codec,eval): preserve written provide order
+ for same-service wrapping layers (#1082)
+
+Upstream commit b101e22de0ac477e3c2da424a4b39cb495cd417d (#1082, issue #951). The one line for read_work.blood goes into read_stack.blood, where v0.0.19 reads a `provide`.
+
+`provide { S.Live, S.A, S.B }` stacked the layers that wrap their own service by their hashes and not as written.
+
+(cherry picked from commit b101e22de0ac477e3c2da424a4b39cb495cd417d)
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/codec/expr/provide.blood             | 21 +++--
+ compiler/codec/expr/read_stack.blood          |  2 +-
+ compiler/codec/patch.blood                    | 40 +---------
+ .../codec/tests/codec_expr_round3_tests.blood |  4 +-
+ compiler/codec/tests/patch_order_tests.blood  | 46 ++++++-----
+ compiler/drive/guide_data.blood               |  2 +-
+ compiler/eval/plan/nodes.blood                | 54 +++++--------
+ compiler/eval/plan_nodes_tests.blood          | 41 +++++++++-
+ compiler/eval/vm_native_layer_tests.blood     | 71 +++++++++++++++++
+ compiler/resolve/control.blood                | 44 +++++------
+ compiler/resolve/control_tests.blood          | 54 ++++++++++++-
+ compiler/resolve/seal.blood                   | 76 +------------------
+ docs/guide/effects.md                         |  2 +-
+ 13 files changed, 248 insertions(+), 209 deletions(-)
+
+diff --git a/compiler/codec/expr/provide.blood b/compiler/codec/expr/provide.blood
+index b1a0c9fa..6f2b98fa 100644
+--- a/compiler/codec/expr/provide.blood
++++ b/compiler/codec/expr/provide.blood
+@@ -1,15 +1,12 @@
+ namespace blood.codec
+ 
++/// Validate a `provide { ... }` list on encode and decode: every referenced definition is in
++/// bounds and non-self, and no static `Read` `Def` provider appears more than once (even across
++/// evaluated provider expressions). Written item order is preserved so same-service wrapping
++/// layers (`layer S.Wrap: S needs { S }`) stack left-to-right regardless of definition hashes.
+ pub fn expr_provider_order(d: blood.Def, items: Vec<std.meta.ProvideItem>, at: u64) fails { Malformed, Unsupported } {
+-    expr_provider_order_check(d, items, at, OrderCheck.Strict)?
+-}
+-
+-pub fn expr_provider_order_check(d: blood.Def, items: Vec<std.meta.ProvideItem>, at: u64, order: OrderCheck) fails { Malformed, Unsupported } {
+     let n = items.len()
+     if n == 0 { return () }
+-    let strict = order is OrderCheck.Strict
+-    let has_prev = false
+-    let prev_target = std.meta.Def { id: 0 }
+     let seen_refs: Vec<std.meta.Def> = []
+     let seen: Set<Vec<u8>> = []
+     for item in items {
+@@ -32,7 +29,6 @@ pub fn expr_provider_order_check(d: blood.Def, items: Vec<std.meta.ProvideItem>,
+             }
+         }
+         if has_key {
+-            if strict && has_prev && !(def_ref_cmp(d, prev_target, target_id, at)? is Ordering.Less) { fail Malformed { at } }
+             if n <= LINEAR_UNIQ_MAX {
+                 for j: u64 in 0..seen_refs.len() {
+                     if def_ref_cmp(d, seen_refs[j], target_id, at)? is Ordering.Equal { fail Malformed { at } }
+@@ -40,11 +36,12 @@ pub fn expr_provider_order_check(d: blood.Def, items: Vec<std.meta.ProvideItem>,
+                 seen_refs.push(target_id)
+             } else {
+                 let key: Vec<u8> = []
+-                put_ref_use(d, target_id, false, mut key)?
++                match d.refs[target_id.id] {
++                    blood.DefRef.Member { index } => { key.push(DEF_REF_TAG_MEMBER); put_le(mut key, index.to_u64(), 4) }
++                    _ => put_ref_use(d, target_id, false, mut key)?
++                }
+                 if !seen.insert(key) { fail Malformed { at } }
+             }
+         }
+-        has_prev = has_key
+-        prev_target = target_id
+     }
+-}
++}
+\ No newline at end of file
+diff --git a/compiler/codec/expr/read_stack.blood b/compiler/codec/expr/read_stack.blood
+index f4e715ff..239bbc50 100644
+--- a/compiler/codec/expr/read_stack.blood
++++ b/compiler/codec/expr/read_stack.blood
+@@ -698,7 +698,7 @@ priv fn run_read_work(move job: ExprReadWork, bs: [u8], mut r: Reader, mut d: bl
+             true
+         }
+         ExprReadWork.ProvideCheck { target, items } => {
+-            expr_provider_order_check(d, items, r.at, r.order)?
++            expr_provider_order(d, items, r.at)?
+             d.exprs[target] = std.meta.ExprNode.ProvideItems { items, body: std.meta.Expr { id: d.exprs.len() } }
+             true
+         }
+diff --git a/compiler/codec/patch.blood b/compiler/codec/patch.blood
+index 80734f24..1587358f 100644
+--- a/compiler/codec/patch.blood
++++ b/compiler/codec/patch.blood
+@@ -10,41 +10,5 @@ pub fn decode_patched(bs: [u8]) -> blood.Def fails { Malformed, Unsupported } {
+ }
+ 
+ pub fn recanonicalize_patched(bs: [u8]) -> Vec<u8> fails { Malformed, Unsupported } {
+-    let d = decode_patched(bs)?
+-    for i: u64 in 0..d.exprs.len() {
+-        if d.exprs[i] is std.meta.ExprNode.ProvideItems { items, body } {
+-            d.exprs[i] = std.meta.ExprNode.ProvideItems { items: patched_providers(d, items)?, body }
+-        }
+-    }
+-    encode(d)?
+-}
+-
+-priv fn patched_provider_key(d: blood.Def, item: std.meta.ProvideItem) -> Vec<u8> fails { Malformed, Unsupported } {
+-    let key: Vec<u8> = []
+-    if item is std.meta.ProvideItem.Wiring { item: arg } && arg.convention is std.meta.Convention.Read {
+-        if arg.value.id >= d.exprs.len() { fail Malformed { at: arg.value.id } }
+-        if d.exprs[arg.value.id] is std.meta.ExprNode.Def { target } { put_not_self(d, target, mut key)? }
+-    }
+-    key
+-}
+-
+-/// One provider run's pairing of its sort key and the item it orders, shared by the canonical
+-/// sorter (blood.resolve) and the patched one here.
+-pub struct GroupProvider { key: Vec<u8>, item: std.meta.ProvideItem }
+-
+-pub fn flush_provider_run(mut run: Vec<GroupProvider>, mut out: Vec<std.meta.ProvideItem>) {
+-    if run.len() == 0 { return }
+-    run.sort_by(|a: GroupProvider, b: GroupProvider| -> Ordering { ref_key_cmp(a.key, b.key) })
+-    for x in run { out.push(x.item) }
+-    run.clear()
+-}
+-
+-priv fn patched_providers(d: blood.Def, items: Vec<std.meta.ProvideItem>) -> Vec<std.meta.ProvideItem> fails { Malformed, Unsupported } {
+-    let out: Vec<std.meta.ProvideItem> = []; let run: Vec<GroupProvider> = []
+-    for i: u64 in 0..items.len() + 1 {
+-        let key: Vec<u8> = if i < items.len() { patched_provider_key(d, items[i])? } else { [] }
+-        if key.len() != 0 { run.push(GroupProvider { key, item: items[i] }) }
+-        else { flush_provider_run(mut run, mut out); if i < items.len() { out.push(items[i]) } }
+-    }
+-    out
+-}
++    encode(decode_patched(bs)?)?
++}
+\ No newline at end of file
+diff --git a/compiler/codec/tests/codec_expr_round3_tests.blood b/compiler/codec/tests/codec_expr_round3_tests.blood
+index 31b17f9a..69ea03ca 100644
+--- a/compiler/codec/tests/codec_expr_round3_tests.blood
++++ b/compiler/codec/tests/codec_expr_round3_tests.blood
+@@ -46,7 +46,7 @@ pub fn expr_r3_reads_closure_stray(bs: Vec<u8>, at: u64, body: u64) -> bool fail
+     }
+ }
+ 
+-test "expression r3 providers reject unsorted runs and repeats across evaluated values" {
++test "expression r3 providers preserve written run order and reject repeats across evaluated values" {
+     let a: Vec<u8> = [0,0,2,0]
+     a.append_move(Vec.filled<u8>(32,1))
+     let b = a.clone()
+@@ -56,7 +56,7 @@ test "expression r3 providers reject unsorted runs and repeats across evaluated
+     assert expr_r3_roundtrip(pair)?
+     let reversed: Vec<u8> = [27,2,0,0,0]
+     reversed.append_move(move b); reversed.append_cloned(a); reversed.append_move([0,0])
+-    assert expr_r3_malformed(reversed)
++    assert pair != reversed && expr_r3_roundtrip(reversed)?
+     let repeated: Vec<u8> = [27,3,0,0,0]
+     repeated.append_cloned(a); repeated.append_move([0,0,0,0]); repeated.append_move(move a); repeated.append_move([0,0])
+     assert expr_r3_malformed(repeated)
+diff --git a/compiler/codec/tests/patch_order_tests.blood b/compiler/codec/tests/patch_order_tests.blood
+index be49de57..28bf442e 100644
+--- a/compiler/codec/tests/patch_order_tests.blood
++++ b/compiler/codec/tests/patch_order_tests.blood
+@@ -28,8 +28,8 @@ pub fn patch_fixture(site: PatchCase) -> blood.Def {
+                 f.type_params = [blood.TypeParam { bounds }]
+             }
+             PatchCase.Fails => f.errors = refs.clone()
+-            PatchCase.Needs => f.services = refs.clone()
+-            PatchCase.Provide | PatchCase.Member => {
++            PatchCase.Needs | PatchCase.Member => f.services = refs.clone()
++            PatchCase.Provide => {
+                 f.body = std.meta.Expr { id: d.exprs.len() }
+                 d.exprs.push(std.meta.ExprNode.ProvideItems { items: items.clone(), body: std.meta.Expr { id: 0 } })
+             }
+@@ -83,7 +83,17 @@ test "patched type bounds keep strict decoding and recanonicalize" { patch_round
+ test "patched fails keep strict decoding and recanonicalize" { patch_roundtrip(PatchCase.Fails)? }
+ test "patched needs keep strict decoding and recanonicalize" { patch_roundtrip(PatchCase.Needs)? }
+ test "patched multi-target layers keep strict decoding and recanonicalize" { patch_roundtrip(PatchCase.Layer)? }
+-test "patched provide runs keep strict decoding and recanonicalize" { patch_roundtrip(PatchCase.Provide)? }
++test "patched provide runs preserve written order across strict decode and recanonicalization" {
++    let original = encode(patch_fixture(PatchCase.Provide))?
++    let patched = original.clone()
++    patch_hash_order(mut patched, PatchChange.Reverse)
++    assert patched != original
++    let strict = decode(patched.view_of())?
++    assert strict.slots.len() == 3 && encode(strict)? == patched
++    let relaxed = decode_patched(patched.view_of())?
++    assert relaxed.slots.len() == 3 && encode(relaxed)? == patched
++    assert recanonicalize_patched(patched.view_of())? == patched
++}
+ test "patched bundles keep strict decoding and recanonicalize" { patch_roundtrip(PatchCase.Bundle)? }
+ test "patched group members retain their header and recanonicalize" { patch_roundtrip(PatchCase.Member)? }
+ 
+@@ -107,31 +117,29 @@ pub fn patch_barrier_fixture() -> blood.Def {
+     d
+ }
+ 
+-test "patched providers sort within runs without crossing evaluation barriers" {
++test "patched providers preserve written order across evaluation barriers" {
+     let d = patch_barrier_fixture()
+     let bytes = encode(d)?
+     patch_hash_order(mut bytes, PatchChange.Reverse)
+-    assert try { decode(bytes.view_of())?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
++    let strict = decode(bytes.view_of())?
++    assert encode(strict)? == bytes
+     let fixed = recanonicalize_patched(bytes.view_of())?
+-    let strict = decode(fixed.view_of())?
+-    assert encode(strict)? == fixed
++    assert fixed == bytes
+     d.slots[0].target = blood.hash_from_bytes([51; 32])
+     d.slots[2].target = blood.hash_from_bytes([17; 32])
+-    let at = d.exprs.len()-1
+-    if d.exprs[at] is std.meta.ExprNode.ProvideItems { items, body } {
+-        d.exprs[at] = std.meta.ExprNode.ProvideItems { items: [items[1], items[0], items[2], items[3]], body }
+-    }
+     assert fixed == encode(d)?
+ }
+ 
+ test "patched providers reject a repeated key across an evaluation barrier" {
+     let bytes = encode(patch_barrier_fixture())?
+     patch_hash_order(mut bytes, PatchChange.Duplicate)
++    assert try { decode(bytes.view_of())?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+     assert try { decode_patched(bytes.view_of())?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+ }
+ 
+-test "patched recursive members retain sibling references beside reordered external providers" {
+-    let d = patch_fixture(PatchCase.Member)
++test "patched recursive members retain sibling references beside written external providers" {
++    let d = patch_fixture(PatchCase.Provide)
++    d.group = Option.Some { value: blood.GroupMember { group_hash: blood.zero_hash(), index: 1, count: 2 } }
+     let root = d.exprs.len()-1
+     let sibling = std.meta.Expr { id: d.exprs.len() }
+     let target = std.meta.Def { id: d.refs.len() }
+@@ -146,11 +154,9 @@ test "patched recursive members retain sibling references beside reordered exter
+     let original = encode(d)?
+     let patched = original.clone()
+     patch_hash_order(mut patched, PatchChange.Reverse)
+-    assert try { decode(patched.view_of())?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+-    let relaxed = decode_patched(patched.view_of())?
+-    assert relaxed.slots.len() == 4
+-    let fixed = recanonicalize_patched(patched.view_of())?
+-    let strict = decode(fixed.view_of())?
+-    assert strict.slots.len() == 4
+-    assert encode(strict)? == original
++    assert patched != original
++    let strict = decode(patched.view_of())?
++    assert strict.slots.len() == 4 && strict.group is Option.Some { value } && value.index == 1 && value.count == 2
++    assert encode(strict)? == patched
++    assert recanonicalize_patched(patched.view_of())? == patched
+ }
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index 9a0f4c52..af30f704 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -211,7 +211,7 @@ test "clock" {
+ }
+ ```
+ 
+-- One `provide` sorts deps and drops stateful layers LIFO. Wrapping layers (`layer S.Wrap: S needs { S }`) stack left to right when called with arguments (`W(2), W(3)`); bare names stack in a fixed order that ignores yours.
++- One `provide` sorts deps and drops stateful layers LIFO. Wrapping layers (`layer S.Wrap: S needs { S }`) stack left to right above the base regardless of base position (`provide { S.Live, S.Auth, S.Log }` puts `S.Log` closest to the body).
+ - Single-service layers are bare (`S = L` disambiguates); `bundle B = { A, C }` groups layers; `provide { std.sys.Host }` is roots-only, lazy.
+ - Layers take `view`/`move` state (`mut`: `layer_captures_borrow`), may declare `fails`, bind `let` steps, and register `defer`/`errdefer` calls (one direct non-generic call, no nested args; `errdefer` cannot fail); ops narrow/omit the op's `fails`.
+ 
+diff --git a/compiler/eval/plan/nodes.blood b/compiler/eval/plan/nodes.blood
+index 653e1560..b0e7ade7 100644
+--- a/compiler/eval/plan/nodes.blood
++++ b/compiler/eval/plan/nodes.blood
+@@ -25,8 +25,6 @@ priv enum PnTask {
+     BindPat { pat: std.meta.Pat, depth: u64, forbid_bind: bool },
+     Finish { id: u64, src_id: u64 },
+ }
+-priv struct PlanProvider { key: Vec<u8>, item: std.meta.ProvideItem }
+-priv struct PlanService { key: Vec<u8>, service: std.meta.Def }
+ priv enum PnFinish {
+     Plain,
+     Let { ty: std.meta.Ty, is_quote_let: bool },
+@@ -39,7 +37,7 @@ priv enum PnFinish {
+     For { ty: std.meta.Ty },
+     TailLoop,
+     Provide { items: Vec<std.meta.ProvideItem> },
+-    ProvideItems { rows: Vec<PlanProvider> },
++    ProvideItems { items: Vec<std.meta.ProvideItem> },
+ }
+ priv struct PnExprState { tasks: Vec<PnTask>, finishes: Vec<PnFinish>, results: Vec<std.meta.Expr>, pats: Vec<std.meta.Pat>, canons: Vec<str>, loop_bases: Vec<u64>, scope_marks: Vec<u64>, loop_marks: Vec<Option<u64>> }
+ priv fn plan_body_with_emitted(w: World, s: Sealed, b: std.meta.Builder, params: Vec<str>, e: std.meta.Expr, emitted_refs: Vec<u64>, mut d: blood.Def, mut show: blood.Def, mut ends: Vec<u64>, mut visits: u64) -> std.meta.Expr fails { Gap } {
+@@ -547,18 +545,14 @@ priv fn pn_step_expand_agg(i: PlanNodeInput, id: u64, src_id: u64, h: u64, mut s
+             pn_push_scoped(mut st.tasks, value, h)
+         }
+         std.meta.ExprNode.Provide { services, body } => {
+-            let rows: Vec<PlanService> = []
++            let seen = Set.new<Vec<u8>>()
++            let items: Vec<std.meta.ProvideItem> = []
+             for sv in services {
+                 let (service, key) = pn_ref_key(i, sv, o)?
+-                rows.push(PlanService { service, key })
+-            }
+-            rows = blood.permute<PlanService>(rows, blood.sort_order<Vec<u8>>([row.key.clone() for row in rows]))
+-            let items: Vec<std.meta.ProvideItem> = []
+-            for k: u64 in 0..rows.len() {
+-                if rows[k].key.len() == 0 || (k > 0 && rows[k - 1].key == rows[k].key) { fail Gap { what: "plan duplicate static provider" } }
++                if key.len() == 0 || !seen.insert(key) { fail Gap { what: "plan duplicate static provider" } }
+                 let def_id = o.d.exprs.len()
+-                o.d.exprs.push(std.meta.ExprNode.Def { target: rows[k].service })
+-                o.show.exprs.push(std.meta.ExprNode.Def { target: rows[k].service })
++                o.d.exprs.push(std.meta.ExprNode.Def { target: service })
++                o.show.exprs.push(std.meta.ExprNode.Def { target: service })
+                 o.ends.push(def_id + 1)
+                 items.push(std.meta.ProvideItem.Wiring { item: std.meta.CallArg { convention: std.meta.Convention.Read, value: std.meta.Expr { id: def_id } } })
+             }
+@@ -567,7 +561,8 @@ priv fn pn_step_expand_agg(i: PlanNodeInput, id: u64, src_id: u64, h: u64, mut s
+             pn_push_scoped(mut st.tasks, body, h)
+         }
+         std.meta.ExprNode.ProvideItems { items, body } => {
+-            let rows: Vec<PlanProvider> = []; let run: Vec<PlanProvider> = []; let seen = Set.new<Vec<u8>>()
++            let lowered_items: Vec<std.meta.ProvideItem> = Vec.with_capacity<std.meta.ProvideItem>(items.len())
++            let seen = Set.new<Vec<u8>>()
+             for item in items {
+                 let (key, lowered): (Vec<u8>, std.meta.ProvideItem) = match item {
+                     std.meta.ProvideItem.Wiring { item: arg } if arg.convention is std.meta.Convention.Read =>
+@@ -581,17 +576,14 @@ priv fn pn_step_expand_agg(i: PlanNodeInput, id: u64, src_id: u64, h: u64, mut s
+                     }
+                     _ => ([], item)
+                 }
+-                if key.len() == 0 { pn_provider_run(mut run, mut rows); rows.push(PlanProvider { key, item: lowered }) } else {
+-                    if !seen.insert(key.clone()) { fail Gap { what: "plan duplicate static provider" } }
+-                    run.push(PlanProvider { key, item: lowered })
+-                }
++                if key.len() != 0 && !seen.insert(key) { fail Gap { what: "plan duplicate static provider" } }
++                lowered_items.push(lowered)
+             }
+-            pn_provider_run(mut run, mut rows)
+-            let row_count = rows.len()
++            let row_count = lowered_items.len()
+             st.tasks.push(PnTask.Finish { id, src_id })
+             pn_push_scoped(mut st.tasks, body, h)
+             if row_count > 0 { st.tasks.push(PnTask.StepProvideItem { src_id, idx: 0, depth: h }) }
+-            st.finishes.push(PnFinish.ProvideItems { rows })
++            st.finishes.push(PnFinish.ProvideItems { items: lowered_items })
+         }
+         std.meta.ExprNode.Is { base, pattern } => {
+             st.finishes.push(PnFinish.Plain)
+@@ -739,13 +731,13 @@ priv fn pn_provide_item_next(i: PlanNodeInput, st: PnExprState, src_id: u64, idx
+             if st.finishes.len() == 0 { fail Gap { what: "plan provide items finish stack underflow" } }
+             let fin = st.finishes[st.finishes.len() - 1]
+             match fin {
+-                PnFinish.ProvideItems { rows } => {
+-                    if idx >= rows.len() { fail Gap { what: "plan provide item index out of bounds" } }
+-                    let row_expr = match rows[idx].item {
++                PnFinish.ProvideItems { items } => {
++                    if idx >= items.len() { fail Gap { what: "plan provide item index out of bounds" } }
++                    let row_expr = match items[idx] {
+                         std.meta.ProvideItem.Wiring { item: arg } => arg.value
+                         std.meta.ProvideItem.Service { layer, .. } => layer
+                     }
+-                    (row_expr, idx + 1 < rows.len())
++                    (row_expr, idx + 1 < items.len())
+                 }
+                 _ => fail Gap { what: "plan provide items finish mismatch" }
+             }
+@@ -1038,13 +1030,13 @@ priv fn pn_step_finish(i: PlanNodeInput, id: u64, src_id: u64, mut st: PnExprSta
+             o.d.exprs[id] = std.meta.ExprNode.ProvideItems { items, body }
+             o.show.exprs[id] = o.d.exprs[id].clone()
+         }
+-        PnFinish.ProvideItems { rows } => {
++        PnFinish.ProvideItems { items } => {
+             let body = pn_pop_expr(mut st)?
+-            let values = pn_pop_exprs(mut st, rows.len())?
+-            let out: Vec<std.meta.ProvideItem> = Vec.with_capacity<std.meta.ProvideItem>(rows.len())
++            let values = pn_pop_exprs(mut st, items.len())?
++            let out: Vec<std.meta.ProvideItem> = Vec.with_capacity<std.meta.ProvideItem>(items.len())
+             let at = 0u64
+-            for row in rows {
+-                match row.item {
++            for row in items {
++                match row {
+                     std.meta.ProvideItem.Wiring { item } => out.push(std.meta.ProvideItem.Wiring { item: std.meta.CallArg { convention: item.convention, value: values[at] } })
+                     std.meta.ProvideItem.Service { service, .. } => out.push(std.meta.ProvideItem.Service { service, layer: values[at] })
+                 }
+@@ -1679,7 +1671,3 @@ priv fn pn_static_ref(i: PlanNodeInput, e: std.meta.Expr, h: u64, mut o: PlanNod
+     Option.None
+ }
+ 
+-priv fn pn_provider_run(mut run: Vec<PlanProvider>, mut rows: Vec<PlanProvider>) {
+-    for i in blood.sort_order<Vec<u8>>([row.key.clone() for row in run]) { rows.push(run[i].clone()) }
+-    run = []
+-}
+diff --git a/compiler/eval/plan_nodes_tests.blood b/compiler/eval/plan_nodes_tests.blood
+index 083c3e5a..ccc00f3b 100644
+--- a/compiler/eval/plan_nodes_tests.blood
++++ b/compiler/eval/plan_nodes_tests.blood
+@@ -727,7 +727,46 @@ test "pn_static_ref peels elided Block nodes matching pn_expr_in" {
+     let std.meta.ProvideItem.Wiring { item: w1 } = sorted_items[1] else { fail Gap { what: "expected Wiring" } }
+     let std.meta.ExprNode.Def { target: t0, .. } = sort_o.d.exprs[w0.value.id] else { fail Gap { what: "expected Def" } }
+     let std.meta.ExprNode.Def { target: t1, .. } = sort_o.d.exprs[w1.value.id] else { fail Gap { what: "expected Def" } }
+-    assert t0.id == 0u64 && t1.id == 1u64
++    assert t0.id == 1u64 && t1.id == 0u64
++
++    // Inverted slot hashes (slot 0 > slot 1) also preserve written order for both ProvideItems and Provide.
++    let inv_o = pn_test_output([])
++    inv_o.d.refs = [blood.DefRef.External { slot: 0u16 }, blood.DefRef.External { slot: 1u16 }]
++    inv_o.d.slots = [
++        blood.Slot { target: blood.Hash { a: 99, b: 0, c: 0, d: 0 }, iface: false, body: false, calls: false },
++        blood.Slot { target: blood.Hash { a: 1, b: 0, c: 0, d: 0 }, iface: false, body: false, calls: false },
++    ]
++    inv_o.show = inv_o.d.clone()
++    let e_inv = pn_expr(i, std.meta.Expr { id: 14 }, [], 0, mut inv_o)?
++    let std.meta.ExprNode.ProvideItems { items: inv_items, .. } = inv_o.d.exprs[e_inv.id] else { fail Gap { what: "expected ProvideItems" } }
++    let std.meta.ProvideItem.Wiring { item: iw0 } = inv_items[0] else { fail Gap { what: "expected Wiring" } }
++    let std.meta.ProvideItem.Wiring { item: iw1 } = inv_items[1] else { fail Gap { what: "expected Wiring" } }
++    let std.meta.ExprNode.Def { target: it0, .. } = inv_o.d.exprs[iw0.value.id] else { fail Gap { what: "expected Def" } }
++    let std.meta.ExprNode.Def { target: it1, .. } = inv_o.d.exprs[iw1.value.id] else { fail Gap { what: "expected Def" } }
++    assert it0.id == 1u64 && it1.id == 0u64
++
++    let b_legacy = std.meta.Builder {
++        types: [],
++        pats: [],
++        exprs: [
++            std.meta.ExprNode.Unit,
++            std.meta.ExprNode.Provide { services: [std.meta.Def { id: 1 }, std.meta.Def { id: 0 }], body: std.meta.Expr { id: 0 } },
++        ],
++    }
++    let leg_o = pn_test_output([])
++    leg_o.d.refs = [blood.DefRef.External { slot: 0u16 }, blood.DefRef.External { slot: 1u16 }]
++    leg_o.d.slots = [
++        blood.Slot { target: blood.Hash { a: 1, b: 0, c: 0, d: 0 }, iface: false, body: false, calls: false },
++        blood.Slot { target: blood.Hash { a: 99, b: 0, c: 0, d: 0 }, iface: false, body: false, calls: false },
++    ]
++    leg_o.show = leg_o.d.clone()
++    let e_leg = pn_expr(PlanNodeInput { b: b_legacy, params: [], refs: 2 }, std.meta.Expr { id: 1 }, [], 0, mut leg_o)?
++    let std.meta.ExprNode.ProvideItems { items: leg_items, .. } = leg_o.d.exprs[e_leg.id] else { fail Gap { what: "expected ProvideItems" } }
++    let std.meta.ProvideItem.Wiring { item: lw0 } = leg_items[0] else { fail Gap { what: "expected Wiring" } }
++    let std.meta.ProvideItem.Wiring { item: lw1 } = leg_items[1] else { fail Gap { what: "expected Wiring" } }
++    let std.meta.ExprNode.Def { target: lt0, .. } = leg_o.d.exprs[lw0.value.id] else { fail Gap { what: "expected Def" } }
++    let std.meta.ExprNode.Def { target: lt1, .. } = leg_o.d.exprs[lw1.value.id] else { fail Gap { what: "expected Def" } }
++    assert lt0.id == 1u64 && lt1.id == 0u64
+ }
+ 
+ test "pn_expr_in handles depth-1023/1024 StructInit, Move, Let, and TailLoop without stack overflow" {
+diff --git a/compiler/eval/vm_native_layer_tests.blood b/compiler/eval/vm_native_layer_tests.blood
+index 55cfa8bf..8136d27b 100644
+--- a/compiler/eval/vm_native_layer_tests.blood
++++ b/compiler/eval/vm_native_layer_tests.blood
+@@ -215,6 +215,60 @@ fn parcel(raw: u64, hand: bool) -> u64 {
+         Ledger.tally(got)
+     }
+ }
++
++service Stack { fn op(n: u64) -> u64 }
++layer Stack.Live: Stack { fn op(n: u64) -> u64 { n } }
++layer Stack.Auth: Stack needs { Stack } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + 1u64 } }
++layer Stack.Log: Stack needs { Stack } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + 2u64 } }
++layer Stack.Metrics: Stack needs { Stack } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + 2u64 } }
++layer Stack.C: Stack needs { Stack } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + 3u64 } }
++layer Stack.D: Stack needs { Stack } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + 4u64 } }
++
++service Badge { fn code() -> u64 }
++layer Badge.Base: Badge { fn code() -> u64 { 5u64 } }
++layer Badge.Wrap: Badge needs { Badge } { fn code() -> u64 { Badge.code() + 2u64 } }
++layer Stack.Badged: Stack needs { Stack, Badge } { fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + Badge.code() } }
++
++layer Stack.StBase: Stack needs { Ledger } fails { Io } {
++    let fd: Fd = open_fd(1u64)?
++    defer close_fd(move fd)?
++    fn op(n: u64) -> u64 { n + fd.raw }
++}
++layer Stack.StAuth: Stack needs { Ledger, Stack } fails { Io } {
++    let fd: Fd = open_fd(2u64)?
++    defer close_fd(move fd)?
++    fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + fd.raw }
++}
++layer Stack.StLog: Stack needs { Ledger, Stack } fails { Io } {
++    let fd: Fd = open_fd(3u64)?
++    defer close_fd(move fd)?
++    fn op(n: u64) -> u64 { Stack.op(n) * 10u64 + fd.raw }
++}
++
++fn st_stack_abc(k: u64) -> u64 {
++    provide { Counting } {
++        let got: u64 = try {
++            Ledger.arm(99u64, 99u64)
++            provide { Stack.StBase, Stack.StAuth, Stack.StLog } { bm(k)? + Stack.op(0u64) }
++        } catch {
++            Io { code } => 100u64 + code
++            Boom { n } => 200u64 + n
++        }
++        Ledger.tally(got)
++    }
++}
++fn st_stack_acb() -> u64 {
++    provide { Counting } {
++        let got: u64 = try {
++            Ledger.arm(99u64, 99u64)
++            provide { Stack.StBase, Stack.StLog, Stack.StAuth } { Stack.op(0u64) }
++        } catch {
++            Io { code } => 100u64 + code
++        }
++        Ledger.tally(got)
++    }
++}
++
+ """
+ 
+ /// Each case: the call and the answer (see `Ledger.tally`).
+@@ -266,6 +320,23 @@ pub fn layer_cases() -> Vec<(str, u64)> {
+         // one close of 3 or 5, followed by the stateful relay's cleanup (8).
+         ("parcel(3, true)", 50083000138), ("parcel(3, false)", 50083000138),
+         ("parcel(5, true)", 51093000158), ("parcel(5, false)", 51093000158),
++        // #951: same-service bare decorator layers stack left-to-right above the base regardless
++        // of base position or layer name/hash (2-layer, 3-layer, reversed, renamed, 4-layer, mixed
++        // independent-service + decorator, and stateful setup / LIFO teardown on normal and `?`).
++        ("provide { Stack.Live, Stack.Auth } { Stack.op(0u64) }", 1),
++        ("provide { Stack.Auth, Stack.Live } { Stack.op(0u64) }", 1),
++        ("provide { Stack.Live, Stack.Auth, Stack.Log } { Stack.op(0u64) }", 12),
++        ("provide { Stack.Live, Stack.Log, Stack.Auth } { Stack.op(0u64) }", 21),
++        ("provide { Stack.Auth, Stack.Live, Stack.Log } { Stack.op(0u64) }", 12),
++        ("provide { Stack.Auth, Stack.Log, Stack.Live } { Stack.op(0u64) }", 12),
++        ("provide { Stack.Live, Stack.Auth, Stack.Metrics } { Stack.op(0u64) }", 12),
++        ("provide { Stack.Live, Stack.Metrics, Stack.Auth } { Stack.op(0u64) }", 21),
++        ("provide { Stack.Live, Stack.Auth, Stack.Log, Stack.C, Stack.D } { Stack.op(0u64) }", 1234),
++        ("provide { Stack.Live, Stack.D, Stack.C, Stack.Log, Stack.Auth } { Stack.op(0u64) }", 4321),
++        ("provide { Badge.Base, Stack.Live, Stack.Auth, Badge.Wrap, Stack.Badged, Stack.Log } { Stack.op(0u64) * 10u64 + Badge.code() }", 1727),
++        ("st_stack_abc(0u64)", 123030621),
++        ("st_stack_acb()", 132030531),
++        ("st_stack_abc(50u64)", 250030621),
+     ]
+ }
+ 
+diff --git a/compiler/resolve/control.blood b/compiler/resolve/control.blood
+index 5d62a5ac..b2e4b9ef 100644
+--- a/compiler/resolve/control.blood
++++ b/compiler/resolve/control.blood
+@@ -673,8 +673,9 @@ pub fn control_is_arena(c: Ctx, scope: Scope, item: blood.SurfaceArg, at: blood.
+     r.rest.len() == 0 && r.meaning is Meaning.Def { target } && std_binding(c, "mem.Arena") is Option.Some(arena) && target == arena
+ }
+ 
+-/// Reject a repeated static read at its second spelling, before wire ordering loses the source
+-/// position. `def_ref` interns one slot per target, including targets reached through aliases.
++/// Keep `provide { ... }` items in written source order while rejecting repeated static reads at
++/// their second spelling. `def_ref` interns one slot per target, including targets reached through
++/// aliases.
+ pub fn control_providers(mut c: Ctx, scope: Scope, expr_idx: u64, n: u64, skip: Option<u64>, body: blood.SurfaceExprId, at: blood.TextSpan) -> std.meta.ExprNode fails { blood.Rejected, blood.Unsupported } {
+     let count = if skip is Option.Some(si) && si < n { n - 1 } else { n }
+     if count > 0 {
+@@ -683,6 +684,7 @@ pub fn control_providers(mut c: Ctx, scope: Scope, expr_idx: u64, n: u64, skip:
+     }
+     let out: Vec<std.meta.ProvideItem> = if count == 0 { [] } else { Vec.with_capacity<std.meta.ProvideItem>(count) }
+     let seen: Set<u16> = []
++    let seen_members: Set<u32> = []
+     for i in 0..n {
+         if skip is Option.Some(si) && i == si { continue }
+         let item = control_provide_arg(c.s, expr_idx, i, at)?
+@@ -697,38 +699,36 @@ pub fn control_providers(mut c: Ctx, scope: Scope, expr_idx: u64, n: u64, skip:
+             out.push(std.meta.ProvideItem.Service { service, layer: expr(mut c, scope, value)? })
+         } else {
+             let arg = std.meta.CallArg { convention: control_access(item.binder), value: expr(mut c, scope, item.value)? }
+-            if arg.convention is std.meta.Convention.Read && c.d.exprs[arg.value.id] is std.meta.ExprNode.Def { target } && c.d.refs[target.id] is blood.DefRef.External { slot } && !seen.insert(slot) {
+-                let h = c.d.slots[slot.to_u64()].target
++            if arg.convention is std.meta.Convention.Read && c.d.exprs[arg.value.id] is std.meta.ExprNode.Def { target } {
+                 let err_span = c.s.exprs[item.value.index()].span
+-                if names_first_alias(c.names, h) is Option.Some(alias) {
+-                    fail word_reject(blood.Code.AmbiguousProvider, err_span, alias)
++                match c.d.refs[target.id] {
++                    blood.DefRef.External { slot } => if !seen.insert(slot) {
++                        let h = c.d.slots[slot.to_u64()].target
++                        if names_first_alias(c.names, h) is Option.Some(alias) {
++                            fail word_reject(blood.Code.AmbiguousProvider, err_span, alias)
++                        }
++                        fail word_reject(blood.Code.AmbiguousProvider, err_span, "slot $slot")
++                    }
++                    blood.DefRef.Member { index } => if !seen_members.insert(index) {
++                        fail word_reject(blood.Code.AmbiguousProvider, err_span, "member $index")
++                    }
++                    _ => ()
+                 }
+-                fail word_reject(blood.Code.AmbiguousProvider, err_span, "slot $slot")
+             }
+             out.push(std.meta.ProvideItem.Wiring { item: arg })
+         }
+     }
+-    control_order_providers(mut c, out, at)?
++    control_order_providers(c, out, at)?
+     std.meta.ExprNode.ProvideItems { items: out, body: expr(mut c, scope, body)? }
+ }
+ 
+-/// Only read Def leaves commute. Copy their targets into wire order, not their expression ids:
+-/// calls, binders and open entries keep their positions. The codec owns the order and barriers.
+-pub fn control_order_providers(mut c: Ctx, items: Vec<std.meta.ProvideItem>, at: blood.TextSpan) fails { blood.Rejected, blood.Unsupported } {
+-    let sorted = try { group_sort_providers(c.d, items)? } catch {
+-        Malformed { at: byte } => fail codec_stop(at, "provider order", byte)
+-    }
+-    try { blood.codec.expr_provider_order(c.d, sorted, 0)? } catch {
++/// Validate `items` against the codec's provider uniqueness and non-self invariants without
++/// reordering written items.
++pub fn control_order_providers(c: Ctx, items: Vec<std.meta.ProvideItem>, at: blood.TextSpan) fails { blood.Rejected, blood.Unsupported } {
++    try { blood.codec.expr_provider_order(c.d, items, 0)? } catch {
+         blood.codec.Unsupported { .. } => fail gap(at, blood.Feature.Service)
+         Malformed { at: byte } => fail codec_stop(at, "provider order", byte)
+     }
+-    let writes: Vec<(std.meta.Expr, std.meta.ExprNode)> = []
+-    for i in 0..items.len() {
+-        if items[i] is std.meta.ProvideItem.Wiring { item: dst } && sorted[i] is std.meta.ProvideItem.Wiring { item: src } && dst.value.id != src.value.id {
+-            writes.push((dst.value, c.d.exprs[src.value.id].clone()))
+-        }
+-    }
+-    for (e, node) in move writes { fill_expr(mut c, e, move node) }
+ }
+ 
+ /// Whether a condition's pattern binders keep their names or only reserve levels.
+diff --git a/compiler/resolve/control_tests.blood b/compiler/resolve/control_tests.blood
+index 5499b7af..cfa2baad 100644
+--- a/compiler/resolve/control_tests.blood
++++ b/compiler/resolve/control_tests.blood
+@@ -257,7 +257,7 @@ test "resolve control Arena among providers wraps the rest in a Region" {
+     assert d.exprs[0] is std.meta.ExprNode.Region { body } && d.exprs[body.id] is std.meta.ExprNode.ProvideItems { items, .. } && items.len() == 1
+ }
+ 
+-test "resolve control provide orders adjacent layer refs without moving calls or open ids" {
++test "resolve control provide preserves written layer order without moving calls or open ids" {
+     let f = fixture("namespace t; fn f(a: u64) { provide { std.sys.SystemFs, std.os.Libc, a.layer(), A, B } { a.run() } }", ["t.B", "t.A", "std.os.Libc", "std.sys.SystemFs"])?
+     let root = expr(mut f.c, f.scope, f.body)?
+     let d = fixture_seal(f, root)?
+@@ -271,7 +271,7 @@ test "resolve control provide orders adjacent layer refs without moving calls or
+             let ta = d.slots[slot.to_u64()].target.a; targets.push(ta)
+         }
+     }
+-    assert targets == [3u64, 4, 1, 2]
++    assert targets == [4u64, 3, 2, 1]
+     let dots: Vec<u32> = []
+     for o in f.c.open { if o is blood.Open.DotCall { expr, .. } { dots.push(expr) } }
+     assert dots == [3u32, 7]
+@@ -300,7 +300,7 @@ test "resolve control provide binds the driver layers to their snapshot targets"
+         }
+         assert d.exprs[body.id] is std.meta.ExprNode.Call
+     }
+-    assert targets == [disk, argv, libc]
++    assert targets == [argv, libc, disk]
+ }
+ 
+ test "resolve control provide refuses duplicate bare layers even across a computed provider" {
+@@ -356,7 +356,7 @@ test "resolve control presentation records fresh pattern and state binders once"
+ test "resolve control keeps a malformed provider order internal" {
+     let f = fixture("namespace t; fn f() -> u64 { provide { a } { 1 } }", ["t.a"])?
+     let items: Vec<std.meta.ProvideItem> = [std.meta.ProvideItem.Wiring { item: std.meta.CallArg { convention: std.meta.Convention.Read, value: std.meta.Expr { id: 999 } } }]
+-    assert try { control_order_providers(mut f.c, items, blood.TextSpan { lo: 0, hi: 0 })?; false } catch {
++    assert try { control_order_providers(f.c, items, blood.TextSpan { lo: 0, hi: 0 })?; false } catch {
+         blood.Rejected { diags } => diags[0].code is blood.Code.InternalError
+         blood.Unsupported { .. } => false
+     }
+@@ -716,3 +716,49 @@ test "control_arms and control_providers fail closed on out-of-range counts and
+     let node = control_providers(mut f.c, f.scope, oob_idx, 0u64, Option.Some(0u64), f.body, ZERO_SPAN)?
+     assert node is std.meta.ExprNode.ProvideItems { items, .. } && items.len() == 0
+ }
++
++priv fn ctl_provider_targets(ns: str, list: str, bindings: Vec<(str, blood.Hash)>) -> Vec<blood.Hash> fails { blood.Rejected, blood.Unsupported } {
++    let f = fixture("namespace $ns; fn run() -> u64 { provide { $list } { 0u64 } }", [])?
++    for (name, h) in bindings {
++        f.c.names.bindings.insert(name.clone(), h)
++    }
++    let root = expr(mut f.c, f.scope, f.body)?
++    let d = fixture_seal(f, root)?
++    let out: Vec<blood.Hash> = []
++    if d.exprs[root.id] is std.meta.ExprNode.ProvideItems { items, .. } {
++        for p in items {
++            if p is std.meta.ProvideItem.Wiring { item } && d.exprs[item.value.id] is std.meta.ExprNode.Def { target } && d.refs[target.id] is blood.DefRef.External { slot } {
++                out.push(d.slots[slot.to_u64()].target)
++            }
++        }
++    }
++    out
++}
++
++/// #951: bare `provide { ... }` items preserve written left-to-right order regardless of
++/// package namespace, layer renames, or whether earlier wrappers hash higher or lower than later ones.
++test "resolve control provide preserves written middleware order across renames and inverted hashes" {
++    let h_lo = spec_hex_hash("0100000000000000000000000000000000000000000000000000000000000001")
++    let h_mid = spec_hex_hash("8000000000000000000000000000000000000000000000000000000000000002")
++    let h_hi = spec_hex_hash("ff00000000000000000000000000000000000000000000000000000000000003")
++    let h_top = spec_hex_hash("ffff000000000000000000000000000000000000000000000000000000000004")
++
++    for ns in ["demo", "repro"] {
++        for second_name in ["S.Log", "S.Metrics", "S.Alpha", "S.Zeta"] {
++            // Forward hash order (Auth < second) and inverted hash order (Auth > second) must both keep written order.
++            let asc: Vec<(str, blood.Hash)> = [("$ns.S.Live", h_mid), ("$ns.S.Auth", h_lo), ("$ns.$second_name", h_hi)]
++            let desc: Vec<(str, blood.Hash)> = [("$ns.S.Live", h_mid), ("$ns.S.Auth", h_hi), ("$ns.$second_name", h_lo)]
++            assert ctl_provider_targets(ns, "S.Live, S.Auth", asc)? == [h_mid, h_lo]
++            assert ctl_provider_targets(ns, "S.Auth, S.Live", desc)? == [h_hi, h_mid]
++            assert ctl_provider_targets(ns, "S.Live, S.Auth, $second_name", asc)? == [h_mid, h_lo, h_hi]
++            assert ctl_provider_targets(ns, "S.Live, S.Auth, $second_name", desc)? == [h_mid, h_hi, h_lo]
++            assert ctl_provider_targets(ns, "S.Live, $second_name, S.Auth", asc)? == [h_mid, h_hi, h_lo]
++            assert ctl_provider_targets(ns, "S.Live, $second_name, S.Auth", desc)? == [h_mid, h_lo, h_hi]
++        }
++    }
++
++    // 4-layer stack with descending hashes keeps exact written order in both directions.
++    let four: Vec<(str, blood.Hash)> = [("demo.S.Live", h_top), ("demo.S.A", h_hi), ("demo.S.B", h_mid), ("demo.S.C", h_lo)]
++    assert ctl_provider_targets("demo", "S.Live, S.A, S.B, S.C", four)? == [h_top, h_hi, h_mid, h_lo]
++    assert ctl_provider_targets("demo", "S.Live, S.C, S.B, S.A", four)? == [h_top, h_lo, h_mid, h_hi]
++}
+diff --git a/compiler/resolve/seal.blood b/compiler/resolve/seal.blood
+index 0d5587ea..13777ce5 100644
+--- a/compiler/resolve/seal.blood
++++ b/compiler/resolve/seal.blood
+@@ -68,82 +68,10 @@ pub fn seal_bytes(d: blood.Def, at: blood.TextSpan) -> Vec<u8> fails { blood.Rej
+             fail internal(at, what)
+         }
+     }
+-    let first: Result<Vec<u8>, u64> = try { Result<Vec<u8>, u64>.Ok(blood.codec.encode(d)?) } catch {
++    try { blood.codec.encode(d)? } catch {
+         blood.codec.Unsupported { what } => fail internal(at, "seal encode: $what")
+-        Malformed { at: byte } => Result<Vec<u8>, u64>.Err(byte)
++        Malformed { at: byte } => fail codec_stop(at, "seal encode", byte)
+     }
+-    match first {
+-        Result.Ok(value) => value
+-        Result.Err(error) => {
+-            let ordered = (seal_provider_order(d, at)?) ?? fail codec_stop(at, "seal encode", error)
+-            try { blood.codec.encode(ordered)? } catch {
+-                blood.codec.Unsupported { what } => fail internal(at, "seal encode: $what")
+-                Malformed { at: byte } => fail codec_stop(at, "seal encode", byte)
+-            }
+-        }
+-    }
+-}
+-
+-/// The canonical order of a provide's readable leaves: only `Read` wirings may move, a sibling's
+-/// `DefRef.Member` key sorts before any content hash, and a key written twice is malformed. Resolve's
+-/// `control_order_providers` and both of sealing's encoder retries ask this one question.
+-@derive(Copy)
+-pub enum SiblingSeen { None, One }
+-
+-pub fn group_count_sibling(d: blood.Def, target: std.meta.Def, mut seen: SiblingSeen) fails { Malformed } {
+-    if target.id >= d.refs.len() { fail Malformed { at: target.id } }
+-    if d.refs[target.id] is blood.DefRef.Member {
+-        if seen is SiblingSeen.One { fail Malformed { at: target.id } }
+-        seen = SiblingSeen.One
+-    }
+-}
+-
+-pub fn group_provider_key(d: blood.Def, item: std.meta.ProvideItem, mut seen: SiblingSeen) -> Vec<u8> fails { Malformed } {
+-    let key: Vec<u8> = []
+-    if item is std.meta.ProvideItem.Wiring { item: arg } && arg.convention is std.meta.Convention.Read {
+-        if arg.value.id >= d.exprs.len() { fail Malformed { at: arg.value.id } }
+-        if d.exprs[arg.value.id] is std.meta.ExprNode.Def { target } {
+-            group_count_sibling(d, target, mut seen)?
+-            if d.refs[target.id] is blood.DefRef.Member { key.push(3) }
+-            else { try { blood.codec.put_ref(d, target, mut key)? } catch { blood.codec.Unsupported { .. } => fail Malformed { at: target.id }, _ => ? } }
+-        }
+-    }
+-    key
+-}
+-
+-pub fn group_sort_providers(d: blood.Def, items: Vec<std.meta.ProvideItem>) -> Vec<std.meta.ProvideItem> fails { Malformed } {
+-    let out: Vec<std.meta.ProvideItem> = []; let run: Vec<blood.codec.GroupProvider> = []
+-    let seen = SiblingSeen.None; let keys_seen: Set<Vec<u8>> = []
+-    for i in 0..items.len() + 1 {
+-        let key: Vec<u8> = if i < items.len() { group_provider_key(d, items[i], mut seen)? } else { [] }
+-        if key.len() != 0 {
+-            if !keys_seen.insert(key.clone()) { fail Malformed { at: i } }
+-            run.push(blood.codec.GroupProvider { key, item: items[i] })
+-        } else { blood.codec.flush_provider_run(mut run, mut out); if i < items.len() { out.push(items[i]) } }
+-    }
+-    out
+-}
+-
+-/// `d` with each provide's commuting layers back in wire order, or None when every provide
+-/// already is. Resolve orders them by their targets' hashes, but the edit path points a slot at
+-/// its target's sealed hash afterwards (a layer whose check filled open entries rehashes), and
+-/// the encoder refuses the stale order (b1758). Move the leaf nodes into the items' positions,
+-/// as resolve's control_order_providers does: expression ids, open entries and Core origins stay.
+-pub fn seal_provider_order(d: blood.Def, at: blood.TextSpan) -> Option<blood.Def> fails { blood.Rejected } {
+-    let out = d.clone()
+-    let moved = false
+-    for i in 0..d.exprs.len() {
+-        if d.exprs[i] is std.meta.ExprNode.ProvideItems { items, .. } {
+-            let sorted = try { group_sort_providers(d, items)? } catch { Malformed { at: byte } => fail codec_stop(at, "provider order", byte) }
+-            for k in 0..items.len() {
+-                if items[k] is std.meta.ProvideItem.Wiring { item: dst } && sorted[k] is std.meta.ProvideItem.Wiring { item: src } && dst.value.id != src.value.id {
+-                    out.exprs[dst.value.id] = d.exprs[src.value.id].clone()
+-                    moved = true
+-                }
+-            }
+-        }
+-    }
+-    if moved { Option.Some(out) } else { Option<blood.Def>.None }
+ }
+ 
+ /// In-memory variant tag for `seal_read`'s wire-preorder check (never serialized or hashed).
+diff --git a/docs/guide/effects.md b/docs/guide/effects.md
+index 31d089c0..4a9ec38d 100644
+--- a/docs/guide/effects.md
++++ b/docs/guide/effects.md
+@@ -18,7 +18,7 @@ test "clock" {
+ }
+ ```
+ 
+-- One `provide` sorts deps and drops stateful layers LIFO. Wrapping layers (`layer S.Wrap: S needs { S }`) stack left to right when called with arguments (`W(2), W(3)`); bare names stack in a fixed order that ignores yours.
++- One `provide` sorts deps and drops stateful layers LIFO. Wrapping layers (`layer S.Wrap: S needs { S }`) stack left to right above the base regardless of base position (`provide { S.Live, S.Auth, S.Log }` puts `S.Log` closest to the body).
+ - Single-service layers are bare (`S = L` disambiguates); `bundle B = { A, C }` groups layers; `provide { std.sys.Host }` is roots-only, lazy.
+ - Layers take `view`/`move` state (`mut`: `layer_captures_borrow`), may declare `fails`, bind `let` steps, and register `defer`/`errdefer` calls (one direct non-generic call, no nested args; `errdefer` cannot fail); ops narrow/omit the op's `fails`.
+ 
+-- 
+2.52.0.windows.1
+

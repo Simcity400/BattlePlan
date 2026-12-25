@@ -83,6 +83,7 @@ pub fn components_sum(components: [i32; 4]) -> i64 { components[0].to_i64() + co
 
 /// Known before unknown.
 priv fn known_first(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
+priv fn name_or_none(rank: LeaderRank) -> view str from { rank } { if rank.name is .Some(own) { own } else { "" } }
 /// The best commander first. No two are equal.
 pub fn leader_rank_cmp(a: LeaderRank, b: LeaderRank) -> Ordering {
     known_first(a.skill is .Some(_), b.skill is .Some(_))
@@ -91,6 +92,6 @@ pub fn leader_rank_cmp(a: LeaderRank, b: LeaderRank) -> Ordering {
         .then(b.fought.cmp(a.fought))
         .then(b.components_sum.cmp(a.components_sum))
         .then(known_first(a.name is .Some(_), b.name is .Some(_)))
-        .then((a.name ?? "").cmp(b.name ?? ""))
+        .then(name_or_none(a).cmp(name_or_none(b)))
         .then(a.handle.cmp(b.handle))
 }

@@ -92,7 +92,7 @@ priv fn compare_list(rows: [record.tables.domains.events.state.RetainedDecision]
 priv fn target_of(row: record.tables.domains.events.state.RetainedDecision, countries: oracle.Countries) -> content.save.governance.Target fails { record.Invalid } {
     let reference = row.country_target ?? 0
     if reference.to_i32() <= 0 { return .Numeric((row.numeric_target ?? 0).to_u32()) }
-    let .Some(country) = countries.of_number(reference) else { fail oracle.invalid("decision target country link absent") }
+    let .Some(country) = countries.by_number(reference) else { fail oracle.invalid("decision target country link absent") }
     .Country(country.tag.clone())
 }
 

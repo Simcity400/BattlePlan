@@ -1,7 +1,7 @@
 /// What the levels of commanders cost and give.
 namespace content.names.unit_leader.skills
 
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, content.kept.Keep)
 pub enum Component {
     Attack
     Defense
@@ -36,7 +36,7 @@ fn leader_category(word: str) -> Option<i32> {
     match word { "field_marshal" => .Some(0), "corps_commander" => .Some(1), "navy" => .Some(2), "operative" => .Some(3), _ => .None }
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Skills {
     /// The experience by kind of commander and level.
     priv costs: std.BTreeMap<(i32, i32), i32>

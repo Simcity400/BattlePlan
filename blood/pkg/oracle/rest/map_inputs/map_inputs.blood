@@ -17,19 +17,23 @@ fn reserved_row(captured: oracle.Captured, why: str) -> record.tables.domains.pr
     let .Some(row) = found else { fail oracle.invalid(why.clone()) }
     row
 }
+/// The words that describe a refused column of the reserved country.
+priv struct RefusedNote { column: str, subject: str, reason: str, place: str }
+
 /// Notes a value that the recorder could not read.
-priv fn note_refused<T>(field: record.rows.Recorded<Option<T>>, name: str, subject: str, reason: str, place: str, mut report: oracle.Report) {
-    let .Some(kept) = report.recorded(field, name, { => subject.clone() }) else { return }
-    if kept.is_none() { report.limitation(reason, place.clone()) }
+priv fn note_refused<T>(field: record.rows.Recorded<Option<T>>, note: RefusedNote, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(field, note.column, { => note.subject.clone() }) else { return }
+    if kept.is_none() { report.limitation(note.reason, note.place.clone()) }
 }
 /// The save has nearly nothing of the reserved country, so this only tells what is there.
 priv fn note_reserved(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
     let row = reserved_row(captured, "ReservedCountryNaming requires its one reserved-country row")?
     report.compared("ReservedCountryNaming", 0)
-    note_refused(
-        row.original_tag, "ReservedCountryNaming.original_tag", "reserved country original tag", "reserved country original tag unreadable at capture; the independent naming operands remain available",
-        "ReservedCountryNaming.original_tag: 1 guarded read or arena refusal", mut report
-    )
+    note_refused(row.original_tag, RefusedNote {
+        column: "ReservedCountryNaming.original_tag", subject: "reserved country original tag"
+        reason: "reserved country original tag unreadable at capture; the independent naming operands remain available"
+        place: "ReservedCountryNaming.original_tag: 1 guarded read or arena refusal"
+    }, mut report)
     report.limitation(
         "the game state save writer skips physical slot zero but writes positive physical aliases of the reserved object; its original_tag emission is compared separately through the admitted full-save ledger, while stored-length built and other naming caches remain runtime witnesses",
         "ReservedCountryNaming: singleton decoded, built and other naming caches remain unverified"
@@ -38,49 +42,56 @@ priv fn note_reserved(captured: oracle.Captured, mut report: oracle.Report) fail
         "the game state save writer starts its country census at slot one, so the save omits slot zero; a positive physical reserved alias supplies saved original_tag presence/bytes only through the admitted full-save ledger",
         "ReservedCountryNaming.original_tag: saved comparison requires an admitted physical alias"
     )
-    note_refused(
-        row.original_tag_reference, "ReservedCountryNaming.original_tag_reference", "reserved country signed original tag reference", "reserved country original tag reference unreadable at capture",
-        "ReservedCountryNaming.original_tag_reference: guarded read refusal", mut report
-    )
+    note_refused(row.original_tag_reference, RefusedNote {
+        column: "ReservedCountryNaming.original_tag_reference", subject: "reserved country signed original tag reference"
+        reason: "reserved country original tag reference unreadable at capture"
+        place: "ReservedCountryNaming.original_tag_reference: guarded read refusal"
+    }, mut report)
     report.limitation(
         "the country save writer writes original_tag bytes only for a signed positive reference; even a saved positive physical reserved alias cannot certify that reference's exact magnitude or alias identity",
         "ReservedCountryNaming.original_tag_reference: unsaved raw identity"
     )
-    note_refused(
-        row.original_tag_buckets, "ReservedCountryNaming.original_tag_buckets", "native original-tag bucket cache", "native original-tag bucket cache unreadable or short of arena space at capture",
-        "ReservedCountryNaming.original_tag_buckets: guarded read or arena refusal", mut report
-    )
+    note_refused(row.original_tag_buckets, RefusedNote {
+        column: "ReservedCountryNaming.original_tag_buckets", subject: "native original-tag bucket cache"
+        reason: "native original-tag bucket cache unreadable or short of arena space at capture"
+        place: "ReservedCountryNaming.original_tag_buckets: guarded read or arena refusal"
+    }, mut report)
     report.limitation(
         "the original-tag bucket cache is runtime state rebuilt by the game and changed by native setters; serialized countries cannot certify retained cache order, repeats or alias reference identity",
         "ReservedCountryNaming.original_tag_buckets: unsaved native cache"
     )
-    note_refused(
-        row.country_array, "ReservedCountryNaming.country_array", "physical country-array occurrences", "physical country array unreadable or short of arena space at capture", "ReservedCountryNaming.country_array: guarded read or arena refusal",
-        mut report
-    )
+    note_refused(row.country_array, RefusedNote {
+        column: "ReservedCountryNaming.country_array", subject: "physical country-array occurrences"
+        reason: "physical country array unreadable or short of arena space at capture"
+        place: "ReservedCountryNaming.country_array: guarded read or arena refusal"
+    }, mut report)
     report.limitation(
         "the country save census starts at physical slot one and serializes tags rather than exact raw country IDs; it cannot certify the full physical array's reserved-zero, alias and duplicate occurrences",
         "ReservedCountryNaming.country_array: raw physical order and identity remain unverified"
     )
-    note_refused(
-        row.owned_state_count, "ReservedCountryNaming.owned_state_count", "reserved country signed owned-state count", "reserved country owned-state count unreadable at capture; other naming operands remain available",
-        "ReservedCountryNaming.owned_state_count: guarded read refusal", mut report
-    )
+    note_refused(row.owned_state_count, RefusedNote {
+        column: "ReservedCountryNaming.owned_state_count", subject: "reserved country signed owned-state count"
+        reason: "reserved country owned-state count unreadable at capture; other naming operands remain available"
+        place: "ReservedCountryNaming.owned_state_count: guarded read refusal"
+    }, mut report)
     report.limitation(
         "the country save writer does not directly serialize the exact signed getter operand, even when a positive physical alias emits the reserved country; that owned-state count still requires a matched native witness",
         "ReservedCountryNaming.owned_state_count: unsaved reserved getter operand"
     )
-    note_refused(
-        row.faction, "ReservedCountryNaming.faction", "reserved country faction identity", "reserved country faction identity unreadable at capture; naming and other operands remain independent", "ReservedCountryNaming.faction: guarded read refusal",
-        mut report
-    )
+    note_refused(row.faction, RefusedNote {
+        column: "ReservedCountryNaming.faction", subject: "reserved country faction identity"
+        reason: "reserved country faction identity unreadable at capture; naming and other operands remain independent"
+        place: "ReservedCountryNaming.faction: guarded read refusal"
+    }, mut report)
     report.limitation(
         "saved global faction membership cannot independently certify the reserved object's stored diplomacy faction operand; an authenticated null or full native faction handle still needs a matched VM witness",
         "ReservedCountryNaming.faction: unsaved reserved faction operand"
     )
-    note_refused(
-        row.dynamic_tag_boundary, "ReservedCountryNaming.dynamic_tag_boundary", "native dynamic-country boundary", "native dynamic-country boundary unreadable at capture", "ReservedCountryNaming.dynamic_tag_boundary: guarded read refusal", mut report
-    )
+    note_refused(row.dynamic_tag_boundary, RefusedNote {
+        column: "ReservedCountryNaming.dynamic_tag_boundary", subject: "native dynamic-country boundary"
+        reason: "native dynamic-country boundary unreadable at capture"
+        place: "ReservedCountryNaming.dynamic_tag_boundary: guarded read refusal"
+    }, mut report)
     report.limitation(
         "the dynamic-tag slot boundary is a runtime signed slot boundary read by the game; the game state save writer and the country save writer do not serialize it, so fresh-save original-tag text cannot certify this predicate",
         "ReservedCountryNaming.dynamic_tag_boundary: unsaved native predicate; matched-hour memory needed"

@@ -50,6 +50,7 @@ test "large blocks keep what is in them, whichever thread had them before" {
 
 test "little of what is given back stays" {
     provide { Native, std.sys.Host } {
+        assert committed() != .Some(0)
         if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
         let .Some(before) = committed() else { return }
         for round in 0..3u64 {

@@ -1,0 +1,50 @@
+/// What the organisations of the files do for a design. Each takes over much of another and says by itself when it is there and shown; of
+/// all that only this is kept, a twentieth of `content.military.mio_traits.Catalog`.
+namespace simulator.loadout
+
+@derive(content.kept.Keep)
+pub struct Makers {
+    /// Why nobody can say what any of them does. They are read together.
+    priv refusal: Option<str>
+    priv named: std.BTreeMap<content.parser.Token, MadeBy>
+}
+@derive(content.kept.Keep)
+pub struct MadeBy {
+    /// Types, archetypes, categories and groups of equipment that it designs.
+    pub equipment: Vec<Vec<u8>>
+    /// The name of a sprite.
+    pub icon: Option<str>
+    /// The one that it has from the start; none or one.
+    pub first: Vec<MakerTrait>
+    pub traits: Vec<MakerTrait>
+}
+@derive(content.kept.Keep)
+pub struct MakerTrait {
+    pub token: str
+    /// The key of its name, or nothing.
+    pub name: str
+    pub icon: str
+    /// What it is good for; nothing stands for all that the organisation designs.
+    pub equipment: Vec<Vec<u8>>
+    pub bonuses: Vec<content.military.mio_traits.Bonus>
+}
+priv fn MakerTrait.of(own: content.military.mio_traits.TraitName) -> MakerTrait { MakerTrait { token: own.token.clone(), name: own.name.clone(), icon: own.icon.clone(), equipment: own.equipment_types.clone(), bonuses: own.bonuses.clone() } }
+fn Makers.of(catalog: content.military.mio_traits.Catalog) -> Makers {
+    let makers = Makers { refusal: .None, named: std.BTreeMap.new() }
+    for token in catalog.tokens() {
+        let found = catalog.tree(token.key()) catch { content.Refused { why } => {
+            makers.refusal = .Some(why.clone())
+            return makers
+        } }
+        let .Some(tree) = found else { continue }
+        let first: Vec<MakerTrait> = if tree.initial is .Some(own) { [MakerTrait.of(own)] } else { [] }
+        let icon: Option<str> = if tree.icon is .Some(name) { .Some(name.to_owned()) } else { .None }
+        makers.named.insert(token.clone(), MadeBy { equipment: tree.equipment_types.to_vec(), icon, first, traits: [MakerTrait.of(own) for own in tree.traits] })
+    }
+    makers
+}
+/// By its name in any letters.
+pub fn Makers.get(makers: Makers, organisation: str) -> Option<view MadeBy> from { makers } fails { content.Refused } {
+    if makers.refusal is .Some(why) { fail content.Refused { why: why.clone() } }
+    makers.named.get_view(content.parser.Token.c_str(organisation))
+}

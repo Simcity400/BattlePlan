@@ -10,23 +10,74 @@ fn lab(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys
         for own in move starts { let _ = own.close() }
     }
     let began = std.sys.Clock.now()
-    let files = if starts.is_empty() { mount.layers() } else { starts[0].layers() }
-    let (held, catalogue) = simulator.lab.Lab.open(mount.layers(), .Some(files), rules) catch { failure => fail failed(failure) }
+    let files: simulator.lab.Starts = if starts.is_empty() { .Own } else { .Files(starts[0].layers().for_load()) }
+    let (held, catalogue) = simulator.lab.Lab.open(mount.layers().for_load(), files, rules) catch { failure => fail failed(failure) }
     std.sys.Stdio.eprintln("lab opened in ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    settled(mount, starts)?
     save("$folder/catalogue.json", game.json.to_text(catalogue))?
     let .Some(own) = asked.get("own-navy") else { return }
     let setup = naval.setup.Setup { sides: [navy(held, own)?, navy(held, asked.needs("enemy-navy")?)?], ..naval.setup.Setup.usual() }
     let code = setup.code() catch { error => fail Failed { why: error.text() } }
     save("$folder/setup.json", "${game.json.to_text(setup)}\n$code\n")?
+    if asked.get("asks") is .Some(path) { asks(held, catalogue, setup, path, folder)? }
     let fleets = asked.number("fleets", 0)?.to_u32()
     if fleets > 0 { searches(held, catalogue, setup, fleets, folder)? }
 }
-priv fn navy(held: simulator.lab.Lab, wanted: str) -> naval.setup.Side fails { Failed } {
+fn navy(held: simulator.lab.Lab, wanted: str) -> naval.setup.Side fails { Failed } {
     let parts = wanted.split(":")
     if parts.len() != 2 { fail Failed { why: "$wanted is not a country and start year" } }
     let year = whole(parts[1])?.to_i32()
     let own = held.navy(parts[0], year) catch { failure => fail failed(failure) }
-    own.side.clone()
+    own.side
+}
+/// Searches with wishes. A line has `KEY=VALUE` between blanks: goal, side, change (`numbers,designs,..` or `all`), production, experience, year, admiral,
+/// against (`TAG:YEAR,..`) and fleets, as the command `simulator search` takes them.
+priv fn asks(held: simulator.lab.Lab, catalogue: naval.setup.Catalogue, setup: naval.setup.Setup, path: str, folder: str) needs { content.Reading, sys.maths.C64 } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" }, std.Malformed { .. } => fail Failed { why: "$path is no text" } }
+    let at: u64 = 0
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let request = naval.setup.Request { setup: setup.clone(), side: 0, goal: .Trade, free: naval.setup.Free.usual(), limits: naval.setup.Limits.usual(setup, 0, 0), enemies: [], admirals: [], fleets: 60 }
+        let most: Vec<(str, i64)> = []
+        for word in line.split(" ") {
+            let parts = word.split("=")
+            if parts.len() != 2 { fail Failed { why: "$word is no wish" } }
+            let wanted = parts[1].clone()
+            match parts[0].clone() {
+                "goal" => { request.goal = match wanted { "trade" => .Trade, "win-chance" => .WinChance, "fewest-losses" => .FewestLosses, "capitals-sunk" => .CapitalsSunk, "convoys-sunk" => .ConvoysSunk, "cheapest-win" => .CheapestWin, _ => fail Failed { why: "$wanted is no goal" } } }
+                "side" => { request.side = whole(wanted)?.to_u8() }
+                "fleets" => { request.fleets = whole(wanted)?.to_u32() }
+                "change" => {
+                    let free: [bool; 7] = [false; 7]
+                    for (at, name) in [(0u64, "numbers"), (1, "designs"), (2, "orders"), (3, "doctrine"), (4, "research"), (5, "admiral"), (6, "spirits")] { free[at] = wanted == "all" || wanted.split(",").contains(name) }
+                    request.free = naval.setup.Free { numbers: free[0], designs: free[1], orders: free[2], doctrine: free[3], research: free[4], admiral: free[5], spirits: free[6] }
+                }
+                "against" => {
+                    for enemy in catalogue.enemies { if wanted.split(",").contains(enemy.0.replace(" ", "_")) { request.enemies.push(enemy.clone()) } }
+                    if request.enemies.is_empty() { fail Failed { why: "$wanted is no ready-made enemy" } }
+                }
+                _ => most.push((parts[0].clone(), whole(wanted)?.to_i64()))
+            }
+        }
+        request.limits = simulator.lab.limits(held.own, setup, request.side) catch { failure => fail failed(failure) }
+        request.admirals = setup.sides[request.side.to_u64()].admirals.clone()
+        for (name, value) in most {
+            match name { "production" => { request.limits.production = value * naval.setup.SCALE }, "experience" => { request.limits.navy_experience = value * naval.setup.SCALE }, "year" => { request.limits.year = value.to_i32() }, "admiral" => { request.limits.admiral_level = value.to_i32() }, _ => fail Failed { why: "$name is no limit" } }
+        }
+        let last: Vec<naval.setup.Progress> = []
+        let workers = simulator.fights.Workers.new()
+        let stop = std.sync.Atomic.new(false)
+        simulator.fights.search(held.own, catalogue, request, workers, stop, { move progress =>
+            last.clear()
+            last.push(progress)
+        }) catch {
+            content.Failure { why, .. } => fail Failed { why: why.clone() }
+            simulator.battle.Unfought { why } => fail Failed { why: why.clone() }
+        }
+        if last.is_empty() { fail Failed { why: "the search gave no answer" } }
+        save("$folder/$at.json", "${game.json.to_text(last[0])}\n")?
+        at += 1
+    }
 }
 /// The search of the command without any wish of its own: for trade, for side 0, against the enemy of the setup alone.
 priv fn searches(held: simulator.lab.Lab, catalogue: naval.setup.Catalogue, setup: naval.setup.Setup, fleets: u32, folder: str) needs { content.Reading, sys.maths.C64 } fails { Failed } {

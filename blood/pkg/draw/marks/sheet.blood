@@ -14,7 +14,6 @@ priv const UNPLACED: u32 = 0xffff_ffff
 /// No mark, at the ends of the chain of all marks, and no part.
 priv const NOBODY: u32 = 0xffff_ffff
 
-@derive(Copy)
 pub struct SlotState { is_live: bool = false, key: Key = Key {}, base: Transform = Transform {}, nudge: Nudge = Nudge {}, wave: Option<Wave> = .None, fade: f32 = 1.0f32, rate: f32 = 0.0f32, exiting: bool = false, queued: bool = false, seen: u64 = 0, parent: u16 = 0, pace: Option<Fades> = .None, drift: f32 = 0.0f32 }
 pub fn SlotState.opacity(s: SlotState) -> f32 { (s.base.opacity + s.drift).clamp(0.0, 1.0) }
 
@@ -1120,22 +1119,28 @@ priv fn Sheet.advance_fades(mut sheet: Sheet, dt: Option<f32>) {
         let idx = sheet.moving[m]
         let i = idx.to_u64()
         if !sheet.slots[i].is_live { continue }
-        let s = sheet.slots[i]
-        if s.rate == 0.0 && s.drift == 0.0 {
+        let old_rate = sheet.slots[i].rate
+        let old_drift = sheet.slots[i].drift
+        if old_rate == 0.0 && old_drift == 0.0 {
             sheet.slots[i].queued = false
             continue
         }
         let drift: f32 = 0.0
-        if dt is .Some(step) && s.pace is .Some(pace) { drift = closer(pace, s.drift, step) }
-        let (fade, rate) = (s.fade, s.rate)
-        if s.rate != 0.0 {
-            fade = if dt is .Some(step) { (s.fade + s.rate * step).clamp(0.0, 1.0) } else if s.exiting { 0.0 } else { 1.0 }
-            if (s.fade >= 0.5) != (fade >= 0.5) { crossed = true }
-            if s.rate > 0.0 && fade >= 1.0 || s.rate < 0.0 && fade <= 0.0 { rate = 0.0 }
-            if s.exiting && fade <= 0.0 { any_dead = true }
+        if dt is .Some(step) && sheet.slots[i].pace is .Some(pace) { drift = closer(pace, old_drift, step) }
+        let old_fade = sheet.slots[i].fade
+        let (fade, rate) = (old_fade, old_rate)
+        if old_rate != 0.0 {
+            let exiting = sheet.slots[i].exiting
+            fade = if dt is .Some(step) { (old_fade + old_rate * step).clamp(0.0, 1.0) } else if exiting { 0.0 } else { 1.0 }
+            if (old_fade >= 0.5) != (fade >= 0.5) { crossed = true }
+            if old_rate > 0.0 && fade >= 1.0 || old_rate < 0.0 && fade <= 0.0 { rate = 0.0 }
+            if exiting && fade <= 0.0 { any_dead = true }
         }
         let queued = rate != 0.0 || drift != 0.0
-        sheet.slots[i] = SlotState { drift, fade, rate, queued, ..s }
+        sheet.slots[i].drift = drift
+        sheet.slots[i].fade = fade
+        sheet.slots[i].rate = rate
+        sheet.slots[i].queued = queued
         sheet.dirty_slots.push(idx.to_u32())
         if queued {
             sheet.moving[kept] = idx
@@ -1203,8 +1208,8 @@ pub fn Sheet.end_exits(mut sheet: Sheet, keys: [Key]) {
 pub fn Sheet.is_settled(sheet: Sheet) -> bool {
     if !sheet.numbers.is_settled() { return false }
     for idx in sheet.moving {
-        let s = sheet.slots[idx.to_u64()]
-        if s.is_live && (s.rate != 0.0 || s.drift != 0.0) { return false }
+        let i = idx.to_u64()
+        if sheet.slots[i].is_live && (sheet.slots[i].rate != 0.0 || sheet.slots[i].drift != 0.0) { return false }
     }
     true
 }
@@ -1260,8 +1265,8 @@ pub fn Sheet.transform(sheet: Sheet, key: Key) -> Option<Transform> {
 /// The same with the opacity it has on its way to a new one.
 pub fn Sheet.shown(sheet: Sheet, key: Key) -> Option<Transform> {
     let .Some(idx) = sheet.slot_at.lookup(key) else { return .None }
-    let s = sheet.slots[idx.to_u64()]
-    .Some(s.base.with_opacity(s.opacity()))
+    let i = idx.to_u64()
+    .Some(sheet.slots[i].base.with_opacity(sheet.slots[i].opacity()))
 }
 // The same for whoever moves many slots in every frame: a slot is looked up once and then named by its place.
 
@@ -1296,8 +1301,7 @@ pub fn Sheet.put_wave(mut sheet: Sheet, place: u16, wave: Option<Wave>) {
 pub fn Sheet.shown_at(sheet: Sheet, place: u16) -> Option<Transform> {
     let i = place.to_u64()
     if i == 0 { return .None }
-    let s = sheet.slots[i]
-    .Some(s.base.with_opacity(s.opacity()))
+    .Some(sheet.slots[i].base.with_opacity(sheet.slots[i].opacity()))
 }
 /// How far moving marks have come: 0 where they were, 1 where they go.
 pub fn Sheet.set_fraction(mut sheet: Sheet, fraction: f32) {
@@ -1332,7 +1336,9 @@ pub fn Sheet.clips(sheet: Sheet) -> [Rect] { sheet.clips }
 pub fn Sheet.slot_count(sheet: Sheet) -> u64 { sheet.slots.len() }
 pub fn Sheet.slot(sheet: Sheet, i: u64) -> Slot {
     if i >= sheet.slots.len() || !sheet.slots[i].is_live { return Slot {} }
-    let s = sheet.slots[i]
+    slot_of(sheet.slots[i])
+}
+priv fn slot_of(s: SlotState) -> Slot {
     let wave = s.wave ?? Wave { low: 0.0, period: 0.0 }
     Slot { translate: [s.base.translate.x, s.base.translate.y], scale: [s.base.scale.x, s.base.scale.y], opacity: s.opacity() * s.fade, wave: [wave.low, wave.period], phase: wave.phase, nudge: s.nudge.by, shade: s.nudge.shade, tint: s.nudge.tint, parent: s.parent.to_u32() }
 }

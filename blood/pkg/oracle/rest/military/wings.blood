@@ -125,7 +125,7 @@ fn compare_transport_inputs(captured: oracle.Captured, save: content.save.Save, 
 }
 /// How the recording spells its words, unless it has none.
 priv fn spellings_of(captured: oracle.Captured) -> Option<oracle.Spellings> {
-    let tokens = captured.required_tokens(DICTIONARY) catch { _ => return .None }
+    let tokens = captured.required_tokens(DICTIONARY) catch { record.Invalid { .. } => return .None }
     .Some(tokens.spellings())
 }
 priv const DICTIONARY: str = "recorded lexical dictionary"

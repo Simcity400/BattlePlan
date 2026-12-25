@@ -1,0 +1,67 @@
+/// What opening the simulator costs, reader by reader, one after the other and nothing kept: milliseconds of all threads, what is held
+/// afterwards and the most that there was, in KiB.
+namespace parity_simulator
+
+priv fn apart(what: str, mut out: str, work: () -> () fails E) needs { sys.process.Native, std.sys.Clock } fails E {
+    let (before, spent, began) = (sys.process.memory().private, sys.process.process_ns(), std.sys.Clock.now())
+    work()?
+    let (elapsed, used) = (std.sys.Clock.now() - began, sys.process.process_ns() - spent)
+    sys.heap.return_freed()
+    let after = sys.process.memory()
+    out.push("$what | ${used / 1_000_000} ms of all threads, ${elapsed / 1_000_000} by the clock | holds ${(after.private.to_i64() - before.to_i64()) / 1024} | now ${after.private / 1024}, most so far ${after.peak_private / 1024}\n")
+}
+fn costs(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    costs_of(asked) catch {
+        content.Failure { why, .. } => fail Failed { why: why.clone() }
+        Failed { why } => fail Failed { why: why.clone() }
+    }
+}
+priv fn costs_of(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio } fails { Failed, content.Failure } {
+    let out = "before anything | most so far ${sys.process.memory().peak_private / 1024}\n"
+    let spent = sys.process.process_ns()
+    let (mount, starts, rules) = mounts(asked)?
+    defer {
+        let _ = mount.close()
+        for own in move starts { let _ = own.close() }
+    }
+    out.push("mount and words | ${(sys.process.process_ns() - spent) / 1_000_000} ms of all threads | now ${sys.process.memory().private / 1024}, most so far ${sys.process.memory().peak_private / 1024}\n")
+    let all = mount.layers().for_load()
+    let layers = all.recorded_only()
+    let terrain: Vec<content.script.terrain.TerrainDefinitions> = []
+    apart("terrain", mut out, { => terrain.push(content.map.terrain.read_definitions(layers)?) })?
+    let defines: Vec<content.defines_values.Defines> = []
+    apart("defines", mut out, { => defines.push(content.defines.read(layers)?) })?
+    let names: Vec<content.names.key_name_products.KeyNameProducts> = []
+    apart("names of keys and equipment", mut out, { => names.push(content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines[0].clone()))?) })?
+    let known: view content.names.key_name_products.KeyNameProducts = names[0]
+    let doctrines: Vec<content.military.doctrines.Database> = []
+    apart("doctrines", mut out, { => doctrines.push(content.military.doctrines.read(layers, known.names, known.equipment)?) })?
+    let leaders: Vec<content.names.unit_leader.Leaders> = []
+    let ground: view content.script.terrain.TerrainDefinitions = terrain[0]
+    apart("leaders' traits", mut out, { => leaders.push(content.names.unit_leader.Leaders.load(layers, known.names, .Some(ground), { _ => .None })?) })?
+    let traits: Vec<content.military.leader_traits.LeaderTraits> = []
+    apart("advisors' traits", mut out, { =>
+        let (own, _) = content.military.leader_traits.read(layers, known.names)?
+        traits.push(own)
+    })?
+    let triggers: Vec<content.script.scripted_trigger_grammar.ScriptedTriggers> = []
+    apart("scripted triggers", mut out, { => triggers.push(content.names.scripted_triggers.read(layers, known.names)?) })?
+    let effects: Vec<content.names.scripted_effects.ScriptedEffects> = []
+    apart("scripted effects", mut out, { => effects.push(content.names.scripted_effects.read(layers, known.names)?) })?
+    let ideas: Vec<content.politics.ideas.IdeaContent> = []
+    apart("ideas", mut out, { =>
+        let (own, _, _) = content.politics.ideas.read(layers, known.names, rules, [])?
+        ideas.push(own)
+    })?
+    let dynamics: Vec<content.politics.dynamic_modifiers.Database> = []
+    apart("dynamic modifiers", mut out, { => dynamics.push(content.politics.dynamic_modifiers.read(layers, known.names)?) })?
+    let organisations: Vec<content.military.mio_traits.Catalog> = []
+    apart("organisations", mut out, { => organisations.push(content.military.mio_traits.read(layers, known.names)?) })?
+    let texts: Vec<content.texts.localisation.Localisation> = []
+    apart("texts", mut out, { => texts.push(content.texts.localisation.read(layers, simulator.lab.LANGUAGE)?) })?
+    out.push("beside all of these, once more\n")
+    let own: Vec<simulator.loadout.Content> = []
+    apart("the content", mut out, { => own.push(simulator.loadout.Content.read(all, rules)?) })?
+    apart("the lab, content and all", mut out, { => let _ = simulator.lab.Lab.open(all, .Own, rules)? })?
+    asked.write(out)?
+}

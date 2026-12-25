@@ -1,0 +1,104 @@
+/// What the table EquipmentAvailability takes in a recording. No recording has it yet, because the Rust app refuses it in every hour. For the
+/// countries that people play the game tells what is available of each kind of equipment in LogisticsEquipment, and the table holds a row for
+/// each kind of which something is: so its rows are known for them, day by day. All other countries get those of one of them, `SHIFT` days later
+/// for each time that they are used again, so that no two are alike on the same day.
+namespace parity_spain
+
+priv const SHIFT: u64 = 37
+priv const TABLE: u16 = 534
+
+priv struct Day { run: u32, hour: i32, is_last: bool, rows: Vec<(u64, i64)> }
+
+/// Writes the table alone for `countries` countries into `into`, treats that recording and says what it takes. With 0 countries it says what
+/// the file takes without the rows.
+fn weigh_availability(path: str, into: str, countries: u64) needs { Working, std.sys.Stdio } fails { Failed } {
+    let days = days_of(path)?
+    let sources: Map<u64, bool> = Map.new()
+    let told: u64 = 0
+    for day in days {
+        told += day.rows.len()
+        for (key, _) in day.rows { sources.insert(key >> 32, true) }
+    }
+    let known: Vec<u64> = [country for country in sources.keys_view()]
+    say("${days.len()} days, ${known.len()} countries of which it is known, on average ${told / std.num.max(days.len(), 1)} rows a day")
+    let (rows, turns) = write_table(into, days, known, countries) catch { why => fail Failed { message: why.text() } }
+    let container = opened(into)?
+    defer container.close()
+    let fd = std.sys.Fs.open("$into.tight", .ReadWriteCreateNew) catch { error => fail Failed { message: "$error" } }
+    let treated = record.write.treat(container, move fd, [], [], [], record.write.SHARES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+    say("$countries countries: ${rows / std.num.max(days.len(), 1)} rows a day, $turns times one came or went, ${treated.after} bytes")
+}
+
+priv fn days_of(path: str) -> Vec<Day> needs { Working } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let days: Vec<Day> = []
+    let kept = record.hour.Kept.nothing()
+    for run in on.runs {
+        let hour = run.directory.first
+        while hour <= run.directory.through {
+            let day = Day { run: run.directory.run, hour, is_last: hour + 24 > run.directory.through, rows: [] }
+            let answers = record.hour.rows(on, kept, run, [.LogisticsEquipment], hour)
+            match answers[0] {
+                .Ok(found) => {
+                    for place in found.rows {
+                        let at = place.to_u64()
+                        // The token, the balance, the stock, what is available.
+                        if found.columns[3].states[at] == .Value && found.columns[3].numbers[at] > 0 { day.rows.push((found.keys[at].low, found.columns[0].numbers[at])) }
+                    }
+                }
+                .Err(_) => ()
+            }
+            days.push(day)
+            hour += 24
+        }
+    }
+    days
+}
+
+priv fn write_table(into: str, days: Vec<Day>, known: Vec<u64>, countries: u64) -> (u64, u64) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(into, .ReadWriteCreateNew) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES)?
+    defer writer.close()
+    let (rows, turns, table) = (0u64, 0u64, 0u64)
+    let open: Option<u32> = .None
+    let there: Map<u64, u32> = Map.new()
+    for i in 0..days.len() {
+        if open != .Some(days[i].run) {
+            writer.begin_run(days[i].run, record.file.RunStart { first: days[i].hour, ..record.file.RunStart.nowhere() })?
+            open = .Some(days[i].run)
+            there = Map.new()
+            let declared = record.write.table_of(.Recorded(TABLE), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 1), (.Value(1), .Number, 1)])
+            if writer.declare(0, declared)? is .State(place) { table = place.to_u64() }
+        }
+        let wanted: Map<u64, i64> = Map.new()
+        for country in 0..countries {
+            let source = known[country % known.len()]
+            let day = (i + country / known.len() * SHIFT) % days.len()
+            for (key, token) in days[day].rows { if key >> 32 == source { wanted.insert((country + 1) << 32 | (key & 0xffff_ffff), token) } }
+        }
+        let gone: Vec<u64> = [key for key in there.keys_view() if wanted.get_cloned(key).is_none()]
+        for key in gone {
+            if there.get_cloned(key) is .Some(row) { writer.runs[0].states[table].died(row)? }
+            there.remove(key)
+            turns += 1
+        }
+        let keys: Vec<u64> = [key for key in wanted.keys_view()]
+        for key in keys {
+            rows += 1
+            let token = wanted.get_cloned(key) ?? 0
+            if there.get_cloned(key).is_some() { continue }
+            let row = writer.runs[0].states[table].born(record.file.Key { high: 0, low: key })?
+            writer.runs[0].states[table].set(row, 0, .Number(token))?
+            writer.runs[0].states[table].set(row, 1, .Number(1))?
+            there.insert(key, row)
+            turns += 1
+        }
+        for hour in days[i].hour..days[i].hour + (if days[i].is_last { 1 } else { 24 }) { writer.end_hour(0, hour)? }
+        if days[i].is_last { writer.finish_run(days[i].run, [])? }
+    }
+    writer.commit()?
+    (rows, turns)
+}

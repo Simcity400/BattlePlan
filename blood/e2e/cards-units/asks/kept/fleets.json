@@ -1,50 +1,7 @@
 {
- "1190,326": {
-  "lines": [
-   "1 Task Forces (Italy)",
-   "1 Naval Headquarters in range (Italy)",
-   "Defender:",
-   "1 Task Forces (Yugoslavia)",
-   "1 Naval Headquarters in range (Yugoslavia)",
-   "The outcome is currently undecided",
-   "We estimate that the battle will last less than a day.",
-   "Click to show the battle in progress",
-   "Right-Click to pan to the combat"
-  ],
-  "rows": [],
-  "title": "Attacker:"
- },
- "557.5,451.9": {
-  "lines": [
-   "Current dominance: 3916",
-   "Decreasing to 0 in 24 days",
-   "- Base value from ships on Patrol Missions:  0",
-   "Minimum  for zone control: 375",
-   "Countries with dominance",
-   "France has 513.50 dominance",
-   "Italy has 3916.97 dominance"
-  ],
-  "rows": [],
-  "title": "Control ratio: 94.00%"
- },
- "572.5,481.9": {
-  "lines": [],
-  "rows": [],
-  "title": "70 Ships in 1 Fleets."
- },
- "715,459.4": {
-  "lines": [
-   "Capacity: 0/1000 airplanes",
-   "Fuel",
-   "Current consumption: 0/day",
-   "Maximum consumption: 0/day"
-  ],
-  "rows": [],
-  "title": "Air Base in Sardegna, Level 5"
- },
- "872.5,451.9": {
-  "lines": [],
-  "rows": [],
-  "title": "30 Ships in 1 Fleets."
- }
+ "1190,326": {"lines": ["12846f979234 1", "213559f3de0d 1", "27bbeedac66e", "ad76ec0f6ba4 1", "f16106d739ba 1", "f34ad1e5010c", "d8107fd88ac1", "e3b2d0219b98", "ebd8cafed098"], "rows": [], "title": "9c71be60811c"},
+ "557.5,451.9": {"lines": ["a7397f1523bd 3916", "07e509832ee0 0 24", "974dc809f25d 0", "d3a0d867fe5b 375", "b4d63de7a6ef", "8d1a5c2249e5 513.50", "158860705a78 3916.97"], "rows": [], "title": "e2ed4e5bf0b8 94.00%"},
+ "572.5,481.9": {"lines": [], "rows": [], "title": "245a7f24a6c7 70 1"},
+ "715,459.4": {"lines": ["63ad6f860a25 0 1000", "a80f942f4112", "33ee7b9b888a 0", "dc5bcd459df4 0"], "rows": [], "title": "bb4ac1816c2e 5"},
+ "872.5,451.9": {"lines": [], "rows": [], "title": "245a7f24a6c7 30 1"}
 }

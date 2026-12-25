@@ -143,6 +143,68 @@ test "a run that is still being written is whole at each of its commits" {
     assert told.year && told.closed && told.table
 }
 
+/// Every column that has a page of its own for a year, and where that page begins in the file.
+priv fn pages_of_year(directory: RunDirectory, year: u64) -> Vec<(ColumnDirectory, u64)> {
+    let pages: Vec<(ColumnDirectory, u64)> = []
+    for table in directory.tables {
+        for column in table.columns { if year < column.years.len() && column.years[year] is .Some(page) { pages.push((column.clone(), page.offset)) } }
+    }
+    pages
+}
+
+test "an hour that an epoch of the year before answers is told though the page of its own year is damaged, and every other is refused" {
+    let file = provide { std.sys.Host } { vector("rewritten")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let pages = pages_of_year(directory, 1)
+        let whole: Vec<Vec<Option<(i32, i32)>>> = []
+        for (column, _) in pages {
+            let own: Vec<Option<(i32, i32)>> = []
+            for hour in directory.first + HOURS_A_YEAR..=directory.through {
+                let place = container.epoch_at(column, directory.first, hour, mut unpacker)?
+                own.push(if place is .Some(at) { .Some((at.entry.first, at.entry.last)) } else { .None })
+            }
+            whole.push(own)
+        }
+        // All pages of the second year at once, as a run of bad sectors hits them.
+        let bytes = file.clone()
+        for (_, at) in pages { bytes[at] = bytes[at] ^ 1 }
+        std.sys.Fs.write("d", bytes)?
+        let hurt = Container.open("d", .Today)?
+        defer hurt.close()
+        let (told, refused) = (0u64, 0u64)
+        for at in 0..pages.len() {
+            let hour = directory.first + HOURS_A_YEAR
+            for right in whole[at] {
+                let found = try hurt.epoch_at(pages[at].0, directory.first, hour, mut unpacker)
+                match move found {
+                    .Ok(place) => {
+                        let .Some(own) = place else { assert false; return }
+                        assert own.entry.first <= hour && hour <= own.entry.last && year_of(directory.first, own.entry.first) == 0
+                        // In the hour in which it closes and the next one opens, both hold the same.
+                        let cells = hurt.sections([part.section.extent for part in own.parts], mut unpacker).cells_at(own.entry, own.parts, hour)?
+                        let wanted = cells_then(container, directory, pages[at].0, hour, mut unpacker)?
+                        assert cells.len() == wanted.len()
+                        for row in 0..cells.len() { assert cells.same_cell(row, wanted, row) }
+                        told += 1
+                    }
+                    .Err(why) => {
+                        assert why is .Damaged { .. } && !(right is .Some(own) && year_of(directory.first, own.0) == 0)
+                        refused += 1
+                    }
+                }
+                hour += 1
+            }
+        }
+        assert pages.len() > 1 && told > 4 && refused > 100
+    }
+}
+
 test "the rows of a log are found with their later changes" {
     let file = provide { std.sys.Host } { vector("following")? }
     provide { std.sys.MemFs, codec.zstd.Library } {

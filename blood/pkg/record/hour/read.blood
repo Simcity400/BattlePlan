@@ -49,7 +49,13 @@ pub struct Damage {
     pub epoch: Option<i32>
     /// None when no epoch holds the hour.
     pub why: Option<record.file.Refused>
+    /// Of a log: the block that could not be read.
+    pub block: Option<DamagedBlock> = .None
 }
+/// A block of a log's rows, or of their later changes, with the hours of its first and its last entry.
+@derive(Copy, Eq)
+pub struct DamagedBlock { pub has_changes: bool, pub first: i32, pub last: i32 }
+priv fn DamagedBlock.text(block: DamagedBlock) -> str { "${if block.has_changes { "the amendments" } else { "the log block" }} of hours ${block.first} to ${block.last}" }
 
 /// The words the app shows for it.
 pub fn Damage.told_of(damage: Damage, table: str, hour: i32) -> str {
@@ -57,7 +63,7 @@ pub fn Damage.told_of(damage: Damage, table: str, hour: i32) -> str {
     match why {
         .Superseded { .. } => "revision rewritten: ${why.text()}"
         .Unreadable { .. } | .CutShort => "unreadable: ${why.text()}"
-        _ => if damage.epoch is .Some(first) { "damaged: The recording is damaged: $table from hour $first: ${why.text()}" } else { "damaged: The recording is damaged: ${why.text()}" }
+        _ => if damage.block is .Some(block) { "damaged: The recording is damaged: $table, ${block.text()}: ${why.text()}" } else if damage.epoch is .Some(first) { "damaged: The recording is damaged: $table from hour $first: ${why.text()}" } else { "damaged: The recording is damaged: ${why.text()}" }
     }
 }
 

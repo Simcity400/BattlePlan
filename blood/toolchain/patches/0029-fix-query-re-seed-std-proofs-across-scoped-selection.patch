@@ -1,0 +1,87 @@
+From 59cc16ab1663d621194fcf233b81557d34d5d2f2 Mon Sep 17 00:00:00 2001
+From: Aiden Cline <63023139+rekram1-node@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:34:48 -0600
+Subject: [PATCH 29/33] fix(query): re-seed std proofs across scoped selections
+ (#905)
+
+(cherry picked from commit 59cc16ab1663d621194fcf233b81557d34d5d2f2)
+---
+ compiler/drive/qv2/staged_tests.blood  | 6 ++++--
+ compiler/query/cache/facts_tests.blood | 8 ++++++++
+ compiler/query/wave/engine.blood       | 3 +++
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/drive/qv2/staged_tests.blood b/compiler/drive/qv2/staged_tests.blood
+index 92874d98..83d29ba7 100644
+--- a/compiler/drive/qv2/staged_tests.blood
++++ b/compiler/drive/qv2/staged_tests.blood
+@@ -1134,7 +1134,7 @@ priv fn staged_prepare_lint_scoped(
+ test "bare check after staged cold test or load --stage-only attaches std proofs and seals StdPrefix" {
+     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+         let saved_env = bp_save_env([
+-            "BLOOD_QUERY_V2_COLD", "BLOOD_VERIFY", "BLOOD_RT_NOCACHE",
++            "BLOOD_QUERY_V2_COLD", "BLOOD_VERIFY", "BLOOD_RT_NOCACHE", "BLOOD_RT_SCRUB",
+             "BLOOD_NO_VERDICT_CACHE", "BLOOD_STD_SNAPSHOT", "BLOOD_OBJ_CACHE",
+             "BLOOD_QUERY_PROFILE", "XDG_CACHE_HOME", "LOCALAPPDATA",
+         ])
+@@ -1142,6 +1142,7 @@ test "bare check after staged cold test or load --stage-only attaches std proofs
+         bp_unsetenv("BLOOD_QUERY_V2_COLD")
+         bp_unsetenv("BLOOD_VERIFY")
+         bp_unsetenv("BLOOD_RT_NOCACHE")
++        bp_unsetenv("BLOOD_RT_SCRUB")
+         bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+         bp_unsetenv("BLOOD_STD_SNAPSHOT")
+         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "0")
+@@ -1406,7 +1407,7 @@ priv fn staged_b2976_prepare_race_db(
+ test "qv2_b2976: full-stage fallback after staged-only checkout seals StdPrefix and keeps --frozen read-only" {
+     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+         let saved_env = bp_save_env([
+-            "BLOOD_QUERY_V2_COLD", "BLOOD_VERIFY", "BLOOD_RT_NOCACHE",
++            "BLOOD_QUERY_V2_COLD", "BLOOD_VERIFY", "BLOOD_RT_NOCACHE", "BLOOD_RT_SCRUB",
+             "BLOOD_NO_VERDICT_CACHE", "BLOOD_STD_SNAPSHOT", "BLOOD_OBJ_CACHE",
+             "BLOOD_QUERY_PROFILE", "XDG_CACHE_HOME", "LOCALAPPDATA",
+         ])
+@@ -1414,6 +1415,7 @@ test "qv2_b2976: full-stage fallback after staged-only checkout seals StdPrefix
+         bp_unsetenv("BLOOD_QUERY_V2_COLD")
+         bp_unsetenv("BLOOD_VERIFY")
+         bp_unsetenv("BLOOD_RT_NOCACHE")
++        bp_unsetenv("BLOOD_RT_SCRUB")
+         bp_unsetenv("BLOOD_NO_VERDICT_CACHE")
+         bp_unsetenv("BLOOD_STD_SNAPSHOT")
+         blood.drive_core.host_setenv("BLOOD_OBJ_CACHE", "0")
+diff --git a/compiler/query/cache/facts_tests.blood b/compiler/query/cache/facts_tests.blood
+index b490faf4..969337b6 100644
+--- a/compiler/query/cache/facts_tests.blood
++++ b/compiler/query/cache/facts_tests.blood
+@@ -154,6 +154,14 @@ test "attach_facts reuses shared memos across roots without inheriting verdict o
+             defer res_a3.close()
+             assert res_a3.is_clean()
+             assert res_a3.result.stats.seal_hit && res_a3.result.stats.producers == 0
++
++            // Explicit std proofs must reach seed_std without a cross-root parent.
++            let q_std = QueryRequest {
++                proofs: .Some(StdSource { dir: "/unused", key: blood_core.ContentDigest.zero() }),
++                ..q_b.clone()
++            }
++            let seal_std = read_seal("/cache/selected")?
++            assert attach_facts(res_a3.result.evaluated, q_std, "/cache/selected", seal_std) is .None
+         }
+     }
+ }
+diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+index b87f3e61..728c6592 100644
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
+@@ -726,6 +726,9 @@ priv fn open_ancestor_cache(mut owner: blood.store_v2.Session, before: blood_cor
+ /// `open_ancestor_cache` / `borrow_workspace_seal_at`.
+ priv fn attach_facts(parent: CacheStamp, request: QueryRequest, dir: str, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
+     if !(request.index is .BranchGreen) { return .None }
++    // A supplied std proof must seed this new question. Cross-root attachment sets cache.parent,
++    // which disables seed_std and would keep both prefixed and unprefixed selected seals in place.
++    if request.proofs is .Some(_) { return .None }
+     if !group_roots_pinned(request) || !admits_parent(seal, parent, request) || seal.facts != facts_coverage(request) { return .None }
+     let (pack_dir, ordinals) = (try seal.open_packs(dir)).ok() ?? return .None
+     .Some(Cache {
+-- 
+2.52.0.windows.1
+

@@ -173,7 +173,7 @@ priv fn entry_row(pack: record.tables.domains.events.EventFeedHistoryRow, event:
 priv fn Feed.tell_entries(mut writer: Feed, hour: derived.kit.Hour, pack: record.tables.domains.events.EventFeedHistoryRow, mut own: OwnRows, mut out: derived.kit.Rows) fails { record.Invalid } {
     let names = FeedNames.read(hour)
     let is_complete = pack.coverage == .Complete && pack.script_refusals == 0
-    writer.cards.observe(hour, out, pack.read_hour, is_complete)?
+    writer.cards.observe(hour, out, pack, is_complete)?
     if !is_complete {
         let row = own.next(record.tables.derived.FeedEventRow.READ_INCOMPLETE)
         let coverage = std.arena.Ordinal.index(pack.coverage)
@@ -416,7 +416,12 @@ impl derived.kit.Writer for Feed {
         for _ in 0..derived.kit.take_count(bytes, mut at, "Feed's state counts more items than it holds")? { let _ = writer.owning.insert(record.columnar.leaf.take_varint_u32(bytes, mut at)?) }
         record.columnar.leaf.finish(bytes, at)?
     }
-    fn prime(mut writer: Feed, hour: derived.kit.Hour) { writer.living = derived.kit.keys_of(hour.table(.FeedEvents)) }
+    fn prime(mut writer: Feed, hour: derived.kit.Hour) {
+        writer.cards.has_running = false
+        writer.cards.running.clear()
+        if (try read_pack(hour)) is .Ok(.Some(pack)) { writer.cards.refresh_timers(pack) }
+        writer.living = derived.kit.keys_of(hour.table(.FeedEvents))
+    }
 }
 
 priv fn put_number(mut out: std.bytes.Bytes, number: Option<u64>) {

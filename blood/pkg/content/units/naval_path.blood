@@ -107,13 +107,14 @@ priv fn Distances.mapped_distance(mut distances: Distances, graph: content.map.p
         let row = try distances.relax(graph, geometry, source)
         distances.rows.insert(source, match move row { .Ok(row) => .Ok(row), .Err(refusal) => .Err(refusal.why) })
     }
-    if distances.rows.get_view(source) is .Some(row) {
-        match row {
-            .Ok(far) => return far.get_cloned(target) ?? UNREACHED
-            .Err(why) => fail content.Refused { why: why.clone() }
-        }
+    if distances.rows.get_view(source) is .Some(row) { far_in(row, target)? } else { UNREACHED }
+}
+/// The distance in a row of the table. A function of its own: matched where it was found, the whole row would be copied.
+priv fn far_in(row: Result<std.BTreeMap<u32, i64>, str>, target: u32) -> i64 fails { content.Refused } {
+    match row {
+        .Ok(far) => far.get_cloned(target) ?? UNREACHED
+        .Err(why) => fail content.Refused { why: why.clone() }
     }
-    UNREACHED
 }
 /// The province the game has at its place, which it keeps in 16 bits with a sign.
 priv fn Distances.stored_as(distances: Distances, id: u32) -> Option<u32> {

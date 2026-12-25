@@ -185,7 +185,7 @@ priv fn compare_convoy_targets(captured: oracle.Captured, rows: [record.tables.d
         let .Some(number) = row.raiding_target_country else { fail oracle.invalid("convoy design has no recorded target country") }
         let label = "NavalMissionTaskForces ${row.task_force}.raiding_convoy_variant"
         let tag: Vec<u8> = []
-        if countries.of_number(number) is .Some(country) { tag = country.tag.clone() } else {
+        if countries.by_number(number) is .Some(country) { tag = country.tag.clone() } else {
             let reserved: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.complete()?
             if reserved.len() != 1 { fail oracle.invalid("convoy target requires one reserved country identity") }
             tag = reserved[0].tag.clone()

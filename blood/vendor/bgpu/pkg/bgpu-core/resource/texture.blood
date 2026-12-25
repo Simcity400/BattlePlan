@@ -109,7 +109,7 @@ fn build_texture(mut s: State, g: Gear, desc: bgpu_types.TextureDescriptor) -> u
     let i = s.textures.insert(Texture {
         raw, desc: desc.clone(), features, init: TextureInitTracker.new(desc.mip_level_count, layers), clear: move clear, binding_dimension,
     }, true)
-    s.texture_uses.insert(i, TextureExtent { mips: desc.mip_level_count, layers }, bgpu_types.TextureUses.UNINITIALIZED)
+    s.track_texture(i, TextureExtent { mips: desc.mip_level_count, layers }, bgpu_types.TextureUses.UNINITIALIZED)
     i
 }
 
@@ -126,7 +126,7 @@ fn adopt_texture(mut s: State, g: Gear, raw: bgpu_hal.Texture, desc: bgpu_types.
             let t = Texture { raw, desc: desc.clone(), features, init: TextureInitTracker.new(extent.mips, extent.layers), binding_dimension: s.binding_dimension_of(desc) }
             if is_written { t.mark_written() }
             let i = s.textures.insert(move t, true)
-            s.texture_uses.insert(i, extent, initial_state)
+            s.track_texture(i, extent, initial_state)
             i
         }
         .Err(e) => {
@@ -206,11 +206,13 @@ pub fn Device.mark_texture_uninitialized(d: Device, id: TextureId) needs { bgpu_
         }
         let extent = l.state[0].textures.items[i.to_u64()].extent()
         l.state[0].textures.items[i.to_u64()].init = TextureInitTracker.new(extent.mips, extent.layers)
+        l.state[0].unwritten.insert(i)
     })
 }
 
 fn discard_texture(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
     if !s.textures.is_usable(i) { return }
+    s.doom(.Texture, i)
     s.textures.slots[i.to_u64()].destroyed = true
     s.destroys += 1
     let temp = take_texture(mut s, i)

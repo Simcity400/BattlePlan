@@ -38,7 +38,7 @@ pub fn CommandEncoder.close(move e: CommandEncoder) needs { Gpu } {
 /// Starts a command buffer. The encoder must be closed, and is recording afterwards.
 pub fn CommandEncoder.begin_encoding(mut e: CommandEncoder, label: Option<view str>) needs { Gpu, std.Log } fails { DeviceError } {
     if e.is_noting {
-        e.notes.calls.push(.Begin)
+        e.notes.begin()
         return
     }
     match e.backend {
@@ -84,6 +84,18 @@ pub fn CommandEncoder.reset_all(mut e: CommandEncoder, command_buffers: [Command
         .Dx12 => e.dx12.reset_all(command_buffers),
         .Gles => e.gles.reset_all(command_buffers),
     }
+}
+
+/// What the command buffer that [[CommandEncoder.play_kept]] made last needs for as long as it is there, for whoever keeps both:
+/// Vulkan's framebuffers.
+pub fn CommandEncoder.take_extras(mut e: CommandEncoder) -> Vec<u64> {
+    if e.backend is .Vulkan { e.vulkan.take_framebuffers() } else { [] }
+}
+
+/// Takes back one command buffer of an encoder of [[Device.create_keeper]], which must be closed, and its extras. The GPU must have
+/// finished with it.
+pub fn CommandEncoder.give_back(mut e: CommandEncoder, commands: CommandBuffer, extras: [u64]) needs { Gpu } {
+    if e.backend is .Vulkan { e.vulkan.give_back(commands, extras) } else { e.reset_all([commands]) }
 }
 
 /// Orders the uses of buffers before this against those after it. A buffer's `from` must be the state it is in.

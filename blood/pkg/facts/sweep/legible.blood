@@ -73,9 +73,9 @@ fn readable_in(container: record.file.Container, column: record.file.ColumnDirec
         let told = try container.epochs_of_year(column, run_first, own, mut unpacker)
         match move told {
             .Err(why) => {
-                if !is_damage(why) { fail why }
+                // The last epoch of the years before answers for as long as it lasts (`epoch_at`).
+                if !why.is_damage() { fail why }
                 is_damaged = true
-                readable.end_before(year_start(run_first, own))
             }
             .Ok(epochs) => {
                 let list = move epochs

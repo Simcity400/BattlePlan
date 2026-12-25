@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:10:55 +1100
+Subject: [PATCH 10/33] fix(syntax): `x op= e` reads `x` after `e` when `e` may
+ change it
+
+`n += raise(mut n)` was `n = n + raise(mut n)` with `n` read first, so what `raise` wrote was lost.
+A right side that may change the place is now bound before the place is read, after the place's own
+indices (upstream issue #1215).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../compound_assign_index_e2e_tests.blood     | 32 +++++++
+ compiler/syntax/parse/expr.blood              | 83 +++++++++++++++++--
+ compiler/syntax/parse_expr_tests.blood        | 28 +++++++
+ 3 files changed, 138 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/check/compound_assign_index_e2e_tests.blood b/compiler/check/compound_assign_index_e2e_tests.blood
+index 46221b6e..1cebec55 100644
+--- a/compiler/check/compound_assign_index_e2e_tests.blood
++++ b/compiler/check/compound_assign_index_e2e_tests.blood
+@@ -261,3 +261,35 @@ fn entry() -> u64 {
+     }
+     assert quote_got == "rejected syntax_error: compound assignment to a computed place"
+ }
++
++test "compound assignment keeps what its right side wrote to the place, as the same code in two lines does" {
++    let src = """
++struct Cur { at: u64, sum: u64, v: [u64; 2] }
++fn raise(mut n: u64) -> u64 { n = n + 100u64; n }
++fn Cur.step(mut c: Cur) -> u64 { c.at = c.at + 10u64; 3u64 }
++fn first(mut v: [u64; 2]) -> u64 { v[0] = v[0] + 100u64; v[0] }
++fn twice(mut n: f64) -> f64 { n = n * 2.0f64; n }
++fn local() -> u64 { let n: u64 = 1u64; n += raise(mut n); n }
++fn mul() -> u64 { let n: u64 = 2u64; n *= raise(mut n); n }
++fn method() -> u64 { let c = Cur { at: 1u64, sum: 0u64, v: [1u64, 2u64] }; c.at += c.step(); c.at }
++fn other() -> u64 { let c = Cur { at: 1u64, sum: 7u64, v: [1u64, 2u64] }; c.sum += c.step(); c.sum * 100u64 + c.at }
++fn element() -> u64 { let v: [u64; 2] = [1u64, 2u64]; v[0] += first(mut v); v[0] }
++fn block() -> u64 { let n: u64 = 1u64; n += { n = 50u64; 5u64 }; n }
++fn literal(b: bool) -> u64 { let n: u64 = 1u64; n += if raise(mut n) == 101u64 && b { 2 } else { 3 }; n }
++fn plain() -> u64 { let n: u64 = 1u64; n = n + raise(mut n); n }
++fn float() -> bool { let n: f64 = 1.5f64; n += twice(mut n); n == 6.0f64 }
++fn entry() -> u64 {
++    if local() != 202u64 { return 1u64 }
++    if mul() != 10404u64 { return 2u64 }
++    if method() != 14u64 { return 3u64 }
++    if other() != 1011u64 { return 4u64 }
++    if element() != 202u64 { return 5u64 }
++    if block() != 55u64 { return 6u64 }
++    if literal(true) != 103u64 { return 7u64 }
++    if plain() != 102u64 { return 8u64 }
++    if !float() { return 9u64 }
++    1215u64
++}
++"""
++    assert cai_status(src, 9311) == "ok 1215"
++}
+diff --git a/compiler/syntax/parse/expr.blood b/compiler/syntax/parse/expr.blood
+index b441ecbd..0f108e70 100644
+--- a/compiler/syntax/parse/expr.blood
++++ b/compiler/syntax/parse/expr.blood
+@@ -690,7 +690,8 @@ priv fn parse_closure_in_cond(mut c: ParseCursor, mut tree: Surface, constructor
+ /// `x += e` is stored as `x = x + e`: a place whose base cannot be repeated (a call, a byte slice,
+ /// a block) is refused here, while every `Index.index` through the rightmost non-repeatable index
+ /// along a `Field`/`Index` chain is hoisted once in source order inside a `Block` of `let`s before
+-/// the right-hand side.
++/// the right-hand side. A right-hand side that may change the place itself (`x += f(mut x)`,
++/// `s.n += s.next()`) is hoisted last, so the place is read after it ran and its change is kept.
+ @overflow(wrap)
+ pub fn parse_expr_range(mut c: ParseCursor, mut tree: Surface, constructors: bool, range_allow: RangeAllow) -> SurfaceExprId fails { Rejected } {
+     if c.depth >= MAX_PARSE_DEPTH { fail parse_gap(peek_lo(c), "expression nesting exceeds maximum parser depth") }
+@@ -724,9 +725,13 @@ pub fn parse_expr_range(mut c: ParseCursor, mut tree: Surface, constructors: boo
+         // Inside `quote { ... }`, `quote_lower` requires explicit types on every `let`, so keep
+         // computed places refused instead of emitting untyped hoisted bindings.
+         if !repeatable && (c.quote_depth > 0 || !expr_place_ok(tree, value, false)) { fail parse_gap(tree.exprs[value.index()].span.lo, "compound assignment to a computed place") }
++        let rhs_start = tree.exprs.len()
+         let rhs = parse_expr_range_in_cond(mut c, mut tree, constructors, range_allow)?;
+         let hoists: Vec<CompoundHoist> = Vec.new();
+-        if !repeatable { expr_hoist_compound(mut tree, value, exprs_start, pats_start, mut hoists) }
++        let edits_place = expr_may_edit(tree, rhs_start, value)
++        if edits_place && c.quote_depth > 0 { fail parse_gap(tree.exprs[rhs.index()].span.lo, "the right side of this compound assignment may change the place it is added to; compute it into a typed `let` first") }
++        if !repeatable || edits_place { expr_hoist_compound(mut tree, value, exprs_start, pats_start, edits_place, mut hoists) }
++        if edits_place { rhs = expr_hoist_rhs(mut tree, rhs, exprs_start, pats_start, mut hoists) }
+         let place = tree.exprs[value.index()].clone();
+         let again: SurfaceExprId = Ordinal.of(tree.exprs.len());
+         tree.exprs.push(place);
+@@ -848,9 +853,76 @@ priv fn expr_place_ok(tree: Surface, id: SurfaceExprId, check_index: bool) -> bo
+     }
+ }
+ 
++/// The steps of a place from its root name down (`a.b[i].c` is `a`, `b`, an index, `c`), an index as
++/// the empty name; empty for a computed or literal root, which names no place.
++priv fn expr_place_steps(tree: Surface, id: SurfaceExprId) -> Vec<str> {
++    let rev: Vec<str> = Vec.new()
++    let at = id
++    loop {
++        match tree.exprs[at.index()].kind {
++            SurfaceExprKind.Path { name } => {
++                let parts = name.split(".")
++                while parts.len() != 0 { rev.push(parts.pop() ?? break) }
++                break
++            }
++            SurfaceExprKind.Field { base, name } => { rev.push(name.clone()); at = base }
++            SurfaceExprKind.Index { base, .. } | SurfaceExprKind.ByteSlice { base, .. } => { rev.push(""); at = base }
++            _ => return Vec.new()
++        }
++        continue
++    }
++    rev.reverse()
++    rev
++}
++
++/// Whether the place `id` names overlaps the one `steps` spells: one is the other or a part of it.
++priv fn expr_place_meets(tree: Surface, id: SurfaceExprId, steps: Vec<str>) -> bool {
++    let other = expr_place_steps(tree, id)
++    if other.len() == 0 { return false }
++    for i in 0..steps.len() {
++        if i >= other.len() { break }
++        if steps[i] != other[i] { return false }
++    }
++    true
++}
++
++/// Whether an expression parsed since `from` may change the place `value`: a `mut` argument, a
++/// method's receiver (whose own signature says whether it is `mut`), a `for x in mut`, or an
++/// assignment, in the code itself or in a closure it writes, that overlaps it.
++priv fn expr_may_edit(tree: Surface, from: u64, value: SurfaceExprId) -> bool {
++    let steps = expr_place_steps(tree, value)
++    if steps.len() == 0 { return false }
++    for i in from..tree.exprs.len() {
++        let hit = match tree.exprs[i].kind {
++            SurfaceExprKind.Call { args, .. } => args.any(|a| a.binder is Binder.Mut && expr_place_meets(tree, a.value, steps))
++            SurfaceExprKind.DotCall { recv, args, .. } => expr_place_meets(tree, recv, steps) || args.any(|a| a.binder is Binder.Mut && expr_place_meets(tree, a.value, steps))
++            SurfaceExprKind.Provide { items, .. } => items.any(|a| a.binder is Binder.Mut && expr_place_meets(tree, a.value, steps))
++            SurfaceExprKind.For { access, start, .. } => access is Binder.Mut && expr_place_meets(tree, start, steps)
++            SurfaceExprKind.Assign { place, .. } => expr_place_meets(tree, place, steps)
++            _ => false
++        }
++        if hit { return true }
++    }
++    false
++}
++
+ priv struct CompoundHoist { priv name: str, priv value: SurfaceExprId }
+ 
+ priv const COMPOUND_IDX_PREFIX: str = "__idx"
++priv const COMPOUND_RHS_NAME: str = "__idx_rhs"
++
++/// Bind `rhs` to a fresh name after every hoisted index and return the read of it, which takes a
++/// zero-width span at the end of `rhs` as a hoisted index's read does.
++priv fn expr_hoist_rhs(mut tree: Surface, rhs: SurfaceExprId, exprs_start: u64, pats_start: u64, mut hoists: Vec<CompoundHoist>) -> SurfaceExprId {
++    let used: Set<str> = Set.new()
++    expr_collect_compound_names(tree, exprs_start, pats_start, mut used)
++    let name = COMPOUND_RHS_NAME.clone()
++    let n: u64 = 0
++    while used.contains(name) { name = "$COMPOUND_RHS_NAME$n"; n = n + 1 }
++    let hi = tree.exprs[rhs.index()].span.hi
++    hoists.push(CompoundHoist { name: name.clone(), value: rhs })
++    emit_expr(mut tree, TextSpan { lo: hi, hi }, move SurfaceExprKind.Path { name })
++}
+ 
+ /// Collect every existing `__idx*` name in the arena slice covering a compound assignment's place
+ /// and right-hand side once before hoisting, so fresh `__idxN` binders cannot capture a reference
+@@ -881,8 +953,9 @@ priv fn expr_collect_compound_names(tree: Surface, exprs_start: u64, pats_start:
+ /// Replace every `Index.index` along `value`'s `Field`/`Index` chain from the leftmost index
+ /// through the rightmost non-repeatable index with a `Path` to a fresh `__idxN` binding,
+ /// appending the hoisted expressions to `hoists` in source order so earlier repeatable indices
+-/// are captured once before any later computed index can mutate them.
+-priv fn expr_hoist_compound(mut tree: Surface, value: SurfaceExprId, exprs_start: u64, pats_start: u64, mut hoists: Vec<CompoundHoist>) {
++/// are captured once before any later computed index can mutate them. `all` hoists every index that
++/// is not a literal, for a right-hand side that runs between them and the place's read.
++priv fn expr_hoist_compound(mut tree: Surface, value: SurfaceExprId, exprs_start: u64, pats_start: u64, all: bool, mut hoists: Vec<CompoundHoist>) {
+     let chain: Vec<SurfaceExprId> = Vec.new()
+     let seen_computed = false
+     let cur = value
+@@ -893,7 +966,7 @@ priv fn expr_hoist_compound(mut tree: Surface, value: SurfaceExprId, exprs_start
+                 if seen_computed || !expr_place_ok(tree, index, true) {
+                     seen_computed = true
+                     chain.push(cur)
+-                }
++                } else if all && !(tree.exprs[index.index()].kind is SurfaceExprKind.Lit) { chain.push(cur) }
+                 cur = base
+             }
+             _ => break
+diff --git a/compiler/syntax/parse_expr_tests.blood b/compiler/syntax/parse_expr_tests.blood
+index 3d9b9025..6bd41fa9 100644
+--- a/compiler/syntax/parse_expr_tests.blood
++++ b/compiler/syntax/parse_expr_tests.blood
+@@ -506,6 +506,34 @@ test "pain 267: compound assignment hoists computed indices once in source order
+     assert count_lets(qs) == 1 && qs.exprs[qs_id.index()].kind is SurfaceExprKind.Quote
+ }
+ 
++/// `x += f(mut x)` keeps what `f` wrote: a right side that may change the place it is added to is
++/// bound before the place is read, after the place's own indices.
++test "compound assignment reads its place after a right side that may change it" {
++    for src: str in [
++        "x += f(mut x)", "x *= g(1, h(mut x))", "s.n += s.next()", "s.n += f(mut s)", "s.n |= f(mut s.n)",
++        "x += { x = 2; 1 }", "x += run({ => x += 1; x })", "x += x.abs()", "v[0] += grow(mut v)",
++        "x += { for y in mut x { y = 1 }; 1 }",
++    ] {
++        let (t, raw) = expr_fixture(src)?
++        let id = unwrap_hoist_block(t, raw)?
++        let SurfaceExprKind.Let { name, body, .. } = t.exprs[id.index()].kind else { assert false; return }
++        assert name == "__idx_rhs"
++        let SurfaceExprKind.Assign { value: sum, .. } = t.exprs[body.index()].kind else { assert false; return }
++        let SurfaceExprKind.Binary { rhs, .. } = t.exprs[sum.index()].kind else { assert false; return }
++        assert t.exprs[rhs.index()].kind is SurfaceExprKind.Path { name: read } && read == "__idx_rhs"
++    }
++    // Every index is taken first, as it is without the hoist.
++    assert hoisted_let_names("v[i] += f(mut v, mut i)")? == ["__idx0", "__idx_rhs"]
++    assert hoisted_let_names("v[i + 1].n += f(mut v)")? == ["__idx0", "__idx_rhs"]
++    assert hoisted_let_names("v[__idx_rhs] += f(mut v)")? == ["__idx0", "__idx_rhs0"]
++    // A right side that cannot reach the place stays where it is written.
++    for src: str in ["x += 1", "x += y.next()", "s.n += s.items.len()", "s.n += f(mut s.items)", "x += f(x)", "v[i] += f(mut i)", "x += { y = 2; 1 }"] {
++        let (t, raw) = expr_fixture(src)?
++        assert t.exprs[raw.index()].kind is SurfaceExprKind.Assign
++    }
++    assert parse_refused_saying("fn f() { quote { x += g(mut x) } }", 22, "the right side of this compound assignment may change the place it is added to; compute it into a typed `let` first")?
++}
++
+ priv fn hoisted_let_names(src: str) -> Vec<str> fails { Rejected } {
+     let (tree, root) = expr_fixture(src)?
+     let out: Vec<str> = Vec.new()
+-- 
+2.52.0.windows.1
+

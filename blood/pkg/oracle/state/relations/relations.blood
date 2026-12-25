@@ -37,7 +37,7 @@ pub fn compare_relation_tuples(captured: oracle.Captured, save: content.save.Sav
 /// The slot of a country that the save names. Refuses a tag that the save has no country for, and one that the recording lacks.
 pub fn saved_country_slot(tag: [u8], save: content.save.Save, countries: oracle.Countries) -> u32 fails { record.Invalid } {
     if !save.countries.contains(tag.to_vec()) { fail oracle.invalid("unknown saved country ${std.text.from_utf8_lossy(tag)}") }
-    let .Some(country) = countries.of_tag(tag) else { fail oracle.invalid("saved country ${std.text.from_utf8_lossy(tag)} has no captured country link") }
+    let .Some(country) = countries.by_tag(tag) else { fail oracle.invalid("saved country ${std.text.from_utf8_lossy(tag)} has no captured country link") }
     country.canonical_slot
 }
 
@@ -55,6 +55,7 @@ fn spelled(tokens: oracle.Tokens, number: u32, why: str) -> Vec<u8> fails { reco
 fn pair_text(first: [u8], second: [u8]) -> str { "${std.text.from_utf8_lossy(first)} -> ${std.text.from_utf8_lossy(second)}" }
 
 /// How long a relation lasts, as the recording and the save have it.
+@derive(Copy)
 priv struct Hours { cancel: u8, start: i32, end: i32, saved_cancel: bool, start_date: Option<content.parser.GameDate>, end_date: Option<content.parser.GameDate> }
 priv fn compare_hours(hours: Hours, label: str, mut report: oracle.Report) fails { record.Invalid } {
     if (hours.cancel != 0) != hours.saved_cancel { report.difference("$label.cancel", hours.cancel, hours.saved_cancel) }

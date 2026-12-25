@@ -33,7 +33,7 @@ struct LightKinds { own: Vec<LightKind> = [] }
 
 priv fn LightValue.read(items: [content.parser.Item], key: str, otherwise: f32, curves: Curves) -> LightValue {
     let tokens = tokens_of(items, key)
-    let parts = std.text.split(if tokens.is_empty() { "" } else { tokens[0] }, ",")
+    let parts = if tokens.is_empty() { std.text.split("", ",") } else { std.text.split(tokens[0], ",") }
     let out = LightValue { base: parsed(parts[0]) ?? otherwise }
     if parts.len() < 2 { return out }
     let name: Option<str> = .Some(parts[1].clone())

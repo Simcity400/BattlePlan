@@ -138,7 +138,7 @@ fn Edit.whole(mut edit: Edit, value: u32) -> u32 {
 }
 
 /// One instruction that makes a value of `ty`.
-fn Edit.make(mut edit: Edit, opcode: u32, ty: u32, operands: [u32]) -> u32 {
+fn Edit.emit(mut edit: Edit, opcode: u32, ty: u32, operands: [u32]) -> u32 {
     let id = edit.id()
     let words = [ty, id].to_vec()
     for operand in operands { words.push(operand) }
@@ -151,7 +151,7 @@ fn Edit.glsl_make(mut edit: Edit, which: u32, ty: u32, operands: [u32]) -> u32 {
     if edit.glsl == 0 { edit.glsl = edit.id() }
     let words = [edit.glsl, which].to_vec()
     for operand in operands { words.push(operand) }
-    edit.make(EXTENSION, ty, words)
+    edit.emit(EXTENSION, ty, words)
 }
 
 fn Edit.wants(mut edit: Edit, capability: u32) {

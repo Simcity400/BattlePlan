@@ -12,7 +12,7 @@ priv fn ReservedTag.known(mut reserved: ReservedTag, captured: oracle.Captured, 
 }
 priv fn reserved_member_tag(captured: oracle.Captured, save: content.save.Save) -> Vec<u8> fails { record.Invalid } {
     let naming = reserved_naming(captured, "reserved faction-member tag requires one naming row")?
-    let is_taken = captured.countries()?.of_tag(naming.tag).is_some() || (save.countries.contains(naming.tag) && !serialized_reserved_tags(save).contains(naming.tag))
+    let is_taken = captured.countries()?.by_tag(naming.tag).is_some() || (save.countries.contains(naming.tag) && !serialized_reserved_tags(save).contains(naming.tag))
     if is_taken { fail oracle.invalid("reserved faction-member tag overlaps a positive country") }
     naming.tag.clone()
 }
@@ -55,7 +55,7 @@ fn compare_factions(captured: oracle.Captured, save: content.save.Save, mut repo
         if id == 0 || id != expected.id { fail oracle.invalid("invalid saved full faction identity") }
         for tag in expected.members {
             let slot: u32 = 0
-            if countries.of_tag(tag).is_some() { slot = saved_country_slot(tag, save, countries)? } else if tag != reserved.known(captured, save)? { fail oracle.invalid("unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+            if countries.by_tag(tag).is_some() { slot = saved_country_slot(tag, save, countries)? } else if tag != reserved.known(captured, save)? { fail oracle.invalid("unknown saved country ${std.text.from_utf8_lossy(tag)}") }
             if !seen.insert(slot) { fail oracle.invalid("duplicate resolved country in saved faction membership") }
         }
         let label = faction_label(id)
@@ -316,13 +316,13 @@ fn compare_accounts(captured: oracle.Captured, save: content.save.Save, mut repo
     let countries = captured.countries()?
     // The Rust app goes through the members again for each account.
     let member_slots: std.BTreeSet<u32> = std.BTreeSet.new()
-    for member in members { if countries.of_number(member.country) is .Some(country) { let _ = member_slots.insert(country.canonical_slot) } }
+    for member in members { if countries.by_number(member.country) is .Some(country) { let _ = member_slots.insert(country.canonical_slot) } }
     for index in 0..places.len() {
         let row: view record.tables.domains.wars.FactionAccountRow = all[places[index]]
         if row.account.to_u64() != index { fail oracle.invalid("noncontiguous faction account indices") }
         let is_member = false
         if row.country.to_i32() > 0 {
-            let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("faction account country has no recorded link") }
+            let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("faction account country has no recorded link") }
             is_member = member_slots.contains(country.canonical_slot)
         }
         let is_written = is_member || !row.completed_goals.is_empty()

@@ -32,9 +32,10 @@ priv fn looked_at(level: Level, lit: Option<draw.marks.Key>, form: Form, is_cell
 }
 /// The labels of a ring stand for their parts.
 priv fn is_piece_at(piece: Piece, key: draw.marks.Key, form: Form, is_cell: bool) -> bool { piece.place(is_cell) == key || form is .Ring && Piece.Legend(piece.id()).place(is_cell) == key }
-priv fn is_looked(c: Scene, piece: Piece) -> bool { if c.looked is .Some(own) { own == piece } else { false } }
+priv fn is_looked(c: Scene, piece: Piece) -> bool { is_the_one(c.looked, piece) }
+priv fn is_the_one(looked: Option<Piece>, piece: Piece) -> bool { if looked is .Some(own) { own == piece } else { false } }
 /// Everything else steps back while a part is looked at.
-priv fn is_dim(c: Scene, piece: Piece) -> bool { if c.looked is .Some(own) { own != piece } else { false } }
+priv fn is_dim(c: Scene, piece: Piece) -> bool { c.looked is .Some(_) && !is_the_one(c.looked, piece) }
 priv fn is_compact(c: Scene) -> bool { !(c.size is .Wide) }
 priv fn body_size(body: draw.marks.Rect, cx: widget.core.Cx) -> widget.core.Size { let st = cx.styles.breakdown; widget.core.Size.at(widget.core.padded_width(body, cx), st.wide_min, st.medium_min, st.compressed_min) }
 

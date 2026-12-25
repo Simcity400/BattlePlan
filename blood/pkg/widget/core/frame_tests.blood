@@ -217,3 +217,64 @@ test "the dates of an axis that is dragged are measured once" {
 test "a first word ends before what is loose, and a word that says nothing is one" {
     assert first_end("Alpha Beta") == 5 && first_end("Alpha - Beta") == 5 && first_end("1st Army") == 3 && first_end("Alpha") == 5 && first_end("- Alpha") == 7
 }
+test "a hit place moves with the slot it rides on" {
+    provide { sys.maths.C, sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<f32> = KeptSheet.new()
+        let (slot_key, hit_key) = (at_key("row"), at_key("row-hit"))
+        for target_y in [10.0f32, 10.0, 60.0] {
+            kept.build(target_y, draw.marks.Fades.NONE, cx_of(kit), { y, out, moves =>
+                let _ = moves.slide(mut out, Slide { key: slot_key, at: draw.marks.Point { x: 0.0, y } })
+                out.hit(hit_key, draw.marks.Rect.of(0.0, 0.0, 20.0, 10.0), .Named)
+                Due {}
+            })
+            let _ = kept.step(FrameTime { dt: 0.016, fraction: 0.0, interval: 1.0, playing: false }, cx_of(kit))
+        }
+        // The second build at 10.0 froze the steady pose, so gliding to 60.0 moves the slot through Sheet.put_transform.
+        assert kept.pose.steady.is_on
+        // Prime the hit index mid-glide before stepping further, so only put_transform can invalidate it.
+        let mid_y = (kept.sheet.transform(slot_key) ?? draw.marks.Transform {}).translate.y
+        assert mid_y < 50.0
+        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: mid_y + 5.0 }) is .Some(h) && h.key == hit_key
+        let rev = kept.sheet.pick_revision()
+        let steps: u64 = 0
+        while kept.step(FrameTime { dt: 0.016, fraction: 0.0, interval: 1.0, playing: false }, cx_of(kit)) && steps < 200 { steps += 1 }
+        assert steps > 0 && steps < 200 && kept.sheet.pick_revision() > rev
+        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: mid_y + 5.0 }) is .None
+        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: 65.0 }) is .Some(h) && h.key == hit_key
+        assert kept.sheet.extent(hit_key) == .Some(draw.marks.Rect.of(0.0, 60.0, 20.0, 70.0))
+    }
+}
+test "a body that says it is the same picture is drawn again past its due hour" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let (w, laid) = (Widget.new(), Option<SameLaid>.None)
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
+        while w.next_step(given, f) is .Some(_) { let _ = w.step(given, STEP, cx_of(kit)) }
+        // Without calling keep first, an hour past Due.until still draws the body again.
+        assert build_same(mut w, given, mut laid, 1, 499, kit) == 0
+        assert build_same(mut w, given, mut laid, 1, 500, kit) == 1 && w.kept.sheet.hour() == .Some(500)
+    }
+}
+test "a resting body is drawn again and dimmed when its hour is held" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let (w, laid) = (Widget.new(), Option<SameLaid>.None)
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
+        while w.next_step(given, f) is .Some(_) { let _ = w.step(given, STEP, cx_of(kit)) }
+        assert (w.kept.sheet.transform(body_slot()) ?? draw.marks.Transform {}).opacity == 1.0
+        given.body = .Held { since: 10 }
+        // First build enters Held (not yet dimmed); after held_dim_ms passes, the resting body redraws and dims.
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 0
+        let _ = w.step(given, FrameTime { dt: seconds(f.held_dim_ms) + 0.1, fraction: 0.0, interval: 1.0, playing: false }, cx_of(kit))
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
+        assert (w.kept.sheet.transform(body_slot()) ?? draw.marks.Transform {}).opacity == f.held_opacity
+        given.body = .Picture
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
+        assert (w.kept.sheet.transform(body_slot()) ?? draw.marks.Transform {}).opacity == 1.0
+    }
+}

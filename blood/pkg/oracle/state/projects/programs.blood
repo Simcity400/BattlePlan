@@ -231,6 +231,7 @@ fn compare_breakthroughs(captured: oracle.Captured, pack: content.save.projects.
 }
 
 /// What the save leaves out because it isn't above 0.
+@derive(Copy)
 priv struct Omitted { levels: u64, experience: u64 }
 fn compare_roster(captured: oracle.Captured, pack: content.save.characters.Pack, mut report: oracle.Report) fails { record.Invalid } {
     let countries = captured.required_countries()?

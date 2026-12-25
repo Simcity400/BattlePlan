@@ -8,9 +8,8 @@ struct Quarters {
     wording: Wording
     conditions: Conditions
     ready: view Ready
-    /// The files that the starts come from, and what of them starts stand on.
+    /// The files that the starts come from.
     layers: content.layers.Layers
-    library: view simulator.loadout.history.Library
     beginnings: view Beginnings
 }
 
@@ -222,7 +221,7 @@ priv fn Quarters.wings(quarters: Quarters, day: u64, start: simulator.loadout.hi
     }
     let held: Vec<(Option<str>, naval.setup.AirGroup)> = []
     if names.is_empty() { return held }
-    let read = flights_of(quarters.layers, quarters.library, quarters.conditions, start.tag, quarters.beginnings.days[day])?
+    let read = flights_of(quarters.layers, quarters.beginnings.files, quarters.conditions, start.tag, quarters.beginnings.days[day])?
     let missing = "its air order of battle puts none aboard"
     match move read {
         .Ok(flights) => {

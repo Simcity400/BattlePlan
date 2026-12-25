@@ -1,5 +1,5 @@
 {
- "about": "Every widget view on a recording with rows in every table: at its least size, at its usual one and expanded, in the middle and at the last hour, it comes to rest, is neither loading nor failed, and says word for word what it says in the Rust program",
+ "about": "Every widget view on a made-up recording with a row or two in most tables, so two views in three (138 of 213) show that they have nothing (every-view-of-a-war asks a real campaign): at its least size, at its usual one and expanded, in the middle and at the last hour, it comes to rest, is neither loading nor failed, and says word for word what it says in the Rust program",
  "from": ["widgets_sweep.rs every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time"],
  "recordings": {"campaign": "widgets-sweep"},
  "session": "sweep",
@@ -8,7 +8,7 @@
     "views = [view for view in defaults.placements if view != 'map/default']",
     "heights = [0, 0, 0]",
     "usual = [[]]",
-    "said = lambda sources, nodes: {**{key: ([source.get(key) for source in sources if isinstance(source.get(key), str)] + [None])[0] for key in ('title', 'body', 'reason', 'says', 'control', 'faults')}, 'nodes': [[node.role, node.name, node['value'], node.hour] for node in nodes or []]}",
+    "said = lambda sources, nodes: {**{key: ([source.get(key) for source in sources if isinstance(source.get(key), str)] + [None])[0] for key in ('title', 'body', 'reason', 'says', 'control', 'faults')}, 'nodes': [f\"{node.role}: {node.name or ''}\" + ('' if node['value'] is None else f\" = {node['value']}\") + ('' if node.hour is None else f' @{node.hour}') for node in nodes or []]}",
     "seen = {}"]},
   {"for": "view", "in": "$(views)", "do": [
     {"check": [

@@ -65,6 +65,9 @@ pub struct DeviceTextureTracker {
     priv parts: Vec<Part> = []
     pub ordered: u32
     pub barriers: Vec<TextureBarrier> = []
+    /// The state of each between command buffers that are kept, and a bit for each that may be in another one.
+    priv rest: Vec<u32> = []
+    priv moved: Vec<u64> = []
 }
 
 /// Reading one aspect while the other is written.

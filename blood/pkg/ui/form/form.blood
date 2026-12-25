@@ -54,10 +54,11 @@ pub fn Form.needs<M>(form: Form<M>, stamp: draw.marks.Stamp, bounds: Bounds) -> 
     }
     false
 }
-/// Begins to build it, with its outermost box.
+/// Begins to build it, with its outermost box. From here until it is laid out nothing lies anywhere and nothing is found.
 pub fn Form.begin<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) {
     form.flex.clear()
     form.pieces.clear()
+    form.lies.clear()
     form.open.clear()
     form.lists.clear()
     form.scrolls.clear()
@@ -306,6 +307,7 @@ priv fn Form.moved<M>(mut form: Form<M>, key: draw.marks.Key) {
 /// A wheel or a touchpad over the form, `at` in the form. `smooth` is what a wheel went, which glides, `direct` what a touchpad
 /// did, which is followed. Answers whether something scrolls by it; the innermost box that can go on takes it.
 pub fn Form.wheel<M>(mut form: Form<M>, at: draw.marks.Point, smooth: draw.marks.Point, direct: draw.marks.Point) -> bool {
+    if form.lies.is_empty() { return false }
     let (sideways, down) = (smooth.x + direct.x, smooth.y + direct.y)
     if sideways.abs() > std.f32.EPSILON {
         for back in 0..form.scrolls.len() {
@@ -336,6 +338,7 @@ pub fn Form.wheel<M>(mut form: Form<M>, at: draw.marks.Point, smooth: draw.marks
 priv fn Form.is_over<M>(form: Form<M>, s: Scrolled, at: draw.marks.Point) -> bool { form.shown(s.node.to_u64()).contains(at) }
 /// What scrolls goes on by one frame. Answers whether something moved or still does.
 pub fn Form.step<M>(mut form: Form<M>, dt: f32, reduced: bool, eps: f32, tokens: draw.style.Tokens) -> bool needs { sys.maths.C } {
+    if form.lies.is_empty() { return false }
     let is_moving = false
     for k in 0..form.scrolls.len() {
         let s = form.scrolls[k]
@@ -368,18 +371,21 @@ priv fn Form.scroller_of<M>(form: Form<M>, i: u64) -> Option<u64> {
 }
 /// Scrolls just as far as the box needs to be seen, as when the keyboard came to it.
 pub fn Form.reveal<M>(mut form: Form<M>, i: u64) {
+    if form.lies.is_empty() { return }
     let .Some(k) = form.scroller_of(i) else { return }
     let (s, rect) = (form.scrolls[k], form.lies[i].rect)
     if rect.y0 < s.view.y0 { form.scroll_to(s.key, (s.down - (s.view.y0 - rect.y0)).max(0.0)) } else { if rect.y1 > s.view.y1 { form.scroll_to(s.key, (s.down + (rect.y1 - s.view.y1)).max(0.0)) } }
 }
 /// Scrolls until the box is in the middle, or until it is at the upper edge.
 pub fn Form.reveal_in_middle<M>(mut form: Form<M>, i: u64) {
+    if form.lies.is_empty() { return }
     let .Some(k) = form.scroller_of(i) else { return }
     let (s, rect) = (form.scrolls[k], form.lies[i].rect)
     let to = s.down + draw.marks.midpoint(rect.y0 + rect.y1, 0.0) - draw.marks.midpoint(s.view.y0 + s.view.y1, 0.0)
     form.scroll_to(s.key, to.clamp(0.0, s.most_down()))
 }
 pub fn Form.reveal_at_top<M>(mut form: Form<M>, i: u64) {
+    if form.lies.is_empty() { return }
     let .Some(k) = form.scroller_of(i) else { return }
     let (s, rect) = (form.scrolls[k], form.lies[i].rect)
     form.scroll_to(s.key, (s.down + rect.y0 - s.view.y0).clamp(0.0, s.most_down()))
@@ -388,6 +394,7 @@ pub fn Form.reveal_at_top<M>(mut form: Form<M>, i: u64) {
 /// The rail of a scrolling box, down or across, where not all of its content fits. That of the outermost box stands in the
 /// middle of the padding beside it.
 pub fn Form.rail<M>(form: Form<M>, k: u64, across: bool, f: draw.style.FrameStyle) -> Option<widget.core.Rail> {
+    if form.lies.is_empty() { return .None }
     let s = form.scrolls[k]
     let view = form.shown(s.node.to_u64())
     let inset = f.rail_gap + f.rail_width

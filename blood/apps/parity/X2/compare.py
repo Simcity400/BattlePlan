@@ -207,7 +207,7 @@ def turns(given, answer):
 
 
 def routes(given, answer):
-    """What the app's own router gave to widgets, maps and windows."""
+    """What the app's own router gave to widgets, maps and windows, and who had the keyboard after every press."""
     out, left = Result(), [([], [])]
 
     def short(event):
@@ -242,20 +242,27 @@ def routes(given, answer):
                     now["given"].append(f"{give} {short(line)}")
                 give = None
             elif tag == "F ":
+                now["after"] = line.split()[1]
                 yield now
                 now = None
 
     def ours():
-        said = []
+        said, after = [], None
         for line in lines_of(answer):
             if line == "R":
-                said = []
+                said, after = [], None
             elif line == ".":
-                yield said
+                yield said, after
+            elif line[:2] == "o ":
+                after = line[2:]
             else:
                 said.append(line[2:])
 
-    for want, got in zip(taped(), ours(), strict=True):
+    for want, (got, after) in zip(taped(), ours(), strict=True):
+        if after:
+            out.count += 1
+            if after != ("-" if want["after"] in ("c", "t") else want["after"]):
+                out.tell("keyboard", want["head"], want["event"], "rust", want["after"], "ours", after)
         theirs = [g for g in want["given"] if " keyup " not in g and not g.endswith(("other", "focused 0", "focused 1"))]
         mine = [g for g in got if g.split()[-1] not in ("focus", "blur")]
         for side, said in zip(left[-1], (theirs, mine)):

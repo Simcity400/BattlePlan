@@ -47,7 +47,7 @@ priv fn is_told(cell: Cell) -> bool {
     match cell {
         .Blank | .Action(_) | .Mark(_) => false
         .Amount(amount) => is_lacking(amount)
-        .Figure(boxed) => is_lacking(boxed.view().amount) || (if boxed.view().of is .Some(whole) { is_lacking(whole) } else { false })
+        .Figure(boxed) => { let own = boxed.view(); is_lacking(own.amount) || (if own.of is .Some(whole) { is_lacking(whole) } else { false }) }
         .Text { text, .. } => is_lacking(text)
         .Who(who) => is_who_lacking(who.view())
         .Status(status) => is_lacking(status.view().word)

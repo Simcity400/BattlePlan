@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Fri, 25 Dec 2026 08:53:27 +1100
+Subject: [PATCH 20/33] fix(own): refuse a part of a hidden copy that goes into
+ something new
+
+`let p = v[0]; let w = Split { a: p.a }; grow(mut w)` changed a copy without a word: a part taken out of a
+name that only views its place gives the name a copy of its own, and the way back from what is written
+ended at the literal. The same with a tuple, an option, an enum, a list, a stored field, `l.push(p.a)`,
+`std.mem.replace(mut x, p.a)`, a returned or raised value, a join with an owned value, and `move p.a`.
+
+- The way back now goes through what a value was made of, field by field: `w.n = 5` and a write to the
+  other half of a pair stay allowed.
+- A copy that this body gives away (to a call that keeps it, a field, an element, the caller) is refused as
+  well: whoever gets it may write it. The name of a value that owns text or a buffer was refused there
+  already (`view_escapes`); one of plain bits (`out.push(p)`) now is too.
+- Still allowed: a new value that is only read, `.clone()`, `mut v[i].a`, an owned name, and the fields that
+  `Row { n: 5, ..r }` takes, which asks for them.
+- Nine places in this repository copied that way (compiler 3, `std/cli` 1, `pkg/http` 1, `pkg/vt` 4). None
+  wrote to the copy; each says `.clone()` now.
+
+What the rule looks up is gathered once for a body.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/build/targets.blood            |   2 +-
+ compiler/drive/cli/new.blood                  |   2 +-
+ compiler/drive/guide_data.blood               |   2 +-
+ compiler/find/replace/template.blood          |   3 +-
+ compiler/own/check.blood                      | 262 +++++++++++++++---
+ compiler/own/diag.blood                       |   1 +
+ compiler/own/plan_diag_tests.blood            |  57 ++++
+ .../examples/ownership-spec/r10_part_no.blood |   9 +
+ docs/features/ownership-spec.md               |   7 +-
+ docs/guide/ownership.md                       |   2 +-
+ pkg/http/fetch.blood                          |   2 +-
+ pkg/vt/kitty/graphics.blood                   |   6 +-
+ pkg/vt/protocol/osc_ext.blood                 |   3 +-
+ std/cli/internal/derive.blood                 |   2 +-
+ 14 files changed, 306 insertions(+), 54 deletions(-)
+ create mode 100644 docs/features/examples/ownership-spec/r10_part_no.blood
+
+diff --git a/compiler/drive/build/targets.blood b/compiler/drive/build/targets.blood
+index 92d8be7f..f91950a1 100644
+--- a/compiler/drive/build/targets.blood
++++ b/compiler/drive/build/targets.blood
+@@ -58,7 +58,7 @@ priv fn qv2_member_def(mut owner: blood.store_v2.Session, name: blood_core.DefNa
+ /// symbols rooted only by `blood.query.close_c_symbol_roots`.
+ priv fn qv2_export_name(def: blood.Def) -> Option<str> {
+     let .Fn { func } = def.kind else { return .None }
+-    if func.signal_safe { .None } else { func.export_name }
++    if func.signal_safe { .None } else { func.export_name.clone() }
+ }
+ 
+ fn qv2_target_decl_key(d: V2Decl) -> str { "${d.name.pkg}:${d.name.ns}:${d.name.label}" }
+diff --git a/compiler/drive/cli/new.blood b/compiler/drive/cli/new.blood
+index b94857cd..9817b96e 100644
+--- a/compiler/drive/cli/new.blood
++++ b/compiler/drive/cli/new.blood
+@@ -730,7 +730,7 @@ priv fn new_write_entries_pinned(dir_fd: std.os.DirFd, flavor: std.path.PathFlav
+         } catch {
+             std.os.Errno { code } => Option<i32>.Some(code)
+         }
+-        pinned.push(NewPinnedFile { leaf: move leaf, file_id: st.file_id(), fd: move fd })
++        pinned.push(NewPinnedFile { leaf: leaf.clone(), file_id: st.file_id(), fd: move fd })
+         if write_err is Option.Some(code) {
+             let _ = new_rollback_pinned(dir_fd, move pinned)
+             fail new_errno_error(full, code)
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index f0e07bde..9a0f4c52 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -160,7 +160,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 5. `mut` call conflicts only with places the callee changes.
+ 6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r`, or a second name for it, is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+-8. Copy out of element, never move (`move_from_index`); plain bits move.
++8. Copy out of element, never move (`move_from_index`); plain bits move. After `let r = rows[i]`, `S { a: r.a }` holds a copy: to write it or give it away, `r.a.clone()` (`not_copyable`).
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+ 10. Arena slice confined to its `provide { std.mem.Arena }` block (`region_escape_return`).
+ 11. `view T` field keeps lender live through holder move/clone.
+diff --git a/compiler/find/replace/template.blood b/compiler/find/replace/template.blood
+index 2a952aa8..0fd24d37 100644
+--- a/compiler/find/replace/template.blood
++++ b/compiler/find/replace/template.blood
+@@ -677,8 +677,7 @@ priv fn finish_fill(body: str, out: str, lo: u64, hi: u64, slot: OuterSlot, eol:
+     let outer_interp_bare = !slot.gates.no_bare_control && bare_control_ends_interp_cached(mut interp, body, lo, hi, out)
+     let needs = needs_paste_parens(body, lo, hi, out, slot_no_struct, false) || outer_nl_cont || outer_lt || outer_is_brace || outer_interp_bare
+         || ((!(slot.ctx is OuterCtx.Free) || !gates_empty(slot.gates)) && needs_outer_parens_at(out, slot.ctx, slot.gates, outer_can_cont))
+-    let result = if needs { parenthesize(out, eol) } else { out }
+-    Option<str>.Some(result)
++    Option<str>.Some(if needs { parenthesize(out, eol) } else { out.clone() })
+ }
+ 
+ 
+diff --git a/compiler/own/check.blood b/compiler/own/check.blood
+index 8cf5f4cd..1de5fd36 100644
+--- a/compiler/own/check.blood
++++ b/compiler/own/check.blood
+@@ -49,6 +49,8 @@ pub enum Why {
+     RepeatCopy
+     /// A `let` bound to a place and written later: the local holds a copy its line never asked for.
+     HiddenCopy
++    /// A part of a name for a place, put into something new that is written later or given away.
++    HiddenPart
+ }
+ pub struct CheckResult {
+     diags: Vec<CheckDiag>
+@@ -427,37 +429,195 @@ priv fn check_closure_op(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId
+ /// copy of its own, and `let u = v[0]; u.hp = 50` leaves `v[0]` as it was. The line says neither, so
+ /// the body is reported (`CheckResult.copies`) and whoever builds it refuses it; `.clone()` asks for
+ /// the copy and `move` for the value. The place may lie several names back: `let r = v[0]; let u = r`,
+-/// a `match` arm's `.Some(s) => s`, a `for` or block parameter. Not judged: a type that copies
+-/// implicitly, a place no code reads again, and a write through a slice the local holds, which
+-/// reaches the slice's own items.
++/// a `match` arm's `.Some(s) => s`, a `for` or block parameter; or inside something new:
++/// `let p = v[0]; let w = Split { a: p.a }`. Not judged: a type that copies implicitly, a place no
++/// code reads again, and a write through a slice the local holds, which reaches the slice's own items.
+ priv fn check_hidden_copies(ctx: CheckBodyCtx, mut out: CheckResult) {
+     let written = mode_written_in_place(ctx.g)
++    let given = [ui for ui in 0..ctx.g.uses.rows.len() if check_local_part_taken(ctx, blood.Ordinal.of(ui))]
++    if given.len() == 0 && !written.any(|w| w) { return }
++    let ix = check_copy_index(ctx)
+     for li in ctx.g.header.param_count.to_u64()..written.len() {
+         let row = ctx.g.locals.rows[li]
+         if !written[li] || row.pres_local is Option.None || ctx.domains.type_own[blood.Ordinal.index(row.ty)].implicit_copy { continue }
+-        let local: blood.LocalId = blood.Ordinal.of(li)
+-        if !check_written_itself(ctx, local) { continue }
+-        let seen: Vec<blood.cfg.Root> = []
+-        let Option.Some(at) = check_copied_into(ctx, blood.cfg.Root.Local { local }, mut seen) else { continue }
+-        out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site: ctx.g.op_site(at), why: Why.HiddenCopy })
++        let root = blood.cfg.Root.Local { local: blood.Ordinal.of(li) }
++        for field in check_written_fields(ctx, ix, root) {
++            let seen: Vec<(blood.cfg.Root, Option<u32>)> = []
++            let Option.Some(copy) = check_copied_into(ctx, ix, root, field, mut seen) else { continue }
++            out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site: ctx.g.op_site(copy.at), why: if copy.in_new { Why.HiddenPart } else { Why.HiddenCopy } })
++            break
++        }
+     }
++    check_given_copies(ctx, ix, given, mut out)
++}
++
++/// What the rules on hidden copies look up, gathered once for a body.
++priv struct CopyIndex {
++    /// The op that defines each temp.
++    priv defs: Vec<Option<blood.cfg.OpId>>
++    /// The ops that store to or bind a whole local or join's slot.
++    priv stores: Map<blood.cfg.Root, Vec<u64>>
++    /// The places under a local or join's slot that a store or a `mut` use changes.
++    priv edits: Map<blood.cfg.Root, Vec<blood.cfg.PlaceId>>
++    /// The uses of a local or join's slot, and of the places under it.
++    priv uses: Map<blood.cfg.Root, Vec<u64>>
++    /// The ops that take each temp.
++    priv takers: Map<blood.cfg.TempId, Vec<u64>>
++    /// The temps that leave the body, or a block, by its end.
++    priv leaving: Set<blood.cfg.TempId>
+ }
+ 
+-/// The op that gives `root`, a local or a join's slot, what a place still holds, not by `.clone()`.
+-/// `seen` are the roots already followed.
+-priv fn check_copied_into(ctx: CheckBodyCtx, root: blood.cfg.Root, mut seen: Vec<blood.cfg.Root>) -> Option<blood.cfg.OpId> {
+-    if seen.contains(root) { return Option.None }
+-    seen.push(root)
++priv fn check_copy_index(ctx: CheckBodyCtx) -> CopyIndex {
++    let stores: Map<blood.cfg.Root, Vec<u64>> = Map.new()
++    let edits: Map<blood.cfg.Root, Vec<blood.cfg.PlaceId>> = Map.new()
++    let takers: Map<blood.cfg.TempId, Vec<u64>> = Map.new()
+     for oi in 0..ctx.g.ops.rows.len() {
+-        let copied = match ctx.g.ops.rows[oi] {
++        match ctx.g.ops.rows[oi] {
++            blood.cfg.Op.Make { parts, .. } => { for part in parts { takers.push_entry(part, oi) } }
++            blood.cfg.Op.Fill { dst, src } => {
++                takers.push_entry(src, oi)
++                let place = ctx.g.places.rows[blood.Ordinal.index(dst)]
++                if place.steps.len() == 0 { stores.push_entry(place.root, oi) } else { edits.push_entry(place.root, dst) }
++            }
++            blood.cfg.Op.Bind { local, .. } => stores.push_entry(blood.cfg.Root.Local { local }, oi)
++            blood.cfg.Op.Call { args, .. } | blood.cfg.Op.Intrinsic { args, .. } => { for arg in args { if arg is blood.cfg.Arg.Temp { temp } { takers.push_entry(temp, oi) } } }
++            _ => ()
++        }
++    }
++    let uses: Map<blood.cfg.Root, Vec<u64>> = Map.new()
++    for ui in 0..ctx.g.uses.rows.len() {
++        let u = ctx.g.uses.rows[ui]
++        let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
++        uses.push_entry(root, ui)
++        if u.how is blood.cfg.Use.Mut { edits.push_entry(root, u.place) }
++    }
++    let leaving: Set<blood.cfg.TempId> = Set.new()
++    for b in ctx.g.blocks.rows {
++        if b.term is blood.cfg.Term.Return { value } { let _ = leaving.insert(value) }
++        if b.term is blood.cfg.Term.Raise { value, .. } { let _ = leaving.insert(value) }
++        for e in b.edge_args { for a in e.args { let _ = leaving.insert(a) } }
++    }
++    CopyIndex { defs: own_temp_defs(ctx.g, TempDefMode.Last), stores, edits, uses, takers, leaving }
++}
++
++/// Whether use `ui` takes a value that has one owner out of a local that is no parameter.
++priv fn check_local_part_taken(ctx: CheckBodyCtx, ui: blood.cfg.UseId) -> bool {
++    let u = ctx.g.use_site(ui)
++    ctx.g.places.rows[blood.Ordinal.index(u.place)].root is blood.cfg.Root.Local { local } && blood.Ordinal.index(local) >= ctx.g.header.param_count.to_u64()
++        && ctx.g.ops.rows[blood.Ordinal.index(u.op)] is blood.cfg.Op.Read && check_takes_owned(ctx, ui)
++}
++
++/// A part taken out of a name that holds a copy is one too. While this body alone holds it and never
++/// writes it, nobody can tell; given to a call that keeps it, to a field or to the caller, it is
++/// written where this body cannot see, so it takes a `.clone()`, as the whole name does.
++priv fn check_given_copies(ctx: CheckBodyCtx, ix: CopyIndex, given: Vec<u64>, mut out: CheckResult) {
++    // What was followed from a copy that is reported already.
++    let told: Vec<(blood.cfg.Root, Option<u32>)> = []
++    for ui in given {
++        let u = ctx.g.uses.rows[ui]
++        let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
++        let blood.cfg.Op.Read { dst, .. } = ctx.g.ops.rows[blood.Ordinal.index(u.op)] else { continue }
++        if told.any(|t| t.0 == root) { continue }
++        let seen: Vec<(blood.cfg.Root, Option<u32>)> = []
++        let Option.Some(copy) = check_copied_into(ctx, ix, root, check_first_field(ctx, u.place), mut seen) else { continue }
++        // Where `.clone()` belongs: at the copy, if it was made before this.
++        let site = ctx.g.op_site(if copy.in_new { copy.at } else { u.op })
++        if out.copies.any(|c| c.site == site) { continue }
++        let followed: Vec<(blood.cfg.Root, Option<u32>)> = []
++        if !check_given_away(ctx, ix, dst, Option.None, mut followed) { continue }
++        out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site, why: Why.HiddenPart })
++        for one in followed { told.push(one) }
++    }
++}
++
++/// Whether the read at `part` is one of the fields that `..old` of the literal at op `made` copies: that asks for them.
++priv fn check_spread(ctx: CheckBodyCtx, part: blood.cfg.OpId, made: u64) -> bool {
++    ctx.g.ops.rows[blood.Ordinal.index(part)] is blood.cfg.Op.Read { site, .. } && ctx.g.places.rows[blood.Ordinal.index(ctx.g.use_site(site).place)].steps.len() != 0
++        && ctx.g.op_span(part) == ctx.g.op_span(blood.Ordinal.of(made))
++}
++
++/// Whether `site` moves a value that has one owner out of storage, or copies it where an `if` or
++/// `match` joins it with an owned one: not a handle, nor from behind one.
++priv fn check_takes_owned(ctx: CheckBodyCtx, site: blood.cfg.UseId) -> bool {
++    let u = ctx.g.use_site(site)
++    !(u.how is blood.cfg.Use.Copy) && (u.how is blood.cfg.Use.Move || !(ctx.mode.releases[blood.Ordinal.index(site)] is blood.Release.Read))
++        && check_needs_owner(ctx, ctx.g.places.rows[blood.Ordinal.index(u.place)].ty) && !check_behind_handle(ctx, u.place)
++}
++
++/// Whether a value of type `ty` has one owner: it neither copies implicitly nor only borrows.
++priv fn check_needs_owner(ctx: CheckBodyCtx, ty: blood.TyId) -> bool {
++    let own = ctx.domains.type_own[blood.Ordinal.index(ty)]
++    !own.implicit_copy && needs_owned_move(own)
++}
++
++/// Whether what `field` of `temp` holds leaves the names of this body, itself or inside something
++/// made of it. `seen` are the roots already followed.
++priv fn check_given_away(ctx: CheckBodyCtx, ix: CopyIndex, temp: blood.cfg.TempId, field: Option<u32>, mut seen: Vec<(blood.cfg.Root, Option<u32>)>) -> bool {
++    if ix.leaving.contains(temp) { return true }
++    let Option.Some(takers) = ix.takers.get_view(temp) else { return false }
++    for k in 0..takers.len() {
++        let oi = takers[k]
++        let given = match ctx.g.ops.rows[oi] {
++            blood.cfg.Op.Make { dst, shape, parts } => {
++                for pi in 0..parts.len() {
++                    if parts[pi] != temp || ix.defs[blood.Ordinal.index(temp)] is Option.Some(at) && check_spread(ctx, at, oi) { continue }
++                    if check_given_away(ctx, ix, dst, if shape is blood.cfg.Shape.Struct | blood.cfg.Shape.Tuple { Option.Some(pi.to_u32()) } else { Option.None }, mut seen) { break true }
++                } else { false }
++            }
+             blood.cfg.Op.Fill { dst, src } => {
+                 let place = ctx.g.places.rows[blood.Ordinal.index(dst)]
+-                place.steps.len() == 0 && place.root == root && check_copied_temp(ctx, src, mut seen)
++                src == temp && (place.steps.len() != 0 || check_root_given(ctx, ix, place.root, field, mut seen))
+             }
+-            blood.cfg.Op.Bind { local, site } => (blood.cfg.Root.Local { local }) == root && check_copied_site(ctx, site, oi, mut seen)
++            blood.cfg.Op.Call { args, conventions, .. } => for i in 0..args.len() { if args[i] == (blood.cfg.Arg.Temp { temp }) && i < conventions.len() && conventions[i] == blood.Binder.Move { break true } } else { false }
++            blood.cfg.Op.Intrinsic { row, args, .. } => for i in 0..args.len() { if args[i] == (blood.cfg.Arg.Temp { temp }) && blood.intrinsics.binder_at(row, args.len(), i) == blood.Binder.Move { break true } } else { false }
+             _ => false
+         }
+-        if copied { return Option.Some(blood.Ordinal.of(oi)) }
++        if given { return true }
++    }
++    false
++}
++
++/// `check_given_away` of what a local or a join's slot holds: each value taken out of it.
++priv fn check_root_given(ctx: CheckBodyCtx, ix: CopyIndex, root: blood.cfg.Root, field: Option<u32>, mut seen: Vec<(blood.cfg.Root, Option<u32>)>) -> bool {
++    if seen.contains((root, field)) { return false }
++    seen.push((root, field))
++    let Option.Some(uses) = ix.uses.get_view(root) else { return false }
++    for k in 0..uses.len() {
++        let ui = uses[k]
++        let u = ctx.g.uses.rows[ui]
++        let place = ctx.g.places.rows[blood.Ordinal.index(u.place)]
++        if !check_takes_owned(ctx, blood.Ordinal.of(ui)) { continue }
++        let part = check_first_field(ctx, u.place)
++        if part is Option.Some && field is Option.Some && part != field { continue }
++        let rest = if place.steps.len() == 0 { field } else { Option<u32>.None }
++        let given = match ctx.g.ops.rows[blood.Ordinal.index(u.op)] {
++            blood.cfg.Op.Read { dst, .. } => check_given_away(ctx, ix, dst, rest, mut seen)
++            blood.cfg.Op.Bind { local, .. } => check_root_given(ctx, ix, blood.cfg.Root.Local { local }, rest, mut seen)
++            _ => true
++        }
++        if given { return true }
++    }
++    false
++}
++
++/// Where a value got a copy nobody asked for, and whether as a part of something new or in an arm.
++@derive(Copy)
++priv struct HiddenCopy { priv at: blood.cfg.OpId, priv in_new: bool }
++
++/// The op that gives `root`, a local or a join's slot, what a place still holds, not by `.clone()`;
++/// of something made of parts, only what `field` holds. `seen` are the roots already followed.
++priv fn check_copied_into(ctx: CheckBodyCtx, ix: CopyIndex, root: blood.cfg.Root, field: Option<u32>, mut seen: Vec<(blood.cfg.Root, Option<u32>)>) -> Option<HiddenCopy> {
++    if seen.contains((root, field)) { return Option.None }
++    seen.push((root, field))
++    let Option.Some(stores) = ix.stores.get_view(root) else { return Option.None }
++    for i in 0..stores.len() {
++        let oi = stores[i]
++        let copied = match ctx.g.ops.rows[oi] {
++            blood.cfg.Op.Fill { src, .. } => check_copied_temp(ctx, ix, src, field, mut seen)
++            blood.cfg.Op.Bind { site, .. } => check_copied_site(ctx, ix, site, oi, field, mut seen)
++            _ => Option<HiddenCopy>.None
++        }
++        if copied is Option.Some(copy) { return Option.Some(if copy.in_new { copy } else { HiddenCopy { at: blood.Ordinal.of(oi), in_new: false } }) }
+     }
+     Option.None
+ }
+@@ -465,37 +625,51 @@ priv fn check_copied_into(ctx: CheckBodyCtx, root: blood.cfg.Root, mut seen: Vec
+ /// Whether `temp` holds what a place still holds: an element, or a read of a place as written. An
+ /// element its holder puts back is taken, not copied (`BodyDomains.buf_holders`). A temp no op
+ /// defines is the slot an `if` or `match` joins its arms in.
+-priv fn check_copied_temp(ctx: CheckBodyCtx, temp: blood.cfg.TempId, mut seen: Vec<blood.cfg.Root>) -> bool {
+-    let Option.Some(oi) = check_temp_def(ctx.domains, temp) else { return check_copied_into(ctx, blood.cfg.Root.Temp { temp }, mut seen) is Option.Some }
++priv fn check_copied_temp(ctx: CheckBodyCtx, ix: CopyIndex, temp: blood.cfg.TempId, field: Option<u32>, mut seen: Vec<(blood.cfg.Root, Option<u32>)>) -> Option<HiddenCopy> {
++    let Option.Some(def) = ix.defs[blood.Ordinal.index(temp)] else { return check_copied_into(ctx, ix, blood.cfg.Root.Temp { temp }, field, mut seen) }
++    let oi = blood.Ordinal.index(def)
+     match ctx.g.ops.rows[oi] {
+         blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufGet, args, .. } => {
+-            if domains_buf_holder(ctx.domains, blood.Ordinal.of(oi)) is Option.Some || args.len() == 0 { return false }
++            if domains_buf_holder(ctx.domains, blood.Ordinal.of(oi)) is Option.Some || args.len() == 0 { return Option.None }
+             match args[0] {
+-                blood.cfg.Arg.Site { site } => check_copied_site(ctx, site, oi, mut seen)
+-                blood.cfg.Arg.Temp { temp: held } => check_copied_temp(ctx, held, mut seen)
++                blood.cfg.Arg.Site { site } => check_copied_site(ctx, ix, site, oi, Option.None, mut seen)
++                blood.cfg.Arg.Temp { temp: held } => check_copied_temp(ctx, ix, held, Option.None, mut seen)
+             }
+         }
+-        blood.cfg.Op.Read { site } => check_copied_site(ctx, site, oi, mut seen)
+-        _ => false
++        blood.cfg.Op.Read { site, .. } => check_copied_site(ctx, ix, site, oi, field, mut seen)
++        blood.cfg.Op.Make { shape, parts, .. } => {
++            for pi in 0..parts.len() {
++                if field is Option.Some(at) && shape is blood.cfg.Shape.Struct | blood.cfg.Shape.Tuple && pi != at.to_u64() { continue }
++                if !check_needs_owner(ctx, ctx.g.temp_ty(parts[pi])) { continue }
++                let Option.Some(copy) = check_copied_temp(ctx, ix, parts[pi], Option.None, mut seen) else { continue }
++                if copy.in_new || !check_spread(ctx, copy.at, oi) { return Option.Some(HiddenCopy { at: copy.at, in_new: true }) }
++            }
++            Option.None
++        }
++        _ => Option.None
+     }
+ }
+ 
+ /// Whether what `site` reads at op `at` stays where it was, or was a copy already: a place behind a
+ /// reference is somebody else's, one of a named local that is looked at again keeps its value, and
+ /// any other holds what it was given (`check_copied_into`).
+-priv fn check_copied_site(ctx: CheckBodyCtx, site: blood.cfg.UseId, at: u64, mut seen: Vec<blood.cfg.Root>) -> bool {
++priv fn check_copied_site(ctx: CheckBodyCtx, ix: CopyIndex, site: blood.cfg.UseId, at: u64, field: Option<u32>, mut seen: Vec<(blood.cfg.Root, Option<u32>)>) -> Option<HiddenCopy> {
+     let u = ctx.g.use_site(site)
+-    if u.how is blood.cfg.Use.Copy { return false }
++    if u.how is blood.cfg.Use.Copy { return Option.None }
++    // An `if` or `match` that joins it with an owned value copies it in the arm.
++    let here = Option.Some(HiddenCopy { at: blood.Ordinal.of(at), in_new: ctx.mode.releases[blood.Ordinal.index(site)] == blood.Release.Copy })
+     let taken = u.how is blood.cfg.Use.Move || ctx.mode.releases[blood.Ordinal.index(site)] == blood.Release.Take
+-    if !taken && check_behind_handle(ctx, u.place) { return true }
+-    let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
+-    match root {
++    if !taken && check_behind_handle(ctx, u.place) { return here }
++    let place = ctx.g.places.rows[blood.Ordinal.index(u.place)]
++    let part = if place.steps.len() == 0 { field } else { check_first_field(ctx, u.place) }
++    match place.root {
+         blood.cfg.Root.Local { local } => {
+-            if !taken && ctx.g.locals.rows[blood.Ordinal.index(local)].pres_local is Option.Some && check_read_after(ctx, root, at) { return true }
+-            check_copied_into(ctx, root, mut seen) is Option.Some
++            if !taken && ctx.g.locals.rows[blood.Ordinal.index(local)].pres_local is Option.Some && check_read_after(ctx, place.root, at) { return here }
++            let Option.Some(copy) = check_copied_into(ctx, ix, place.root, part, mut seen) else { return Option.None }
++            if copy.in_new { Option.Some(copy) } else { here }
+         }
+-        blood.cfg.Root.Temp { temp } => check_copied_temp(ctx, temp, mut seen)
+-        blood.cfg.Root.Arena => true
++        blood.cfg.Root.Temp { temp } => check_copied_temp(ctx, ix, temp, part, mut seen)
++        blood.cfg.Root.Arena => here
+     }
+ }
+ 
+@@ -526,14 +700,22 @@ priv fn check_read_after(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64) -> bo
+     false
+ }
+ 
+-/// Whether a store or a `mut` use changes `local`'s own value, not what a handle in it refers to.
+-priv fn check_written_itself(ctx: CheckBodyCtx, local: blood.LocalId) -> bool {
+-    let root = blood.cfg.Root.Local { local }
+-    for op in ctx.g.ops.rows {
+-        if op is blood.cfg.Op.Fill { dst, .. } && ctx.g.places.rows[blood.Ordinal.index(dst)].steps.len() != 0
+-            && ctx.g.places.rows[blood.Ordinal.index(dst)].root == root && !check_behind_handle(ctx, dst) { return true }
++/// The fields of `root` whose own value a store or a `mut` use changes, not what a handle in them
++/// refers to: none in it for the whole value.
++priv fn check_written_fields(ctx: CheckBodyCtx, ix: CopyIndex, root: blood.cfg.Root) -> Vec<Option<u32>> {
++    let out: Vec<Option<u32>> = []
++    let Option.Some(edits) = ix.edits.get_view(root) else { return out }
++    for i in 0..edits.len() {
++        let field = check_first_field(ctx, edits[i])
++        if !out.contains(field) && !check_behind_handle(ctx, edits[i]) { out.push(field) }
+     }
+-    ctx.g.uses.rows.any(|u| u.how is blood.cfg.Use.Mut && ctx.g.places.rows[blood.Ordinal.index(u.place)].root == root && !check_behind_handle(ctx, u.place))
++    out
++}
++
++/// The field of its root that `place` lies in.
++priv fn check_first_field(ctx: CheckBodyCtx, place: blood.cfg.PlaceId) -> Option<u32> {
++    let steps = ctx.g.places.rows[blood.Ordinal.index(place)].steps
++    if steps.len() != 0 && steps[0] is blood.cfg.Step.Field { index } { Option.Some(index) } else { Option.None }
+ }
+ 
+ /// Whether `place` is a slice, `view` or `mut` handle, or lies behind one.
+diff --git a/compiler/own/diag.blood b/compiler/own/diag.blood
+index 7cd0b391..dda09157 100644
+--- a/compiler/own/diag.blood
++++ b/compiler/own/diag.blood
+@@ -259,6 +259,7 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
+         blood.Code.NotCopyable => match d.why {
+             Why.CloneBound => args.push(blood.DiagArg.Word { text: "duplicating a value of a type parameter (`.clone()`, `.to_owned()`) needs a `std.Clone` bound on it: add one where the parameter is declared, as `<T: Shape + std.Clone>`" })
+             Why.HiddenCopy => args.push(blood.DiagArg.Word { text: "this name is written later, so it holds a copy, and what is written never reaches the place it was read from: write through the place (`v[i].hp = 50`), pass it `mut` (`hurt(mut v[i])`), loop with `for u in mut v`, or write `.clone()` for a copy" })
++            Why.HiddenPart => args.push(blood.DiagArg.Word { text: "this is copied into something new that is written or given away, and what is written there never reaches the place it was read from: write `.clone()` on it for a copy (`Split { a: p.a.clone() }`), or change the place itself (`grow(mut v[i].a)`)" })
+             Why.RepeatCopy => args.push(blood.DiagArg.Word { text: "`[x; n]` copies `x` into every element, so its type must copy: give a type parameter a `std.Copy` bound, mark the type `@derive(Copy)`, or write the elements out with `.clone()`" })
+             _ => ()
+         }
+diff --git a/compiler/own/plan_diag_tests.blood b/compiler/own/plan_diag_tests.blood
+index 1be48d78..45baf555 100644
+--- a/compiler/own/plan_diag_tests.blood
++++ b/compiler/own/plan_diag_tests.blood
+@@ -877,6 +877,63 @@ test "own a let that owns its value, or is never written, is no hidden copy" {
+     std.r#test.assert_msg(wrong.len() == 0, std.text.join(wrong, "\n"))
+ }
+ 
++/// `hidden_copies` over what a part of a `Side` can be put into.
++priv fn hidden_parts(body: str) -> Vec<blood.Diag> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, SccRejected, SccGap } {
++    hidden_copies("struct Pair { u: Unit, n: u64 }\nstruct Many { us: Vec<Unit> }\nenum Kind { One { u: Unit }, Off }\nstruct Lost { u: Unit }\nfn see(p: Pair) -> u64 { p.u.hp }\nfn hurt2(mut p: Pair) { p.u.hp = 0u64 }\nfn same(move u: Unit) -> Unit { u }\nfn sides() -> Vec<Side> { [Side { u: make(), xs: [1u64] }] }\n${body}")?
++}
++
++test "own a part of a name for an element that is put into something new is reported when that is written or given away" {
++    let missed: Vec<str> = []
++    for body in [
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = Pair { u: p.u, n: 0u64 }; w.u.hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = Pair { u: p.u, n: 0u64 }; hurt2(mut w); ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let (u, n) = (p.u, 1u64); u.hp = n; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = (p.u, 1u64); let u = w.0; hurt(mut u); ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let o = Option.Some { value: p.u }; if o is .Some(u) { u.hp = 5u64 }; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let k = Kind.One { u: p.u }; match k { .One { u } => { let w = u; w.hp = 5u64 }, .Off => () }; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let us = [p.u]; us[0].hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = ((p.u, 1u64), 2u64); w.0.0.hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>, c: bool) -> u64 { let p = ss[0]; let w = if c { Pair { u: p.u, n: 0u64 } } else { Pair { u: make(), n: 1u64 } }; w.u.hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let q = move p.u; let w = Pair { u: q, n: 0u64 }; w.u.hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = Pair { n: 5u64, ..Pair { u: p.u, n: 0u64 } }; w.u.hp = 5u64; ss[0].u.hp }",
++        // Nobody here writes the copy, but who gets it may.
++        "fn f(ss: Vec<Side>) -> Pair { let p = ss[0]; Pair { u: p.u, n: 0u64 } }",
++        "fn f(ss: Vec<Side>) -> Pair { let p = ss[0]; let w = Pair { u: p.u, n: 0u64 }; w }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let u = same(p.u); u.hp = 5u64; ss[0].u.hp }",
++        "fn f(ss: Vec<Side>, mut m: Many) { let p = ss[0]; m.us.push(p.u) }",
++        "fn f(ss: Vec<Side>, mut m: Many) { let p = ss[0]; let q = move p.u; m.us.push(q) }",
++        "fn f(ss: Vec<Side>, mut m: Many, c: bool) { let p = ss[0]; m.us.push(if c { p.u } else { make() }) }",
++        "fn f(ss: Vec<Side>, mut m: Many, c: bool) { let p = ss[0]; let u = if c { p.u } else { make() }; m.us.push(u) }",
++        "fn f(ss: Vec<Side>, mut w: Pair) { let p = ss[0]; w.u = p.u }",
++        "fn f(ss: Vec<Side>) -> u64 fails { Lost } { let p = ss[0]; fail Lost { u: p.u } }",
++    ] {
++        let found = try { hidden_parts(body)? } catch { _ => [] }
++        if !(found.len() == 1 && found[0].code is blood.Code.NotCopyable && found[0].args.any(|a| a is blood.DiagArg.Word { text } && text.contains("`Split { a: p.a.clone() }`"))) { missed.push(body.clone()) }
++    }
++    std.r#test.assert_msg(missed.len() == 0, std.text.join(missed, "\n"))
++}
++
++test "own a part put into something new is no hidden copy when it is only read, asked for, owned or reached by `mut`" {
++    let wrong: Vec<str> = []
++    for body in [
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = Pair { u: p.u, n: 0u64 }; w.u.hp + see(w) + ss[0].u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; see(Pair { u: p.u, n: 0u64 }) }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let o = Option.Some { value: p.u }; if o is .Some(u) { u.hp } else { 0u64 } }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let w = Pair { u: p.u, n: 0u64 }; w.n = 5u64; w.n + w.u.hp }",
++        "fn f(ss: Vec<Side>) -> u64 { let p = ss[0]; let (a, b) = (p.u, make()); b.hp = 5u64; a.hp + b.hp }",
++        "fn f(ss: Vec<Side>, mut m: Many) { let p = ss[0]; let (a, b) = (p.u, make()); if a.hp == 1u64 { m.us.push(b) } }",
++        "fn f(ss: Vec<Side>, mut m: Many) { let p = ss[0]; m.us.push(p.u.clone()) }",
++        "fn f(ss: Vec<Side>) -> Pair { let p = ss[0].clone(); let w = Pair { u: p.u, n: 0u64 }; w.u.hp = 5u64; w }",
++        "fn f(ps: Vec<Pair>) -> Pair { let p = ps[0]; let w = Pair { n: 5u64, ..p }; w.u.hp = 5u64; w }",
++        "fn f(mut m: Many) -> Vec<Unit> { let us = move m.us; m.us = []; us }",
++        "const NAMES: [str; 2] = [\"a\", \"b\"];\nfn f(i: u64) -> Unit { let name = NAMES[i]; Unit { hp: 1u64, name } }",
++        "fn f(move s: Side) -> Pair { let p = s; let w = Pair { u: p.u, n: 0u64 }; w.u.hp = 5u64; w }",
++        "fn f(move ss: Vec<Side>, mut m: Many) { for p in move ss { let (u, n) = (p.u, 1u64); u.hp = n; m.us.push(u) } }",
++        "fn f(mut ss: Vec<Side>) { hurt(mut ss[0].u); for p in mut ss { hurt(mut p.u) } }",
++    ] { if (try { hidden_parts(body)?.len() } catch { _ => 9u64 }) != 0 { wrong.push(body.clone()) } }
++    std.r#test.assert_msg(wrong.len() == 0, std.text.join(wrong, "\n"))
++}
++
+ test "own plan_facts and plan_drop_kills_loan_one guard out-of-range lender pool and summaries" {
+     let checked = check_body_full(pd_graph(2, false), pd_sigs(), [], Option<u32>.None)?
+     let entry = blood.cfg.Point.BlockEntry { block: checked.cfg.entry }
+diff --git a/docs/features/examples/ownership-spec/r10_part_no.blood b/docs/features/examples/ownership-spec/r10_part_no.blood
+new file mode 100644
+index 00000000..052e7671
+--- /dev/null
++++ b/docs/features/examples/ownership-spec/r10_part_no.blood
+@@ -0,0 +1,9 @@
++namespace spec_r10_part_no;
++/// `not_copyable`: `kept` would hold a copy of the row's words, and `rows` would keep its old ones.
++pub struct Row { words: Vec<str>, n: u64 }
++pub struct Kept { words: Vec<str> }
++pub fn add_word(mut rows: Vec<Row>, i: u64) {
++    let r = rows[i]
++    let kept = Kept { words: r.words }
++    kept.words.push("new")
++}
+diff --git a/docs/features/ownership-spec.md b/docs/features/ownership-spec.md
+index bf08e48e..50c72a7e 100644
+--- a/docs/features/ownership-spec.md
++++ b/docs/features/ownership-spec.md
+@@ -94,8 +94,13 @@ After `move p` you can assign all of `p` again. Writing one field is `use_after_
+ ### 10. Copy out of an element; don't move out of one
+ 
+ `keep(v[0].clone())` works. `keep(move v[0])` is `move_from_index`, because it would leave a hole in `v`.
++Through a name it's no different: after `let r = v[0]`, `Split { a: r.a }` holds a copy of `r.a`. You can read
++it, but writing it, storing it in a field, returning it or passing it to a call that keeps it is
++`not_copyable`: write `r.a.clone()`, or pass `mut v[0].a` to change the element. `Row { n: 5, ..r }` asks
++for the copy.
+ Plain numbers and other `Copy` values just copy.
+-([`r10`](examples/ownership-spec/r10.blood), [`r10_no`](examples/ownership-spec/r10_no.blood))
++([`r10`](examples/ownership-spec/r10.blood), [`r10_no`](examples/ownership-spec/r10_no.blood),
++[`r10_part_no`](examples/ownership-spec/r10_part_no.blood))
+ 
+ ### 11. A returned view stays tied to its source
+ 
+diff --git a/docs/guide/ownership.md b/docs/guide/ownership.md
+index 24ee128a..23478e25 100644
+--- a/docs/guide/ownership.md
++++ b/docs/guide/ownership.md
+@@ -24,7 +24,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 5. `mut` call conflicts only with places the callee changes.
+ 6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r`, or a second name for it, is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+-8. Copy out of element, never move (`move_from_index`); plain bits move.
++8. Copy out of element, never move (`move_from_index`); plain bits move. After `let r = rows[i]`, `S { a: r.a }` holds a copy: to write it or give it away, `r.a.clone()` (`not_copyable`).
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+ 10. Arena slice confined to its `provide { std.mem.Arena }` block (`region_escape_return`).
+ 11. `view T` field keeps lender live through holder move/clone.
+diff --git a/pkg/http/fetch.blood b/pkg/http/fetch.blood
+index e06acde8..a1ba8bdb 100644
+--- a/pkg/http/fetch.blood
++++ b/pkg/http/fetch.blood
+@@ -412,7 +412,7 @@ pub fn http.Reader.reply(r: http.Reader) -> http.Reply fails { http.FetchError }
+     if head.status == 205 && body.len() > 0 { fail FetchError.Reply { err: BadReply { at: head.body_start } } }
+     let trailers = try { reply_trailers(r.plain.view_of(), r.consumed(), r.decoder.trailer_len)? }
+         catch { err => fail FetchError.Reply { err } }
+-    http.Reply { status: head.status, headers: head.headers, body, trailers }
++    http.Reply { status: head.status, headers: head.headers.clone(), body, trailers }
+ }
+ 
+ /// Number of plaintext bytes in the completed frame. A sequential session
+diff --git a/pkg/vt/kitty/graphics.blood b/pkg/vt/kitty/graphics.blood
+index 2aa050a3..14a1e1e3 100644
+--- a/pkg/vt/kitty/graphics.blood
++++ b/pkg/vt/kitty/graphics.blood
+@@ -1616,7 +1616,7 @@ priv fn kg_apply_placement_removals(
+                 affected.push(p.image_id)
+             }
+         } else {
+-            st.placements[write] = p
++            st.placements[write] = p.clone()
+             write += 1u64
+         }
+         i += 1u64
+@@ -2981,7 +2981,7 @@ pub fn KittyGraphicsStore.placements_sorted(st: KittyGraphicsStore, alt_screen:
+     while i < n {
+         let p: KittyPlacement = st.placements[i]
+         if p.alt_screen == alt_screen {
+-            out.push(p)
++            out.push(p.clone())
+         }
+         i += 1u64
+     }
+@@ -3005,7 +3005,7 @@ pub fn KittyGraphicsStore.clear_screen(mut st: KittyGraphicsStore, alt_screen: b
+     while i < n {
+         let p: KittyPlacement = st.placements[i]
+         if p.alt_screen != alt_screen {
+-            st.placements[write] = p
++            st.placements[write] = p.clone()
+             write += 1u64
+         }
+         i += 1u64
+diff --git a/pkg/vt/protocol/osc_ext.blood b/pkg/vt/protocol/osc_ext.blood
+index 23597d34..41186847 100644
+--- a/pkg/vt/protocol/osc_ext.blood
++++ b/pkg/vt/protocol/osc_ext.blood
+@@ -590,8 +590,7 @@ priv fn ox_kv_remove(mut fields: Vec<KittyKv>, key: str) {
+             let k: u64 = 0u64
+             while k < n {
+                 if k != i {
+-                    let cur: KittyKv = fields[k]
+-                    kept.push(KittyKv { key: cur.key, value: cur.value })
++                    kept.push(fields[k].clone())
+                 }
+                 k += 1u64
+             }
+diff --git a/std/cli/internal/derive.blood b/std/cli/internal/derive.blood
+index 73a6becd..19c65674 100644
+--- a/std/cli/internal/derive.blood
++++ b/std/cli/internal/derive.blood
+@@ -383,7 +383,7 @@ priv fn entry(
+             fail std.meta.Refused { field: p.name.clone(), reason: "a command function's parameters are read, not `mut` or `move`" }
+         }
+         fields.push(std.meta.Field {
+-            name: p.name.clone(), ty: p.ty, born: p.name.clone(), attrs: p.attrs.clone(), refined: p.refined,
++            name: p.name.clone(), ty: p.ty, born: p.name.clone(), attrs: p.attrs.clone(), refined: p.refined.clone(),
+         })
+     }
+     let claims: Claims = gather(s, fields, 0u64, empty_claims())?
+-- 
+2.52.0.windows.1
+

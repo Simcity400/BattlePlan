@@ -12,6 +12,13 @@ pub const WeatherManager.DISPLAY_WORK_QUEUE: engine.memory.Field<WeatherManager,
 pub const WeatherManager.DISPLAY_WORK_CAPACITY: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b0 }
 pub const WeatherManager.DISPLAY_WORK_COUNT: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b4 }
 
+priv const REFRESHED: str = "weather display refreshed during boundary copy"
+priv const REBUILD_QUEUED: str = "weather display whole-grid rebuild queued"
+priv const QUEUE_MOVED: str = "weather display work queue moved during its read"
+/// Whether a refusal only says that the game is at work on the grid. It is redrawn with the picture of the map
+/// (`map_pre_frame`, 140bab990) and not in the hourly update, so another read may well succeed.
+pub fn WeatherManager.is_display_being_redrawn(why: str) -> bool { why == REFRESHED || why == REBUILD_QUEUED || why == QUEUE_MOVED }
+
 @derive(Copy, Eq)
 pub struct DisplayGrid {
     pub size: [u32; 2]
@@ -60,8 +67,8 @@ priv fn check_edge_is_done(manager: engine.memory.Object<WeatherManager>, size: 
     let capacity = manager.expect(WeatherManager.DISPLAY_WORK_CAPACITY, unreadable)?
     if queued > capacity || queue == 0 { fail engine.memory.Refused { why: "weather display work queue inconsistent" } }
     let entry = some(engine.memory.read<i32>(queue.wrapping_add(corner.to_u64() * 4)), unreadable)?
-    if manager.expect(WeatherManager.DISPLAY_WORK_QUEUE, unreadable)? != queue || manager.expect(WeatherManager.DISPLAY_WORK_CAPACITY, unreadable)? != capacity { fail engine.memory.Refused { why: "weather display work queue moved during its read" } }
-    if entry >= 0 && entry.to_u32() == corner { fail engine.memory.Refused { why: "weather display whole-grid rebuild queued" } }
+    if manager.expect(WeatherManager.DISPLAY_WORK_QUEUE, unreadable)? != queue || manager.expect(WeatherManager.DISPLAY_WORK_CAPACITY, unreadable)? != capacity { fail engine.memory.Refused { why: QUEUE_MOVED } }
+    if entry >= 0 && entry.to_u32() == corner { fail engine.memory.Refused { why: REBUILD_QUEUED } }
 }
 
 /// How many bytes `read_edges` fills.
@@ -83,5 +90,5 @@ pub fn DisplayGrid.read_edges(grid: DisplayGrid, mut output: [u8]) needs { engin
     }
     let manager = engine.memory.Object<WeatherManager> { address: grid.manager }
     check_edge_is_done(manager, grid.size)?
-    if refresh_identity_of(manager)? != grid.refresh_identity { fail engine.memory.Refused { why: "weather display refreshed during boundary copy" } }
+    if refresh_identity_of(manager)? != grid.refresh_identity { fail engine.memory.Refused { why: REFRESHED } }
 }

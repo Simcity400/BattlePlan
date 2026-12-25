@@ -255,9 +255,10 @@ priv fn LiveWriter.begin_file_run(mut writer: LiveWriter, run: RunNow) needs { p
     let joined = writer.found_join(run, start)?
     joined.reason = reason
     let file = writer.take_file()?
-    let begun = try begin_run(mut file, own, joined)
+    let begun = try file.begin_run(own.run, own.branch, joined)
     writer.put_back(move file)
     if begun is .Err(why) { fail .Recording(why) }
+    writer.is_own_run = true
     writer.pending_runs.push(own)
     writer.runs.push(own)
 }
@@ -267,9 +268,3 @@ priv const START: u8 = 0
 priv const LOAD: u8 = 1
 priv const BRANCH: u8 = 2
 priv const CONTINUATION: u8 = 5
-
-/// Begins the run, and says that our recorder writes it.
-priv fn begin_run(mut file: record.write.hours.HourWriter, own: record.session.RunStarted, move start: record.file.RunStart) needs { publish.Outside } fails { record.write.NotWritten } {
-    file.begin_run(own.run, own.branch, move start)?
-    file.file.put_named(record.session.OURS_NAME, record.session.ours_section(own.run))?
-}

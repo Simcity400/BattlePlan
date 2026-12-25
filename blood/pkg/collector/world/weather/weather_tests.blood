@@ -331,6 +331,53 @@ test "a region's modifiers stand in their columns" {
     }
 }
 
+/// The game has redrawn the grid once somebody has read the last row of the mud.
+priv layer RedrawnMeanwhile(identity: u64, last_row: u64, is_done: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> { if address == identity && is_done.get() { .Some(78) } else { engine.memory.Memory.word(address, width) } }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        if address == last_row { is_done.set(true) }
+        is_read
+    }
+    ..
+}
+priv fn asked_at(hour: i32) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 0, is_forced: false } }
+
+test "the display's grid is read again when the game redrew it meanwhile" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (sky, weather, times) = (new_sky(), Weather.new(), collector.timing.TableTimes.new())
+        let shown = record.tables.domains.weather.WeatherDisplay { width: 3, height: 2, refresh_interval: 0, refresh_identity: 78, edges: [2, 3, 4, 5, 22, 23, 24, 25] }
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        let is_done: std.cell.Cell<bool> = std.cell.Cell.new(false)
+        let identity = sky.manager + engine.world.WeatherManager.DISPLAY_REFRESH_IDENTITY.offset
+        provide { engine.memory.Memory.Recorded(sky.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let mud = engine.memory.read<u64>(sky.manager + engine.world.WeatherManager.DISPLAY_GRID_MUD.offset) ?? 0
+            provide { RedrawnMeanwhile(identity, mud + 3, is_done) } { weather.read(asked_at(1), mut times) }
+            assert is_done.get() && weather.display_failure().is_none()
+            assert rows_of(weather.tell(stretch, mut times).provinces)[0].display == .Value(.Some(shown.clone()))
+        }
+        assert weather.counts().displays_read_again == 0 && weather.counts().displays_missing == 0
+        // All cells wait to be drawn during the first read, and are drawn when everybody else has read.
+        sky.made.put_64(identity, 78)
+        let waiting = sky.made.alloc(24)
+        for cell in 0u32..6 { sky.made.put_32(waiting + cell.to_u64() * 4, cell) }
+        sky.made.put_64(sky.manager + engine.world.WeatherManager.DISPLAY_WORK_QUEUE.offset, waiting)
+        sky.made.put_32(sky.manager + engine.world.WeatherManager.DISPLAY_WORK_CAPACITY.offset, 6)
+        for (hour, is_drawn) in [(2i32, true), (3, false)] {
+            sky.made.put_32(sky.manager + engine.world.WeatherManager.DISPLAY_WORK_COUNT.offset, 6)
+            provide { engine.memory.Memory.Recorded(sky.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { weather.read(asked_at(hour), mut times) }
+            assert weather.display_failure() == .Some("weather display whole-grid rebuild queued")
+            if is_drawn { sky.made.put_32(sky.manager + engine.world.WeatherManager.DISPLAY_WORK_COUNT.offset, 0) }
+            provide { engine.memory.Memory.Recorded(sky.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                weather.read_again(asked_at(hour))
+                let display: Option<record.tables.domains.weather.WeatherDisplay> = if is_drawn { .Some(shown.clone()) } else { .None }
+                assert rows_of(weather.tell(stretch, mut times).provinces)[0].display == .Value(move display)
+            }
+        }
+        assert weather.counts().displays_read_again == 2 && weather.counts().displays_missing == 1
+    }
+}
+
 test "a table that can't be read says why, costs the other one nothing, and is told whole the next time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
@@ -357,7 +404,9 @@ test "a table that can't be read says why, costs the other one nothing, and is t
         // The edge of the display alone costs only itself.
         sky.made.put_32(sky.manager + engine.world.WeatherManager.DISPLAY_WORK_COUNT.offset, 0xffff_ffff)
         let edgeless = rows_of(hour(mut weather, sky, at + 1).provinces)
-        assert edgeless[0].display == .Value(.None) && weather.display_failure() == .Some("weather display work count invalid")
+        assert edgeless[0].display == .Value(.None) && weather.display_failure() == .Some("weather display work count invalid") && weather.counts().displays_missing == 1
+        provide { engine.memory.Memory.Recorded(sky.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { weather.read_again(asked_at(at + 1)) }
+        assert weather.counts().displays_read_again == 0
         sky.made.put_64(collector.world.GAME + engine.world.GameState.WEATHER_MANAGER.offset, 0)
         let gone = hour(mut weather, sky, at + 2)
         assert gone.regions == .Unavailable("weather manager pointer unreadable or absent") && gone.provinces == .Unavailable("weather manager pointer unreadable or absent") && weather.display_failure().is_none()

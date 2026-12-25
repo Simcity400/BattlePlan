@@ -52,7 +52,7 @@ fn compare_movements(save: content.save.Save, kept: Kept, mut report: oracle.Rep
             continue
         }
         if row.path_total.to_i32() > 0 {
-            let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = if division_at(panels.len(), { at => panels[at].division }, row.division) is .Some(at) { .Some(panels[at].clone()) } else { .None }
+            let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = if division_at(panels.len(), { at => panels[at].division }, row.division) is .Some(at) { .Some(panels[at]) } else { .None }
             if row.base_speed(panel).is_some() { speeds += 1 } else { report.difference("$label.base_speed", "unavailable", "required stat-block speed for a nonempty route") }
         }
         compare_route(label, row, saved.presentation, mut report)

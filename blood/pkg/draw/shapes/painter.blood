@@ -103,22 +103,22 @@ fn segment(a: draw.marks.Point, b: draw.marks.Point, line: Line, scale: f32, cli
     if line.is_empty() || !touch(clip, grown(draw.marks.Rect.around(a, b), line.width)) { return }
     let soft = 1.0 / scale
     let quarter = 0.25 * soft
-    let (a, b) = (a, b)
-    if a.x == b.x {
-        a.x = sharp(a.x, scale, line.takes_centre(scale))
-        b.x = a.x
-        let (from, to) = ends(a.y, b.y, quarter, scale)
-        a.y = from
-        b.y = to
+    let (from_p, to_p) = (a, b)
+    if from_p.x == to_p.x {
+        from_p.x = sharp(from_p.x, scale, line.takes_centre(scale))
+        to_p.x = from_p.x
+        let (from, to) = ends(from_p.y, to_p.y, quarter, scale)
+        from_p.y = from
+        to_p.y = to
     }
-    if a.y == b.y {
-        a.y = sharp(a.y, scale, line.takes_centre(scale))
-        b.y = a.y
-        let (from, to) = ends(a.x, b.x, quarter, scale)
-        a.x = from
-        b.x = to
+    if from_p.y == to_p.y {
+        from_p.y = sharp(from_p.y, scale, line.takes_centre(scale))
+        to_p.y = from_p.y
+        let (from, to) = ends(from_p.x, to_p.x, quarter, scale)
+        from_p.x = from
+        to_p.x = to
     }
-    let bends = segment_of(a, b)
+    let bends = segment_of(from_p, to_p)
     stroke(mut bends, soft, false, line, .Middle, Ink.CLEAR, mut into)
 }
 fn ends(a: f32, b: f32, quarter: f32, scale: f32) -> (f32, f32) {
@@ -215,6 +215,6 @@ fn Painter.words(mut painter: Painter, letters: Letters, clip: draw.marks.Rect, 
 }
 /// The colour of a corner once it is known what was left open, and how much of all shows.
 fn Words.shown(words: Words, ink: Ink) -> Ink {
-    let ink = if ink == Ink.LATER { words.ink } else { ink }
-    if words.fade < 1.0 { ink.faded(words.fade) } else { ink }
+    let colour = if ink == Ink.LATER { words.ink } else { ink }
+    if words.fade < 1.0 { colour.faded(words.fade) } else { colour }
 }

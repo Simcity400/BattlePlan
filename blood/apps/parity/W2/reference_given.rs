@@ -153,6 +153,7 @@ impl Given {
         self.text(&x.label);
         self.maybe(x.art.as_ref(), Self::art);
         match &x.figure {
+            _ if is_table_hour(x) => self.n(2),
             TipFigure::Value(value, format) => {
                 self.n(0);
                 self.value(value);
@@ -556,6 +557,20 @@ pub struct RawTable {
     pub rows: Vec<RawRow>,
 }
 
+/// In the hover cards of made-up tables these words stand for the hour of the table itself. A view of the Rust app writes that hour into the line whenever it
+/// makes the table (native-economy, "Totals At"); in Blood the line says only that it is the table's hour.
+pub const TABLE_HOUR: &str = "Kriegsmarine High Seas Fleet";
+fn is_table_hour(line: &TipLine) -> bool {
+    matches!(&line.figure, TipFigure::Text(TextValue::Known(words)) if words.as_str() == TABLE_HOUR)
+}
+/// The lines with the hour written out, if one of them says it.
+fn with_hour(lines: &[TipLine], hour: i32) -> Option<Arc<[TipLine]>> {
+    lines.iter().any(is_table_hour).then(|| {
+        let words = known(&widget_data::date::format_date_time(hour));
+        lines.iter().map(|line| if is_table_hour(line) { TipLine { figure: TipFigure::Text(words.clone()), ..line.clone() } } else { line.clone() }).collect()
+    })
+}
+
 #[derive(Clone, Copy)]
 enum AnyCol {
     Figure(Col<kind::Figure>),
@@ -601,7 +616,27 @@ impl RawTable {
         let columns = model.columns().iter().enumerate().skip(1).map(|(at, own)| RawColumn { key: own.key.clone(), label: own.label.clone(), format: own.format.clone(), look: model.look(at).clone(), absent: standing(at) }).collect();
         RawTable { hour: model.hour(), log: matches!(model.rows(), Store::Tail(_)).then_some(None), spec: model.spec().clone(), columns, rows }
     }
+    /// Whether a line of a hover card says the table's hour: then the Rust app makes the table anew for every hour.
+    pub fn says_hour(&self) -> bool {
+        self.rows.iter().any(|row| row.info.tips.iter().any(is_table_hour) || row.cells.iter().flatten().any(|cell| matches!(cell, TableCell::Figure(own) if own.tips.iter().any(is_table_hour))))
+    }
     pub fn build(&self) -> Result<TableModel, String> {
+        let mut own = self.clone();
+        for row in &mut own.rows {
+            if let Some(tips) = with_hour(&row.info.tips, self.hour) {
+                row.info.tips = tips;
+            }
+            for cell in row.cells.iter_mut().flatten() {
+                if let TableCell::Figure(figure) = cell
+                    && let Some(tips) = with_hour(&figure.tips, self.hour)
+                {
+                    *figure = Figure { tips, ..figure_of(figure) }.into();
+                }
+            }
+        }
+        own.built()
+    }
+    fn built(&self) -> Result<TableModel, String> {
         let mut b = match self.log {
             None => TableBuilder::new(self.hour),
             Some(tail) => TableBuilder::log(self.hour, tail),
