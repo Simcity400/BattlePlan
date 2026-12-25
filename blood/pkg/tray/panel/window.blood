@@ -565,3 +565,72 @@ fn PanelWindow.fit_to_page(mut panel: PanelWindow) -> window.Size {
     panel.take_shape(size, panel.scale)
     size
 }
+
+/// A page as the window lays it out, without a card. `height`: of the window.
+priv fn page_of(model: Model, router: ui.route.Router, height: f32, mut letters: draw.shapes.Letters) -> (Page, f32) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let looks = Looks.of(settings.choices.Settings.new(), true)
+    let drawings = draw.icons.Drawings.new()
+    let (flags, boxes, telling): (Vec<tray.state.FlagId>, Vec<KeptBox>, Vec<Option<str>>) = ([], [], [])
+    let _ = letters.next_frame(.Dark)
+    let look = ui.controls.Look { c: looks.chrome, frame: looks.frame, tokens: looks.tokens, drawings, scale: 1.0, reduced: true }
+    let at = At { model, look, missing: looks.missing, router, flags, boxes, telling, scrolled: 0.0, offset: 0.0, now: Now { seconds: 1.0, clock: 0 }, width: WIDTH, height, grown: 1.0 }
+    draw_page(at, mut letters)
+}
+priv fn Page.place(page: Page, key: draw.marks.Key) -> Option<ui.route.Place> {
+    for own in page.places { if own.key == key { return .Some(own) } }
+    .None
+}
+priv fn Page.takes_clicks(page: Page, key: draw.marks.Key) -> bool { if page.place(key) is .Some(own) { own.sense.clicks } else { false } }
+priv fn recording_now() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, is_game_running: true, campaign: .Some("a"), name: .Some("Germany 1936"), hour: .Some(24), session_key: .Some(1), started_at: .Some(0) } }
+
+test "while the panel asks, only the question can be answered" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let letters = draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0)
+        let router = ui.route.Router.new()
+        let model = Model.new(recording_now(), Can.AT_THE_ICON, false, .None)
+        let (list, question) = (draw.marks.Key.of("footer").child("recordings"), draw.marks.Key.of("question"))
+        let (page, height) = page_of(model, router, 600.0, mut letters)
+        assert page.takes_clicks(list) && page.place(question.child("save")).is_none() && page.wants.is_none() && height > 100.0
+        // The settings aren't read yet, so nobody can open them.
+        assert !page.takes_clicks(draw.marks.Key.of("footer").child("settings"))
+        let _ = model.act(.ToggleAsk)
+        let (asking, higher) = page_of(model, router, 600.0, mut letters)
+        assert asking.takes_clicks(question.child("save")) && asking.takes_clicks(question.child("discard")) && !asking.takes_clicks(list)
+        assert asking.wants == .Some(question.child("save")) && higher > height
+        // Discard asks once more, and Cancel has the keyboard then.
+        let _ = model.act(.AskDiscard)
+        let (last, _) = page_of(model, router, 600.0, mut letters)
+        assert last.wants == .Some(question.child("cancel")) && last.takes_clicks(question.child("do discard")) && last.place(question.child("save")).is_none()
+        letters.close()
+    }
+}
+
+test "a compact panel holds its question alone, and what a recorder can't do is not there" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let letters = draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0)
+        let router = ui.route.Router.new()
+        let asked = tray.state.Snapshot { prompt: .Some(tray.state.Prompt { id: 1, is_quitting: true, is_discarding: false, session_key: 1 }), ..recording_now() }
+        let (page, _) = page_of(Model.new(asked, Can.AT_THE_ICON, true, .None), router, 600.0, mut letters)
+        assert page.takes_clicks(draw.marks.Key.of("question").child("save")) && page.place(draw.marks.Key.of("footer").child("recordings")).is_none()
+        let (window, _) = page_of(Model.new(tray.state.Snapshot {}, Can.IN_A_WINDOW, false, .None), router, 600.0, mut letters)
+        assert window.takes_clicks(draw.marks.Key.of("launch")) && window.place(draw.marks.Key.of("footer").child("update")).is_none()
+        let (icon, _) = page_of(Model.new(tray.state.Snapshot {}, Can.AT_THE_ICON, false, .None), router, 600.0, mut letters)
+        assert icon.place(draw.marks.Key.of("launch")).is_none()
+        letters.close()
+    }
+}
+
+test "of a long list only the rows in sight are laid out" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let letters = draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, .Dark, 0)
+        let model = Model.new(tray.state.Snapshot {}, Can.AT_THE_ICON, false, .None)
+        let saved: Vec<tray.state.Saved> = [tray.state.Saved { path: "/r/Germany $i.battleplan", first_hour: .Some(0), last_hour: .Some(240), bytes: 1 << 20 } for i in 0..200u64]
+        model.recordings = .Some(tray.state.Recordings { saved })
+        let _ = model.act(.View(.Recordings))
+        let (page, height) = page_of(model, ui.route.Router.new(), 600.0, mut letters)
+        let .Some(list) = page.list else { assert false; return }
+        assert list.0.height() == 380.0 && list.1 > 200.0 * 44.0 && height < 600.0
+        assert page.takes_clicks(draw.marks.Key.of("saved").child("/r/Germany 0.battleplan")) && page.place(draw.marks.Key.of("saved").child("/r/Germany 199.battleplan")).is_none()
+        letters.close()
+    }
+}
