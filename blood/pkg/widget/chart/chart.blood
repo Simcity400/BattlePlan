@@ -73,6 +73,8 @@ pub struct ChartSpec {
     pub point: Option<widget.core.Sibling> = .None
     /// The fact that stands above the plot.
     pub headline: Option<str> = .None
+    /// The other view this chart belongs to, when the chosen subject moved there.
+    pub moved: Option<str> = .None
 }
 
 @derive(Eq)
@@ -97,6 +99,20 @@ pub struct DraftLine { pub line: ChartLine, pub readings: Vec<(i32, value.Value<
 pub struct DraftFact { pub line: Option<u64>, pub fact: u64, pub readings: Vec<(i32, value.Value<value.number.Fixed>)> }
 /// What a view gives: hours from `origin` to `hour`, both included.
 pub struct ChartDraft { pub origin: i32, pub hour: i32, pub spec: ChartSpec, pub lines: Vec<DraftLine>, pub markers: Vec<ChartMarker> = [], pub gaps: Vec<DarkSpan> = [], pub marker_gaps: Vec<DarkSpan> = [], pub facts: Vec<DraftFact> = [] }
+/// What enters a chart after its last hour, up to `hour`.
+pub struct ChartStep {
+    pub hour: i32
+    pub readings: Vec<(value.RowKey, Vec<(i32, value.Value<value.number.Fixed>)>)> = []
+    pub lines: Vec<DraftLine> = []
+    pub markers: Vec<ChartMarker> = []
+    pub gap_end: Option<i32> = .None
+    pub gaps: Vec<DarkSpan> = []
+    pub marker_gap_end: Option<i32> = .None
+    pub marker_gaps: Vec<DarkSpan> = []
+    pub fact_specs: Vec<FactSpec> = []
+    pub facts: Vec<DraftFact> = []
+    pub order: Option<Vec<value.RowKey>> = .None
+}
 
 /// A chart as it was recorded up to one hour.
 ///
@@ -111,8 +127,9 @@ pub struct TimeChart {
     pub marker_gaps: Vec<DarkSpan>
     priv series: value.series.Series
     priv facts: value.series.Series
-    /// The places of the markers by their hours.
+    /// The places of the markers by their hours, and the marker keys already held.
     priv marked: Vec<u64>
+    priv marker_keys: Set<str>
 }
 
 /// Why it cannot be drawn. `line` says where.
@@ -141,6 +158,70 @@ priv fn in_order(readings: [(i32, value.Value<value.number.Fixed>)], key: value.
 /// The name under which a fact is kept.
 priv fn fact_key(line: str, fact: u64) -> value.RowKey { value.RowKey.of("$line\u{1f}$fact") }
 
+priv fn check_reading(spec: ChartSpec, gaps: [DarkSpan], key: value.RowKey, hour: i32, figure: value.Value<value.number.Fixed>) fails { ChartRefused } {
+    if spec.format is .Share && !is_a_share(figure) { fail refused_at("series ${quoted(key)} has a reading at hour $hour that a share cannot show: a share lies between zero and one", key) }
+    if span_at(gaps, hour) is .Some(_) && !figure.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside a recording gap", key) }
+    if pair_at(spec.partly, hour) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
+}
+priv fn in_step_spans(existing: [DarkSpan], end_open: Option<i32>, added: [DarkSpan], hour: i32) -> bool {
+    if span_at(added, hour) is .Some(_) { return true }
+    let .Some(i) = span_at(existing, hour) else { return false }
+    // The last one may end with this step.
+    if i + 1 == existing.len() { if end_open is .Some(end) { return hour <= end } }
+    true
+}
+priv fn check_reading_step(spec: ChartSpec, existing: [DarkSpan], gap_end: Option<i32>, added: [DarkSpan], key: value.RowKey, hour: i32, figure: value.Value<value.number.Fixed>) fails { ChartRefused } {
+    if spec.format is .Share && !is_a_share(figure) { fail refused_at("series ${quoted(key)} has a reading at hour $hour that a share cannot show: a share lies between zero and one", key) }
+    if in_step_spans(existing, gap_end, added, hour) && !figure.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside a recording gap", key) }
+    if pair_at(spec.partly, hour) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
+}
+priv fn check_step_spans(existing: [DarkSpan], prev: i32, end_open: Option<i32>, added: [DarkSpan], what: str) fails { ChartRefused } {
+    let prev_last: Option<Option<i32>> = .None
+    if !existing.is_empty() {
+        let own = existing[existing.len() - 1]
+        if end_open is .Some(end) {
+            if own.last is .Some(_) { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
+            if end < own.first { fail ChartRefused { why: "a recording gap starting at hour ${own.first} ends before it, at hour $end" } }
+            if end < prev { fail ChartRefused { why: "a step changes hour ${end.saturating_add(1)}, which the chart already showed through hour $prev; a step only adds later hours, so the chart is projected anew" } }
+            prev_last = .Some(.Some(end))
+        } else {
+            prev_last = .Some(own.last)
+        }
+    } else if end_open is .Some(_) { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
+    for span in added {
+        if span.first <= prev { fail ChartRefused { why: "a step changes hour ${span.first}, which the chart already showed through hour $prev; a step only adds later hours, so the chart is projected anew" } }
+        if span.last is .Some(last) { if last < span.first { fail ChartRefused { why: "a recording gap starting at hour ${span.first} ends before it, at hour $last" } } }
+        if prev_last is .Some(before) {
+            let is_after = if before is .Some(last) { span.first > last } else { false }
+            if !is_after { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
+        }
+        prev_last = .Some(span.last)
+    }
+}
+priv fn check_step_window(series: value.series.Series, prev: i32, new_covered: u64, key: value.RowKey, window: DraftWindow) -> u64 fails { ChartRefused } {
+    if window.first <= prev { fail ChartRefused { why: "a step changes hour ${window.first}, which the chart already showed through hour $prev; a step only adds later hours, so the chart is projected anew" } }
+    if window.exact is .Some(given) { if given.units.len() != window.sums.len() { fail series_refused(value.series.Error.Exact { key: key.clone(), sums: window.sums.len(), exact: given.units.len() }) } }
+    if window.shift == 0 { fail series_refused(value.series.Error.Hourly { key: key.clone() }) }
+    let .Some(start) = series.offset(window.first) else { fail series_refused(value.series.Error.Misaligned { hour: window.first, shift: window.shift }) }
+    if window.shift >= 31 || start % (1u64 << window.shift.to_u64()) != 0 { fail series_refused(value.series.Error.Misaligned { hour: window.first, shift: window.shift }) }
+    let edge = start + (window.sums.len() << window.shift.to_u64())
+    if edge > new_covered { fail series_refused(value.series.Error.Misaligned { hour: window.first, shift: window.shift }) }
+    if window.enter is .Some(given) {
+        let at = series.offset(given.0) ?? std.u64.MAX
+        if at >= edge || at > std.u32.MAX.to_u64() { fail series_refused(value.series.Error.OutOfOrder { key: key.clone(), hour: given.0 }) }
+        if !value.series.is_recordable(given.1) { fail series_refused(value.series.Error.OutOfRange { key: key.clone(), hour: given.0 }) }
+    }
+    edge
+}
+priv fn check_step_hour(series: value.series.Series, key: value.RowKey, prev: i32, hour: i32, floor: u64, reading: (i32, value.Value<value.number.Fixed>)) fails { ChartRefused } {
+    let h = reading.0
+    if h <= prev { fail series_refused(value.series.Error.Past { key: key.clone(), hour: h }) }
+    if h > hour { fail series_refused(value.series.Error.Future { key: key.clone(), hour: h }) }
+    let .Some(at) = series.offset(h) else { fail series_refused(value.series.Error.BeforeOrigin { hour: h }) }
+    if at < floor { fail series_refused(value.series.Error.Past { key: key.clone(), hour: h }) }
+    if at > std.u32.MAX.to_u64() || !value.series.is_recordable(reading.1) { fail series_refused(value.series.Error.OutOfRange { key: key.clone(), hour: h }) }
+}
+
 /// Makes a chart, or says what is wrong with it. `history`: see `TimeChart`.
 pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeChart fails { ChartRefused } {
     let spec = draft.spec.clone()
@@ -150,10 +231,11 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     }
     let seen: Set<str> = Set.new()
     for own in draft.lines { if !seen.insert(own.line.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.line.key)}", own.line.key) } }
-    seen = Set.new()
-    for own in draft.markers { if !seen.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
+    let marker_keys: Set<str> = Set.new()
+    for own in draft.markers { if !marker_keys.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
     check_spans(draft.gaps, "gaps")?
-    check_spans(draft.marker_gaps, "marker_gaps")?
+    let marker_gaps: Vec<DarkSpan> = [span.clone() for span in draft.marker_gaps if span.kind.is_gap()]
+    check_spans(marker_gaps, "marker_gaps")?
 
     let series = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
     let facts = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
@@ -167,9 +249,7 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
         let order = in_order(own.readings, key)?
         for i in order {
             let reading = own.readings[i]
-            if spec.format is .Share && !is_a_share(reading.1) { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0} that a share cannot show: a share lies between zero and one", key) }
-            if span_at(draft.gaps, reading.0) is .Some(_) && !reading.1.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0}, inside a recording gap", key) }
-            if pair_at(spec.partly, reading.0) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0}, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
+            check_reading(spec, draft.gaps, key, reading.0, reading.1)?
             series.record(at, reading.0, reading.1) catch { error => fail series_refused(error) }
         }
         lines.push(own.line.clone())
@@ -191,10 +271,153 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     let marked = [i for i in 0..draft.markers.len()]
     let markers = draft.markers.clone()
     marked.sort_by_key({ i => markers[i].hour })
-    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps: draft.marker_gaps.clone(), series, facts, marked }
+    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps, series, facts, marked, marker_keys }
+}
+
+/// Takes a chart on to `step.hour`, keeping its earlier lines and history as they are. On refusal the chart is left unchanged.
+pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefused } {
+    let prev = c.hour()
+    if step.hour < prev { fail series_refused(value.series.Error.Backwards { hour: step.hour }) }
+    if c.spec.months is .Some(_) && !step.markers.is_empty() { fail ChartRefused { why: "month bars carry no markers" } }
+    check_step_spans(c.gaps, prev, step.gap_end, step.gaps, "gaps")?
+    let added_marker_gaps: Vec<DarkSpan> = []
+    for span in move step.marker_gaps { if span.kind.is_gap() { added_marker_gaps.push(span) } }
+    let marker_gap_end: Option<i32> = if !c.marker_gaps.is_empty() && c.marker_gaps[c.marker_gaps.len() - 1].last is .None { step.marker_gap_end } else { .None }
+    check_step_spans(c.marker_gaps, prev, marker_gap_end, added_marker_gaps, "marker_gaps")?
+
+    let new_covered = (step.hour.to_i64() - c.origin().to_i64() + 1).to_u64()
+    let base_lines = c.lines.len()
+    let new_places: Map<str, u64> = Map.new()
+    let new_floors: Vec<u64> = []
+    for i in 0..step.lines.len() {
+        let key = step.lines[i].line.key
+        if c.series.position(key) is .Some(_) || new_places.contains(key.text) { fail refused_at("two chart rows share the key ${quoted(key)}", key) }
+        new_places.insert(key.text.clone(), base_lines + i)
+        let floor = if step.lines[i].window is .Some(window) { check_step_window(c.series, prev, new_covered, key, window)? } else { 0 }
+        new_floors.push(floor)
+    }
+
+    let pending: Vec<(u64, value.RowKey, Vec<(i32, value.Value<value.number.Fixed>)>)> = []
+    let pending_at: Map<u64, u64> = Map.new()
+    for i in 0..step.lines.len() {
+        if step.lines[i].readings.is_empty() { continue }
+        let at = base_lines + i
+        pending_at.insert(at, pending.len())
+        let readings = std.mem.replace(mut step.lines[i].readings, [])
+        pending.push((at, step.lines[i].line.key.clone(), move readings))
+    }
+    for own in move step.readings {
+        let found = c.series.position(own.0)
+        if found is .None { found = new_places.get_cloned(own.0.text) }
+        let .Some(line_at) = found else { fail refused_at("series ${quoted(own.0)} is not in the chart", own.0) }
+        if own.1.is_empty() { continue }
+        if pending_at.get_cloned(line_at) is .Some(slot) {
+            for r in move own.1 { pending[slot].2.push(r) }
+        } else {
+            pending_at.insert(line_at, pending.len())
+            pending.push((line_at, own.0, own.1))
+        }
+    }
+    let orders: Vec<Vec<u64>> = []
+    for own in pending {
+        let order = in_order(own.2, own.1)?
+        let floor = if own.0 >= base_lines { new_floors[own.0 - base_lines] } else { 0 }
+        for i in order {
+            check_step_hour(c.series, own.1, prev, step.hour, floor, own.2[i])?
+            check_reading_step(c.spec, c.gaps, step.gap_end, step.gaps, own.1, own.2[i].0, own.2[i].1)?
+        }
+        orders.push(order)
+    }
+
+    if !step.markers.is_empty() {
+        let added_keys: Set<str> = Set.new()
+        for own in step.markers {
+            if own.hour <= prev || own.hour > step.hour { fail refused_at("marker ${quoted(own.key)} at hour ${own.hour} is outside the hours this step covers", own.key) }
+            if c.marker_keys.contains(own.key.text) || !added_keys.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) }
+        }
+    }
+
+    let total_facts = c.spec.facts.len() + step.fact_specs.len()
+    let total_lines = base_lines + step.lines.len()
+    let pending_facts: Vec<(value.RowKey, Vec<(i32, value.Value<value.number.Fixed>)>)> = []
+    let fact_at: Map<str, u64> = Map.new()
+    for own in move step.facts {
+        if own.fact >= total_facts { fail ChartRefused { why: "the chart's facts do not have the chart's columns" } }
+        let name: str = ""
+        if own.line is .Some(line) {
+            if line >= total_lines { fail ChartRefused { why: "the chart's facts do not have the chart's columns" } }
+            name = if line < base_lines { c.lines[line].key.text.clone() } else { step.lines[line - base_lines].line.key.text.clone() }
+        }
+        let key = fact_key(name, own.fact)
+        if fact_at.get_cloned(key.text) is .Some(slot) {
+            for r in move own.readings { pending_facts[slot].1.push(r) }
+        } else {
+            fact_at.insert(key.text.clone(), pending_facts.len())
+            pending_facts.push((key, own.readings))
+        }
+    }
+    let fact_orders: Vec<Vec<u64>> = []
+    for own in pending_facts {
+        let order = in_order(own.1, own.0)?
+        for i in order { check_step_hour(c.facts, own.0, prev, step.hour, 0, own.1[i])? }
+        fact_orders.push(order)
+    }
+
+    c.series.go_on(step.hour) catch { error => fail series_refused(error) }
+    c.facts.go_on(step.hour) catch { error => fail series_refused(error) }
+    if step.gap_end is .Some(end) { c.gaps[c.gaps.len() - 1].last = .Some(end) }
+    for span in move step.gaps { c.gaps.push(span) }
+    if marker_gap_end is .Some(end) { c.marker_gaps[c.marker_gaps.len() - 1].last = .Some(end) }
+    for span in move added_marker_gaps { c.marker_gaps.push(span) }
+    for spec in move step.fact_specs { c.spec.facts.push(spec) }
+    for own in move step.lines {
+        if own.window is .Some(window) {
+            let _ = c.series.add_window(own.line.key, window.shift, window.first, move window.sums, move window.exact, window.enter) catch { error => fail series_refused(error) }
+        } else {
+            let _ = c.series.add_line(own.line.key) catch { error => fail series_refused(error) }
+        }
+        c.lines.push(own.line)
+    }
+    for k in 0..pending.len() {
+        let at = pending[k].0
+        for i in orders[k] { c.series.record(at, pending[k].2[i].0, pending[k].2[i].1) catch { error => fail series_refused(error) } }
+    }
+    for k in 0..pending_facts.len() {
+        let key = pending_facts[k].0
+        let at: u64 = 0
+        if c.facts.position(key) is .Some(found) { at = found } else { at = c.facts.add_line(key) catch { error => fail series_refused(error) } }
+        for i in fact_orders[k] { c.facts.record(at, pending_facts[k].1[i].0, pending_facts[k].1[i].1) catch { error => fail series_refused(error) } }
+    }
+    c.series.finish()
+    c.facts.finish()
+    if !step.markers.is_empty() {
+        let old_len = c.markers.len()
+        for own in move step.markers {
+            let _ = c.marker_keys.insert(own.key.text.clone())
+            c.markers.push(own)
+        }
+        let added = [old_len + i for i in 0..c.markers.len() - old_len]
+        added.sort_by_key({ i => c.markers[i].hour })
+        let is_after = c.marked.is_empty() || c.markers[c.marked[c.marked.len() - 1]].hour <= c.markers[added[0]].hour
+        for i in added { c.marked.push(i) }
+        if !is_after {
+            let marked = std.mem.replace(mut c.marked, [])
+            marked.sort_by_key({ i => c.markers[i].hour })
+            c.marked = marked
+        }
+    }
+    if step.order is .Some(order) {
+        let perm = c.series.reorder(order.view_of())
+        let old_lines: Vec<Option<ChartLine>> = []
+        for own in move std.mem.replace(mut c.lines, []) { old_lines.push(.Some(own)) }
+        let kept_lines: Vec<ChartLine> = []
+        for at in perm { if std.mem.replace(mut old_lines[at], .None) is .Some(own) { kept_lines.push(own) } }
+        c.lines = kept_lines
+    }
 }
 
 pub fn TimeChart.hour(c: TimeChart) -> i32 { c.series.hour() }
+pub fn TimeChart.moved(c: TimeChart) -> Option<str> { c.spec.moved.clone() }
 pub fn TimeChart.origin(c: TimeChart) -> i32 { c.series.origin() }
 /// How many hours it has.
 pub fn TimeChart.covered(c: TimeChart) -> u64 { c.series.covered() }

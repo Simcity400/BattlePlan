@@ -58,8 +58,23 @@ pub fn Hour.written_once(hour: Hour, table: record.tables.Table, columns: u64) -
     slots
 }
 
-/// Some columns of a table, for a rule that asks a frame.
-pub fn Hour.stored(hour: Hour, wanted: record.derive.Wanted) -> record.derive.Held fails { record.Invalid } { record.derive.Held.stored(hour.store, wanted)? }
+/// Some columns of a table, for a rule that asks a frame. A row with a nested value that can't be read refuses the table, also when the value
+/// stands in another column, as in the Rust app, whose writers read every row whole.
+pub fn Hour.stored(hour: Hour, wanted: record.derive.Wanted) -> record.derive.Held fails { record.Invalid } {
+    let held = record.derive.Held.stored(hour.store, wanted)?
+    match wanted.table {
+        .CountryAppearance => hour.check_rows<record.tables.domains.presentation.CountryAppearanceRow>(held)?
+        .CountryCounterInputs => hour.check_rows<record.tables.domains.presentation.CountryCounterInputRow>(held)?
+        .ReservedCountryNaming => hour.check_rows<record.tables.domains.presentation.ReservedCountryNamingRow>(held)?
+        _ => ()
+    }
+    held
+}
+priv fn Hour.check_rows<T: record.rows.Row>(hour: Hour, held: record.derive.Held) fails { record.Invalid } {
+    let rows = hour.table(held.table)
+    let reader = RowReader.new()
+    for key in held.keys { let _row: T = reader.row(hour, rows, rows.find(uint.U128.from_halves(key.high, key.low)), EVERY_COLUMN)? }
+}
 
 /// An hour of a saved state that may not be there, in four bytes.
 pub fn put_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {

@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:04:08 +1100
+Subject: [PATCH 02/33] feat(pkg): allow -fexceptions and -fasync-exceptions in
+ a local package's C flags
+
+C code that catches a fault with `__try` needs -fasync-exceptions: without it clang may drop the
+handler around a plain load. Only a package of the workspace may write either flag, not a dependency.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../drive_core/workspace/manifest/parse.blood |  7 ++++++
+ .../drive_core/workspace/native_link.blood    |  7 ++++++
+ .../workspace/pkg_manifest_tests.blood        | 25 +++++++++++++++++++
+ compiler/emit/native.blood                    |  7 ++++--
+ compiler/emit/native_tests.blood              |  4 +++
+ 5 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/drive_core/workspace/manifest/parse.blood b/compiler/drive_core/workspace/manifest/parse.blood
+index 64ec9f85..611df8ce 100644
+--- a/compiler/drive_core/workspace/manifest/parse.blood
++++ b/compiler/drive_core/workspace/manifest/parse.blood
+@@ -472,6 +472,7 @@ priv fn pkg_link_ok(field: str, v: str) -> bool {
+ /// resolving it under its package (any absolute or checkout-relative dir); a manifest's own `-I`
+ /// stays inside its package or one system header tree.
+ pub fn c_flag_allowed(v: str, resolved: bool) -> bool {
++    if c_flag_local_only(v) { return true }
+     if v == "-fobjc-arc" || v == "-fno-objc-arc" || v == "-fPIC" || v == "-fno-strict-aliasing" || v == "-fno-common" || v == "-pthread" || v == "-g" || v == "-w" { return true }
+     if v.starts_with("-I") {
+         let dir = v[2u64..v.len]
+@@ -484,6 +485,12 @@ pub fn c_flag_allowed(v: str, resolved: bool) -> bool {
+     (v.starts_with("-O") || v.starts_with("-D") || v.starts_with("-U") || v.starts_with("-W")) && pkg_flag_word(v, 2)
+ }
+ 
++/// The allowed flags only a package of this workspace may write (`PkgNativeResolver.resolve`,
++/// `native_spec_refused`): C compiled with them may unwind, and handles a fault raised by a load or
++/// store written directly in `__try`, where plain `clang` covers only calls. Whether an exception
++/// may pass or stop in a program's C is the program's own decision, never a dependency's.
++pub fn c_flag_local_only(v: str) -> bool { v == "-fexceptions" || v == "-fasync-exceptions" }
++
+ /// The first of `flags` the resolved `c_flag_allowed` refuses, or `None` when `clang` may take
+ /// the whole list as written.
+ priv fn c_flags_refused(flags: Vec<str>) -> Option<str> {
+diff --git a/compiler/drive_core/workspace/native_link.blood b/compiler/drive_core/workspace/native_link.blood
+index e3baff2c..752d4425 100644
+--- a/compiler/drive_core/workspace/native_link.blood
++++ b/compiler/drive_core/workspace/native_link.blood
+@@ -355,6 +355,13 @@ pub fn PkgNativeResolver.resolve(mut r: PkgNativeResolver, mut disk: Disk, entry
+             let _ = r.gated.insert(k)
+         }
+         if f.manifest.ffi is Option.Some(ffi) {
++            if pkg_external_dir(f.dir) {
++                for flags in [ffi.common.c_flags.view_of(), ffi.linux.c_flags.view_of(), ffi.macos.c_flags.view_of(), ffi.windows.c_flags.view_of()] {
++                    for flag in flags {
++                        if c_flag_local_only(flag) { fail WorkspaceFault.Malformed { path: pkg_file_of(r.clean, f.dir), at: "c_flags: only a package of this workspace may write `$flag`, not the external package `${f.manifest.name}`" } }
++                    }
++                }
++            }
+             pkg_link_add(mut out, ffi.common, r.clean, f.dir, f.manifest.name)
+             if os is compiler.TargetOsKind.Linux { pkg_link_add(mut out, ffi.linux, r.clean, f.dir, f.manifest.name) }
+             else if os is compiler.TargetOsKind.MacOs { pkg_link_add(mut out, ffi.macos, r.clean, f.dir, f.manifest.name) }
+diff --git a/compiler/drive_core/workspace/pkg_manifest_tests.blood b/compiler/drive_core/workspace/pkg_manifest_tests.blood
+index 31f6d4ed..42a87a1b 100644
+--- a/compiler/drive_core/workspace/pkg_manifest_tests.blood
++++ b/compiler/drive_core/workspace/pkg_manifest_tests.blood
+@@ -585,6 +585,20 @@ test "the shared c_flags allowlist refuses response files, dangling and two-argu
+     assert c_flags_refused(["-std=c23", "-DCOBJMACROS", "-I/checkout/pkg/ui/linux", "-Irel/inc", "-fobjc-arc", "-Wall", "-O2"]) is Option.None
+     assert c_flag_allowed("-I/checkout/pkg/ui/linux", true) && !c_flag_allowed("-I/checkout/pkg/ui/linux", false)
+     assert !c_flag_allowed("-I=/sysroot/inc", true) && !c_flag_allowed("-I-", true)
++    for f in ["-fexceptions", "-fasync-exceptions"] { assert c_flag_allowed(f, false) && c_flag_allowed(f, true) && c_flag_local_only(f) }
++    for f in ["-fno-exceptions", "-fcxx-exceptions", "-fexceptions=1", "-fPIC"] { assert !c_flag_local_only(f) }
++    assert !c_flag_allowed("-fcxx-exceptions", false) && !c_flag_allowed("-fexceptions=1", false)
++}
++
++test "a package of this workspace may compile its C with -fexceptions and -fasync-exceptions" {
++    provide { std.os.Libc } {
++        let d = mem_files()
++        pkg_test_put(mut d, "repo/workspace.blood", "Workspace { members: [\"apps/*\"] }\n")?
++        pkg_test_put(mut d, "repo/apps/app/package.blood", "Package {\n  name: \"app\"\n  ffi: .Some { value: Ffi { symbols: [], windows: Link { c_sources: [\"seh.c\"], c_flags: [\"-fexceptions\", \"-fasync-exceptions\"] } } }\n}\n")?
++        pkg_test_put(mut d, "repo/apps/app/main.blood", "namespace app; fn main() -> u64 { 0 }")?
++        let win = pkg_native_link(mut d, "repo", "apps/app/main.blood", "windows-x64")?
++        assert win.units.len() == 1 && !win.units[0].is_external && win.units[0].c_flags == ["-fexceptions", "-fasync-exceptions"]
++    }
+ }
+ 
+ /// Every package's `include_dirs` and `c_flags` stay with its own `c_sources`: the merged link
+@@ -2643,6 +2657,17 @@ test "pkg_ffi_counts deduplicates across OS sections, ungranted external c_sourc
+         assert link.units.len() == 1
+         let u = link.units[0]
+         assert u.is_external && u.name == "extc" && u.pkg.starts_with(".blood/pkgs/") && u.root.ends_with("/${u.pkg}")
++
++        // The same package writing an exception flag is refused, whichever target section holds it.
++        let eh_manifest = "Package {\n  name: \"extc\"\n  src: \"src\"\n  ffi: .Some { value: Ffi { symbols: [], windows: Link { c_sources: [\"shim.c\"], c_flags: [\"-fexceptions\"] } } }\n}\n"
++        let eh = LockedDep { name: "extc", allow_ffi: true, ..pkg_test_cached_dep(mut d, root, eh_manifest, "lib.blood", "namespace extc; fn v() -> u64 { 1 }")? }
++        pkg_test_put(mut d, "$root/app/package.blood", "Package { name: \"app\", deps: [Dep { name: \"extc\", source: .Git { url: \"${eh.url}\", rev: \"${eh.rev}\", hash: \"${eh.hash}\" }, allow_ffi: true }] }\n")?
++        pkg_test_put(mut d, "$root/app/package.lock", render_package_lock(PackageLock { deps: [eh.clone()] }))?
++        let eh_err = try { let _ = pkg_native_link(mut d, "$root/app", "main.blood", "linux-x64")?; "" } catch {
++            WorkspaceFault.Malformed { at, .. } => at.clone()
++            _ => ?
++        }
++        assert eh_err.contains("only a package of this workspace may write `-fexceptions`") && eh_err.contains("extc")
+     }
+ }
+ 
+diff --git a/compiler/emit/native.blood b/compiler/emit/native.blood
+index edd97b7c..7a51c08a 100644
+--- a/compiler/emit/native.blood
++++ b/compiler/emit/native.blood
+@@ -160,7 +160,7 @@ priv fn native_is_config_flag(f: str) -> bool {
+ 
+ /// The first source path or flag a native compile of `spec` refuses: any flat or per-package
+ /// source starting with `@`, or any flat or per-package `c_flags` entry or include dir the
+-/// resolved `c_flag_allowed` rejects, past the closed set of compile flags the compiler itself
++/// resolved `c_flag_allowed` rejects (or an external package's `c_flag_local_only`), past the closed set of compile flags the compiler itself
+ /// adds for a `CDylib` (`cc_cdylib_c_flags`). `None` is a spec whose sources are not response
+ /// files and whose flags all come from a manifest's allowlist or from the compiler.
+ pub fn native_spec_refused(spec: NativeLinkSpec) -> Option<str> {
+@@ -168,7 +168,10 @@ pub fn native_spec_refused(spec: NativeLinkSpec) -> Option<str> {
+     let flags: Vec<str> = spec.c_flags.clone()
+     for d in spec.include_dirs { flags.push("-I$d") }
+     for u in spec.units {
+-        for f in u.c_flags { flags.push(f.clone()) }
++        for f in u.c_flags {
++            if u.is_external && blood.drive_core.c_flag_local_only(f) { return .Some(f.clone()) }
++            flags.push(f.clone())
++        }
+         for d in u.include_dirs { flags.push("-I$d") }
+     }
+     for f in flags {
+diff --git a/compiler/emit/native_tests.blood b/compiler/emit/native_tests.blood
+index 32b847c0..49b2e549 100644
+--- a/compiler/emit/native_tests.blood
++++ b/compiler/emit/native_tests.blood
+@@ -414,6 +414,10 @@ test "a response file behind a forwarded flag and a dangling forwarded flag are
+         assert native_spec_refused(NativeLinkSpec { c_sources: ["x.c"], c_flags: ["-std=c11", "-Xlinker"] }) is .Some(got) && got == "-Xlinker"
+         assert native_spec_refused(NativeLinkSpec { c_sources: ["x.c"], units: [blood.drive_core.NativeUnitGroup { sources: ["x.c"], c_flags: ["-Xclang", "-load"] }] }) is .Some(got) && got == "-Xclang"
+         assert native_spec_refused(NativeLinkSpec { c_sources: ["x.c"], include_dirs: ["/w/inc"], c_flags: ["-std=c23", "-fPIC", "-fvisibility=hidden", "-mtls-dialect=gnu2"] }) is .None
++        // Exception flags are a local package's to write: an external unit's are refused.
++        let eh: Vec<str> = ["-fexceptions", "-fasync-exceptions"]
++        assert native_spec_refused(NativeLinkSpec { c_sources: ["x.c"], c_flags: eh.clone(), units: [blood.drive_core.NativeUnitGroup { sources: ["x.c"], c_flags: eh.clone() }] }) is .None
++        assert native_spec_refused(NativeLinkSpec { c_sources: ["x.c"], c_flags: eh.clone(), units: [blood.drive_core.NativeUnitGroup { sources: ["x.c"], c_flags: eh.clone(), is_external: true }] }) is .Some(got) && got == "-fexceptions"
+         let disk = blood.drive_core.mem_files()
+         blood.drive_core.disk_replace(mut disk, "/w/x.c", std.bytes.of_str("int x;\n"))?
+         let bads: Vec<Vec<str>> = [["-Xlinker", "@resp.txt"], ["-std=c11", "-Xlinker"]]
+-- 
+2.52.0.windows.1
+

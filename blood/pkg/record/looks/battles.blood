@@ -1,5 +1,4 @@
-/// The colour of a land battle's mark, for whoever attacks and for whoever defends: `side_scores_of`
-/// (crates/viewer-engagements/src/land_combat_math.rs) and `combat_tint` (crates/viewer-counter-kit/src/combat_markers.rs), followed from
+/// The colour of a land battle's mark, for whoever attacks and for whoever defends: side scores and combat tint, followed from
 /// change to change of anything that they read. A row that a table does not show in an hour, because the recorder did not read it or left
 /// the whole table out, is missing for them as it is for the app.
 namespace record.looks

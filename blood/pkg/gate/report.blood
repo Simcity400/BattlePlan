@@ -1,0 +1,146 @@
+/// The report of the old way: what `check-desktop-perf.py`, `frame_cost.py`, `startup_bench.py` and the acceptance tests read of `measure.rs`, by the same names and rounded alike.
+namespace gate
+
+fn ms_of(ns: u64) -> f64 { ns.to_f64() / 1e6 }
+/// To hundredths.
+fn rounded(ms: f64) -> f64 { (ms * 100.0).round() / 100.0 }
+priv fn finely(ms: f64) -> f64 { (ms * 1000.0).round() / 1000.0 }
+fn number(ms: Option<f64>) -> std.json.Value { if ms is .Some(own) { game.json.of_f64(own) } else { .Null } }
+fn natural(count: u64) -> std.json.Value { game.json.of_u64(count) }
+fn whole(count: Option<i32>) -> std.json.Value { if count is .Some(own) { game.json.of_i64(own.to_i64()) } else { .Null } }
+
+/// Of ordered numbers the one of rank ceil(share * count), `measure::percentile`. A reading that never came is infinite, and so is no number.
+fn percentile(sorted: [f64], share: f64) -> Option<f64> {
+    if sorted.is_empty() { return .None }
+    let rank = std.num.clamp((share * sorted.len().to_f64()).ceil().to_u64(), 1, sorted.len())
+    if sorted[rank - 1].is_finite() { .Some(sorted[rank - 1]) } else { .None }
+}
+priv fn in_order(move values: Vec<f64>) -> Vec<f64> {
+    values.sort_by { a, b => game.number.total_cmp(a, b) }
+    values
+}
+priv fn spread_by(move values: Vec<f64>, is_fine: bool) -> std.json.Value {
+    let sorted = in_order(move values)
+    let at = [percentile(sorted, 0.5), percentile(sorted, 0.95), percentile(sorted, 0.99), percentile(sorted, 1.0)]
+    let told = [number(if one is .Some(ms) { .Some(if is_fine { finely(ms) } else { rounded(ms) }) } else { .None }) for one in at]
+    game.json.object([("p50", told[0].clone()), ("p95", told[1].clone()), ("p99", told[2].clone()), ("max", told[3].clone())])
+}
+fn spread(move values: Vec<f64>) -> std.json.Value { spread_by(move values, false) }
+fn fine_spread(move values: Vec<f64>) -> std.json.Value { spread_by(move values, true) }
+/// `measure::summary`: readings of which some may be missing. A missing one counts as slower than all.
+fn summary(readings: [Option<f64>]) -> std.json.Value {
+    let sorted = in_order([one ?? std.f64.INFINITY for one in readings])
+    let missing: u64 = 0
+    for one in readings { if one.is_none() { missing += 1 } }
+    game.json.object([
+        ("ms", game.json.list([number(one) for one in readings])), ("p50", number(percentile(sorted, 0.5))), ("p95", number(percentile(sorted, 0.95))), ("max", number(percentile(sorted, 1.0))), ("timedOut", natural(missing)),
+    ])
+}
+fn share_of(part: u64, all: u64) -> std.json.Value { if all == 0 { .Null } else { game.json.of_f64((part.to_f64() / all.to_f64() * 10_000.0).round() / 10_000.0) } }
+
+/// A moment on every clock there is.
+@derive(Copy)
+struct Mark { at: u64 = 0, process: u64 = 0, thread: u64 = 0, busy: u64 = 0, all: u64 = 0 }
+fn Mark.now() -> Mark needs { Timing } {
+    let times: [u64; 2] = [0; 2]
+    let is_known = Machine.times(mut times) != 0
+    Mark { at: std.sys.Clock.now(), process: sys.process.process_ns(), thread: sys.process.thread_ns(), busy: if is_known { times[0] } else { 0 }, all: if is_known { times[1] } else { 0 } }
+}
+/// What went on between two of them, `Reading::since`. `machineBusyOthers`: the share of the computer that other programs took.
+fn Mark.since(now: Mark, start: Mark) -> Vec<(str, std.json.Value)> {
+    let (process, thread, all) = (now.process.saturating_sub(start.process), now.thread.saturating_sub(start.thread), now.all.saturating_sub(start.all))
+    let others: Option<f64> = if all > 0 { .Some(finely((now.busy.saturating_sub(start.busy).saturating_sub(process).to_f64() / all.to_f64()).clamp(0.0, 1.0))) } else { .None }
+    [
+        ("wallMs", game.json.of_f64(rounded(ms_of(now.at.saturating_sub(start.at))))), ("appCpuMs", game.json.of_f64(rounded(ms_of(process)))), ("frameThreadCpuMs", game.json.of_f64(rounded(ms_of(thread)))),
+        ("machineBusyOthers", number(others)),
+    ]
+}
+
+/// The most that was held since a step began.
+@derive(Copy)
+struct Peak { private: u64 = 0, working: u64 = 0, own: u64 = 0, card: u64 = 0 }
+fn Peak.look(mut peak: Peak, card: u64) needs { sys.process.Native } {
+    let now = sys.process.memory()
+    peak.private = std.num.max(peak.private, now.private)
+    peak.working = std.num.max(peak.working, now.working_set)
+    peak.own = std.num.max(peak.own, now.private_working_set)
+    peak.card = std.num.max(peak.card, card)
+}
+fn Peak.told(peak: Peak) -> std.json.Value needs { sys.process.Native } {
+    let now = sys.process.memory()
+    game.json.object([
+        ("privateBytes", natural(now.private)), ("workingSetBytes", natural(now.working_set)), ("privateWorkingSetBytes", natural(now.private_working_set)), ("peakPrivateBytes", natural(std.num.max(peak.private, now.private)))
+        ("peakWorkingSetBytes", natural(std.num.max(peak.working, now.working_set))), ("peakPrivateWorkingSetBytes", natural(std.num.max(peak.own, now.private_working_set))), ("processPeakPrivateBytes", natural(now.peak_private))
+        ("peakCardBytes", natural(peak.card)),
+    ])
+}
+
+/// The time of one scene, and what was seen when it ended.
+struct Reading {
+    slot: Slot
+    group: u32
+    /// Nothing when it didn't come in time.
+    ms: Option<f64>
+    /// How many turns it took and how many pictures were made in them, and the processor time of the thread that drew.
+    turns: u32
+    drawn: u32
+    cpu_ms: f64
+    /// When something was seen of the recording for the first time.
+    first_ms: Option<f64>
+    /// When its first turn was over.
+    one_ms: Option<f64>
+    hour: Option<i32>
+    visible: u32
+    pending: u32
+    asked: Option<i32>
+    shown: Option<i32>
+    is_playing: bool
+}
+/// The readings of one kind; of one sweep, speed or hour if that is named.
+fn picked(readings: [Reading], slot: Slot, group: Option<u32>) -> Vec<Option<f64>> { [one.ms for one in readings if one.slot == slot && (group.is_none() || group == .Some(one.group))] }
+fn taken(readings: [Option<f64>]) -> Vec<f64> { [one ?? 0.0 for one in readings if one.is_some()] }
+fn only(readings: [Reading], slot: Slot) -> Option<f64> {
+    for one in readings { if one.slot == slot { return one.ms } }
+    .None
+}
+fn hundredths(ms: Option<f64>) -> std.json.Value { if ms is .Some(own) { game.json.of_f64(rounded(own)) } else { .Null } }
+
+/// What each page and map is called in a report: the id of the page, or `map`.
+fn Stands.page_name(stands: Stands) -> std.json.Value { if stands.location is .Map { game.json.of_text("map") } else if stands.page is .Some(page) { game.json.of_text(page.text) } else { .Null } }
+/// How many widgets stand how. Those that this build doesn't have are the only ones that are looked for (`unavailable`).
+fn Stands.states(stands: Stands) -> std.json.Value {
+    let states: Vec<(str, std.json.Value)> = []
+    let rest = stands.visible.saturating_sub(stands.pending).saturating_sub(stands.unbuilt)
+    for (name, count) in [("pending", stands.pending), ("picture", rest), ("unavailable", stands.unbuilt)] { if count > 0 { states.push((name.clone(), natural(count.to_u64()))) } }
+    game.json.object(states)
+}
+
+/// A step of a storm of one kind, or of all, `Tally::report`.
+fn tally(readings: [Reading], kind: Option<Slot>) -> Vec<(str, std.json.Value)> {
+    let (wall, cpu, drawn, missed): (Vec<f64>, Vec<f64>, Vec<f64>, u64) = ([], [], [], 0)
+    for one in readings {
+        if kind.is_some() && kind != .Some(one.slot) { continue }
+        if one.ms is .Some(ms) {
+            wall.push(ms)
+            cpu.push(one.cpu_ms)
+            drawn.push(one.drawn.to_f64())
+        } else { missed += 1 }
+    }
+    [("transitions", natural(wall.len() + missed)), ("timedOut", natural(missed)), ("wallMs", fine_spread(move wall)), ("frameThreadCpuMs", fine_spread(move cpu)), ("frames", spread(move drawn))]
+}
+
+/// How the program came up, `measure::timeline`: the stamps by the clock that counts from `started`, and from the start of the process where the system says when that was.
+fn timeline(started: u64) -> std.json.Value needs { Timing } {
+    let (age, passed) = (Machine.age(), std.sys.Clock.now().saturating_sub(started))
+    let before: Option<f64> = if age > 0 { .Some(ms_of(age) - ms_of(passed)) } else { .None }
+    let stamps: Vec<std.json.Value> = []
+    for stamp in sys.process.Stamps.taken() {
+        let took = stamp.took_ns > 0
+        stamps.push(game.json.object([
+            ("name", game.json.of_text(stamp.name)), ("msFromMain", game.json.of_f64(rounded(ms_of(stamp.at_ns)))), ("thread", game.json.of_text(stamp.lane))
+            ("msFromProcessStart", if before is .Some(ms) { game.json.of_f64(rounded(ms + ms_of(stamp.at_ns))) } else { .Null }), ("tookMs", if took { game.json.of_f64(rounded(ms_of(stamp.took_ns))) } else { .Null })
+            ("threadCpuMs", if took { game.json.of_f64(rounded(ms_of(stamp.cpu_ns))) } else { .Null }),
+        ]))
+    }
+    game.json.object([("mainMsFromProcessStart", hundredths(before)), ("stamps", game.json.list(move stamps))])
+}

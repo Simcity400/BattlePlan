@@ -1,7 +1,7 @@
 /// Models: their shapes, skeletons and how movements bend them.
 namespace content.map.mesh
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct Transform {
     pub basis: [[f32; 3]; 3]
     pub translation: [f32; 3]

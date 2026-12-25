@@ -12,7 +12,10 @@
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1937.6.25.4", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
-  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
   [["app", "click", "$(header)"]],
   [["app", "type", "Italy"]],
   [["app", "key", "Enter"]],
@@ -27,6 +30,16 @@
     "found('Ships in 1 Fleets', titles[0]) and found('Ships in 1 Fleets', titles[1])",
     "found('Control ratio', titles[2]) and found('^Air Base in Sardegna', titles[3])",
     "len(titles) == 5"]},
-  {"kept": "fleets", "is": "$(cards)"}
+  {"kept": "fleets", "is": "$(cards)", "digest": "words"},
+  [["app", "settings", "--set", "map.navalCounters=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[572.5, 481.9], [872.5, 451.9], [715, 459.4]], "as": "no_fleets",
+   "so": [
+    "not any(found('Ships in 1 Fleets', card.title) for card in it.values())",
+    "it['715,459.4'] is not None and it['715,459.4'].title == cards['715,459.4'].title"]},
+  [["app", "settings", "--set", "map.navalCounters=on"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[572.5, 481.9], [872.5, 451.9], [557.5, 451.9], [715, 459.4], [1190, 326]], "as": "restored", "so": ["it == cards"]},
+  [["session", "stop", "map"]]
  ]
 }

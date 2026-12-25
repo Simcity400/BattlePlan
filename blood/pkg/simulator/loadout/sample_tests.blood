@@ -188,9 +188,9 @@ priv fn sample_defines() -> str fails { content.Failure } {
         text.push("NDefines.$section.$key = $shown\n")
         values
     })?
-    text.push("NDefines.NAir.CAPACITY_PENALTY = 0.5\nNDefines.NAir.THRUST_WEIGHT_AGILITY_FACTOR = 0.5\nNDefines.NAir.USE_SINGLE_NAVAL_ARMAMENT_CATEGORY = false\n")
+    text.push("NDefines.NAir.CAPACITY_PENALTY = 0.5\nNDefines.NAir.THRUST_WEIGHT_AGILITY_FACTOR = 0.4\nNDefines.NAir.USE_SINGLE_NAVAL_ARMAMENT_CATEGORY = false\n")
     text.push("NDefines.NGraphics.GMT_OFFSET = 0\nNDefines.NGraphics.SOUTH_POLE_OFFSET = 0.1\nNDefines.NGraphics.NORTH_POLE_OFFSET = 0.9\nNDefines.NGraphics.DAY_NIGHT_FEATHER = 0.05\n")
-    text.push("NDefines.NProduction.EQUIPMENT_MODULE_ADD_XP_COST = 4\nNDefines.NProduction.EQUIPMENT_MODULE_REPLACE_XP_COST = 3\nNDefines.NProduction.EQUIPMENT_MODULE_CONVERT_XP_COST = 2\n")
+    text.push("NDefines.NProduction.EQUIPMENT_MODULE_ADD_XP_COST = 4\nNDefines.NProduction.EQUIPMENT_MODULE_REPLACE_XP_COST = 5\nNDefines.NProduction.EQUIPMENT_MODULE_CONVERT_XP_COST = 2\n")
     text.push("NDefines.NProduction.EQUIPMENT_MODULE_REMOVE_XP_COST = 1\nNDefines.NDoctrines.DEFAULT_REWARD_MASTERY = 110\n")
     text
 }

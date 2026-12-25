@@ -225,7 +225,7 @@ pub fn CardSheet.add(mut sheet: CardSheet, model: Model, laid: Laid, row: u64, c
 pub fn CardSheet.finish(sheet: CardSheet, info: RowInfo) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
     let out = sheet.rows.clone()
     for row in sheet.listed { out.push(widget.core.TipRow { seen: sheet.seen.dated(row), ..row.clone() }) }
-    for line in info.tips { let row = tip_line(line); out.push(widget.core.TipRow { seen: sheet.seen.shows_row(row) || sheet.seen.dated(row), ..row }) }
+    for line in info.tips { let row = tip_line_at(line, sheet.seen.hour); out.push(widget.core.TipRow { seen: sheet.seen.shows_row(row) || sheet.seen.dated(row), ..row }) }
     let is_first = true
     for date in sheet.dates {
         let row = date.clone()

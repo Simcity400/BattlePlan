@@ -1,0 +1,35 @@
+/// Ctrl+C in the console of `dev record`. Windows calls a handler on a thread of its own, which can only say so by the name of an event.
+namespace recorder.session
+
+pub struct Interrupts {}
+
+priv fn event_name() -> str needs { sys.places.Native } { "Local\\BattlePlan.Interrupt.${sys.places.process()}" }
+
+/// The event that Ctrl+C and Ctrl+Break set from now on, or nothing in a program without a console. A program that was started with Ctrl+C
+/// switched off hears it again. The event has to stay open as long as anybody should hear of it.
+fn Interrupts.listen() -> Option<publish.games.Event> needs { System } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) { return .None }
+    if Native.console() == 0 { return .None }
+    let event = publish.games.Event.create(event_name())?
+    errdefer event.close()
+    if Native.on_interrupt(.Some(Native.interrupted()), 1) == 0 || Native.on_interrupt(.None, 0) == 0 { fail failed("Could not enable Ctrl+C to stop recording: ${sys.files.system_words(sys.files.Native.last_error())}") }
+    .Some(move event)
+}
+
+/// What Windows calls. 1 says that it was heard, so nobody ends the program.
+@c_fn("recorder_interrupted")
+pub fn interrupted(kind: u32) -> i32 {
+    // Ctrl+C and Ctrl+Break.
+    if kind > 1 { return 0 }
+    provide { publish.games.Native, sys.files.Native, sys.places.Native } {
+        let opened = try publish.games.Event.open(event_name())
+        match move opened {
+            .Ok(event) => {
+                let _ = try event.set()
+                event.close()
+                1
+            }
+            .Err(_) => 0
+        }
+    }
+}

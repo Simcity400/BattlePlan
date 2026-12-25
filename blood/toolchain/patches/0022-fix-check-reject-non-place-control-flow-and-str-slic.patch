@@ -1,0 +1,443 @@
+From 4614752fe7c01f508b298240a9df7ba0ed405d3b Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Thu, 24 Dec 2026 17:17:03 -0800
+Subject: [PATCH 22/33] fix(check): reject non-place control-flow and str-slice
+ mut arguments (#4709)
+
+Upstream commit 4614752fe7c01f508b298240a9df7ba0ed405d3b (#4709, issue #1982). Left out: the comment in untyped_lit_use_tests.blood and
+`linear_not_consumed_hint`, which v0.0.19 does not have.
+
+`f(mut if c { a } else { b })`, `f(mut match ..)`, `o?.bump()` and `f(mut s[0..2])` on a text wrote to a copy without a
+word. They are `invalid_inout_argument` now: move the call into each branch.
+
+(cherry picked from commit 4614752fe7c01f508b298240a9df7ba0ed405d3b)
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/call/args.blood        |   1 +
+ compiler/check/call/materialize.blood |  30 ++++
+ compiler/check/expr/coerce.blood      |  42 +++--
+ compiler/check/mut_place_tests.blood  | 238 ++++++++++++++++++++++++++
+ compiler/diag/render/hints.blood      |   2 +-
+ compiler/diag/render_tests.blood      |   3 +-
+ compiler/emit/native_dev_tests.blood  |   6 +-
+ 7 files changed, 308 insertions(+), 14 deletions(-)
+ create mode 100644 compiler/check/mut_place_tests.blood
+
+diff --git a/compiler/check/call/args.blood b/compiler/check/call/args.blood
+index eb70e6c8..740a7d99 100644
+--- a/compiler/check/call/args.blood
++++ b/compiler/check/call/args.blood
+@@ -184,6 +184,7 @@ pub fn call_arg_access(env: Env, mut s: State, r: Request, t: Target, mut inf: I
+         }
+         let final_access = call_check_arg_conv(env, mut s, r, t.path, n, arg.value, p, access, omitted_move, i, receiver is Option.Some, mut_root_checked)?
+         let c = call_arg_checked_at(env, mut s, r, t, mut inf, p, m, n, final_access, hint, arg.value, i)?
++        if final_access is .Mut && call_mut_non_place(env, s, arg.value, n)? { fail reject(a, .InvalidInoutArgument, []) }
+         if i == 0 && !last && final_access is blood.Binder.Mut && c.value == n && call_arg_place(env, arg.value)? {
+             c.defer_mut = true
+         }
+diff --git a/compiler/check/call/materialize.blood b/compiler/check/call/materialize.blood
+index 023744f7..95639d85 100644
+--- a/compiler/check/call/materialize.blood
++++ b/compiler/check/call/materialize.blood
+@@ -146,6 +146,36 @@ pub fn call_mut_root(env: Env, s: State, r: Request, arg: std.meta.Expr) fails {
+     }
+ }
+ 
++/// Whether `arg` (checked to `val`) is a non-place `mut` argument: a live `str` or `view str`
++/// slice, or an expression (after peeling `Move` wrappers and `Field`/`Index`/`ByteSlice`
++/// projections) rooted at a control-flow, block, scoping, or failure-handling form. Resolution
++/// already erases empty-statement `{ e }` blocks, so every remaining `Block` or `Let` (including
++/// lowered interpolated strings, tagged strings, and `Vec` comprehensions) is non-place.
++priv fn call_mut_non_place(env: Env, s: State, arg: std.meta.Expr, val: u32) -> bool fails { blood.Unsupported } {
++    let is_text = !v_is_dead(s, val) && match closed_ty(s, val) {
++        .Some(t) => is_text_ty(s.b.g.types, t)
++        .None => false
++    }
++    loop (e: std.meta.Expr = arg, outer: bool = true, steps: u64 = 0) {
++        if steps >= env.d.exprs.len() || e.id >= env.d.exprs.len() { fail missing(site(arg), .Malformed) }
++        match env.d.exprs[e.id] {
++            .Move { value } => continue(value, outer, steps + 1)
++            .ByteSlice { base, .. } => if outer && is_text { break true } else { continue(base, false, steps + 1) }
++            .Field { base, .. } | .Index { base, .. } => continue(base, false, steps + 1)
++            .Block | .If | .Match | .TailLoop | .For | .FailValue | .Try | .Propagate
++            | .ProvideItems | .Provide | .WithTimeout | .Scope | .All | .Race | .Region
++            | .Let | .Defer | .Errdefer | .Destructure => break true
++            .Local | .Param | .Def
++            | .Recur | .Break | .Fail | .Return
++            | .Lit | .Unit | .Bool | .Int | .Uint | .LitU64 | .LitI64 | .Str
++            | .Unary | .Binary | .Assign | .Call | .CallClosure | .Closure
++            | .StructInit | .EnumInit | .StructUpdate | .Tuple | .Hole
++            | .ArrayRepeat | .List | .Is | .Assert | .Fork | .Buffer
++            | .Quote | .Quoted | .QuoteRead | .QuoteLet => break false
++        }
++    }
++}
++
+ pub fn call_indexed(env: Env, arg: std.meta.Expr) -> bool fails { blood.Unsupported } {
+     loop (e: std.meta.Expr = arg, steps: u64 = 0) {
+         if steps >= env.d.exprs.len() || e.id >= env.d.exprs.len() { fail missing(site(arg), blood.Construct.Malformed) }
+diff --git a/compiler/check/expr/coerce.blood b/compiler/check/expr/coerce.blood
+index 31c65619..89ac4375 100644
+--- a/compiler/check/expr/coerce.blood
++++ b/compiler/check/expr/coerce.blood
+@@ -86,20 +86,38 @@ priv fn coerce_vec_mut_target(env: Env, s: State, value: u32) -> MutVecTarget {
+ /// Resolves `base` of a `mut base[lo..hi]` slice to a settled, unsealed local-rooted place,
+ /// refusing `view` bases as immutable and non-places as invalid `mut` arguments.
+ priv fn coerce_mut_slice_place(env: Env, mut s: State, read: u32, read_ty: blood.TyId, vt: blood.TyId, base: std.meta.Expr, at: blood.Site) -> (u32, Vec<VStep>) fails { blood.Rejected, blood.Unsupported } {
+-    if s.b.g.types.nodes[blood.Ordinal.index(read_ty)] is blood.TyNode.View {
+-        fail reject(at, blood.Code.CannotMutateImmutableBorrow, [blood.DiagArg.Word { text: "this argument is behind a read-only `view`, so it cannot be sliced `mut`" }])
++    let .Some((local, path, place)) = coerce_mut_slice_access(env, mut s, read, read_ty, vt, base, at)? else {
++        fail reject(at, .InvalidInoutArgument, [])
+     }
+-    let (local, path): (u32, Vec<VStep>) = match coerce_vec_mut_target(env, s, read) {
+-        MutVecTarget.Place { local, path } => (local, path)
+-        MutVecTarget.ThroughView => fail reject(at, blood.Code.CannotMutateImmutableBorrow, [blood.DiagArg.Word { text: "this argument is behind a read-only `view`, so it cannot be sliced `mut`" }])
+-        MutVecTarget.Invalid => fail reject(at, blood.Code.InvalidInoutArgument, [])
+-    }
+-    let place = v_new(mut s, VShape.Place { local, path: path.clone() }, vt, base)
+-    assign_unsealed(env, s, place, base)?
+     v_settle_indexes(env, mut s, place)?
+     (local, path)
+ }
+ 
++/// Checks `view` provenance and sealed-field access on a `mut base[lo..hi]` base, returning `.None`
++/// for non-place bases so `str` slices finish bound and argument-type checks before failing as
++/// `InvalidInoutArgument` in `call_arg_access`.
++priv fn coerce_mut_slice_access(env: Env, mut s: State, read: u32, read_ty: blood.TyId, vt: blood.TyId, base: std.meta.Expr, at: blood.Site) -> Option<(u32, Vec<VStep>, u32)> fails { blood.Rejected, blood.Unsupported } {
++    let target = if s.b.g.types.nodes[blood.Ordinal.index(read_ty)] is .View {
++        MutVecTarget.ThroughView
++    } else {
++        coerce_vec_mut_target(env, s, read)
++    }
++    match target {
++        .Place { local, path } => {
++            let place = v_new(mut s, .Place { local, path: path.clone() }, vt, base)
++            assign_unsealed(env, s, place, base)?
++            .Some((local, path, place))
++        }
++        .ThroughView => fail reject(at, .CannotMutateImmutableBorrow, [.Word("this argument is behind a read-only `view`, so it cannot be sliced `mut`")])
++        .Invalid => .None
++    }
++}
++
++priv fn is_text_ty(types: blood.Types, t: blood.TyId) -> bool {
++    let i = blood.Ordinal.index(t)
++    i < types.nodes.len() && (types.nodes[i] is .Str || is_view_str_ty(types, t))
++}
++
+ priv fn byte_slice_with(env: Env, mut s: State, r: Request, base: std.meta.Expr, start: std.meta.Expr, end: std.meta.Expr, mut_arg: bool) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let expected = Mode.closed(mut s, r.ctx.elab)?
+     let open = slice_end_open(env, end)
+@@ -116,8 +134,12 @@ priv fn byte_slice_with(env: Env, mut s: State, r: Request, base: std.meta.Expr,
+         expr(env, mut s, child(r, base, lent))?
+     }
+     let read_ty = known_ty(mut s, read, site(base))?
++    let is_text = is_text_ty(s.b.g.types, read_ty)
++    if mut_arg && is_text && !v_is_dead(s, read) {
++        let _ = coerce_mut_slice_access(env, mut s, read, read_ty, read_ty, base, site(r.expr))?
++    }
+     let (op, b, out_ty, tail): (str, u32, blood.TyId, SliceEnd) = if expected is Option.Some(want) && is_view_str_ty(s.b.g.types, want)
+-        && (s.b.g.types.nodes[blood.Ordinal.index(read_ty)] is blood.TyNode.Str || is_view_str_ty(s.b.g.types, read_ty)) {
++        && is_text {
+         let sb = if s.b.g.types.nodes[blood.Ordinal.index(read_ty)] is blood.TyNode.Str {
+             let Option.Some(held) = coerce_spill_str(env, mut s, read, read_ty, base)? else { return v_dead(mut s, want, r.expr) }
+             held
+diff --git a/compiler/check/mut_place_tests.blood b/compiler/check/mut_place_tests.blood
+new file mode 100644
+index 00000000..21f53d5a
+--- /dev/null
++++ b/compiler/check/mut_place_tests.blood
+@@ -0,0 +1,238 @@
++/// Regression tests for rejecting control-flow, non-empty block, scoping, failure-handling, and
++/// `str`-slice expressions in `mut` call-argument and `mut` dot-receiver positions (#1982).
++namespace blood.check
++
++priv const MUT_PLACE_HEADER: str = """
++namespace std
++pub enum Option<T> { None, Some(T) }
++pub enum Result<T, E> { Ok(T), Err(E) }
++pub struct Vec<T> { pub items: buf<T>, pub len: u64 }
++pub fn Vec.new<T>() -> Vec<T> { Vec<T> { items: $$b: buf<T>, len: 0 } }
++pub fn Vec.push<T>(mut v: Vec<T>, move x: T) { let _ = x; v.len += 1 }
++pub trait Show { fn show(x: Self, mut out: str) }
++impl Show for u64 { fn show(x: u64, mut out: str) { let _ = x; let _ = out } }
++namespace std.mem
++pub service Arena {}
++namespace app
++pub struct Boom {}
++@derive(Copy) pub struct Counter { pub n: u64 }
++pub struct Holder { pub c: Counter, pub v: std.Vec<i64> }
++pub struct TextBox { pub s: str }
++pub struct OuterText { pub inner: view TextBox }
++pub service Tag { fn ping() -> u64 }
++pub layer Tag.Live: Tag { fn ping() -> u64 { 1 } }
++pub fn Counter.bump(mut c: Counter) { c.n += 1 }
++pub fn Counter.read(c: Counter) -> u64 { c.n }
++pub fn fill(mut into: std.Vec<i64>) { into.len += 1 }
++pub fn fill_u64(mut into: std.Vec<u64>) { into.len += 1 }
++pub fn bump(mut x: u64) { x += 1 }
++pub fn bump_counter(mut c: Counter) { c.n += 1 }
++pub fn bump_unit(mut u: ()) { let _ = u }
++pub fn bump_slice(mut xs: [u64]) { xs[0] = 1 }
++pub fn bump_str(mut s: str) { let _ = s }
++pub fn bump_view_str(mut s: view str) { let _ = s }
++pub fn bump_res(mut r: std.Result<u64, Boom>) { let _ = r }
++pub fn bump_gen<T>(mut x: T, y: T) -> u64 { let _ = x; let _ = y; 0 }
++pub fn may_num(ok: bool) -> u64 fails { Boom } { if ok { 1 } else { fail Boom {} } }
++pub fn may_counter(ok: bool) -> Counter fails { Boom } { if ok { Counter { n: 1 } } else { fail Boom {} } }
++pub fn may_slice(ok: bool, xs: [u64]) -> [u64] from { xs } fails { Boom } { if ok { xs } else { fail Boom {} } }
++pub fn touch() -> u64 { 0 }
++pub fn noop() {}
++pub fn std.slice.sort(mut xs: [u64]) { xs[0] = 1 }
++pub fn std.text.clear(mut s: str) { let _ = s }
++pub service Sink { fn put(mut x: u64) }
++namespace vault
++pub struct Secret { priv data: str, priv c: app.Counter }
++namespace app
++"""
++
++@derive(Copy)
++priv enum MutPlaceFixture { Program, Concurrency }
++
++priv fn mut_place_verdict(src: str, fixture: MutPlaceFixture = .Program) -> str {
++    try {
++        match fixture {
++            .Program => { let _ = ct_check_program_at("${MUT_PLACE_HEADER}\n${src}", "app.probe", "src/main.blood")? }
++            .Concurrency => { let _ = ct_check_cfg(src)? }
++        }
++        "ok"
++    } catch {
++        blood.Rejected { diags } => {
++            if diags.len() == 0 { "rejected_empty" } else { blood.code_name(diags[0].code) }
++        }
++        blood.Unsupported { feature, .. } => "unsupported:${blood.feature_name(feature)}"
++    }
++}
++
++priv fn mut_place_probe_verdict(src: str) -> str fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
++    blood.own.compile_probe_closed("${MUT_PLACE_HEADER}\n${src}", "app.probe")?.verdict
++}
++
++test "mut call arguments reject control-flow, non-empty block, scoping, and failure forms" {
++    let rejected: Vec<(str, str)> = [
++        ("if_vec", "pub fn probe(left: bool, mut a: std.Vec<i64>, mut b: std.Vec<i64>) { fill(mut if left { a } else { b }) }"),
++        ("match_vec", "pub fn probe(left: bool, mut a: std.Vec<i64>, mut b: std.Vec<i64>) { fill(mut match left { true => a, false => b }) }"),
++        ("if_scalar", "pub fn probe(left: bool, mut a: u64, mut b: u64) { bump(mut if left { a } else { b }) }"),
++        ("if_field", "pub fn probe(left: bool, mut a: Holder, mut b: Holder) { bump_counter(mut (if left { a } else { b }).c) }"),
++        ("match_field", "pub fn probe(left: bool, mut a: Holder, mut b: Holder) { bump(mut (match left { true => a, false => b }).c.n) }"),
++        ("loop_break", "pub fn probe(mut a: u64) { bump(mut loop { break a }) }"),
++        ("for_else", "pub fn probe(mut a: u64) { bump(mut for i in 0..2 { if i == 1 { break a } } else { a }) }"),
++        ("while_unit", "pub fn probe(c: bool) { bump_unit(mut while c { break }) }"),
++        ("coalesce", "pub fn probe(o: std.Option<u64>, mut a: u64) { bump(mut (o ?? a)) }"),
++        ("try_catch", "pub fn probe(ok: bool, mut a: u64) { bump(mut try { may_num(ok)? } catch { Boom {} => a }) }"),
++        ("try_result", "pub fn probe(ok: bool) { bump_res(mut try may_num(ok)) }"),
++        ("block_stmt", "pub fn probe(mut a: u64) { bump(mut { noop(); a }) }"),
++        ("block_stmt_unit", "pub fn probe() { bump_unit(mut { noop(); noop() }) }"),
++        ("block_destructure", "pub fn probe(mut a: u64) { bump(mut { let _ = touch(); a }) }"),
++        ("block_let", "pub fn probe(mut a: u64) { bump(mut { let x: u64 = 1; let _ = x; a }) }"),
++        ("block_defer", "pub fn probe(mut a: u64) { bump(mut { defer { noop() }; a }) }"),
++        ("fmt_str", "pub fn probe(x: u64) { bump_str(mut \"n=$$x\") }"),
++        ("vec_comp", "pub fn probe(n: u64) { fill_u64(mut [i for i in 0..n]) }"),
++        ("provide_stateless", "pub fn probe(mut a: u64) { bump(mut provide { Tag.Live } { a }) }"),
++        ("region_arena", "pub fn probe(mut a: u64) { bump(mut provide { std.mem.Arena } { a }) }"),
++        ("opt_prop", "pub fn probe(o: std.Option<u64>) -> std.Option<()> { bump(mut o?); .Some(()) }"),
++        ("opt_slice_prop", "pub fn probe(o: std.Option<[u64]>) -> std.Option<()> { bump_slice(mut o?); .Some(()) }"),
++        ("res_prop", "pub fn probe(r: std.Result<u64, Boom>) -> std.Result<(), Boom> { bump(mut r?); .Ok(()) }"),
++        ("fail_prop", "pub fn probe(ok: bool) fails { Boom } { bump(mut may_num(ok)?) }"),
++        ("fail_slice_prop", "pub fn probe(ok: bool, mut xs: [u64]) fails { Boom } { bump_slice(mut may_slice(ok, xs)?) }"),
++        ("opt_prop_field", "pub fn probe(o: std.Option<Counter>) -> std.Option<()> { bump(mut o?.n); .Some(()) }"),
++        ("if_slice_sub", "pub fn probe(c: bool, mut a: [u64], mut b: [u64]) { bump_slice(mut (if c { a } else { b })[0..1]) }"),
++        ("provide_slice_sub", "pub fn probe(mut a: [u64]) { bump_slice(mut (provide { Tag.Live } { a })[0..1]) }"),
++        ("str_slice", "pub fn probe(mut s: str) { bump_str(mut s[0..2]) }"),
++        ("str_slice_chain", "pub fn probe(mut s: str) { bump_str(mut s[0..3][0..1]) }"),
++        ("str_slice_as_view", "pub fn probe(mut s: str) { bump_view_str(mut s[0..2]) }"),
++        ("str_slice_gen", "pub fn probe(mut s: str, y: str) -> u64 { bump_gen(mut s[0..2], y) }"),
++        ("move_if", "pub fn probe(c: bool, mut a: u64, mut b: u64) { bump(mut (move (if c { a } else { b }))) }"),
++        ("move_if_field", "pub fn probe(c: bool, mut a: Counter, mut b: Counter) { bump(mut (move (if c { a } else { b })).n) }"),
++        ("move_str_slice", "pub fn probe(mut s: str) { bump_str(mut (move s[0..2])) }"),
++        ("move_view_str_slice", "pub fn probe(mut s: view str) { bump_view_str(mut (move s[0..2])) }"),
++        ("callback_mut", "pub fn probe(c: bool, mut a: u64, mut b: u64, cb: (mut u64) -> ()) { cb(mut if c { a } else { b }) }"),
++        ("service_mut", "pub fn probe(c: bool, mut a: u64, mut b: u64) needs { Sink } { Sink.put(mut if c { a } else { b }) }"),
++    ]
++    let failures: Vec<str> = []
++    for (name, src) in rejected {
++        let got = mut_place_verdict(src)
++        if got != "invalid_inout_argument" { failures.push("$name: got $got") }
++    }
++
++    // `with_timeout`, `scope`, `race`, and `all` via the concurrency fixture table.
++    let concurrency_cases: Vec<(str, str)> = [
++        ("with_timeout", "namespace t\npub fn f(d: std.time.Duration, x: u64, cb: (mut u64) -> ()) needs { std.tasks.Tasks } fails { std.tasks.Timeout } { cb(mut with_timeout(d) { a(x) }) }"),
++        ("with_timeout_dot", "namespace t\npub fn f(d: std.time.Duration, mut xs: buf<u64>) needs { std.tasks.Tasks } fails { std.tasks.Timeout } { (with_timeout(d) { xs }).swap(0, 1) }"),
++        ("scope", "namespace t\npub fn f(x: u64, cb: (mut u64) -> ()) needs { std.tasks.Tasks } { cb(mut scope { a(x) }) }"),
++        ("race", "namespace t\npub fn f(x: u64, cb: (mut u64) -> ()) needs { std.tasks.Tasks } { cb(mut race { a(x), b(x) }) }"),
++        ("all", "namespace t\npub fn f(x: u64, cb: (mut (u64, u64)) -> ()) needs { std.tasks.Tasks } { cb(mut all { a(x), b(x) }) }"),
++    ]
++    for (name, src) in concurrency_cases {
++        let got = mut_place_verdict(src, .Concurrency)
++        if got != "invalid_inout_argument" { failures.push("$name: got $got") }
++    }
++    assert std.text.join(failures, "; ") == ""
++}
++
++test "mut dot receivers reject non-place expressions while preserving bare blocks and ordering" {
++    let dot_rejected: Vec<(str, str)> = [
++        ("if_dot", "pub fn probe(c: bool, mut a: Counter, mut b: Counter) { (if c { a } else { b }).bump() }"),
++        ("match_dot", "pub fn probe(c: bool, mut a: Counter, mut b: Counter) { (match c { true => a, false => b }).bump() }"),
++        ("if_field_dot", "pub fn probe(c: bool, mut a: Holder, mut b: Holder) { (if c { a } else { b }).c.bump() }"),
++        ("block_stmt_dot", "pub fn probe(mut a: Counter) { ({ noop(); a }).bump() }"),
++        ("block_destructure_dot", "pub fn probe(mut a: Counter) { ({ let _ = touch(); a }).bump() }"),
++        ("provide_dot", "pub fn probe(mut a: Counter) { (provide { Tag.Live } { a }).bump() }"),
++        ("region_dot", "pub fn probe(mut a: Counter) { (provide { std.mem.Arena } { a }).bump() }"),
++        ("coalesce_dot", "pub fn probe(o: std.Option<Counter>, mut a: Counter) { (o ?? a).bump() }"),
++        ("try_catch_dot", "pub fn probe(ok: bool, mut a: Counter) { (try { may_counter(ok)? } catch { Boom {} => a }).bump() }"),
++        ("opt_prop_dot", "pub fn probe(o: std.Option<Counter>) -> std.Option<()> { o?.bump(); .Some(()) }"),
++        ("res_prop_dot", "pub fn probe(r: std.Result<Counter, Boom>) -> std.Result<(), Boom> { r?.bump(); .Ok(()) }"),
++        ("opt_slice_sort", "pub fn probe(o: std.Option<[u64]>) -> std.Option<()> { o?.sort(); .Some(()) }"),
++        ("if_index_dot", "pub fn probe(c: bool, mut a: [Counter; 2], mut b: [Counter; 2]) { (if c { a } else { b })[0].bump() }"),
++        ("str_slice_dot", "pub fn probe(mut s: str) { s[0..2].clear() }"),
++        // Dot receivers are checked in Synth before method lookup, so `view str` slices also fail
++        // `validate_dot_candidate` as `invalid_inout_argument` (like `view [T]` slice receivers).
++        ("view_str_slice_dot", "pub fn probe(mut s: view str) { s[0..2].clear() }"),
++    ]
++    let failures: Vec<str> = []
++    for (name, src) in dot_rejected {
++        let got = mut_place_probe_verdict(src)?
++        if got != "check:invalid_inout_argument" { failures.push("$name: got $got") }
++    }
++
++    // Eager and deferred trait-fallback `mut` receivers go through `call_arg_access` as well.
++    let trait_base = "namespace t\n@derive(Copy) pub struct Item { pub x: u64 }\npub trait Update { fn update(mut e: Self) }\nimpl Update for Item { fn update(mut e: Item) { e.x += 1 } }\npub service Tag { fn ping() -> u64 }\npub layer Tag.Live: Tag { fn ping() -> u64 { 1 } }\npub fn make_any<T>() -> T { $$v: T }\npub fn consume(e: Item) { let _ = e }\npub fn noop() {}\n"
++    let trait_cases: Vec<(str, str)> = [
++        ("trait_if", "pub fn probe(c: bool, mut a: Item, mut b: Item) { (if c { a } else { b }).update() }"),
++        ("trait_provide", "pub fn probe(mut a: Item) { (provide { Tag.Live } { a }).update() }"),
++        ("trait_deferred_block", "pub fn probe() { let x = make_any(); ({ noop(); x }).update(); consume(x) }"),
++    ]
++    for (name, src) in trait_cases {
++        let got = dtc_verdict("${trait_base}${src}", "update", [1])
++        if got != "invalid_inout_argument" { failures.push("$name: got $got") }
++    }
++
++    // Resolution erases empty-statement `{ a }` blocks to `a`; read-only dot calls and `str`
++    // elements of a slice stay accepted.
++    let accepted: Vec<(str, str)> = [
++        ("direct", "pub fn probe(mut a: u64) { bump(mut a) }"),
++        ("bare_block", "pub fn probe(mut a: u64) { bump(mut { a }) }"),
++        ("bare_block_slice", "pub fn probe(mut xs: [u64]) { bump_slice(mut { xs[0..1] }) }"),
++        ("bare_block_dot", "pub fn probe(mut a: Counter) { ({ a }).bump() }"),
++        ("read_dot_if", "pub fn probe(c: bool, a: Counter, b: Counter) -> u64 { (if c { a } else { b }).read() }"),
++        ("read_dot_opt", "pub fn probe(o: std.Option<Counter>) -> std.Option<u64> { .Some(o?.read()) }"),
++        ("str_elem", "pub fn probe(mut xs: [str]) { bump_str(mut xs[0]) }"),
++    ]
++    for (name, src) in accepted {
++        let got = mut_place_probe_verdict(src)?
++        if got != "accepted" { failures.push("$name: got $got") }
++    }
++
++    // Diagnostic ordering: immutable borrow, `view` provenance, sealed field, slice bounds, type
++    // mismatch, and untyped literal still win ahead of `invalid_inout_argument`.
++    let ordered: Vec<(str, str, str)> = [
++        ("ro_bare_block", "pub fn probe(a: u64) { bump(mut { a }) }", "cannot_mutate_immutable_borrow"),
++        ("ro_str_slice", "pub fn probe(s: str) { bump_str(mut s[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("view_str_slice", "pub fn probe(mut s: view str) { bump_view_str(mut s[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("view_str_slice_to_str", "pub fn probe(mut s: view str) { bump_str(mut s[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("view_str_slice_chain", "pub fn probe(mut s: view str) { bump_str(mut s[0..3][0..1]) }", "cannot_mutate_immutable_borrow"),
++        ("view_box_str_slice", "pub fn probe(mut b: view TextBox) { bump_str(mut b.s[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("view_field_str_slice", "pub fn probe(mut o: OuterText) { bump_str(mut o.inner.s[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("move_view_str_base", "pub fn probe(mut s: view str) { bump_str(mut (move s)[0..2]) }", "cannot_mutate_immutable_borrow"),
++        ("sealed_str_slice", "pub fn probe(mut s: vault.Secret) { bump_str(mut s.data[0..1]) }", "sealed_field_write"),
++        ("str_slice_bad_bound", "pub fn probe(mut s: str) { bump_str(mut s[\"x\"..2]) }", "invalid_index_type"),
++        ("str_slice_wrong_type", "pub fn probe(mut s: str) { bump(mut s[0..2]) }", "type_mismatch"),
++        ("if_str_slice_wrong_type", "pub fn probe(c: bool, mut a: str, mut b: str) { bump(mut (if c { a } else { b })[0..2]) }", "type_mismatch"),
++        ("provide_slice_wrong_type", "pub fn probe(mut a: [u64]) { bump(mut (provide { Tag.Live } { a })[0..1]) }", "type_mismatch"),
++        ("type_mismatch", "pub fn probe(c: bool, mut a: str, mut b: str) { bump(mut if c { a } else { b }) }", "type_mismatch"),
++        ("untyped_lit", "pub fn probe(c: bool, n: u64) -> u64 { bump_gen(mut if c { 1 } else { 2 }, n) }", "untyped_literal"),
++    ]
++    for (name, src, want) in ordered {
++        let got = mut_place_verdict(src)
++        if got != want { failures.push("$name: got $got want $want") }
++    }
++
++    // Same-package, different-namespace `priv` fields are readable (control), so `assign_unsealed`
++    // must still beat `invalid_inout_argument` on both `mut` `str` slices and `provide` dot calls.
++    let pkg = cs_no_caps_pkg()
++    let world = cs_world(
++        "app",
++        "namespace app\n@derive(Copy) pub struct Counter { pub n: u64 }\npub fn Counter.bump(mut c: Counter) { c.n += 1 }\npub fn bump_str(mut s: str) { let _ = s }\npub service Tag { fn ping() -> u64 }\npub layer Tag.Live: Tag { fn ping() -> u64 { 1 } }\n",
++        "src/app.blood",
++    )?
++    cs_world_add(
++        mut world,
++        "vault",
++        "namespace vault\npub struct Secret { priv data: str, priv c: app.Counter }\n",
++        "src/vault.blood",
++    )?
++    let row_pkgs = Vec.filled(world.env.sig_count(), pkg.id)
++    let same_pkg: Vec<(str, str, str)> = [
++        ("read_control", "pub fn probe(s: vault.Secret) -> u64 { let _ = s.data; s.c.n }", "ok"),
++        ("same_pkg_str_slice", "pub fn probe(mut s: vault.Secret) { bump_str(mut s.data[0..1]) }", "rej:sealed_field_write:data"),
++        ("same_pkg_str_slice_chain", "pub fn probe(mut s: vault.Secret) { bump_str(mut s.data[0..2][0..1]) }", "rej:sealed_field_write:data"),
++        ("same_pkg_view_str_slice", "pub fn probe(mut s: view vault.Secret) { bump_str(mut s.data[0..1]) }", "rej:cannot_mutate_immutable_borrow:this argument is behind a read-only `view`, so it cannot be sliced `mut`"),
++        ("same_pkg_provide_dot", "pub fn probe(mut s: vault.Secret) { (provide { Tag.Live } { s }).c.bump() }", "rej:sealed_field_write:c"),
++    ]
++    for (name, src, want) in same_pkg {
++        let got = cs_status_pkg(world, "namespace app\n${src}", "src/main.blood", "app.probe", pkg, row_pkgs)
++        if got != want { failures.push("$name: got $got want $want") }
++    }
++    assert std.text.join(failures, "; ") == ""
++}
+diff --git a/compiler/diag/render/hints.blood b/compiler/diag/render/hints.blood
+index e25543d8..de5e938d 100644
+--- a/compiler/diag/render/hints.blood
++++ b/compiler/diag/render/hints.blood
+@@ -276,7 +276,7 @@ pub fn diag_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str {
+             } else { "" }
+         }
+         blood.Code.InvalidInoutArgument =>
+-            "bind the expression into a local first (`let tmp = ...`), then pass `mut tmp` at the call site"
++            "pass a mutable variable, field, or element directly; for `if`, `match`, or other control flow, move the call into each branch so writes are not lost on a copy (bind a fresh value to a local only when you intend to mutate that new value)"
+         blood.Code.LinearNotConsumed => {
+             let c = blood.drive_core.decode_access_cause(d)
+             if c.local is Option.Some(l) && raw_local_name(l, names.pres) is Option.Some(lname) {
+diff --git a/compiler/diag/render_tests.blood b/compiler/diag/render_tests.blood
+index 6af746f7..fce55fcc 100644
+--- a/compiler/diag/render_tests.blood
++++ b/compiler/diag/render_tests.blood
+@@ -1181,7 +1181,8 @@ test "render hint: top 4 recurring diagnostics emit concrete actionable hints" {
+     assert mp_h.contains("a service") && mp_h.contains("needs { ... }") && mp_h.contains("provide {")
+     assert !mp_h.contains("`S`") && !mp_h.contains("needs { S }") && !mp_h.contains("provide { S = MyLayer }")
+     let inout_d = blood.Diag { code: blood.Code.InvalidInoutArgument, site: blood.Site.Whole, args: [] }
+-    assert diag_hint_pres(inout_d, Option.None).contains("`mut tmp`")
++    let inout_h = diag_hint_pres(inout_d, .None)
++    assert inout_h.contains("move the call into each branch") && !inout_h.contains("`let tmp = ...`")
+     let mrp_pres = blood.Presentation { name: "app.steal", docs: "", locals: ["cfg"], slots: [] }
+     let mrp = blood.Diag { code: blood.Code.MovedReadParam, site: blood.Site.Whole, args: [blood.DiagArg.Num { n: 0 }] }
+     assert diag_hint_pres(mrp, Option.Some { value: mrp_pres.clone() }).contains("`move cfg: T`")
+diff --git a/compiler/emit/native_dev_tests.blood b/compiler/emit/native_dev_tests.blood
+index 5846478b..2e6f4d22 100644
+--- a/compiler/emit/native_dev_tests.blood
++++ b/compiler/emit/native_dev_tests.blood
+@@ -163,7 +163,8 @@ priv fn nd_branch_symbols(bytes: [u8], file: binfmt.Mach64File) -> Vec<str> {
+ }
+ 
+ test "arm64: an arm64 unit calling an external provider callee branches to its name, not an unbound label" {
+-    let img = dev_unit_image(mut nd_ext_unit()?)?
++    let u = nd_ext_unit()?
++    let img = dev_unit_image(mut u)?
+     assert img.target is compiler.ObjTarget.Aarch64
+     let bytes = compiler.macho64_object_bytes(img)?
+     let Option.Some(file) = binfmt.parse_macho64(bytes.view_of()) else { assert false; return }
+@@ -268,7 +269,8 @@ test "arm64: step charging needs a consistent plan and target pruning uses the s
+     pruned.function.blocks[0].insts.push(nd_inst(compiler.BirOp.TargetOs { dst: 0 }))
+     assert !nd_unit_gap(mut pruned)
+     // The same unit with none of the three still lowers.
+-    assert !nd_unit_gap(mut nd_ext_unit()?)
++    let plain = nd_ext_unit()?
++    assert !nd_unit_gap(mut plain)
+ }
+ 
+ test "one uncaptured closure uses a Darwin tail entry but a Linux provider adapter" {
+-- 
+2.52.0.windows.1
+

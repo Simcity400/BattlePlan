@@ -1,5 +1,5 @@
 run ten.bin
-map of 10 bytes: 4 at 8 = 0, 8 at 100 = 0, 4 at 0 = 67305985
+map of 10 bytes: 4 at 0 = 67305985
 read_into past the end, answer dropped: 9 9
 read_slice past the end: 0
 copy_from 5 into 3, answer dropped: 3
@@ -7,3 +7,7 @@ truncate 2 to 9: 2
 drop_front 7 of 2: 0
 price: 2, high byte kept by u32.to_u8: 44, i64 to u64: 18446744073709551615, f64 to u8: 255
 exit 0
+run ten.bin read_le_overlap
+exit 101
+run ten.bin read_le_past
+exit 101

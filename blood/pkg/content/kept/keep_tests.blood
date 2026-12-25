@@ -1,0 +1,84 @@
+/// What is kept comes back as it was, and what is cut or bent is refused, never a stop.
+namespace content.kept
+
+@derive(Copy, Eq, Keep)
+priv enum Way { Up, Down, By { less: i32 }, To(i32, f32) }
+@derive(Eq, Keep)
+priv struct Leaf { name: Vec<u8>, place: [i32; 2], colours: [f32; 4], ways: [Way; 2], held: Option<Box<Tree>> }
+@derive(Eq, Keep)
+priv enum What { Nothing, Leaf(Box<Leaf>), Text(str) }
+@derive(Eq, Keep)
+priv struct Tree { what: What, below: Vec<Tree>, slots: [i32; 12], bits: [u32; 8] }
+@derive(Eq, Keep)
+priv struct Whole {
+    trees: Vec<(str, Tree)>
+    by_name: std.BTreeMap<Vec<u8>, u64>
+    names: std.BTreeSet<Vec<u8>>
+    first_come: Map<str, (u32, i64, bool)>
+    said: Result<[i32; 3], str>
+    exact: Vec<f64>
+    short: u16
+}
+
+fn tree(name: str, move below: Vec<Tree>) -> Tree {
+    let held: Option<Box<Tree>> = if below.is_empty() { .None } else { .Some(Box.new(Tree { what: .Nothing, below: [], slots: [std.i32.MIN; 12], bits: [std.u32.MAX; 8] })) }
+    Tree { what: .Leaf(Box.new(Leaf { name: std.bytes.of_str(name), place: [-1, 128], colours: [0.5, -0.0, std.f32.MAX, 1.0], ways: [.By { less: -7 }, .To(300, 0.25)], held })), below, slots: [0, -1, 1, -64, 64, 63, -65, 8191, 8192, std.i32.MAX, std.i32.MIN, 5], bits: [0, 1, 127, 128, 16383, 16384, 1 << 31, std.u32.MAX] }
+}
+fn whole() -> Whole {
+    let own = Whole { trees: [("a", tree("a", [tree("a.a", []), Tree { what: .Text("Łódź"), below: [], slots: [3; 12], bits: [0; 8] }])), ("", tree("", []))], by_name: std.BTreeMap.new(), names: std.BTreeSet.new(), first_come: Map.new(), said: .Ok([1, -2, 3]), exact: [0.1, -1.0e300], short: std.u16.MAX }
+    for (at, name) in [(0u64, "one"), (std.u64.MAX, "two"), (1u64 << 63, "")] {
+        own.by_name.insert(std.bytes.of_str(name), at)
+        let _ = own.names.insert(std.bytes.of_str(name))
+        own.first_come.insert(name.clone(), (at.to_u32(), if at == 0 { std.i64.MIN } else { std.i64.MAX }, at == 0))
+    }
+    own
+}
+
+test "a kept value comes back as it was, and one that is cut anywhere is refused" {
+    let own = whole()
+    let file = kept_bytes(own)
+    let back: Whole = kept_value(file)?
+    assert back == own && back.trees[0].1.below.len() == 2 && back.trees[0].1.what is .Leaf(_)
+    // The order in which entries came belongs to a map.
+    let order: Vec<str> = []
+    back.first_come.for_each { name, _ => order.push(name.clone()) }
+    assert order == ["one", "two", ""]
+    assert kept_bytes(back) == file
+    for end in HEAD..file.len() {
+        let cut: Result<Whole, std.Malformed> = try kept_value(file[..end])
+        assert cut is .Err(_)
+    }
+    let longer = file.clone()
+    longer.push(0)
+    let more: Result<Whole, std.Malformed> = try kept_value(longer)
+    assert more is .Err(_)
+    // Any other byte gives another value or none, and never ends the program.
+    for at in HEAD..file.len() {
+        let bent = file.clone()
+        bent[at] = bent[at] ^ 0xff
+        let other: Result<Whole, std.Malformed> = try kept_value(bent)
+        assert !(other is .Ok(read) && read == own)
+    }
+}
+
+test "a kept file counts only with its own key and whole" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-file")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("piece.bin")?
+        let (key, other) = ([7u8; 32], [8u8; 32])
+        assert read(path, key) is .None
+        write(path, key, kept_bytes("what is kept"))?
+        let bytes = read(path, key) ?? []
+        let text: str = kept_value(bytes)?
+        assert text == "what is kept" && read(path, other) is .None
+        for at in 0..bytes.len() {
+            let bent = bytes.clone()
+            bent[at] = bent[at] ^ 1
+            std.sys.Fs.write(path, bent)?
+            assert read(path, key) is .None
+        }
+        std.sys.Fs.write(path, bytes[..bytes.len() - 1].to_vec())?
+        assert read(path, key) is .None
+    }
+}

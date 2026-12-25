@@ -4,13 +4,13 @@ namespace collector.hook
 /// `jmp` or `call` with a 32-bit distance.
 priv const PATCH_BYTES: u64 = 5
 
-/// `jmp [rip+0]` with the target behind it: reaches any address and changes no register.
+/// Indirect jump through the instruction pointer with the target behind it: reaches any address and changes no register.
 priv fn push_jump(mut code: std.bytes.Bytes, target: u64) {
     code.push_bytes([0xff, 0x25, 0, 0, 0, 0])
     code.push_u64_le(target)
 }
 
-/// `call [rip+2]`, then a jump over the target behind it.
+/// Indirect call through the instruction pointer, then a short jump over the target behind it.
 priv fn push_call(mut code: std.bytes.Bytes, target: u64) {
     code.push_bytes([0xff, 0x15, 2, 0, 0, 0, 0xeb, 8])
     code.push_u64_le(target)

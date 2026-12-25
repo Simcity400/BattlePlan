@@ -1,0 +1,79 @@
+unit = "Q5"
+folders = ["pkg/publish", "pkg/publish/live", "pkg/publish/session", "pkg/publish/names", "pkg/publish/inspect", "pkg/publish/encode", "pkg/recorder/tools"]
+places = "TREE is a worktree of the Rust app at the reference commit, BIN gets the programs. The scenarios run on Windows itself beside the programs and r3.exe (parity_r3.main): under Wine 9 the Rust recorder can't delete a journal's segments"
+rust = ["python blood/parity/Q5/reference.py TREE BIN"]
+build = "python tools/blood.py build parity_q5.main -o BIN/q5.exe; python tools/blood.py build parity_q1.main -o BIN/q1.exe"
+blood = ["python rooms.py make main7 fixture8 loads captures stopped", "python rooms.py SCENARIO:o,ro,or ..", "python rooms.py cuts:fixture8:12:1", "python rooms.py full:fixture8:1", "python dev.py main7 fixture8 open loads"]
+inputs = "Journals and game facts that session.rs makes with the app's own FrameWriter and JournalWriter out of the hours of main7 (49) and fixture8 (up to 150), with the commands, witnesses and gaps that were recorded beside them; loads are made up by playing hours again on a branch of their own. The Rust side then calls replay_io itself: Live, finalize_session_ahead, Admissions, save_waiting, discards, inspect"
+cost = """On Windows, processor time of the whole process, both in turn, three rounds, --final: journal-encode of a finished journal.
+                                   ours                 Rust                 ours : Rust, round by round
+fixture8, 120 hours                1.88 2.02 1.97 s     1.98 2.52 2.20 s     0.95 0.80 0.90
+main7, 49 hours                    0.28 0.27 0.20 s     0.28 0.30 0.30 s     1.00 0.90 0.67
+the finished recording once more   0.02 to 0.03 s       0.00 to 0.03 s
+An hour of fixture8, by the clock: the store 2.08 ms against 3.09, writers of derived tables 0.85 against 3.81, writing with the last
+compaction 10.97 against 8.42. Not ten times: two thirds are zstd and the compaction, whose bytes are the format's. Nobody waits for it.
+Not timed: taking up a recording in the middle of a run."""
+
+[[case]]
+kind = "text"
+part = "sessions"
+what = "scenarios of rooms.py: programs that come one after the other and are killed after any record; everything saved at once; hours that wait, are saved, taken back or discarded, now or by the next program; loads that are asked about, admitted and refused; three captures; a collector that never ended; an end that is broken off. After every step what is undecided, unsaved and written, the names and every refusal; at the end every file of the session and what the recording says beside its cells"
+
+[[case]]
+kind = "digests"
+part = "recordings"
+what = "every cell of the recordings that these scenarios left: all ours, and Rust's and our programs in turn, whoever began (`ro`, `or`)"
+
+[[case]]
+kind = "bytes"
+part = "sections"
+what = "with Rust's grouping of columns (Compactions.of with .ByTable, a throwaway build): main7, every section byte for byte, 4,396 sections of 12,146,969 bytes; the file is 30 bytes longer, which is the section recorder.ours"
+
+[[case]]
+kind = "digests"
+part = "border"
+what = "rooms.py border:o,ro: one run of 1,500 hours of long8, whose journal Rust's writers made; programs that are killed around the ends of its segments (hours 720 and 1,440) and go on"
+
+[[case]]
+kind = "text"
+part = "whose"
+what = "rooms.py killed:o,or,ro: a recording is ours only when our recorder wrote every hour of its last run, whoever began and whoever ended it"
+
+[[case]]
+kind = "digests"
+part = "cuts"
+what = "recordings cut off anywhere behind a commit of either app, taken up by both and ended. A draw in which a compaction wrote over the end is not counted: a cut there is the unit test `a power cut at any write of a compaction leaves every hour that was committed`"
+
+[[case]]
+kind = "digests"
+part = "full disk"
+what = "on Linux, ours alone: ten times no file may grow beyond a limit. The failure is told, the journal stays, and with room again the recording has every cell that it has without the limit"
+
+[[case]]
+kind = "text"
+part = "dev"
+what = "dev.py: `dev finalize` twice and `dev inspect` of battleplan-recorder.exe and of ours, four sessions; each program with a LOCALAPPDATA of its own"
+
+[[allowed]]
+what = "Compactions group the columns of a section by who reads them (R4's rule), Rust by table. The recordings of these short sessions are 2 to 3 percent longer. Every cell is the same"
+approved = true
+
+[[allowed]]
+what = "One section more, recorder.ours, written at each commit, says how far our recorder wrote the last run (R6)"
+approved = true
+
+[[allowed]]
+what = "A capture that ends between the beginning of a run and its first hour is told as cut off behind the last hour of the run before. Rust says nothing of the stop there"
+approved = true
+
+[[allowed]]
+what = "`dev finalize` adds our findings: one revision and the tables finding.* more"
+approved = true
+
+[[allowed]]
+what = "When no game folder is known, the reason why TemperatureContent is not worked out names another layer: `game files of vanilla are not installed` where Rust says `game files of tweakergui_assets at map/default.map are not installed`. A recorder that runs beside the game knows the folder"
+approved = true
+
+[[allowed]]
+what = "completed.json names recordings by their plain path; Rust's have \\\\?\\ in front"
+approved = true

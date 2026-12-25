@@ -37,6 +37,10 @@ pub struct CardAsk {
     pub timed: bool = false
     /// Whether the driver gets finished SPIR-V as it is, where it can. Without that the library reads it and writes it anew.
     pub own_spirv: bool = true
+    /// Whether all is made, recorded and finished as on any card, and what is sent is dropped: for times on a machine without a card,
+    /// where a processor would else draw the picture inside the time that passes. `Card.done` says yes at once, `Card.wait` comes
+    /// back at once, and reading anything back fails. It still takes some card to make things on; the one that a processor plays will do.
+    pub is_unsent: bool = false
 }
 
 priv fn backends_named(list: str) -> u64 {
@@ -105,8 +109,8 @@ priv fn Power.rank(power: Power, kind: CardKind) -> u32 {
     }
 }
 
-/// The words the Rust app says these in.
-priv fn CardKind.word(kind: CardKind) -> str {
+/// The words the Rust app says these in: "DiscreteGpu", "Vulkan".
+pub fn CardKind.word(kind: CardKind) -> str {
     match kind {
         .Other => "Other"
         .Integrated => "IntegratedGpu"
@@ -116,7 +120,7 @@ priv fn CardKind.word(kind: CardKind) -> str {
     }
 }
 
-priv fn Backend.word(backend: Backend) -> str {
+pub fn Backend.word(backend: Backend) -> str {
     match backend {
         .Vulkan => "Vulkan"
         .Dx12 => "Dx12"

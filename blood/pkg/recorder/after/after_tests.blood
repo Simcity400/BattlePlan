@@ -1,0 +1,405 @@
+namespace recorder.after
+
+priv const FIRST: i32 = 60_000
+priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+/// How a made recording ends.
+@derive(Copy, Eq)
+priv enum End { Saved, Unsaved, UnderWay }
+
+/// What a recorder leaves for the next one.
+priv fn state(is_saved: bool) -> Vec<u8> {
+    let own = record.session.RecorderState.outside(std.bytes.of_str("0123abcd-0123-4567-89ab-0123456789ab"))
+    own.saved = if is_saved { .Now } else { .Never }
+    own.encode()
+}
+
+/// Writes a recording of one run, whose numbers nobody can pack. `is_ours`: with the mark of our recorder.
+priv fn write_recording(path: str, hours: i32, end: End, is_ours: bool) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) catch { error => fail .File(error) }
+    let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
+    defer writer.close()
+    writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+    if is_ours { writer.file.put_named(record.session.OURS_NAME, record.session.ours_section(0, FIRST + hours - 1))? }
+    let declared = record.write.table_of(.Recorded(900), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Bytes, 1)])
+    let .State(place) = writer.file.declare(0, declared)? else { return }
+    let at = place.to_u64()
+    let dice: u64 = 1
+    for hour in FIRST..FIRST + hours {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+        let row = writer.file.runs[0].states[at].born(record.file.Key { high: 0, low: (hour % 50).to_u64() })?
+        writer.file.runs[0].states[at].set(row, 0, .Number(dice.to_i64()))?
+        writer.file.runs[0].states[at].set(row, 1, .Bytes(std.bytes.of_str("hour $hour")))?
+        writer.file.end_hour(0, hour)?
+    }
+    if end == .UnderWay { return writer.file.commit()? }
+    writer.finish_run(state(end == .Saved))?
+}
+
+test "the recorder writes about a recording what the Rust app writes" {
+    let sizes = Sizes { before: 282_352_408, after: 270_011_223 }
+    assert Outcome.line(.Treated(sizes), "C:/x.battleplan") == .Some("C:/x.battleplan packed tighter: 282352408 to 270011223 bytes")
+    assert Outcome.line(.Failed("the disk is full"), "x") == .Some("x was left as it was: the disk is full")
+    for silent in [Outcome.Already, Outcome.Stopped, Outcome.Left(.NotOurs), Outcome.Left(.ReadOnly)] { assert silent.line("x") == .None }
+    assert std.json.encode(Outcome.Treated(Sizes { before: 2, after: 1 })) == "{\"treated\":{\"before\":2,\"after\":1}}"
+    assert std.json.encode(Outcome.Left(.StillRecorded)) == "{\"left\":\"stillRecorded\"}" && std.json.encode(Outcome.Already) == "\"already\""
+}
+
+test "the unfinished file lies beside the recording" {
+    assert unfinished_path("C:\\a.b\\Spain 1936.battleplan") == "C:\\a.b\\Spain 1936.tighten.tmp"
+    assert unfinished_path("/a.b/c") == "/a.b/c.tighten.tmp"
+}
+
+test "a recording may be 15 hundredths larger and no more" {
+    let treated = record.write.Treated { before: 9_000, after: 11_500, plain: 10_000, kappa: 0, states: 0, found: 0, left_out: 0, is_laid_out: true }
+    assert !is_too_large(treated)
+    treated.after = 11_501
+    assert is_too_large(treated)
+}
+
+test "the looks take their six numbers from the game's defines" {
+    let wanted = look_definitions()
+    assert wanted.len() == 6 && wanted[5] is .Define(last) && last.name == "LAND_COMBAT_ORG_DICE_SIZE" && last.form == .Int32
+    let known = derived.kit.Definitions.absent("the game is gone")
+    let number: i64 = 0
+    for one in wanted {
+        assert (try rules_in(known)) is .Err(NoRules { why }) && why == "the game is gone"
+        number += 1
+        if one is .Define(define) { known.note_define(define, .Ok(number)) }
+    }
+    assert rules_in(known)? == record.looks.Rules { supply_very_low: 1, supply_low: 2, supply_show: 3, avoid_with_defence: 4, avoid_without_defence: 5, organisation_die: 6 }
+}
+
+/// What `rules_of` says of a recording that does not carry the files of a game.
+priv fn no_rules(path: str) -> str needs { content.Reading, lua.Native } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let read = try rules_of(on, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
+    if read is .Err(NoRules { why }) { why.clone() } else { "" }
+}
+
+test "a recording without the game's files gets no looks and says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a")
+        write_recording(path, 40, .Saved, false)?
+        assert no_rules(path)? == "the recording carries no game facts"
+        for (format, why) in [(2u32, "the recording's game facts are in format 2, which this build does not read"), (1, "the recording names no session")] {
+            let container = record.file.Container.open(path, .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            writer.put_facts(FACTS, format, b"no pack")?
+            writer.commit()?
+            assert no_rules(path)? == why
+        }
+    }
+}
+
+test "the pass asks for the game's numbers only for a recording that it would touch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        for (name, end, is_ours, is_wanted) in [("ours", End.Saved, true, true), ("other", End.Saved, false, false), ("going", End.UnderWay, true, false)] {
+            let path = std.path.join(folder.path(), name)
+            write_recording(path, 40, end, is_ours)?
+            assert is_for_the_pass(path, mut unpacker) == is_wanted
+            // None of them carries the files of a game.
+            assert rules_for(path, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }) == .None
+        }
+        assert !is_for_the_pass(std.path.join(folder.path(), "nowhere"), mut unpacker)
+    }
+}
+
+test "what a run lacks is worked out once it has ended" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_recording("a", 200, .Saved, false)?
+        write_recording("b", 200, .UnderWay, false)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        assert wants_rules(on)
+        let stop = record.write.Stop.new()
+        let worked = work_out(on, .Some(RULES), stop)?
+        assert worked.tables.len() == facts.all.FINDINGS.len() && worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(0)
+        assert work_out(on, .None, stop)?.looks.is_empty()
+        // What had no room is no reason to begin again, unless its version is another one now.
+        let left_out: Vec<record.write.LeftOut> = [record.write.LeftOut { run: table.run, name: table.name.clone(), version: table.version } for table in worked.tables]
+        let bare = work_out(on, .None, stop)?
+        assert !bare.has_more_than(left_out) && bare.has_more_than([]) && worked.has_more_than(left_out)
+        left_out[0].version += 1
+        assert bare.has_more_than(left_out)
+        let added = worked.added()
+        assert added.found.len() == facts.all.FINDINGS.len() && added.named.len() == 1 && !added.saves
+        let going = record.file.Recording.open_runs("b", .Today, mut unpacker)?
+        defer going.close()
+        assert work_out(going, .Some(RULES), stop)?.is_empty() && !wants_rules(going)
+        stop.ask()
+        assert (try work_out(on, .Some(RULES), stop)) is .Err(.Stopped)
+    }
+}
+
+test "the pass lays a recording of ours out once, and then there is nothing to do" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_recording(path, 3_000, .Saved, true)?
+        let day = std.time.Timestamp { ns: 1_700_000_000_000_000_000 }
+        std.sys.Fs.set_times(path, .At { value: day }, .At { value: day })?
+        let whole = std.sys.Fs.read(path)?
+        let (stop, never) = (record.write.Stop.new(), record.write.Stop.new())
+        stop.ask()
+        assert treat(path, .Some(RULES), stop) == .Stopped && std.sys.Fs.read(path)? == whole
+        // One that broke off left something behind.
+        std.sys.Fs.write(unfinished_path(path), whole.clone())?
+        let outcome = treat(path, .Some(RULES), never)
+        let after = std.sys.Fs.read(path)?
+        assert outcome == .Treated(Sizes { before: whole.len(), after: after.len() }) && after != whole
+        assert std.sys.Fs.stat(path)?.modified == day && !std.sys.Fs.exists(unfinished_path(path))?
+        assert treat(path, .Some(RULES), never) == .Already && treat(path, .None, never) == .Already
+        assert std.sys.Fs.read(path)? == after
+        {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            assert !wants_rules(on)
+        }
+        // So short that not every finding has room.
+        let short = std.path.join(folder.path(), "short.battleplan")
+        write_recording(short, 60, .Saved, true)?
+        assert treat(short, .None, never) is .Treated(_)
+        assert treat(short, .None, never) == .Already
+    }
+}
+
+/// Changes one bit of the newest root of a recording that has two.
+priv fn damage(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.file.Refused, std.sys.IoError } {
+    {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let writer = record.write.Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, record.write.LIVE_RULES)?
+        defer writer.close()
+        writer.put_named("somebody.else", b"mine")?
+        writer.commit()?
+    }
+    let container = record.file.Container.open(path, .Today)?
+    let place = container.length - container.root_bytes
+    container.close()
+    let bytes = std.sys.Fs.read(path)?
+    bytes[place] = bytes[place] ^ 1
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "the pass leaves alone what is not ours, not finished, damaged, empty or not to be written" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let never = record.write.Stop.new()
+        let cases = [("other", End.Saved, false, Reason.NotOurs), ("unsaved", End.Unsaved, true, Reason.StillRecorded), ("going", End.UnderWay, true, Reason.StillRecorded)]
+        for (name, end, is_ours, reason) in cases {
+            let path = std.path.join(folder.path(), name)
+            write_recording(path, 40, end, is_ours)?
+            let whole = std.sys.Fs.read(path)?
+            assert treat(path, .Some(RULES), never) == .Left(reason) && std.sys.Fs.read(path)? == whole
+        }
+        let path = std.path.join(folder.path(), "held")
+        write_recording(path, 40, .Saved, true)?
+        {
+            let whole = std.sys.Fs.read(path)?
+            let held = sys.opened.write_alone(path, .Existing)?
+            defer std.sys.Fs.close_quiet(move held)
+            // Linux can't tell of a writer before somebody else wants to be one.
+            let told = treat(path, .None, never)
+            assert told == .Left(.StillRecorded) || (!(std.os.target() is .Windows) && told is .Failed(_))
+            assert std.sys.Fs.read(path)? == whole && !std.sys.Fs.exists(unfinished_path(path))?
+        }
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, 292)?
+        let protected = treat(path, .None, never)
+        std.sys.set_file_mode(file, 420)?
+        assert protected == .Left(.ReadOnly)
+        damage(path)?
+        assert treat(path, .None, never) == .Left(.Damaged)
+        let empty = std.path.join(folder.path(), "empty")
+        {
+            let writer = record.write.Writer.create(std.sys.Fs.open(empty, .ReadWriteCreateNew)?, record.write.LIVE_RULES)?
+            defer writer.close()
+            writer.commit()?
+        }
+        assert treat(empty, .None, never) == .Left(.Empty)
+        assert treat(std.path.join(folder.path(), "nowhere"), .None, never) is .Failed(_)
+    }
+}
+
+test "a recording that somebody changed meanwhile is not replaced" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, moved) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "b"))
+        write_recording(path, 40, .Saved, true)?
+        let whole = std.sys.Fs.read(path)?
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let old = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move old)
+        let was = std.sys.Fs.stat_fd(old)?
+        let same = std.sys.Fs.open(path, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move same)
+        assert is_unchanged(container, old, was, same)
+        // Hours were added, then taken away again.
+        let _ = std.sys.Fs.write_at(same, whole.len(), b"more")?
+        assert !is_unchanged(container, old, was, same)
+        std.sys.Fs.truncate(same, whole.len())?
+        assert is_unchanged(container, old, was, same)
+        // The end of the revision that was read is another one.
+        let _ = std.sys.Fs.write_at(same, whole.len() - 1, [whole[whole.len() - 1] ^ 1])?
+        assert !is_unchanged(container, old, was, same)
+        let _ = std.sys.Fs.write_at(same, whole.len() - 1, [whole[whole.len() - 1]])?
+        // Another file with the same bytes has the name.
+        std.sys.Fs.rename(path, moved)?
+        std.sys.Fs.write(path, whole.clone())?
+        let other = std.sys.Fs.open(path, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move other)
+        assert !is_unchanged(container, old, was, other) && is_unchanged(container, old, was, same)
+    }
+}
+
+priv fn proof(on: record.file.Recording, worked: WorkedOut, left_out: u64, into: str) -> str needs { Working } {
+    let told = try prove(on, worked, .Some(RULES), left_out, into, record.write.Stop.new())
+    match told {
+        .Ok(compared) => "${compared.findings} of ${compared.hours} hours"
+        .Err(why) => why.text()
+    }
+}
+
+test "a finding or a look that comes out otherwise the second time is noticed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, into) = (std.path.join(folder.path(), "a"), std.path.join(folder.path(), "b"))
+        write_recording(path, 3_000, .Saved, true)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+        defer on.close()
+        let worked = work_out(on, .Some(RULES), record.write.Stop.new())?
+        let old = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move old)
+        let begun = try begin_file(path, old)
+        assert begun is .Err(.Misused { .. })
+        if move begun is .Ok(file) { std.sys.Fs.close_quiet(move file) }
+        assert std.sys.Fs.read(path)?.len() > 0
+        let file = begin_file(into, old)?
+        let treated = record.write.treat(on.container, move file, worked.tables, worked.looks, [], record.write.SHARES, record.write.Stop.new())?
+        assert treated.left_out == 0 && proof(on, worked, 0, into) == "${facts.all.FINDINGS.len()} of 3000 hours"
+        let name = worked.tables[0].name.clone()
+        worked.tables[0].version += 1
+        assert proof(on, worked, 0, into) == "the tightened recording differs in table $name of run 0"
+        worked.tables[0].version -= 1
+        let bytes = worked.tables[0].columns[0].bytes(0).to_vec()
+        worked.tables[0].columns[0].put_bytes(0, b"another")?
+        assert proof(on, worked, 0, into) == "the tightened recording differs in table $name of run 0"
+        worked.tables[0].columns[0].put_bytes(0, bytes)?
+        let body = worked.looks[0].1.clone()
+        body.push(0)
+        worked.looks = [(record.looks.section_of(0), body)]
+        assert proof(on, worked, 0, into) == "the tightened recording differs in section ${record.looks.section_of(0)}"
+        // Findings that are not in the file are allowed only when the treatment said so.
+        worked.looks = []
+        let bare = begin_file(into, old)?
+        let _ = record.write.treat(on.container, move bare, [], [], [], record.write.SHARES, record.write.Stop.new())?
+        let count = facts.all.FINDINGS.len()
+        assert proof(on, worked, 0, into) == "the tightened recording lacks $count findings, and only 0 had no room" && proof(on, worked, count, into) == "$count of 3000 hours"
+    }
+}
+
+test "a conversion makes a new file and leaves the old one as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (from_, to) = (std.path.join(folder.path(), "old.battleplan"), std.path.join(folder.path(), "new.battleplan"))
+        write_recording(from_, 3_000, .Saved, false)?
+        let whole = std.sys.Fs.read(from_)?
+        let (stop, never) = (record.write.Stop.new(), record.write.Stop.new())
+        stop.ask()
+        assert (try convert(from_, to, .Some(RULES), stop)) is .Err(.New(.Stopped)) && !std.sys.Fs.exists(to)?
+        let made = convert(from_, to, .Some(RULES), never)?
+        assert made.compared == Compared { runs: 1, hours: 3_000, tables: 1, columns: 3, findings: facts.all.FINDINGS.len() } && made.left_out == 0
+        assert made.sizes == Sizes { before: whole.len(), after: std.sys.Fs.read(to)?.len() } && std.sys.Fs.read(from_)? == whole
+        assert !std.sys.Fs.exists(unfinished_path(to))?
+        assert (try convert(from_, to, .Some(RULES), never)) is .Err(.Taken { path }) && path == to
+        // The old one is nobody's business, the new one is ours.
+        assert treat(from_, .Some(RULES), never) == .Left(.NotOurs) && treat(to, .Some(RULES), never) == .Already
+        let (unsaved, third) = (std.path.join(folder.path(), "unsaved"), std.path.join(folder.path(), "third.battleplan"))
+        write_recording(unsaved, 40, .Unsaved, false)?
+        assert (try convert(unsaved, third, .None, never)) is .Err(.Unfit(.StillRecorded))
+        assert (try convert(std.path.join(folder.path(), "nowhere"), third, .None, never)) is .Err(.Unread(_))
+        // An old file with the name that the new one has on its way.
+        let own = unfinished_path(third)
+        std.sys.Fs.rename(from_, own)?
+        assert (try convert(own, third, .None, never)) is .Err(.New(.Misused { .. })) && std.sys.Fs.read(own)? == whole && !std.sys.Fs.exists(third)?
+    }
+}
+
+/// What somebody does to the old file while it is converted.
+@derive(Copy, Eq)
+priv enum Meddling { Nothing, Adds, PutsAnother }
+
+priv fn meddle(meddling: Meddling, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let whole = std.sys.Fs.read(path)?
+    match meddling {
+        .Nothing => ()
+        .Adds => {
+            for byte in std.bytes.of_str("more hours") { whole.push(byte) }
+            std.sys.Fs.write(path, whole)?
+        }
+        // The same bytes, but whoever put it there may have written on already.
+        .PutsAnother => {
+            std.sys.Fs.rename(path, "$path.aside")?
+            std.sys.Fs.write(path, whole)?
+        }
+    }
+}
+
+/// `place_new` as `convert` calls it, with somebody at the old file: why there is no new one, or nothing.
+priv fn placed_after(from_: str, to: str, meddling: Meddling) -> Option<str> needs { Working } fails { record.file.NotOpened, record.write.NotWritten, std.sys.IoError } {
+    let old = std.sys.Fs.open(from_, .Read)?
+    defer std.sys.Fs.close_quiet(move old)
+    let was = std.sys.Fs.stat_fd(old)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(from_, .Today, mut unpacker)?
+    defer on.close()
+    let never = record.write.Stop.new()
+    let worked = work_out(on, .None, never)?
+    let into = unfinished_path(to)
+    meddle(meddling, from_)?
+    let file = begin_file(into, old)?
+    let made = try place_new(on, worked, .None, from_, old, was, to, into, move file, never)
+    let _ = try std.sys.Fs.remove(into)
+    if made is .Err(why) { .Some(why.text()) } else { .None }
+}
+
+test "hours that are added while a recording is converted are not lost without a word" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.places.Native, sys.opened.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (from_, to) = (std.path.join(folder.path(), "old.battleplan"), std.path.join(folder.path(), "new.battleplan"))
+        write_recording(from_, 3_000, .Saved, false)?
+        let whole = std.sys.Fs.read(from_)?
+        for meddling in [Meddling.Adds, Meddling.PutsAnother] {
+            assert placed_after(from_, to, meddling)? == .Some("the recording changed while it was being converted") && !std.sys.Fs.exists(to)?
+            std.sys.Fs.write(from_, whole.clone())?
+        }
+        assert placed_after(from_, to, .Nothing)? == .None && std.sys.Fs.exists(to)? && std.sys.Fs.read(from_)? == whole
+    }
+}

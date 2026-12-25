@@ -1,0 +1,56 @@
+/// The words of the installed game's program, kept from one start to the next: finding them in the program takes a third of a second.
+namespace content.script
+
+/// Raised with every change of how the tables are found or written.
+priv const FORM: str = "tables of the installed program 1"
+
+/// The decoded tables of the installed game's program, kept from one start to the next.
+pub fn installed_tables(game_dir: str, cache_dir: str, program: str) -> exe.tables.Tables needs { content.Reading } fails { content.Failure } {
+    let folder = std.path.join(cache_dir, "layers")
+    let path = std.path.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let key: Option<[u8; 32]> = if cache_dir == "" { .None } else { key_of(game_dir, program) }
+    if key is .Some(own) && content.kept.read(path, own) is .Some(bytes) && (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])) is .Ok(tables) { return tables }
+    let found = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { path, kind } => fail content.Failure { cause: if kind is .NotFound { .NotFound } else { .System }, why: "$path: ${kind.message()}" } }
+    // Only if the files are those whose dates stand in the key.
+    if key is .Some(own) && found.read_whole && key_of(game_dir, program) == key {
+        let bytes = content.kept.begin(1 << 20)
+        bytes.push_bytes(found.tables.encode())
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try content.kept.write(path, own, bytes)
+    }
+    found.tables
+}
+/// The kept tables of the installed game's program, once it has been read and while its files stay unchanged.
+pub fn kept_tables(game_dir: str, cache_dir: str, program: str) -> Option<exe.tables.Tables> needs { content.Files } {
+    if game_dir == "" || cache_dir == "" { return .None }
+    let path = std.path.join(std.path.join(cache_dir, "layers"), "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let key = key_of(game_dir, program)?
+    let bytes = content.kept.read(path, key)?
+    (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])).ok()
+}
+/// What the game's program in `game_dir` says. `cache_dir` is the app's folder for what is worked out from the game, or empty; `program` the
+/// app's own version, for another one may find more.
+pub fn Vocabulary.installed(game_dir: str, cache_dir: str, program: str) -> Vocabulary needs { content.Reading } fails { content.Failure } {
+    Vocabulary.of(installed_tables(game_dir, cache_dir, program)?)
+}
+/// Names the files that the tables come from by their sizes and dates. Nothing where the program cannot be read.
+priv fn key_of(game_dir: str, program: str) -> Option<[u8; 32]> needs { content.Files } {
+    let all = std.bytes.Bytes.new()
+    all.push_str("$FORM\0$program\0$game_dir\0")
+    let first = true
+    for path in exe.tables.files_of(game_dir) {
+        let opened = try sys.files.open_dated(path)
+        match move opened {
+            .Ok(file) => {
+                for word in [file.state.length, file.state.volume, file.state.identity, file.state.modified, file.state.changed] { all.push_u64_le(word) }
+                file.shut()
+            }
+            .Err(error) => {
+                if first || !(error.kind is .NotFound) { return .None }
+                all.push_str("none")
+            }
+        }
+        first = false
+    }
+    .Some(std.hash.blake3(all))
+}

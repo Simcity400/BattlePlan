@@ -183,7 +183,7 @@ fn compare_auxiliaries(captured: oracle.Captured, save: content.save.intel.Pack,
     while first < rows.len() {
         let end = first + 1
         while end < rows.len() && rows[end].owner == rows[first].owner && rows[end].target == rows[first].target { end += 1 }
-        let .Some(owner) = countries.of_number(rows[first].owner) else { fail oracle.invalid("network auxiliary owner lacks authenticated country identity") }
+        let .Some(owner) = countries.by_number(rows[first].owner) else { fail oracle.invalid("network auxiliary owner lacks authenticated country identity") }
         let key = (owner.canonical_slot, countries.required_tag(rows[first].target)?.to_owned())
         let own = held.remove(key) ?? []
         for at in first..end { own.push(recorded_of(rows[at], countries)?) }

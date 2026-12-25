@@ -28,7 +28,7 @@ struct Record {
 fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
 
 /// What an archive holds. `at` finds a record by its exact name; a folder has none.
-priv struct Contents { records: Vec<Record>, at: Map<Vec<u8>, Option<u64>>, crypto: bool }
+struct Contents { records: Vec<Record>, at: Map<Vec<u8>, Option<u64>>, crypto: bool }
 
 priv linear struct Archive { fd: std.os.Fd, len: u64, held: std.bytes.Bytes, held_at: u64, pos: u64 }
 

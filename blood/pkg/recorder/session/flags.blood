@@ -1,0 +1,105 @@
+/// Flags for the recorder's panel, out of the content that a session was recorded with or of the game as it is installed. In the helper,
+/// because a flag needs the whole mount.
+namespace recorder.session
+
+/// Where a flag is looked for.
+@derive(Eq)
+pub enum FlagFrom {
+    /// The folder of a session.
+    Session(str)
+    /// The game and the player's folder.
+    Installed { game: str, user: str }
+}
+
+/// No side of a flag is longer than this.
+priv const LONGEST_SIDE: u32 = 128
+
+/// The first of these flags that is there, as its width, its height and four bytes a pixel. Nothing when none is. It takes seconds and
+/// waits for `predict`; never ask on the thread that draws.
+pub fn WaitingNames.flag(names: WaitingNames, from: FlagFrom, keys: [str]) -> Option<(u32, u32, Vec<u8>)> needs { System } fails { publish.Failed } {
+    let order = match from {
+        .Session(session) => FlagOrder { session: .Some(session.clone()), keys: keys.to_vec(), installation: names.held.with { mut held => held.installation.get(names.folders) } }
+        .Installed { game: own, user } => {
+            let cache = record.settings.recorder_cache(names.folders, .None) catch { _ => fail failed("nobody can say where the recorder keeps what it has read") }
+            FlagOrder { session: .None, keys: keys.to_vec(), installation: Installation { game_dir: own.clone(), user_dir: user.clone(), cache_dir: cache, why: .None } }
+        }
+    }
+    let answer = names.held.with { mut held => held.ask_for_flag(order) }
+    let .Some(found) = answer? else { return .None }
+    .Some((found.width, found.height, found.pixels.clone()))
+}
+priv fn NamesHeld.ask_for_flag(mut held: NamesHeld, order: FlagOrder) -> Result<Option<FlagNews>, publish.Failed> needs { System } {
+    if held.helpers.is_empty() {
+        let started = try Helper.start()
+        match move started {
+            .Ok(helper) => held.helpers.push_linear(move helper)
+            .Err(refused) => return .Err(failed(refused.why))
+        }
+    }
+    let _ = held.helpers[0].tell(.Flag(order.clone()))
+    match held.helpers[0].wait() {
+        .Said(.Flag(found)) => .Ok(found.clone())
+        .Said(.Failed(why)) => .Err(failed(why))
+        .Said(_) => .Err(failed("the recorder's helper answered something else"))
+        .Gone(why) => {
+            let told = failed(why)
+            held.let_go()
+            .Err(told)
+        }
+        .Quiet => {
+            held.let_go()
+            .Err(failed("the recorder's helper did not answer"))
+        }
+    }
+}
+
+/// Whether the name can only be one of a file below the folder of flags.
+fn is_safe(key: str) -> bool {
+    std.text.split(key, "/").all({ part => part != "" && part != "." && part != ".." && !part.contains("\\") && !part.contains("\0") && !part.contains(":") })
+}
+
+/// Reads the flag that an order asks for.
+fn read_flag(order: FlagOrder) -> Option<FlagNews> needs { Helping } fails { publish.Failed } {
+    if order.installation.why is .Some(why) { fail failed(why) }
+    let mount = flag_mount(order) catch { failure => fail failed(failure.why) }
+    let found = try find_flag(mount, order.keys)
+    let _ = mount.close()
+    match move found {
+        .Ok(flag) => flag
+        .Err(failure) => fail failed(failure.why)
+    }
+}
+priv fn flag_mount(order: FlagOrder) -> content.layers.Mount needs { Helping } fails { content.Failure } {
+    let memory = content.layers.Memory.new()
+    if order.session is .Some(session) {
+        let identity = expected_identity(session) catch { refused => fail content.Failure.invalid(refused.why) }
+        let mount = content.layers.resolve_with(derived.kit.identity_for_layers(identity), order.installation.options(), .None, mut memory)?
+        if (try mount.exact()) is .Err(failure) {
+            let _ = mount.close()
+            fail failure
+        }
+        return mount
+    }
+    let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None }
+    let (mount, _) = content.layers.gather_with(options, .None, mut memory)?
+    mount
+}
+priv fn find_flag(mount: content.layers.Mount, keys: [str]) -> Option<FlagNews> needs { Helping } fails { content.Failure } {
+    let layers = mount.layers()
+    let cell = content.gui.flags.FlagSet.Normal.cell(content.defines.read(layers)?)?
+    for key in keys {
+        if !is_safe(key) { return .None }
+        let read = try layers.read_uncovered(std.bytes.of_str("${content.gui.flags.FlagSet.Normal.directory()}$key.tga"))
+        match read {
+            .Ok(bytes) => if (try content.gui.flags.decode_checked(bytes, cell)) is .Ok(image) { return .Some(bounded(image)) }
+            .Err(failure) => if failure.cause != .NotFound { fail failure }
+        }
+    }
+    .None
+}
+priv fn bounded(image: content.image.Rgba) -> FlagNews needs { sys.maths.C } {
+    let scale = std.num.max(std.num.max(image.width, image.height).to_f64() / LONGEST_SIDE.to_f64(), 1.0)
+    let (width, height) = (shortened(image.width, scale), shortened(image.height, scale))
+    FlagNews { width, height, pixels: content.image.resample(image, width, height).pixels.clone() }
+}
+fn shortened(length: u32, scale: f64) -> u32 { std.num.max((length.to_f64() / scale + 0.5).to_u32(), 1) }

@@ -1,0 +1,265 @@
+/// Takes the journal's records over, one after the other.
+namespace publish.live
+
+/// What became of a record.
+@derive(Copy)
+priv enum Taken {
+    Moved
+    /// A commit holds everything before this place, so the segments before it can go.
+    Settled
+    Waits(Asked)
+    AwaitsFacts
+}
+
+/// Takes over what the journal holds, commits when it is time, and lets go of segments that are committed. After each record
+/// `stop` is asked, with what was heard until then.
+pub fn LiveWriter.advance(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, stop: Heard -> bool) -> Progress needs { publish.Outside } fails { Failed } {
+    writer.follow(orders)?
+    let done = try writer.read_on(mut journal, orders, mut heard, lent, stop)
+    writer.tell_compactions(mut heard)
+    done?
+}
+
+priv fn LiveWriter.read_on(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, stop: Heard -> bool) -> Progress needs { publish.Outside } fails { Failed } {
+    while !writer.is_finished {
+        let began = std.perf.now_ns()
+        let next = journal.record() catch { why => fail .Journal(why) }
+        writer.spent.journal += std.perf.now_ns() - began
+        let .Some(found) = next else { return .Waiting }
+        let ends_segment = found is .Next | .Finish { .. }
+        if writer.catching is .Some(to) {
+            writer.catch_up(ends_segment, to)?
+            journal.advance()
+            continue
+        }
+        match writer.take(move found, mut journal, orders, mut heard, lent)? {
+            .Waits(asked) => return .Undecided(asked)
+            .AwaitsFacts => return .AwaitsFacts
+            .Moved => {
+                journal.advance()
+                if !ends_segment { writer.read += 1 }
+            }
+            .Settled => {
+                journal.advance()
+                journal.retire(writer.segments) catch { why => fail .Journal(why) }
+            }
+        }
+        if !writer.is_finished && stop(heard) { return .Paused }
+    }
+    .Finished
+}
+
+/// Takes the rhythm over, and forgets that facts were refused: the file may be another one by now.
+fn LiveWriter.follow(mut writer: LiveWriter, orders: Orders) needs { publish.Outside } fails { Failed } {
+    writer.refused_facts = false
+    if orders.rhythm.cadence == writer.cadence { return }
+    writer.cadence = orders.rhythm.cadence
+    if writer.file.is_none() { return }
+    let file = writer.take_file()?
+    file.set_cadence(writer.cadence)
+    writer.put_back(move file)
+}
+
+fn LiveWriter.place(writer: LiveWriter) -> record.session.JournalPlace { record.session.JournalPlace { segment: writer.segments, read: writer.read } }
+
+/// Passes over a record that the recording holds already.
+priv fn LiveWriter.catch_up(mut writer: LiveWriter, ends_segment: bool, to: record.session.JournalPlace) fails { Failed } {
+    if ends_segment { writer.next_segment()? } else { writer.read += 1 }
+    if writer.place() == to { writer.catching = .None } else if writer.place() > to { fail wrong("The journal passed the place its recording committed") }
+}
+
+priv fn LiveWriter.next_segment(mut writer: LiveWriter) fails { Failed } {
+    if writer.segments == std.u32.MAX { fail wrong("A capture's segments pass 2^32") }
+    writer.segments += 1
+    writer.read = 0
+}
+
+priv fn LiveWriter.take(mut writer: LiveWriter, move found: record.journal.JournalRecord, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent) -> Taken needs { publish.Outside } fails { Failed } {
+    match move found {
+        .Begin { identity, capture } => {
+            writer.begin(move identity, capture, lent)?
+            .Moved
+        }
+        .Controls(controls) => {
+            for bytes in controls {
+                let told = record.spool.SpoolRecord.decode(bytes) catch { record.Invalid { why } => fail .Wrong { why } }
+                writer.told(move told, orders, mut heard)?
+            }
+            .Moved
+        }
+        .Run { branch, why, first_hour } => {
+            writer.end_run(orders, mut heard, lent)?
+            writer.run = .Some(RunNow { branch, why, first_hour, hours: 0, is_left_out: false, has_started: false })
+            writer.started = .Some(record.session.RunStarted { run: writer.runs.len().to_u32(), branch, why, first_hour })
+            .Moved
+        }
+        .Hour { witness, manifest } => writer.take_hour(mut journal, witness, manifest, orders, mut heard, lent)?
+        .Next => {
+            writer.next_segment()?
+            if writer.settle(orders, mut heard, lent)? { .Settled } else { .Moved }
+        }
+        .Finish { stop } => {
+            let ends_run = false
+            if writer.run is .Some(run) {
+                if run.is_left_out { heard.leave_out(writer.asked(run.branch, false, false).load, run.hours.to_u64()) } else { ends_run = run.has_started }
+                writer.run = .None
+                writer.started = .None
+                writer.continuing = .None
+            }
+            writer.segments = writer.segments.saturating_add(1)
+            writer.read = 0
+            writer.finish(stop, ends_run, orders, mut heard, lent)?
+            .Settled
+        }
+    }
+}
+
+priv fn LiveWriter.begin(mut writer: LiveWriter, move raw: Vec<u8>, capture: [u8], lent: Lent) needs { publish.Outside } fails { Failed } {
+    if writer.begun.is_some() { fail wrong("A capture begins once") }
+    let told = record.columnar.section.CaptureIdentity.read(raw) catch { record.Invalid { why } => fail .Wrong { why } }
+    let session = session_of(capture) catch { record.Invalid { why } => fail .Wrong { why } }
+    session.identity.check() catch { record.Invalid { why } => fail .Wrong { why } }
+    if !writer.known.sessions.is_empty() {
+        let same = record.identity.Identity.same_content(writer.known.sessions[0].identity, session.identity) && writer.known.sessions[0].capture_mode == session.capture_mode
+        if !same { fail wrong("A capture of other content or another capture mode than its recording's; record into a new file") }
+    }
+    if writer.known.sessions.any({ held => held.id == session.id && held != session }) { fail wrong("conflicting session context") }
+    if writer.known.has_facts && !writer.is_defined {
+        let container = record.file.Container.open(writer.wrote.now() ?? writer.wrote.path.clone(), .Today) catch { why => fail .Recording(.Held(why)) }
+        defer container.close()
+        writer.define_from_recording(container, session.identity, lent)?
+    }
+    writer.session_id = .Some(session.id)
+    writer.begun = .Some(Begun { campaign: told.campaign.clone(), session, raw })
+}
+
+priv fn LiveWriter.take_hour(mut writer: LiveWriter, mut journal: record.journal.Journal, witness: Option<record.journal.Witness>, manifest: [u8], orders: Orders, mut heard: Heard, lent: Lent) -> Taken needs { publish.Outside } fails { Failed } {
+    let .Some(run) = writer.run else { fail wrong("An hour needs a run under way") }
+    if !run.is_left_out && !writer.is_defined && !writer.known.has_facts && orders.is_packing_facts { return .AwaitsFacts }
+    if witness is .Some(seen) {
+        let at = writer.branch_at(run.branch)
+        writer.branches[at].see(seen.qpc, seen.load_signal)
+    }
+    let is_left_out = run.is_left_out
+    if !is_left_out && !run.has_started && run.hours == 0 {
+        match writer.decide(run.branch, orders, mut heard, true, false)? {
+            .Write => ()
+            .Skip => is_left_out = true
+            .Wait => return .Waits(writer.asked(run.branch, true, false))
+        }
+    }
+    let next = run.first_hour.to_i64() + run.hours.to_i64()
+    if next > std.i32.MAX.to_i64() { fail wrong("A run's hours pass 2^31") }
+    let hour = next.to_i32()
+    if is_left_out {
+        writer.run = .Some(RunNow { is_left_out: true, hours: run.hours + 1, ..run })
+        return .Moved
+    }
+    if !run.has_started { writer.start_run(run)? }
+    if !writer.is_defined && !writer.known.has_facts { writer.take_facts(orders, lent)? }
+    let is_first = run.hours == 0
+    let goes_on = writer.continuing.is_some()
+    writer.apply(mut journal, manifest, run, hour, is_first && !goes_on)?
+    let began = std.perf.now_ns()
+    if is_first { writer.begin_file_run(run)? }
+    let file = writer.take_file()?
+    let written = try file.hour(mut writer.store, hour)
+    let is_due = file.is_due()
+    writer.put_back(move file)
+    if written is .Err(why) { fail .Recording(why) }
+    // The first hour holds whole tables, and no later one needs so much room.
+    if is_first && !goes_on { writer.intake.shed(mut writer.store) }
+    writer.spent.recording += std.perf.now_ns() - began
+    if witness is .Some(seen) {
+        let session = writer.session_id()?
+        writer.pending.controls.push(.ClockWitness { session, qpc: seen.qpc, hour, load_signal: seen.load_signal })
+    }
+    writer.hours += 1
+    heard.hour(run.branch, hour, writer.has_several_players())
+    // Between the game's end and the session's nobody waits for a commit, and the one at the end holds everything.
+    let is_ending = !orders.is_over && lent.pace.manner() == .Foreground
+    if is_due && !is_ending { writer.commit(record.session.JournalPlace { segment: writer.segments, read: writer.read + 1 }, false, orders, mut heard, lent)? }
+    .Moved
+}
+
+/// Whether several people play in the hour that the store holds, if it says so.
+priv fn LiveWriter.has_several_players(writer: LiveWriter) -> Option<bool> {
+    let players: view record.columnar.store.Held = writer.store.tables[table_at(.Players)]
+    if players.status == .Complete { return .Some(writer.store.rows(table_at(.Players)).rows() > 1) }
+    if players.view() is .Some(seen) && seen.len() > 1 { .Some(true) } else { .None }
+}
+
+priv fn LiveWriter.start_run(mut writer: LiveWriter, run: RunNow) fails { Failed } {
+    writer.keep_session()?
+    let .Some(start) = writer.known.start_of(run.branch) else { fail wrong("A run's branch has no start among its capture's records") }
+    if run.first_hour < start.first_hour { fail wrong("frame precedes its branch start") }
+    writer.store.begin_run(run.first_hour)
+    writer.writers.start_run()
+    writer.run = .Some(RunNow { has_started: true, ..run })
+}
+
+/// Takes the hour's sections into the store and lets the writers of derived tables work. `is_first`: a run begins, of which nothing
+/// was in the store.
+priv fn LiveWriter.apply(mut writer: LiveWriter, mut journal: record.journal.Journal, manifest: [u8], run: RunNow, hour: i32, is_first: bool) needs { publish.Outside } fails { Failed } {
+    let told = record.columnar.section.Manifest.read(manifest, writer.columns) catch { record.Invalid { why } => fail .Wrong { why } }
+    if told.branch != run.branch || told.hour != hour { fail wrong("A run's hours are continuous from its first, on its branch") }
+    let began = std.perf.now_ns()
+    writer.intake.begin_hour(mut writer.store, told) catch { record.Invalid { why } => fail .Wrong { why } }
+    for section in told.sections {
+        let bytes = journal.section(section.bytes) catch { why => fail .Journal(why) }
+        writer.intake.take(mut writer.store, section, bytes) catch { record.Invalid { why } => fail .Wrong { why } }
+    }
+    if journal.sections_left() != 0 { fail wrong("An hour holds bytes past its manifest's sections") }
+    writer.intake.finish_sections(mut writer.store) catch { record.Invalid { why } => fail .Wrong { why } }
+    let taken = std.perf.now_ns()
+    writer.spent.store += taken - began
+    writer.writers.hour(run.branch, hour, is_first, mut writer.store) catch { record.Invalid { why } => fail .Wrong { why } }
+    writer.spent.derived += std.perf.now_ns() - taken
+    writer.check_campaign()?
+    writer.store.end_hour() catch { record.Invalid { why } => fail .Wrong { why } }
+    writer.run = .Some(RunNow { hours: run.hours + 1, has_started: true, ..run })
+}
+
+/// Refuses an hour of another campaign than the recording's.
+priv fn LiveWriter.check_campaign(writer: LiveWriter) fails { Failed } {
+    let held: view record.columnar.store.Held = writer.store.tables[table_at(.Campaign)]
+    let changes: view record.columnar.store.Changes = held.changes
+    let rows = writer.store.rows(table_at(.Campaign))
+    let has_changed = if changes.whole { rows.rows() > 0 } else { !changes.inserted.is_empty() || changes.has_written() || !changes.deleted.is_empty() }
+    if !has_changed || held.status != .Complete { return }
+    let .Some(begun) = writer.begun else { fail wrong("A capture's records precede its start") }
+    let is_same = rows.rows() == 1 && rows.value(rows.next(0), 0) is .Text(id) && writer.store.strings.get(id) is .Some(named) && named == begun.campaign.view_of()
+    if !is_same { fail wrong("An hour's campaign identity differs from its recording's") }
+}
+
+/// Begins the run in the recording, once its first hour is in the store.
+priv fn LiveWriter.begin_file_run(mut writer: LiveWriter, run: RunNow) needs { publish.Outside } fails { Failed } {
+    writer.make_file()?
+    let .Some(start) = writer.known.start_of(run.branch) else { fail wrong("A run's branch has no start among its capture's records") }
+    let entry = writer.started
+    if std.mem.replace(mut writer.continuing, .None) is .Some(note) {
+        // The new run needs every table whole.
+        for table in 0..writer.store.tables.len() { writer.store.thaw(table) }
+        writer.pending.notes.push(note)
+        entry = .Some(record.session.RunStarted { run: writer.runs.len().to_u32(), branch: run.branch, why: run.why, first_hour: run.first_hour })
+        writer.started = entry
+    }
+    let .Some(own) = entry else { fail wrong("A run needs its start") }
+    let reason = CONTINUATION
+    if writer.runs.is_empty() { reason = START } else if writer.runs[writer.runs.len() - 1].branch != run.branch { reason = if start.loaded_hour.is_some() { LOAD } else { BRANCH } }
+    let joined = writer.found_join(run, start)?
+    joined.reason = reason
+    let file = writer.take_file()?
+    let begun = try file.begin_run(own.run, own.branch, joined)
+    writer.put_back(move file)
+    if begun is .Err(why) { fail .Recording(why) }
+    writer.is_own_run = true
+    writer.pending_runs.push(own)
+    writer.runs.push(own)
+}
+
+/// Why a run begins, as a recording numbers it.
+priv const START: u8 = 0
+priv const LOAD: u8 = 1
+priv const BRANCH: u8 = 2
+priv const CONTINUATION: u8 = 5

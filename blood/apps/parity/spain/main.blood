@@ -1,0 +1,113 @@
+/// `parity_spain COMMAND FILE ..`: what the recorder does to a recording after it was made, asked for by hand.
+namespace parity_spain
+
+struct Failed { message: str }
+
+const USAGE: str = "convert FILE INTO GAME USER CACHE\n    makes a recording of today of FILE, with findings and looks\ntreat FILE GAME USER CACHE\n    the pass over FILE itself\nmark FILE INTO\n    copies FILE and calls it a recording of ours, so that the pass takes it\nsame FILE OTHER\n    compares every cell of both at every hour\nsizes FILE\n    what the sections beside the runs and the findings take\nstops FILE MARKED WORK FROM TO COUNT\n    asks for the end at the moments FROM to TO of COUNT, of converting FILE and of the pass over a copy of MARKED\navailability FILE INTO COUNTRIES\n    what the table EquipmentAvailability takes, made out of what FILE tells of the stocks"
+
+/// What everything here uses.
+bundle Working = { recorder.after.Working, content.Reading, lua.Native, std.sys.Clock }
+
+/// 0 when it went as it should, 1 when it did not, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native, sys.opened.Native, lua.Native } {
+        let done = try run(args[0], args.slice(1, args.len()))
+        if done is .Err(Failed { message }) {
+            say(message)
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run(command: str, args: Vec<str>) needs { Working, std.sys.Stdio } fails { Failed } {
+    match (command, args.len()) {
+        ("convert", 5) => {
+            let rules = rules_of(args[0], options(args[2], args[3], args[4]))?
+            let begun = std.perf.now_ns()
+            let made = recorder.after.convert(args[0], args[1], .Some(rules), record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+            say("${std.json.encode(made)} in ${since(begun)} ms")
+        }
+        ("treat", 4) => {
+            let begun = std.perf.now_ns()
+            let rules = recorder.after.rules_for(args[0], options(args[1], args[2], args[3]))
+            let read = since(begun)
+            let outcome = recorder.after.treat(args[0], rules, record.write.Stop.new())
+            say("${std.json.encode(outcome)} in ${since(begun)} ms, $read of them for the game's numbers, ${if rules.is_some() { "read" } else { "not read" }}")
+            if outcome is .Failed(why) { fail Failed { message: why.clone() } }
+        }
+        ("mark", 2) => mark(args[0], args[1])?
+        ("same", 2) => say_same(args[0], args[1])?
+        ("sizes", 1) => say_sizes(args[0])?
+        ("availability", 3) => weigh_availability(args[0], args[1], number(args[2]))?
+        ("stops", 6) => measure_stops(args[0], args[1], args[2], number(args[3]), number(args[4]), number(args[5]))?
+        _ => fail Failed { message: USAGE }
+    }
+}
+
+priv fn number(said: str) -> u64 { std.num.parse_u64(said) ?? 0 }
+
+fn since(begun: u64) -> u64 needs { std.sys.Clock } { (std.perf.now_ns() - begun) / 1_000_000 }
+
+priv fn options(game: str, user: str, cache: str) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: cache.clone() } }
+
+/// Opens a recording for one question.
+fn opened(path: str) -> record.file.Container needs { Working } fails { Failed } { record.file.Container.open(path, .Today) catch { why => fail Failed { message: why.text() } } }
+
+/// The game's numbers for the looks, out of the game that the recording carries. Without them the sizes would tell too little.
+priv fn rules_of(path: str, options: content.layers.ResolveOptions) -> record.looks.Rules needs { Working } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    recorder.after.rules_of(on, options) catch { recorder.after.NoRules { why } => fail Failed { message: why.clone() } }
+}
+
+/// The pass goes only over recordings of our recorder.
+priv fn mark(path: str, into: str) needs { Working, std.sys.Stdio } fails { Failed } {
+    let bytes = std.sys.Fs.read(path) catch { error => fail Failed { message: "$error" } }
+    std.sys.Fs.write(into, bytes) catch { error => fail Failed { message: "$error" } }
+    let done = try put_mark(into)
+    if done is .Err(why) { fail Failed { message: why.text() } }
+    say("$into is a recording of ours")
+}
+
+priv fn put_mark(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let last: (u32, i32) = (0, 0)
+    for run in container.runs { if run.run >= last.0 { last = (run.run, run.through) } }
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }
+    let writer = record.write.Writer.resume(move file, container, record.write.LIVE_RULES)?
+    defer writer.close()
+    writer.put_named(record.session.OURS_NAME, record.session.ours_section(last.0, last.1))?
+    writer.commit()?
+}
+
+priv fn say_same(path: str, other: str) needs { Working, std.sys.Stdio } fails { Failed } {
+    let one = opened(path)?
+    defer one.close()
+    let two = opened(other)?
+    defer two.close()
+    record.write.tells_the_same(one, two, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+    say("every cell of both is the same at every hour")
+}
+
+/// What a file of ours holds that the Rust app's has not, and what stands beside the runs.
+priv fn say_sizes(path: str) needs { Working, std.sys.Stdio } fails { Failed } {
+    let container = opened(path)?
+    defer container.close()
+    say("format ${container.format}, ${container.length} bytes, ${container.runs.len()} runs")
+    for fact in container.root.facts { say("fact ${fact.name}: ${fact.extent.stored} bytes") }
+    for held in container.root.named { say("section ${held.name}: ${held.extent.stored} bytes") }
+    for form in container.root.forms { say("form ${form.name}, version ${form.version}") }
+}
+
+fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))
+}

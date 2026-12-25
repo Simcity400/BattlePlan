@@ -1,0 +1,24 @@
+{
+ "about": "Use Default in a widget option's own menu removes the widget's override from pages.json so it follows Settings again, both for Countries Shown and Always Show, and persists across restarts",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": [{"view": "factories/race", "options": {"top": {"Count": 5}, "follow": "NoCountry"}}]}},
+  {"play": [1, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'top': 'Fifteen'}))"}}, {"opened": "$(campaign)"}, {"settled": "initial"}, {"app": {"Frames": {"Open": [1, "Countries"]}}}, 4, {"snapshot": "opened_countries"}, {"press": "Use Default (15)"}, 4, "settle", 2, {"snapshot": "default_top"}, {"press": "Use Default (Selected Country)"}, 4, "settle", 2, {"snapshot": "default_follow"}, {"app": {"Frames": "Close"}}, 2, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'top': 'Twenty'}))"}}, 2, "settle", 2],
+   "so": [
+    "opts = lambda seen: one(seen.documents.layouts.pages[0].layouts[0].placements, id=1).options",
+    "widget(initial, 1).resolved.top == {'Count': 5} and opts(initial).top == {'Count': 5} and opts(initial).follow == 'NoCountry'",
+    "on(opened_countries, 'Use Default (15)') and on(opened_countries, 'Use Default (Selected Country)')",
+    "widget(default_top, 1).resolved.top == {'Count': 15} and 'top' not in opts(default_top)",
+    "not on(default_top, 'Use Default (15)') and on(default_top, 'Use Default (Selected Country)')",
+    "'follow' not in opts(default_follow) and not on(default_follow, 'Use Default (Selected Country)')",
+    "widget(it, 1).resolved.top == {'Count': 20}",
+    "disk = one(read_json(config + '/pages.json').document.pages[0].layouts[0].placements, id=1).options",
+    "'top' not in disk and 'follow' not in disk"]},
+  {"play": [{"opened": "$(campaign)"}, {"settled": "restarted"}],
+   "so": [
+    "widget(restarted, 1).resolved.top == {'Count': 20}",
+    "restarted_opts = one(restarted.documents.layouts.pages[0].layouts[0].placements, id=1).options",
+    "'top' not in restarted_opts and 'follow' not in restarted_opts"]}
+ ]
+}

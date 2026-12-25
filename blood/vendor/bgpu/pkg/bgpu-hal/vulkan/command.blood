@@ -13,6 +13,8 @@ linear struct CommandEncoder {
     /// `.None` in an encoder of another back end.
     refs: Option<Refs> = .None
     pool: bgpu_vk.CommandPool = bgpu_vk.CommandPool {}
+    /// Its command buffers run again and again, and come back one by one.
+    keeps: bool = false
     /// The command buffer being recorded, or null.
     active: bgpu_vk.CommandBuffer = bgpu_vk.CommandBuffer {}
     bind_point: bgpu_vk.PipelineBindPoint = bgpu_vk.PipelineBindPoint {}
@@ -37,13 +39,14 @@ fn CommandEncoder.empty() -> CommandEncoder {
     CommandEncoder { marker: bgpu_vk.CStrings.new(), framebuffers: move framebuffers, slices: move slices }
 }
 
-fn Device.create_command_encoder(d: Device, label: Option<view str>) -> CommandEncoder needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let info = bgpu_vk.CommandPoolCreateInfo { flags: bgpu_vk.CommandPoolCreateFlags.TRANSIENT, queue_family_index: d.c.family_index }
+fn Device.create_command_encoder(d: Device, label: Option<view str>, keeps: bool) -> CommandEncoder needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    let flags = if keeps { bgpu_vk.CommandPoolCreateFlags.RESET_COMMAND_BUFFER } else { bgpu_vk.CommandPoolCreateFlags.TRANSIENT }
+    let info = bgpu_vk.CommandPoolCreateInfo { flags, queue_family_index: d.c.family_index }
     let pool = try { d.c.raw.create_command_pool(info)? } catch { e => fail oom_error(e) }
     d.c.set_label(bgpu_vk.ObjectType.COMMAND_POOL, pool.raw, label)
     let framebuffers: Map<FramebufferKey, bgpu_vk.Framebuffer> = Map.new()
     let slices: Map<SliceKey, IdentifiedView> = Map.new()
-    CommandEncoder { c: d.c.clone(), refs: .Some(d.refs.share()), pool, marker: bgpu_vk.CStrings.new(), framebuffers: move framebuffers, slices: move slices }
+    CommandEncoder { c: d.c.clone(), refs: .Some(d.refs.share()), pool, keeps, marker: bgpu_vk.CStrings.new(), framebuffers: move framebuffers, slices: move slices }
 }
 
 fn CommandEncoder.close(move e: CommandEncoder) needs { bgpu_hal.Gpu } {
@@ -67,7 +70,9 @@ fn CommandEncoder.begin_encoding(mut e: CommandEncoder, label: Option<view str>)
     if e.c.has_debug_utils() && e.c.flags & bgpu_types.InstanceFlags.DISCARD_HAL_LABELS == 0 { e.c.set_object_name(bgpu_vk.ObjectType.COMMAND_BUFFER, raw.raw, label ?? "") }
     e.pass_has_label = false
     e.end_of_pass_query = .None
-    try { e.c.raw.begin_command_buffer(raw, bgpu_vk.CommandBufferBeginInfo { flags: bgpu_vk.CommandBufferUsageFlags.ONE_TIME_SUBMIT })? } catch { x => fail oom_error(x) }
+    let kept = if e.c.workarounds.kept_commands_run_at_once { bgpu_vk.CommandBufferUsageFlags.SIMULTANEOUS_USE } else { bgpu_vk.CommandBufferUsageFlags {} }
+    let flags = if e.keeps { kept } else { bgpu_vk.CommandBufferUsageFlags.ONE_TIME_SUBMIT }
+    try { e.c.raw.begin_command_buffer(raw, bgpu_vk.CommandBufferBeginInfo { flags })? } catch { x => fail oom_error(x) }
     e.active = raw
 }
 
@@ -95,6 +100,22 @@ fn CommandEncoder.reset_all(mut e: CommandEncoder, command_buffers: [bgpu_hal.Co
     e.framebuffers.for_each(|_k: FramebufferKey, f: bgpu_vk.Framebuffer| { e.c.raw.destroy_framebuffer(f) })
     e.framebuffers.clear()
     let _ = try e.c.raw.reset_command_pool(e.pool, bgpu_vk.CommandPoolResetFlags {})
+}
+
+/// The framebuffers of what was recorded last, which must live as long as that does.
+fn CommandEncoder.take_framebuffers(mut e: CommandEncoder) -> Vec<u64> {
+    let out: Vec<u64> = []
+    e.framebuffers.for_each(|_k: FramebufferKey, f: bgpu_vk.Framebuffer| { out.push(f.raw) })
+    e.framebuffers.clear()
+    out
+}
+
+/// It is reset when it is next recorded.
+fn CommandEncoder.give_back(mut e: CommandEncoder, commands: bgpu_hal.CommandBuffer, framebuffers: [u64]) needs { bgpu_hal.Gpu } {
+    for i in 0..framebuffers.len() { e.c.raw.destroy_framebuffer(bgpu_vk.Framebuffer { raw: framebuffers[i] }) }
+    e.free.push(bgpu_vk.CommandBuffer { raw: commands.raw })
+    e.free.append_copy(e.discarded)
+    e.discarded.clear()
 }
 
 fn CommandEncoder.transition_buffers(mut e: CommandEncoder, barriers: [bgpu_hal.BufferBarrier]) needs { bgpu_hal.Gpu } {

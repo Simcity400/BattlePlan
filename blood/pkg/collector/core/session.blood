@@ -79,7 +79,7 @@ pub fn Identity.witness(identity: Identity) -> record.witness.TerminalWitness {
 pub fn campaign_of(bytes: [u8]) -> Option<[u8; 36]> {
     if !record.witness.is_campaign_uuid(bytes) { return .None }
     let campaign: [u8; 36] = [0; 36]
-    let _ = std.slice.copy_bytes(mut campaign, bytes)
+    sys.bytes.copy(mut campaign, bytes)
     .Some(campaign)
 }
 
@@ -129,7 +129,7 @@ priv fn Cursor.skip_text(mut c: Cursor, bytes: [u8]) fails { Failure } {
 }
 priv fn Cursor.digest(mut c: Cursor, bytes: [u8]) -> [u8; 32] fails { Failure } {
     let digest: [u8; 32] = [0; 32]
-    let _ = std.slice.copy_bytes(mut digest, c.take(bytes, 32)?)
+    sys.bytes.copy(mut digest, c.take(bytes, 32)?)
     digest
 }
 

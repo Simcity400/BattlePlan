@@ -17,7 +17,7 @@ priv struct Shown {
     has_model: bool
     drilling: widget.core.Drilling
 }
-priv struct ChartHeld { given: Option<widget.chart.ChartGiven>, laid: Option<widget.chart.ChartLayout>, state: widget.chart.ChartState }
+priv struct ChartHeld { given: Option<widget.chart.ChartGiven>, laid: Option<widget.chart.ChartLayout>, state: widget.chart.ChartState, draft: Option<(widget.chart.ChartDraft, u64)> = .None }
 
 priv struct TimelineHeld { given: Option<widget.timeline.TimelineGiven>, laid: Option<widget.timeline.TimelineLayout>, state: widget.timeline.TimelineState }
 
@@ -321,10 +321,18 @@ priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
     s.has_model = true
     match family {
         .Charts => {
-            let now = read_chart(mut g)
-            let next: Option<widget.chart.TimeChart> = if g.flag() { .Some(read_chart(mut g)) } else { .None }
+            // Later hours of the same chart are added to the one that is there, as often as there is one.
+            let (draft, history) = read_draft(mut g)
             let exact: Option<widget.chart.Exactly> = .None
-            if std.mem.replace(mut s.chart.given, .None) is .Some(own) { exact = own.exact }
+            let was: Option<widget.chart.TimeChart> = .None
+            if std.mem.replace(mut s.chart.given, .None) is .Some(own) { exact = own.exact; was = .Some(own.now) }
+            let now = chart_after(move was, s.chart.draft, draft, history)
+            s.chart.draft = .Some((draft, history))
+            let next: Option<widget.chart.TimeChart> = .None
+            if g.flag() {
+                let (later, own) = read_draft(mut g)
+                next = .Some(chart_after(.Some(now.clone()), s.chart.draft, later, own))
+            }
             s.hour = now.hour()
             s.chart.given = .Some(widget.chart.ChartGiven { now, next, exact, stamp: draw.marks.Stamp { bits: s.models } })
         }
@@ -339,7 +347,7 @@ priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
 priv fn read_exact(mut s: Shown, mut g: Given) {
     let hour = g.int().to_i32()
     s.models += 1
-    let read: Result<widget.chart.TimeChart, value.Reason> = if g.flag() { .Ok(read_chart(mut g)) } else { .Err(value.Reason.of("not read")) }
+    let read: Result<widget.chart.TimeChart, value.Reason> = if g.flag() { let (draft, history) = read_draft(mut g); .Ok(made_chart(draft, history)) } else { .Err(value.Reason.of("not read")) }
     let .Some(own) = std.mem.replace(mut s.chart.given, .None) else { return }
     own.exact = .Some(widget.chart.Exactly { hour, read })
     own.stamp = draw.marks.Stamp { bits: s.models }

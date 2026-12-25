@@ -1,0 +1,5 @@
+{
+ "air_missions": {"1123.1,527.9": {"lines": ["693e7e2d40d4 20.0 10%"], "rows": [], "title": "05b5e1a57c29"}, "1163.6,532.1": {"lines": ["2c74847cd61a"], "rows": [], "title": "6b9291743d2c"}},
+ "raid_active": {"lines": ["445d922e0e00", "107dec0b2aa0 1 120", "c7bd64a0280f", "261bd090314a 1 120"], "rows": [], "title": "d8dd2cdd0467"},
+ "raid_offer": {"lines": ["406b969e674f", "e79423dbad48"], "rows": [], "title": "c401466ceaa3"}
+}

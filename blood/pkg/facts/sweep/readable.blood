@@ -3,7 +3,8 @@
 namespace facts.sweep
 
 /// Stretches without a break, each from its first hour to its last, in their order.
-struct Readable { stretches: Vec<(i32, i32)> }
+/// `has_lost`: something damaged hides some of its hours.
+struct Readable { stretches: Vec<(i32, i32)>, has_lost: bool = false }
 fn Readable.nothing() -> Readable { Readable { stretches: [] } }
 
 /// Another epoch answers from `first` on, and can be read up to `last`, which lies before `first` when it cannot be read at all.
@@ -20,13 +21,20 @@ fn Readable.end_before(mut readable: Readable, hour: i32) {
     if count == 0 || readable.stretches[count - 1].1 < hour { return }
     if readable.stretches[count - 1].0 >= hour { readable.stretches.truncate(count - 1) } else { readable.stretches[count - 1].1 = hour - 1 }
 }
-fn Readable.holds(readable: Readable, hour: i32) -> bool { readable.stretches.any({ stretch => stretch.0 <= hour && hour <= stretch.1 }) }
-
-/// Whether it is what was written that is wrong, so that it is the same whenever somebody looks. Everything else ends a sweep:
-/// a recording that was written anew, or a drive that is gone and may come back.
-fn is_damage(why: record.file.Refused) -> bool {
-    match why {
-        .Superseded { .. } | .Unreadable { .. } | .CutShort => false
-        _ => true
+/// Something damaged hides these hours.
+fn Readable.cut(mut readable: Readable, first: i32, last: i32) {
+    readable.has_lost = true
+    let left: Vec<(i32, i32)> = []
+    for stretch in readable.stretches {
+        if stretch.0 < first { left.push((stretch.0, std.num.min(stretch.1, first - 1))) }
+        if stretch.1 > last { left.push((std.num.max(stretch.0, last + 1), stretch.1)) }
     }
+    readable.stretches = left
 }
+fn Readable.is_whole(readable: Readable) -> bool { !readable.has_lost }
+/// The same because something is damaged.
+fn Readable.lose_from(mut readable: Readable, hour: i32) {
+    readable.end_before(hour)
+    readable.has_lost = true
+}
+fn Readable.holds(readable: Readable, hour: i32) -> bool { readable.stretches.any({ stretch => stretch.0 <= hour && hour <= stretch.1 }) }

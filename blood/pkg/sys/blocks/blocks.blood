@@ -72,8 +72,8 @@ pub fn Blocks.to_vec(blocks: Blocks) -> Vec<u8> needs { Native } {
     all
 }
 pub fn Blocks.free(move blocks: Blocks) needs { Native } {
-    let Blocks { blocks, .. } = move blocks
-    for block in blocks { if std.os.target() is .Windows { let _ = Native.release(block.at, 0, 0x8000) } else if std.os.target() is .Linux { let _ = Native.unmap(block.at, block.size) } }
+    let Blocks { blocks: list, .. } = move blocks
+    for block in list { if std.os.target() is .Windows { let _ = Native.release(block.at, 0, 0x8000) } else if std.os.target() is .Linux { let _ = Native.unmap(block.at, block.size) } }
 }
 
 /// 0 when there is none.

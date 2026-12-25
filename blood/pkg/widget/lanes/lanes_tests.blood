@@ -240,3 +240,17 @@ test "a lane that is put down twice before anything is drawn stands where both h
         assert page.state.order == .Some(["l2", "l3", "l0", "l1"])
     }
 }
+test "a heading that becomes a lane during a gap says that nothing is recorded" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let own = Lanes { hour: HOUR, spec: a_spec(), lanes: [Lane { is_section: true, ..a_lane("a", []) }, a_lane("b", [a_run(-400, .Some(-300), 1)])] }
+        own.spec.gaps = [Gap { first: HOUR - 10, last: HOUR + 10 }]
+        let page = Page.of(own)
+        page.show(kit)
+        page.own.now.lanes[0].is_section = false
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        let .Some(l) = page.laid else { assert false; return }
+        assert l.work.readings[0].spoken == value.missing.NOT_RECORDED && l.work.readings[1].spoken == value.missing.NOT_RECORDED
+    }
+}

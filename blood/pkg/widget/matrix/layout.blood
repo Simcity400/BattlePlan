@@ -145,13 +145,24 @@ priv fn held_ties(own: Matrix, before: [str], is_short: bool, cx: widget.core.Cx
     }
     order
 }
+/// The order of the rows as it stands now, including any drop since the last build.
+priv fn current_rows(own: Matrix, l: Layout, state: State) -> Vec<u64> {
+    let .Some(keys) = state.order else { return l.grid.rows.clone() }
+    if keys.len() != l.grid.rows.len() { return l.grid.rows.clone() }
+    let out: Vec<u64> = []
+    for key in keys {
+        let .Some(i) = own.row_at(key) else { return l.grid.rows.clone() }
+        out.push(i)
+    }
+    out
+}
 /// The order with the row that is held where it is over the others.
-priv fn dragged_order(own: Matrix, grid: Grid, state: State, g: Geo, scroll: (f32, f32)) -> Option<Vec<u64>> {
+priv fn dragged_rows(own: Matrix, rows: [u64], state: State, g: Geo, scroll: (f32, f32)) -> Option<Vec<u64>> {
     let .Some(drag) = state.drag else { return .None }
     if !drag.is_moved { return .None }
     let .Some(held) = own.row_at(drag.key) else { return .None }
-    if !grid.rows.contains(held) { return .None }
-    let left = [i for i in grid.rows if i != held]
+    if !rows.any({ i => i == held }) { return .None }
+    let left = [i for i in rows if i != held]
     let along = if drag.is_column { (drag.at.x - drag.grab - g.grid.x0 + scroll.0) / g.cell.0.max(1.0) } else { (drag.at.y - drag.grab - g.grid.y0 + scroll.1) / g.cell.1.max(1.0) }
     let to = std.num.min(along.round().max(0.0).to_u64(), left.len())
     let out: Vec<u64> = []
@@ -159,6 +170,8 @@ priv fn dragged_order(own: Matrix, grid: Grid, state: State, g: Geo, scroll: (f3
     if to == left.len() { out.push(held) }
     .Some(out)
 }
+/// The order with the row that is held where it is over the others.
+priv fn dragged_order(own: Matrix, grid: Grid, state: State, g: Geo, scroll: (f32, f32)) -> Option<Vec<u64>> { dragged_rows(own, grid.rows, state, g, scroll) }
 /// In a narrow box the columns that no row has a cell for are left out, if the others are all that counts.
 priv fn active_columns(own: Matrix, grid: Grid) -> Option<Vec<u64>> {
     let is_met: Vec<bool> = Vec.filled(own.columns.len(), false)

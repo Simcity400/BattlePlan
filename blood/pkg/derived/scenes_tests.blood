@@ -425,3 +425,7 @@ test "a war whose end is known ahead ends in that hour" { provide { std.sys.Host
 test "a country's first and last air scores change what is known of the others" { provide { std.sys.Host, codec.zstd.Library } { play("air_witnesses")? } }
 
 test "the first ships of the country 0 bring in the recorded wars of the others" { provide { std.sys.Host, codec.zstd.Library } { play("naval_zero")? } }
+
+test "recorded wars that end in the middle stop the sea's control and say so" { provide { std.sys.Host, codec.zstd.Library } { play("naval_broken")? } }
+
+test "rockets are not counted on over a cell of the world's row that nobody recorded" { provide { std.sys.Host, codec.zstd.Library } { play("rockets_gap")? } }

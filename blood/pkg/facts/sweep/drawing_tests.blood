@@ -1,0 +1,288 @@
+/// Lines drawn through many hours against the same hours asked alone, on the made-up recordings of the package `record`, whole and with a
+/// damaged part. Their tables are not there in some hours, there in part in others, and one comes only in hour 6,003.
+namespace facts.sweep
+
+/// A line for each row of two tables, and one for how each table stands; where it is there in part, only for the rows that were read.
+/// `is_careful`: it looks only at the rows that are said to have moved, unless everything is new or a table stands otherwise. `looks_back`: it
+/// draws what stood there an hour before.
+priv struct Twin { is_careful: bool = false, looks_back: bool = false, asked: i32 = 0, begins: i32 = 0 }
+priv const TWINS: [facts.kit.Field; 2] = [STOCK, LATER]
+priv const STANDING: u64 = 1 << 31
+priv fn Twin.put_table(twin: Twin, past: Past, half: u64, mut out: facts.kit.Points) {
+    let place = past.tables.place(TWINS[half].table)
+    let table: view facts.kit.TableAt = past.tables.held[place]
+    let moves: view Moves = past.moves[place]
+    out.put((half << 32) | STANDING, .Value(match table.stand { .Complete => 0, .InPart => 1, .NotRecorded => 2, .Unavailable => 3 }))
+    let rows = if past.whole || moves.stood || !twin.is_careful { table.by_key.clone() } else { moves.all() }
+    for row in rows {
+        let shows = table.stand.has_rows() && table.holds(row) && table.witnessed(row)
+        out.put((half << 32) | table.key(row).low, if shows { .Value(table.number(TWINS[half], row) ?? -1) } else { .Absent })
+    }
+}
+impl Drawing for Twin {
+    fn looks_at(_twin: Twin) -> Vec<facts.kit.Field> { [STOCK, LATER] }
+    fn put_lines(mut twin: Twin, _found: facts.all.Found, _entry: facts.all.Entry, mut past: Past, mut out: facts.kit.Points) {
+        let hour = past.hour
+        twin.asked = hour
+        if twin.looks_back {
+            out.start_over()
+            if hour == twin.begins { return }
+            past.go_to(hour - 1)
+        }
+        for half in 0..2u64 { twin.put_table(past, half, mut out) }
+        past.go_to(hour)
+    }
+    fn wake(twin: Twin) -> i32 { if twin.looks_back { twin.asked + 1 } else { std.i32.MAX } }
+}
+priv fn no_entry() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
+
+/// What all lines hold at an hour, in words, by key.
+priv fn words_at(points: facts.kit.Points, hour: i32) -> str {
+    match points.light_at(hour) {
+        .Lit => ()
+        .Gap(why) | .Blind(why) => return points.reasons[why.to_u64()].clone()
+    }
+    let held: Vec<(u64, str)> = []
+    for line in 0..points.keys.len() {
+        match points.held_at(line, hour) {
+            .Absent => ()
+            .Value(units) => held.push((points.keys[line], "$units"))
+            .Missing(why) | .AtLeast { why, .. } => held.push((points.keys[line], points.reasons[why.to_u64()].clone()))
+        }
+    }
+    held.sort_by { a, b => a.0.cmp(b.0) }
+    let text: str = "known"
+    for (key, what) in held { text.push(" $key=$what") }
+    text
+}
+/// The hours that are looked at alone: every so many, and those around each change of a standing and each end of an epoch.
+priv fn hours_worth(on: record.file.Recording, first: i32, last: i32, every: i32, mut unpacker: record.file.Unpacker) -> Vec<i32> needs { record.file.Reading } {
+    let hours: Vec<i32> = [first + at * every for at in 0..=(last - first) / every]
+    let run: view record.file.RunDirectory = on.runs[0].directory
+    for field in TWINS {
+        let .Some(table) = run.table(.Recorded(field.table)) else { continue }
+        for standing in table.standings { for near in [-1i32, 0, 1] { hours.push(standing.from + near) } }
+        let .Some(column) = table.column(.Value(field.column)) else { continue }
+        for year in 0..=record.file.year_of(run.first, run.through) {
+            let told = try on.container.epochs_of_year(column, run.first, year, mut unpacker)
+            let .Ok(list) = move told else { continue }
+            let at: u64 = 0
+            while at < list.entries.len() {
+                hours.push(list.entries[at].first)
+                hours.push(list.entries[at].last + 1)
+                at += list.entries.len() / 12 + 1
+            }
+        }
+    }
+    turns_within(hours, first, last)
+}
+/// How many of some hours are drawn otherwise than each of them alone says, how many were looked at, and in how many something was not there.
+priv struct Judged { differ: u64 = 0, looked: u64 = 0, dark: u64 = 0, told: str = "" }
+priv fn Judged.take(mut judged: Judged, hour: i32, ours: str, right: str, is_dark: bool) {
+    judged.looked += 1
+    if is_dark { judged.dark += 1 }
+    if ours == right { return }
+    judged.differ += 1
+    if judged.differ <= 2 { judged.told.push("[$hour: drawn '$ours', alone '$right'] ") }
+}
+priv fn drawn_apart(on: record.file.Recording, twin: Twin, first: i32, last: i32, every: i32, mut unpacker: record.file.Unpacker) -> (Judged, facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (run, kept) = (on.runs[0].directory.run, record.hour.Kept.nothing())
+    let begins = on.runs[0].directory.first
+    let (found, entry) = (facts.all.Found.nothing(run), no_entry())
+    let points = facts.kit.Points.new(first, last, .None)
+    let drawing = Twin { begins, ..twin }
+    draw_run(on, kept, run, first, last, found, entry, mut drawing, mut points)?
+    points.settle_single()
+    let judged = Judged {}
+    for hour in hours_worth(on, first, last, every, mut unpacker) {
+        let asked = if twin.looks_back { hour - 1 } else { hour }
+        let single = facts.kit.Points.new(hour, hour, .None)
+        single.start_over()
+        let is_dark = false
+        if asked >= begins {
+            let (alone, _) = facts.kit.read_tables(on, kept, facts.kit.wanted(TWINS), record.file.RunHour { run, hour: asked })?
+            is_dark = !alone.held.all({ table => table.stand.has_rows() })
+            let past = Past.new(alone.into_held())
+            past.begin(asked, asked)
+            let plain = Twin {}
+            for half in 0..2u64 { plain.put_table(past, half, mut single) }
+        }
+        single.end_hour()
+        single.settle_single()
+        judged.take(hour, words_at(points, hour), words_at(single, hour), is_dark)
+    }
+    (judged, move points)
+}
+/// The same for lines that stand in one column.
+priv fn columns_apart(on: record.file.Recording, first: i32, last: i32, every: i32, mut unpacker: record.file.Unpacker) -> (Judged, facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (run, kept) = (on.runs[0].directory.run, record.hour.Kept.nothing())
+    let lines = facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: STOCK, missing: "Stock" }] }
+    let points = facts.kit.Points.new(first, last, .None)
+    facts.kit.draw_columns(on, kept, [facts.kit.Hours { first, last, by: .Run(run) }], lines, mut points)?
+    points.settle_single()
+    let judged = Judged {}
+    for hour in hours_worth(on, first, last, every, mut unpacker) {
+        let at = record.file.RunHour { run, hour }
+        let (alone, _) = facts.kit.read_tables(on, kept, facts.kit.wanted([STOCK]), at)?
+        let answer = facts.kit.column_rows(alone, lines, [value.number.Scale.Decimal(0)], at)
+        let right: str = "known"
+        for row in 0..answer.keys.len() { right.push(" ${answer.keys[row].high}=${if answer.figures[0].said[row] == 0 { "${answer.figures[0].units[row]}" } else { "Stock at this hour" }}") }
+        let ours = words_at(points, hour)
+        // Of a table that is there only in part a line says so without looking whether what there is of it can be read.
+        if answer.missing is .Some(why) { right = if ours == facts.kit.Stand.InPart.refused("This was").why { ours.clone() } else { why.why.clone() } }
+        judged.take(hour, ours, right, answer.missing is .Some(_))
+    }
+    (judged, move points)
+}
+
+test "every hour of a stretch is drawn as it is alone, wherever the stretch begins" {
+    for name in ["following", "rewritten"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            for (from, to) in [(first, last), (first + 1, first + 700), (5_990, 7_100), (6_003, 6_004), (7_004, 9_000)] {
+                for twin in [Twin {}, Twin { is_careful: true }, Twin { looks_back: true }] {
+                    // It is asked in every hour.
+                    if twin.looks_back && to - from > 5_000 { continue }
+                    let (judged, points) = drawn_apart(on, twin, from, to, if to - from > 5_000 { 37 } else { 7 }, mut unpacker)?
+                    assert judged.told == ""
+                    assert judged.differ == 0 && judged.looked > 0 && !points.lost && !points.is_damaged
+                    if from == first && to == last { assert judged.dark > 0 && judged.dark < judged.looked }
+                }
+                let (judged, points) = columns_apart(on, from, to, 13, mut unpacker)?
+                assert judged.told == ""
+                assert !points.lost && !points.is_damaged
+            }
+        }
+    }
+}
+
+test "a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page" {
+    for name in ["rewritten", "following"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            let (first, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            let (whole, _) = drawn_apart(on, Twin {}, first, last, 211, mut unpacker)?
+            let (tried, hidden, columns_hidden, spared) = (0u64, 0u64, 0u64, 0u64)
+            // The keys of both tables are among them.
+            for place in marked_places(on.runs[0]) {
+                let bytes = file.clone()
+                bytes[place] = bytes[place] ^ 1
+                write_over(bytes)?
+                tried += 1
+                for twin in [Twin { is_careful: true }, Twin { looks_back: true }] {
+                    if twin.looks_back && tried % 3 != 1 { continue }
+                    let (judged, points) = drawn_apart(on, twin, first, last, 211, mut unpacker)?
+                    assert judged.told == ""
+                    assert judged.differ == 0 && !points.lost
+                    if twin.is_careful && judged.dark > whole.dark { hidden += 1; assert points.is_damaged }
+                }
+                // Hours of the run's second year, into which epochs of the first one reach.
+                let (later, _) = drawn_apart(on, Twin { is_careful: true }, first + 8_765, last, 31, mut unpacker)?
+                assert later.told == ""
+                let (judged, points) = columns_apart(on, first, last, 211, mut unpacker)?
+                assert judged.told == ""
+                assert judged.differ == 0 && !points.lost
+                if points.is_damaged {
+                    columns_hidden += 1
+                    if judged.dark < judged.looked { spared += 1 }
+                }
+            }
+            // A part hides the hours that it answers for, and leaves the others.
+            assert tried >= 8 && hidden * 2 > tried && columns_hidden * 2 >= tried && spared >= 2
+        }
+    }
+}
+
+test "a column can be read in the hours that an epoch of it answers for, also one of an earlier year" {
+    for name in ["rewritten", "following"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            let (begins, last) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            let earlier: u64 = 0
+            for field in TWINS {
+                let .Some(table) = on.runs[0].directory.table(.Recorded(field.table)) else { continue }
+                for column in table.columns {
+                    for from in [begins, begins + 6_000, begins + 8_759, begins + 8_760, begins + 8_763, begins + 8_900] {
+                        let is_damaged = false
+                        let readable = readable_in(on.container, column, table.rows(), begins, (from, last), mut unpacker, mut is_damaged)?
+                        assert !is_damaged
+                        for hour in from..=std.num.min(from + 40, last) {
+                            let place = on.container.epoch_at(column, begins, hour, mut unpacker)?
+                            assert readable.holds(hour) == (place is .Some(_))
+                            if place is .Some(own) && record.file.year_of(begins, own.entry.first) < record.file.year_of(begins, from) { earlier += 1 }
+                        }
+                    }
+                }
+            }
+            if name == "rewritten" { assert earlier > 100 }
+        }
+    }
+}
+/// `places`, and the sections that tell which rows were read.
+priv fn marked_places(run: record.file.Run) -> Vec<u64> {
+    let extents: Vec<record.file.Extent> = []
+    for field in TWINS { if run.directory.table(.Recorded(field.table)) is .Some(table) { if table.column(.Read) is .Some(column) { column.sections(mut extents) } } }
+    let at = places(run)
+    for extent in extents { at.push(extent.offset) }
+    at.sort()
+    at.dedup()
+    at
+}
+
+test "a drawing and a line of a column fail only when the recording was written anew" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let last = on.runs[0].directory.through
+        write_over(rewritten)?
+        assert (try drawn_apart(on, Twin {}, 6_000, last, 500, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
+        assert (try columns_apart(on, 6_000, last, 500, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
+        write_over(file)?
+        assert drawn_apart(on, Twin {}, 6_000, last, 500, mut unpacker)?.0.differ == 0
+    }
+}
+
+test "a column that the recording has in another form makes its table not available, for a drawing as for a line" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        // The texts of the stock where the app looks for its numbers.
+        for table in mut on.runs[0].directory.tables {
+            if table.table != .Recorded(STOCK.table) { continue }
+            for column in mut table.columns { if column.field == .Value(STOCK.column) { column.field = .Value(77) } else if column.field == .Value(STOCK_NAME.column) { column.field = .Value(STOCK.column) } }
+        }
+        for twin in [Twin {}, Twin { looks_back: true }] {
+            let (judged, _) = drawn_apart(on, twin, 5_990, 7_100, 50, mut unpacker)?
+            assert judged.told == ""
+            assert judged.dark == judged.looked
+        }
+        let (judged, _) = columns_apart(on, 5_990, 7_100, 50, mut unpacker)?
+        assert judged.told == ""
+        assert judged.dark == judged.looked
+    }
+}

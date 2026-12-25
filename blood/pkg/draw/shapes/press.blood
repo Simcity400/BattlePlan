@@ -6,6 +6,7 @@
 namespace draw.shapes
 
 /// A picture that boxes and meshes can show, by the number they name. The press holds the view as long as it is registered.
+@derive(Copy)
 priv struct Shown { number: u64, group: wgpu.BindGroup }
 
 /// What the card has of the letters.

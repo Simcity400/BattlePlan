@@ -329,6 +329,30 @@ test "a log is read as it stood at an hour" {
     }
 }
 
+test "a damaged block of a log is told with its table and its hours, and hides no other" {
+    let (file, _) = provide { std.sys.Host } { vectors()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let .Some(run) = on.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(.Recorded(474)) else { assert false; return }
+        let (rows, changes) = (table.log_blocks[1], table.amendments[table.amendments.len() - 1])
+        for (extent, part, first, last) in [(rows.section.extent, "the log block", rows.first, rows.last), (changes.extent, "the amendments", changes.first, changes.last)] {
+            let bytes = file.clone()
+            bytes[extent.offset] = bytes[extent.offset] ^ 1
+            std.sys.Fs.write("d", bytes)?
+            let hurt = record.file.Recording.open_runs("d", .Today, mut unpacker)?
+            defer hurt.close()
+            let .Unreadable(damage) = log_at(hurt, .Recorded(474), record.file.RunHour { run: 1, hour: LAST }, 0, std.u64.MAX).standing else { assert false; return }
+            assert damage.told_of("Entries", LAST) == "damaged: The recording is damaged: Entries, $part of hours $first to $last: The recording is damaged: an extent at ${extent.offset} differs from its check"
+            assert log_at(hurt, .Recorded(474), record.file.RunHour { run: 1, hour: table.log_blocks[0].last }, 0, 3).standing == .Complete
+        }
+    }
+}
+
 test "a part of a log's block holds the same cells as the whole block" {
     let cells: u64 = 0
     for name in ["following", "rewritten", "logs"] {

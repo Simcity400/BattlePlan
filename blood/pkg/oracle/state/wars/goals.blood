@@ -33,7 +33,7 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
         for i in 0..places.len() { if goals[places[i]].ordinal.to_u64() != i { fail oracle.invalid("war-goal object roster lacks native order") } }
         let label = "CountryWargoals ${std.text.from_utf8_lossy(tag)}"
         report.equal({ => label.clone() }, [goals[at].handle for at in places], inventory.goals)
-        let available = if countries.of_tag(tag) is .Some(country) { targets.of(country.id, AVAILABLE, 0) } else { [] }
+        let available = if countries.by_tag(tag) is .Some(country) { targets.of(country.id, AVAILABLE, 0) } else { [] }
         report.equal({ => "$label.available" }, available, inventory.available)
         for at in places {
             let .Some(saved) = save.war_goals.get_view(goals[at].handle) else { fail oracle.invalid("recorded war-goal object lacks saved handle") }

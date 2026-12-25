@@ -1,0 +1,121 @@
+/// Gives recordings their place and their name. Two programs never do it in one folder at the same time: whoever calls has the lock.
+namespace publish.session
+
+/// By what recordings are named.
+pub struct Naming {
+    /// The game's texts. Without them a country is called by its tag.
+    pub texts: Option<view content.texts.localisation.Localisation>
+    /// The recorder's settings, which say which names the user chose: those are kept.
+    pub settings: str
+    pub exit: view record.settings.Exit
+}
+
+/// Which name a recording gets.
+enum Named {
+    /// The one that says that it is still being recorded, for a recording that has none yet. Any other keeps its name.
+    Live
+    /// The one of a finished recording. `through`: the game saved at this hour, so later ones don't count for the name. `heard`: what
+    /// was heard of its hours, if every one of them was.
+    Ended { through: Option<i32>, heard: Option<publish.live.Heard> }
+    /// This one.
+    Saved(str)
+}
+
+/// A recording that has its place, and why it kept a name that is out of date.
+struct PlacedAt { path: str, unrenamed: Option<str> = .None, by_tag: Option<str> = .None }
+
+priv fn load_settings(naming: Naming) -> record.settings.RecorderSettings needs { publish.Outside } fails { publish.Failed } { record.settings.RecorderSettings.load(naming.settings) catch { why => fail failure(naming.settings, why.why) } }
+
+/// Whether the recording is called so already, or by a name that the user chose.
+priv fn keeps_name(path: str, stem: str, settings: record.settings.RecorderSettings, folder: str, campaign: str) -> bool { record.settings.stem_is(stem_of(path), stem) || settings.name_chosen(folder, campaign) }
+
+/// The name of a recording, by what it holds as the app shows it.
+priv fn name_in(path: str, naming: Naming, named: Named) -> publish.names.RecordingName needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { why => fail failure(path, why.text()) }
+    defer recording.close()
+    let held = record.session.RecordedCampaign.of(recording, mut unpacker) catch { why => fail failure(path, why.text()) }
+    let several: Option<bool> = if named is .Ended { heard: .Some(heard), .. } { several_in(heard, held.spans) } else { .None }
+    let contents = publish.names.Contents.of(recording, held, several) catch { why => fail failure(path, why.text()) }
+    if named is .Ended { through: .Some(hour), .. } { contents = contents.through(hour) }
+    contents.name(naming.texts)
+}
+
+/// Whether several people played, if what was heard is just what the recording holds.
+priv fn several_in(heard: publish.live.Heard, spans: [record.session.Span]) -> Option<bool> {
+    let held = publish.live.Hours {}
+    for span in spans {
+        held.count += (span.last_hour.to_i64() - span.first_hour.to_i64() + 1).to_u64()
+        held.span = publish.names.widened(held.span, (span.first_hour, span.last_hour))
+    }
+    if !heard.players.is_unsure && heard.written == held { .Some(heard.players.is_multiplayer) } else { .None }
+}
+
+/// Puts a recording that is saved for the first time into the recordings' folder, and gives any other a better name than it has, if
+/// the user didn't choose it.
+fn place(places: Places, campaign: str, path: str, naming: Naming, named: Named) -> PlacedAt needs { publish.Outside } fails { publish.Failed } {
+    let is_unsaved = is_unsaved_recording(path)
+    if named is .Live && !is_unsaved { return PlacedAt { path: path.clone() } }
+    let (stem, by_tag): (str, Option<str>) = ("", .None)
+    if named is .Saved(own) { stem = own.clone() } else {
+        let name = name_in(path, naming, named)?
+        by_tag = name.by_tag.clone()
+        stem = if named is .Live { name.temporary_stem() } else { name.stem() }
+        // A recording of long ago keeps its name when another session ends, but for one that only said that it was being recorded.
+        if named is .Ended { through: .None, .. } && !is_unsaved && !record.settings.stem_is(stem_of(path), name.temporary_stem()) { return PlacedAt { path: path.clone(), by_tag } }
+    }
+    let folder = sys.files.canonical(places.recordings) catch { error => fail refused(places.recordings, error) }
+    let settings = load_settings(naming)?
+    if is_unsaved {
+        // The name that somebody chose belonged to a recording that is gone.
+        if settings.name_chosen(folder, campaign) { choose_name(naming, folder, campaign, false)? }
+        let placed = record.settings.place_new(path, places.recordings, stem) catch { why => fail failure(path, why.why) }
+        if placed.warning is .Some(warning) { warn(warning) }
+        return PlacedAt { path: placed.path, by_tag }
+    }
+    if keeps_name(path, stem, settings, folder, campaign) { return PlacedAt { path: path.clone(), by_tag } }
+    let renamed = try record.settings.rename(path, stem)
+    match renamed {
+        .Ok(placed) => {
+            if placed.warning is .Some(warning) { warn(warning) }
+            PlacedAt { path: placed.path.clone(), by_tag }
+        }
+        .Err(why) => PlacedAt { path: path.clone(), unrenamed: .Some("$path: not renamed to $stem (${why.why}); the next game save tries again"), by_tag }
+    }
+}
+
+/// Counts everything in the recording as saved, and gives it its place and name.
+fn save_located(places: Places, campaign: str, path: str, naming: Naming, named: Named) -> PlacedAt needs { publish.Outside } fails { publish.Failed } {
+    let _ = publish.live.save_recording(path, std.bytes.of_str(campaign)) catch { why => fail failure(path, "${why.text()}; nothing saved") }
+    place(places, campaign, path, naming, named)?
+}
+
+/// What a recording holds at its newest state, for a name that is only foretold. Nothing when that can't be read.
+fn contents_in(path: str) -> Option<publish.names.Contents> needs { publish.Outside } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_newest(path, mut unpacker)
+    let recording = match move opened {
+        .Ok(recording) => recording
+        .Err(_) => return .None
+    }
+    defer recording.close()
+    let .Ok(held) = try record.session.RecordedCampaign.of(recording, mut unpacker) else { return .None }
+    (try publish.names.Contents.of(recording, held, .None)).ok()
+}
+
+/// What a recording that waits will be called once it is saved.
+fn name_when_saved(contents: publish.names.Contents, recordings: str, campaign: str, path: str, naming: Naming) -> Option<WaitingName> needs { publish.Outside } {
+    let .Some(foretold) = contents.predicted(naming.texts) else { return .None }
+    let stem = foretold.stem()
+    let .Ok(folder) = try sys.files.canonical(recordings) else { return .None }
+    let .Ok(settings) = try load_settings(naming) else { return .None }
+    let own: Option<str> = if is_unsaved_recording(path) { .None } else { .Some(path.clone()) }
+    if own.is_some() {
+        let is_temporary = record.settings.stem_is(stem_of(path), foretold.temporary_stem())
+        if !is_temporary || keeps_name(path, stem, settings, folder, campaign) { return .Some(WaitingName { name: stem_of(path), by_tag: foretold.by_tag.clone() }) }
+    }
+    let .Ok(free) = try record.settings.unique_path(recordings, stem, own) else { return .None }
+    .Some(WaitingName { name: stem_of(free), by_tag: foretold.by_tag.clone() })
+}

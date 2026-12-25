@@ -159,10 +159,15 @@ pub fn check_records(mut records: record.records.CampaignRecords, identity: reco
         let start = records.branches[i]
         start.check()?
         if !records.sessions.any({ held => held.id == start.session }) || records.branches[..i].any({ held => held.id == start.id }) { fail invalid("unknown session or duplicate branch") }
-        if start.reason == .SessionStart {
-            if begun.contains(start.session) { fail invalid("session has multiple process-start branches") }
-            begun.push(start.session)
-        }
+        if start.reason == .SessionStart { begun.push(start.session) }
+    }
+    // The Rust app opens no recording with such a session. Its hours are whole: only which of the branches came first is not known.
+    for session in records.sessions {
+        let starts: u64 = 0
+        for own in begun { if own == session.id { starts += 1 } }
+        if starts < 2 { continue }
+        check.warnings.push("Session ${session.id} of the game names $starts branches as its beginning. All of them are shown.")
+        check.damaged_parts += 1
     }
     let branches = records.branches.clone()
     let known = [gap.clone() for gap in records.gaps if branches.any({ start => start.id == gap.branch })]

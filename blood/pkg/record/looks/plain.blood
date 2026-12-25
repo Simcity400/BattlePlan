@@ -55,10 +55,10 @@ fn plain_look(on: record.file.Recording, run: u64, first: i32, through: i32, loo
     LookRows { rows, unread: inputs.unread.clone() }
 }
 
-/// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.
+/// The recorded crate for a ratio: 0 is the lowest supply, 3 means no crate.
 fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
 
-/// `supply_frame_interval` of the same file, for a ratio that lies between two amounts.
+/// The same for a ratio that lies between two amounts.
 fn crate_between(bounds: [i64; 2], rules: Rules) -> i64 {
     let first = crate_at(bounds[0], rules)
     for threshold in [rules.supply_very_low, rules.supply_low, rules.supply_show] {

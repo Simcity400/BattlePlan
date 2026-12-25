@@ -1,0 +1,96 @@
+/// The game's texts by the content that a recording was made with, for naming and saving recordings that wait. In the helper.
+namespace recorder.session
+
+/// The texts of one content in one installation, or why there are none, and when it is worth looking again.
+priv struct TextsOf { identity: record.identity.Identity, installation: Installation, texts: Result<content.texts.localisation.Localisation, str>, looked: u64, delay: u64 }
+struct Stacks { priv held: Vec<TextsOf>, priv memory: content.layers.Memory }
+fn Stacks.none() -> Stacks { Stacks { held: [], memory: content.layers.Memory.new() } }
+
+priv const NAMING_RETRY: u64 = 30 * SECOND
+priv const NAMING_RETRY_MAX: u64 = 600 * SECOND
+
+/// Keeps only the contents that somebody still asks about.
+fn Stacks.keep(mut stacks: Stacks, waiting: [CampaignOf], installation: Installation) needs { Helping } {
+    let identities: Vec<record.identity.Identity> = []
+    for one in waiting { if (try session_identity(one.session)) is .Ok(identity) { identities.push(identity.clone()) } }
+    stacks.held.retain { own => own.installation == installation && identities.any({ identity => own.identity.same_content(identity) }) }
+}
+
+/// The content that a session was recorded with, once the collector has said what the game had really loaded.
+fn expected_identity(session: str) -> record.identity.Identity needs { Helping } fails { publish.Failed } {
+    let identity = session_identity(session) catch { refused => fail failed("$session: its content stack could not be read: ${refused.why}") }
+    match content_verdict(session) {
+        .Awaited => fail failed("$session: $NO_CONTENT_VERDICT")
+        .AsExpected => identity
+        .Otherwise(loaded) => as_seen(identity, loaded)
+    }
+}
+
+/// The place of the texts for a session, read now if they aren't there yet. Fails with the reason when there are none.
+fn Stacks.find(mut stacks: Stacks, session: str, installation: Installation) -> u64 needs { Helping } fails { publish.Failed } {
+    let identity = expected_identity(session)?
+    let place: Option<u64> = .None
+    for at in 0..stacks.held.len() {
+        let same = stacks.held[at].identity.same_content(identity) && stacks.held[at].identity.verification.loaded() == identity.verification.loaded() && stacks.held[at].installation == installation
+        if same && place.is_none() { place = .Some(at) }
+    }
+    let now = std.sys.Clock.now()
+    let .Some(at) = place else {
+        let texts = read_texts_of(identity, installation, mut stacks.memory)
+        stacks.held.push(TextsOf { identity, installation: installation.clone(), texts: move texts, looked: now, delay: NAMING_RETRY })
+        return stacks.refuse(stacks.held.len() - 1)?
+    }
+    if stacks.held[at].texts.is_err() && now.saturating_sub(stacks.held[at].looked) >= stacks.held[at].delay {
+        let texts = read_texts_of(identity, installation, mut stacks.memory)
+        stacks.held[at].texts = move texts
+        stacks.held[at].looked = now
+        stacks.held[at].delay = std.num.min(stacks.held[at].delay * 2, NAMING_RETRY_MAX)
+    }
+    stacks.refuse(at)?
+}
+priv fn Stacks.refuse(stacks: Stacks, at: u64) -> u64 fails { publish.Failed } {
+    if stacks.held[at].texts is .Err(why) { fail failed(why) }
+    at
+}
+fn Stacks.texts(stacks: Stacks, at: u64) -> Option<view content.texts.localisation.Localisation> from { stacks } { if stacks.held[at].texts is .Ok(texts) { .Some(texts) } else { .None } }
+
+/// Mounts what the recording was made with, exactly, and reads its texts.
+priv fn read_texts_of(identity: record.identity.Identity, installation: Installation, mut memory: content.layers.Memory) -> Result<content.texts.localisation.Localisation, str> needs { Helping } {
+    if installation.why is .Some(why) { return .Err(why.clone()) }
+    let resolved = try content.layers.resolve_with(derived.kit.identity_for_layers(identity), installation.options(), .None, mut memory)
+    match move resolved {
+        .Err(failure) => .Err(failure.why.clone())
+        .Ok(mount) => {
+            let read = try exact_texts(mount, plain_language(identity.language))
+            let _ = mount.close()
+            match move read { .Ok(texts) => .Ok(texts), .Err(failure) => .Err(failure.why.clone()) }
+        }
+    }
+}
+priv fn exact_texts(mount: content.layers.Mount, language: str) -> content.texts.localisation.Localisation needs { Helping } fails { content.Failure } {
+    mount.exact()?
+    content.texts.localisation.read(mount.layers(), language)?
+}
+
+/// What one that waits would be called.
+fn Stacks.predict(mut stacks: Stacks, one: CampaignOf, order: NamesOrder, exit: record.settings.Exit) -> NameNews needs { Helping } {
+    let unknown = NameNews { name: .None, retry: true }
+    let folder = try waiting_folder(one.session, one.campaign)
+    let .Ok(recordings) = folder else { return unknown }
+    let found = try stacks.find(one.session, order.installation)
+    let texts = if found is .Ok(at) { stacks.texts(at) } else { Option<view content.texts.localisation.Localisation>.None }
+    let naming = publish.session.Naming { texts, settings: order.settings.clone(), exit }
+    let .Some(named) = publish.session.waiting_name(recordings, one.campaign, naming) else { return unknown }
+    NameNews { name: .Some(named.name.clone()), retry: found.is_err() || named.by_tag.is_some() }
+}
+
+/// Saves one that waits. Without texts its country is called by its tag, and the reason goes along.
+fn Stacks.save(mut stacks: Stacks, order: CampaignOrder, exit: record.settings.Exit) -> SavedNews needs { Helping } fails { publish.Failed } {
+    let found = try stacks.find(order.session, order.installation)
+    let why: Option<str> = if found is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    if why is .Some(reason) { std.sys.Stdio.eprintln("Countries are named by tag: $reason") }
+    let texts = if found is .Ok(at) { stacks.texts(at) } else { Option<view content.texts.localisation.Localisation>.None }
+    let naming = publish.session.Naming { texts, settings: order.settings.clone(), exit }
+    let saved = save_recording(order.root, order.recordings, order.campaign, naming)?
+    SavedNews { path: saved.path.clone(), by_tag: if why.is_some() { why } else { saved.by_tag.clone() } }
+}

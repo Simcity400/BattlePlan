@@ -1,0 +1,93 @@
+/// A chart that goes on by the hours that came instead of being made anew: what leads from one draft to a later one of the same chart.
+namespace parity.w4
+
+/// What `b` has behind `a`, or nothing if it is not all of `a` with later hours behind it.
+priv fn later_readings(a: Vec<(i32, value.Value<value.number.Fixed>)>, b: Vec<(i32, value.Value<value.number.Fixed>)>, hour: i32) -> Option<Vec<(i32, value.Value<value.number.Fixed>)>> {
+    if b.len() < a.len() { return .None }
+    for i in 0..a.len() { if a[i] != b[i] { return .None } }
+    let out: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    for i in a.len()..b.len() {
+        if b[i].0 <= hour { return .None }
+        out.push(b[i].clone())
+    }
+    .Some(out)
+}
+/// Where the last gap of `a` ends in `b`, and the gaps that `b` has besides.
+priv fn later_gaps(a: Vec<widget.chart.DarkSpan>, b: Vec<widget.chart.DarkSpan>, hour: i32) -> Option<(Option<i32>, Vec<widget.chart.DarkSpan>)> {
+    if b.len() < a.len() { return .None }
+    let end: Option<i32> = .None
+    for i in 0..a.len() {
+        if a[i] == b[i] { continue }
+        if i + 1 < a.len() || a[i].last is .Some(_) || a[i] != (widget.chart.DarkSpan { last: .None, ..b[i].clone() }) { return .None }
+        end = b[i].last
+    }
+    let out: Vec<widget.chart.DarkSpan> = []
+    for i in a.len()..b.len() {
+        if b[i].first <= hour { return .None }
+        out.push(b[i].clone())
+    }
+    .Some((end, out))
+}
+priv fn has_same_window(a: Option<widget.chart.DraftWindow>, b: Option<widget.chart.DraftWindow>) -> bool {
+    if a is .Some(own) { if b is .Some(other) { return own.shift == other.shift && own.first == other.first && own.sums == other.sums } }
+    a is .None && b is .None
+}
+priv fn step_between(a: widget.chart.ChartDraft, b: widget.chart.ChartDraft) -> Option<widget.chart.ChartStep> {
+    if a.origin != b.origin || b.hour < a.hour || a.spec != b.spec || b.markers.len() < a.markers.len() || b.facts.len() < a.facts.len() { return .None }
+    let step = widget.chart.ChartStep { hour: b.hour }
+    let order: Vec<value.RowKey> = []
+    for own in a.lines {
+        let .Some(at) = b.lines.find_index({ other => other.line.key == own.line.key }) else { return .None }
+        if b.lines[at].line != own.line || !has_same_window(own.window, b.lines[at].window) { return .None }
+        let .Some(readings) = later_readings(own.readings, b.lines[at].readings, a.hour) else { return .None }
+        if !readings.is_empty() { step.readings.push((own.line.key.clone(), readings)) }
+        order.push(own.line.key.clone())
+    }
+    for own in b.lines {
+        if a.lines.any({ other => other.line.key == own.line.key }) { continue }
+        if own.window is .Some(_) || own.readings.any({ reading => reading.0 <= a.hour }) { return .None }
+        order.push(own.line.key.clone())
+        step.lines.push(widget.chart.DraftLine { line: own.line.clone(), readings: own.readings.clone() })
+    }
+    let wanted: Vec<value.RowKey> = [own.line.key.clone() for own in b.lines]
+    if order != wanted {
+        // Facts name their lines by their places.
+        if !b.facts.is_empty() { return .None }
+        step.order = .Some(wanted)
+    }
+    for i in 0..b.markers.len() {
+        if i < a.markers.len() { if a.markers[i] != b.markers[i] { return .None } } else if b.markers[i].hour <= a.hour { return .None } else { step.markers.push(b.markers[i].clone()) }
+    }
+    let .Some(gaps) = later_gaps(a.gaps, b.gaps, a.hour) else { return .None }
+    step.gap_end = gaps.0
+    step.gaps = gaps.1
+    let .Some(others) = later_gaps(a.marker_gaps, b.marker_gaps, a.hour) else { return .None }
+    step.marker_gap_end = others.0
+    step.marker_gaps = others.1
+    for i in 0..b.facts.len() {
+        let own = b.facts[i]
+        let before: Vec<(i32, value.Value<value.number.Fixed>)> = []
+        if i < a.facts.len() {
+            if a.facts[i].line != own.line || a.facts[i].fact != own.fact { return .None }
+            before = a.facts[i].readings.clone()
+        }
+        let .Some(readings) = later_readings(before, own.readings, a.hour) else { return .None }
+        step.facts.push(widget.chart.DraftFact { line: own.line, fact: own.fact, readings })
+    }
+    .Some(step)
+}
+priv fn made_chart(draft: widget.chart.ChartDraft, history: u64) -> widget.chart.TimeChart {
+    match (try widget.chart.TimeChart.of(draft.clone(), draw.marks.Stamp { bits: history })) {
+        .Ok(chart) => chart
+        .Err(refused) => { assert refused.why == ""; made_chart(draft, history) }
+    }
+}
+/// The chart `was`, made of the draft `before`, taken on to `draft`; made anew where that is more than later hours of the same history.
+priv fn chart_after(move was: Option<widget.chart.TimeChart>, before: Option<(widget.chart.ChartDraft, u64)>, draft: widget.chart.ChartDraft, history: u64) -> widget.chart.TimeChart {
+    if was is .Some(chart) { if before is .Some(own) { if own.1 == history { if step_between(own.0, draft) is .Some(step) {
+        let done = try chart.go_on(step)
+        if done is .Err(refused) { assert refused.why == "" }
+        return chart
+    } } } }
+    made_chart(draft, history)
+}

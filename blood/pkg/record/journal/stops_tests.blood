@@ -26,14 +26,20 @@ priv fn fill_synced(mut writer: JournalWriter, sections: [u8]) needs { std.sys.F
 
 priv fn left_of(name: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.read(std.path.join(SESSION, name))) is .Ok(bytes) { bytes.len() } else { 0 } }
 
-/// Whether what the journal tells is a beginning of the whole one, without a word of refusal unless its first segment is gone.
+/// Whether what the journal tells is a beginning of the whole one, without a word of refusal unless its first segment is gone, and
+/// with a word of damage unless every file that is left was named and is there.
 priv fn tells_a_beginning(whole: [str]) -> bool needs { std.sys.Fs } {
     let answer = try told(SESSION, 100)
     match answer {
         .Ok(words) => {
             let kept = words.len()
-            if kept > 0 && words[kept - 1].starts_with("damage") { kept -= 1 }
-            kept <= whole.len() && words[..kept] == whole[..kept]
+            let is_damage = kept > 0 && words[kept - 1].starts_with("damage")
+            if is_damage { kept -= 1 }
+            let named: u64 = 0
+            for word in words { if word == "next" { named += 1 } }
+            let files = (try segments(SESSION)).ok() ?? []
+            let is_all_told = files.len() <= named + 1 && (named == 0 || left_of("columnar.0.$named.h4j") >= MAGIC.len())
+            kept <= whole.len() && words[..kept] == whole[..kept] && (is_damage || is_all_told)
         }
         .Err(_) => left_of("columnar.0.0.h4j") < MAGIC.len()
     }

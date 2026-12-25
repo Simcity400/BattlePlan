@@ -90,6 +90,7 @@ priv fn begin_mapping(mut s: State, mut g: Gear, i: u32, mode: u32, offset: u64,
     }
     s.buffers.items[i.to_u64()].map = MapState.Waiting { range: bgpu_hal.MemoryRange { start: offset, end: offset + range_size }, mode: kind }
     s.buffers.items[i.to_u64()].map_error = .None
+    s.doom(.Buffer, i)
     s.buffers.slots[i.to_u64()].is_busy = true
     try { flush_writes_to(mut s, mut g, i)? } catch { e => {
         s.buffers.items[i.to_u64()].map = .Idle

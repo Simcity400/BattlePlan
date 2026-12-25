@@ -94,7 +94,7 @@ REPAIRED = [
     ("widget-heat/src/lanes/marks.rs", "    out.group(Key::of((\"heat-lanes\", \"under\")), l.overlay, |out| under(model, l, state, cx, out));\n", "    under(model, l, state, cx, out);\n"),
     ("widget-heat/src/matrix/family.rs", "        for p in &layout.visible {\n            let subject: Arc<str> = p.key.0.clone();\n", "        for p in layout.visible.iter().filter(|_| !marks::says_nothing(model, layout)) {\n            let subject: Arc<str> = p.key.0.clone();\n"),
     ("widget-heat/src/matrix/family.rs", "        layout.legend_marks.hits.iter().map(", "        layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("),
-    ("widget-heat/src/matrix/family.rs", "&MatrixState { drag: Some(d), ..state.clone() }", "&MatrixState { drag: Some(d), order: Some(layout.shown_keys().to_vec()), ..state.clone() }"),
+    ("widget-heat/src/matrix/family.rs", "&MatrixState { drag: Some(d), ..state.clone() }", "&MatrixState { drag: Some(d), order: state.order.clone().filter(|k| k.len() == model.rows.len() && k.iter().all(|key| model.rows.position(key).is_some())).or_else(|| Some(layout.shown_keys().to_vec())), ..state.clone() }"),
     ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
     ("widget-heat/src/matrix/layout.rs", "    if let Some(p) = previous.filter(|_| reuse || squared_reuse) {\n",
      """    if let Some(pl) = previous.as_ref().map(|p| &p.layout) {

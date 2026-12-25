@@ -419,6 +419,8 @@ priv fn type_order(kind: str) -> u64 {
     if hash == NO_TYPE || hash >= WHOLE_MONTH { 1 } else { hash }
 }
 
+/// Whose month a row is about.
+pub fn losses_slot(key: facts.kit.RowKey) -> u32 { slot_in(key.high) }
 /// `s1/m23233/t:infantry_equipment`: the slot, the month and the part, which is empty where the month has no parts.
 pub fn losses_key(answer: facts.kit.Answer, row: u64) -> str {
     let key = answer.keys[row].high

@@ -1,0 +1,402 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 17:10:08 +1100
+Subject: [PATCH 17/33] fix(own): a call reads its arguments through the view
+ they were taken from
+
+`f(r.name, { r = other; 7 })`, with `r` a `view`, took the first row's name and then passed the other
+row's: the plan read the argument in place, through `r`, and the call read that place again after its
+later arguments had pointed `r` elsewhere. An argument is now read in place only while every view or
+slice on its way stands until the call; otherwise the view it was taken from is kept, so the call gets
+the first row's part, as in Rust.
+
+- Part of an element that owns text (`f(r.rows[0].name, { r = other; 7 })`) has to be read in place, so
+  pointing `r` elsewhere is `aliased_call_arguments` there.
+- `s[0].name.push({ s = other; "x" })` wrote to the other slice's element. An operation that takes its
+  first operand early is now judged like a call (`live_view`).
+- An argument waits only until its call: a loop that points the name elsewhere on its next turn, while
+  the call's result lives on, was refused and is accepted again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/rule7_l1b_tests.blood |  51 ++++++++++++
+ compiler/own/check/authority.blood   |  72 +++++++++++++++--
+ compiler/own/live_tests.blood        |   7 ++
+ compiler/own/plan/borrows.blood      | 111 ++++++++++++++++++++++++++-
+ compiler/own/plan_tests.blood        |   4 +-
+ 5 files changed, 233 insertions(+), 12 deletions(-)
+
+diff --git a/compiler/check/rule7_l1b_tests.blood b/compiler/check/rule7_l1b_tests.blood
+index db905ca2..0acb0af7 100644
+--- a/compiler/check/rule7_l1b_tests.blood
++++ b/compiler/check/rule7_l1b_tests.blood
+@@ -705,3 +705,54 @@ fn entry() -> u64 {
+ """
+     assert r7_status(R7_STD, ok_src) == "ok 917"
+ }
++
++test "a part read through a view stays the first row's when a later argument points the view elsewhere" {
++    let src = """
++struct Row { name: str, tags: std.Vec<u64>, n: u64 }
++struct Bag { rows: std.Vec<Row>, first: Row }
++struct Walk { row: view Row, at: u64 }
++fn row(move name: str, n: u64) -> Row { let tags = std.Vec.new<u64>(); let i = 0u64; while i < n { tags.push(i); i = i + 1u64 }; Row { name: move name, tags, n } }
++fn text(s: str, n: u64) -> u64 { s.len * 10u64 + n }
++fn tags(v: std.Vec<u64>, n: u64) -> u64 { v.len() * 10u64 + n }
++fn Row.label(r: Row, n: u64) -> u64 { r.name.len * 10u64 + n }
++fn Walk.point(mut w: Walk, to: view Row) -> u64 { w.row = to; w.at = w.at + 1u64; 5u64 }
++fn walk(mut w: Walk, to: view Row) -> u64 { text(w.row.name, w.point(to)) }
++@inline
++fn near(s: str, n: u64) -> u64 { s.len * 10u64 + n }
++fn five(_n: u64) -> u64 { 5u64 }
++fn entry() -> u64 {
++    let a = row("a", 1u64)
++    let b = row("bbb", 3u64)
++    let r: view Row = a
++    let r1 = text(r.name, { r = b; 5u64 })
++    r = a
++    let r2 = tags(r.tags, { r = b; 5u64 })
++    r = a
++    let r3 = text(r.name, if a.n == 1u64 { r = b; 5u64 } else { 6u64 })
++    r = a
++    let r4 = near(r.name, { r = b; 5u64 })
++    r = a
++    let r5 = text(r.name, five(five({ r = b; 1u64 })))
++    let w = Walk { row: a, at: 0u64 }
++    let r6 = text(w.row.name, { w.row = b; 5u64 })
++    w.row = a
++    let r7 = text(w.row.name, w.point(b))
++    let r8 = text(w.row.name, { w = Walk { row: a, at: 1u64 }; 5u64 })
++    let r9 = walk(mut w, b)
++    if r1 != 15u64 || r2 != 15u64 || r3 != 15u64 || r4 != 15u64 || r5 != 15u64 { return r1 * 100u64 + r2 }
++    if r6 != 15u64 || r7 != 15u64 || r8 != 35u64 || r9 != 15u64 { return r6 * 100u64 + r7 }
++    let t = 0u64
++    r = a
++    let i = 0u64
++    while i < 2u64 { t = t * 100u64 + text(r.name, { i = i + 1u64; r = b; 0u64 }) }
++    if t != 1030u64 { return t }
++    918u64
++}
++"""
++    assert r7_status(R7_STD, src) == "ok 918"
++    // Part of an element that owns text is read in place, so there the view has to stay.
++    for body in ["let r: view Bag = a; text(r.rows.items[0u64].name, { r = b; 5u64 })", "let w = Hold { bag: a }; text(w.bag.rows.items[0u64].name, w.point(b))"] {
++        let bad = "struct Row { name: str, n: u64 }\nstruct Bag { rows: std.Vec<Row> }\nstruct Hold { bag: view Bag }\nfn Hold.point(mut h: Hold, to: view Bag) -> u64 { h.bag = to; 5u64 }\nfn text(s: str, n: u64) -> u64 { s.len * 10u64 + n }\nfn probe(a: Bag, b: Bag) -> u64 { ${body} }\nfn entry() -> u64 { if false { let _ = probe(Bag { rows: std.Vec.new<Row>() }, Bag { rows: std.Vec.new<Row>() }) }; 0u64 }"
++        assert r7_status(R7_STD, bad) == "rejected aliased_call_arguments in r7.probe"
++    }
++}
+diff --git a/compiler/own/check/authority.blood b/compiler/own/check/authority.blood
+index 3450cff3..770a7e21 100644
+--- a/compiler/own/check/authority.blood
++++ b/compiler/own/check/authority.blood
+@@ -954,6 +954,10 @@ priv struct ExclusiveCheck {
+     refill: Option<blood.cfg.PlaceId>
+ }
+ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck, also: Vec<u64>, mut out: CheckResult) {
++    if at.exclusive && path_handle(ctx.domains, at.path) != HandleKind.Storage && check_pending_element(ctx, at.id, at.path) is Option.Some((first, borrow_op)) {
++        out.diags.push(CheckDiag { code: blood.Code.AliasedCallArguments, site: ctx.g.op_site(at.id), why: Why.LaterEdit { first, lender: check_path_local(ctx.domains, at.path), borrow_op } })
++        return
++    }
+     let w = ctx.live.loan_stride.to_u64()
+     let oi = blood.Ordinal.index(at.id)
+     // `solve_live` sizes rows as `ocount * lw`; a short `before_op_active` is unreachable today.
+@@ -1012,7 +1016,7 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
+                 }
+             } else { Option.None }
+             let holder = check_arg_holds(ctx.g, ctx.domains, cur, at.id, li)
+-            if check_pending_arg(ctx, at.id, li) is Option.Some(first) && (meta.kind == blood.LoanKind.View || at.refill is Option.Some) {
++            if check_pending_arg(ctx, at.id, li) is Option.Some(PendingArg { first, call: true }) && (meta.kind == blood.LoanKind.View || at.refill is Option.Some) {
+                 out.diags.push(CheckDiag { code: blood.Code.AliasedCallArguments, site: ctx.g.op_site(at.id), why: Why.LaterEdit { first, lender, borrow_op: meta.site } })
+             } else if check_same_call(ctx.g, meta.site, at.id) || holder is Option.Some {
+                 let arg_op: Option<blood.cfg.OpId> = match at.site { Option.Some { value: s } => Option.Some { value: ctx.g.use_site(s).op }, Option.None => Option.None }
+@@ -1034,21 +1038,77 @@ priv fn check_exclusive(ctx: CheckBodyCtx, cur: StateCursor, at: ExclusiveCheck,
+         }
+     }
+ }
+-/// The position of the argument that holds loan `li` until its call runs, when `at` is not that
+-/// call but part of a later argument: `f(p, g(mut p))` changes `p` after `f` took it. A method's
+-/// receiver is argument 0.
+-priv fn check_pending_arg(ctx: CheckBodyCtx, at: blood.cfg.OpId, li: u64) -> Option<u32> {
++/// An argument read ahead of its call: its position (a method's receiver is 0), and whether a
++/// written call takes it, not an operation such as indexing.
++priv struct PendingArg { priv first: u32, priv call: bool }
++
++/// The argument that holds loan `li` until its call runs, when `at` is not that call but part of a
++/// later argument: `f(p, g(mut p))` changes `p` after `f` took it. Past the call, as on a loop's
++/// next turn, the loan may live on in what the call returned, but no argument waits.
++priv fn check_pending_arg(ctx: CheckBodyCtx, at: blood.cfg.OpId, li: u64) -> Option<PendingArg> {
++    let base = check_live_row_base(ctx.live.before_op_reserved, blood.Ordinal.index(at), ctx.live.loan_stride.to_u64()) ?? return Option.None
++    if !own_bit(ctx.live.before_op_reserved, base, li) { return Option.None }
+     for ui in 0..ctx.g.uses.rows.len() {
+         let u = ctx.g.uses.rows[ui]
+         let consumer = ctx.mode.rpo.use_consumer[ui]
+         if !(u.how is blood.cfg.Use.View || u.how is blood.cfg.Use.Mut) || consumer == u.op || consumer == at { continue }
+         if !(ctx.flow.loans.use_loan[ui] is Option.Some(loan) && blood.Ordinal.index(loan) == li) { continue }
++        let op = ctx.g.ops.rows[blood.Ordinal.index(consumer)]
++        match op {
++            blood.cfg.Op.Call { args, .. } | blood.cfg.Op.Intrinsic { args, .. } => {
++                for ai in 0..args.len() { if args[ai] is blood.cfg.Arg.Site { site } && blood.Ordinal.index(site) == ui { return Option.Some(PendingArg { first: ai.to_u32(), call: op is blood.cfg.Op.Call }) } }
++            }
++            _ => ()
++        }
++    }
++    Option.None
++}
++
++/// The argument waiting at op `at` that reads part of an element behind reference `handle`, with the op
++/// that took it: `f(g.rows[0].name, { g = other; 7 })`. The element is read in place, through `g`, so
++/// pointing `g` elsewhere would leave the call no element to read.
++priv fn check_pending_element(ctx: CheckBodyCtx, at: blood.cfg.OpId, handle: OwnPathId) -> Option<(u32, blood.cfg.OpId)> {
++    let base = check_live_row_base(ctx.live.before_op_reserved, blood.Ordinal.index(at), ctx.live.loan_stride.to_u64()) ?? return Option.None
++    for ui in 0..ctx.g.uses.rows.len() {
++        let u = ctx.g.uses.rows[ui]
++        if !(ctx.flow.loans.use_loan[ui] is Option.Some(loan) && own_bit(ctx.live.before_op_reserved, base, blood.Ordinal.index(loan))) { continue }
++        let consumer = ctx.mode.rpo.use_consumer[ui]
+         let blood.cfg.Op.Call { args, .. } = ctx.g.ops.rows[blood.Ordinal.index(consumer)] else { continue }
+-        for ai in 0..args.len() { if args[ai] is blood.cfg.Arg.Site { site } && blood.Ordinal.index(site) == ui { return Option.Some(ai.to_u32()) } }
++        if consumer == at || !check_element_behind(ctx, blood.Ordinal.of(ui), handle) { continue }
++        for ai in 0..args.len() { if args[ai] is blood.cfg.Arg.Site { site } && blood.Ordinal.index(site) == ui { return Option.Some((ai.to_u32(), u.op)) } }
+     }
+     Option.None
+ }
+ 
++/// Whether the place `site` names is part of a `buf` element that owns text or a list, reached
++/// through reference `handle`.
++priv fn check_element_behind(ctx: CheckBodyCtx, site: blood.cfg.UseId, handle: OwnPathId) -> bool {
++    let element = false
++    loop (at: blood.cfg.UseId = site, hops: u64 = 0) {
++        let place = ctx.g.use_site(at).place
++        if element && own_path_covers(ctx.domains.tree, handle, flow_path(ctx.g, ctx.domains, place)) { break true }
++        let blood.cfg.Root.Temp { temp } = ctx.g.places.rows[blood.Ordinal.index(place)].root else { break false }
++        let def = check_temp_def(ctx.domains, temp) ?? break false
++        if hops >= ctx.g.ops.rows.len() { break false }
++        match ctx.g.ops.rows[def] {
++            blood.cfg.Op.Read { site: from } => continue(from, hops + 1)
++            blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufGet, args } if args.len() != 0 => {
++                let own = ctx.domains.type_own[blood.Ordinal.index(ctx.g.temp_ty(temp))]
++                if own.owns_str || own.owns_non_text { element = true }
++                let blood.cfg.Arg.Site { site: from } = args[0] else { break false }
++                continue(from, hops + 1)
++            }
++            _ => break false
++        }
++    }
++}
++
++/// The op that defines `temp`; a join's slot has none.
++priv fn check_temp_def(d: BodyDomains, temp: blood.cfg.TempId) -> Option<u64> {
++    let want = blood.Ordinal.index(temp).to_u32()
++    for oi in 0..d.op_def_temp.len() { if d.op_def_temp[oi] == want { break Option.Some(oi) } } else { Option.None }
++}
++
+ /// Whether the borrow made at `borrow` and the access at `at` meet as one call's arguments: a
+ /// closure passed to the call `at` (`take(mut x, || x)`), or two closures passed to one call
+ /// (`take_two(|| { x = 1 }, || x)`). Such a conflict is the call's aliasing (`CallAliases`).
+diff --git a/compiler/own/live_tests.blood b/compiler/own/live_tests.blood
+index 17bea345..97ec8e7e 100644
+--- a/compiler/own/live_tests.blood
++++ b/compiler/own/live_tests.blood
+@@ -1828,6 +1828,8 @@ test "variant_known_with reuses BFS scratch cleanly across early exits, cycles,
+ 
+ test "own live #917: read-borrowed argument or receiver reserves its loan across sibling mutations while keeping positive controls accepted" {
+     let hdr = """
++namespace std;
++fn std.buf_slice_917<T>(b: buf<T>, lo: u64, hi: u64) -> [T] = @intrinsic("buf_slice")
+ namespace p917;
+ struct Bag { items: std.Vec<u64> }
+ struct Split { a: std.Vec<u64>, b: std.Vec<u64> }
+@@ -1889,6 +1891,7 @@ fn poke(mut p: Pt, n: u64) -> u64 { p.x = p.x + n; p.x }
+         // The place an argument names is reached when the call runs, so a handle in it stays put too.
+         ("view_rebound", "fn f(a: Pt, b: Pt) -> u64 { let r: view Pt = a; pt_two(r, { r = b; 7u64 }) }", "aliased_call_arguments"),
+         ("slice_element_rebound", "fn f(a: [Pt], b: [Pt]) -> u64 { let s = a; pt_two(s[0u64], { s = b; 7u64 }) }", "aliased_call_arguments"),
++        ("mut_slice_part_rebound", "fn f(mut a: [Bag], mut b: [Bag]) { let s = a; std.buf_push<u64>(mut s[0u64].items.items, { s = b; 5u64 }) }", "live_view"),
+         ("mut_slice_element_rebound", "fn f(mut a: [Pt], mut b: [Pt]) -> u64 { poke(mut a[0u64], { a = b; 5u64 }) }", "aliased_call_arguments"),
+         ("direct_same_call", "fn f() -> u64 { let v = std.Vec.new<u64>(); vec_mut(v, mut v) }", "aliased_call_arguments"),
+         ("same_call_overlap_field", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; split_overlap_call(sp, mut sp.a) }", "aliased_call_arguments"),
+@@ -1903,6 +1906,10 @@ fn poke(mut p: Pt, n: u64) -> u64 { p.x = p.x + n; p.x }
+     // same-call disjoint field summary (`split_disjoint_call(sp, mut sp.b)`), double read (`f(v, v)`),
+     // tuple `(one_len(v), add_vec(mut v))`, and mutation inside arg 0 before borrowing.
+     let accepted: Vec<(str, str)> = [
++        // A view's field is read through the view as it stood, whatever the view names later.
++        ("view_field_rebound", "fn f(a: Bag, b: Bag) -> u64 { let r: view Bag = a; vec_len(r.items, { r = b; 7u64 }) }"),
++        // Past the call no argument waits: a loop's next turn may point the name elsewhere.
++        ("loop_rebinds_after", "fn f(xs: [Bag]) -> u64 { let t = 0u64; let s: [u64] = []; let i = 0u64; while i < xs.len { let b = xs[i]; t = t + s.len; s = std.buf_slice_917<u64>(b.items.items, 0u64, b.items.len()); i = i + 1u64 }; t }"),
+         ("u64_scalar", "fn f() -> u64 { let n = 5u64; pair_u64(n, bump_u64(mut n)) }"),
+         ("len_before_mut", "fn f() -> u64 { let v = std.Vec.new<u64>(); pair_u64(v.len(), add_vec(mut v)) }"),
+         ("disjoint_fields", "fn f() -> u64 { let sp = Split { a: std.Vec.new<u64>(), b: std.Vec.new<u64>() }; vec_len(sp.a, add_vec(mut sp.b)) }"),
+diff --git a/compiler/own/plan/borrows.blood b/compiler/own/plan/borrows.blood
+index a0c0cc21..3a331a83 100644
+--- a/compiler/own/plan/borrows.blood
++++ b/compiler/own/plan/borrows.blood
+@@ -432,6 +432,101 @@ priv fn plan_root_unchanged_indexed(mut idx: PlanBorrowIndex, env: blood.cfg.Wri
+     false
+ }
+ 
++/// How many of `steps` lead from `root` to the last reference read through (a view or `mut` `Deref`,
++/// an element of a slice): a `buf`'s elements are its owner's. None when it reads through none.
++priv fn plan_handle_steps(env: blood.cfg.WriteEnv, root: blood.cfg.Root, steps: Vec<blood.cfg.Step>) -> Option<u64> {
++    let held: Option<u64> = Option.None
++    let slot = plan_root_slot(env, root) ?? std.u64.MAX
++    let ty: Option<u32> = if slot < env.header.slots.len() { Option.Some(env.header.slots[slot].ty) } else { Option.None }
++    for k in 0..steps.len() {
++        let slice = match ty { Option.Some(t) => env.module.types[t.to_u64()] is compiler.BirTypeNode.Slice, Option.None => true }
++        if steps[k] is blood.cfg.Step.Deref || (steps[k] is blood.cfg.Step.Element && slice) { held = Option.Some(k) }
++        ty = plan_step_ty(env, ty ?? continue, steps[k])
++    }
++    held
++}
++
++/// The BIR type one step below a value of type `ty`.
++priv fn plan_step_ty(env: blood.cfg.WriteEnv, ty: u32, step: blood.cfg.Step) -> Option<u32> {
++    match step {
++        blood.cfg.Step.Deref | blood.cfg.Step.Element => match env.module.types[ty.to_u64()] {
++            compiler.BirTypeNode.View { elem } | compiler.BirTypeNode.Mut { elem } | compiler.BirTypeNode.Buf { elem } | compiler.BirTypeNode.Slice { elem } | compiler.BirTypeNode.Array { elem } => Option.Some(elem)
++            _ => Option.None
++        }
++        blood.cfg.Step.Field { index } | blood.cfg.Step.UnionField { index } => {
++            let fields = blood.cfg.bir_struct_fields(env.module, ty) ?? return Option.None
++            if index.to_u64() < fields.len() { Option.Some(fields[index.to_u64()]) } else { Option.None }
++        }
++        blood.cfg.Step.VariantField { variant, index } => {
++            let compiler.BirTypeNode.Enum { def } = env.module.types[ty.to_u64()] else { return Option.None }
++            let fields = blood.cfg.bir_variant_fields(env.module, def, variant) ?? return Option.None
++            if index.to_u64() < fields.len() { Option.Some(fields[index.to_u64()]) } else { Option.None }
++        }
++    }
++}
++
++/// Whether the references `steps` reads through from `root` are pointed nowhere else between ops
++/// `from` and `to`. An argument's place is taken at `from` and read again by its call at `to`, after
++/// the later arguments ran: in `f(r.name, { r = other; 7 })`, with `r` a view, the call must still
++/// pass the first row's name. What lies behind the last reference is lent until the call, and so is
++/// what lies before the first; only a new value for the whole root, or for a reference, matters.
++priv fn plan_handles_stand(mut idx: PlanBorrowIndex, env: blood.cfg.WriteEnv, g: blood.cfg.Cfg, drops: Vec<blood.cfg.Drop>, ix: PlanOrder, root: blood.cfg.Root, steps: Vec<blood.cfg.Step>, from: blood.cfg.OpId, to: blood.cfg.OpId) -> bool {
++    plan_borrow_index_ensure(mut idx, env, g, drops)
++    if idx.muts.get(root) == 0u32 && idx.closures.get(root) == 0u32 { return true }
++    let through: Option<Vec<blood.cfg.Step>> = match plan_handle_steps(env, root, steps) { Option.Some(n) => Option.Some([steps[k] for k in 0..n]), Option.None => Option.None }
++    let fi = blood.Ordinal.index(from)
++    let ti = blood.Ordinal.index(to)
++    let Option.Some(fb) = ix.op_block[fi] else { return false }
++    let Option.Some(tb) = ix.op_block[ti] else { return false }
++    let fp = ix.op_pos[fi]
++    if fb == tb && fp < ix.op_pos[ti] { return !plan_span_repoints(g, root, through, fb, fp + 1, ix.op_pos[ti]) }
++    if plan_span_repoints(g, root, through, tb, 0u64, ix.op_pos[ti]) { return false }
++    let preds: Vec<Vec<u64>> = Vec.filled(g.blocks.rows.len(), Vec.new<u64>())
++    for bi in 0..g.blocks.rows.len() { for t in blood.cfg.term_targets(g.blocks.rows[bi].term) { preds[blood.Ordinal.index(t)].push(bi) } }
++    let seen = Vec.filled(g.blocks.rows.len(), false)
++    let work: Vec<u64> = [tb]
++    while work.len() != 0 {
++        let at = work.pop() ?? break
++        for bi in preds[at] {
++            if seen[bi] { continue }
++            seen[bi] = true
++            if plan_span_repoints(g, root, through, bi, if bi == fb { fp + 1 } else { 0u64 }, g.blocks.rows[bi].ops.len()) { return false }
++            if bi != fb { work.push(bi) }
++        }
++    }
++    true
++}
++
++/// Whether an op of `block` from `start` up to `end` stores to all of `root`, or stores to, lends
++/// `mut` or moves a place that shares storage with the reference `through` leads to.
++priv fn plan_span_repoints(g: blood.cfg.Cfg, root: blood.cfg.Root, through: Option<Vec<blood.cfg.Step>>, block: u64, start: u64, end: u64) -> bool {
++    let hits = Vec.new<blood.cfg.PlaceId>()
++    for pos in start..end {
++        let op = g.op_view(g.blocks.rows[block].ops[pos])
++        if !plan_op_mutates_root(g, op, root) { continue }
++        hits.truncate(0)
++        match op {
++            blood.cfg.Op.Fill { dst } => {
++                if g.place_view(dst).steps.len() == 0 { return true }
++                hits.push(dst)
++            }
++            blood.cfg.Op.Bind { local, site } => {
++                if (blood.cfg.Root.Local { local }) == root { return true }
++                hits.push(g.use_site(site).place)
++            }
++            blood.cfg.Op.Read { site } => hits.push(g.use_site(site).place)
++            blood.cfg.Op.Call { args, .. } | blood.cfg.Op.Intrinsic { args, .. } => {
++                for arg in args { if arg is blood.cfg.Arg.Site { site } && !(g.use_site(site).how is blood.cfg.Use.View) { hits.push(g.use_site(site).place) } }
++            }
++            blood.cfg.Op.Closure { captures, .. } => { for site in captures { hits.push(g.use_site(site).place) } }
++            _ => return true
++        }
++        let Option.Some(way) = through else { continue }
++        for pid in hits { if g.place_view(pid).root == root && blood.place.cfg_steps_alias(g.place_view(pid).steps.view_of(), way.view_of()) { return true } }
++    }
++    false
++}
++
+ /// Whether a thin view copied out of `root` at `from` can be read through `root` at `to`:
+ /// `root`'s own drop is moved past the use when it falls between them in one block
+ /// (`plan_defer_root_drop_indexed`). Across blocks the copy stands unless `root` is never dropped.
+@@ -677,14 +772,21 @@ priv struct PlanBorrowCtx {
+ 
+ /// A pattern `Bind` or borrowed `Read` of a computed projection reads the slot place it projects
+ /// (`LoadPlace(Read)`) instead of `ExtractField`/`ExtractEnumField`, which always retain.
+-priv fn plan_rewrite_site(ctx: PlanBorrowCtx, mut g: blood.cfg.Cfg, mut drops: Vec<blood.cfg.Drop>, mut memo: compiler.AbiMemo, mut idx: PlanBorrowIndex, oi: blood.cfg.OpId, site: blood.cfg.UseId) -> bool fails { blood.Unsupported } {
++/// `last` is the op the site is held for: a call's argument acquired ahead of a later one is read
++/// again by the call, so the handles on its way must stand until then (`plan_handles_stand`).
++priv fn plan_rewrite_site(ctx: PlanBorrowCtx, mut g: blood.cfg.Cfg, mut drops: Vec<blood.cfg.Drop>, mut memo: compiler.AbiMemo, mut idx: PlanBorrowIndex, oi: blood.cfg.OpId, site: blood.cfg.UseId, last: blood.cfg.OpId) -> bool fails { blood.Unsupported } {
+     let source = blood.Column.get_view(g.places, g.use_site(site).place)
+     let moved = false
+     if source.root is blood.cfg.Root.Temp { temp } && blood.cfg.cfg_defines(ctx.env, temp) {
+         let old_root = blood.cfg.Root.Temp { temp }
+         let source_ty = source.ty
+         if plan_borrowed_place_indexed(ctx, g, drops, mut memo, mut idx, oi, temp, source.steps) is Option.Some(BorrowedPlace { root, steps, copied_at }) {
+-            if copied_at is .Some(from) { moved = plan_defer_root_drop_indexed(ctx.env, ctx.ix, g, mut drops, mut idx, root, from, oi) }
++            let taken = g.use_site(site).op
++            if taken != last && !plan_handles_stand(mut idx, ctx.env, g, drops, ctx.ix, root, steps, taken, last) { return false }
++            if copied_at is .Some(from) {
++                let until = if plan_same_block_span(ctx.ix, blood.Ordinal.index(from), blood.Ordinal.index(last)) is .Some(_) { last } else { oi }
++                moved = plan_defer_root_drop_indexed(ctx.env, ctx.ix, g, mut drops, mut idx, root, from, until)
++            }
+             let path_steps = [plan_path_step(s) for s in steps]
+             let path = blood.push_id(mut g.paths, blood.cfg.Path { root, steps: path_steps, up: Option.None })
+             let place = blood.push_id(mut g.places, blood.cfg.Place { root, steps, ty: source_ty, path, up: Option.None })
+@@ -716,6 +818,7 @@ priv fn plan_borrowed_binds(ctx: PlanBorrowCtx, facts: blood.Facts, ret_temps: V
+     let moved = false
+     let idx = PlanBorrowIndex {}
+     let call_sites: Vec<blood.cfg.UseId> = []
++    let consumers = g.use_consumers()
+     let nops = g.ops.rows.len()
+     for i in 0..nops {
+         let oi: blood.cfg.OpId = blood.Ordinal.of(i)
+@@ -754,10 +857,10 @@ priv fn plan_borrowed_binds(ctx: PlanBorrowCtx, facts: blood.Facts, ret_temps: V
+             _ => ()
+         }
+         if single is .Some(site) {
+-            if plan_rewrite_site(ctx, mut g, mut acts.drops, mut memo, mut idx, oi, site)? { moved = true }
++            if plan_rewrite_site(ctx, mut g, mut acts.drops, mut memo, mut idx, oi, site, consumers[blood.Ordinal.index(site)])? { moved = true }
+         } else if call_sites.len() > 0 {
+             for ci in 0..call_sites.len() {
+-                if plan_rewrite_site(ctx, mut g, mut acts.drops, mut memo, mut idx, oi, call_sites[ci])? { moved = true }
++                if plan_rewrite_site(ctx, mut g, mut acts.drops, mut memo, mut idx, oi, call_sites[ci], consumers[blood.Ordinal.index(call_sites[ci])])? { moved = true }
+             }
+         }
+     }
+diff --git a/compiler/own/plan_tests.blood b/compiler/own/plan_tests.blood
+index a86be49d..ef05a24e 100644
+--- a/compiler/own/plan_tests.blood
++++ b/compiler/own/plan_tests.blood
+@@ -1834,7 +1834,7 @@ test "PlanBorrowIndex tracks rewritten mutating sites, deferred whole-value drop
+     assert !plan_root_unchanged_indexed(mut idx, env, g, drops, ix, rt2, op0, op1)
+ 
+     // Rewriting mutating site s1 transfers mut_count from t0 to r0.
+-    let _ = plan_rewrite_site(ctx, mut g, mut drops, mut memo, mut idx, op1, s1)?
++    let _ = plan_rewrite_site(ctx, mut g, mut drops, mut memo, mut idx, op1, s1, op1)?
+     assert g.place_view(g.use_site(s1).place).root == r0
+     assert !plan_root_unchanged_indexed(mut idx, env, g, drops, ix, r0, op0, op5)
+     assert !plan_root_unchanged(g, ix, r0, op0, op5)
+@@ -1845,7 +1845,7 @@ test "PlanBorrowIndex tracks rewritten mutating sites, deferred whole-value drop
+     assert plan_root_unchanged(g, ix, rt0, op0, op5)
+ 
+     // Rewriting closure-captured mutating site s3 transfers both mut and closure counts from t2 to r1.
+-    let _ = plan_rewrite_site(ctx, mut g, mut drops, mut memo, mut idx, op3, s3)?
++    let _ = plan_rewrite_site(ctx, mut g, mut drops, mut memo, mut idx, op3, s3, op3)?
+     assert g.place_view(g.use_site(s3).place).root == r1
+     assert !plan_root_unchanged_indexed(mut idx, env, g, drops, ix, r1, op0, op1)
+     assert !plan_root_unchanged(g, ix, r1, op0, op1)
+-- 
+2.52.0.windows.1
+

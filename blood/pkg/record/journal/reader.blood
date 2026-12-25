@@ -316,25 +316,17 @@ priv const SHARING_VIOLATION: u32 = 32
 
 priv fn newest(segments: [u32]) -> Option<u32> { if segments.is_empty() { .None } else { .Some(segments[segments.len() - 1]) } }
 
-/// Where the capture stops being readable though there is more of it: the segment, and how much of it is good.
+/// Where the capture stops being readable though there is more of it, or was before a power cut: the segment, and how much of it is
+/// good. It is told also when nothing was lost, if the writer ended between making a segment and naming it: the files look the same.
 pub fn Journal.damage(mut journal: Journal) -> Option<(u32, u64)> needs { std.sys.Fs } fails { Failed } {
     if journal.finished || journal.record()?.is_some() { return .None }
     let length: u64 = 0
     let looked = try std.sys.Fs.stat(journal.path(journal.segment))
     if looked is .Ok(found) { length = found.len }
     if looked is .Err(error) && error.kind != .NotFound { fail .File(error) }
-    if length > journal.at || journal.has_later()? { .Some((journal.segment, journal.at)) } else { .None }
-}
-
-/// Whether a later segment holds anything. The writer makes one before the record that says it follows, and may have ended in between.
-priv fn Journal.has_later(journal: Journal) -> bool needs { std.sys.Fs } fails { Failed } {
-    for segment in journal.held()? {
-        if segment <= journal.segment { continue }
-        let looked = try std.sys.Fs.stat(journal.path(segment))
-        if looked is .Ok(found) && found.len > MAGIC.len() { return true }
-        if looked is .Err(error) && error.kind != .NotFound { fail .File(error) }
-    }
-    false
+    // The writer names a segment only once its first bytes are written.
+    let is_gone = journal.segment > 0 && length < MAGIC.len()
+    if length > journal.at || is_gone || journal.held()?.any({ held => held > journal.segment }) { .Some((journal.segment, journal.at)) } else { .None }
 }
 
 fn decode(kind: u8, body: [u8]) -> JournalRecord fails { record.Invalid } {

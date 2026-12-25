@@ -25,7 +25,7 @@ priv fn Designs.of(rows: [record.tables.domains.economy.SubunitDesignRow], count
 priv struct Extras { rows: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid> }
 /// Whether the number could be read. Nothing when the table doesn't have it.
 priv fn Extras.is_read(extras: Extras, country: u32, key: u32) -> Option<bool> {
-    let rows = record.derive.kept(extras.rows) catch { _ => return .None }
+    let rows = record.derive.kept(extras.rows) catch { record.Invalid { .. } => return .None }
     let wanted = country.to_u64() << 32 | key.to_u64()
     if oracle.found(rows.len(), { at => rows[at].country.to_u64() << 32 | rows[at].modifier.to_u64() }, wanted) is .Some(at) { .Some(rows[at].failure == 0) } else { .None }
 }

@@ -23,6 +23,22 @@
     "found('^Attacker: 6 divisions', titles[2]) and found('^Attacker: 2 divisions', titles[3])",
     "found('^Air Base in Madrid', titles[4]) and titles[5] == 'Valencia'",
     "found(' province in Burgos', titles[6]) and found('Control ratio', titles[7])"]},
-  {"kept": "land", "is": "$(cards)"}
+  {"kept": "land", "is": "$(cards)", "digest": "words"},
+  [["app", "settings", "--set", "map.landCounters=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[968.3, 566.4], [1238.3, 611.4], [1035.8, 566.4], [1080.8, 611.4]], "as": "no_divisions",
+   "so": [
+    "not any(found('Divisions', card.title) for card in it.values())",
+    "all(it[place] is not None and it[place].title == cards[place].title for place in ('1035.8,566.4', '1080.8,611.4'))"]},
+  [["app", "settings", "--set", "map.landCounters=on", "--set", "map.landCombatMarkers=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[968.3, 566.4], [1035.8, 566.4], [1125.8, 476.4], [1080.8, 611.4]], "as": "no_battles",
+   "so": [
+    "not any(found('^Attacker:', card.title) for card in it.values())",
+    "all(it[place] is not None and it[place].title == cards[place].title for place in ('968.3,566.4', '1080.8,611.4'))"]},
+  [["app", "settings", "--set", "map.landCombatMarkers=on"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[968.3, 566.4], [1238.3, 611.4], [1035.8, 566.4], [1125.8, 476.4], [1080.8, 611.4], [1260.8, 656.4], [1080.8, 476.4], [1260.8, 701.4]], "as": "restored", "so": ["it == cards"]},
+  [["session", "stop", "map"]]
  ]
 }
