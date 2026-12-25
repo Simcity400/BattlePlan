@@ -20,7 +20,7 @@ readers of K1 to K19."""
 
 [[case]]
 kind = "scenarios"
-what = "117 scenarios in 4 variants (those that fill the processor in one) (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, how long a writer waits at the gate there, writers and a load while an hour is still told, a thread that loses its processor when it has shut the gate or at any step of its way to sleep there, long batches on a full computer, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+what = "118 scenarios in 4 variants (those that fill the processor in one) (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, how long a writer waits at the gate there, writers and a load while an hour is still told, a thread that loses its processor when it has shut the gate or at any step of its way to sleep there, long batches on a full computer, worlds that can't be read, throws, traps, loads, families that can't be hooked, a hook over the one call of its function and one that stays out alone, a readers' crew that rests while an hour is told, all files of the handshake, the way out"
 
 [[case]]
 kind = "controls"

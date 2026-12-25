@@ -12,20 +12,6 @@ priv const STATES: record.tables.Table = .States
 priv const FLAGS: record.tables.Table = .StateFlags
 priv const RESISTANCE: record.tables.Table = .StateResistance
 
-/// What the mods' own map modes ask for: `scripted_maps` of `collector.json`, as the recorder writes it. Each costs reads for every state, so it is only read when a mode shows it.
-@derive(Eq, std.Json)
-@std.Json(deny_unknown_fields: true)
-pub struct ScriptedMaps {
-    /// `States.best_vp_index`.
-    pub victory_point: bool
-    /// For the research (K9), not for the states.
-    pub sharing_roster: bool
-    /// `States.single_controller` of all states, or of those that `controller_states` lists.
-    pub all_controllers: bool
-    pub controller_states: Vec<u32>
-}
-pub fn ScriptedMaps.none() -> ScriptedMaps { ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] } }
-
 pub struct Tables {
     /// `territory.STATES`, by number, vouches for owner, controller, names, continent and movement. Manpower, population and category run on, so they are read of every state at every hour. The infrastructure is kept as long as
     /// the building, its queue and the category are what they were.
@@ -57,7 +43,7 @@ priv struct StateNote {
 pub struct States {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
-    priv maps: ScriptedMaps
+    priv maps: collector.core.ScriptedMaps
     priv hour: i32
     priv census: Census
     priv marks: Vec<engine.world.FlagRow>
@@ -66,7 +52,7 @@ pub struct States {
     priv held: collector.projection.Held<StateNote>
     priv kept_marks: collector.projection.Rows<record.tables.domains.politics.StateFlagRow>
 }
-pub fn States.new(maps: ScriptedMaps) -> States {
+pub fn States.new(maps: collector.core.ScriptedMaps) -> States {
     States {
         withheld: collector.memory.Withheld.nothing(), maps: maps.clone(), hour: 0, census: Census.new(), marks: [], marks_went: .Unavailable(NOT_YET), occupations: Occupations.new()
         held: collector.projection.Held.new(), kept_marks: collector.projection.Rows.new()

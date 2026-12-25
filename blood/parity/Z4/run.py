@@ -61,7 +61,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-escaped trap-read trap-held trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
     blocked quit quit-reading repeat
-    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files between
+    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files between
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
@@ -175,6 +175,18 @@ def stage(flavour, to):
     if flavour.startswith("ship") and (foreign := [name for name in foreign if not name.endswith("core/world_now.blood")]):
         raise SystemExit(f"{to} holds files that the tree does not have: {', '.join(foreign[:5])}. Stage into an empty folder.")
     rejoin(to, flavour)
+    names_nothing_left_out(to, flavour)
+
+
+def names_nothing_left_out(to, flavour):
+    """What a build keeps may name nothing of the folders it leaves out. The compiler says so too, minutes later and only to whoever
+    builds this flavour."""
+    folders = [{path.parent.relative_to(top / "pkg" / "collector").as_posix().replace("/", ".") for path in (top / "pkg" / "collector").rglob("*.blood")} for top in (TREE, to)]
+    gone = re.compile(rf"\bcollector\.(?:{'|'.join(map(re.escape, sorted(folders[0] - folders[1] - {'.'}, key=len, reverse=True)))})\b") if folders[0] - folders[1] else None
+    for path in (path for folder in ("pkg/collector", "apps/collector") for path in (to / folder).rglob("*.blood")) if gone else ():
+        for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if named := gone.search(line.partition("//")[0]):
+                raise SystemExit(f"{path.relative_to(to).as_posix()}:{at}: names {named[0]}, which the build {flavour} leaves out")
 
 
 def rejoin(to, flavour):

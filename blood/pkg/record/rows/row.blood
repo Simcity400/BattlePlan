@@ -29,7 +29,7 @@ pub struct RowAttrs {
     record.rows.Cell, record.rows.Rounding, record.rows.Step, record.rows.Stepped, record.rows.Value, record.rows.Recorded,
     record.rows.unrecorded_bit, record.rows.unrecorded_nested_bit,
     record.rows.put_nested, record.rows.take_nested, record.rows.skip_cell,
-    record.rows.plain_column, record.rows.nested_column, record.rows.stepped_column,
+    record.rows.plain_column, record.rows.nested_column, record.rows.stepped_column, record.rows.nested_is_held,
     record.rows.empty_key, record.rows.with_key_part, record.rows.key_part, record.rows.check_key_part,
 ])
 pub trait Row {
@@ -46,6 +46,8 @@ pub trait Row {
     fn settle(mut row: Self)
     /// One bit per column that differs.
     fn differing(row: Self, old: Self) -> u64
+    /// One bit per column of `mask` that says something else than the row of the slot. A number that is stored in steps must be at one.
+    fn unlike(row: Self, mask: u64, held: [record.columnar.table.Column], slot: u64, texts: record.columnar.texts.Texts, mut scratch: std.bytes.Bytes) -> u64 fails { record.Invalid }
     /// One bit per column that the row can't tell. A row with one is never written.
     fn unrecorded(row: Self) -> u64
     /// Brings every number that is stored in steps to them, also inside a value.

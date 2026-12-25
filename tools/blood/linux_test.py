@@ -76,6 +76,24 @@ class Engine(unittest.TestCase):
         self.assertEqual(made.splitlines(), ["priv const COMBAT_SIDES: [u64; 2] = [0x78, 0xa0]", "pub const Wing.STRIDE: u64 = 0x18", "priv const PAGE: u64 = 64"])
         self.assertTrue(linux.counted(known).endswith("2 u64 constants in hex without a line"))
 
+    def test_a_constant_without_a_line_is_told_where_somebody_uses_it(self):
+        self.source("air/owners.blood", "priv const COMBAT_SIDES: [u64; 2] = [0x98, 0xa0]", "pub const Wing.STRIDE: u64 = 0x18", "pub const Wing.SIZE: u64 = 0x40", "priv const MASK: u64 = 0x100_0000",
+                    "fn side(wing: u64, bytes: [u8]) -> u64 { wing + COMBAT_SIDES[1] + bytes[MASK].to_u64() }")
+        side = ("air.COMBAT_SIDES", "0x98", "0x78", SEEN)
+        self.table(side)
+
+        def stays():
+            return [line.split("\t")[1:] for line in self.left() if line.startswith("stays")]
+        self.assertEqual(stays(), [["air/owners.blood:1", "air.COMBAT_SIDES", "0xa0"]])
+        self.source("land/routes.blood", "fn behind(wing: u64, bytes: [u8]) -> u64 { wing + bytes[engine.air.Wing.STRIDE].to_u64() }")
+        self.assertEqual(stays(), [["air/owners.blood:2", "air.Wing.STRIDE", "0x18"], ["air/owners.blood:1", "air.COMBAT_SIDES", "0xa0"]])
+        (self.engine.parent / "collector/raw").mkdir(parents=True)
+        (self.engine.parent / "collector/raw/wings.blood").write_text("fn all(wing: u64) -> u64 { wing + engine.air.Wing.SIZE }", encoding="utf-8")
+        self.assertEqual(len(stays()), 3)
+        # A number that nobody found is no longer the Windows one, and ends the program where it is an index.
+        self.table(side, ("air.COMBAT_SIDES", "0xa0", "0x80", SEEN), ("air.Wing.SIZE", "0x40", "0x40", SEEN), ("air.Wing.STRIDE", "0x18", "-", SEEN))
+        self.assertEqual((stays(), [line for line in self.left() if line.startswith("ends")]), ([], ["ends\tland/routes.blood:1\tair.Wing.STRIDE"]))
+
     def test_what_is_left_is_named_with_its_place(self):
         self.state("priv const FLAGS_END: u64 = State.FLAGS.offset + 8", "priv const ROW: engine.memory.Shape<State> = engine.memory.Shape.new([engine.memory.Part { from: 0x70, length: 8 }])",
                    "priv const KEY: u32 = 0x105", "priv fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }",
@@ -89,6 +107,15 @@ class Engine(unittest.TestCase):
         self.assertEqual([line.split("\t")[1:] for line in lines if line.startswith("ends")],
                          [[f"world/state.blood:{at}", name] for at, name in [(14, "world.State.FLAGS"), (16, "world.State.FLAGS"), (17, "world.FLAGS_END"), (18, "world.State.FLAGS"), (26, "world.ENDS"), (26, "world.State.FLAGS")]])
         self.assertEqual([line.split("\t")[1:3] for line in lines if line.startswith("bare")], [["world/state.blood:10", "0x70"], ["world/state.blood:20", "0x18"], ["world/state.blood:22", "0x10"], ["world/state.blood:30", "32"]])
+
+    def test_a_file_that_the_native_game_has_another_for_has_no_numbers(self):
+        self.state()
+        self.source("world/ring.blood", "priv const Node.NEXT: Field<Node, u64> = Field { offset: 0x8 }", "fn next(node: u64) -> u64 { node + 0x18 }")
+        self.table()
+        self.assertEqual((self.natives()["Node", 0x8], len([line for line in self.left() if line.startswith("bare")])), ((None, "unknown"), 1))
+        self.source("world/ring.linux", "fn next(node: u64) -> u64 { node }")
+        self.assertNotIn(("Node", 0x8), self.natives())
+        self.assertEqual([line for line in self.left() if line.startswith("bare")], [])
 
     def test_numbers_that_fall_are_told_and_refuse_an_ordered_object(self):
         self.state()

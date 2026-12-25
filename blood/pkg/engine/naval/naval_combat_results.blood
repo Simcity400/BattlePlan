@@ -208,7 +208,7 @@ priv const NOT_FILED: u32 = std.u32.MAX
 /// Gives each result its place in its province. Every result must have exactly one.
 priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], places: Map<u64, u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for row in mut rows { row.province_ordinal = NOT_FILED }
-    let map = some(engine.memory.HashedMap.read(object<engine.world.GameState>(game_state).address_of(engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE)), "naval result province map unreadable")?
+    let map = some((try engine.memory.HashedMap.read(object<engine.world.GameState>(game_state).address_of(engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE))).ok(), "naval result province map unreadable")?
     let filed: u64 = 0
     map.walk(FILED_BYTES) { _, bytes =>
         let province = u32_in(bytes, 0)

@@ -32,14 +32,14 @@ fn Census.new() -> Census {
 priv const NOT_YET: str = "clock unavailable"
 
 /// What a script asks of a state: its best victory point, and whether one country alone controls it.
-fn asked_of(maps: ScriptedMaps, id: u32) -> (bool, bool) {
+fn asked_of(maps: collector.core.ScriptedMaps, id: u32) -> (bool, bool) {
     if maps.all_controllers { return (maps.victory_point, true) }
     for state in maps.controller_states { if state == id { return (maps.victory_point, true) } }
     (maps.victory_point, false)
 }
 
 /// Behind the closed gate.
-fn Census.read(mut census: Census, at: collector.projection.At, maps: ScriptedMaps) needs { collector.core.Reading } {
+fn Census.read(mut census: Census, at: collector.projection.At, maps: collector.core.ScriptedMaps) needs { collector.core.Reading } {
     let header = engine.world.State.header(at.game)
     let globals = engine.world.State.globals()
     let marked: Vec<u64> = []
@@ -57,7 +57,7 @@ fn Census.read(mut census: Census, at: collector.projection.At, maps: ScriptedMa
 }
 
 /// The states of the last hour, brought up to date. When it fails some of them may be: everything is read then.
-priv fn Census.carry(mut census: Census, game: u64, maps: ScriptedMaps, marked: [u64], mut was_read: Vec<bool>, mut manpower: Vec<engine.world.StateManpower>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Census.carry(mut census: Census, game: u64, maps: collector.core.ScriptedMaps, marked: [u64], mut was_read: Vec<bool>, mut manpower: Vec<engine.world.StateManpower>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     census.check_places(game)?
     let pointers: Vec<u64> = [source.pointer for source in census.sources]
     let ids: Vec<u32> = [source.id for source in census.sources]
@@ -127,7 +127,7 @@ priv fn category_of(pointer: u64, mut known: Vec<(u64, Option<u32>)>) -> Option<
     token
 }
 
-priv fn Census.read_all(mut census: Census, game: u64, maps: ScriptedMaps) needs { engine.memory.Game } {
+priv fn Census.read_all(mut census: Census, game: u64, maps: collector.core.ScriptedMaps) needs { engine.memory.Game } {
     let (sources, rows, names): (Vec<engine.world.StateSource>, Vec<engine.world.StateRow>, Vec<u8>) = ([], [], [])
     let walked = try engine.world.State.walk_with(game, mut rows) { source => sources.push(source) }
     census.names = []

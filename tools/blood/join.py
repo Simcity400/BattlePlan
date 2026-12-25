@@ -19,7 +19,9 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
                 MARKS(name, family, USES(other), ..)             a table whose rows its hooks mark, and those of the others. Nobody
                                                                  vouches for it when one of them isn't there. A family that nobody has
                                                                  written yet gets a FAMILY line without hooks, and counts as not there
-                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
+                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry. In a
+                                                                 build where the site table names the one call of it instead, the
+                                                                 hook goes over that call (`collector.hook.Kind.at`)
                 CALL(..the same..)                               one five-byte call of a function
                 CALL_SEEN(..the same..)                          the same, and `before` may ask for the registers that a function gives
                                                                  back as they were (`collector.core.seen_register`)

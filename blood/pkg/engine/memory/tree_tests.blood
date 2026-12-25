@@ -18,6 +18,60 @@ priv fn five_nodes() -> Vec<u8> {
     for value in 1u64..6 { bytes.put_u64_le(0x100 + value * 0x100 + TreeNode.PAYLOAD.offset, value) }
     bytes
 }
+/// The links of a made-up map whose head lies at `head`, each with its address. A side without a node holds `none`.
+/// `nodes` is that of `made_tree`.
+priv fn made_links(head: u64, none: u64, nodes: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let lefts = Vec.filled(nodes.len(), none)
+    let rights = Vec.filled(nodes.len(), none)
+    let root = none
+    for i in 0..nodes.len() {
+        let (node, above) = nodes[i]
+        if above == 0 {
+            root = node
+            continue
+        }
+        // A left node stands in front of the one above it, a right one behind it.
+        let at = i
+        while at > 0 && nodes[at].0 != above { at -= 1 }
+        if nodes[at].0 == above {
+            rights[at] = node
+            continue
+        }
+        at = i
+        while nodes[at].0 != above { at += 1 }
+        lefts[at] = node
+    }
+    let count = nodes.len()
+    let words: Vec<(u64, u64)> = [(head + TreeNode.PARENT.offset, root)]
+    words.push((head + TreeNode.LEFT.offset, if count == 0 { head } else { nodes[0].0 }))
+    words.push((head + TreeNode.RIGHT.offset, if count == 0 { head } else { nodes[count - 1].0 }))
+    for i in 0..count {
+        let (node, above) = nodes[i]
+        words.push((node + TreeNode.LEFT.offset, lefts[i]))
+        words.push((node + TreeNode.PARENT.offset, if above == 0 { head } else { above }))
+        words.push((node + TreeNode.RIGHT.offset, rights[i]))
+    }
+    words
+}
+/// The words of a sorted map whose nodes hang in a row, each right of the one before it. The rest is as in `made_tree`.
+pub fn made_row(map: u64, apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
+    let hung = [(nodes[i], if i == 0 { 0u64 } else { nodes[i - 1] }) for i in 0..nodes.len()]
+    made_tree(map, apart, hung)
+}
+
+test "a made-up map is the one that is written by hand" {
+    let bytes = Vec.zeroed_u8(0x700)
+    for (at, word) in made_tree(MAP, 0x100, [(0x200, 0x400), (0x300, 0x200), (0x400, 0), (0x500, 0x600), (0x600, 0x400)]) { bytes.put_u64_le(at, word) }
+    for value in 1u64..6 { bytes.put_u64_le(0x100 + value * 0x100 + TreeNode.PAYLOAD.offset, value) }
+    assert bytes == five_nodes()
+    for count in 0u64..4 {
+        let row = Vec.zeroed_u8(0x700)
+        let nodes = [0x300u64, 0x200, 0x600]
+        for (at, word) in made_row(MAP, 0x100, nodes[..count]) { row.put_u64_le(at, word) }
+        assert nodes_of(row) == (nodes[..count].to_vec(), "") && walked(row, count).is_ok()
+    }
+}
+
 /// The numbers of the map in these bytes when it says that it has `count` nodes.
 priv fn walked(bytes: Vec<u8>, count: u64) -> Result<Vec<u64>, SetError> {
     provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
@@ -100,7 +154,7 @@ test "a cursor meets every node of a map once, and checks the links back" {
 
 priv fn hashed(bytes: Vec<u8>, count: u64) -> Result<Vec<u64>, LinkError> {
     provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
-        let read = HashedMap.read(0x40) ?? HashedMap { first: 0, end: 1, count: 1 }
+        let read = (try HashedMap.read(0x40)).ok() ?? HashedMap { first: 0, end: 1, count: 1 }
         let map = HashedMap { first: read.first, end: read.end, count }
         let values: Vec<u64> = []
         try {

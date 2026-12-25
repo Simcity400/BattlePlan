@@ -33,6 +33,19 @@ pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
 /// Keeps the changes after `hour`, and as the opening the cells as they are then.
 pub fn Retold.opening_at(kind: record.file.ColumnKind, hour: i32) -> Retold { Retold { moves_opening: true, ..Retold.after(kind, hour) } }
 
+/// Room is made for no more changes than this at first, whatever a file says of their number.
+priv const MOST_EXPECTED: u64 = 1_048_576
+
+/// Makes room for so many changes, so that the lists don't grow step by step.
+fn Retold.expect(mut told: Retold, changes: u64) {
+    let room = std.num.min(changes, MOST_EXPECTED)
+    told.hours = Vec.with_capacity(room)
+    told.rows = Vec.with_capacity(room)
+    told.states = Vec.with_capacity(room)
+    told.steps = Vec.with_capacity(room)
+    told.edits = Vec.with_capacity(room)
+}
+
 priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
     if hour > told.after {
         let step: i64 = 0
@@ -74,25 +87,57 @@ impl record.file.Watcher for Retold {
 pub fn Retold.run(told: Retold, after: i32) -> ChangeRun fails { record.file.Refused } {
     if told.refused is .Some(why) { fail why.clone() }
     // By hour and then by row: a decoder tells each row's changes in the order of their hours, but row after row.
-    let order: Vec<(i32, u32, u32)> = Vec.with_capacity(told.hours.len())
-    let is_sorted = true
-    for at in 0..told.hours.len() {
-        if at > 0 && (told.hours[at], told.rows[at]) <= (told.hours[at - 1], told.rows[at - 1]) { is_sorted = false }
-        order.push((told.hours[at], told.rows[at], at.to_u32()))
-    }
-    if !is_sorted { order.sort() }
-    let run = ChangeRun.after(after)
-    for (hour, row, place) in order {
+    let run = ChangeRun.with_room(after, told.hours.len(), told.heap.len())
+    for place in told.by_hour() {
         let at = place.to_u64()
-        run.take(hour, row, told.states[at], told.steps[at])
+        run.take(told.hours[at], told.rows[at], told.states[at], told.steps[at])
         run.edits.push_bytes(told.edits[at].of(told.heap))
     }
     run
 }
 
+/// The places of the changes by hour and then by row.
+priv fn Retold.by_hour(told: Retold) -> Vec<u32> {
+    let count = told.hours.len()
+    if count == 0 { return [] }
+    let (low, high) = (told.hours[0], told.hours[0])
+    for hour in told.hours {
+        low = std.num.min(low, hour)
+        high = std.num.max(high, hour)
+    }
+    let span = (high.to_i64() - low.to_i64()).to_u64() + 1
+    if span <= 4 * count + 1_024 {
+        // Every hour gets its stretch, and the changes come into it in the order in which they were told: row after row.
+        let ends: Vec<u32> = Vec.filled(span + 1, 0u32)
+        for hour in told.hours { ends[(hour.to_i64() - low.to_i64()).to_u64() + 1] += 1 }
+        for at in 1..ends.len() { ends[at] += ends[at - 1] }
+        let places: Vec<u32> = Vec.filled(count, 0u32)
+        for at in 0..count {
+            let slot = (told.hours[at].to_i64() - low.to_i64()).to_u64()
+            let place = ends[slot].to_u64()
+            places[place] = at.to_u32()
+            ends[slot] += 1
+        }
+        if told.is_in_order(places) { return places }
+    }
+    let order: Vec<(i32, u32, u32)> = Vec.with_capacity(count)
+    for at in 0..count { order.push((told.hours[at], told.rows[at], at.to_u32())) }
+    order.sort()
+    [place for (_, _, place) in order]
+}
+
+priv fn Retold.is_in_order(told: Retold, places: [u32]) -> bool {
+    for at in 1..places.len() {
+        let (before, here) = (places[at - 1].to_u64(), places[at].to_u64())
+        if told.hours[before] == told.hours[here] && told.rows[before] >= told.rows[here] { return false }
+    }
+    true
+}
+
 /// The snapshot of an epoch with these `parts`, and its changes up to the hour `through`.
 pub fn retell_epoch(sections: record.file.Sections, kind: record.file.ColumnKind, entry: record.file.EpochEntry, parts: [record.file.EpochPart], through: i32) -> Retold fails { record.file.Refused } {
     let told = Retold.after(kind, std.i32.MIN)
+    told.expect(entry.changes.to_u64())
     let _ = sections.watch(entry, parts, through, record.file.EVERY_CHUNK, mut told)?
     told
 }

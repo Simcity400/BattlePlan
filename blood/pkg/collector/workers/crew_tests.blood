@@ -44,6 +44,23 @@ test "a round does every job once, with a crew, with a crew that is held back, a
     }
 }
 
+test "a crew that rests is not woken" {
+    provide { Crews, Doors, collector.slots.Native } {
+        let jobs: Vec<u64> = [1, 2, 3]
+        collector.slots.Slot.TestNumber.store(0)
+        assert Crew.Readers.start(2) == 2
+        assert Crew.Readers.run(Doors.counts(), jobs) && Crew.Readers.report().called == 1
+        Crew.Readers.widen(0)
+        for _ in 0u64..5 { assert Crew.Readers.run(Doors.counts(), jobs) }
+        let rested = Crew.Readers.report()
+        assert rested.rounds == 6 && rested.called == 1 && rested.width == 0
+        Crew.Readers.widen(1)
+        assert Crew.Readers.run(Doors.counts(), jobs) && Crew.Readers.report().called == 2
+        assert Crew.Readers.stop(10_000)
+        assert collector.slots.Slot.TestNumber.swap(0) == 42
+    }
+}
+
 test "what came of the jobs stands in the order of their inputs" {
     provide { Crews, Doors } {
         let _ = Crew.Writers.start(4)

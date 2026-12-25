@@ -10,23 +10,21 @@ priv fn ruled(moved: u64) -> Made {
     let made = Made.new()
     made.longs(STATE + engine.world.GameState.STRATEGIC_REGIONS.offset, 0x9000, [0, REGION_OBJECT, 0, 0])
     made.object(REGION_OBJECT, 0x100, engine.world.StrategicRegion.VTABLE_RVA)
-    made.u64(REGION_OBJECT + 8, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.u64(REGION_OBJECT + engine.world.StrategicRegion.SECONDARY.offset, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
     made.u32(REGION_OBJECT + engine.world.StrategicRegion.ID.offset, 0x8765_4321)
     made.u32(REGION_OBJECT + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 1)
     made.u64(REGION_OBJECT + 0xe8 + moved, DOMINANCE)
     made.object(DOMINANCE, 0x50, NavalRegionDominance.VTABLE_RVA)
     made.u64(DOMINANCE + 8, REGION_OBJECT)
-    made.header(DOMINANCE + 0x40, FIGURES, 2)
-    for (index, country) in [(0u64, std.u32.MAX), (1, 1)] {
-        let entry = FIGURES + index * DominanceValues.STRIDE
-        made.zeros(entry, DominanceValues.STRIDE)
-        made.u32(entry, country)
-        made.u64(entry + 8, PROGRAM + DominanceValues.VTABLE_RVA.at)
-        made.u32(entry + 8 + 8, country)
-        made.u64(entry + 8 + 0x10, REGION_OBJECT)
-        for (offset, number) in [(0x18u64, std.i64.MIN + 1), (0x20, std.i64.MAX - 1), (0x28, 0x1_1234_5678), (0x30, -100_001), (0x38, -0x1_1234_5678), (0x40, 123_456_789)] { made.i64(entry + 8 + offset, number) }
-    }
+    put_rulers(mut made, [1, std.u32.MAX])
     made
+}
+/// What a country's figures are, from their method table on.
+priv fn put_figures(mut made: Made, at: u64, country: u32) {
+    made.u64(at, PROGRAM + DominanceValues.VTABLE_RVA.at)
+    made.u32(at + 8, country)
+    made.u64(at + 0x10, REGION_OBJECT)
+    for (offset, number) in [(0x18u64, std.i64.MIN + 1), (0x20, std.i64.MAX - 1), (0x28, 0x1_1234_5678), (0x30, -100_001), (0x38, -0x1_1234_5678), (0x40, 123_456_789)] { made.i64(at + offset, number) }
 }
 priv fn rulers(made: Made, sites: exe.sites.Synthetic) -> Vec<NavalRegionDominanceRow> fails { engine.memory.Refused } {
     let rows: Vec<NavalRegionDominanceRow> = []
@@ -38,21 +36,21 @@ test "how far a country rules a region keeps its sign, in both builds of the gam
     newer.is_postern_1_20_2 = true
     for (moved, sites) in [(0u64, made_program()), (8, newer)] {
         let rows = rulers(ruled(moved), sites)?
-        let first = NavalRegionDominanceRow {
+        let last = NavalRegionDominanceRow {
             area: 0x8765_4321, region_slot: 1, country: std.u32.MAX, current: std.i64.MIN + 1, base_target: std.i64.MAX - 1, target: 0x1_1234_5678
             individual_ratio: -100_001, previous: -0x1_1234_5678, decline_from: 123_456_789
         }
-        assert rows.len() == 2 && rows[0] == first && first.key() == 0x8765_4321_ffff_ffff && rows[1].country == 1
+        assert rows.len() == 2 && rows[1] == last && last.key() == 0x8765_4321_ffff_ffff && rows[0].country == 1
     }
 }
 test "figures that name another region or another country are refused" {
-    let values = FIGURES + 8
+    let values = FIGURES + DominanceValues.IN_ENTRY
     for (place, number) in [(DOMINANCE + 8, 0u64), (values, 0), (values + 0x10, 0)] {
         let made = ruled(0)
         made.u64(place, number)
         assert (try rulers(made, made_program())) is .Err(_)
     }
-    for (place, number) in [(values + 8, 0u32), (REGION_OBJECT + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 2), (DOMINANCE + 0x4c, std.u32.MAX), (STATE + engine.world.GameState.STRATEGIC_REGIONS.offset + 12, 0)] {
+    for (place, number) in [(values + 8, 0u32), (REGION_OBJECT + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 2), (RULER_COUNT, std.u32.MAX), (STATE + engine.world.GameState.STRATEGIC_REGIONS.offset + 12, 0)] {
         let made = ruled(0)
         made.u32(place, number)
         assert (try rulers(made, made_program())) is .Err(_)
@@ -60,7 +58,7 @@ test "figures that name another region or another country are refused" {
     let made = ruled(0)
     made.forget(FIGURES + 2 * DominanceValues.STRIDE - 1, 1)
     assert (try rulers(made, made_program())) is .Err(_)
-    made.u32(DOMINANCE + 0x4c, 0)
+    made.u32(RULER_COUNT, 0)
     assert rulers(made, made_program())?.len() == 0
 }
 

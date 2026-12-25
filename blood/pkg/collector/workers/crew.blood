@@ -24,7 +24,8 @@
 /// - The readers have the priority of whoever asks. While somebody waits at the gate, or the game is held, they run above normal, and never
 ///   below it: what they do the game waits for. Windows' answer decides whether there are any (`can_be_raised` in gate.c): where a thread can't be
 ///   raised, the thread that reads does all of it alone, and waits for nobody's turn.
-/// - Beside the game the crew leaves a core free, the one that the game's thread runs on, and once somebody waits it takes all of them.
+/// - Beside the game the crew leaves a core free, the one that the game's thread runs on, and once somebody waits it takes all of them. While an hour is told it rests: its width is 0, nobody wakes it, and the thread that
+///   tells does all of it alone. An update that has to wait for what is told widens it again.
 ///
 /// Rust's `acquisition.rs` has for this a queue with eight priorities, tickets, parked jobs, budgets for helping and places for 15 threads
 /// and 331 jobs. The order here is the list's, and there is no highest number of either.
@@ -90,10 +91,10 @@ pub enum Crew {
 }
 priv fn Crew.number(crew: Crew) -> u32 { if crew is .Readers { 0 } else { 1 } }
 
-/// `helped` of the `jobs` were done by the crew, the others by those who asked.
+/// `helped` of the `jobs` were done by the crew, the others by those who asked. For `called` of the `rounds` it was woken.
 @repr(C)
 @derive(Copy, Eq, std.Json)
-pub struct CrewReport { pub threads: u64 = 0, pub width: u64 = 0, pub rounds: u64 = 0, pub jobs: u64 = 0, pub helped: u64 = 0 }
+pub struct CrewReport { pub threads: u64 = 0, pub width: u64 = 0, pub rounds: u64 = 0, pub jobs: u64 = 0, pub helped: u64 = 0, pub called: u64 = 0 }
 
 /// How many threads the readers' crew has, from the processors that this process may use and from the cores, if Windows tells them. With
 /// the thread that asks there is one for each core, and two processors stay free. The numbers are Rust's (`worker_count_for_topology`), without its

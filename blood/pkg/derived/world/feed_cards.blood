@@ -1,0 +1,165 @@
+/// Which events wait for an answer and which decisions run, so that what ends one can name what began it.
+namespace derived.world
+
+/// An event that a country got, by its place in the feed and the hour in which it was read.
+@derive(Copy)
+priv struct OpenCard { generation: u64, sequence: u64, read_hour: i32 }
+
+/// A decision that a country took: the country, the decision and what it is aimed at.
+@derive(Eq, std.Hash)
+priv struct DecisionFact { country: u32, token: Vec<u8>, target: Option<u32>, numeric: Option<i32> }
+
+/// A decision that runs, by the key of its row.
+@derive(Copy)
+priv struct RunningDecision { key: uint.U128, read_hour: i32 }
+
+struct FeedCards {
+    generation: Option<u64>
+    read_hour: Option<i32>
+    /// The recorder saw all of the last hour that it read.
+    is_covered: bool
+    /// What the hour changed, by the keys of the rows. Nothing: the row goes.
+    events: Map<uint.U128, Option<OpenCard>>
+    decisions: Map<uint.U128, Option<(DecisionFact, i32)>>
+    /// The decisions that run, once the table was read.
+    running: Map<DecisionFact, RunningDecision>
+    has_running: bool
+}
+
+fn FeedCards.new() -> FeedCards { FeedCards { generation: .None, read_hour: .None, is_covered: false, events: Map.new(), decisions: Map.new(), running: Map.new(), has_running: false } }
+
+priv fn card_number(rows: record.columnar.table.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
+    if derived.kit.number(rows, slot, column) is .Some(held) { held } else { fail record.Invalid { why: INCOMPLETE_CARD } }
+}
+
+priv fn card_option(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i64> fails { record.Invalid } {
+    match rows.value(slot, column) {
+        .Number(held) => .Some(held)
+        .Missing => .None
+        _ => fail record.Invalid { why: INCOMPLETE_CARD }
+    }
+}
+
+priv const INCOMPLETE_CARD: str = "An open card's row does not hold every cell"
+
+/// The event that waits under a key.
+priv fn FeedCards.event(cards: FeedCards, out: derived.kit.Rows, key: uint.U128) -> Option<OpenCard> fails { record.Invalid } {
+    if cards.events.lookup(key) is .Some(open) { return open }
+    let rows = out.table(.FeedOpenEvents)
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let generation = card_number(rows, slot, 0)?.to_u64()
+    let sequence = card_number(rows, slot, 1)?.to_u64()
+    .Some(OpenCard { generation, sequence, read_hour: card_number(rows, slot, 2)?.to_i32() })
+}
+
+/// Reads which decisions run, unless that is known.
+priv fn FeedCards.read_running(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    if cards.has_running { return }
+    let rows = out.table(.FeedOpenDecisions)
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(token) = hour.text_in(rows, slot, 1) else { fail record.Invalid { why: "An open decision's token is not held" } }
+        let country = card_number(rows, slot, 0)?.to_u32()
+        let target = card_option(rows, slot, 2)?
+        let numeric = card_option(rows, slot, 3)?
+        let fact = DecisionFact { country, token: token.to_vec(), target: if target is .Some(own) { .Some(own.to_u32()) } else { .None }, numeric: if numeric is .Some(own) { .Some(own.to_i32()) } else { .None } }
+        let _ = cards.running.put(fact, RunningDecision { key: rows.key(slot), read_hour: card_number(rows, slot, 4)?.to_i32() })
+    }
+    cards.has_running = true
+}
+
+/// No event waits any more.
+priv fn FeedCards.clear_events(mut cards: FeedCards, out: derived.kit.Rows) {
+    for key in derived.kit.keys_of(out.table(.FeedOpenEvents)) { let _ = cards.events.put(key, .None) }
+    cards.events.for_each_mut { _, mut open => open = .None }
+}
+
+/// No decision runs any more.
+priv fn FeedCards.clear_decisions(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    cards.read_running(hour, out)?
+    for one in cards.running.values_view() { let _ = cards.decisions.put(one.key, .None) }
+    cards.running.clear()
+}
+
+priv fn FeedCards.begin_decision(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, key: uint.U128, fact: DecisionFact, read_hour: i32) fails { record.Invalid } {
+    cards.read_running(hour, out)?
+    if cards.running.replace(fact.clone(), RunningDecision { key, read_hour }) is .Some(replaced) { let _ = cards.decisions.put(replaced.key, .None) }
+    let _ = cards.decisions.put(key, .Some((fact.clone(), read_hour)))
+}
+
+/// Notes that the recorder read an hour. After a gap nobody knows which decisions still run.
+fn FeedCards.observe(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, read_hour: i32, is_complete: bool) fails { record.Invalid } {
+    let follows = cards.read_hour is .Some(last) && last != std.i32.MAX && last + 1 == read_hour
+    if !is_complete || !follows { cards.clear_decisions(hour, out)? }
+    cards.read_hour = .Some(read_hour)
+    cards.is_covered = is_complete
+}
+
+/// Takes in an entry of the feed, and gives the one that began what it ends or goes on with: its place and when it was read.
+/// `token` is the event or the decision that the entry names, where the recorder knows it.
+fn FeedCards.link(mut cards: FeedCards, hour: derived.kit.Hour, out: derived.kit.Rows, pack: record.tables.domains.events.EventFeedHistoryRow, event: record.tables.domains.events.EventFeedEvent, token: Option<[u8]>) -> Option<(u64, i32)> fails { record.Invalid } {
+    if cards.generation != .Some(pack.generation) {
+        if cards.generation.is_some() {
+            cards.clear_events(out)
+            cards.clear_decisions(hour, out)?
+        }
+        cards.generation = .Some(pack.generation)
+    }
+    let .Some(script) = event.script else { return .None }
+    let read_hour = pack.read_hour
+    if event.source is .ScriptEvent | .NewsEvent | .EventOption {
+        let .Some(native) = script.native_event else { return .None }
+        let .Some(instance) = script.instance else { return .None }
+        let key = uint.U128.from_halves(native.kind.to_u64() << 32 | native.id.to_u64(), instance.to_u64() << 32)
+        if event.source != .EventOption {
+            let _ = cards.events.put(key, .Some(OpenCard { generation: pack.generation, sequence: event.sequence, read_hour }))
+            return .None
+        }
+        let .Some(open) = cards.event(out, key)? else { return .None }
+        let is_unanswered = script.option is .Some(option) && option < 0
+        if !is_unanswered { let _ = cards.events.put(key, .None) }
+        return .Some((open.sequence, open.read_hour))
+    }
+    if !cards.is_covered { return .None }
+    let .Some(name) = token else { return .None }
+    if name.is_empty() { return .None }
+    let fact = DecisionFact { country: event.actor.id, token: name.to_vec(), target: script.country_target, numeric: script.numeric_target }
+    let own = uint.U128.from_halves(pack.generation, event.sequence)
+    match event.source {
+        .DecisionSelected => {
+            cards.begin_decision(hour, out, own, fact, read_hour)?
+            .None
+        }
+        .DecisionActivated | .DecisionDurationChanged | .DecisionRemovalEffect | .DecisionCancellationEffect | .DecisionCompletionEffect | .DecisionTimeoutEffect | .DecisionCompleted | .DecisionCancelled | .DecisionTimedOut | .DecisionRemoved => {
+            cards.read_running(hour, out)?
+            let .Some(open) = cards.running.lookup(fact) else {
+                if event.source == .DecisionActivated { cards.begin_decision(hour, out, own, fact, read_hour)? }
+                return .None
+            }
+            if event.source is .DecisionCompleted | .DecisionCancelled | .DecisionTimedOut | .DecisionRemoved {
+                let _ = cards.running.remove(fact)
+                let _ = cards.decisions.put(open.key, .None)
+            }
+            .Some((open.key.low_u64(), open.read_hour))
+        }
+        _ => .None
+    }
+}
+
+/// Tells the rows that the hour changed.
+fn FeedCards.flush(mut cards: FeedCards, mut out: derived.kit.Rows) {
+    let events = cards.events.keys_view().to_vec()
+    events.sort_unstable()
+    for key in events {
+        if (cards.events.lookup(key) ?? .None) is .Some(open) { out.set(.FeedOpenEvents, key, [.Number(open.generation.to_i64()), .Number(open.sequence.to_i64()), .Number(open.read_hour.to_i64())]) } else { out.delete(.FeedOpenEvents, key) }
+    }
+    cards.events.clear()
+    let decisions = cards.decisions.keys_view().to_vec()
+    decisions.sort_unstable()
+    for key in decisions {
+        if (cards.decisions.lookup(key) ?? .None) is .Some((fact, read_hour)) {
+            out.put(.FeedOpenDecisions, record.tables.derived.FeedOpenDecisionRow { generation: key.high_u64(), sequence: key.low_u64(), country: fact.country, token: fact.token.clone(), country_target: fact.target, numeric_target: fact.numeric, read_hour })
+        } else { out.delete(.FeedOpenDecisions, key) }
+    }
+    cards.decisions.clear()
+}

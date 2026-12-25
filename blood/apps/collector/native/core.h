@@ -99,6 +99,7 @@ u32 core_cores_cover(u32 processor, u32 threads);
 DWORD core_patience(void);
 void core_crews_begin(void);
 void core_readers_beside(u32 processor);
+void core_readers_rest(void);
 void core_readers_hurry(void);
 int core_crew_stop(u32 crew);
 void core_read_away(void);

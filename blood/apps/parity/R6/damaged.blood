@@ -1,0 +1,253 @@
+/// Reads journals and spools that were cut off or damaged, and compares what is still told of them.
+namespace parity_r6
+
+fn compare_damaged(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let from = std.path.join(folder, "rust")
+    let cases = std.text.from_utf8_lossy(read_whole(std.path.join(folder, "cases"))?)
+    let theirs = std.text.from_utf8_lossy(read_whole(std.path.join(folder, "damaged.rust"))?)
+    let names = names_in(from)?
+    let files: Vec<Vec<u8>> = []
+    for name in names { files.push(read_whole(std.path.join(from, name))?) }
+    let ours = provide { std.sys.MemFs } { try tell_cases(cases, names, files) }
+    let told = ours?
+    let our_lines = game_lines(told)
+    let their_lines = game_lines(theirs)
+    for i in 0..std.num.min(our_lines.len(), their_lines.len()) {
+        if our_lines[i] != their_lines[i] { fail Differs { why: "line ${i + 1}: ours\n    ${our_lines[i]}\nand Rust's\n    ${their_lines[i]}" } }
+    }
+    if our_lines.len() != their_lines.len() { fail Differs { why: "ours has ${our_lines.len()} lines and Rust's ${their_lines.len()}" } }
+    "${game_lines(cases).len()} damaged files, ${our_lines.len()} lines"
+}
+
+fn game_lines(text: str) -> Vec<str> { [line.clone() for line in std.text.split(text, "\n") if line != ""] }
+
+priv const WORK: str = "/damaged"
+
+priv fn tell_cases(cases: str, names: [str], files: [Vec<u8>]) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let out = ""
+    std.sys.Fs.make_dir_all(WORK) catch { std.sys.IoError { .. } => fail differs("no folder in memory") }
+    for i in 0..names.len() { if names[i].starts_with("columnar.") { put(names[i], files[i])? } }
+    let number: u64 = 0
+    for line in game_lines(cases) {
+        let words = std.text.split(line, " ")
+        let .Some(at) = names.find_index({ name => name == words[0] }) else { fail Differs { why: "a case names ${words[0]}" } }
+        let (place, by) = (std.num.parse_u64(words[1]) ?? 0, (std.num.parse_u64(words[2]) ?? 0).to_u8())
+        let bytes = files[at].clone()
+        if by == 0 { bytes.truncate(place) } else { bytes[place] ^= by }
+        out.push("case $number ${words[0]} $place\n")
+        if names[at].starts_with("spool.") { tell_spool(bytes, mut out)? } else {
+            put(names[at], bytes)?
+            tell_journal(mut out)
+            put(names[at], files[at])?
+        }
+        number += 1
+    }
+    out
+}
+
+priv fn put(name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Differs } { std.sys.Fs.write(std.path.join(WORK, name), bytes) catch { std.sys.IoError { .. } => fail differs("no file in memory") } }
+
+/// A number as eight letters.
+priv fn hex(value: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(value.to_u64(), 8, .Lower)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn sum(bytes: [u8]) -> str { hex(std.hash.crc32(bytes)) }
+
+priv fn tell_spool(bytes: [u8], mut out: str) needs { codec.zstd.Library } fails { Differs } {
+    let recovery = record.spool.recover(bytes)
+    out.push("good ${recovery.valid_bytes} records ${recovery.found.len()} damage ${recovery.damage ?? "-"}\n")
+    for found in recovery.found {
+        match found {
+            .Frame(frame) => {
+                let signal = if frame.load_signal is .Some(signal) { "$signal" } else { "-" }
+                out.push("frame ${frame.head.branch} ${frame.head.hour} ${if frame.head.is_keyframe { "1" } else { "0" }} ${frame.place.offset} $signal\n")
+            }
+            .Record(held) => {
+                let again = held.encode() catch { record.Invalid { why } => fail Differs { why } }
+                out.push("record ${sum(again)}\n")
+            }
+        }
+    }
+}
+
+priv fn tell_journal(mut out: str) needs { std.sys.Fs } { tell_journal_of(WORK, mut out) }
+
+fn tell_journal_of(folder: str, mut out: str) needs { std.sys.Fs } {
+    let journal = record.journal.Journal.open(folder, 0, true)
+    if (try tell_records(mut journal, mut out)) is .Err(why) { out.push("refused: ${why.text()}\n") }
+    journal.close()
+}
+
+priv fn tell_records(mut journal: record.journal.Journal, mut out: str) needs { std.sys.Fs } fails { record.journal.Failed } {
+    journal.start(0)?
+    loop {
+        let .Some(next) = journal.record()? else { break }
+        match next {
+            .Begin { identity, capture } => {
+                let read = record.journal.Capture.read(capture) catch { record.Invalid { why } => fail .Wrong { why } }
+                out.push("begin ${sum(identity)} ${sum(capture)} ${read.sessions.len()}\n")
+            }
+            .Run { branch, why, first_hour } => out.push("run $branch $why $first_hour\n")
+            .Hour { witness, manifest } => {
+                let sections = journal.section(journal.sections_left())?.to_vec()
+                let seen = if witness is .Some(held) { "${held.qpc} ${if held.load_signal is .Some(signal) { "$signal" } else { "-" }}" } else { "-" }
+                out.push("hour $seen ${sum(manifest)} ${sections.len()} ${sum(sections)}\n")
+            }
+            .Controls(controls) => {
+                out.push("controls")
+                for control in controls { out.push(" ${sum(control)}") }
+                out.push("\n")
+            }
+            .Next => out.push("next\n")
+            .Finish { stop } => out.push(if stop is .Some(stop) { "finish ${stop.branch} ${stop.last_hour ?? 0} ${stop.reason}\n" } else { "finish\n" })
+        }
+        journal.advance()
+    }
+    if journal.damage()? is .Some((segment, good)) { out.push("damage $segment $good\n") }
+}
+
+/// Spools with a wrong byte whose sum is right, so that only what stands in them can tell.
+fn compare_resealed(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let cases = read_text(std.path.join(folder, "sealed"))?
+    let out = ""
+    let number: u64 = 0
+    for line in game_lines(cases) {
+        let words = std.text.split(line, " ")
+        let places: Vec<u64> = [std.num.parse_u64(word) ?? 0 for word in words[1..]]
+        let bytes = read_whole(std.path.join(std.path.join(folder, "rust"), words[0]))?
+        let (at, length, within, by) = (places[0], places[1], places[2], places[3].to_u8())
+        bytes[within] ^= by
+        let sum = std.hash.crc32(bytes[at + 14..at + 14 + length])
+        for i in 0..4u64 { bytes[at + 10 + i] = (sum >> (i * 8).to_u32()).to_u8() }
+        out.push("case $number ${words[0]} $within\n")
+        tell_spool(bytes, mut out)?
+        tell_tables(bytes, mut out)?
+        number += 1
+    }
+    same_but_for_words(game_lines(out), game_lines(read_text(std.path.join(folder, "sealed.rust"))?))?
+}
+
+/// Spools whose records are lost, stand there twice or in another order.
+fn compare_reordered(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let names: Vec<str> = []
+    let files: Vec<Vec<u8>> = []
+    let out = ""
+    let number: u64 = 0
+    for line in game_lines(read_text(std.path.join(folder, "order"))?) {
+        let bytes = std.bytes.Bytes.new()
+        for chosen in std.text.split(line, " ") {
+            let parts = std.text.split(chosen, ":")
+            let (at, length) = (std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0)
+            if names.find_index({ name => name == parts[0] }).is_none() {
+                names.push(parts[0].clone())
+                files.push(read_whole(std.path.join(std.path.join(folder, "rust"), parts[0]))?)
+            }
+            let file = names.find_index({ name => name == parts[0] }) ?? 0
+            bytes.push_bytes(files[file][at..at + length])
+        }
+        out.push("case $number\n")
+        tell_spool(bytes.view_of(), mut out)?
+        tell_tables(bytes.view_of(), mut out)?
+        number += 1
+    }
+    let same = same_text(out, read_text(std.path.join(folder, "order.rust"))?)?
+    "$number reordered spools, $same"
+}
+
+/// Where a line begins to give reasons, and how many it gives. What stands before says what is refused.
+priv fn reasons_of(line: str) -> (str, Vec<str>) {
+    let reasons: Vec<str> = []
+    if line.starts_with("tables ") {
+        let words = std.text.split(line, " ")
+        let head = "tables ${words[1]} ${words[2]} "
+        for part in std.text.split(std.text.replace(line, head, ""), " / ") { reasons.push(part.clone()) }
+        return (head, reasons)
+    }
+    if line.starts_with("good ") && std.text.contains(line, ": ") {
+        let head = std.text.split(line, ": ")[0].clone()
+        reasons.push(std.text.replace(line, "$head: ", ""))
+        return (head, reasons)
+    }
+    (line.clone(), reasons)
+}
+
+/// The rows of a table are read by other code (R1 and R2), which looks at a row with several faults in another order. So a refusal may
+/// have other words, but the same must be refused, at the same place. The words are listed.
+priv fn same_but_for_words(ours: [str], theirs: [str]) -> str fails { Differs } {
+    if ours.len() != theirs.len() { fail Differs { why: "ours has ${ours.len()} lines and Rust's ${theirs.len()}" } }
+    let pairs: Vec<str> = []
+    let others: u64 = 0
+    for i in 0..ours.len() {
+        if ours[i] == theirs[i] { continue }
+        let ((our_head, our_reasons), (their_head, their_reasons)) = (reasons_of(ours[i]), reasons_of(theirs[i]))
+        if our_head != their_head || our_reasons.len() != their_reasons.len() || our_reasons.is_empty() { fail Differs { why: "line ${i + 1}: ours\n    ${ours[i]}\nand Rust's\n    ${theirs[i]}" } }
+        others += 1
+        let mine = std.text.join([reason.clone() for reason in our_reasons if !their_reasons.contains(reason)], " / ")
+        let rust = std.text.join([reason.clone() for reason in their_reasons if !our_reasons.contains(reason)], " / ")
+        let pair = "ours says `$mine`, Rust `$rust`"
+        if !pairs.contains(pair) { pairs.push(pair) }
+    }
+    let listed = std.text.join(pairs, "\n    ")
+    if others == 0 { "${ours.len()} lines" } else { "${ours.len()} lines, $others of them refused in other words:\n    $listed\n   " }
+}
+
+priv fn put_rows(mut words: std.bytes.Bytes, tag: u8, rows: record.tables.TableRows, mut reasons: Vec<str>) {
+    let held = std.bytes.Bytes.new()
+    words.push_byte(tag)
+    words.push_u32_le(rows.len().to_u32())
+    if (try rows.put(mut held)) is .Err(record.Invalid { why }) {
+        let told = "rows were read that cannot be written: $why"
+        if !reasons.contains(told) { reasons.push(told) }
+        return
+    }
+    words.push_u32_le(std.hash.crc32(held.view_of()))
+}
+
+priv fn tell_tables(bytes: [u8], mut out: str) fails { Differs } {
+    let decoder = record.frame.FrameDecoder.new(.None)
+    for found in record.spool.recover(bytes).found {
+        match found {
+            .Frame(frame) => {
+                let from = frame.place.offset + record.spool.HEADER_BYTES
+                decoder.advance(bytes[from + 1..from + frame.place.length]) catch { record.Invalid { why } => fail Differs { why } }
+                tell_hour(decoder, frame.head.hour, mut out)?
+            }
+            .Record(held) => if held is .SessionStart(_) | .BranchStart(_) { decoder.clear() }
+        }
+    }
+}
+
+priv fn tell_hour(decoder: record.frame.FrameDecoder, hour: i32, mut out: str) fails { Differs } {
+    let words = std.bytes.Bytes.new()
+    let reasons: Vec<str> = []
+    for view in decoder.tables {
+        match view {
+            .Rows(rows) => put_rows(mut words, 1, rows, mut reasons)
+            .Truncated { rows, missing } => {
+                put_rows(mut words, 2, rows, mut reasons)
+                words.push_u32_le(missing)
+            }
+            .Unavailable { reason } => {
+                words.push_byte(3)
+                if !reasons.contains(reason) { reasons.push(reason.clone()) }
+            }
+            .NotRecorded => words.push_byte(4)
+            .NotAsked => fail differs("a table was not asked for")
+        }
+    }
+    reasons.sort()
+    let listed = std.text.join(reasons, " / ")
+    out.push("tables $hour ${sum(words.view_of())} $listed\n")
+    let times = std.bytes.Bytes.new()
+    for time in decoder.metrics.table_ns { times.push_u64_le(time) }
+    out.push("metrics ${decoder.metrics.total_ns} ${decoder.metrics.pool_bytes} ${decoder.metrics.dropped_frames} ${sum(times.view_of())}\n")
+    if decoder.view(.CountryFuel) is .Rows(.CountryFuel(rows)) {
+        let whole = record.frame.with_demand_parts(rows, decoder.view(.FuelDemandParts)) catch { record.Invalid { why } => fail Differs { why } }
+        let held = std.bytes.Bytes.new()
+        record.tables.TableRows.CountryFuel(whole).put(mut held) catch { record.Invalid { why } => fail Differs { why } }
+        out.push("demand ${rows.len()} ${sum(held.view_of())}\n")
+    }
+}

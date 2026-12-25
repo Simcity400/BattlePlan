@@ -169,17 +169,17 @@ priv fn leader_class(leader: u64, subunit: u32, classes: LeaderClasses) -> u64 n
 /// The modifiers whose names are put together from a doctrine's: how much of it applies, and how strongly.
 priv const DOCTRINE_GENERATORS: [exe.Rva; 2] = [exe.Rva { at: 0x3439158 }, exe.Rva { at: 0x3439150 }]
 @derive(Copy)
-priv struct NameGenerator {}
-priv const NameGenerator.PREFIX: u64 = 0x10
-priv const NameGenerator.SUFFIX: u64 = 0x30
-/// The game's ring of modifier names. Its first node belongs to no modifier.
+struct NameGenerator {}
+const NameGenerator.PREFIX: u64 = 0x10
+const NameGenerator.SUFFIX: u64 = 0x30
+/// The game's map from words to the modifiers with these names, which `each_modifier_name` walks.
 priv const MODIFIER_NAMES: exe.Rva = exe.Rva { at: 0x30feba8 }
+priv const BROKEN_NAMES: str = "naval doctrine modifier dictionary link invalid"
+/// The word and the key of a modifier in that map.
 @derive(Copy)
-priv struct NameNode {}
-priv const NameNode.BEFORE: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0 }
-priv const NameNode.NEXT: engine.memory.Field<NameNode, u64> = engine.memory.Field { offset: 0x8 }
-priv const NameNode.TOKEN: engine.memory.Field<NameNode, u32> = engine.memory.Field { offset: 0x10 }
-priv const NameNode.KEY: engine.memory.Field<NameNode, u32> = engine.memory.Field { offset: 0x14 }
+struct ModifierName {}
+const ModifierName.TOKEN: engine.memory.Field<ModifierName, u32> = engine.memory.Field { offset: 0 }
+const ModifierName.KEY: engine.memory.Field<ModifierName, u32> = engine.memory.Field { offset: 0x4 }
 
 /// The game's table of words, while nobody adds to it.
 @derive(Copy)
@@ -208,23 +208,15 @@ priv fn doctrine_keys(selector: u32) -> [u32; 2] needs { engine.memory.Game } fa
         names[lane].push_bytes(doctrine)
         names[lane].push_bytes(text_or(weapon_part(generators[lane], NameGenerator.SUFFIX)?, "naval doctrine suffix invalid")?)
     }
-    let head = naval(weapon_global(MODIFIER_NAMES)?, FIRST_WORD)?
     let keys: [u32; 2] = [0, 0]
-    let before = head
-    let node = naval(the<NameNode>(head), NameNode.NEXT)?
-    while node != head {
-        let entry = the<NameNode>(node)
-        if naval(entry, NameNode.BEFORE)? != before { fail engine.memory.Refused { why: "naval doctrine modifier dictionary link invalid" } }
-        let name = words.word(naval(entry, NameNode.TOKEN)?)?
+    each_modifier_name { entry =>
+        let name = words.word(naval(entry, ModifierName.TOKEN)?)?
         for lane in 0u64..2 {
             if name != names[lane] { continue }
             if keys[lane] != 0 { fail engine.memory.Refused { why: "naval doctrine modifier key duplicate" } }
-            keys[lane] = naval(entry, NameNode.KEY)?
+            keys[lane] = naval(entry, ModifierName.KEY)?
         }
-        before = node
-        node = naval(entry, NameNode.NEXT)?
-    }
-    if naval(the<NameNode>(head), NameNode.BEFORE)? != before { fail engine.memory.Refused { why: "naval doctrine modifier dictionary link invalid" } }
+    }?
     keys
 }
 

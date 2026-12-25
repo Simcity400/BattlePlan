@@ -149,7 +149,7 @@ priv const STAT_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memor
     BONUS_SOURCES_COUNT.part().kept()
     NAMED_BONUSES_COUNT.part().kept()
     ORGANISATION_BONUSES_COUNT.part().moved()
-    stats(EquipmentVariant.STATS.offset, 90, 1)
+    BUILD_COST.part().moved()
     EquipmentVariant.DEFINITION.part().moved()
     EquipmentVariant.CLASSIFIER_FLAGS.part().moved()
     EquipmentVariant.EQUIPMENT_TOKEN.part().kept()

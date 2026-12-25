@@ -62,6 +62,10 @@ part = "constants"
 what = "every public constant of the Rust crates, by constants.py; 466 lines"
 
 [[allowed]]
-where = "game.model.naval_battle: fleet names and reasons with letters beyond ASCII"
-why = "naval_battle.rs escape_field writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters. No case shows it, because the drawn names are ASCII; a test of game.model does."
+case = "battles"
+line = "fleet names and reasons of game.model.naval_battle with letters beyond ASCII"
+lines = 0
+shown = "pkg/game/model/model_tests.blood: a fleet's name comes back with every letter"
+reason = "naval_battle.rs escape_field writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters. No case shows it, because the drawn names are ASCII; a test of game.model does."
 approved = true
+agreed = "the lead, 2026-12-24, 04:15: yes, fleet names keep their letters beyond ASCII, where the Rust app breaks them"

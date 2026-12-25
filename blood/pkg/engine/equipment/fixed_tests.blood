@@ -72,7 +72,7 @@ test "one modifier with another name puts every modifier in doubt, and no word" 
 test "the row behind the last modifier must be there and must be empty" {
     let fixed = FixedMade.new()
     let places = [
-        0u64, 16, 24, engine.world.ModifierDefinition.FLAGS.offset, engine.world.ModifierDefinition.CATEGORY_MASK.offset, engine.world.ModifierDefinition.FEATURE_SELECTOR.offset
+        engine.memory.Text.DATA.offset, engine.memory.Text.LENGTH.offset, engine.memory.Text.CAPACITY.offset, engine.world.ModifierDefinition.FLAGS.offset, engine.world.ModifierDefinition.CATEGORY_MASK.offset, engine.world.ModifierDefinition.FEATURE_SELECTOR.offset
         engine.world.ModifierDefinition.INDEX.offset, engine.world.ModifierDefinition.TOKEN.offset, 0x74
     ]
     let empty = gap_row(GAP_ROW)

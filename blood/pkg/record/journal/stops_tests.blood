@@ -1,0 +1,220 @@
+namespace record.journal
+
+/// Writes two segments and brings each to the disk when it ended.
+priv fn write_synced(sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.make_dir_all(SESSION) catch { error => fail .File(error) }
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let done = try fill_synced(mut writer, sections)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer.finish(.Some(STOP))?
+}
+
+priv fn fill_synced(mut writer: JournalWriter, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    writer.controls([b"one".to_vec()])?
+    let ended = writer.next_segment()?
+    if move ended is .Some(file) {
+        let done = try std.sys.Fs.sync(file, .Ordered)
+        std.sys.Fs.close_quiet(move file)
+        if done is .Err(error) { fail .File(error) }
+    }
+    writer.run(7, RUN_WHY, -3)?
+    for witness in WITNESSES { writer.hour(witness, b"manifest", sections)? }
+}
+
+priv fn left_of(name: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.read(std.path.join(SESSION, name))) is .Ok(bytes) { bytes.len() } else { 0 } }
+
+/// Whether what the journal tells is a beginning of the whole one, without a word of refusal unless its first segment is gone.
+priv fn tells_a_beginning(whole: [str]) -> bool needs { std.sys.Fs } {
+    let answer = try told(SESSION, 100)
+    match answer {
+        .Ok(words) => {
+            let kept = words.len()
+            if kept > 0 && words[kept - 1].starts_with("damage") { kept -= 1 }
+            kept <= whole.len() && words[..kept] == whole[..kept]
+        }
+        .Err(_) => left_of("columnar.0.0.h4j") < MAGIC.len()
+    }
+}
+
+priv layer Stopping(whole: Vec<str>): std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { () }
+    fn run() fails { std.sys.IoError } { write_synced(b"sections") catch { why => fail std.sys.io(.Invalid, why.text()) } }
+    fn verify() -> bool fails { std.sys.IoError } { tells_a_beginning(whole) }
+}
+
+test "a power cut at any write leaves a journal that tells its beginning" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        write_synced(b"sections")?
+        let whole = told(SESSION, 100)?
+        assert whole.len() == 8
+        provide { Stopping(whole) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 12
+            assert swept.passed()
+        }
+    }
+}
+
+test "a disk that is full keeps every hour it took, and the journal goes on when there is room again" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+        defer writer.close()
+        let _ = is_none(writer.next_segment()?)
+        writer.run(7, RUN_WHY, -3)?
+        let used = left_of("columnar.0.0.h4j") + left_of("columnar.0.1.h4j")
+        for room in 1..60u64 {
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: used + room })
+            let taken = try writer.hour(.None, b"manifest", b"some sections of an hour that needs more room than this")
+            assert taken.is_err()
+        }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        // The beginning of the hour that did not fit is left, and says that there was more.
+        let stopped = told(SESSION, 100)?
+        assert stopped.len() == 4 && stopped[2] == "run 7 3 -3" && stopped[3].starts_with("damage 1 ")
+        writer.hour(.None, b"manifest", b"sections")?
+        let words = told(SESSION, 100)?
+        assert words.len() == 4 && words[3].starts_with("hour unseen manifest 8")
+    }
+}
+
+/// Writes a run without an hour, or with one that the disk refused half way, and ends the capture. Returns the last segment.
+priv fn ended_after(fails_first: bool) -> Vec<u8> needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sys.Fs.make_dir_all(SESSION)?
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let done = try fill_and_fail(mut writer, fails_first)
+    writer.finish(.None)?
+    done?
+    std.sys.Fs.read(std.path.join(SESSION, "columnar.0.1.h4j"))?
+}
+
+priv fn fill_and_fail(mut writer: JournalWriter, fails_first: bool) needs { std.sim.Disk, std.sys.Fs } fails { Failed } {
+    let _ = is_none(writer.next_segment()?)
+    writer.run(7, RUN_WHY, -3)?
+    if !fails_first { return }
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: left_of("columnar.0.0.h4j") + left_of("columnar.0.1.h4j") + 40 })
+    let taken = try writer.hour(.None, b"manifest", b"some sections of an hour that needs more room than this")
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    assert taken.is_err() && left_of("columnar.0.1.h4j") > 20
+}
+
+test "what a failed write left behind is gone when the capture ends" {
+    provide { std.sim.SimDisk, std.sys.SimFs } { assert ended_after(true)? == ended_after(false)? }
+}
+
+/// Does one step of what a collector writes, two segments with a run in each. False when there is none left. An hour that is tried
+/// `again` says something else in as many bytes.
+priv fn do_step(mut writer: JournalWriter, step: u64, again: bool, sections: [u8]) -> bool needs { std.sys.Fs } fails { Failed } {
+    let witness: Option<Witness> = .Some(Witness { qpc: if again { 5 } else { 6 }, load_signal: .None })
+    match step {
+        0 => writer.controls([b"one".to_vec()])?
+        2 => writer.run(7, RUN_WHY, -3)?
+        3 => writer.hour(witness, if again { b"again" } else { b"first" }, sections)?
+        4 => writer.hour(witness, b"second", b"")?
+        6 => writer.run(7, RUN_WHY, -1)?
+        7 => writer.hour(witness, if again { b"later" } else { b"third" }, sections)?
+        1 | 5 => {
+            let _ = is_none(writer.next_segment()?)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Writes it on a disk that refuses one write, while a reader reads along. A step that failed is tried once more, or with `gives_up` the
+/// run ends with an hour that failed and the next one begins. Answers whether the disk refused anything.
+priv fn write_along(mut writer: JournalWriter, mut along: Journal, mut seen: Vec<str>, sections: [u8], gives_up: bool, looks_always: bool) -> bool needs { std.sys.Fs } fails { Failed } {
+    let (step, again, was_refused) = (0u64, false, false)
+    loop {
+        let done = try do_step(mut writer, step, again, sections)
+        if looks_always || done.is_err() { tell_on(mut along, 100_000, mut seen)? }
+        if was_refused && done.is_err() { return (move done)? }
+        if done is .Ok(is_more) {
+            if !is_more { return was_refused }
+            step += 1
+            again = false
+        } else {
+            was_refused = true
+            again = true
+            if gives_up && step == 3 { step = 5 }
+        }
+    }
+}
+
+/// How the disk refuses the `at`th write: with none of its bytes written, or with half of them.
+priv fn refusing(at: u64, writes_half: bool) -> std.sim.SimFsFaults { if writes_half { std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: at } } else { std.sim.SimFsFaults { eio_at: at, space: 0 } } }
+
+/// What a reader told that read along, and what one tells that comes afterwards. Nothing when the disk refused no write before the end.
+priv fn told_along(at: u64, writes_half: bool, sections: [u8], gives_up: bool, looks_always: bool) -> Option<(Vec<str>, Vec<str>)> needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sys.Fs.make_dir_all(SESSION)?
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let along = Journal.open(SESSION, 0, true)
+    let seen: Vec<str> = []
+    // Two writes made the capture.
+    std.sim.Disk.faults(refusing(at + 2, writes_half))
+    let refused = try write_along(mut writer, mut along, mut seen, sections, gives_up, looks_always)
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    let ended = try writer.finish(.Some(STOP))
+    let rest = try tell(mut along, 100_000)
+    along.close()
+    ended?
+    if !refused? && at != 0 { return .None }
+    let more = rest?
+    for word in more { seen.push(word.clone()) }
+    .Some((seen, told(SESSION, 100_000)?))
+}
+
+/// Refuses each write in turn, and answers how many there are.
+priv fn refuse_each(sections: [u8], writes_half: bool, gives_up: bool, looks_always: bool) -> u64 needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let .Some((_, whole)) = told_along(0, false, sections, false, false)? else { return 0 }
+    assert whole.len() == 10
+    let at: u64 = 1
+    loop {
+        let .Some((seen, afterwards)) = told_along(at, writes_half, sections, gives_up, looks_always)? else { return at - 1 }
+        assert seen == afterwards
+        assert !afterwards.any({ word => word.starts_with("damage") }) && afterwards[afterwards.len() - 1] == whole[9]
+        assert gives_up || afterwards.len() == 10
+        at += 1
+    }
+}
+
+test "a capture that can't begin leaves its number free" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        for at in 1..=2u64 {
+            std.sim.Disk.faults(refusing(at, true))
+            let writer = try JournalWriter.create(SESSION, 0, b"identity", a_capture())
+            assert is_refused(move writer) && captures(SESSION)?.is_empty()
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sys.Fs.make_dir_all(SESSION)?
+        }
+    }
+}
+
+priv fn is_refused(move made: Result<JournalWriter, Failed>) -> bool needs { std.sys.Fs } {
+    match move made {
+        .Ok(writer) => {
+            writer.close()
+            false
+        }
+        .Err(_) => true
+    }
+}
+
+test "whatever the disk refuses, the capture goes on, and a reader that reads along misses nothing of it" {
+    let short = b"some sections"
+    let long: Vec<u8> = Vec.from_fn(MOST_HELD + 50_000) { i => (i * 31 >> 3).to_u8() }
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        for writes_half in [false, true] {
+            for gives_up in [false, true] {
+                assert refuse_each(short, writes_half, gives_up, true)? == 14 && refuse_each(short, writes_half, gives_up, false)? == 14
+                assert refuse_each(long, writes_half, gives_up, true)? == 14
+            }
+        }
+    }
+}

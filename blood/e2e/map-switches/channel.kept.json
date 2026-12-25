@@ -1,0 +1,47 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "01cd758c179dc55d",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-channel.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "01-channel.png": "8a4faed52d504015be0d69b028eae88d1721eec0ea997b91f9f273a47d204e1e",
+    "01-channel.state.json": "c95d7c43571458409c9abf0e539630f157c89cf03b2e69601da8657f164a6890",
+    "02-aircraft.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "02-aircraft.png": "d1584d575b6a5c550cc0f62948100911c4ad8228a60a7ab7adea35ebd34ddfc6",
+    "02-aircraft.state.json": "cbfdf88e13bbfd74da31203c1fe615d22e24ff3262f2113bac680eed63f34f28",
+    "03-airPatrols.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "03-airPatrols.png": "78027a58ed8f4f812d5f4f33cc61fca8168cd9331d76f3fc18494c184e5d00c0",
+    "03-airPatrols.state.json": "1046ae33768c32ac8a3b2627630481928a73d7fc485f3d1ed88fde2bd49118f2",
+    "04-airSupport.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "04-airSupport.png": "2c3bf8d5dd3ba87f99014796b379bcf2877086420c9472a085779f64f1866218",
+    "04-airSupport.state.json": "4f3296d84c19bf136fee4b03e10b71aaad609c7281df81f0f000be2955f14dc0",
+    "05-offensiveLines.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "05-offensiveLines.png": "79c4aaca801d44a04e7a423ed6a2d4450abba74e32b662d6593b8697a6d66882",
+    "05-offensiveLines.state.json": "4ddd26dfa6dfb077ba3e99b555e9f2e751a1eebd43ccf35d00334167214c84a7",
+    "06-planLabels.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "06-planLabels.png": "43ab3a93df623df2d86e54eb55b7d7fa95f9bec1df4bd25b7fc87848b14730ad",
+    "06-planLabels.state.json": "01701f121827304490b7d7b425c7a08b362566b9adf8cde3609f2cc2d4fc410a",
+    "07-supplyTrains.nodes.json": "5d32b51fbf4b8851731babe3ae9655ff1f1d74292ef302823d6d3f4ab5fd49ef",
+    "07-supplyTrains.png": "5d0312690ec6857f517c39ba43cb18c3bd5ff70f9659af3ef63de41a32b4dcf9",
+    "07-supplyTrains.state.json": "59c40c066005d08883b5a2058a36b9bd79c4bf92a73056f8c9285f8dadf6e8e5",
+    "replies.json": "1f2921546f64e060870f5979f9c23464b58b2908621eb410e8865b78c19ce778"
+   },
+   "shows": {
+    "01-channel.png": "the first of its kind, measured against nothing",
+    "02-aircraft.png": "4,406 texels from 365,414 to 861,850",
+    "03-airPatrols.png": "1,336 texels from 502,522 to 656,794",
+    "04-airSupport.png": "3,075 texels from 365,414 to 861,850",
+    "05-offensiveLines.png": "665 texels from 321,913 to 403,949",
+    "06-planLabels.png": "907 texels from 324,901 to 728,949",
+    "07-supplyTrains.png": "534 texels from 1025,871 to 1121,909"
+   }
+  }
+ }
+}

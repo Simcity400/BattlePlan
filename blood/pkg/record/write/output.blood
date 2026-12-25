@@ -13,6 +13,8 @@ linear struct Output {
     /// How much of the file is written, and what comes behind that.
     priv written: u64
     priv waiting: std.bytes.Bytes
+    /// Why the recording can't be gone on with here: something was not written, so what the writer knows is more than the file holds.
+    priv broken: Option<NotWritten>
 }
 
 /// Goes on at the end of a file that is open for reading and writing.
@@ -21,13 +23,20 @@ fn Output.on(move fd: std.os.Fd) -> Output needs { std.sys.Fs } fails { NotWritt
         std.sys.Fs.close_quiet(move fd)
         fail .File(error)
     } }
-    Output { fd: move fd, written: length, waiting: std.bytes.Bytes.new() }
+    Output { fd: move fd, written: length, waiting: std.bytes.Bytes.new(), broken: .None }
 }
+
+/// Fails when something was not written before.
+fn Output.usable(output: Output) fails { NotWritten } { if output.broken is .Some(why) { fail why.clone() } }
+
+/// Shuts the writer for good. The first reason stays.
+fn Output.shut(mut output: Output, why: NotWritten) { if output.broken is .None { output.broken = .Some(why.clone()) } }
 
 @inline
 fn Output.len(output: Output) -> u64 { output.written + output.waiting.len() }
 
 fn Output.append(mut output: Output, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
+    output.usable()?
     if output.waiting.len() + bytes.len() > WAITS { output.flush()? }
     if bytes.len() < WAITS { return output.waiting.push_bytes(bytes) }
     output.write_at(output.written, bytes)?
@@ -36,34 +45,44 @@ fn Output.append(mut output: Output, bytes: [u8]) needs { std.sys.Fs } fails { N
 
 /// Hands everything to the system, so that others who read the file see it.
 fn Output.flush(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
+    output.usable()?
     if output.waiting.is_empty() { return }
     let bytes = std.mem.replace(mut output.waiting, std.bytes.Bytes.new())
-    if (try output.write_at(output.written, bytes)) is .Err(why) {
-        // Nothing is lost: the next call tries it again, for example when the disk has room again.
-        output.waiting = bytes
-        fail why
-    }
+    output.write_at(output.written, bytes)?
     output.written += bytes.len()
 }
 
 /// Writes over bytes that were handed to the system before.
-fn Output.write_at(output: Output, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
-    let _ = std.sys.Fs.write_at(output.fd, at, bytes) catch { error => fail .File(error) }
+fn Output.write_at(mut output: Output, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
+    output.usable()?
+    let done = try std.sys.Fs.write_at(output.fd, at, bytes)
+    if done is .Err(error) { output.fail_with(error)? }
+}
+
+/// Shuts the writer because the file could not be written.
+priv fn Output.fail_with(mut output: Output, error: std.sys.IoError) fails { NotWritten } {
+    output.shut(.File(error.clone()))
+    output.usable()?
 }
 
 /// Everything appended is on the disk when this returns.
 fn Output.sync(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
     output.flush()?
-    std.sys.Fs.sync(output.fd, .Ordered) catch { error => fail .File(error) }
+    let done = try std.sys.Fs.sync(output.fd, .Ordered)
+    if done is .Err(error) { output.fail_with(error)? }
 }
 
 fn Output.cut(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
     output.flush()?
-    std.sys.Fs.truncate(output.fd, length) catch { error => fail .File(error) }
+    let done = try std.sys.Fs.truncate(output.fd, length)
+    if done is .Err(error) { output.fail_with(error)? }
     output.written = length
 }
 
 fn Output.read(output: Output, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { NotWritten } {
+    // What waited when a write failed is gone.
+    output.usable()?
+    if at > output.len() || count > output.len() - at { fail .Held(.CutShort) }
     let bytes = std.bytes.Bytes.with_capacity(count)
     if at < output.written {
         let head = record.file.read_at(output.fd, at, std.num.min(count, output.written - at)) catch { why => fail .Held(why) }

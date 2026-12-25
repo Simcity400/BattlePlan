@@ -1,4 +1,4 @@
-/// What the hooks of other units will say to these watches (`awaited/hooks.def`). As long as they aren't there, the comparison says it for them, beside today's own callbacks:
+/// What the hooks of other units say to these watches. Their callbacks belong to those units, so the comparison says it for them, beside today's own callbacks:
 /// relations between countries, a party's leaders, the buildings of a province or a state, and the parts that a character plays.
 namespace parity_k4
 

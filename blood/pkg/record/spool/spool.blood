@@ -1,0 +1,127 @@
+/// The spool: the collector's frames and what it tells beside them, record after record, while the game runs. It lies in the folder
+/// of its session and is gone once the recording holds it.
+///
+/// A segment is a file `spool.NNNN.h4s`. A record is `H4SV`, the version of the rows, how long it is, a checksum of its bytes, and
+/// its bytes, of which the first says what it is. A segment that was cut off keeps every record before the cut.
+namespace record.spool
+
+pub const HEADER_BYTES: u64 = 14
+const MAGIC: [u8; 4] = b"H4SV"
+/// The only version of the rows that there is so far.
+pub const ROW_FORMAT: u16 = 1
+pub const MOST_RECORD_BYTES: u64 = 1_073_741_824
+
+const SESSION_START: u8 = 0
+const BRANCH_START: u8 = 1
+const FRAME: u8 = 2
+const GAP: u8 = 3
+const DETACH: u8 = 4
+const PARTIAL: u8 = 7
+
+/// Everything a spool holds but frames.
+@derive(Eq)
+pub enum SpoolRecord {
+    SessionStart(record.records.Session)
+    BranchStart(record.records.BranchStart)
+    Gap(record.records.Gap)
+    Control(record.records.Control)
+}
+
+fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+/// Fills in the envelope before the bytes of a record. `out` begins with room for it.
+pub fn seal(mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if out.len() < HEADER_BYTES { fail invalid("spool record lacks its envelope") }
+    let length = out.len() - HEADER_BYTES
+    if length > MOST_RECORD_BYTES { fail invalid("spool record exceeds the replay block limit") }
+    let sum = std.hash.crc32(out.view_of()[HEADER_BYTES..])
+    let head = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    head.push_bytes(MAGIC)
+    head.push_u16_le(ROW_FORMAT)
+    head.push_u32_le(length.to_u32())
+    head.push_u32_le(sum)
+    for i in 0..HEADER_BYTES { out.set(i, head.view_of()[i]) }
+}
+
+/// A frame as a record: `FrameMade.bytes` begins with room for the envelope and the tag.
+pub fn seal_frame(mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if out.len() <= HEADER_BYTES { fail invalid("spool record lacks its envelope") }
+    out.set(HEADER_BYTES, FRAME)
+    seal(mut out)?
+}
+
+pub fn SpoolRecord.encode(record_: SpoolRecord) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..HEADER_BYTES { out.push_byte(0) }
+    match record_ {
+        .SessionStart(session) => {
+            out.push_byte(SESSION_START)
+            session.put(mut out)?
+        }
+        .BranchStart(start) => {
+            out.push_byte(BRANCH_START)
+            start.put(mut out)?
+        }
+        .Gap(gap) => {
+            out.push_byte(GAP)
+            gap.put(mut out)?
+        }
+        .Control(control) => control.put(mut out)?
+    }
+    seal(mut out)?
+    out.into_vec()
+}
+
+/// Reads the bytes behind an envelope, all of them. A frame is refused: `FrameDecoder` reads it.
+fn read_body(body: [u8]) -> SpoolRecord fails { record.Invalid } {
+    let at: u64 = 0
+    let read: SpoolRecord = match record.codec.take_byte(body, mut at)? {
+        SESSION_START => .SessionStart(record.records.Session.take(body, mut at)?)
+        BRANCH_START => .BranchStart(record.records.BranchStart.take(body, mut at)?)
+        FRAME => fail invalid("a frame stands where a record of the spool was asked for")
+        GAP => .Gap(record.records.Gap.take(body, mut at)?)
+        tag => {
+            if tag > record.records.COMMANDS { fail invalid("unknown spool record tag") }
+            .Control(record.records.Control.take_tagged(tag, body, mut at)?)
+        }
+    }
+    record.codec.finish(body, at)?
+    read
+}
+
+/// Where a record's bytes lie in its segment.
+@derive(Copy, Eq)
+pub struct RecordPlace { pub offset: u64, pub length: u64, pub sum: u32 }
+
+/// The envelope at `offset`, of which the whole segment is `bytes`. None at its end.
+fn next_place(bytes: [u8], offset: u64) -> Option<RecordPlace> fails { record.Invalid } {
+    let left = bytes.len() - offset
+    if left == 0 { return .None }
+    if left < HEADER_BYTES { fail invalid("truncated record header") }
+    let head = bytes[offset..offset + HEADER_BYTES]
+    if !head.starts_with(MAGIC) { fail record.Invalid { why: "unsupported spool record magic ${game.text.quoted(std.text.from_utf8_lossy(head[..4]))}; expected \"H4SV\"" } }
+    let format = std.bytes.load_u16_le(head, 4)
+    if format != ROW_FORMAT { fail record.Invalid { why: "row format $format; this build reads row format $ROW_FORMAT only" } }
+    let length = std.bytes.load_u32_le(head, 6).to_u64()
+    if length == 0 || length > MOST_RECORD_BYTES { fail invalid("invalid record length") }
+    if length > left - HEADER_BYTES { fail invalid("truncated record payload") }
+    .Some(RecordPlace { offset, length, sum: std.bytes.load_u32_le(head, 10) })
+}
+
+/// Reads a record that stands alone, as the journal keeps them.
+pub fn SpoolRecord.decode(bytes: [u8]) -> SpoolRecord fails { record.Invalid } {
+    let .Some(place) = next_place(bytes, 0)? else { fail invalid("spool record is empty") }
+    let body = bytes[HEADER_BYTES..HEADER_BYTES + place.length]
+    if std.hash.crc32(body) != place.sum { fail invalid("record CRC mismatch") }
+    let read = read_body(body)?
+    if next_place(bytes, HEADER_BYTES + place.length)?.is_some() { fail invalid("expected one spool record") }
+    read
+}
+
+pub fn segment_name(number: u32) -> str {
+    let digits = "$number"
+    let name = "spool."
+    for _ in digits.len()..std.num.max(digits.len(), 4) { name.push("0") }
+    name.push("$digits.h4s")
+    name
+}

@@ -138,12 +138,14 @@ priv fn has_room() -> bool needs { collector.core.Hooked } { collector.slots.Slo
 
 /// Whether anybody plays these notes. A map recording has none of the five tables, and the hooks stand in it for the sake of the watches.
 priv fn is_heard() -> bool needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.is_heard(teller()) }
-/// What is left of the hooks then: what they touch.
+/// What is left of the hooks then: what they touch. A decision against somebody is taken in a hook of the feed, which stands without politics too: what the feed tells meanwhile names the decision all the same, and what was the
+/// reason before is put back.
 priv fn act_unheard(spot: Spot, is_after: bool, mut call: collector.core.Call) needs { Changing } {
     let first = call.arguments[0]
     match spot {
         .Resets => if is_after { collector.observe.changes.countries.country_was_reset() } else { collector.observe.changes.countries.country_reset(first) }
         .Daily => if is_after { collector.observe.changes.political_status.daily_ends(first, call.arguments[HELD_NUMBER]) } else { call.arguments[HELD_NUMBER] = collector.observe.changes.political_status.daily_begins(first) }
+        .Runs(.TargetedDecision) => if is_after { collector.observe.changes.causes.scope_ends(call) } else { collector.observe.changes.causes.scope_begins(.TargetedDecision, mut call) }
         .Runs(reason) => if !is_after && (reason == .Focus || reason == .FocusRefund) { collector.observe.changes.countries.focus_changed(first) }
         _ => {}
     }
@@ -647,4 +649,4 @@ priv fn read_government(status: u64, party: u64, site: record.tables.base.PowerS
 /// **Cost:** the first tells one event, on the game's thread, when somebody clicks or the computer decides. They leave `call.kept` alone, but hold what they need in the last five of `call.arguments`. Whoever finds
 /// no memory for that event is told so by the next callback of `politics_changes`.
 pub fn targeted_decision_begins(mut call: collector.core.Call) needs { collector.core.Hooked } { let _ = look(.Runs(.TargetedDecision), false, mut call) }
-pub fn targeted_decision_ends(call: collector.core.Call) needs { collector.core.Hooked } { runs_no_more(.TargetedDecision, call) }
+pub fn targeted_decision_ends(mut call: collector.core.Call) needs { collector.core.Hooked } { let _ = look(.Runs(.TargetedDecision), true, mut call) }

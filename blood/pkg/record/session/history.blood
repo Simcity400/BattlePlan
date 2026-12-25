@@ -1,0 +1,209 @@
+/// What is known of a campaign before a recorder goes on with it: its sessions, its branches with their hours, and where each session
+/// was last seen. It comes from the spool that a stopped collector left, or from a recording.
+namespace record.session
+
+/// Where a session was last seen.
+@derive(Copy, Eq)
+pub struct SessionTail {
+    pub session: u64
+    pub branch: u64
+    pub hour: i32
+    pub load_signal: Option<i64>
+    /// Whether the hour itself is recorded. Otherwise only its commands are.
+    pub is_recorded: bool
+}
+
+pub struct BranchHistory {
+    pub start: record.records.BranchStart
+    pub hours: Vec<i32>
+    pub last_missing_hour: Option<i32>
+}
+
+pub struct CampaignHistory {
+    pub campaign: Vec<u8>
+    pub identity: record.identity.Identity
+    pub sessions: Vec<record.records.Session>
+    pub branches: Vec<BranchHistory>
+    pub tails: Vec<SessionTail>
+}
+
+/// Hours of a branch that follow each other, and the load signal at the last one.
+@derive(Copy, Eq)
+pub struct HoursHeld { pub branch: u64, pub first: i32, pub last: i32, pub load_signal: Option<i64> }
+
+/// The history that the segments of a spool tell.
+pub fn CampaignHistory.of_spool(campaign: [u8], segments: [(u32, record.spool.Recovery)]) -> CampaignHistory fails { record.Invalid } {
+    let records = record.records.CampaignRecords.none()
+    let held: Vec<HoursHeld> = []
+    let order: Vec<u64> = [i for i in 0..segments.len()]
+    order.sort_by_key({ i => segments[i].0 })
+    for i in order {
+        for found in segments[i].1.found {
+            match found {
+                .Frame(frame) => held.push(HoursHeld { branch: frame.head.branch, first: frame.head.hour, last: frame.head.hour, load_signal: frame.load_signal })
+                .Record(.SessionStart(session)) => if !records.sessions.contains(session) { records.sessions.push(session.clone()) }
+                .Record(.BranchStart(start)) => if !records.branches.contains(start) { records.branches.push(start) }
+                .Record(.Gap(gap)) => records.gaps.push(gap.clone())
+                .Record(.Control(control)) => records.controls.push(control.clone())
+            }
+        }
+    }
+    if records.sessions.is_empty() { fail invalid("the spool names no session") }
+    CampaignHistory.of(campaign, records.sessions[0].identity, records, held)?
+}
+
+/// The history of a campaign with these records, of which these hours are held, in the order of their runs.
+pub fn CampaignHistory.of(campaign: [u8], identity: record.identity.Identity, records: record.records.CampaignRecords, held: [HoursHeld]) -> CampaignHistory fails { record.Invalid } {
+    let history = CampaignHistory {
+        campaign: campaign.to_vec(), identity: identity.clone(), sessions: records.sessions.clone(), branches: [BranchHistory { start, hours: [], last_missing_hour: .None } for start in records.branches], tails: []
+    }
+    for gap in records.gaps {
+        let .Some(at) = history.place_of(gap.branch) else { fail invalid("gap refers to an unknown branch") }
+        let missing = history.branches[at].last_missing_hour
+        history.branches[at].last_missing_hour = .Some(if missing is .Some(last) { std.num.max(last, gap.last_hour) } else { gap.last_hour })
+    }
+    for hours in held {
+        let .Some(at) = history.place_of(hours.branch) else { fail invalid("block refers to an unknown branch") }
+        let count = history.branches[at].hours.len()
+        if count > 0 && history.branches[at].hours[count - 1] >= hours.first { fail invalid("recorded history hours do not increase within branch") }
+        if hours.last < hours.first { fail invalid("a block's hours do not rise") }
+        for hour in hours.first..=hours.last { history.branches[at].hours.push(hour) }
+        history.set_tail(SessionTail { session: history.branches[at].start.session, branch: hours.branch, hour: hours.last, load_signal: hours.load_signal, is_recorded: true })
+    }
+    history.follow_witnesses(records.controls)?
+    history
+}
+
+/// Of two branches with one number, which no recorder writes, the later one counts.
+priv fn CampaignHistory.place_of(history: CampaignHistory, branch: u64) -> Option<u64> {
+    for back in 0..history.branches.len() {
+        let at = history.branches.len() - 1 - back
+        if history.branches[at].start.id == branch { return .Some(at) }
+    }
+    .None
+}
+
+priv fn CampaignHistory.tail_at(history: CampaignHistory, session: u64) -> Option<u64> { history.tails.find_index({ tail => tail.session == session }) }
+
+/// Where a session was last seen.
+pub fn CampaignHistory.tail(history: CampaignHistory, session: u64) -> Option<SessionTail> { if history.tail_at(session) is .Some(at) { .Some(history.tails[at]) } else { .None } }
+
+priv fn CampaignHistory.set_tail(mut history: CampaignHistory, tail: SessionTail) { if history.tail_at(tail.session) is .Some(at) { history.tails[at] = tail } else { history.tails.push(tail) } }
+
+/// Commands can come after the last recorded hour. The clock's witnesses say whether they do.
+priv fn CampaignHistory.follow_witnesses(mut history: CampaignHistory, controls: [record.records.Control]) fails { record.Invalid } {
+    // A clock that wasn't recorded leaves the signal to its last witness of that hour.
+    for back in 0..controls.len() {
+        if controls[controls.len() - 1 - back] is .ClockWitness { session, hour, load_signal, .. } && load_signal.is_some() && history.tail_at(session) is .Some(at) {
+            if history.tails[at].hour == hour && history.tails[at].load_signal.is_none() { history.tails[at].load_signal = load_signal }
+        }
+    }
+    let observed: Vec<(u64, u64)> = []
+    for control in controls {
+        if control is .ClockWitness { session, qpc, hour, load_signal } && history.tail(session) is .Some(tail) && tail.hour == hour && tail.load_signal == load_signal { note_time(mut observed, session, qpc, true) }
+    }
+    for control in controls {
+        let .PlayerCommands { session, packet } = control else { continue }
+        let .Some(phase) = packet.phase else { continue }
+        let seen = observed.find_index({ held => held.0 == session })
+        if history.tail_at(session).is_some() && seen.is_none() { fail invalid("frame and command phase order has no clock witness") }
+        if seen is .Some(at) && observed[at].1 >= phase.qpc { continue }
+        history.set_tail(SessionTail { session, branch: packet.head.branch, hour: phase.hour, load_signal: record.records.load_marker(phase.load_signal), is_recorded: false })
+        note_time(mut observed, session, phase.qpc, false)
+    }
+}
+
+/// Keeps the time at which a session was seen, or the latest one.
+priv fn note_time(mut observed: Vec<(u64, u64)>, session: u64, qpc: u64, latest: bool) {
+    let .Some(at) = observed.find_index({ held => held.0 == session }) else { return observed.push((session, qpc)) }
+    observed[at] = (session, if latest { std.num.max(observed[at].1, qpc) } else { qpc })
+}
+
+/// The tracker with which a recorder goes on with the campaign in `session`, which may be one that it has already.
+pub fn CampaignHistory.tracker_for(history: CampaignHistory, session: record.records.Session) -> record.records.BranchTracker fails { record.Invalid } {
+    if !record.identity.Identity.same_content(history.identity, session.identity) { fail invalid("existing campaign replay has different content") }
+    if history.sessions.any({ held => held.capture_mode != session.capture_mode }) { fail invalid("existing campaign replay has another capture mode; record into a new file") }
+    let known = history.sessions.find_index({ held => held.id == session.id })
+    if known is .Some(at) && history.sessions[at] != session { fail invalid("same process session has conflicting collector or content metadata") }
+    let tracker = record.records.BranchTracker.new()
+    for branch in history.branches { tracker.seed(branch.start, branch.hours)? }
+    if known.is_none() {
+        tracker.begin_session(session.id)?
+        return tracker
+    }
+    let .Some(tail) = history.tail(session.id) else { fail invalid("existing process session has no witnessed frame or command phase to resume") }
+    let missing: Option<i32> = if history.place_of(tail.branch) is .Some(at) { history.branches[at].last_missing_hour } else { .None }
+    if missing is .Some(last) && last >= tail.hour { tracker.resume(session.id, tail.branch, last, tail.load_signal, .Observed)? } else {
+        tracker.resume(session.id, tail.branch, tail.hour, tail.load_signal, if tail.is_recorded { .Recorded } else { .Commands })?
+    }
+    tracker
+}
+
+/// What is wrong with a recording's records, without making it unreadable.
+pub struct RecordsCheck {
+    pub warnings: Vec<str>
+    pub damaged_parts: u64
+}
+
+/// Refuses records that contradict each other in a way that no hour could be trusted, and takes out gaps and controls that nobody can
+/// read, with a warning for each kind.
+pub fn check_records(mut records: record.records.CampaignRecords, identity: record.identity.Identity, campaign: [u8]) -> RecordsCheck fails { record.Invalid } {
+    let check = RecordsCheck { warnings: [], damaged_parts: 0 }
+    if records.sessions.is_empty() { fail invalid("replay has no sessions") }
+    for i in 0..records.sessions.len() {
+        let is_twice = records.sessions[..i].any({ held => held.id == records.sessions[i].id })
+        if is_twice || !record.identity.Identity.same_content(records.sessions[i].identity, identity) { fail invalid("duplicate session or conflicting content") }
+    }
+    let begun: Vec<u64> = []
+    for i in 0..records.branches.len() {
+        let start = records.branches[i]
+        start.check()?
+        if !records.sessions.any({ held => held.id == start.session }) || records.branches[..i].any({ held => held.id == start.id }) { fail invalid("unknown session or duplicate branch") }
+        if start.reason == .SessionStart {
+            if begun.contains(start.session) { fail invalid("session has multiple process-start branches") }
+            begun.push(start.session)
+        }
+    }
+    let branches = records.branches.clone()
+    let known = [gap.clone() for gap in records.gaps if branches.any({ start => start.id == gap.branch })]
+    if known.len() != records.gaps.len() {
+        check.warnings.push("Unreadable gap metadata: gap refers to an unknown branch")
+        check.damaged_parts += 1
+        records.gaps = known
+    }
+    if (try check_controls(records, campaign)) is .Err(record.Invalid { why }) {
+        check.warnings.push("Unreadable controls: $why")
+        check.damaged_parts += 1
+        records.controls = []
+    }
+    check
+}
+
+priv fn check_controls(records: record.records.CampaignRecords, campaign: [u8]) fails { record.Invalid } {
+    for i in 0..records.controls.len() {
+        let control = records.controls[i]
+        let session = control.session()
+        if !records.sessions.any({ held => held.id == session }) { fail invalid("replay control refers to an unknown session") }
+        if control is .PlayerCommands { packet, .. } {
+            let at = records.branches.find_index({ start => start.id == packet.head.branch })
+            let is_own = at is .Some(place) && records.branches[place].session == session
+            if !is_own { fail invalid("player commands refer to another session's branch") }
+            if packet.phase is .Some(phase) {
+                phase.check()?
+                let is_known = at is .Some(place) && records.branches[place] == phase.start
+                if !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(phase.campaign), std.text.from_utf8_lossy(campaign)) || phase.start.id != packet.head.branch || phase.start.session != session || !is_known {
+                    fail invalid("player command phase conflicts with recording metadata")
+                }
+            }
+        }
+        if control is .EventLoss { branch, .. } {
+            if !records.branches.any({ start => start.id == branch && start.session == session }) { fail invalid("event loss refers to another session's branch") }
+            for other in 0..records.controls.len() { if other != i && records.controls[other] == control { fail invalid("event loss is recorded twice") } }
+        }
+    }
+    for i in 0..records.controls.len() {
+        let .Partial { session, reason, .. } = records.controls[i] else { continue }
+        let is_twice = records.controls[..i].any({ held => held is .Partial { session: other, .. } && other == session })
+        if is_twice || game.text.trim(reason) == "" { fail invalid("duplicate or invalid partial capture") }
+    }
+}

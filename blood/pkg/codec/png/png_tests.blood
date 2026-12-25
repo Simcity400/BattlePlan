@@ -44,13 +44,43 @@ test "written files are the png crate's" {
 }
 
 test "a picture gets its room once" {
-    let pixels = Vec.filled(1000 * 1000 * 4, 7u8)
-    let file = write(1000, 1000, .Rgba, pixels, .Fastest, false)?
+    for side in [256u32, 1000] {
+        let pixels = Vec.filled(side.to_u64() * side.to_u64() * 4, 7u8)
+        let file = write(side, side, .Rgba, pixels, .Fastest, false)?
+        let before = std.perf.heap_bytes()
+        let picture = read(file, Reading {})?
+        let made = std.perf.heap_bytes() - before
+        assert picture.pixels == pixels
+        assert made < pixels.len() * 17 / 16
+    }
+}
+
+test "a colour profile stays packed, and still counts against the limit" {
+    // Behind the first chunk of a small picture comes a profile of a million zeros.
+    let plain = write(8, 8, .Rgba, Vec.filled(256, 7u8), .Fastest, false)?
+    let packed = std.compress.deflate.deflate_zlib_level(Vec.filled(1_000_000, 0u8), 9)
+    let chunk = std.bytes.Bytes.new()
+    chunk.push_bytes(b"iCCPp\0\0")
+    chunk.push_bytes(packed)
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(plain[..33])
+    file.push_u32_be((chunk.len() - 4).to_u32())
+    file.push_bytes(chunk.view_of())
+    file.push_u32_be(std.hash.crc32(chunk.view_of()))
+    file.push_bytes(plain[33..])
     let before = std.perf.heap_bytes()
-    let picture = read(file, Reading {})?
-    let made = std.perf.heap_bytes() - before
-    assert picture.pixels == pixels
-    assert made < pixels.len() * 3 / 2
+    let opened = open(file.view_of(), Reading {})?
+    assert opened.read(file.view_of(), false)?.pixels == Vec.filled(256, 7u8)
+    assert std.perf.heap_bytes() - before < 20_000
+    // The profile, the room for its packed bytes, which doubles from 128 on, and a row.
+    let needed: u64 = 1_000_000 + 32
+    let room: u64 = 128
+    while room < chunk.len() - 4 {
+        needed += room
+        room += room
+    }
+    assert read(file.view_of(), Reading { limit: needed })?.width == 8
+    assert (try read(file.view_of(), Reading { limit: needed - 1 })) is .Err(_)
 }
 
 test "a small file that claims to be a large picture gets no room" {
@@ -68,4 +98,72 @@ test "a small file that claims to be a large picture gets no room" {
         assert (try read(file, Reading {})) is .Err(_)
         assert std.perf.heap_bytes() - before < 2_000_000
     }
+}
+
+/// The filters as the standard writes them, one byte after the other. `band` begins with the finished row above them.
+@overflow(wrap)
+priv fn plainly(raw: [u8], mut band: [u8], row: u64, count: u64, step: u64) {
+    for i in 0..count {
+        let filter = raw[i * (row + 1)]
+        for x in 0..row {
+            let at = (i + 1) * row + x
+            let a: u8 = if x >= step { band[at - step] } else { 0 }
+            let b = band[at - row]
+            let c: u8 = if x >= step { band[at - row - step] } else { 0 }
+            let guess: u8 = match filter {
+                1 => a
+                2 => b
+                3 => ((a.to_u32() + b.to_u32()) / 2).to_u8()
+                4 => paeth(a, b, c)
+                _ => 0
+            }
+            band[at] = raw[i * (row + 1) + 1 + x] + guess
+        }
+    }
+}
+
+/// `count` bytes below `most` that look like chance.
+priv fn drawn(mut state: u64, count: u64, most: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count)
+    for _ in 0..count {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        bytes.push(((state >> 33) % most).to_u8())
+    }
+    bytes
+}
+
+test "rows side by side are what the standard says" {
+    let state: u64 = 7
+    let cases: u64 = 0
+    for step in [1u64, 2, 3, 4, 6, 8] {
+        for pixels in [1u64, 2, 3, 4, 5, 6, 7, 13, 16, 33] {
+            for count in 1..5u64 {
+                for kind in 0..12u64 {
+                    let row = pixels * step
+                    // Some bytes near each other, where the filters' choices are close, and some far apart.
+                    let raw = drawn(mut state, count * (row + 1), if kind % 2 == 0 { 256 } else { 7 })
+                    let filters = drawn(mut state, count, 5)
+                    for i in 0..count { raw[i * (row + 1)] = if kind < 10 { filters[i] } else { 4 } }
+                    let band = drawn(mut state, (count + 1) * row, if kind % 3 == 0 { 256 } else { 9 })
+                    let want = band.clone()
+                    plainly(raw, mut want, row, count, step)
+                    // As close before the raw rows as they may go, and far from them, with the row above in its place or somewhere else.
+                    for (gap, above) in [(0u64, 0u64), (0, 1), (100, 0), (100, 1)] {
+                        let all: Vec<u8> = band.clone()
+                        all.resize_u8(band.len() + gap, 77)
+                        let at = all.len()
+                        all.push_bytes(raw)
+                        let place = if above == 0 { 0 } else { all.len() }
+                        all.push_bytes(band[..row])
+                        unfilter(mut all, Group { raw: at, above: place, to: row, row, step }, count)
+                        assert all[..(count + 1) * row] == want[..]
+                        assert std.slice.all(all[band.len()..at]) { byte => byte == 77 }
+                        assert all[at..at + raw.len()] == raw[..] && all[at + raw.len()..] == band[..row]
+                        cases += 1
+                    }
+                }
+            }
+        }
+    }
+    assert cases == 11_520
 }

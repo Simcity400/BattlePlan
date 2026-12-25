@@ -2,7 +2,7 @@
 
     python compare.py THEIRS OURS [SHOWN]
 
-A difference is a line that one side has and the other hasn't. Ends with 1 if there is any that isn't allowed by name below. Ours also says whose a daily update is (`whose`, `grants`), by the
+A difference is a line that one side has and the other hasn't. Ends with 1 if there is any that isn't allowed by name below. Ours also says whose politics or doctrines a call is about (`whose`, `grants`), by the
 player's own look at the memory, and which watch was touched by a family that its MARKS line doesn't name (`unnamed`). With `day` behind SHOWN an hour with gains of doctrines needs its daily hook."""
 from collections import Counter
 import sys
@@ -46,8 +46,6 @@ GAINS = {"104c825", "104c82c"}
 GAIN = "what a track gains, for the daily hook of its status to tell"
 # The part `.StatusFolders` of a status (`doctrines.part`).
 FOLDERS = 10 << 56
-# These hooks touch nothing but politics, so no other watch says of whom: the capital, which the unit's own tests look at, and the daily update, of which the player says it.
-CAPITAL, DAILY_POLITICS = "758f50", "3"
 
 
 def is_nonsense(key):
@@ -63,8 +61,12 @@ def covers(a, b):
 def allowed(name, a, b, one, calls, whose, folders):
     """The rule by which ours may differ, or None. No rule lets ours touch fewer rows than today's app does."""
     if name in ("PoliticsStructure", "Popularities") and a == ["0"] and b:
-        named = one.get("CountryStability", []) if DAILY_POLITICS not in calls else ["every"] if "-" in whose else whose
-        is_right = CAPITAL in calls or b == named or b != ["every"] and covers(b, named) and (len(calls) > 1 or DAILY_POLITICS in calls) or b == ["every"] and len(calls) > 1
+        # The capital and the daily update touch nothing but politics, so the player says whose they are (`whose`).
+        named = one.get("CountryStability", []) + whose
+        if "every" in named or "-" in named:
+            named = ["every"]
+        # More than one call, or a look before and after the function, may name more countries than touch this watch. Nobody may touch all while every call has its country.
+        is_right = b == named or len(calls) + len(whose) > 1 and covers(b, named)
         return "by country, where the app has one mark for all" if is_right else None
     if name in ONE and {tuple(a), tuple(b)} == {("0",), ("every",)}:
         return "a watch with one key"
@@ -129,6 +131,7 @@ def judge(theirs, ours, ahead):
     """The differences of a step: the words for it, what it is about, how it differs, and by which rule it may. The strikes of a whole recording are numbered on and on, so after a step in which one side
     may tell more of them than the other, the numbers differ by `ahead` for good."""
     whose = [line.split()[1] for line in ours if line.startswith("whose ")]
+    shares = {line.split()[1] for line in ours if line.startswith("whose ") and line.endswith(" shares")}
     folders = {str(int(line.split()[1]) | FOLDERS) for line in ours if line.startswith("grants ")}
     for line in ours:
         if line.startswith("unnamed "):
@@ -141,9 +144,11 @@ def judge(theirs, ours, ahead):
     for name in sorted(one.keys() | two.keys()):
         a, b = one.get(name, []), two.get(name, [])
         if a != b:
-            yield f"{name}: Rust {' '.join(a) or 'nothing'}, ours {' '.join(b) or 'nothing'}", name, "more" if covers(a, b) else "missing", allowed(name, a, b, one, calls, whose, folders)
+            yield f"{name}: Rust {' '.join(a) or 'nothing'}, ours {' '.join(b) or 'nothing'}", name, "every" if b == ["every"] else "more" if covers(a, b) else "missing", allowed(name, a, b, one, calls, whose, folders)
     if two.get("Doctrines") != ["every"] and not folders <= set(two.get("Doctrines", [])):
         yield "the daily hook of a doctrine status doesn't tell that its folders are new", "Doctrines daily", "missing", None
+    if two.get("Popularities") != ["every"] and not shares <= set(two.get("Popularities", [])):
+        yield f"the daily update of politics doesn't tell that the shares of {' '.join(sorted(shares))} are new", "Popularities shares", "missing", None
     a, b = ([line for line in lines if not line.startswith("touched ")] for lines in (theirs, ours))
     if ahead[0] is None:  # after a strike within a strike, whose numbers the app has counted but not told: from the next one on they go side by side again
         firsts = [next((int(line.split()[1]) for line in lines if line.startswith("strike ") and line.split()[1].isdigit()), None) for lines in (a, b)]

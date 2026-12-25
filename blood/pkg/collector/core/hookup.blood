@@ -45,16 +45,15 @@ priv struct Game { functions: Functions, ours: collector.hook.Stretch }
 /// Builds a hook without publishing it.
 priv fn build_hook(index: u32, name: str, entry: Entry, game: Game, mut hook: collector.hook.Hook) needs { Win, Core, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery, std.Unsafe, std.mem.Arena } fails { Withheld } {
     let place = find_place(name, entry.site, is_entry(entry.kind))?
-    if is_entry(entry.kind) && game.functions.whole(place.address).is_empty() { fail Withheld { stage: "sentinel", cause: "$name isn't the beginning of a function" } }
+    let wanted = collector.hook.kind_of(entry.kind) catch { collector.hook.Refused { why } => fail Withheld { stage: "construction", cause: "$name can't be hooked: $why" } }
+    let is_beginning = is_entry(entry.kind) && !game.functions.whole(place.address).is_empty()
+    let .Some(kind) = wanted.at(is_beginning, place.code) else { fail Withheld { stage: "sentinel", cause: "$name isn't the beginning of a function, nor a call of it" } }
     let live: Vec<u8> = Vec.filled(place.checked, 0)
     read_into(place.address, mut live) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
     if !live.view_of().eq(place.code[..place.checked]) { fail Withheld { stage: "sentinel", cause: "somebody else changed $name" } }
     // Behind the entry stands a C frame, so whoever is on his way in or out stands somewhere in this DLL.
     let landing = collector.hook.Landing { entry: entry.entry, stub: game.ours.begin, stub_end: game.ours.end, counter: 0, tag: index.to_u64(), owner: entry.family.to_u64() }
-    hook = {
-        let kind = collector.hook.kind_of(entry.kind)?
-        collector.hook.place(kind, place.address, place.code, place.checked, landing)?
-    } catch { collector.hook.Refused { why } => fail Withheld { stage: "construction", cause: "$name can't be hooked: $why" } }
+    hook = collector.hook.place(kind, place.address, place.code, place.checked, landing) catch { collector.hook.Refused { why } => fail Withheld { stage: "construction", cause: "$name can't be hooked: $why" } }
     Core.bind(index, hook.callable())
 }
 

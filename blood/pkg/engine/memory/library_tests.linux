@@ -41,6 +41,12 @@ test "a text of the native game is short when it points at itself" {
     bytes.put_u64_le(Text.CAPACITY.offset, 16)
     assert TextPlace.of(0x1000, header_of(bytes)) == .Some(TextPlace { source: 0x5000, length: 16, is_inline: false })
     assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 17 })
+    // Nobody clears what lies behind the zero of an empty text.
+    let empty = empty_text(0x1000)
+    empty[31] = 7
+    assert is_empty_text(0x1000, empty) && !is_empty_text(0x2000, empty)
+    empty[SHORT_AT] = 7
+    assert !is_empty_text(0x1000, empty)
 }
 
 test "a map of the native game holds its head, and a side without a node leads there" {
@@ -74,11 +80,27 @@ test "a chain of the native game holds its head" {
     bytes.put_u64_le(0x20, 2)
     provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
         assert Chain.read(0x1010) == .Some(Chain { head: 0x1010, count: 2 }) && Chain.read(0x1018).is_none()
+        assert Chain.head_at(0x1010) == .Some(0x1010) && read<u64>(0x1010 + Chain.COUNT_AT) == .Some(2)
     }
 }
 
-/// Where the head link of a chain at `list` lies, which is the chain itself.
+/// Where the head of a chain or a sorted map at `list` lies, which is the chain or the map itself.
 pub fn made_head(list: u64, _apart: u64) -> u64 { list }
+
+/// The words of a sorted map at `map`, each with its address: the map, which is its own head, and the links of its nodes.
+/// `nodes` holds the nodes in rising order, each with the one above it, or with 0 for the root. What a node holds is for
+/// the caller to write behind these words.
+pub fn made_tree(map: u64, _apart: u64, nodes: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let words = made_links(map, 0, nodes)
+    words.push((map + Tree.COUNT_AT, nodes.len()))
+    // The colours, with which the head and every node begin. Nobody asks for them, so `TreeNode.COLOR` has no place here.
+    words.push((map, 0))
+    for (node, _) in nodes { words.push((node, 0)) }
+    words
+}
+/// The word that takes the head's mark away: this game has no such mark.
+pub fn made_unmarked(_apart: u64) -> Option<(u64, u64)> { .None }
+
 /// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
 pub fn made_chain(list: u64, _apart: u64, count: u64) -> [(u64, u64); 1] { [(made_chain_count(list), count)] }
 pub fn made_chain_count(list: u64) -> u64 { list + 16 }

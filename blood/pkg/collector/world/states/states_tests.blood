@@ -68,7 +68,7 @@ test "a state that nobody touched keeps what was read of it, and manpower and ma
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
         let (made, places) = mapped()
-        let states = States.new(ScriptedMaps { victory_point: true, controller_states: [3], ..ScriptedMaps.none() })
+        let states = States.new(collector.core.ScriptedMaps { victory_point: true, controller_states: [3], ..collector.core.ScriptedMaps.none() })
         let first = live(mut states, made, 1)
         let rows = states_in(first.states)
         assert rows.len() == 2 && rows[0].id == 1 && rows[0].owner == 7 && rows[0].custom_name == b"Alpha" && rows[0].owner_name == b"Bravo Land" && rows[1].id == 3 && rows[1].custom_name.is_empty()
@@ -107,7 +107,7 @@ test "a resistance that can't be read refuses its table alone, and the next hour
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
         let (made, places) = mapped()
-        let states = States.new(ScriptedMaps.none())
+        let states = States.new(collector.core.ScriptedMaps.none())
         let _ = live(mut states, made, 1)
         states.settled()
         collector.observe.changes.occupation.OCCUPATION.touch_also(places[0])
@@ -133,7 +133,7 @@ test "what stands without modifiers has no tree, and a list that can't be read s
 }
 
 test "a script asks for the states it lists, or for all" {
-    let some = ScriptedMaps { controller_states: [5, 9], ..ScriptedMaps.none() }
+    let some = collector.core.ScriptedMaps { controller_states: [5, 9], ..collector.core.ScriptedMaps.none() }
     assert asked_of(some, 9) == (false, true) && asked_of(some, 6) == (false, false)
-    assert asked_of(ScriptedMaps { all_controllers: true, victory_point: true, ..ScriptedMaps.none() }, 6) == (true, true)
+    assert asked_of(collector.core.ScriptedMaps { all_controllers: true, victory_point: true, ..collector.core.ScriptedMaps.none() }, 6) == (true, true)
 }

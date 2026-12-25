@@ -23,7 +23,8 @@ linux.tsv has a line for each number somebody has seen, sorted by name and then 
 
 A u64 constant is no field and may be anything: a stride, an offset, a mask. It has a line under its own name, such as
 equipment.ReferenceRegistry.ENTRIES, and so has each number of a list of them, such as air.COMBAT_SIDES. It stays as it is
-without one. `fields` counts those in hex that have none: until it says 0, a Windows number may still be among them.
+without one, and nothing refuses it, so `left` names those in hex that have none. One that is the same there gets a line that
+says so, and one that nobody has found a `-`: then no read reaches it.
 
 Two more kinds of line say what belongs together, for one object may have two Blood classes, and some of our classes hold
 the fields of several objects:
@@ -40,16 +41,19 @@ A field without a line gets
 - otherwise a number that no read reaches (`engine.memory.OUT_OF_REACH`), so that its table is refused (`unknown`).
 What is worked out this way is never written into linux.tsv, because the next line may change it.
 
-`left` lists three things. `ends` is a place where an unknown number would end the program instead of refusing a table: an
+`left` lists four things. `ends` is a place where an unknown number would end the program instead of refusing a table: an
 index into copied bytes, a length to reserve, or a difference. Nothing is shipped while one is left. `falls` is a number
 that lies in front of its neighbour in the native game, so one of the two is wrong or another object's. `bare` is a number
 that no line can reach, in the middle of the code or of a constant: it becomes a constant or a field of its owner. A run of
-fields is written with its first and its last one, `Class.FIRST.through(Class.LAST.part())`, and not with a length.
+fields is written with its first and its last one, `Class.FIRST.through(Class.LAST.part())`, and not with a length. `stays` is
+a u64 constant in hex without a line that some reader or hook uses: if it is a place, the native game is read at the Windows
+one, and nobody is told. Nobody looks at numbers that are not in hex, so a place is written in hex.
 
-A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved.
+A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved. Nobody
+looks for the numbers of such a NAME.blood, because the native game never has them.
 """
 from bisect import bisect_left
-from collections import namedtuple
+from collections import Counter, namedtuple
 import os
 from pathlib import Path
 import re
@@ -108,9 +112,9 @@ def uncommented(text):
 
 
 def sources(engine):
-    """The files of the package that are no tests: path, folder and text without comments."""
+    """The files of the package that both games have and that are no tests: path, folder and text without comments."""
     for path in sorted(engine.glob("*/*.blood")):
-        if not path.name.endswith("_tests.blood"):
+        if not path.name.endswith("_tests.blood") and not path.with_suffix(".linux").is_file():
             yield path, path.parent.name, uncommented(path.read_bytes().decode("utf-8"))
 
 
@@ -250,10 +254,21 @@ def ends_there(line, start, end, helpers):
     return bool(indexed or called or line[:start].endswith("- ") or line[end:].startswith(" - "))
 
 
+def uses(engine):
+    """How often the packages of ROOTS name each constant of the engine, the place where it stands counted as well."""
+    named = Counter()
+    for package in ROOTS:
+        for path in (engine.parent / package).rglob("*.blood"):
+            if not path.name.endswith("_tests.blood"):
+                folder = path.parent.name if package == engine.name else ""
+                named.update(full(name[1], folder) for name in NAME.finditer(uncommented(path.read_text(encoding="utf-8"))))
+    return named
+
+
 def left(engine, found, rows, known):
     """What `linux left` says, line by line."""
     texts = [*sources(engine)]
-    lost = {place.constant for place in found if place.constant and known[place.kind, place.name, place.value].native is None}
+    lost = {place.constant if place.kind in FIELDS else place.name for place in found if known[place.kind, place.name, place.value].native is None} - {""}
     worked_out = [(full(at[1], folder), {full(name[1], folder) for name in NAME.finditer(at[2])}) for _, folder, text in texts for at in WORKED_OUT.finditer(text)]
     while more := {name for name, of in worked_out if name not in lost and of & lost}:
         lost |= more
@@ -276,9 +291,12 @@ def left(engine, found, rows, known):
         # What lies in `memory` is of the C++ library, and that one is another in each game.
         if not name.startswith("memory.") and (wrong := falling(name, seen(name, kinds, rows)[1])):
             yield f"falls\t{wrong}"
+    whole, named = {path: text for path, _, text in texts}, uses(engine)
     own = {}
     for place in found:
         own.setdefault(place.path, []).append(place)
+        if place.kind == "Hex" and 4 <= place.value < LARGEST and known[place.kind, place.name, place.value].evidence == "no line" and named[place.name] > 1:
+            yield f"stays\t{place.path.parent.name}/{place.path.name}:{whole[place.path].count(chr(10), 0, place.start) + 1}\t{place.name}\t{place.value:#x}"
     for path, folder, text in texts:
         for place in own.get(path, ()):
             text = f"{text[:place.start]}{' ' * (place.end - place.start)}{text[place.end:]}"
@@ -398,9 +416,9 @@ def main(arguments):
     lines = [*left(engine, found, rows, known)]
     kinds = [line.partition("\t")[0] for line in lines]
     if command == "left":
-        print("\n".join([*lines, *(f"{kind}: {kinds.count(kind)}" for kind in ("ends", "falls", "bare"))]))
+        print("\n".join([*lines, *(f"{kind}: {kinds.count(kind)}" for kind in ("ends", "falls", "bare", "stays"))]))
         return 1 if lines else 0
-    print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program (`linux left`)", file=sys.stderr, flush=True)
+    print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program, {kinds.count('stays')} constants that may be a place in the Windows game alone (`linux left`)", file=sys.stderr, flush=True)
     write(second(blood.TREE, found, known), OUT / "blood")
     # The compiler's commands run in this tree from here on. Git goes on answering for the checkout, whose files these are.
     git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=blood.ROOT, capture_output=True, encoding="utf-8", check=True).stdout.strip()

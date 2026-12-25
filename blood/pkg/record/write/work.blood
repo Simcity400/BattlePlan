@@ -40,19 +40,27 @@ priv fn Stretch.sections(stretch: Stretch, container: record.file.Container, mut
 }
 
 /// The epoch told again up to its last part.
-priv fn Stretch.retell(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Retold needs { record.file.Reading } fails { record.file.Refused } {
+priv fn Stretch.retell(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Retold needs { record.file.Reading } fails { NotWritten } {
     let through = stretch.through()
     if !stretch.sources.is_empty() {
         let told = Retold.opening_at(kind, stretch.entry.first)
+        let changes: u64 = 0
+        for source in stretch.sources { changes += source.entry.changes.to_u64() }
+        told.expect(changes)
         for source in stretch.sources {
+            stop.check()?
             let sections = container.sections([part.section.extent for part in source.parts], mut unpacker)
-            let _ = sections.watch(source.entry, source.parts, std.num.min(through, source.entry.last), record.file.EVERY_CHUNK, mut told)?
+            let _ = sections.watch(source.entry, source.parts, std.num.min(through, source.entry.last), record.file.EVERY_CHUNK, mut told) catch { why => fail .Held(why) }
         }
         return told
     }
     let sections = stretch.sections(container, mut unpacker)
     let told = Retold.after(kind, if stretch.from == 0 { std.i32.MIN } else { stretch.parts[stretch.from].after })
-    let _ = sections.watch(stretch.entry, stretch.parts, through, record.file.EVERY_CHUNK, mut told)?
+    let changes: u64 = 0
+    for part in stretch.parts[stretch.from..] { changes += part.changes.to_u64() }
+    told.expect(changes)
+    stop.check()?
+    let _ = sections.watch(stretch.entry, stretch.parts, through, record.file.EVERY_CHUNK, mut told) catch { why => fail .Held(why) }
     told
 }
 
@@ -62,11 +70,13 @@ priv fn section_of(container: record.file.Container, section: record.file.Sectio
 }
 
 /// An epoch as one section: its snapshot and all changes.
-priv fn Stretch.whole(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
-    let told = stretch.retell(container, kind, mut unpacker)?
-    let snapshot = encode_snapshot(told.opening, stretch.entry.keys.to_u64())?
+priv fn Stretch.whole(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
+    let told = stretch.retell(container, kind, mut unpacker, stop)?
+    let snapshot = encode_snapshot(told.opening, stretch.entry.keys.to_u64()) catch { why => fail .Held(why) }
+    let run = told.run(stretch.entry.first) catch { why => fail .Held(why) }
+    stop.check()?
     let opening = Opening { first: stretch.entry.first, through: stretch.through(), rows: stretch.entry.keys }
-    encode_epoch(kind, opening, snapshot, told.run(stretch.entry.first)?)
+    encode_epoch(kind, opening, snapshot, run)
 }
 
 /// The kind of an epoch's column, as its first section says.
@@ -81,23 +91,23 @@ priv fn Stretch.kind(stretch: Stretch, container: record.file.Container, mut unp
 }
 
 /// Makes a section and leaves it unpacked.
-fn make_raw(container: record.file.Container, work: Work, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
+fn make_raw(container: record.file.Container, work: Work, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
     match work {
-        .Repack(extent) => container.section(extent, mut unpacker)?
-        .Unpack(section) => section_of(container, section, mut unpacker)?
+        .Repack(extent) => container.section(extent, mut unpacker) catch { why => fail .Held(why) }
+        .Unpack(section) => section_of(container, section, mut unpacker) catch { why => fail .Held(why) }
         .Join { kind, stretch } => {
             let whole: Vec<u8> = []
-            for part in joined_parts(container, kind, stretch, mut unpacker)? { whole.push_bytes(part) }
+            for part in joined_parts(container, kind, stretch, mut unpacker, stop)? { whole.push_bytes(part) }
             whole
         }
-        .Bundle(stretches) => bundled(container, stretches, mut unpacker)?
-        .Pack(items) => packed(container, items, mut unpacker)?
+        .Bundle(stretches) => bundled(container, stretches, mut unpacker, stop)?
+        .Pack(items) => packed(container, items, mut unpacker, stop)?
         .Raw(raw) => raw.clone()
     }
 }
 
 /// Makes a section. `press` is `.Live` while the game runs and `.Settled` at the end of a session.
-fn make(container: record.file.Container, work: Work, press: Press, mut presses: Presses, mut unpacker: record.file.Unpacker) -> Pressed needs { record.file.Reading } fails { NotWritten } {
+fn make(container: record.file.Container, work: Work, press: Press, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Pressed needs { record.file.Reading } fails { NotWritten } {
     match work {
         .Repack(extent) => {
             let raw = container.section(extent, mut unpacker) catch { why => fail .Held(why) }
@@ -111,15 +121,15 @@ fn make(container: record.file.Container, work: Work, press: Press, mut presses:
             presses.press(press, raw)?
         }
         .Join { kind, stretch } => {
-            let parts = joined_parts(container, kind, stretch, mut unpacker) catch { why => fail .Held(why) }
+            let parts = joined_parts(container, kind, stretch, mut unpacker, stop)?
             if parts.len() == 1 { presses.press(press, parts.pop() ?? [])? } else { presses.press_parts(press, parts)? }
         }
         .Bundle(stretches) => {
-            let raw = bundled(container, stretches, mut unpacker) catch { why => fail .Held(why) }
+            let raw = bundled(container, stretches, mut unpacker, stop)?
             presses.press(press, raw)?
         }
         .Pack(items) => {
-            let raw = packed(container, items, mut unpacker) catch { why => fail .Held(why) }
+            let raw = packed(container, items, mut unpacker, stop)?
             presses.press(press, raw)?
         }
         .Raw(raw) => presses.press(press, raw.clone())?
@@ -127,36 +137,41 @@ fn make(container: record.file.Container, work: Work, press: Press, mut presses:
 }
 
 /// The head, snapshot and changes of an epoch, or one later part.
-priv fn joined_parts(container: record.file.Container, kind: record.file.ColumnKind, stretch: Stretch, mut unpacker: record.file.Unpacker) -> Vec<Vec<u8>> needs { record.file.Reading } fails { record.file.Refused } {
-    let told = stretch.retell(container, kind, mut unpacker)?
+priv fn joined_parts(container: record.file.Container, kind: record.file.ColumnKind, stretch: Stretch, mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
+    let told = stretch.retell(container, kind, mut unpacker, stop)?
+    stop.check()?
     let through = stretch.through()
-    if stretch.from > 0 { return [encode_part(kind, through, told.run(stretch.parts[stretch.from].after)?)] }
-    let snapshot = encode_snapshot(told.opening, stretch.entry.keys.to_u64())?
-    let (head, changes) = epoch_parts(kind, Opening { first: stretch.entry.first, through, rows: stretch.entry.keys }, snapshot, told.run(stretch.entry.first)?)
+    let run = told.run(if stretch.from > 0 { stretch.parts[stretch.from].after } else { stretch.entry.first }) catch { why => fail .Held(why) }
+    stop.check()?
+    if stretch.from > 0 { return [encode_part(kind, through, run)] }
+    let snapshot = encode_snapshot(told.opening, stretch.entry.keys.to_u64()) catch { why => fail .Held(why) }
+    let (head, changes) = epoch_parts(kind, Opening { first: stretch.entry.first, through, rows: stretch.entry.keys }, snapshot, run)
     [head, snapshot, changes]
 }
 
-priv fn bundled(container: record.file.Container, stretches: [Stretch], mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn bundled(container: record.file.Container, stretches: [Stretch], mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
     let columns: Vec<BundledColumn> = Vec.with_capacity(stretches.len())
     for stretch in stretches {
-        let told = stretch.retell(container, .Number, mut unpacker)?
-        columns.push(BundledColumn { through: stretch.through(), snapshot: encode_snapshot(told.opening, stretch.entry.keys.to_u64())?, run: told.run(stretch.entry.first)? })
+        let told = stretch.retell(container, .Number, mut unpacker, stop)?
+        let snapshot = encode_snapshot(told.opening, stretch.entry.keys.to_u64()) catch { why => fail .Held(why) }
+        let run = told.run(stretch.entry.first) catch { why => fail .Held(why) }
+        columns.push(BundledColumn { through: stretch.through(), snapshot, run })
     }
     encode_bundle(stretches[0].entry.first, stretches[0].entry.keys, columns)
 }
 
-priv fn packed(container: record.file.Container, items: [PackItem], mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn packed(container: record.file.Container, items: [PackItem], mut unpacker: record.file.Unpacker, stop: Stop) -> Vec<u8> needs { record.file.Reading } fails { NotWritten } {
     let raws: Vec<Vec<u8>> = Vec.with_capacity(items.len())
     for item in items {
         raws.push(match item {
             .Raw(raw) => raw.clone()
-            .Stored(section) => section_of(container, section, mut unpacker)?
+            .Stored(section) => section_of(container, section, mut unpacker) catch { why => fail .Held(why) }
             .Epoch(stretch) => {
                 if stretch.sources.is_empty() && !stretch.entry.coding.is_early() && stretch.parts.len() == 1 && stretch.parts[0].section.slot is .None {
-                    container.section(stretch.parts[0].section.extent, mut unpacker)?
+                    container.section(stretch.parts[0].section.extent, mut unpacker) catch { why => fail .Held(why) }
                 } else {
-                    let kind = stretch.kind(container, mut unpacker)?
-                    stretch.whole(container, kind, mut unpacker)?
+                    let kind = stretch.kind(container, mut unpacker) catch { why => fail .Held(why) }
+                    stretch.whole(container, kind, mut unpacker, stop)?
                 }
             }
         })
