@@ -1,0 +1,65 @@
+/// How long events and balances of power take, by the side of `blood/parity/for-merged/content.rs`.
+namespace parity_for_merged
+
+/// Every one behind its length in four bytes.
+priv fn names_in(bytes: [u8]) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at + 4 <= bytes.len() {
+        let length = std.bytes.load_u32_le(bytes, at).to_u64()
+        found.push(bytes[at + 4..at + 4 + length].to_vec())
+        at += 4 + length
+    }
+    found
+}
+priv fn since(started: u64) -> f64 { (std.perf.now_ns() - started).to_f64() / 1_000.0 }
+
+/// The arguments are the game's folder, the user's, one for the cache, a file with names of events and how many rounds to go.
+fn tell_content(args: [str], rounds: u64) -> std.bytes.Bytes needs { content.Reading, lua.Native } fails { std.sys.IoError, content.Failure } {
+    let ids = names_in(std.sys.Fs.read(args[3])?)
+    let tables = exe.tables.Tables.from_game(args[0])?.tables
+    let words = content.script.Vocabulary.recorded(.Ok(tables.encode()), tables.identity.sha256) catch { content.Refused { why } => fail content.Failure.content(why) }
+    let rules: Vec<exe.auxiliary.Rule> = []
+    if (try tables.auxiliary.get_view()) is .Ok(own) { if (try own.rules.get_view()) is .Ok(rows) { for at in 0..rows.len() { rules.push(rows[at].clone()) } } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None })?
+    mount.words = words
+    let told = try paces(mount.layers(), ids, rules, rounds)
+    let _ = mount.close()
+    match move told { .Ok(out) => out, .Err(failure) => fail failure }
+}
+priv fn paces(layers: content.layers.Layers, ids: [Vec<u8>], rules: [exe.auxiliary.Rule], rounds: u64) -> std.bytes.Bytes needs { content.Reading, lua.Native } fails { content.Failure } {
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(content.defines.read(layers)?))?
+    let names: view content.script.key_names.KeyNames = products.names
+    let (index, alone, ahead, balances) = (Vec<f64>.new(), Vec<f64>.new(), Vec<f64>.new(), Vec<f64>.new())
+    let found: u64 = 0
+    let started = std.perf.now_ns()
+    let listed = layers.directory_files("common/bop", ".txt")?.len()
+    let listing = since(started)
+    started = std.perf.now_ns()
+    let sources = content.politics.power_balance.Sources.read(layers)?
+    let reading = since(started)
+    started = std.perf.now_ns()
+    let _ = content.politics.power_balance.Sources.read(layers)?
+    let again = since(started)
+    for _ in 0..rounds {
+        for all in [false, true] {
+            let events = content.events.LazyEvents.new()
+            started = std.perf.now_ns()
+            let _ = try events.is_hidden(layers, names, ids[0])
+            index.push(since(started))
+            started = std.perf.now_ns()
+            if all { events.prefetch(layers, names, ids) }
+            for id in ids { if (try events.get(layers, names, id)) is .Ok(_) { found += 1 } }
+            if all { ahead.push(since(started)) } else { alone.push(since(started)) }
+            events.close()
+        }
+        started = std.perf.now_ns()
+        let database = sources.database(layers.words(), names, rules, { key => content.script.modifiers.registered(layers.words(), key, .Some(names)) })?
+        balances.push(since(started))
+        found += database.notes.len()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("index of the events: ${spread(index)} us\nevents one by one: ${spread(alone)} us\nevents read ahead: ${spread(ahead)} us\n")
+    out.push_str("balances of power: ${spread(balances)} us\ntheir $listed files, once: found in ${game.text.fixed(listing, 1)} us, read in ${game.text.fixed(reading, 1)} us, again in ${game.text.fixed(again, 1)} us\n$found found\n")
+    out
+}

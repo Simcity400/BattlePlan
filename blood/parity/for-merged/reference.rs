@@ -383,20 +383,32 @@ fn pace(path: &str, hours: &str, rounds: usize) -> String {
     let asked: Vec<At> = asked_hours(hours).into_iter().map(|(run, hour)| place(&reader, run, hour)).collect();
     let each = 1e6 / asked.len() as f64;
     let mut out = String::new();
-    let mut logs = Vec::new();
-    for round in 0..=rounds {
+    for (what, release) in [("from the file", true), ("kept", false)] {
+        let mut logs = Vec::new();
+        for _ in 0..rounds {
+            if release {
+                reader.release_inactive_caches();
+            }
+            let start = Instant::now();
+            for at in &asked {
+                std::hint::black_box(frame_of(&reader, at, &LOGS));
+            }
+            logs.push(start.elapsed().as_secs_f64() * each);
+        }
+        writeln!(out, "logs of an hour, {what}: {} us", spread(logs)).unwrap();
+    }
+    let mut walks = Vec::new();
+    for _ in 0..rounds {
+        reader.release_inactive_caches();
         let start = Instant::now();
         for at in &asked {
-            std::hint::black_box(frame_of(&reader, at, &LOGS));
+            for before in 0..32 {
+                std::hint::black_box(frame_of(&reader, &At { hour: at.hour - before, ..*at }, &LOGS));
+            }
         }
-        let taken = start.elapsed().as_secs_f64() * each;
-        if round == 0 {
-            writeln!(out, "logs of an hour, first: {taken:.1} us").unwrap();
-        } else {
-            logs.push(taken);
-        }
+        walks.push(start.elapsed().as_secs_f64() * each);
     }
-    writeln!(out, "logs of an hour, again: {} us", spread(logs)).unwrap();
+    writeln!(out, "logs of 32 hours: {} us", spread(walks)).unwrap();
     let frames: Vec<_> = asked.iter().map(|at| frame_of(&reader, at, &TableId::ALL)).collect();
     let mut gaps = Vec::new();
     for _ in 0..rounds {
