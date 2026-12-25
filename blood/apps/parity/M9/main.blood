@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         std.sys.Stdio.eprintln("usage: models|poses|every|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         if (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n")))) is .Err(_) {
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 }
 
 pub struct Broken { why: str }
-pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock, sys.heap.Native }
 
 /// What every command works with.
 @derive(Copy)
