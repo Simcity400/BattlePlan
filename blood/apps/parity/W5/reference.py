@@ -26,12 +26,16 @@ kept. A row that is held can be put down where a matrix has become too small to 
 And scripts are told of the rows of a matrix without columns, which shows none. While a cell is opened the keyboard stops at the entries of
 the matrix's own legend, which are not there. A row that is put down goes among the rows as they were given, not as they are shown, where
 some have the same rank. And a row that is new when an order of rows ends for it stands there at once, where others slide in. A lane that is
-taken with the mouse or let go keeps the cut that it had, so that it is seen beyond the lanes or cut off where it is held. And where a ring
+taken with the mouse or let go keeps the cut that it had, so that it is seen beyond the lanes or cut off where it is held; the others keep
+theirs when another number of lanes is seen whole. A button in a body that has nothing to show does not light up under the pointer, and stays
+lit where the widget changed its size in that moment; repaired it is never lit, like ours. And the legend of a matrix is drawn anew whenever its
+columns change places, so that a digit which rolls in it jumps to its end. And where a ring
 has both the pointer and the keyboard, the hover card of the keyboard's part says what a click on the other one does.
 
 Each frame goes as in the app (dashboard-engine/src/page.rs, Task::run): what somebody did, a build where one is due, the step, and only then
 is it looked at. Between the build and the step what eases still stands in its old place in both apps, and nobody sees it. After a step that
-found everything at rest a widget is not asked when it wants to be woken: the Rust app would say "at once" after a jump in time (W1.toml).
+found everything at rest a widget is not asked when it wants to be woken, nor for its list while that is dragged: the Rust app would say "at
+once" after a jump in time, and the same time for ever after a wheel (both agreed for W1, see W1.toml).
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -68,7 +72,8 @@ REPAIRED = [
      "        self.dirty |= is_other;\n        self.state = state;\n        for drill in drills {\n"),
     ("widget-core/src/panel.rs", "    pub fn waited_long(&self) -> bool {\n",
      """    pub fn wakes(&self) -> Option<f32> {
-        if self.rested.is_some() { self.scroll_due } else { self.due() }
+        let pose = self.pose.due().filter(|_| self.rested.is_none());
+        pose.into_iter().chain(self.scroll_due.filter(|_| self.rail_drag.is_none())).reduce(f32::min)
     }
 
     pub fn waited_long(&self) -> bool {
@@ -82,6 +87,8 @@ REPAIRED = [
     }
 
     fn drillable(model: &LanesModel)"""),
+    ("widget-core/src/states.rs", "        marks(&state, &text, body, cx, out);\n    });\n", "        let lit = out.lit.take();\n        marks(&state, &text, body, cx, out);\n        out.lit = lit;\n    });\n"),
+    ("widget-heat/src/lanes/layout.rs", "let same_ctx = pl.geo == geo &&", "let same_ctx = pl.geo == geo && pl.whole == whole &&"),
     ("widget-heat/src/lanes/layout.rs", "(head == p.done_stamp && unclamped &&", "(p.lifted == (lifted == Some(i)) && head == p.done_stamp && unclamped &&"),
     ("widget-core/src/panel.rs", "Tooltip { click: self.click.or(tip.click), inside, ..tip }", "Tooltip { click: self.click.filter(|_| F::hovered(&self.state).as_ref() == Some(&target)).or(tip.click), inside, ..tip }"),
     ("widget-heat/src/lanes/marks.rs", "    out.group(Key::of((\"heat-lanes\", \"under\")), l.overlay, |out| under(model, l, state, cx, out));\n", "    under(model, l, state, cx, out);\n"),
@@ -89,6 +96,8 @@ REPAIRED = [
     ("widget-heat/src/matrix/family.rs", "        layout.legend_marks.hits.iter().map(", "        layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("),
     ("widget-heat/src/matrix/family.rs", "&MatrixState { drag: Some(d), ..state.clone() }", "&MatrixState { drag: Some(d), order: Some(layout.shown_keys().to_vec()), ..state.clone() }"),
     ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
+    ("widget-heat/src/matrix/layout.rs", "        if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks {\n            stamps.0 = pl.chrome;\n",
+     "        let same_words = pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks;\n        if pl.geo == geo && p.model.spec == model.spec && same_words { stamps.0 = pl.chrome; }\n        if keep_ctx && same_words {\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"under\")), l.overlay, |out| under(model, l, state, &c, cx, out));\n", "    under(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"over\")), l.overlay, |out| over(model, l, state, &c, cx, out));\n", "    over(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",

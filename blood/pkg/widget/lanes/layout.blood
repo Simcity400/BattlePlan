@@ -266,6 +266,12 @@ priv fn tops_of(own: Lanes, order: [u64], g: Geo) -> Vec<(f32, f32)> {
     }
     tops
 }
+/// Where lanes in this order are scrolled to. A lane that is held is put among them by the place they have without it.
+priv fn scrolled_to(own: Lanes, base: [u64], g: Geo, at: f32) -> f32 {
+    let tops = tops_of(own, base, g)
+    let starts = [tops[i].0 for i in base]
+    (widget.core.Track.of(starts, g.extent, g.viewport)).held(at)
+}
 /// The hour under the pointer, if it is over the plot and has passed, and where it is.
 priv fn hour_under(own: Lanes, g: Geo, state: State) -> Option<(i32, f32)> {
     let .Some(at) = state.at else { return .None }

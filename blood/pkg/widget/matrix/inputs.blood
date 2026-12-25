@@ -75,11 +75,13 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l:
         .Release { .. } => {
             // Where not all rows are shown none can be taken, and so none can be put down.
             is_dropped = is_held(state) && l.squared is .None
-            if is_dropped { if dragged_order(own, l.grid, state, l.geo, (w.across, w.list.scroll.at())) is .Some(order) {
+            if is_dropped {
+                // Where the row that was held is gone, the order is the one that is shown.
+                let order = dragged_order(own, l.grid, state, l.geo, (w.across, w.list.scroll.at())) ?? l.grid.rows.clone()
                 let keys = [own.rows[i].key.clone() for i in order]
                 asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
                 state.order = .Some(keys)
-            } }
+            }
             state.drag = .None
         }
         _ => {}

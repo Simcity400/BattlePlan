@@ -71,7 +71,7 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: 
             state.drag = .None
             if is_held(before) {
                 let order = l.base.clone()
-                let _ = put_held(mut order, own, before, l.geo, track_of(l).held(w.list.scroll.at()))
+                let _ = put_held(mut order, own, before, l.geo, scrolled_to(own, l.base, l.geo, w.list.scroll.at()))
                 let keys = [own.lanes[i].key.text.clone() for i in order]
                 asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
                 state.order = .Some(keys)
