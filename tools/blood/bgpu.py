@@ -27,10 +27,12 @@ HERE = "windows" if os.name == "nt" else "linux"
 NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
-def mark(system):
-    """What the library is made of: another source, compiler, system or way to build it makes another one."""
+def mark(system, tests=False):
+    """What the library is made of: another source, compiler, system or way to build it makes another one. A test is only part of
+    what is proven."""
     found = sorted((path.relative_to(FOLDER).as_posix(), path) for path in FOLDER.rglob("*")
-                   if path.is_file() and not any(part.startswith(".blood") or part == "build" for part in path.relative_to(FOLDER).parts))
+                   if path.is_file() and not any(part.startswith(".blood") or part == "build" for part in path.relative_to(FOLDER).parts)
+                   and (tests or not path.name.endswith("_tests.blood")))
     parts = [system.encode(), lines(blood.TREE / "toolchain" / "pin.toml"), lines(Path(__file__))]
     for name, path in found:
         parts += [name.encode(), lines(path)]
@@ -63,7 +65,7 @@ def built(system=HERE):
 
 def proven():
     """Checks and tests the library unless this very state of it has passed."""
-    passed = blood.shared() / "accepted" / f"bgpu-{mark(HERE)}"
+    passed = blood.shared() / "accepted" / f"bgpu-{mark(HERE, tests=True)}"
     if not passed.is_file():
         for command in ("check", "test"):
             if code := blood.compiler(command, [], tree=FOLDER, BLOOD_CPU="generic"):

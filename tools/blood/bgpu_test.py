@@ -73,7 +73,10 @@ class Library(unittest.TestCase):
             self.assertEqual((bgpu.proven(), [command for command, _ in self.built]), (1, ["check"]))
             self.answer = 0
             self.assertEqual((bgpu.proven(), bgpu.proven()), (0, 0))
-        self.assertEqual([command for command, _ in self.built], ["check", "check", "test"])
+            self.assertEqual([command for command, _ in self.built], ["check", "check", "test"])
+            made = self.make()
+            self.write("vendor/bgpu/pkg/core_tests.blood", "namespace core\n")
+            self.assertEqual((self.make(), bgpu.proven(), len(self.built)), (made, 0, 6), "a new test is proven and makes no new library")
 
     def test_the_word_decides_which_library_lies_there(self):
         self.write("libs/wgpu-native.toml", 'into = "pkg/wgpu/lib"\npatches = []\n[cargo]\n')

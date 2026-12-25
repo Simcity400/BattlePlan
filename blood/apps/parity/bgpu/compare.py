@@ -5,7 +5,8 @@
 Each --card is a part of the adapter's name and vulkan or dx12. Everything runs plain, with freed memory overwritten and guarded;
 --quick leaves out the last two. The pictures that were recorded side by side are compared with those recorded in turn, which X1's and Z5's
 comparisons hold against the Rust app. What has no picture has to end well: no crash, no hang, nothing left on the card.
-wgpu-native writes to memory that is gone when the card goes under a piece of the ring (`yank`), so it is not asked for that."""
+Two things are not asked of wgpu-native: it writes to memory that is gone when the card goes under a piece of the ring (`yank`), and with
+Direct3D 12 naga 30 makes HLSL of the end of a loop that the compiler cannot read (`loops`), which bgpu's copy of it has repaired."""
 import argparse
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ def main():
                         code, told = done.returncode, (done.stdout + done.stderr).splitlines()
                     except subprocess.TimeoutExpired:
                         code, told = "no end within ten minutes", []
-                    if words[0] == "yank" and not any("bgpu" in line for line in told[:1]):
+                    if (words[0] == "yank" or (words[0], backend) == ("loops", "dx12")) and not any("bgpu" in line for line in told[:1]):
                         continue
                     passed = code == 0 and not any(line.startswith("FAIL") for line in told) and any(line.startswith(("PASS", "NOTE")) for line in told)
                     where = f"{card}{f' with {memory}' if memory else ''}: {' '.join(words)}"
