@@ -122,7 +122,9 @@ priv const REST: u64 = 25 * MILLISECOND
 /// Writes until the recorder says `Rest`. Comes back with the game's texts, if they could be read.
 priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move taken: Taken, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) -> Option<content.texts.localisation.Localisation> needs { Helping } {
     let texts: Option<content.texts.localisation.Localisation> = .None
-    let held: Option<Taken> = .Some(move taken)
+    // One until the texts are read, as a list: nobody can look whether an `Option` holds what has to be closed.
+    let held = Vec.new_linear<Taken>()
+    held.push_linear(move taken)
     let lag = Lag { is_behind: false, defers: false, looked: std.sys.Clock.now() }
     let looked_for_texts: u64 = 0
     let worked: u64 = 0
@@ -136,10 +138,10 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
             lent.pace.set_behind(lag.is_behind)
             live.rhythm = lag.rhythm()
         }
-        if held is .Some(_) && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
+        if !held.is_empty() && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
             looked_for_texts = now
             let verdict = content_verdict(writing.places.session)
-            if !(verdict is .Awaited) { texts = read_and_close(std.mem.replace(mut held, .None), identity, verdict) }
+            if !(verdict is .Awaited) { texts = read_and_close(std.mem.replace(mut held, Vec.new_linear<Taken>()), identity, verdict) }
         }
         let game_saves: Vec<GameSaved> = std.mem.replace(mut writing.game_saves, [])
         for saved in game_saves { live.game_saved(saved.campaign, saved.hour) }
@@ -172,22 +174,24 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
         writing.take_orders(inbox, lent.pace)
     }
     writing.end_closing()
-    if held is .Some(_) { texts = read_and_close(std.mem.replace(mut held, .None), identity, content_verdict(writing.places.session)) }
-    if move held is .Some(rest) { rest.close() }
+    let has_texts = held.is_empty()
+    let late = read_and_close(move held, identity, content_verdict(writing.places.session))
+    if !has_texts { texts = move late }
     say("Live writer: lifetime_cpu_s=${game.text.fixed(worked.to_f64() / 1e9, 3)}")
     texts
 }
 /// Reads the texts and lets go of the installation. Without them countries are called by their tags.
-priv fn read_and_close(move held: Option<Taken>, identity: Option<record.identity.Identity>, verdict: Verdict) -> Option<content.texts.localisation.Localisation> needs { Helping } {
-    let .Some(taken) = move held else { return .None }
+priv fn read_and_close(move held: Vec<Taken>, identity: Option<record.identity.Identity>, verdict: Verdict) -> Option<content.texts.localisation.Localisation> needs { Helping } {
     let texts: Option<content.texts.localisation.Localisation> = .None
-    if identity is .Some(identity) {
-        match move (try taken.read_texts(identity, verdict)) {
-            .Ok(read) => texts = .Some(move read)
-            .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: the localisation could not be read: ${refused.why}")
+    for taken in move held {
+        if identity is .Some(identity) {
+            match move (try taken.read_texts(identity, verdict)) {
+                .Ok(read) => texts = .Some(move read)
+                .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: the localisation could not be read: ${refused.why}")
+            }
         }
+        taken.close()
     }
-    taken.close()
     texts
 }
 
