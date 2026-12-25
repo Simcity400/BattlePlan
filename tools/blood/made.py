@@ -3,6 +3,8 @@
     python tools/blood.py made [NAME ...]             all of them, or some, into DIR/inputs/made
     python tools/blood.py made --judge [NAME ...]     asks the Rust program of both files of each: what the tests' functions
                                                       wrote and what our writer made of it must be the same recording
+    python tools/blood.py made --tests [NAME ...]     runs the Rust tests that wrote them once more, now over the files of DIR/inputs/made:
+                                                      what each test asserts of its recording has to be true of ours
     python tools/blood.py made --build TREE           builds the maker on Boat from a clean checkout of the commit it names
         --maker FILE   the maker, else the one that --build kept        --writer FILE   our program, else it is built first
         --rust-only    leaves the recordings as the Rust writer wrote them
@@ -47,6 +49,9 @@ DAMAGED = {"reload-totals-damaged": ("reload-totals-1", "SunkConvoys"), "power-d
 TWINS = ("twin-one", "twin-other")
 # Worlds of the Naval Simulator that blood/parity/NS1 wrote.
 NAVY = {"navy-guns": "guns", "navy-no-admiral": "no-admiral", "navy-rough-sea": "rough-sea", "navy-long-dusk": "long-dusk"}
+# Whose tests need no graphics card. The others are looked at by the tables.
+UNDRAWN = re.compile(r"(crossing|many-lines|twin-.*|projects|regions|hotjoin|rehost|rewind|waiting-.|joined|reload-totals-.*|power-1.*|focus-power|four-days|session-follow.*|unrelated"
+                     r"|agent-(history|switch|other|repaired)|far-hours|designs|navy-of-zedland|faction-of-days|civilian-ic|mod-stack.*)")
 FINISHED = re.compile(r"^(made|failed) (.*)$", re.M)
 
 
@@ -54,7 +59,7 @@ def maker(asked):
     if asked:
         return asked
     named = tomllib.loads(MAKER.read_text(encoding="utf-8"))
-    path = reference.home() / "programs" / f"made-{named['commit']}" / f"integration{reference.EXE}"
+    path = reference.home() / "programs" / f"made-{named['commit']}" / f"made{reference.EXE}"
     if not path.is_file():
         raise Refused(f"{path} is missing: python tools/blood.py made --build CHECKOUT, with {named['commit']} checked out")
     if blood.sha256(path) != named["sha256"]:
@@ -63,20 +68,16 @@ def maker(asked):
 
 
 def build(tree):
-    """Builds the maker from a clean checkout and keeps it under its commit."""
+    """Builds the maker from a clean checkout, as every named Rust test is built, and keeps it under its commit."""
     git = lambda *words: subprocess.run(["git", *words], cwd=tree, capture_output=True, text=True, check=True).stdout.strip()
     if git("status", "--porcelain"):
         raise Refused(f"{tree} has changes")
     commit = git("rev-parse", "HEAD")[:10]
     folder = reference.home() / "programs" / f"made-{commit}"
     folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=folder) as built:
-        if code := subprocess.call([sys.executable, "tools/boat.py", "build", "--release", "-p", "app-shell", "--test", "integration", "--out", built], cwd=tree):
-            return code
-        shutil.copy2(next(Path(built).glob(f"integration*{reference.EXE}")), folder / f"integration{reference.EXE}")
-    for name in reference.COMPILER:
-        shutil.copy2(reference.home() / "programs" / reference.commit() / name, folder / name)
-    print(f'{MAKER}:\ncommit = "{commit}"\nsha256 = "{blood.sha256(folder / f"integration{reference.EXE}")}"')
+    if code := subprocess.call([sys.executable, "tools/boat.py", "test", "-p", "app-shell", "--", TEST, "--exact"], cwd=tree, env={**os.environ, "BATTLEPLAN_MADE_PROGRAM": str(folder)}):
+        return code
+    print(f'{MAKER}:\ncommit = "{commit}"\nsha256 = "{blood.sha256(folder / f"made{reference.EXE}")}"')
     return 0
 
 
@@ -175,10 +176,22 @@ def judge(names, rust, home, work):
         return subprocess.call([sys.executable, str(PARITY / "judge.py"), *map(str, (folder / "rust", folder / "ours", reference.program("reference"), reference.program("battleplan-cli", "app"), folder / "work"))])
 
 
+def rust_tests(program, names, home, work):
+    """Runs the Rust tests of the names over the recordings that lie in their place."""
+    chosen = [name for name in names if UNDRAWN.fullmatch(name)]
+    with tempfile.TemporaryDirectory(dir=work, ignore_cleanup_errors=True) as folder:
+        said, asked = run_maker(program, Path(folder), chosen, BATTLEPLAN_MADE_FROM=str(home))
+        shutil.copy2(Path(folder) / "said.txt", work / "tests.txt")
+    wrong = [name for name in chosen if said.get(name) != "made"]
+    print(f"the Rust tests of {len(chosen) - len(wrong)} of {len(chosen)} names pass over ours{': not ' + ', '.join(wrong) if wrong else ''} ({work / 'tests.txt'})")
+    return 1 if wrong or not chosen else 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="python tools/blood.py made", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="NAME")
     parser.add_argument("--judge", action="store_true")
+    parser.add_argument("--tests", action="store_true")
     parser.add_argument("--build", type=Path, metavar="TREE")
     parser.add_argument("--maker", type=Path)
     parser.add_argument("--writer", type=Path)
@@ -198,6 +211,8 @@ def main(argv):
     work.mkdir(parents=True, exist_ok=True)
     if asked.judge:
         return judge(names, rust, home, work)
+    if asked.tests:
+        return rust_tests(maker(asked.maker), names, home, work)
     navy = asked.navy or reference.home().parent / "captures" / "navy"
     for name in names:
         if name in NAVY:
