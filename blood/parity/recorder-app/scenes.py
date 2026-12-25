@@ -65,6 +65,10 @@ def word(command, **args):
 
 
 def picture(name):
+    # The pipe answers before the panel is there. At sign-in it stays closed.
+    until = time.monotonic() + (0 if name == "quiet" else 20)
+    while time.monotonic() < until and not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Recorder"], capture_output=True, check=False).stdout:
+        time.sleep(0.2)
     time.sleep(1.5)
     subprocess.run(["import", "-window", "root", str(out / f"{name}.png")], check=False)
     titles = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True, check=False).stdout.split()
@@ -207,6 +211,30 @@ def recovered():
     ended(program, "the recorder")
 
 
+def is_ours(process):
+    try:
+        return b"battleplan-recorder.exe" in (process / "cmdline").read_bytes() and b"cmd" not in (process / "cmdline").read_bytes() and f"WINEPREFIX={os.environ['WINEPREFIX']}".encode() in (process / "environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+
+
+def rest():
+    """What the program costs while nothing happens: processor time and memory after ten seconds, and after thirty more."""
+    program = start()
+    ask(word("status"))
+    time.sleep(10)
+    for _ in range(2):
+        for one in pathlib.Path("/proc").iterdir():
+            # Of this Wine: another scene runs on the same machine.
+            if one.name.isdigit() and is_ours(one):
+                parts = (one / "stat").read_text().rsplit(")", 1)[1].split()
+                held = {line.split(":")[0]: line.split()[1] for line in (one / "status").read_text().splitlines() if line.startswith(("VmRSS", "RssAnon", "Threads"))}
+                note(f"processor {(int(parts[11]) + int(parts[12])) * 10} ms, {held}")
+        time.sleep(30)
+    ask("setup C", "gone")
+    ended(program, "the recorder")
+
+
 def commands():
     """`battleplan-cli record ..` of the Rust app, which finds the recorder beside itself, asks it, and starts it."""
     program = start("--startup")
@@ -220,7 +248,7 @@ def commands():
 
 
 try:
-    {"first": first, "settings": settings, "listed": listed, "commands": commands, "recovered": recovered}[scene.partition("-")[0]]()
+    {"first": first, "settings": settings, "listed": listed, "commands": commands, "recovered": recovered, "rest": rest}[scene.partition("-")[0]]()
 finally:
     subprocess.run(["wineserver", "-k"], check=False)
     log.close()
