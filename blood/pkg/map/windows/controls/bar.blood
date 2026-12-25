@@ -1,0 +1,493 @@
+/// The bar of map modes with its switches, the list of all modes, and the list of the slots that can get another one (Rust: `picker.rs` of `viewer-combat` and of the viewer).
+namespace map.windows.controls
+
+const ALL_BUTTON: str = "mapmodes_all"
+const FIND_BUTTON: str = "open_find_view_button"
+const DEFAULT_BUTTON: str = "default"
+/// The grid of both lists.
+priv const LIST_GRID: str = "slots"
+/// How many buttons the bar has.
+priv const BUTTONS: u64 = 12
+/// What the game shows there while it teaches, or beside the bar: never here.
+priv const HIDDEN_PARTS: [str; 4] = ["tutorial_highlight_default_mapmode", "logistics_tutorial_glow", "logistics_tutorial_glow_1", "logistics_tutorial_glow_2"]
+priv const HIDDEN_WINDOW: str = "social_view_interface_window"
+
+const RESOURCES_HIDDEN: str = "Zoom in to see resources"
+const NO_RAIDS: str = "No raids are under way"
+const RAIDS_FAR: str = "Zoom in to see raids"
+const RAIDS_NEAR: str = "Zoom out to see raids"
+
+/// The button of a slot, from 0. With three large buttons the fourth slot has none.
+fn button_of_slot(slot: u64, is_four: bool) -> Option<u64> { if slot == 3 && !is_four { .None } else { .Some(slot) } }
+fn button_name(button: u64, is_selected: bool) -> str { "mapmode_button_${button + 1}${if is_selected { "_s" } else { "" }}" }
+fn layout_name(is_four: bool) -> str { if is_four { "4_button_mapmode" } else { "3_button_mapmode" } }
+/// Which control an element of the bar is.
+fn bar_control(path: str, is_four: bool) -> Option<Control> {
+    let name = last_name(path)
+    if name == ALL_BUTTON { return .Some(.All) }
+    if name == FIND_BUTTON { return .Some(.FindView) }
+    if Toggle.named(name) is .Some(toggle) { return .Some(.Toggle(toggle)) }
+    for slot in 0..DEFAULT_SLOTS.len() {
+        let .Some(button) = button_of_slot(slot, is_four) else { continue }
+        if name == button_name(button, false) || name == button_name(button, true) { return .Some(.Slot(slot)) }
+    }
+    .None
+}
+priv fn list_control(path: str) -> Option<Control> { if path == DEFAULT_BUTTON { .Some(.Default) } else { .None } }
+
+/// Which list is open. `Assign` has the slot that gets another mode.
+@derive(Copy, Eq)
+enum OpenList { Closed, All, Assign(u64) }
+
+/// Why modes have nothing to show now, without the name of the country.
+@derive(Copy, Eq)
+struct HintFacts { resources_far: bool, quiet: Option<map.modes.Quiet>, raids: Option<RaidHint> }
+@derive(Copy, Eq)
+enum RaidHint { Nothing, Far, Near }
+fn HintFacts.of(given: ControlsGiven) -> HintFacts {
+    let height: Option<f32> = if given.camera is .Some(camera) && camera.pose is .Map { .Some(camera.height) } else { .None }
+    let raids: Option<RaidHint> = .None
+    if given.mode.is(.Raids) && given.raids is .Some(own) { raids = raid_hint(own, height) }
+    HintFacts { resources_far: height is .Some(at) && resources_are_far(given.world, at), quiet: if given.quiet is .Some(own) { .Some(own.0) } else { .None }, raids }
+}
+priv fn resources_are_far(world: map.world.World, height: f32) -> bool {
+    let icons = world.ground_icons() catch { _ => return false }
+    match icons.resources { .Ok(rules) => rules.shown(map.modes.MapMode.Stock(.Resources).shows(), height) is .None, .Err(_) => false }
+}
+fn raid_hint(own: RaidsShown, height: Option<f32>) -> Option<RaidHint> {
+    if own.is_none_under_way { return .Some(.Nothing) }
+    let (.Some(at), .Some(span)) = (height, own.heights) else { return .None }
+    if !own.has_icons || at >= span[0] && at <= span[1] { return .None }
+    .Some(if at > span[1] { .Far } else { .Near })
+}
+/// The hint for a mode while `shown` is the mode of the map.
+fn HintFacts.words(facts: HintFacts, mode: map.modes.MapMode, shown: map.modes.MapMode, country: str) -> Option<str> {
+    if facts.resources_far && mode.is(.Resources) { return .Some(RESOURCES_HIDDEN) }
+    if facts.quiet is .Some(quiet) && mode == shown { return .Some(match quiet { .Occupies(_) => "$country occupies no states", .Networks(_) => "$country has no intelligence networks" }) }
+    if facts.raids is .Some(raids) && mode.is(.Raids) { return .Some(match raids { .Nothing => NO_RAIDS, .Far => RAIDS_FAR, .Near => RAIDS_NEAR }) }
+    .None
+}
+
+/// What the modes of a campaign are called, for as long as the bar has the same ones.
+struct Labels {
+    slots: Vec<ModeButton>
+    modes: Vec<ModeButton>
+    /// What a click does, for a slot that is fixed and for one that can be changed.
+    click: [str; 2]
+    all: str
+    reset: str
+}
+fn Labels.read(given: ControlsGiven, is_four: bool) -> Labels {
+    let texts = given.world.basis().texts
+    Labels {
+        slots: [ModeButton.of(texts, mode, given.capture) for mode in slot_modes(given.modes, given.slots)]
+        modes: [ModeButton.of(texts, mode, given.capture) for mode in listed_modes(given.modes, is_four)]
+        click: [text_or_key(texts, "MAP_MODE_CLICK_INFO"), text_or_key(texts, "MAP_MODE_CLICK_INFO_WITH_ASSIGN")], all: text_or_key(texts, "MAPMODE_ALL"), reset: text_or_key(texts, "CONFIG_MAPMODE_DEFAULT")
+    }
+}
+
+/// What the bar was written for. The same means the same values in all its windows.
+struct BarKept { is_four: bool, capture: record.file.CaptureMode, slots: Vec<str>, mode: map.modes.MapMode, keys: Vec<SlotKeys>, toggles: Toggles, open: OpenList, hints: HintFacts, country: str }
+priv fn country_of(given: ControlsGiven) -> view str from { given } { match given.quiet { .Some(own) => own.1, .None => "" } }
+priv fn BarKept.of(given: ControlsGiven, is_four: bool, open: OpenList, hints: HintFacts) -> BarKept {
+    BarKept { is_four, capture: given.capture, slots: given.slots.to_vec(), mode: given.mode.to_owned(), keys: given.slot_keys.to_vec(), toggles: given.toggles, open, hints, country: country_of(given).to_owned() }
+}
+/// Whether the modes have the same names and places.
+priv fn BarKept.has_labels_of(kept: BarKept, given: ControlsGiven, is_four: bool) -> bool { kept.is_four == is_four && kept.capture == given.capture && kept.slots.view_of() == given.slots }
+priv fn BarKept.holds(kept: BarKept, given: ControlsGiven, is_four: bool, open: OpenList, hints: HintFacts) -> bool {
+    kept.has_labels_of(given, is_four) && kept.open == open && kept.toggles == given.toggles && kept.hints == hints && kept.mode == given.mode && kept.keys.view_of() == given.slot_keys && kept.country == country_of(given)
+}
+
+@derive(Copy, Eq)
+priv enum BarPart { Root, Slots, Modes }
+
+/// The bar of one view. Each window stands in a list with one or none.
+struct Bar {
+    root: Vec<Board>
+    slots: Vec<Board>
+    modes: Vec<Board>
+    /// For which list and how many modes of mods the window of the modes was made.
+    made_for: (bool, u64)
+    labels: Vec<Labels>
+    kept: Vec<BarKept>
+    open: OpenList
+    root_values: map.windows.land_combat.host.Values
+    slot_values: map.windows.land_combat.host.Values
+    slot_rows: Vec<map.windows.land_combat.host.Group>
+    mode_rows: Vec<map.windows.land_combat.host.Group>
+    /// The controls of the bar and those of the open lists, on the screen. The first `slot_places` of the lists are those of the slots.
+    placed: Vec<Placed>
+    popup: Vec<Placed>
+    slot_places: u64
+    /// How much larger it is drawn, by how much that pushes the small map aside, and the size of the texts and of the screen that it was worked out for.
+    zoom: Option<map.gui.sprites.Zoom>
+    beside: f32
+    fitted: Option<(f32, [f32; 2])>
+    /// The bar painted by itself, to know how much of the screen its pictures cover.
+    probe: map.gui.sprites.Batch
+    /// What each window could not show, and why there is no bar at all.
+    refused: [std.BTreeMap<str, u64>; 3]
+    error: Option<str>
+}
+fn Bar.new() -> Bar {
+    Bar {
+        root: [], slots: [], modes: [], made_for: (false, 0), labels: [], kept: [], open: .Closed, root_values: map.windows.land_combat.host.Values.new(), slot_values: map.windows.land_combat.host.Values.new(), slot_rows: [], mode_rows: []
+        placed: [], popup: [], slot_places: 0, zoom: .None, beside: 0.0, fitted: .None, probe: map.gui.sprites.Batch.new(), refused: [std.BTreeMap.new(), std.BTreeMap.new(), std.BTreeMap.new()], error: .None
+    }
+}
+/// Forgets the windows and what is written in them, not which list is open: another screen or another interface.
+fn Bar.forget(mut own: Bar) {
+    let open = own.open
+    own = Bar.new()
+    own.open = open
+}
+fn Bar.is_holding(own: Bar) -> bool { own.holder() is .Some(_) }
+fn Bar.is_active(own: Bar) -> bool { own.root.any({ board => board.window.is_active() }) || own.slots.any({ board => board.window.is_active() }) || own.modes.any({ board => board.window.is_active() }) }
+fn Bar.highlighted(own: Bar) -> Option<str> {
+    for board in own.modes { if board.window.highlighted() is .Some(path) { return .Some(path) } }
+    for board in own.slots { if board.window.highlighted() is .Some(path) { return .Some(path) } }
+    for board in own.root { if board.window.highlighted() is .Some(path) { return .Some(path) } }
+    .None
+}
+priv fn Bar.holder(own: Bar) -> Option<BarPart> {
+    if own.root.any({ board => board.window.is_holding() }) { return .Some(.Root) }
+    if own.slots.any({ board => board.window.is_holding() }) { return .Some(.Slots) }
+    if own.modes.any({ board => board.window.is_holding() }) { .Some(.Modes) } else { .None }
+}
+/// Which window has a point, as the last picture had them.
+priv fn Bar.owner(own: Bar, art: map.gui.sprites.Art, point: [f32; 2]) -> Option<BarPart> {
+    if topmost(own.popup, art, point) is .Some(at) { return .Some(if at < own.slot_places { .Slots } else { .Modes }) }
+    if topmost(own.placed, art, point) is .Some(_) { .Some(.Root) } else { .None }
+}
+/// The open lists as a whole, on the screen.
+fn Bar.lists(own: Bar) -> Vec<[f32; 4]> { [placed.rect for placed in own.popup if placed.control is .Window] }
+/// The rectangles of all its controls.
+fn Bar.put_rects(own: Bar, mut out: Vec<[f32; 4]>) {
+    for placed in own.placed { out.push(placed.rect) }
+    for placed in own.popup { out.push(placed.rect) }
+}
+
+/// What of the pointer belongs to one of the windows. `find` is where the open search lies, `is_find_above` whether it lies over the lists.
+priv fn Bar.input_of(own: Bar, part: BarPart, pointer: map.gui.files.PointerInput, art: map.gui.sprites.Art, find: Option<[f32; 4]>, is_find_above: bool) -> map.gui.files.PointerInput {
+    let lists: Vec<[f32; 4]> = if part == .Root { own.lists() } else { [] }
+    let shared = pointer.shared(own.holder(), { at => own.owner(art, at) }, part)
+    if (part == .Root || is_find_above) && find is .Some(rect) { lists.push(rect) }
+    let mine = shared.filter({ at => !is_in(lists, at) })
+    let .Some(zoom) = own.zoom else { return mine }
+    mine.map({ place => .Some(map.gui.files.PointerPlace { at: zoom.unpoint(place.at), clip: zoom.unpoint(place.clip) }) })
+}
+
+/// Brings the bar to what is given, lays out what differs and answers the pointer. True when something has to be painted anew. When a window of the files is missing, there is no bar, and `error` says why.
+fn Bar.present(mut own: Bar, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, find: Option<[f32; 4]>, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    match (try own.present_all(given, now, find, mut walk)) {
+        .Ok(is_fresh) => {
+            let was_missing = own.error is .Some(_)
+            own.error = .None
+            is_fresh || was_missing
+        }
+        .Err(refusal) => {
+            let was_there = own.error is .None
+            own.error = .Some(refusal.why.clone())
+            // The next picture writes everything anew.
+            own.kept = []
+            own.placed = []
+            own.popup = []
+            own.slot_places = 0
+            was_there
+        }
+    }
+}
+priv fn Bar.present_all(mut own: Bar, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, find: Option<[f32; 4]>, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } fails { content.Refused } {
+    let (view_, is_four, hints) = (whole(now.extent), has_fourth_button(given.features), HintFacts.of(given))
+    let is_fresh = false
+    if own.root.is_empty() {
+        own.root = [Board.open(now.given, BAR_WINDOW, view_, 0, mut walk, { path => bar_control(path, is_four) })?]
+        own.kept = []
+        is_fresh = true
+    }
+    // The pointer finds the windows as the last picture had them, also those that this one closes.
+    let art = now.given.pictures.art
+    let inputs: Vec<Option<map.gui.files.PointerInput>> = [.None, .None, .None]
+    if now.input is .Some(pointer) {
+        let is_find_above = given.stack.above(.Find, .Some(.Modes))
+        inputs = [.Some(own.input_of(.Root, pointer, art, find, is_find_above)), .Some(own.input_of(.Slots, pointer, art, find, is_find_above)), .Some(own.input_of(.Modes, pointer, art, find, is_find_above))]
+    }
+    let is_other = own.kept.is_empty() || !own.kept[0].holds(given, is_four, own.open, hints)
+    if is_other {
+        let has_labels = !own.kept.is_empty() && !own.labels.is_empty() && own.kept[0].has_labels_of(given, is_four)
+        if !has_labels {
+            own.labels = [Labels.read(given, is_four)]
+            own.root[0].buttons = buttons_in(own.root[0].window.window(), { path => bar_control(path, is_four) })
+        }
+        own.kept = [BarKept.of(given, is_four, own.open, hints)]
+    }
+    if own.open_lists(now, view_, mut walk)? { is_fresh = true }
+    if is_other { own.write(given, now.given.interface) }
+
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    if own.root[0].show(now, inputs[0].clone(), own.root_values, [], mut walk, mut refused) { is_fresh = true }
+    own.refused[0] = move refused
+    if !own.slots.is_empty() {
+        let more: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        if own.slots[0].show(now, inputs[1].clone(), own.slot_values, own.slot_rows, mut walk, mut more) { is_fresh = true }
+        own.refused[1] = move more
+    }
+    if !own.modes.is_empty() {
+        let more: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        if own.modes[0].show(now, inputs[2].clone(), map.windows.land_combat.host.Values.new(), own.mode_rows, mut walk, mut more) { is_fresh = true }
+        own.refused[2] = move more
+    }
+    if own.fitted != .Some((given.text.scale, now.extent)) { is_fresh = true }
+    if is_fresh {
+        own.fit(given.text.scale, now.extent, art)
+        own.place()
+    }
+    is_fresh
+}
+
+/// Opens and closes the windows of the lists. True when one came or went.
+priv fn Bar.open_lists(mut own: Bar, now: map.windows.land_combat.host.WindowPicture, view_: [i32; 2], mut walk: map.gui.files.Walk) -> bool fails { content.Refused } {
+    let had = (own.slots.len(), own.modes.len())
+    if own.open == .Closed {
+        own.modes = []
+        own.mode_rows = []
+        own.refused[2] = std.BTreeMap.new()
+    }
+    if !(own.open is .Assign(_)) {
+        own.slots = []
+        own.slot_rows = []
+        own.refused[1] = std.BTreeMap.new()
+        if own.open == .Closed { return had != (0, 0) }
+    } else if own.slots.is_empty() { own.slots = [Board.open(now.given, SLOTS_WINDOW, view_, 0, mut walk, list_control)?] }
+    let scripted: u64 = 0
+    for mode in own.labels[0].modes { if mode.frame is .None { scripted += 1 } }
+    let made_for = (own.open is .Assign(_), scripted)
+    if own.modes.is_empty() || own.made_for != made_for {
+        let name = if made_for.0 { ASSIGN_WINDOW } else { ALL_MODES_WINDOW }
+        own.modes = [Board.open(now.given, name, view_, growth(now.given.interface, name, scripted)?, mut walk, list_control)?]
+        own.made_for = made_for
+        return true
+    }
+    had != (own.slots.len(), own.modes.len())
+}
+/// By how many pixels a list grows for the modes of mods, which the game's file does not know of.
+priv fn growth(interface: map.gui.files.Interface, name: str, rows: u64) -> i32 fails { content.Refused } {
+    if rows == 0 { return 0 }
+    let .Some(number) = interface.number(name) else { fail map.cards.refused("the content stack declares no $name template") }
+    let root = interface.window(number)
+    let .Some(grid) = root.path_named(LIST_GRID) else { fail map.cards.refused("${root.path} has no slots grid") }
+    let .Some(own) = grid.grid() else { fail map.cards.refused("${root.path} has no slots grid") }
+    grown_by(own.slot_size.size[1], rows, root.path)?
+}
+fn grown_by(slot: content.gui.native.Coordinate, rows: u64, path: str) -> i32 fails { content.Refused } {
+    if slot.percent || slot.from_position || slot.auto { fail map.cards.refused("$path's slot height is relative, which the list's growth does not measure") }
+    let most = std.i32.MAX.to_u64()
+    if rows > most { fail map.cards.refused("$path cannot grow by $rows rows") }
+    let more = rows.to_i64() * slot.value.to_i64()
+    if more > std.i32.MAX.to_i64() || more < std.i32.MIN.to_i64() { fail map.cards.refused("$path cannot grow by $rows rows") }
+    more.to_i32()
+}
+
+// What the windows say.
+
+fn hover_text(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+/// The hover of a mode: its own text, then why it cannot be chosen, or a hint and what a click does.
+fn mode_hover_text(mode: ModeButton, hint: Option<str>, click: str) -> str {
+    if mode.unavailable is .Some(why) { return "${mode.tooltip}\n$why" }
+    let lines = mode.tooltip.clone()
+    if hint is .Some(words) { lines = "$lines\n$words" }
+    if click.is_empty() { lines } else { "$lines\n$click" }
+}
+priv fn hidden_widget() -> map.windows.land_combat.host.Widget { map.windows.land_combat.host.Widget { hidden: true } }
+/// The picture of a mode of a mod, as chosen or not.
+priv fn scripted_sprite(name: str, is_shown: bool) -> str { "${SMALL_STRIPS[if is_shown { 1u64 } else { 0u64 }]}_$name" }
+
+priv fn Bar.write(mut own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) {
+    own.root[0].version += 1
+    own.root_values = own.bar_values(given, interface)
+    if !own.modes.is_empty() {
+        own.modes[0].version += 1
+        own.mode_rows = [own.rows_of_modes(given, interface)]
+    }
+    if !own.slots.is_empty() {
+        own.slots[0].version += 1
+        own.slot_values = own.values_of_slots(given.world.basis().texts, interface)
+        own.slot_rows = [own.rows_of_slots(configurable_slots(given.modes)[0])]
+    }
+}
+/// The hint that a mode has now.
+priv fn Bar.hint(own: Bar, mode: ModeButton) -> Option<str> { own.kept[0].hints.words(mode.mode, own.kept[0].mode, own.kept[0].country) }
+priv fn Bar.bar_values(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    let (labels, is_four, first): (view Labels, bool, u64) = (own.labels[0], own.kept[0].is_four, configurable_slots(given.modes)[0])
+    let layout = layout_name(is_four)
+    values.hide(layout_name(!is_four))
+    values.hide(HIDDEN_WINDOW)
+    for name in HIDDEN_PARTS { values.hide("$layout/$name") }
+    let is_used: Vec<bool> = Vec.filled(BUTTONS, false)
+    for slot in 0..labels.slots.len() {
+        let .Some(button) = button_of_slot(slot, is_four) else { continue }
+        if button >= BUTTONS { continue }
+        is_used[button] = true
+        let mode: view ModeButton = labels.slots[slot]
+        let is_large = button < (if is_four { 4u64 } else { 3u64 })
+        let hover = mode_hover_text(mode, own.hint(mode), labels.click[if slot >= first { 1u64 } else { 0u64 }])
+        for is_shown in [false, true] {
+            let path = "$layout/${button_name(button, is_shown)}"
+            let widget = map.windows.land_combat.host.Widget {
+                hidden: is_shown != (mode.mode == given.mode), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(hover), tooltip_description: hover_text(mode.description)
+                tooltip_shortcut: hover_text(map.windows.land_combat.texts.keycaps(keys_of_slot(given.slot_keys, interface, slot, path))), hover_owned: true, frame: mode.frame
+            }
+            // The large buttons have the picture of their file.
+            if !is_large || mode.frame is .None { widget.sprite = if mode.sprite is .Some(name) { .Some(scripted_sprite(name, is_shown)) } else { .Some(SMALL_STRIPS[if is_shown { 1u64 } else { 0u64 }].clone()) } }
+            values.put(path, widget)
+        }
+    }
+    for button in 0..BUTTONS { if !is_used[button] { for is_shown in [false, true] { values.put("$layout/${button_name(button, is_shown)}", hidden_widget()) } } }
+    for toggle in TOGGLES {
+        let state = given.toggles.get(toggle)
+        values.put(toggle.name(), map.windows.land_combat.host.Widget { enabled: .Some(state is .Some(_)), frame: .Some(if state == .Some(true) { 1 } else { 0 }) })
+    }
+    values.put(ALL_BUTTON, map.windows.land_combat.host.Widget { tooltip: hover_text(labels.all), hover_owned: true })
+    values
+}
+/// The keys of a slot: those that the player gave it, else those of the file. Empty: it has none.
+priv fn keys_of_slot(given: [SlotKeys], interface: map.gui.files.Interface, slot: u64, path: str) -> str {
+    for own in given { if own.slot == slot { return own.keys.clone() ?? "" } }
+    keys_in(interface, path)
+}
+priv fn keys_in(interface: map.gui.files.Interface, path: str) -> str {
+    let .Some(number) = interface.number(BAR_WINDOW) else { return "" }
+    keys_at(interface.window(number), path) ?? ""
+}
+/// The rows of the list of modes. Each has its place in the list as its key.
+priv fn Bar.rows_of_modes(own: Bar, given: ControlsGiven, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Group {
+    let labels: view Labels = own.labels[0]
+    let is_four = own.kept[0].is_four
+    let rows: Vec<map.windows.land_combat.host.Row> = []
+    for at in 0..labels.modes.len() {
+        let mode: view ModeButton = labels.modes[at]
+        let is_selected = match own.open {
+            .Assign(slot) => slot < labels.slots.len() && labels.slots[slot].token == mode.token
+            _ => mode.mode == given.mode
+        }
+        // The list shows the keys of the file, as the Rust app does, also where the player gave the slot others.
+        let keys = ""
+        if labels.slots.find_index({ slot => slot.token == mode.token }) is .Some(slot) && button_of_slot(slot, is_four) is .Some(button) { keys = keys_in(interface, "${layout_name(is_four)}/${button_name(button, false)}") }
+        rows.push(map.windows.land_combat.host.Row { key: at, template: MODE_ROW, values: mode_row(mode, is_selected, keys, own.hint(mode)) })
+    }
+    map.windows.land_combat.host.Group { path: LIST_GRID, rows }
+}
+priv fn mode_row(mode: ModeButton, is_selected: bool, keys: str, hint: Option<str>) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_text("name", mode.name)
+    values.put("bg", map.windows.land_combat.host.Widget {
+        text: .Some(""), enabled: if mode.unavailable is .Some(_) { .Some(false) } else { .None }, tooltip: hover_text(mode_hover_text(mode, hint, "")), tooltip_description: hover_text(mode.description), hover_owned: true
+    })
+    values.set_text("shortcut", keys)
+    for (name, is_shown) in [("icon_selected", true), ("icon_deselected", false)] {
+        let sprite: Option<str> = if mode.frame is .None && mode.sprite is .Some(own) { .Some(scripted_sprite(own, is_shown)) } else { .None }
+        values.put(name, map.windows.land_combat.host.Widget { hidden: is_shown != is_selected, frame: mode.frame, sprite })
+    }
+    values
+}
+/// The rows of the slots that can be changed. Each has its slot as its key.
+priv fn Bar.rows_of_slots(own: Bar, first: u64) -> map.windows.land_combat.host.Group {
+    let rows: Vec<map.windows.land_combat.host.Row> = []
+    for slot in first..std.num.max(own.labels[0].slots.len(), first) {
+        let values = map.windows.land_combat.host.Values.new()
+        values.set_text("name", own.labels[0].slots[slot].name)
+        values.put("bg", map.windows.land_combat.host.Widget { text: .Some(""), frame: .Some(if own.open == .Assign(slot) { 1 } else { 0 }) })
+        rows.push(map.windows.land_combat.host.Row { key: slot, template: SLOT_ROW, values })
+    }
+    map.windows.land_combat.host.Group { path: LIST_GRID, rows }
+}
+priv fn Bar.values_of_slots(own: Bar, texts: content.texts.localisation.Localisation, interface: map.gui.files.Interface) -> map.windows.land_combat.host.Values {
+    let label = ""
+    if interface.number(SLOTS_WINDOW) is .Some(number) && interface.window(number).path_named(DEFAULT_BUTTON) is .Some(element) && element.button() is .Some(button) && !button.text.is_empty() {
+        label = (try texts.localise(button.text)).ok() ?? std.text.from_utf8_lossy(button.text)
+    }
+    let values = map.windows.land_combat.host.Values.new()
+    values.put(DEFAULT_BUTTON, map.windows.land_combat.host.Widget { text: .Some(label), tooltip: hover_text(own.labels[0].reset), hover_owned: true })
+    values
+}
+
+// Where it lies.
+
+/// How much larger something is drawn from the corner of the screen that it stands in, when the player wants its texts `want` times as large: as far as there is room, but never smaller than he wants or than the
+/// game has it (Rust: `corner_zoom`). `sides` are left, top, right and bottom.
+fn corner_zoom(sides: [f32; 4], view_: [f32; 2], want: f32) -> Option<map.gui.sprites.Zoom> {
+    let pivot: [f32; 2] = [0.0, 0.0]
+    let fit = want
+    for axis in 0u64..2 {
+        let (low, high) = (sides[axis], sides[axis + 2])
+        pivot[axis] = if low + high > view_[axis] { high } else { low }
+        let size = high - low
+        let room = if pivot[axis] == high { pivot[axis] } else { view_[axis] - pivot[axis] }
+        if size > 0.0f32 { fit = fit.min(room / size) }
+    }
+    let scale = fit.max(want.min(1.0f32))
+    if scale == 1.0f32 { .None } else { .Some(map.gui.sprites.Zoom { pivot, scale, shift: [0.0, 0.0] }) }
+}
+/// Left, top, right and bottom of what the sprites of a batch cover.
+priv fn covered_by(batch: map.gui.sprites.Batch) -> Option<[f32; 4]> needs { sys.maths.C } {
+    let out: Option<[f32; 4]> = .None
+    for quad in batch.now.quads {
+        let .Some(rect) = quad.art_bounds() else { continue }
+        let sides: [f32; 4] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]
+        out = .Some(if out is .Some(own) { [own[0].min(sides[0]), own[1].min(sides[1]), own[2].max(sides[2]), own[3].max(sides[3])] } else { sides })
+    }
+    out
+}
+/// Works out how large it is drawn. With texts of the game's size nothing is larger, and nobody has to know what its pictures cover.
+priv fn Bar.fit(mut own: Bar, want: f32, extent: [f32; 2], art: map.gui.sprites.Art) needs { sys.maths.C } {
+    own.fitted = .Some((want, extent))
+    own.zoom = .None
+    own.beside = 0.0
+    if want == 1.0f32 { return }
+    own.probe.clear()
+    let _ = own.root[0].paint(BoardKind.Bar.key(0), 0, .None, art, mut own.probe)
+    let .Some(sides) = covered_by(own.probe) else { return }
+    own.zoom = corner_zoom(sides, extent, want)
+    if own.zoom is .Some(zoom) { own.beside = zoom.point([sides[0], sides[1]])[0] - sides[0] }
+}
+priv fn Bar.row_control(own: Bar, key: u64) -> Option<Control> { if !own.labels.is_empty() && key < own.labels[0].modes.len() { .Some(.Entry(own.labels[0].modes[key].token.clone())) } else { .None } }
+priv fn Bar.place(mut own: Bar) {
+    let (placed, popup): (Vec<Placed>, Vec<Placed>) = ([], [])
+    own.root[0].place_buttons(mut placed)
+    if !own.slots.is_empty() && own.slots[0].rect() is .Some(rect) {
+        popup.push(Placed.plain(.Window, rect))
+        own.slots[0].place_buttons(mut popup)
+        own.slots[0].place_rows(own.slot_rows, { key => .Some(.SlotEntry(key)) }, mut popup)
+    }
+    own.slot_places = popup.len()
+    if !own.modes.is_empty() && own.modes[0].rect() is .Some(rect) {
+        popup.push(Placed.plain(.Window, rect))
+        own.modes[0].place_buttons(mut popup)
+        own.modes[0].place_rows(own.mode_rows, { key => own.row_control(key) }, mut popup)
+    }
+    if own.zoom is .Some(zoom) {
+        for one in mut placed { one.enlarge(zoom) }
+        for one in mut popup { one.enlarge(zoom) }
+    }
+    own.placed = move placed
+    own.popup = move popup
+}
+
+/// The place in the open list of the mode with a token.
+fn Bar.place_with(own: Bar, token: str) -> Option<u64> { if own.labels.is_empty() { .None } else { own.labels[0].modes.find_index({ button => button.token == token }) } }
+
+/// The clicks of the last picture, those on the bar first.
+fn Bar.take_clicks(own: Bar, mut out: Vec<ControlClick>) {
+    if own.error is .Some(_) { return }
+    for board in own.root { board.take_clicks({ _ => .None }, mut out) }
+    for board in own.slots { board.take_clicks({ key => .Some(.SlotEntry(key)) }, mut out) }
+    for board in own.modes { board.take_clicks({ key => own.row_control(key) }, mut out) }
+}
+/// The sound of a slot's button, for a click with the second button.
+fn Bar.slot_sound(own: Bar, given: map.gui.files.Given<map.gui.sprites.WindowArt>, slot: u64) -> Option<(str, Vec<u8>)> {
+    if own.root.is_empty() || own.labels.is_empty() || own.kept.is_empty() || slot >= own.labels[0].slots.len() { return .None }
+    let button = button_of_slot(slot, own.kept[0].is_four)?
+    let path = "${layout_name(own.kept[0].is_four)}/${button_name(button, own.labels[0].slots[slot].mode == own.kept[0].mode)}"
+    .Some((path, own.root[0].window.click_sound(given, path)?))
+}

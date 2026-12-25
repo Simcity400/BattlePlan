@@ -1,0 +1,195 @@
+/// How many planes fly over an air region and how well they work (Rust: `air_menu/aircraft.rs`).
+namespace map.windows.regions
+
+/// The rows of a country's relations in the air of one kind, in the game's order.
+fn air_relations(frame: record.derive.Frame, country: u32, kind: u8) -> Vec<record.tables.domains.air.AirCountryRelationRow> fails { content.Refused } {
+    let first = record.file.Key { high: (country >> 30).to_u64(), low: country.to_u64() << 34 | kind.to_u64() << 32 }
+    map.cards.told(try frame.between<record.tables.domains.air.AirCountryRelationRow>(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))?
+}
+
+/// All wings, and which of them have a mission. Read once for the window: Rust goes through both tables three times.
+struct Wings { missions: Vec<record.tables.domains.air.AirRegionalMissionRow>, rows: Vec<record.tables.domains.air.AirWingRow> }
+fn Wings.read(desk: map.windows.land_combat.host.Desk) -> Wings fails { content.Refused } {
+    map.cards.told(try desk.frame.check_complete(.CountryLinks))?
+    let rows = map.cards.told(try desk.frame.complete<record.tables.domains.air.AirWingRow>())?
+    Wings { missions: map.cards.told(try desk.frame.complete<record.tables.domains.air.AirRegionalMissionRow>())?, rows }
+}
+/// The wing of a mission, or a refusal in the caller's words.
+fn Wings.wing(wings: Wings, id: u64, absent: str) -> view record.tables.domains.air.AirWingRow from { wings } fails { content.Refused } {
+    let at = wings.rows.view_of().partition_point({ row => row.id < id })
+    if at >= wings.rows.len() || wings.rows[at].id != id { fail map.cards.refused(absent) }
+    wings.rows[at]
+}
+
+/// How many fighters, bombers and transport planes we have here, both sides have, and how well they work.
+struct Figures { counts: [Result<[i32; 3], content.Refused>; 3], efficiency: [Result<i64, content.Refused>; 2] }
+
+/// A wing with a mission in the region.
+priv struct Registered { owner: u32, ordinal: u32, place: u64 }
+/// Where wings are based and whose supplies they use.
+priv struct Bases { registry: record.derive.air.AirRegistry, sorties: record.derive.air.Sorties, countries: record.derive.air.MissionCountries }
+/// Where the wings here are based, and what they may aim at. Either refuses only a wing that asks for it. A region without wings reads neither.
+priv struct Sources { bases: Result<Bases, content.Refused>, targets: Result<map.reads.air.RowTargets, content.Refused> }
+/// What the counts are worked out from.
+priv struct Tally {
+    area: u32
+    wings: view Wings
+    here: Vec<Registered>
+    counted: Map<u32, Result<[i32; 3], content.Refused>>
+}
+
+/// `sides` are the slots of our side and of the other.
+fn Figures.read(desk: map.windows.land_combat.host.Desk, area: u32, wings: Result<Wings, content.Refused>, sides: Result<Sides, content.Refused>) -> Figures {
+    let begun = try Tally.begin(desk, area, wings)
+    let tally = match move begun {
+        .Ok(own) => own
+        .Err(why) => return Figures { counts: [.Err(why.clone()), .Err(why.clone()), .Err(why.clone())], efficiency: [.Err(why.clone()), .Err(why.clone())] }
+    }
+    let is_empty = tally.here.is_empty()
+    let bases: Result<Bases, content.Refused> = if is_empty { .Err(map.cards.refused(NO_WINGS)) } else { try read_bases(desk) }
+    let targets: Result<map.reads.air.RowTargets, content.Refused> = if is_empty { .Err(map.cards.refused(NO_WINGS)) } else { try read_targets(desk, tally.wings, tally.here) }
+    let sources = Sources { bases: move bases, targets: move targets }
+    let ours = desk.viewer.ours
+    let own = try tally.sum(desk, sources, [ours])
+    let friendly = try tally.side(desk, sources, sides, false)
+    let hostile = try tally.side(desk, sources, sides, true)
+    let our_work = try tally.efficiency(desk, sources, [ours], false)
+    let their_work = try tally.enemy_efficiency(desk, sources)
+    Figures { counts: [own, friendly, hostile], efficiency: [our_work, their_work] }
+}
+priv const NO_WINGS: str = "no air wing is here"
+priv fn Tally.begin(desk: map.windows.land_combat.host.Desk, area: u32, wings: Result<Wings, content.Refused>) -> Tally from { wings } fails { content.Refused } {
+    let all = read_of(wings)?
+    let here: Vec<Registered> = []
+    for mission in all.missions {
+        let wing = all.wing(mission.wing, "registered air wing is missing")?
+        if wing.mission_region != .Some(area) { continue }
+        let owner = map.cards.present(desk.links.slot(wing.owner), "registered air wing owner is unresolved")?
+        here.push(Registered { owner, ordinal: mission.ordinal, place: all.rows.view_of().partition_point({ row => row.id < mission.wing }) })
+    }
+    here.sort_by_key { own => own.ordinal }
+    Tally { area, wings: all, here, counted: Map.new() }
+}
+priv fn read_bases(desk: map.windows.land_combat.host.Desk) -> Bases from { desk } fails { content.Refused } {
+    let .Some(registry) = map.cards.told(try record.derive.air.AirRegistry.read(desk.frame))? else { fail map.cards.refused("air base registry is incomplete") }
+    let sorties = map.cards.told(try record.derive.air.Sorties.read(desk.frame))?
+    Bases { registry, sorties, countries: map.cards.told(try record.derive.air.MissionCountries.read(desk.frame, desk.links))? }
+}
+/// Only what the missions of the wings here look for is searched.
+priv fn read_targets(desk: map.windows.land_combat.host.Desk, wings: Wings, here: [Registered]) -> map.reads.air.RowTargets from { desk } fails { content.Refused } {
+    let missions = 0u32
+    for own in here { missions = missions | map.reads.air.scanned_missions(wings.rows[own.place].mission_mask) }
+    let part = part_of(desk.world)?
+    if missions & record.tables.domains.air.AIR_MISSION_LAY_MINES != 0 { let _ = map.cards.lent(part.most_mines)? }
+    map.cards.told(try map.reads.air.RowTargets.read(desk.frame, desk.links, part.areas, missions))?
+}
+
+/// The planes of a country that are at work here, by the three kinds.
+priv fn Tally.count(mut tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources, owner: u32) -> [i32; 3] fails { content.Refused } {
+    if tally.counted.get_cloned(owner) is .Some(known) { return read_of(known)?.to_owned() }
+    let made = try tally.count_anew(desk, sources, owner)
+    tally.counted.insert(owner, made.clone())
+    made?
+}
+priv fn Tally.count_anew(tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources, owner: u32) -> [i32; 3] fails { content.Refused } {
+    let counts: [i32; 3] = [0, 0, 0]
+    for at in 0..tally.here.len() {
+        if tally.here[at].owner != owner { continue }
+        let wing = tally.wings.rows[tally.here[at].place].clone()
+        if wing.mission_mask == 0 || wing.eligibility_veto != 0 || wing.eligibility_counter > wing.eligibility_limit { continue }
+        if wing.mission_active == 0 && wing.mission_mask & record.tables.domains.air.AIR_MISSION_TRAINING == 0 { continue }
+        let bases = read_of(sources.bases)?
+        if bases.registry.transfer_resolves(wing.base_override) { continue }
+        let .Some(input) = map.cards.told(try bases.sorties.mission(wing.id))? else { fail map.cards.refused("air mission inputs are missing") }
+        let flags = input.definition_map_flags
+        if wing.planes == 0 && flags & record.tables.domains.air.AIR_MISSION_ZERO_PLANE_FLAGS == 0 { continue }
+        let .Some(country) = admitted(desk, bases, wing)? else { continue }
+        let targets = read_of(sources.targets)?
+        match map.cards.told(try targets.admission(wing, input, country, tally.area))? {
+            .Blocked => continue
+            .Allowed => ()
+            .Unknown(causes) => fail map.cards.refused(std.text.join([cause.reason() for cause in causes.list()], "; "))
+        }
+        let kind: Option<u64> = if flags & record.tables.domains.air.AIR_MENU_FIGHTER_FLAGS != 0 { .Some(0) } else if flags & record.tables.domains.air.AIR_MENU_BOMBER_FLAGS != 0 { .Some(1) } else if flags & record.tables.domains.air.AIR_MENU_TRANSPORT_FLAGS != 0 { .Some(2) } else { .None }
+        if kind is .Some(own) { counts[own] = counts[own].wrapping_add(wing.planes) }
+    }
+    counts
+}
+/// The country whose supplies the wing uses. None: the ships that carry it do not let it fly.
+priv fn admitted(desk: map.windows.land_combat.host.Desk, bases: Bases, wing: record.tables.domains.air.AirWingRow) -> Option<u32> fails { content.Refused } {
+    let .Some(base) = bases.registry.bases.get_view(wing.air_base) else { fail map.cards.refused("air wing pool base is unresolved") }
+    if !map.cards.told(try bases.sorties.host_admits(wing, base))? { return .None }
+    let country = map.cards.told(try bases.countries.resolve(desk.frame, desk.links, bases.registry, wing))?
+    .Some(map.cards.present(country, "air wing mission country is unresolved")?)
+}
+priv fn Tally.sum(mut tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources, owners: [u32]) -> [i32; 3] fails { content.Refused } {
+    let total: [i32; 3] = [0, 0, 0]
+    for owner in owners {
+        let own = tally.count(desk, sources, owner)?
+        for at in 0..3u64 { total[at] = total[at].wrapping_add(own[at]) }
+    }
+    total
+}
+priv fn Tally.side(mut tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources, sides: Result<Sides, content.Refused>, hostile: bool) -> [i32; 3] fails { content.Refused } {
+    let own = read_of(sides)?
+    if hostile { tally.sum(desk, sources, own.theirs)? } else { tally.sum(desk, sources, own.ours)? }
+}
+
+/// How well the planes of some countries work here, on the average of all planes.
+priv fn Tally.efficiency(tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources, owners: [u32], enemy: bool) -> i64 fails { content.Refused } {
+    let (count, total) = (0i32, 0i64)
+    for owner in owners {
+        for at in 0..tally.here.len() {
+            if tally.here[at].owner != owner { continue }
+            let bases = read_of(sources.bases)?
+            let penalty = map.cards.lent(part_of(desk.world)?.fuel_penalty)?.to_owned()
+            let wing: view record.tables.domains.air.AirWingRow = tally.wings.rows[tally.here[at].place]
+            let value = map.cards.told(try bases.sorties.wing_efficiency(wing, desk.links, bases.registry, bases.countries, penalty))?
+            count = count.wrapping_add(wing.planes)
+            total = total.wrapping_add(wing.planes.to_i64().wrapping_mul(value))
+        }
+    }
+    if count > 0 { return if total.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { map.cards.NO_QUOTIENT } else { total.wrapping_mul(100_000) / (count.to_i64() * 100_000) } }
+    if enemy { 100_000 } else { map.cards.told(try record.derive.air.empty_menu_efficiency(desk.frame, desk.viewer.ours, tally.area))? }
+}
+priv fn Tally.enemy_efficiency(tally: Tally, desk: map.windows.land_combat.host.Desk, sources: Sources) -> i64 fails { content.Refused } {
+    let owners: Vec<u32> = []
+    for row in air_relations(desk.frame, desk.viewer.ours, record.tables.domains.air.AirCountryRelationRow.ENEMY)? {
+        owners.push(if row.other == 0 { 0 } else { map.cards.present(desk.links.slot(row.other), "enemy air country is unresolved")? })
+    }
+    tally.efficiency(desk, sources, owners, true)?
+}
+
+/// The slots of the countries on our side, we ourselves first, and of those on the other.
+struct Sides { ours: Vec<u32>, theirs: Vec<u32> }
+fn Sides.read(desk: map.windows.land_combat.host.Desk) -> Sides fails { content.Refused } {
+    let (frame, links, ours) = (desk.frame, desk.links, desk.viewer.ours)
+    map.cards.told(try frame.check_complete(.CountryLinks))?
+    map.cards.told(try frame.check_complete(.AirCountryRelations))?
+    let hosts: Vec<record.tables.domains.land.VolunteerHostRow> = []
+    for row in map.cards.told(try frame.complete<record.tables.domains.land.VolunteerHostRow>())? { if links.slot(row.country) == .Some(ours) { hosts.push(row) } }
+    hosts.sort_by { a, b => a.position.cmp(b.position).then(a.host.cmp(b.host)) }
+    let numbers = [row.host for row in hosts]
+    let found = map.cards.told(try map.reads.air.ordered_participants(ours, numbers, links, { slot => try vectors_of(frame, slot) }, { slot => try donors_of(frame, slot) }))?
+    let friendly: Vec<u32> = [ours]
+    for raw in found.ours {
+        let slot = participant(links, raw)?
+        if !friendly.contains(slot) { friendly.push(slot) }
+    }
+    let hostile: Vec<u32> = []
+    for raw in found.theirs { hostile.push(participant(links, raw)?) }
+    Sides { ours: friendly, theirs: hostile }
+}
+priv fn participant(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(links.slot(raw), "air participant $raw is unresolved")? } }
+priv fn donors_of(frame: record.derive.Frame, slot: u32) -> Vec<u32> fails { record.Invalid } { vectors_of(frame, slot)?.donors }
+/// A country's three lists. Each has to have its places without a gap.
+priv fn vectors_of(frame: record.derive.Frame, slot: u32) -> map.reads.air.CountryRelations fails { record.Invalid } {
+    let first = record.file.Key { high: (slot >> 30).to_u64(), low: slot.to_u64() << 34 }
+    let out = map.reads.air.CountryRelations { donors: [], allies: [], enemies: [] }
+    for row in frame.between<record.tables.domains.air.AirCountryRelationRow>(first, record.file.Key { high: first.high, low: first.low | 0x3_ffff_ffff })? {
+        let count = match row.kind { 0 => out.donors.len(), 1 => out.allies.len(), 2 => out.enemies.len(), _ => fail record.Invalid { why: "air relation kind is invalid" } }
+        if row.ordinal.to_u64() != count { fail record.Invalid { why: "air relation ordinals are not contiguous" } }
+        match row.kind { 0 => out.donors.push(row.other), 1 => out.allies.push(row.other), _ => out.enemies.push(row.other) }
+    }
+    out
+}

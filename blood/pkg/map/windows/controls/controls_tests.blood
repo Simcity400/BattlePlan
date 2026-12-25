@@ -1,0 +1,115 @@
+/// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
+namespace map.windows.controls
+
+/// The examples need a whole world with its pictures, which no unit test has: they are compiled and not run. Whole windows are compared with the Rust app's in apps/parity/M21.
+priv fn has_a_world() -> bool { false }
+
+/// A picture, as M23 makes it.
+priv fn picture_example(mut own: ControlsView, given: ControlsGiven, pointer: MapPointer, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> (u64, Vec<ControlAct>) needs { sys.maths.C, sys.maths.C64 } {
+    let steps: u32 = 0
+    let answer = own.pointer(given, art, pointer)
+    if answer.wish is .Some(wish) { steps += wish.notches.unsigned_abs() }
+    if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some(.Some((11, 9))) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
+    let is_fresh = own.present(given, now, mut walk)
+    let below = own.paint(.BelowWindow, 5, 0, given.stack, art, mut batch)
+    // M19's open window lies here.
+    let all = own.paint(.AboveWindow, 5, below, given.stack, art, mut batch)
+    let acts: Vec<ControlAct> = []
+    for click in own.clicks().to_vec() { acts.push(own.press(given, click.control, click.is_secondary)) }
+    if is_fresh || answer.is_ping || steps > 0 { own.dismiss() }
+    (all, acts)
+}
+
+/// What the pointer is on, as M23 shares it out among the windows of the map.
+priv fn under_example(mut own: ControlsView, stack: map.windows.land_combat.host.Stack, shown: map.gui.files.Given<map.gui.sprites.WindowArt>, at: [f32; 2]) -> Option<str> {
+    let art = shown.pictures.art
+    if own.takes_wheel(art, at) || own.is_holding() { return own.highlighted() }
+    let .Some(place) = own.at(art, at) else { return .None }
+    let pane = own.placed()[place].control.pane()
+    if stack.above(.Window, pane) { return .None }
+    own.second_button(shown, .Some(at), true, 3)
+    .Some(own.placed()[place].control.key())
+}
+
+/// The keyboard, as M23 leads it through M19's `Focus`.
+priv fn keys_example(mut own: ControlsView, given: ControlsGiven, stack: map.windows.land_combat.host.Stack, art: map.gui.sprites.Art, key: str) -> Vec<map.windows.land_combat.host.Stop> {
+    let placed: Vec<map.windows.land_combat.host.PlacedStop> = []
+    own.stops(art, mut placed)
+    let stops = map.windows.land_combat.host.focus_order(placed, [], stack)
+    for stop in mut stops { if stop.target is .Control(name) && Control.of_key(name) is .Some(control) { stop.held = own.held(control) } }
+    if Control.of_key(key) is .Some(control) { let _ = own.press(given, control, false) }
+    if own.is_typing() {
+        own.type_text("Kiel", 1.0)
+        own.edit(.Backspace, 1.0)
+        own.focus_field(false, 1.0)
+    }
+    if KeyChord.parse("Ctrl+F") is .Some(chord) && own.key(chord) { own.close(.Find) }
+    stops
+}
+
+/// The search and the report.
+priv fn search_example(mut own: ControlsView, given: ControlsGiven, move index: SearchIndex, viewer: u32) -> Vec<str> {
+    if own.wants_names(index.at, viewer) { own.offer_names(move index) }
+    own.show_province(.Some(11))
+    own.show_battle(.Some(SoughtBattle { province: 11, battle: 7, is_naval: false }))
+    let lines = own.warnings()
+    if own.is_going() || own.is_reading() || own.is_active() || own.is_open(.Modes) || own.ping() is .Some(_) { lines.push(own.mode_line(given)) }
+    if own.sounds().is_empty() && own.hovers().is_empty() { lines.push("quiet") }
+    lines
+}
+
+/// The question before an order to attached wings.
+priv fn question_example(mut question: Confirmation, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    question.ask("Attached wings", "They leave their army.")
+    if question.present(now, mut walk) { question.paint(5, art, mut batch) }
+    let is_yes = false
+    for click in question.clicks().to_vec() {
+        if click.control is .Accept { is_yes = true }
+        if !(click.control is .Window) { question.close() }
+    }
+    if question.is_open() && KeyChord.parse("escape") is .Some(chord) { let _ = question.key(chord) }
+    is_yes || question.is_holding() || question.is_active() || question.contains([10.0, 20.0]) || !question.sounds().is_empty() || !question.hovers().is_empty() || !question.warnings().is_empty()
+}
+
+/// What the files say, asked once.
+priv fn still_example(world: map.world.World, modes: map.modes.Modes, frame: record.derive.Frame) -> u64 fails { content.Refused } {
+    let count = slot_modes(modes, ["supply", "raids"]).len() + mode_choices(world, modes, .Full, .None).len() + shortcuts(world.basis().interface, .Some(0x20)).len()
+    let slots = configurable_slots(modes)
+    if viewing_capital(frame, 3)? is .Some(_) { count += slots[1] - slots[0] }
+    let toggles = Toggles { fog: .Some(true), ..Toggles.default() }
+    if Toggle.named("button_fog") is .Some(toggle) && toggles.get(toggle) == .Some(true) && toggle.name() == "button_fog" { count += 1 }
+    count
+}
+
+/// The pictures of the interface, as M12 asks for them at the load and M23 after the first picture.
+priv fn pictures_example(world: map.world.World) -> map.gui.sprites.Wanted {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    want_sprites(world.basis(), mut wanted)
+    want_later(world.basis(), mut wanted)
+    wanted
+}
+
+test "the bar has a slot for each of its modes, and no mode twice" {
+    assert DEFAULT_SLOTS.len() == 11
+    for at in 0..DEFAULT_SLOTS.len() { for other in 0..at { assert DEFAULT_SLOTS[at] != DEFAULT_SLOTS[other] } }
+}
+
+test "the controls of the map are led like this" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        if has_a_world() {
+            let (own, walk, batch, stack) = (ControlsView.new(), map.gui.files.Walk.new(), map.gui.sprites.Batch.new(), map.windows.land_combat.host.Stack.new())
+            stack.settle({ pane => own.is_open(pane) })
+            let nowhere = MapPointer { at: .None, presses: [], is_held: false, keys: HeldKeys { ctrl: false, alt: false, shift: false }, notches: 0 }
+            let (sprites, acts) = picture_example(mut own, sys.missing(), nowhere, sys.missing(), mut walk, sys.missing(), mut batch)
+            assert sprites > 0 && acts.is_empty()
+            assert under_example(mut own, stack, sys.missing(), [10.0, 20.0]) == .None
+            assert !keys_example(mut own, sys.missing(), stack, sys.missing(), "slot:2").is_empty()
+            assert search_example(mut own, sys.missing(), sys.missing(), 3).len() > 0
+            let question = Confirmation.new()
+            assert question_example(mut question, sys.missing(), mut walk, sys.missing(), mut batch)
+            assert still_example(sys.missing(), sys.missing(), record.derive.Frame.empty(0))? > 20
+            let _ = pictures_example(sys.missing())
+            assert record.derive.gathered(SEARCH_READS).len() + record.derive.gathered(CAPITAL_READS).len() == 4
+        }
+    }
+}
