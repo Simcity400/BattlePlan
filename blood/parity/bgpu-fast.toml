@@ -9,7 +9,7 @@ the wgpu crate by X1's comparison. The Rust app keeps nothing, so kept lists hav
 how = """
 `x1-oracle times` and `z5 times` on the viewer's captured frames, in turn, 3 rounds of 150 pictures each: thousand cycles of the thread for
 one picture, the driver's share included, the middle of the rounds with the smallest and the largest. A busy computer. gate, front and
-empty with the RTX 5090 and Vulkan were timed again with the library of this state, 5 rounds of 100 pictures; the other rows are from the
+empty with the RTX 5090 and Vulkan were timed again with the library of e608a002d7, 5 rounds of 100 pictures; the other rows are from the
 states before. "Before" is the library
 of 16c2f29ea2. "Kept" is the frame in 7 lists that are sent again, "moved" has a copy of 64 KiB in front, as every picture of the app does.
 gate is the map from afar (117 draws), front is over the front (225), near is near the ground (1,492; not on the AMD chip, which it hung before),
@@ -21,7 +21,14 @@ Front, recorded anew with Vulkan, was slower than Rust in three rounds in betwee
 (ours 1612, Rust 2205) nor in any of the last five.
 The empty frame recorded anew came out slower than Rust in all three sets while kept lists ran in the same program: ours 288, 387 and 302,
 Rust 261, 197 and 158. Alone, 12 rounds of 300 pictures, it is not: ours 151 [116, 280], before 156 [116, 297], Rust 171 [113, 299]. Why it
-costs more beside kept lists is not known."""
+costs more beside kept lists is not known.
+Since then a lent command buffer goes when it is released. Timed once with that library, 3 rounds, for the most part while the game ran and
+others drew, so with a wide spread. Vulkan, gate: Rust 1587 [1554, 1679], new 999 [975, 1013], kept 152 [133, 164], moved 286 [272, 328].
+Front: Rust 2272 [2146, 2308], new 1330 [1323, 1769], kept 371 [201, 629], moved 859 [785, 1269]. Near: Rust 10870 [8361, 12933], new
+5938 [4673, 6128], kept 511 [216, 577], moved 978 [377, 1072]. D3D 12, gate: Rust 4601 [3232, 5342], new 1160 [938, 1383], kept
+248 [153, 802], moved 530 [478, 1538]. Near: Rust 12414 [12249, 13437], new 3677 [3568, 4287], kept 335 [278, 664], moved 550 [495, 1083].
+Whether the repair costs anything, the library before and this one in turn, 4 rounds, Vulkan, kept: gate 169 [165, 178] and now 173 [166, 183],
+near 201 [179, 414] and now 190 [166, 194]. Nothing that can be seen."""
 rows = [
     "RTX 5090, Vulkan        gate                    front                   near                    empty",
     "Rust                    1601 [1558, 1610]       2179 [2158, 2306]       11500 [8546, 12072]     158 [142, 239]",
