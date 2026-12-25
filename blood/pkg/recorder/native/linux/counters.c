@@ -9,7 +9,7 @@
 
 uint64_t recorder_counter(void) {
     struct timespec now;
-    return clock_gettime(CLOCK_MONOTONIC, &now) ? 0 : (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+    return clock_gettime(CLOCK_MONOTONIC, &now) ? 0 : (uint64_t)now.tv_sec * 10000000u + (uint64_t)now.tv_nsec / 100u;
 }
 
 uint32_t recorder_processors(uint64_t *times) {
@@ -32,7 +32,7 @@ static uint32_t handle_ends(void (*handler)(int)) {
     struct sigaction on = {.sa_handler = handler, .sa_flags = SA_RESTART};
     sigemptyset(&on.sa_mask);
     for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) if (sigaction(ends[i], &on, NULL)) return (uint32_t)errno;
-    return 0;
+    return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? (uint32_t)errno : 0;
 }
 
 uint32_t recorder_listen(void) { return handle_ends(asks); }

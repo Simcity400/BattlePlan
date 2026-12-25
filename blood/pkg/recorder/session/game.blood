@@ -146,10 +146,10 @@ fn Probe.is_campaign_shown(probe: Probe) -> bool needs { Looking } {
         let .Some(clock) = engine.world.GameState.read_clock() else { return false }
         let found: Option<u64> = (try engine.air.CommandInputs.in_game_idler()).ok() ?? .None
         let .Some(idler) = found else { return false }
-        !(std.os.target() is .Linux) || is_whole(clock.game_state, idler)
+        !(std.os.target() is .Linux) || (clock.play_session_started_at > 0 && is_whole(clock.game_state, idler))
     }
 }
-/// Whether a campaign has finished loading: the pause can be read, somebody plays, and the picture of the weather isn't being drawn anew. Before
+/// Whether a campaign whose session has begun has finished loading: the pause can be read, somebody plays, and the picture of the weather isn't being drawn anew. Before
 /// that its first hour is that of a half-loaded world. A picture that can't be read for another reason keeps nobody waiting.
 fn is_whole(game_state: u64, idler: u64) -> bool needs { engine.memory.Game } {
     if (try engine.air.CommandInputs.idler_paused(idler)).is_err() { return false }

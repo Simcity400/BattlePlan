@@ -27,6 +27,20 @@ test "a session's number is another one after the computer was started anew" {
     for start in 0u64..64 { assert number_of("0b5d", start) >> 63 == 0 }
 }
 
+/// A recording divides the collector's stamps by this frequency.
+test "the computer's counter runs as fast as a session says" {
+    provide { std.sys.Host, Native } {
+        let frequency = counter_frequency()?
+        if std.os.target() is .Linux { assert frequency == 10_000_000 }
+        let before = std.sys.Clock.now()
+        let start = performance_counter()
+        std.sys.Clock.sleep(std.time.millis(50))
+        let counted = counter_seconds(start, frequency) ?? 0.0
+        let passed = (std.sys.Clock.now() - before).to_f64() / 1e9
+        assert counted > 0.04 && counted <= passed + 0.001
+    }
+}
+
 test "a session in the native game is over when its event is there" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("over")?
