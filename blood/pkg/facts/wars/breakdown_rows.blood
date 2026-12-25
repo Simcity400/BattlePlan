@@ -292,7 +292,7 @@ priv fn BreakdownEntry.push_part(entry: BreakdownEntry, row: PartRow, now: [Coun
         answer.ids.push(.Nothing)
     }
     answer.ids.push(.Number(row.naming))
-    if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), if row.doubt.is_empty() { .None } else { .Some((.Partial, row.doubt)) }, "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
+    if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), if row.doubt.is_empty() { .None } else { .Some((.Partial, row.doubt.clone())) }, "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
     let last: Option<i32> = if row.kind == KIND_WHOLE { gone_at(now[row.owner.to_u64()]) } else if row.kind == KIND_ENEMY && row.enemy != NOBODY { gone_at(now[row.enemy.to_u64()]) } else { row.last }
     answer.push(PARTS_LAST_HOUR, if last is .Some(when) { .Known(when.to_i64()) } else { .Nothing })
 }

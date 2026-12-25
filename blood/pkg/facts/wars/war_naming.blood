@@ -56,11 +56,11 @@ priv fn WarOperands.nothing() -> WarOperands {
 /// What the texts of the operands take, beside the operands themselves.
 fn WarOperands.memory(of: WarOperands) -> u64 {
     let bytes = of.failed.cap() + of.prefix.cap() + of.instigator_tag.cap() + of.defender_tag.cap() + of.allied.cap() + facts.sweep.texts_bytes(of.allied_why) + of.goal_country_tag.cap()
-    for text in [of.goal, of.state_custom, of.state_owner] { bytes += text_bytes(text) }
-    for looks in [of.goal_looks, of.instigator_looks, of.defender_looks] {
-        bytes += facts.sweep.list_bytes(looks)
-        for look in looks { bytes += look.tag.cap() + look.name_tag.cap() + look.cosmetic_tag.cap() + look.leader_ideology.cap() + text_bytes(look.ruling_group) + text_bytes(look.autonomy) }
-    }
+    bytes + text_bytes(of.goal) + text_bytes(of.state_custom) + text_bytes(of.state_owner) + looks_bytes(of.goal_looks) + looks_bytes(of.instigator_looks) + looks_bytes(of.defender_looks)
+}
+priv fn looks_bytes(looks: Vec<FoundLook>) -> u64 {
+    let bytes = facts.sweep.list_bytes(looks)
+    for look in looks { bytes += look.tag.cap() + look.name_tag.cap() + look.cosmetic_tag.cap() + look.leader_ideology.cap() + text_bytes(look.ruling_group) + text_bytes(look.autonomy) }
     bytes
 }
 priv fn text_bytes(text: Option<Vec<u8>>) -> u64 { if text is .Some(own) { own.cap() } else { 0 } }

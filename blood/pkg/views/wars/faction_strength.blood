@@ -64,7 +64,8 @@ priv fn strengths(answer: facts.kit.Answer, chosen: [str]) -> Vec<(u64, value.Va
 }
 fn strength_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let shown = strengths(work.answer(2)?, options.rows(FACTIONS))
-    let named = named_factions(on, options, [own.0 for own in shown], mut work)?
+    let numbers: Vec<u64> = [own.0 for own in shown]
+    let named = named_factions(on, options, numbers, mut work)?
     let called = chosen_strength(options).called()
     let rows: Vec<widget.bars.BarRow> = []
     for at in 0..shown.len() { rows.push(widget.bars.BarRow { key: value.RowKey.of("${shown[at].0}"), name: named[at].name.clone(), paint: .Some(faction_paint(shown[at].0)), art: named[at].flag.clone(), figure: .Some(shown[at].1.clone()) }) }
