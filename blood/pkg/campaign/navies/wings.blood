@@ -193,8 +193,8 @@ priv fn Hangar.launch(mut hangar: Hangar, on: campaign.open.Campaign, held: Held
     for plane in crew.planes {
         let part = plane.1 * naval.setup.SCALE / all
         let at = hangar.plane_of(on, held, own, plane.0, is_sent, mut notes)
-        let worked = hangar.planes[at].worked
         let seen = hangar.seen_of(held, arrives, plane.0)
+        let worked = hangar.planes[at].worked
         for (name, amount) in hangar.planes[at].unhelped.entries_cloned() { add_to(mut unhelped, name, amount * part / naval.setup.SCALE) }
         for stat in 0u64..9 {
             // A fighter's stats are those that the recording saw; planes that strike do so with what the files give them for it.
