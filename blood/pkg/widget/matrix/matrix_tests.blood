@@ -229,3 +229,22 @@ test "a row is held after as many pixels at every zoom" {
         } }
     }
 }
+test "a row that is gone while it is held leaves the others where they are shown" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(countries(4))
+        page.show(kit)
+        let at = draw.marks.Point { x: 0.0, y: 0.0 }
+        if page.laid is .Some(l) { if row_box(l, "c3") is .Some(rect) {
+            at = draw.marks.Point { x: rect.x0 + 5.0, y: rect.y0 + 5.0 }
+            let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at, over: .Some(widget.core.Over { key: named_place(0, "c3"), rect, local: at }), button: .Primary })
+            let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at: draw.marks.Point { x: at.x, y: at.y + 60.0 }, over: .None })
+        } }
+        page.own.now = countries(3)
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        let asked: Vec<widget.family.Intent> = []
+        if page.laid is .Some(l) { asked = obey_matrix(mut page.w, mut page.state, page.own, l, .Release { at, over: .None, button: .Primary }) }
+        assert asked.len() == 1 && page.state.order == .Some(["c0", "c1", "c2"]) && page.state.drag is .None
+    }
+}

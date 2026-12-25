@@ -224,3 +224,17 @@ test "the names of categories that the legend has no room for are said anew when
         assert page.w.kept.sheet.spoken().any({ node => node.said.name.contains("Another") })
     }
 }
+test "a lane that is put down twice before anything is drawn stands where both have led" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(some_lanes(4))
+        page.show(kit)
+        for lane in [0u64, 1] {
+            let at = page.grab(lane)
+            let to = draw.marks.Point { x: at.x, y: at.y + 300.0 }
+            page.tell(.Move { at: to, over: .None })
+            page.tell(.Release { at: to, over: .None, button: .Primary })
+        }
+        assert page.state.order == .Some(["l2", "l3", "l0", "l1"])
+    }
+}

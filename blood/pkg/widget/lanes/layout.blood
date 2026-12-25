@@ -82,8 +82,7 @@ priv struct AxisWord { x: f32, line: draw.text.Line }
 /// opened lane, out of which what is below it grows.
 priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<draw.marks.Rect>, shift: f32, clip: draw.marks.Rect }
 
-/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `base`: the lanes without the one that is
-/// held in another place. `rooms`: what the dates on chips need. `frame`: a stamp of all but the list and the pointer, and
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rooms`: what the dates on chips need. `frame`: a stamp of all but the list and the pointer, and
 /// `whole_legend` the legend before what is seen came first in it. `rules`: how far a click may go, in the look of this layout.
 pub struct Layout {
     priv work: Work
@@ -95,7 +94,6 @@ pub struct Layout {
     priv window: f32
     priv tops: Vec<(f32, f32)>
     priv starts: Vec<f32>
-    priv base: Vec<u64>
     priv order: Vec<u64>
     priv legend: widget.heat.Legend
     priv keys: widget.heat.LegendPlaced
@@ -583,7 +581,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     let bridges = bridges_of(own, g, cx)
     old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
     let l = Layout {
-        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, base, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
+        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
         playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
     }
     lay_hour(own, state, mut l, cx)

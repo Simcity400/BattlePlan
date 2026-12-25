@@ -70,8 +70,10 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: 
         .Release { .. } => {
             state.drag = .None
             if is_held(before) {
-                let order = l.base.clone()
-                let _ = put_held(mut order, own, before, l.geo, scrolled_to(own, l.base, l.geo, w.list.scroll.at()))
+                // The order of now, which is not the one that is drawn if a lane was already put down since.
+                let order = shown_order(own, before)
+                let scroll = scrolled_to(own, order, l.geo, w.list.scroll.at())
+                let _ = put_held(mut order, own, before, l.geo, scroll)
                 let keys = [own.lanes[i].key.text.clone() for i in order]
                 asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
                 state.order = .Some(keys)
