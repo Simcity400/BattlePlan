@@ -761,7 +761,7 @@ priv fn Library.picture(mut library: Library, mut batch: Batch, from_: From, fol
     if !file.is_empty() {
         match content.layers.textures.locate_texture(from_.layers, std.bytes.of_str(source.path))? {
             .Ok(found) => source.is_visual = from_.layers.is_overlay_layer(found.1)
-            .Err(refused) => fail content.Failure.invalid("${source.path}: ${refused.why()}")
+            .Err(refused) => fail no_picture(source.path, refused)
         }
         if source.is_visual { batch.is_visual = true }
     }

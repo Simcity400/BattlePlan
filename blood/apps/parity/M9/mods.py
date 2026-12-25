@@ -1,6 +1,6 @@
 """Visual mods over the plain game that spoil models or change them. `spoilt` breaks files, so that both sides have to fall back to the
-recording's own; `odd` is sound but unlike the game's: meshes and movements of other entities, and levels of detail, which none of the
-game's models has."""
+recording's own; `odd` is sound but unlike the game's: meshes and movements of other entities, levels of detail, which none of the
+game's models has, and things around the map that go after a time and of which only some are shown, which no file of ours asks for."""
 import os
 from pathlib import Path
 import shutil
@@ -73,6 +73,7 @@ def make(work, stacks, game, name):
             put(path, levelled(read(path), serial))
         for path in moves[::9]:
             put(path, read(moves[(moves.index(path) + 5) % len(moves)]))
+        put("map/ambient_object.txt", read("map/ambient_object.txt").replace(b'type="ambient_water_entity"', b'type="ambient_water_entity"\n\ttime_duration=6.0\n\tmax_visible=2', 1))
     shutil.copytree(stacks / "vanilla", user)
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/look.mod").write_text(f'name="a look"\npath="{"" if os.name == "nt" else "Z:"}{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
