@@ -1,0 +1,108 @@
+/// Every change of a column's cells in the order of the hours, from epoch to epoch.
+namespace parity_t1_made
+
+@derive(Copy)
+struct Change {
+    hour: i32
+    row: u32
+    state: record.file.State
+    /// A number, or the reason of a missing cell.
+    number: i64
+    /// Where bytes lie in `Column.heap`.
+    from: u64
+    to: u64
+}
+
+/// No cell yet.
+const NOTHING: u64 = std.u64.MAX
+
+struct Column {
+    field: record.file.Field
+    kind: record.file.ColumnKind
+    changes: Vec<Change>
+    heap: Vec<u8>
+    /// The next change that is to be told.
+    next: u64
+    /// The last change of each row that was told.
+    now: Vec<u64>
+}
+
+/// Collects an epoch. The cells it opens with are news only when no epoch leads up to it.
+priv struct Collector {
+    column: Column
+    is_news: bool
+}
+
+priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let from = collector.column.heap.len()
+    collector.column.heap.push_bytes(bytes)
+    collector.column.changes.push(Change { hour, row: row.to_u32(), state, number, from, to: from + bytes.len() })
+}
+
+impl record.file.Watcher for Collector {
+    fn hears(watcher: Collector) -> bool { let _ = watcher.is_news; true }
+    fn opened(mut watcher: Collector, plane: record.file.Plane, hour: i32) {
+        if !watcher.is_news { return }
+        for row in 0..plane.len() {
+            let state = plane.state(row)
+            if state == .Absent { continue }
+            let bytes: [u8] = if state == .Value && plane.kind == .Bytes { plane.bytes(row) } else { [] }
+            watcher.push(row, hour, state, if state.carries() && !(state == .Value && plane.kind == .Bytes) { plane.numbers[row] } else { 0 }, bytes)
+        }
+    }
+    fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) { watcher.push(row, hour, .Value, number, []) }
+    fn bytes(mut watcher: Collector, row: u64, hour: i32, value: [u8]) { watcher.push(row, hour, .Value, 0, value) }
+    fn emptied(mut watcher: Collector, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.push(row, hour, state, reason, []) }
+}
+
+/// All epochs of a column in order.
+priv fn epochs_of(container: record.file.Container, column: record.file.ColumnDirectory, first: i32, through: i32, mut unpacker: record.file.Unpacker) -> Vec<record.file.EpochPlace> needs { record.file.Reading } fails { record.file.Refused } {
+    let places: Vec<record.file.EpochPlace> = []
+    for year in 0..record.file.year_of(first, std.num.max(first, through)) + 1 {
+        let list = container.epochs_of_year(column, first, year, mut unpacker)?
+        for entry in list.entries { places.push(record.file.EpochPlace { entry, parts: list.parts_of(entry).to_vec() }) }
+    }
+    places.sort_by_key { place => place.entry.first }
+    places
+}
+
+fn Column.read(container: record.file.Container, column: record.file.ColumnDirectory, first: i32, through: i32, mut unpacker: record.file.Unpacker) -> Column needs { record.file.Reading } fails { record.file.Refused } {
+    let collector = Collector { column: Column { field: column.field, kind: column.kind, changes: [], heap: [], next: 0, now: [] }, is_news: true }
+    let ended: Option<i32> = .None
+    for place in epochs_of(container, column, first, through, mut unpacker)? {
+        // One epoch opens in the hour in which the one before it closed.
+        collector.is_news = ended != .Some(place.entry.first)
+        ended = .Some(place.entry.last)
+        let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+        let _ = sections.watch(place.entry, place.parts, place.entry.last, record.file.Chunks.for_rows(place.entry.keys.to_u64()), mut collector)?
+    }
+    let Collector { column: held, .. } = move collector
+    held.changes.sort_by { a, b => a.hour.cmp(b.hour).then(a.row.cmp(b.row)) }
+    held
+}
+
+/// The hour of the first cell, or nothing when there is none.
+fn Column.first_hour(column: Column) -> Option<i32> { if column.changes.is_empty() { .None } else { .Some(column.changes[0].hour) } }
+
+/// The next change when it belongs to this hour.
+fn Column.take(mut column: Column, hour: i32) -> Option<Change> {
+    if column.next == column.changes.len() || column.changes[column.next].hour != hour { return .None }
+    let change = column.changes[column.next]
+    while column.now.len() <= change.row.to_u64() { column.now.push(NOTHING) }
+    column.now[change.row.to_u64()] = column.next
+    column.next += 1
+    .Some(change)
+}
+
+/// The cell of a row as it is after what was told.
+fn Column.cell(column: Column, row: u32) -> record.write.Cell from { column } {
+    let at = if row.to_u64() < column.now.len() { column.now[row.to_u64()] } else { NOTHING }
+    if at == NOTHING { return .Absent }
+    let change = column.changes[at]
+    match change.state {
+        .Value => if column.kind == .Bytes { .Bytes(column.heap[change.from..change.to]) } else { .Number(change.number) }
+        .Missing => .Missing(change.number.to_u32())
+        .Unrecorded => .Unrecorded
+        .Absent => .Absent
+    }
+}
