@@ -1,0 +1,68 @@
+/// What the live map decides without a card and without a recording.
+namespace map.input
+
+test "a choice of the app becomes what the layers are asked for" {
+    let options = settings.map.ViewerOptions.new()
+    assert country_of(options) == .Recorded && mode_of(.None, .Full) == .Stock(.Default) && mode_of(.Some("strategic_air"), .Full) == .Stock(.StrategicAir)
+    options.country = .Some("ENG")
+    assert country_of(options) == .Tag("ENG")
+    options.country_slot = .Some(3)
+    assert country_of(options) == .Slot { slot: 3, tag: "ENG" }
+    // A mode that this recording can't show is the plain map.
+    assert mode_of(.Some("supply"), .Full) == .Stock(.Default)
+}
+
+test "why the size of the interface is taken as 1" {
+    let (scale, why) = game_scale(.Err("no settings"), .Err("no screens"))
+    assert scale == 1.0f32 && why == .Some("Map UI scale: the game's display settings are unavailable (no settings); drawing the map interface at 1.0.")
+}
+
+test "keys belong to buttons of the map" {
+    assert action_of(.All) == .Some(.AllModes) && action_of(.FindView) == .Some(.Find) && action_of(.Slot(0)) == .Some(.Slot(1)) && action_of(.Toggle(.Radar)) == .Some(.Radar) && action_of(.Window) is .None
+}
+
+test "the clock of water stands while nothing may move by itself" {
+    let clock = AmbientClock {}
+    assert clock.turn(5.0, false) == 5.0f32 && clock.turn(6.5, false) == 6.5f32
+    assert clock.turn(7.0, true) == 6.5f32 && clock.turn(9.0, true) == 6.5f32 && clock.turn(9.5, false) == 6.5f32 && clock.turn(10.0, false) == 7.0f32
+}
+
+test "a job that was not begun comes back for the next round, in the order in which it was put in" {
+    let queue = MapQueue.new()
+    queue.put(MapJob { lane: .Making, ticket: 3, what: .Cursors })
+    queue.put(MapJob { lane: .Telling, ticket: 2, what: .Cursors })
+    queue.end()
+    queue.put(MapJob { lane: .Scripts, ticket: 1, what: .Cursors })
+    assert queue.is_idle()
+    let left = queue.close()
+    assert [job.ticket for job in left] == [1u64, 2, 3]
+}
+
+test "a card stands in the hours that it was read for, and another thing under the pointer has none yet" {
+    let card = CardHeld {}
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [1.0f32, 2.0f32, 3.0f32, 4.0f32] }
+    let still = map.windows.land_combat.host.StillStamp { parts: 2, art: 5 }
+    card.follow(under, at, still)
+    assert card.wanted.len() == 1 && !card.is_whole && card.title.is_empty() && card.rect is .Some(_)
+    card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: 9, still }]
+    card.wanted.clear()
+    card.follow(under, at, still)
+    assert card.wanted.is_empty()
+    card.take(8, CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.EVER })
+    assert card.made.is_empty()
+    card.take(9, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 90, until: 110 } })
+    card.follow(under, at, still)
+    assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
+    // When pictures have come that its text may lack, and in an hour that it does not stand for, it is shown meanwhile and asked for anew.
+    card.follow(under, at, map.windows.land_combat.host.StillStamp { parts: 2, art: 6 })
+    assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    card.follow(under, record.file.RunHour { run: 1, hour: 110 }, still)
+    assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    card.show_nothing()
+    assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
+}
+
+test "an hour that is not there says why" {
+    assert why_no_hour(.Outside { first: 3, last: 9 }) == "The recording holds the hours 3 to 9." && why_no_hour(.Beyond { through: 5 }) == "The recording has come as far as hour 5."
+}

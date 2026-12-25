@@ -1,0 +1,143 @@
+/// Flying as a whole: a plane of the game, or a camera without a body while there is none (Rust: crates/viewer/src/app/fly.rs).
+namespace map.input.steer
+
+/// The plane that was chosen. `model`: its place in the library, once it is there. `is_coming`: it is still being read, so whoever flies already sits in it.
+@derive(Copy)
+pub struct Plane { pub frame: Airframe = NO_AIRFRAME, pub model: Option<u32> = .None, pub is_coming: bool = false, pub played: map.models.Progress = .Unknown }
+
+/// How a flight is begun and seen. `from_map`: the camera that it comes from, `at`: where it was let begin.
+@derive(Copy)
+pub struct FlyingGiven { pub from_map: map.base.Camera, pub at: Option<[f32; 2]>, pub on: Footing, pub plane: Plane, pub wheel: f32 }
+
+pub struct Flying {
+    /// None, or one of the two.
+    pub free: Vec<Walker> = []
+    pub flight: Vec<Flight> = []
+    /// Kept for the next flight.
+    free_speed: Option<f32> = .None
+    view_: FlightView = .Chase
+    /// Where the camera of the flight was last, and the one of whoever walked before.
+    last_eye: Option<EyePose> = .None
+    came_from: Option<EyePose> = .None
+    /// How large the plane is for the camera: it goes there when the model comes.
+    size: f32 = 1.0f32
+    /// The plane as it is in this picture.
+    pub shown: Option<map.models.Instance> = .None
+    footprints: Footprints = Footprints {}
+}
+
+/// Over which place it is.
+pub fn Flying.above(own: Flying) -> Option<[f32; 2]> {
+    if !own.free.is_empty() { return .Some([own.free[0].feet[0], own.free[0].feet[2]]) }
+    if own.flight.is_empty() { .None } else { .Some([own.flight[0].position[0], own.flight[0].position[2]]) }
+}
+/// Another camera is used. `came_from`: where somebody stood who walked before he flies.
+pub fn Flying.leave(mut own: Flying, came_from: Option<EyePose>) {
+    own.free.clear()
+    own.flight.clear()
+    own.last_eye = .None
+    own.shown = .None
+    own.came_from = came_from
+}
+/// Whether something moves by itself.
+pub fn Flying.moves(own: Flying) -> bool { !own.flight.is_empty() }
+
+/// One picture on.
+pub fn Flying.step(mut own: Flying, by: Steering, keys: settings.keys.Keymap, given: FlyingGiven) -> map.base.Camera needs { sys.maths.C } {
+    if given.plane.model is .Some(_) || given.plane.is_coming { own.fly_plane(by, keys, given) } else { own.fly_free(by, keys, given) }
+}
+priv fn Flying.fly_free(mut own: Flying, by: Steering, keys: settings.keys.Keymap, given: FlyingGiven) -> map.base.Camera needs { sys.maths.C } {
+    own.shown = .None
+    let on = given.on
+    if own.free.is_empty() {
+        let begun = own.first_eye(given)
+        let usual = default_free_speed(begun.at[1], on.floor(begun.at[0], begun.at[2]), on.ceiling)
+        own.free.push(Walker.free_camera(begun.at, begun.yaw, begun.pitch, usual, own.free_speed ?? usual, on))
+        own.flight.clear()
+    }
+    let free = own.free[0]
+    free.update(by, keys, given.wheel, FALLBACK_FIGURE, on)
+    own.free[0] = free
+    own.free_speed = .Some(free.scale)
+    free.camera(given.from_map, FALLBACK_FIGURE, on)
+}
+/// Where the free camera begins: where the flight was that it takes over from, where somebody stood, or above the place that was chosen.
+priv fn Flying.first_eye(mut own: Flying, given: FlyingGiven) -> EyePose needs { sys.maths.C } {
+    if !own.flight.is_empty() {
+        let last = own.last_eye
+        own.last_eye = .None
+        return last ?? EyePose { at: own.flight[0].position, yaw: own.flight[0].yaw, pitch: 0.0f32 }
+    }
+    let before = own.came_from
+    own.came_from = .None
+    if before is .Some(eye) { return eye }
+    let flight = Flight.begun(given.from_map, given.at, given.on, NO_AIRFRAME)
+    EyePose { at: flight.position, yaw: flight.yaw, pitch: VIEW_PITCH_START }
+}
+priv fn Flying.fly_plane(mut own: Flying, by: Steering, keys: settings.keys.Keymap, given: FlyingGiven) -> map.base.Camera needs { sys.maths.C } {
+    let plane = given.plane.frame
+    if own.flight.is_empty() { own.size = plane.size } else { own.size = sized(own.size, plane.size, by.passed) }
+    if own.flight.is_empty() {
+        let flight = own.first_flight(given)
+        flight.view_ = own.view_
+        own.flight.push(flight)
+    }
+    let flight = own.flight[0]
+    flight.update(by, keys, given.on, plane, given.plane.played, mut own.footprints)
+    own.flight[0] = flight
+    own.view_ = flight.view_
+    let sight = flight.sight(given.from_map, given.on, plane, own.size)
+    own.last_eye = if sight.camera.free() is .Some(free) { .Some(EyePose { at: sight.camera.eye(), yaw: free.yaw, pitch: free.pitch }) } else { .None }
+    own.shown = if given.plane.model is .Some(_) { sight.plane } else { .None }
+    sight.camera
+}
+priv fn Flying.first_flight(mut own: Flying, given: FlyingGiven) -> Flight needs { sys.maths.C } {
+    let plane = given.plane.frame
+    if !own.free.is_empty() {
+        let free = own.free[0]
+        own.free.clear()
+        return Flight.taken_over(free.feet, free.yaw, given.on, plane)
+    }
+    let before = own.came_from
+    own.came_from = .None
+    if before is .Some(eye) { return Flight.taken_over(eye.at, eye.yaw, given.on, plane) }
+    Flight.begun(given.from_map, given.at, given.on, plane)
+}
+/// How large the plane counts for the camera now, on the way to its own size.
+priv fn sized(shown: f32, wanted: f32, passed: f32) -> f32 needs { sys.maths.C } { if (shown - wanted).abs() < 0.001f32 { wanted } else { shown + (wanted - shown) * (1.0f32 - sys.maths.C.exp(-9.0f32 * passed)) } }
+
+/// The number that tells its explosions apart (`map.models.Instance.identity`) goes up with each crash, so a new plane begins its movement anew.
+pub fn Flying.is_wrecked(own: Flying) -> bool {
+    if own.flight.is_empty() { return false }
+    own.flight[0].phase is .Wrecked { .. }
+}
+/// A sentence for the report. `name`: what the plane is called.
+pub fn Flying.line(own: Flying, name: Option<str>) -> Option<str> {
+    if !own.free.is_empty() {
+        let free = own.free[0]
+        return .Some("Flight: free camera at ${thousandths(free.feet)}, heading ${angle(free.yaw)}, pitch ${angle(free.pitch)} degrees, speed x${game.text.fixed(free.speed_factor().to_f64(), 2)}")
+    }
+    if own.flight.is_empty() { return .None }
+    let flight = own.flight[0]
+    let phase = match flight.phase {
+        .Flying => "Flying"
+        .Crashed { seconds, eye, is_gone } => "Crashed { seconds: ${debug(seconds)}, eye: [${debug(eye[0])}, ${debug(eye[1])}, ${debug(eye[2])}], exploded: $is_gone }"
+        .Wrecked { eye } => "Wrecked { eye: [${debug(eye[0])}, ${debug(eye[1])}, ${debug(eye[2])}] }"
+    }
+    .Some("Flight: ${name ?? "no aircraft"} at ${thousandths(flight.position)}, heading ${angle(flight.yaw)}, pitch ${angle(flight.pitch)}, bank ${angle(flight.roll)} degrees, ${game.text.fixed(flight.speed.to_f64(), 2)} units/s, ${if flight.view_ == .Chase { "Chase" } else { "Nose" }} view, $phase, ${flight.crashes} crashes")
+}
+priv fn debug(value: f32) -> str {
+    let out = ""
+    game.text.push_debug_f32(mut out, value)
+    out
+}
+priv fn angle(radians: f32) -> str { game.text.fixed(sys.maths.to_degrees(radians).to_f64(), 2) }
+priv fn thousandths(at: [f32; 3]) -> str { "${game.text.fixed(at[0].to_f64(), 3)},${game.text.fixed(at[1].to_f64(), 3)},${game.text.fixed(at[2].to_f64(), 3)}" }
+/// The same for whoever walks. `figure`: what is known of his model, in words.
+pub fn Walk.line(own: Walk, figure: str, height: f32) -> Option<str> {
+    if own.walker.is_empty() { return .None }
+    let walker = own.walker[0]
+    let gait = match walker.gait { .Ground => "Ground", .Flying => "Flying", .Falling => "Falling" }
+    let facing = game.text.fixed(sys.maths.to_degrees(walker.facing).to_f64(), 1)
+    .Some("Walk: $figure; ${if walker.view_ == .First { "First" } else { "Third" }} view, scale ${game.text.fixed(walker.scale.to_f64(), 4)}, $gait, feet ${thousandths(walker.feet)}, facing $facing degrees, ${if walker.walks(height) { "walking" } else { "standing" }}")
+}

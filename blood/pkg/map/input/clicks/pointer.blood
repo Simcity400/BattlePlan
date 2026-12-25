@@ -1,0 +1,80 @@
+/// Which of the game's pointers belongs over the map, and what the second button is let go on (Rust: crates/viewer/src/app/{selection_input, order_cursor, air_orders}.rs).
+namespace map.input.clicks
+
+/// What the pointer is over. `Unit`: figures of units; `is_ours`, `at_war`: whose they are, where that is known.
+@derive(Copy, Eq)
+pub enum PointedAt {
+    /// A window, an icon, or nothing of the map.
+    Interface
+    Unit { is_ours: bool, at_war: Option<bool>, is_fleet: bool }
+    /// The ground, with the pointer that `Moves.order_cursor` gives for the first selected unit, or the usual one.
+    Ground(map.units.MapCursor)
+}
+/// What is selected, as far as the pointer goes by it.
+@derive(Copy, Eq)
+pub enum PointedWith { Nothing, TaskForce, Other }
+
+/// `ping`: the next click puts a ping. `is_dragging`: a box is drawn, `is_pressed`: the button is down.
+@derive(Copy)
+pub struct PointerState {
+    pub at: PointedAt
+    pub with: PointedWith = .Nothing
+    pub ping: Option<map.units.MapCursor> = .None
+    pub has_wings: bool = false
+    pub is_dragging: bool = false
+    pub is_pressed: bool = false
+}
+pub fn PointerState.cursor(own: PointerState) -> map.units.MapCursor {
+    if own.at == .Interface { return .Normal }
+    if own.ping is .Some(ping) { return ping }
+    if own.has_wings { return .AssignAir }
+    if own.is_dragging { return .DragSelect }
+    if own.with == .Nothing || own.is_pressed { return .Normal }
+    match own.at {
+        .Interface => .Normal
+        .Ground(cursor) => cursor
+        .Unit { is_ours, at_war, is_fleet } => {
+            if is_ours || at_war is .None { return .Normal }
+            // Ships fight ships, and all others those on land.
+            if at_war == .Some(true) && is_fleet == (own.with == .TaskForce) { .AttackMove } else { .NoMove }
+        }
+    }
+}
+pub fn cursor_of(order: content.units.unit_path.selected.cursor.OrderCursor) -> map.units.MapCursor {
+    match order {
+        .NoMove => .NoMove
+        .FriendlyMove => .FriendlyMove
+        .AttackMove => .AttackMove
+        .MoveToEnemyProvince => .MoveToEnemyProvince
+        .AddUnits => .AddUnits
+        .ChainMove => .ChainMove
+        .ChainMoveNaval => .ChainMoveNaval
+    }
+}
+
+/// Where the second button went down or up over the map.
+@derive(Copy, Eq)
+pub enum SecondOn { Ground, Icon, AirBase { province: u32, kind: i32 } }
+/// The second button, from down to up. It counts for a base only where it goes up on the one it went down on.
+pub struct SecondButton { from: Option<SecondOn> = .None }
+/// `is_free`: no window lies there. The answer is where wings are sent, if the button went up.
+pub fn SecondButton.turn(mut own: SecondButton, is_down: bool, is_free: bool, on: SecondOn) -> Option<SecondOn> {
+    if is_down {
+        own.from = if is_free { .Some(on) } else { .None }
+        return .None
+    }
+    let begun = own.from
+    own.from = .None
+    let .Some(from) = begun else { return .None }
+    if !is_free { return .None }
+    if on == .Ground || (on is .AirBase { .. } && from == on) { .Some(on) } else { .None }
+}
+pub fn SecondButton.forget(mut own: SecondButton) { own.from = .None }
+/// The unit or the base that an icon stands for.
+pub fn SecondOn.of(hit: Option<MapHit>, hits: MapHits) -> SecondOn {
+    let .Some(own) = hit else { return .Ground }
+    if own is .Site(at) && hits.sea.sites[at.to_u64()].target is .AirBase { province, kind } { return .AirBase { province, kind: site_number(kind) } }
+    .Icon
+}
+/// The number that the recording gives to a kind of base.
+pub fn site_number(kind: map.base.SiteKind) -> i32 { match kind { .RocketSite => 1, .GunEmplacement => 2, _ => 0 } }

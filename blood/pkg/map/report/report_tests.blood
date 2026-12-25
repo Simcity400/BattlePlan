@@ -1,0 +1,63 @@
+/// The report as agents get it, and what is written over a map.
+namespace map.report
+
+test "a report as agents get it, key for key as the Rust app writes it" {
+    let layers: Vec<LayerTold> = [LayerTold { name: "political", is_ready: true, hour: .Some(60_000_000), refused: .None }, LayerTold { name: "supply", is_ready: false, hour: .None, refused: .Some("no hubs") }]
+    let report = MapReport {
+        shown: .Some((1, 60_000_000, false)), is_loaded: true, waiting: [], mode: "supply", mode_shown: .Some("default"), mode_line: "Map mode: Supply.", layers_hour: .Some(60_000_000), layers
+        province: .Some(ProvinceTold { id: 3838, owner: .Some(1), controller: .None, painted: .None }), counters: CountersTold { hour: .Some(60_000_000), land: 12, units: ["division 12, 13, ours"] }, warnings: ["no hour"]
+    }
+    let modes: Vec<settings.map.MapModeChoice> = [settings.map.MapModeChoice { token: "supply", label: "Supply", unavailable: .Some("not recorded") }]
+    let feedback = settings.map.ViewerFeedback { options: .None, modes, observed: .None, last_toggle: .None, toggles: 0, aircraft: .None }
+    let told = sys.json.text(report.json(feedback, .None, .Some("no layers"), { hour => sys.json.value("hour $hour") }))
+    assert told == r#"{"counters":{"hour":60000000,"land":12,"landCombats":0,"naval":0,"navalCombats":0,"questionMarked":0,"units":["division 12, 13, ours"],"unplaced":0},"layers":[{"hour":60000000,"name":"political","ready":true,"refused":null},{"hour":null,"name":"supply","ready":false,"refused":"no hubs"}],"layersHour":60000000,"layersRefused":"no layers","loaded":true,"mode":"supply","modeLine":"Map mode: Supply.","modeShown":"default","modes":[{"label":"Supply","token":"supply","unavailable":"not recorded"}],"province":{"controller":null,"id":3838,"owner":1,"painted":null},"refused":null,"shown":{"branch":1,"hour":"hour 60000000","stale":false},"side":[],"waiting":[],"warnings":["no hour"]}"#
+}
+test "a text of the game without its colours" {
+    assert plain("\u{a7}YSupply\u{a7}! is low") == "Supply is low"
+    assert plain("nothing to take away") == "nothing to take away"
+}
+test "a row that is cut keeps so many letters and no blank before the dots" {
+    assert first_letters("Third Person", 6) == "Third…"
+    assert first_letters("Zug fährt", 6) == "Zug fä…"
+    assert first_letters("ab", 0) == "…" && first_letters("ab", 9) == "ab…"
+}
+
+priv fn a_card() -> map.view.HudCard {
+    let rows: Vec<map.view.HudRow> = [map.view.HudRow { keys: [.Cap("W"), .Cap("A")], label: "Move" }, map.view.HudRow { keys: [.Note("Wheel")], label: "Slower / Faster" }, map.view.HudRow { keys: [.Cap("Esc")], label: "Release Pointer" }]
+    map.view.HudCard { title: "Walk", subtitle: "· First Person", metric: .Some("Size ×1.0"), is_warning: false, rows }
+}
+priv fn paint_all(look: ui.controls.Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let area = draw.marks.Rect.of(0.0f32, 0.0f32, 1280.0f32, 720.0f32)
+    // Nothing to say draws nothing.
+    let s = ui.controls.Sketch.new(area)
+    assert paint_over(mut s, map.view.MapOver {}, area, 1.0f32, OverHeld {}, look, mut letters) == OverParts {} && s.shapes.is_empty()
+    // The cover comes last and hides the box that is dragged.
+    let _ = paint_over(mut s, map.view.MapOver { cover: .Some(.Loading), drag_box: .Some([10.0f32, 10.0f32, 90.0f32, 50.0f32]) }, area, 2.0f32, OverHeld {}, look, mut letters)
+    assert s.shapes.len() == 2 && s.shapes[0].1 is .Box(box) && box.rect == draw.marks.Rect.of(5.0f32, 5.0f32, 45.0f32, 25.0f32) && s.shapes[1].1 is .Box(cover) && cover.rect == area
+    // The card stands above the lower edge, in the middle, with two columns.
+    let hud = ui.controls.Sketch.new(area)
+    let _ = paint_over(mut hud, map.view.MapOver { hud: .Some(map.view.Hud { card: .Some(a_card()) }) }, area, 1.0f32, OverHeld {}, look, mut letters)
+    let c = look.c
+    let wide = 2.0f32 * (c.map_hud_card_key_column + c.map_hud_card_label_column) + c.map_hud_card_column_gap + 2.0f32 * c.map_hud_card_pad
+    assert hud.shapes[0].1 is .Box(card) && card.rect.y1 == 720.0f32 - c.map_hud_bottom && (card.rect.width() - wide).abs() < 0.01f32 && (card.rect.centre().x - 640.0f32).abs() < 0.01f32
+    // The list: closed it has its buttons, open it scrolls when it is long.
+    let warnings: Vec<str> = ["line $at" for at in 0u64..60]
+    let closed = map.view.Diagnostics { warnings: warnings.clone() }
+    let list = ui.controls.Sketch.new(area)
+    let shut = paint_over(mut list, map.view.MapOver { notices: .Some(map.view.Notices { diagnostics: .Some(closed) }) }, area, 1.0f32, OverHeld {}, look, mut letters)
+    assert shut.limits is .Some(_) && shut.copy is .Some(_) && shut.list is .None
+    let open = paint_over(mut list, map.view.MapOver { notices: .Some(map.view.Notices { diagnostics: .Some(map.view.Diagnostics { warnings, is_open: true }) }) }, area, 1.0f32, OverHeld { is_on_list: true }, look, mut letters)
+    assert open.list is .Some(seen) && open.most > 0.0f32 && (seen.height() - (720.0f32 * c.map_notice_height_ratio - c.map_notice_list_reserve)).abs() < 0.01f32
+    assert paint_banner(mut list, "gfx/interface/a.dds", 1280.0f32, look, mut letters) > 2.0f32 * c.map_export_banner_pad_y
+}
+test "cards, notices and covers lie where the Rust app has them" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
+        paint_all(ui.controls.Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0f32 }, mut letters)
+        letters.close()
+    }
+}

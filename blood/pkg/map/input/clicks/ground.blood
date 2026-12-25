@@ -1,0 +1,87 @@
+/// What a click on the ground opens and puts a line around (Rust: crates/viewer/src/app/{ground_click, observe}.rs).
+namespace map.input.clicks
+
+/// What the files say of a province. `area`: its strategic region, with all provinces of it. `is_sea`: whether one of these is sea, or why nobody knows.
+pub struct ProvinceFacts { pub kind: Option<content.map.ProvinceKind>, pub area: Option<u32> = .None, pub members: Vec<u32> = [], pub is_sea: Result<bool, str> = .Ok(false) }
+/// A walk over all regions: at a click, never in a frame.
+pub fn ProvinceFacts.of(basis: map.world.Basis, province: u32) -> ProvinceFacts {
+    let facts = ProvinceFacts { kind: kind_in(basis, province) }
+    // Of two regions that name a province the last one has it.
+    basis.regions.for_each { id, area => if area.provinces.contains(province) { facts.area = .Some(id) } }
+    let .Some(area) = facts.area else { return facts }
+    let .Some(own) = basis.regions.get_view(area) else { return facts }
+    facts.members = own.provinces.clone()
+    let kinds = [kind_in(basis, member) for member in own.provinces]
+    facts.is_sea = sea_among(area, kinds)
+    facts
+}
+priv fn kind_in(basis: map.world.Basis, province: u32) -> Option<content.map.ProvinceKind> { if basis.provinces.definitions.get_view(province) is .Some(own) { .Some(own.kind) } else { .None } }
+fn sea_among(area: u32, kinds: [Option<content.map.ProvinceKind>]) -> Result<bool, str> {
+    let is_known = true
+    for kind in kinds { if kind is .Some(own) { if own == .Sea { return .Ok(true) } } else { is_known = false } }
+    if is_known { .Ok(false) } else { .Err("strategic region $area holds a province with no class in the content") }
+}
+
+/// The provinces of a region or of a state, which get a line around them.
+@derive(Eq)
+pub struct Outline { pub provinces: Vec<u32>, pub is_state: bool }
+
+/// What becomes of the open window. `Close`: only one of a state or of a sea.
+@derive(Eq)
+pub enum GroundWindow { Keep, Open(map.reads.combat.Selection), Close, Refused(str) }
+fn window_for(mode: map.modes.MapMode, province: u32, has_state: bool, facts: ProvinceFacts) -> GroundWindow {
+    if mode.is(.StrategicAir) { return if facts.area is .Some(area) { .Open(.AirRegion(area)) } else { .Keep } }
+    if mode.is(.StrategicNavy) || facts.kind == .Some(.Sea) {
+        let .Some(area) = facts.area else { return .Keep }
+        return match facts.is_sea {
+            .Ok(is_sea) => if is_sea { .Open(.NavalRegion(area)) } else { .Close }
+            .Err(why) => .Refused(why.clone())
+        }
+    }
+    if facts.kind is .None { return .Refused("province $province has no class in the content") }
+    if facts.kind == .Some(.Land) && has_state { .Open(.State(province)) } else { .Close }
+}
+@derive(Copy, Eq)
+enum GroundLine { Nothing, Area, State }
+fn line_for(mode: map.modes.MapMode, has_state: bool, facts: ProvinceFacts) -> GroundLine {
+    if mode.is(.StrategicAir) || mode.is(.StrategicNavy) || facts.kind == .Some(.Sea) { return if facts.area is .Some(_) { .Area } else { .Nothing } }
+    if facts.kind == .Some(.Land) && has_state { .State } else { .Nothing }
+}
+
+fn state_of(frame: record.derive.Frame, province: u32) -> u32 fails { record.Invalid } {
+    let states = frame.column(.Provinces, "state")?
+    let .Some(at) = states.find(province.to_u64()) else { fail record.Invalid { why: "Provinces province $province is absent" } }
+    states.number(at).to_u32()
+}
+fn state_provinces(frame: record.derive.Frame, state: u32) -> Vec<u32> fails { record.Invalid } {
+    let states = frame.column(.Provinces, "state")?
+    [states.keys()[at].low.to_u32() for at in 0..states.len() if state != 0 && states.number(at) == state.to_i64()]
+}
+/// The slot of the country that holds a province.
+fn holder_of(frame: record.derive.Frame, province: u32) -> Option<u32> {
+    let holders = frame.column(.Provinces, "controller") catch { _ => return .None }
+    let links = record.derive.Links.read(frame) catch { _ => return .None }
+    links.slot(holders.number(holders.find(province.to_u64())?).to_u32())
+}
+
+/// Whom a click with Ctrl looks at the map as: the owner of the state, unless it is the country that looks already.
+fn owner_to_observe(frame: record.derive.Frame, mode: map.modes.MapMode, province: u32, kind: Option<content.map.ProvinceKind>, ours: u32) -> Option<(u32, str)> fails { record.Invalid } {
+    if mode.is(.StrategicAir) || mode.is(.StrategicNavy) || kind == .Some(.Sea) { return .None }
+    if kind is .None { fail record.Invalid { why: "province $province has no class in the content" } }
+    let state = state_of(frame, province) catch { record.Invalid { why } => fail record.Invalid { why: if why.starts_with("Provinces") { why } else { "Provinces: $why" } } }
+    if state == 0 { return .None }
+    let owners = frame.column(.States, "owner") catch { record.Invalid { why } => fail record.Invalid { why: "States: $why" } }
+    let .Some(at) = owners.find(state.to_u64()) else { fail record.Invalid { why: "States state $state is absent" } }
+    let owner = owners.number(at)
+    // The game keeps it as a number that can lie below nothing.
+    if owner <= 0 || owner > std.i32.MAX.to_i64() { return .None }
+    let links = record.derive.Links.read(frame) catch { record.Invalid { why } => fail record.Invalid { why: "CountryLinks: $why" } }
+    let .Some(slot) = links.slot(owner.to_u32()) else { fail record.Invalid { why: "CountryLinks holds no link $owner, state $state's owner" } }
+    if slot == ours { return .None }
+    let slots = frame.column(.Countries, "canonical_slot") catch { record.Invalid { why } => fail record.Invalid { why: "Countries: $why" } }
+    let tags = frame.loose_column(.Countries, "tag") catch { record.Invalid { why } => fail record.Invalid { why: "Countries: $why" } }
+    let found: Option<u64> = .None
+    for row in 0..slots.len() { if slots.number(row) == slot.to_i64() { found = .Some(row) } }
+    let .Some(row) = found else { fail record.Invalid { why: "Countries holds no country in slot $slot, state $state's owner" } }
+    .Some((slot, std.text.from_utf8_lossy(tags.bytes(row))))
+}

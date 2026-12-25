@@ -1,0 +1,60 @@
+/// The portraits of leaders and agents. The still map holds them for everybody, but only an hour tells which ones it needs: it has to hear their names first, and reads a picture once a counter
+/// has looked for it in vain. Both change the still map, so both are done between two rounds.
+///
+/// ```blood
+/// // behind each `go`
+/// if live.has_to_teach() || !is_reading_portraits && map.input.still_waits(world) { queue.end() }
+/// // between two rounds
+/// live.teach(mut parts, basis)
+/// if !is_reading_portraits && map.input.still_job(mut parts) is .Some(job) { next.push(move job) }
+/// ```
+namespace map.input
+
+/// Which hours were looked through, and whether they have names that the still map has not heard.
+struct NamesTold { key: Option<(u64, u64, u64)> = .None, is_new: bool = false }
+
+/// Whether the hour on the screen has leaders or agents of whom the still map has not heard. Until it has, counters show no portrait. A look.
+pub fn LiveMap.has_to_teach(own: LiveMap) -> bool { own.names.is_new }
+/// Tells the still map their names, and reads nothing. Without new ones a look at each headquarters, 10 us.
+pub fn LiveMap.teach(mut own: LiveMap, mut parts: map.world.Parts, basis: map.world.Basis) {
+    own.names.is_new = false
+    if parts.land_counters.is_empty() { return }
+    teach_from(own.view_[0].slot, mut parts.land_counters[0], basis.interface)
+    own.is_restless = true
+}
+fn teach_from(slot: map.view.HourSlot, mut land: map.counters.land.LandCounters, interface: map.gui.files.Interface) {
+    if slot.out(.Counters) is .Some(out) && !out.counters.is_empty() { land.want_portraits(out.counters[0].looks, interface) }
+    if slot.out(.IntelIcons) is .Some(out) && !out.intel_icons.is_empty() { out.intel_icons[0].icons.want_portraits(mut land, interface) }
+}
+/// Whether a counter has looked in vain for a portrait that can be read. Not to be asked while a job of `still_job` is under way: its pictures are looked for until they are there. A look at each
+/// name that was ever shown, 1 us for some hundred.
+pub fn still_waits(world: map.world.World) -> bool { !world.parts.sprites.is_empty() && !world.parts.land_counters.is_empty() && lacks_portraits(world.parts.land_counters[0]) }
+fn lacks_portraits(land: map.counters.land.LandCounters) -> bool {
+    if land.types_picture is .None { return true }
+    for name in land.portraits.known.keys_view() {
+        let .Some(own) = land.portraits.known.get_view(name) else { continue }
+        if is_set(own.is_asked) { return true }
+    }
+    false
+}
+fn is_set(cell: std.sync.Atomic<u32>) -> bool { cell.load(.Relaxed) != 0 }
+
+/// Behind `go`: once for each result of the layers that have names in them, and once more when the still map has grown.
+fn LiveMap.look_for_names(mut own: LiveMap, world: map.world.World) {
+    let now = (world.version(), own.view_[0].slot.version(.Counters), own.view_[0].slot.version(.IntelIcons))
+    if own.names.key == .Some(now) { return }
+    own.names.key = .Some(now)
+    own.names.is_new = !world.parts.land_counters.is_empty() && has_new_names(own.view_[0].slot, world.parts.land_counters[0])
+}
+fn has_new_names(slot: map.view.HourSlot, land: map.counters.land.LandCounters) -> bool {
+    if slot.out(.Counters) is .Some(out) && !out.counters.is_empty() && has_new_leaders(out.counters[0].looks, land) { return true }
+    if slot.out(.IntelIcons) is .Some(out) && !out.intel_icons.is_empty() { has_new_agents(out.intel_icons[0].icons, land) } else { false }
+}
+fn has_new_leaders(looks: map.counters.land.StackLooks, land: map.counters.land.LandCounters) -> bool {
+    for own in looks.portraits { if map.counters.land.name_in(own.1) is .Some(name) && !land.portraits.known.contains(name) { return true } }
+    false
+}
+fn has_new_agents(icons: map.raids.IntelIcons, land: map.counters.land.LandCounters) -> bool {
+    for entry in icons.entries { if entry.look is .Operative(look) && look.portrait != 0 && !land.portraits.known.contains(icons.words[look.portrait.to_u64()]) { return true } }
+    false
+}

@@ -1,0 +1,376 @@
+/// Flying a plane of the game over the map (Rust: crates/viewer/src/controls/flight.rs). Lengths are those of the map, or shares of the plane's size where the name says so; speeds are a second's.
+namespace map.input.steer
+
+priv const SLOWEST: f32 = 4.0f32
+priv const FASTEST: f32 = 80.0f32
+priv const START_THROTTLE: f32 = 0.2f32
+priv const THROTTLE_RATE: f32 = 0.5f32
+priv const FLIGHT_BOOST: f32 = 3.0f32
+priv const SPEED_EASE: f32 = 0.8f32
+priv const FLIGHT_LOOK: f32 = 0.0025f32
+priv const STEER_RATE: [f32; 2] = [1.3f32, 1.0f32]
+/// How far the wish may be ahead of the nose, and how steep it goes.
+priv const MOST_LEAD: f32 = 1.4f32
+priv const MOST_PITCH: f32 = 1.2f32
+priv const TURN_RATE: f32 = 1.0f32
+priv const TURN_GAIN: f32 = 2.0f32
+priv const PITCH_RATE: f32 = 0.9f32
+priv const PITCH_GAIN: f32 = 3.0f32
+priv const MOST_BANK: f32 = 1.05f32
+priv const BANK_EASE: f32 = 0.25f32
+priv const CLEARANCE_PER_SIZE: f32 = 1.5f32
+priv const LEAST_CLEARANCE: f32 = 0.3f32
+/// Of a plane whose model is not there yet.
+priv const UNKNOWN_SIZE: f32 = 1.0f32
+/// No piece of a picture's way is longer than this, so that no ridge is flown through.
+priv const LONGEST_PIECE: f32 = 0.008333334f32
+priv const LONGEST_STRIDE: f32 = 0.5f32
+/// After how many seconds a new plane begins, and with how many seconds of clear way ahead.
+priv const AGAIN_AFTER: f32 = 2.5f32
+priv const AGAIN_AHEAD: f32 = 3.0f32
+priv const CHASE_DISTANCE: f32 = 4.0f32
+priv const CHASE_RISE: f32 = 1.0f32
+priv const CHASE_LEAD: f32 = 3.0f32
+priv const CHASE_EASE: f32 = 0.12f32
+priv const ORBIT_PITCH: f32 = 0.9f32
+priv const NOSE: f32 = 1.0f32
+priv const FLIGHT_FOV: f32 = 0.96f32
+priv const NEAR_PER_SIZE: f32 = 0.2f32
+priv const NEAR_PER_HEIGHT: f32 = 0.05f32
+priv const NEAREST_NEAR: f32 = 0.02f32
+priv const FARTHEST_NEAR: f32 = 2.0f32
+priv const CAMERA_CLEARANCE: f32 = 3.0f32
+priv const START_HEIGHT_SHARE: f32 = 0.25f32
+priv const START_CLEARANCES: f32 = 4.0f32
+priv const FLIGHT_SEED: u32 = 0x464c_5931
+priv const EXPLODE: str = "explode"
+priv const DIAGONAL: f32 = 1.4142135f32
+
+@derive(Copy, Eq)
+pub enum FlightView { Chase, Nose }
+
+/// What the flight has to know of the plane. `explode`: the state its model plays when it hits the ground, if it has one.
+@derive(Copy, Eq)
+pub struct Airframe { pub size: f32, pub explode: Option<map.models.StateId>, pub contact: map.aircraft.GroundContact }
+/// While its model is not there.
+pub const NO_AIRFRAME: Airframe = Airframe { size: UNKNOWN_SIZE, explode: .None, contact: map.aircraft.GroundContact { offset: 0.0f32, explosion: 0.0f32 } }
+pub fn Airframe.of(library: map.models.Library, model: Option<u32>, contact: map.aircraft.GroundContact) -> Airframe {
+    let .Some(at) = model else { return Airframe { contact, ..NO_AIRFRAME } }
+    let radius = library.model(at).bound
+    Airframe { size: if radius.is_finite() && radius > 0.0f32 { radius } else { UNKNOWN_SIZE }, explode: if library.has_state(at, EXPLODE) { .Some(library.state(EXPLODE)) } else { .None }, contact }
+}
+
+@derive(Copy, Eq)
+pub enum FlightPhase {
+    Flying
+    /// It hit the ground. `eye`: where that is watched from.
+    Crashed { seconds: f32, eye: [f32; 3], is_gone: bool }
+    /// There is no room above the map for another start.
+    Wrecked { eye: [f32; 3] }
+}
+
+/// `aim`: where the nose is to point, to the side and up. `look`: how far the head is turned from there.
+@derive(Copy, Eq)
+pub struct Flight {
+    pub position: [f32; 3]
+    pub yaw: f32
+    pub pitch: f32
+    pub roll: f32
+    pub aim: [f32; 2]
+    pub speed: f32
+    pub throttle: f32
+    pub view_: FlightView
+    pub phase: FlightPhase
+    pub crashes: u32
+    look: [f32; 2]
+    /// Where the camera is, seen from the plane. It follows a little late.
+    chase: Option<[f32; 3]>
+}
+
+priv fn cruise(throttle: f32) -> f32 { SLOWEST + (FASTEST - SLOWEST) * throttle.clamp(0.0f32, 1.0f32) }
+priv fn clearance_of(size: f32) -> f32 { (size * CLEARANCE_PER_SIZE).max(LEAST_CLEARANCE) }
+priv fn toward(yaw: f32, pitch: f32) -> [f32; 3] needs { sys.maths.C } { map.base.Free { yaw, pitch, roll: 0.0f32, lens: map.base.Lens.MAP }.forward() }
+
+pub fn Flight.new(position: [f32; 3], yaw: f32, pitch: f32, roll: f32) -> Flight {
+    let held = pitch.clamp(-MOST_PITCH, MOST_PITCH)
+    Flight { position, yaw: wrap_angle(yaw), pitch: held, roll, aim: [wrap_angle(yaw), held], speed: cruise(START_THROTTLE), throttle: START_THROTTLE, view_: .Chase, phase: .Flying, crashes: 0, look: [0.0f32, 0.0f32], chase: .None }
+}
+/// Begins where another camera was, high enough above the land.
+pub fn Flight.taken_over(position: [f32; 3], yaw: f32, on: Footing, plane: Airframe) -> Flight {
+    let x = position[0].rem_euclid(on.width())
+    let z_ = position[2].clamp(0.0f32, on.map[1])
+    let safe = highest(on, [x, z_], [x, z_], plane.size) + plane.contact.offset.max(0.0f32) + clearance_of(plane.size)
+    Flight.new([x, position[1].max(safe).min(on.ceiling.max(safe)), z_], yaw, 0.0f32, 0.0f32)
+}
+/// Begins at a place that was chosen, or in the middle of what the map's camera sees.
+pub fn Flight.begun(from_map: map.base.Camera, at: Option<[f32; 2]>, on: Footing, plane: Airframe) -> Flight needs { sys.maths.C } {
+    let forward = from_map.look_direction()
+    let yaw = sys.maths.C.atan2(forward[0], forward[2])
+    if at is .Some(place) {
+        let above = (plane.size * 12.0f32).clamp(36.0f32, 96.0f32)
+        return Flight.taken_over([place[0], on.floor(place[0], place[1]) + above, place[1]], yaw, on, plane)
+    }
+    let target = if from_map.is_free() { from_map.eye() } else { from_map.look_at() }
+    let ground = on.around(target[0], target[2])
+    let clearance = clearance_of(plane.size)
+    let above = (from_map.eye()[1] - ground) * START_HEIGHT_SHARE
+    let height = (ground + above.max(clearance * START_CLEARANCES)).min(on.ceiling.max(ground + clearance))
+    Flight.new([target[0].rem_euclid(on.width()), height, target[2].clamp(0.0f32, on.map[1])], yaw, 0.0f32, 0.0f32)
+}
+
+/// One picture on. `played`: how far the explosion is (`map.view.View.person_progress`).
+pub fn Flight.update(mut own: Flight, by: Steering, keys: settings.keys.Keymap, on: Footing, plane: Airframe, played: map.models.Progress, mut footprints: Footprints) needs { sys.maths.C } {
+    let (passed, phase) = (by.passed, own.phase)
+    match phase {
+        .Flying => {}
+        .Wrecked { .. } => return
+        .Crashed { seconds, eye, is_gone } => {
+            let now_gone = is_gone || plane.explode is .None || plane.contact.is_over(played)
+            own.phase = .Crashed { seconds: seconds + passed, eye, is_gone: now_gone }
+            if now_gone && seconds + passed >= AGAIN_AFTER { own.begin_again(eye, on, plane, mut footprints) }
+            return
+        }
+    }
+    if by.has_pressed(keys, .FlyView) { own.view_ = if own.view_ == .Chase { .Nose } else { .Chase } }
+    let turn = by.axis(keys, .FlyTurnLeft, .FlyTurnRight)
+    let climb = by.axis(keys, .FlyDive, .FlyClimb)
+    let lead = wrap_angle(own.aim[0] - own.yaw) + turn * STEER_RATE[0] * passed
+    own.aim[0] = wrap_angle(own.yaw + lead.clamp(-MOST_LEAD, MOST_LEAD))
+    own.aim[1] = (own.aim[1] + climb * STEER_RATE[1] * passed).clamp(-MOST_PITCH, MOST_PITCH)
+    own.throttle = (own.throttle + by.axis(keys, .FlyThrottleDown, .FlyThrottleUp) * THROTTLE_RATE * passed).clamp(0.0f32, 1.0f32)
+    let wanted = cruise(own.throttle) * (if by.modifiers().ctrl { FLIGHT_BOOST } else { 1.0f32 })
+    let is_centred = by.has_pressed(keys, .FlyFreeLook)
+    if is_centred {
+        own.look = [0.0f32, 0.0f32]
+    } else {
+        let most = if own.view_ == .Chase { ORBIT_PITCH } else { map.base.PITCH_LIMIT }
+        own.look = [wrap_angle(own.look[0] + by.look[0] * FLIGHT_LOOK), (own.look[1] - by.look[1] * FLIGHT_LOOK).clamp(-most, most)]
+    }
+    let target = own.chase_offset(plane.size)
+    let is_turned = by.look[0] != 0.0f32 || by.look[1] != 0.0f32
+    let chase = target
+    if own.chase is .Some(kept) && !is_centred && !is_turned {
+        chase = kept
+        if passed > 0.0f32 { for axis in 0u64..3 { chase[axis] = approach(kept[axis], target[axis], CHASE_EASE, passed) } }
+    }
+    own.chase = .Some(chase)
+    own.go_on(on, plane, wanted, passed)
+}
+/// The way of a picture, in pieces that are short enough to meet every ridge.
+priv fn Flight.go_on(mut own: Flight, on: Footing, plane: Airframe, wanted: f32, passed: f32) needs { sys.maths.C } {
+    let pieces = (passed / LONGEST_PIECE).max(own.speed.max(wanted) * passed / LONGEST_STRIDE).ceil().max(1.0f32)
+    let piece = passed / pieces
+    if piece <= 0.0f32 { return }
+    for _ in 0u64..pieces.to_u64() {
+        let before = own.probes(plane.size)
+        let rate = (wrap_angle(own.aim[0] - own.yaw) * TURN_GAIN).clamp(-TURN_RATE, TURN_RATE)
+        own.yaw = wrap_angle(own.yaw + rate * piece)
+        let pitch = if own.position[1] >= on.ceiling { own.aim[1].min(0.0f32) } else { own.aim[1] }
+        own.pitch = (own.pitch + ((pitch - own.pitch) * PITCH_GAIN).clamp(-PITCH_RATE, PITCH_RATE) * piece).clamp(-MOST_PITCH, MOST_PITCH)
+        own.roll = approach(own.roll, rate / TURN_RATE * MOST_BANK, BANK_EASE, piece)
+        own.speed = approach(own.speed, wanted, SPEED_EASE, piece).max(SLOWEST)
+        let forward = toward(own.yaw, own.pitch)
+        for axis in 0u64..3 { own.position[axis] += forward[axis] * own.speed * piece }
+        own.position[2] = own.position[2].clamp(0.0f32, on.map[1])
+        own.position[1] = own.position[1].min(on.ceiling)
+        let after = own.probes(plane.size)
+        let is_struck = false
+        for at in 0u64..5 { if !is_struck && meets_ground(on, before[at], after[at], plane.contact.offset) { is_struck = true } }
+        own.position[0] = own.position[0].rem_euclid(on.width())
+        if is_struck {
+            let eye = own.position
+            let chase = own.chase ?? [0.0f32, 0.0f32, 0.0f32]
+            for axis in 0u64..3 { eye[axis] += chase[axis] }
+            own.phase = .Crashed { seconds: 0.0f32, eye, is_gone: plane.explode is .None }
+            return
+        }
+    }
+}
+/// Its middle, nose, tail and the ends of its wings.
+priv fn Flight.probes(own: Flight, size: f32) -> [[f32; 3]; 5] needs { sys.maths.C } {
+    let axes = own.attitude().axes()
+    let reach = size.max(0.0f32)
+    let out: [[f32; 3]; 5] = [own.position; 5]
+    for axis in 0u64..3 {
+        out[1][axis] += axes[2][axis] * reach
+        out[2][axis] -= axes[2][axis] * reach
+        out[3][axis] += axes[0][axis] * reach
+        out[4][axis] -= axes[0][axis] * reach
+    }
+    out
+}
+priv fn Flight.attitude(own: Flight) -> map.base.Free { map.base.Free { yaw: own.yaw, pitch: own.pitch, roll: own.roll, lens: map.base.Lens.MAP } }
+/// Above the land ahead, or if that is too high, at the nearest place with room.
+priv fn Flight.begin_again(mut own: Flight, eye: [f32; 3], on: Footing, plane: Airframe, mut footprints: Footprints) needs { sys.maths.C } {
+    let reach = plane.size.max(0.0f32)
+    let lift = clearance_of(plane.size) * START_CLEARANCES + plane.contact.offset.max(0.0f32)
+    let speed = cruise(own.throttle)
+    let (sin, cos) = (sys.maths.C.sin(own.yaw), sys.maths.C.cos(own.yaw))
+    let (x, z_) = (own.position[0], own.position[2])
+    let ahead = speed * AGAIN_AHEAD
+    let here = highest(on, [x, z_], [x + sin * ahead, z_ + cos * ahead], reach) + lift
+    let place: [f32; 3] = [x.rem_euclid(on.width()), here, z_]
+    if here > on.ceiling {
+        footprints.ensure(on, reach)
+        let .Some(found) = footprints.nearest([x, z_], [sin, cos], on.ceiling - lift) else {
+            own.phase = .Wrecked { eye }
+            return
+        }
+        place = [found[0], found[1] + lift, found[2]]
+    }
+    own = Flight { view_: own.view_, throttle: own.throttle, crashes: own.crashes + 1, speed, ..Flight.new(place, own.yaw, 0.0f32, 0.0f32) }
+}
+priv fn Flight.looks_toward(own: Flight) -> [f32; 3] needs { sys.maths.C } { toward(own.aim[0] + own.look[0], (own.aim[1] + own.look[1]).clamp(-map.base.PITCH_LIMIT, map.base.PITCH_LIMIT)) }
+priv fn Flight.chase_offset(own: Flight, given: f32) -> [f32; 3] needs { sys.maths.C } {
+    let size = given.max(LEAST_CLEARANCE)
+    let way = own.looks_toward()
+    [-way[0] * size * CHASE_DISTANCE, -way[1] * size * CHASE_DISTANCE + size * CHASE_RISE, -way[2] * size * CHASE_DISTANCE]
+}
+
+/// Where the flight is seen from, and the plane if it is in the picture.
+@derive(Copy)
+pub struct Sight { pub camera: map.base.Camera, pub plane: Option<map.models.Instance> }
+/// `size`: the plane's, or on the way there when its model has just come.
+pub fn Flight.sight(own: Flight, base: map.base.Camera, on: Footing, plane: Airframe, given: f32) -> Sight needs { sys.maths.C } {
+    let size = given.max(LEAST_CLEARANCE)
+    let lens = map.base.Lens { fov_y: FLIGHT_FOV, near: (size * NEAR_PER_SIZE).clamp(NEAREST_NEAR, FARTHEST_NEAR), far: SIGHT_FAR }
+    let eye = own.position
+    let pose = own.attitude()
+    match own.phase {
+        .Crashed { eye: from_, .. } => {
+            eye = from_
+            pose = map.base.Free.looking_at(eye, own.position, lens)
+        }
+        .Wrecked { eye: from_ } => {
+            eye = from_
+            pose = map.base.Free.looking_at(eye, own.position, lens)
+        }
+        .Flying => if own.view_ == .Nose {
+            let forward = pose.forward()
+            for axis in 0u64..3 { eye[axis] += forward[axis] * size * NOSE }
+            let above = eye[1] - on.around(eye[0], eye[2])
+            pose.lens = map.base.Lens { near: (above * NEAR_PER_HEIGHT).clamp(NEAREST_NEAR, FARTHEST_NEAR), ..lens }
+            pose.pitch = (pose.pitch + own.look[1]).clamp(-map.base.PITCH_LIMIT, map.base.PITCH_LIMIT)
+            pose.yaw = wrap_angle(pose.yaw + own.look[0])
+        } else {
+            let offset = if own.chase is .Some(kept) { kept } else { own.chase_offset(size) }
+            let way = own.looks_toward()
+            let target = own.position
+            for axis in 0u64..3 {
+                eye[axis] += offset[axis]
+                target[axis] += way[axis] * size * CHASE_LEAD
+            }
+            pose = map.base.Free.looking_at(eye, target, lens)
+        }
+    }
+    let camera = map.base.Camera { center: [eye[0], eye[2]], height: eye[1], pose: .Free(pose), ..base }
+    camera.hold_free({ x, z_ => on.around(x, z_) }, pose.lens.near * CAMERA_CLEARANCE)
+    // The camera may have gone round the map's edge before the plane has.
+    let shift = ((camera.center[0] - eye[0]) / on.width()).round() * on.width()
+    let position: [f32; 3] = [own.position[0] + shift, own.position[1], own.position[2]]
+    let shown: Option<map.models.Instance> = match own.phase {
+        .Flying => if own.view_ == .Chase { .Some(own.instance(position)) } else { .None }
+        .Crashed { is_gone, .. } => if !is_gone && plane.explode is .Some(state) { .Some(map.models.Instance { play: .Direct(state), ..own.instance(position) }) } else { .None }
+        .Wrecked { .. } => .None
+    }
+    Sight { camera, plane: shown }
+}
+priv fn Flight.instance(own: Flight, position: [f32; 3]) -> map.models.Instance needs { sys.maths.C } {
+    let axes = own.attitude().axes()
+    let (right, up, forward) = (axes[0], axes[1], axes[2])
+    let basis: [[f32; 3]; 3] = [[-right[0], -right[1], -right[2]], up, [-forward[0], -forward[1], -forward[2]]]
+    map.models.Instance {
+        position, rotation: sys.maths.C.atan2(-basis[2][0], basis[2][2]), pitch: sys.maths.C.asin((-basis[2][1]).clamp(-1.0f32, 1.0f32)), roll: sys.maths.C.atan2(basis[0][1], basis[1][1]), scale: 1.0f32
+        play: .Idle, seed: FLIGHT_SEED, identity: own.crashes + 1, basis: .Some(basis)
+    }
+}
+
+/// Whether a point meets the ground on its way. The ground is cut into triangles, so it is looked at wherever the way crosses one of their sides.
+fn meets_ground(on: Footing, from_: [f32; 3], to: [f32; 3], offset: f32) -> bool {
+    if is_under(on, from_, to, offset, 0.0f32) || is_under(on, from_, to, offset, 1.0f32) { return true }
+    let begins: [f32; 4] = [from_[0], from_[2], from_[0] - from_[2], from_[0] + from_[2]]
+    let ends: [f32; 4] = [to[0], to[2], to[0] - to[2], to[0] + to[2]]
+    for side in 0u64..4 {
+        let (start, end) = (begins[side], ends[side])
+        if start == end || !(start.is_finite() && end.is_finite()) { continue }
+        let line = start.min(end).ceil()
+        let last = start.max(end)
+        while line <= last {
+            if is_under(on, from_, to, offset, (line - start) / (end - start)) { return true }
+            line += 1.0f32
+        }
+    }
+    false
+}
+priv fn is_under(on: Footing, from_: [f32; 3], to: [f32; 3], offset: f32, share: f32) -> bool {
+    let (x, y, z_) = (from_[0] + (to[0] - from_[0]) * share, from_[1] + (to[1] - from_[1]) * share, from_[2] + (to[2] - from_[2]) * share)
+    y <= on.around(x, z_) + offset
+}
+/// The highest ground on a way that is as broad as `radius` on either side.
+fn highest(on: Footing, from_: [f32; 2], to: [f32; 2], radius: f32) -> f32 {
+    let margin = radius.max(0.0f32) + DIAGONAL
+    let steps = (to[0] - from_[0]).hypot(to[1] - from_[1]).ceil().max(1.0f32).to_u64()
+    let top = map.base.WATER_HEIGHT
+    for step in 0..=steps {
+        let share = step.to_f32() / steps.to_f32()
+        let (x, z_) = (from_[0] + (to[0] - from_[0]) * share, from_[1] + (to[1] - from_[1]) * share)
+        let column = (x - margin).floor()
+        while column <= (x + margin).ceil() {
+            let row = (z_ - margin).floor()
+            while row <= (z_ + margin).ceil() {
+                top = top.max(on.around(column, row))
+                row += 1.0f32
+            }
+            column += 1.0f32
+        }
+    }
+    top
+}
+
+/// For each place of the map the highest ground that a plane's outline would touch there. Only a plane that finds no room to start again needs it: 12 million places, kept for the next time.
+pub struct Footprints { radius: Option<u64> = .None, width: u64 = 0, heights: Vec<f32> = [] }
+fn Footprints.ensure(mut own: Footprints, on: Footing, reach: f32) {
+    let (width, rows) = (std.num.max(on.map[0].to_u64(), 1), std.num.max(on.map[1].to_u64(), 1))
+    let radius = (reach.max(0.0f32) + DIAGONAL).ceil().to_u64()
+    if own.radius == .Some(radius) && own.width == width && own.heights.len() == width * rows { return }
+    let heights: Vec<f32> = Vec.with_capacity(width * rows)
+    for row in 0..rows { for column in 0..width { heights.push(on.around(column.to_f32(), row.to_f32())) } }
+    let across: Vec<f32> = Vec.with_capacity(width * rows)
+    for row in 0..rows {
+        for column in 0..width {
+            let top = map.base.WATER_HEIGHT
+            for step in 0..=2 * radius { top = top.max(heights[row * width + (column + step + width * (radius / width + 1) - radius) % width]) }
+            across.push(top)
+        }
+    }
+    for row in 0..rows {
+        let (first, last) = (row.saturating_sub(radius), std.num.min(row + radius, rows - 1))
+        for column in 0..width {
+            let top = map.base.WATER_HEIGHT
+            for other in first..=last { top = top.max(across[other * width + column]) }
+            heights[row * width + column] = top
+        }
+    }
+    own = Footprints { radius: .Some(radius), width, heights }
+}
+/// The nearest place whose ground is not above `most`; of two that are equally near the one that lies ahead.
+fn Footprints.nearest(own: Footprints, from_: [f32; 2], ahead: [f32; 2], most: f32) -> Option<[f32; 3]> {
+    let width = own.width.to_f32()
+    let best: Option<[f32; 3]> = .None
+    let (least, least_side): (f32, f32) = (std.f32.INFINITY, std.f32.INFINITY)
+    for at in 0..own.heights.len() {
+        let top = own.heights[at]
+        if top > most { continue }
+        let (column, row) = ((at % own.width).to_f32(), (at / own.width).to_f32())
+        let across = (column - from_[0] + width * 0.5f32).rem_euclid(width) - width * 0.5f32
+        let along = row - from_[1]
+        let distance = across * across + along * along
+        let side = -(across * ahead[0] + along * ahead[1])
+        if best is .None || distance < least || (distance == least && side < least_side) {
+            best = .Some([column, top, row])
+            least = distance
+            least_side = side
+        }
+    }
+    best
+}

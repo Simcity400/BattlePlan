@@ -1,0 +1,101 @@
+/// Choosing where a walk or a flight begins: the ground that is drawn under the pointer, also below a camera that already walks or flies (Rust: crates/viewer/src/app/drop.rs).
+namespace map.input.steer
+
+/// Nearer than this to the ground counts as on it.
+priv const TOUCH: f32 = 0.0001f32
+priv const HALVINGS: u32 = 32
+
+@derive(Copy, Eq)
+pub enum StartPick { Idle, Choosing, At([f32; 2]) }
+pub fn StartPick.at(own: StartPick) -> Option<[f32; 2]> { if own is .At(at) { .Some(at) } else { .None } }
+
+/// None where the sky is.
+pub fn drawn_ground_at(camera: map.base.Camera, screen: [f32; 2], size: [u32; 2], on: Footing) -> Option<[f32; 3]> needs { sys.maths.C } {
+    let way = camera.pick_ray(screen, size)
+    let forward = camera.look_direction()
+    let depth = way[0] * forward[0] + way[1] * forward[1] + way[2] * forward[2]
+    if !(depth > 0.0f32) { return .None }
+    first_meeting(camera.eye(), way, camera.lens().far / depth, on)
+}
+
+/// From where to where a line lies between two ends, in lengths of its way.
+priv fn within(origin: f32, slope: f32, low: f32, high: f32) -> Option<[f32; 2]> {
+    if slope == 0.0f32 { return if low <= origin && origin <= high { .Some([std.f32.NEG_INFINITY, std.f32.INFINITY]) } else { .None } }
+    let (a, b) = ((low - origin) / slope, (high - origin) / slope)
+    .Some([a.min(b), a.max(b)])
+}
+
+/// A ray over the land. `from_` lies where no ground can be above it.
+@derive(Copy)
+priv struct Ray { from_: [f32; 3], way: [f32; 3], on: Footing }
+priv fn Ray.at(ray: Ray, t: f32) -> [f32; 3] { [ray.from_[0] + ray.way[0] * t, ray.from_[1] + ray.way[1] * t, ray.from_[2] + ray.way[2] * t] }
+priv fn Ray.above(ray: Ray, t: f32) -> f32 {
+    let at = ray.at(t)
+    at[1] - ray.on.field.surface_height(at[0], at[2])
+}
+priv fn Ray.place(ray: Ray, t: f32) -> [f32; 3] {
+    let at = ray.at(t)
+    [at[0], ray.on.floor(at[0], at[2]), at[2]]
+}
+
+/// Where a ray first meets the drawn ground or the water. The ground is cut into triangles: between two of the lines that part them it is even, so it is enough to look at these.
+fn first_meeting(eye: [f32; 3], way: [f32; 3], far: f32, on: Footing) -> Option<[f32; 3]> {
+    for axis in 0u64..3 { if !(eye[axis].is_finite() && way[axis].is_finite()) { return .None } }
+    if !(far > 0.0f32) { return .None }
+    let over = within(eye[1], way[1], std.f32.NEG_INFINITY, map.base.TERRAIN_TOP)?
+    let along = within(eye[2], way[2], 0.0f32, on.map[1])?
+    let start = over[0].max(along[0]).max(0.0f32)
+    let last = over[1].min(along[1]).min(far)
+    if !(start <= last) { return .None }
+    let ray = Ray { from_: [eye[0] + way[0] * start, eye[1] + way[1] * start, eye[2] + way[2] * start], way, on }
+    if start == over[0] && start > 0.0f32 { ray.from_[1] = map.base.TERRAIN_TOP }
+    let end = last - start
+    let entry = ray.above(0.0f32).min(ray.from_[1] - map.base.WATER_HEIGHT)
+    if entry < -TOUCH { return .None }
+    if entry <= TOUCH { return .Some(ray.place(0.0f32)) }
+    let water: Option<f32> = .None
+    if way[1] < 0.0f32 {
+        let t = (ray.from_[1] - map.base.WATER_HEIGHT) / -way[1]
+        if t <= end {
+            water = .Some(t)
+            end = t
+        }
+    }
+    // The four families of lines along which the squares of the ground and their diagonals run.
+    let begins: [f32; 4] = [ray.from_[0], ray.from_[2], ray.from_[0] - ray.from_[2], ray.from_[0] + ray.from_[2]]
+    let slopes: [f32; 4] = [way[0], way[2], way[0] - way[2], way[0] + way[2]]
+    let lines: [f32; 4] = [0.0f32; 4]
+    for own in 0u64..4 { lines[own] = if slopes[own] > 0.0f32 { begins[own].floor() + 1.0f32 } else { begins[own].ceil() - 1.0f32 } }
+    let a = 0.0f32
+    let above = ray.above(a)
+    while a < end {
+        let (family, next): (u64, f32) = (0, std.f32.INFINITY)
+        for own in 0u64..4 {
+            if slopes[own] == 0.0f32 { continue }
+            let t = (lines[own] - begins[own]) / slopes[own]
+            if t < next {
+                family = own
+                next = t
+            }
+        }
+        let b = next.min(end)
+        let below = ray.above(b)
+        if below <= 0.0f32 { return .Some(ray.crossing(a, above, b, below)) }
+        if next >= end { break }
+        lines[family] += (if slopes[family] > 0.0f32 { 1.0f32 } else { -1.0f32 })
+        a = b
+        above = below
+    }
+    .Some(ray.place(water?))
+}
+/// Between two places, above the ground at the first and below it at the second. Where the ground goes under the water its line has a bend, so there it is halved.
+priv fn Ray.crossing(ray: Ray, a: f32, above: f32, b: f32, below: f32) -> [f32; 3] {
+    let at = ray.at(a)
+    if ray.on.field.surface_height(at[0], at[2]) > map.base.WATER_HEIGHT { return ray.place(a + (b - a) * above / (above - below)) }
+    let (low, high) = (a, b)
+    for _ in 0..HALVINGS {
+        let middle = 0.5f32 * (low + high)
+        if ray.above(middle) > 0.0f32 { low = middle } else { high = middle }
+    }
+    ray.place(high)
+}
