@@ -77,9 +77,10 @@ pub enum SimulatorAnswer {
     Searched { token: settings.machine.Token, progress: naval.setup.Progress }
     /// The battles or the search are over, with a reason if they broke off.
     Ended { token: settings.machine.Token, failed: Option<str> }
-    /// To `Unpack`, before the app gets any other event.
+    /// To `Unpack`, before the app gets any other event. When this is refused, so is the `Import` that asked for it: whoever sent that is
+    /// told so, as if `step` had refused it.
     Unpacked(Result<naval.setup.Shared, naval.setup.ShareError>)
-    /// To `Pack`, only when no code came of it.
+    /// To `Pack`, only when no code came of it. Its refusal is that of the event that shares, in the same way.
     NotPacked(naval.setup.ShareError)
 }
 /// Whether it answers a request with a token. Such an answer counts also while the app is closing.

@@ -74,6 +74,24 @@ test "the simulator reads the game's ships when the user comes to it" {
     assert app.simulated(.Read { token: first, result: .Err("no game") })?.is_empty() && app.simulator().why_unread() == .Some("no game")
     assert (try app.simulated(.Ended { token: first, failed: .None })) is .Err(.Stale)
 }
+/// Where the user is after control and this key.
+priv fn turned(mut app: App, key: settings.keys.Key) -> Location fails { settings.machine.Undone } {
+    let pressed: InputEvent = .KeyDown(KeyPressed { code: 1, key, mods: settings.keys.Mods { ctrl: true }, repeat: false })
+    let _ = app.step(.Input(pressed))?
+    app.location()
+}
+test "the page keys go from the map over the simulator to the pages and round" {
+    let app = started()
+    assert turned(mut app, .PageDown)? == .Simulator
+    // The first page is shown already, so only the place changes.
+    assert turned(mut app, .PageDown)? == .Analytics
+    assert turned(mut app, .PageUp)? == .Simulator
+    assert turned(mut app, .PageUp)? == .Map
+    assert turned(mut app, .PageUp)? == .Analytics
+    let pages = app.pages().document().pages.len()
+    assert app.pages().shown() == app.pages().document().pages[pages - 1].id
+    assert turned(mut app, .PageDown)? == .Map
+}
 test "a share code changes nothing before it is unpacked" {
     let app = started()
     assert (try app.step(.Simulator(.Run))) is .Err(.Refused { .. })
