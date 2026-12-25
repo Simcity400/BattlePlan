@@ -4,7 +4,8 @@ Package {
     caps: [.Env, .Fs, .Scheduler]   // `Env` for the fonts that `draw` measures texts with
     ffi: Ffi {}                    // its tests open a recording and provide codec.zstd.Library
     deps: [
-        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "lua", allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "widget", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }

@@ -1,0 +1,466 @@
+/// The fog of war: what of the game's files decides how far a country sees, and which provinces it sees at an hour.
+namespace map.base.sight
+
+/// Which provinces are land and sea, and what lies beside what.
+pub struct Topology {
+    /// By province: 0 for none, `LAND`, `SEA` or another kind.
+    kinds: Vec<u8>
+    /// Where the neighbours of a province begin in `beside`. One more than there are provinces.
+    first: Vec<u32>
+    beside: Vec<u32>
+}
+priv const LAND: u8 = 1
+priv const SEA: u8 = 2
+priv const OTHER: u8 = 3
+
+/// Refuses a map with a province that the game's own list of neighbours does not know.
+pub fn Topology.of(land: content.map.MapData, adjacency: content.map.railways.RailwayAdjacency) -> Topology fails { content.Failure } {
+    let count: u64 = 1
+    land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
+    let found = Topology { kinds: Vec.filled(count, 0u8), first: [0u32], beside: [] }
+    land.definitions.for_each { id, own => found.kinds[id.to_u64()] = match own.kind { .Land => LAND, .Sea => SEA, _ => OTHER } }
+    for province in 0..count.to_u32() {
+        if province != 0 && found.kinds[province.to_u64()] != 0 {
+            let .Some(neighbors) = adjacency.neighbors(province) else { fail content.Failure.invalid("province $province is missing from the native adjacency") }
+            for next in neighbors { found.beside.push(next) }
+        }
+        found.first.push(found.beside.len().to_u32())
+    }
+    found
+}
+
+/// One more than the last province.
+fn Topology.count(topology: Topology) -> u64 { topology.kinds.len() }
+pub fn Topology.is_land(topology: Topology, province: u32) -> bool { province.to_u64() < topology.kinds.len() && topology.kinds[province.to_u64()] == LAND }
+pub fn Topology.is_sea(topology: Topology, province: u32) -> bool { province.to_u64() < topology.kinds.len() && topology.kinds[province.to_u64()] == SEA }
+/// Nothing for a province that the map does not have.
+pub fn Topology.neighbors(topology: Topology, province: u32) -> Option<[u32]> from { topology } {
+    let at = province.to_u64()
+    if at == 0 || at >= topology.kinds.len() || topology.kinds[at] == 0 { return .None }
+    .Some(topology.beside[topology.first[at].to_u64()..topology.first[at + 1].to_u64()])
+}
+
+/// The game's settings about what is seen.
+pub struct FogDefines {
+    pub intel_maximums: [i64; 4]
+    pub radar_effect: i32
+    pub map_cutoffs: Vec<i64>
+    pub air_icon_threshold: i64
+    pub air_detail_thresholds: [i64; 4]
+    pub air_plane_fuzzy_range: i64
+    pub naval_detail_thresholds: [i64; 5]
+}
+
+pub fn FogDefines.of(defines: content.defines_values.Defines) -> FogDefines fails { content.Failure } {
+    let maximums = four(defines, "COUNTRY_LEVEL_INTEL_MAXIMUMS")?
+    let radar = defines.number("NBuildings", "RADAR_INTEL_EFFECT")?
+    if !(radar >= -9.223372036854776e18 && radar < 9.223372036854776e18) { fail content.Failure.invalid("NDefines.NBuildings.RADAR_INTEL_EFFECT is outside the native integer range") }
+    let map_cutoffs = defines.fixed5_array("NIntel", "MAP_INTEL_VISIBILITY_CUTOFFS")?
+    let air_icon_threshold = defines.fixed5("NIntel", "AIR_MAPICON_SHOW_ALL_AIR_PORTS")?
+    let air_detail_thresholds = four(defines, "AIR_MAPICON_AIR_PORT_VISIBILITY_DETAIL_THRESHOLDS")?
+    let air_plane_fuzzy_range = defines.fixed5("NIntel", "AIR_MAPICON_AIR_PORT_PLANE_FUZZY_THRESHOLD")?
+    let naval = defines.fixed5_array("NIntel", "NAVY_MAPICON_NAVAL_PORT_VISIBILITY_DETAIL_THRESHOLDS")?
+    if naval.len() != 5 { fail content.Failure.invalid("NDefines.NIntel.NAVY_MAPICON_NAVAL_PORT_VISIBILITY_DETAIL_THRESHOLDS must hold five values") }
+    FogDefines { intel_maximums: maximums, radar_effect: radar.to_i64().to_i32(), map_cutoffs, air_icon_threshold, air_detail_thresholds, air_plane_fuzzy_range, naval_detail_thresholds: [naval[0], naval[1], naval[2], naval[3], naval[4]] }
+}
+priv fn four(defines: content.defines_values.Defines, name: str) -> [i64; 4] fails { content.Failure } {
+    let values = defines.fixed5_array("NIntel", name)?
+    if values.len() != 4 { fail content.Failure.invalid("NDefines.NIntel.$name must hold four values") }
+    [values[0], values[1], values[2], values[3]]
+}
+
+/// What the game's files say about sight.
+pub struct FogContent {
+    pub topology: Topology
+    pub defines: FogDefines
+}
+/// Said where it could not be read.
+pub const NO_FOG_CONTENT: str = "fog content (topology or NIntel defines) failed to load"
+
+/// How much is known of air bases and wings. The game asks it only with the intelligence of La Resistance.
+pub struct AirDefines {
+    maximum: i64
+    icon_threshold: i64
+    detail: [i64; 4]
+    fuzzy_range: i64
+    enabled: bool
+}
+priv const RESISTANCE: u32 = 0x20
+
+pub fn AirDefines.of(defines: FogDefines, dlc_mask: u32) -> AirDefines {
+    AirDefines { maximum: defines.intel_maximums[3], icon_threshold: defines.air_icon_threshold, detail: defines.air_detail_thresholds, fuzzy_range: defines.air_plane_fuzzy_range, enabled: dlc_mask & RESISTANCE != 0 }
+}
+
+/// `raw` is the intelligence, if it is known. `shared` says that both countries see the same.
+priv fn AirDefines.fraction(own: AirDefines, raw: Option<i64>, shared: bool, fog: bool) -> Option<i64> { if shared || !fog { .Some(100_000) } else { known_fraction(raw, own.maximum) } }
+priv fn known_fraction(raw: Option<i64>, maximum: i64) -> Option<i64> {
+    let .Some(held) = raw else { return .None }
+    (try record.derive.visibility.intel_fraction(held, maximum)).ok()
+}
+/// The last of the thresholds that is reached, or the first.
+priv fn step_of(thresholds: [i64], fraction: i64) -> u8 {
+    let step: u8 = 0
+    for at in 0..thresholds.len() { if thresholds[at] <= fraction { step = at.to_u8() } }
+    step
+}
+/// How much a counter of an air base tells, from 0 to 3.
+pub fn AirDefines.level(own: AirDefines, raw: Option<i64>, shared: bool, fog: bool) -> Option<u8> {
+    if !own.enabled { return .Some(if shared || !fog { 3 } else { 0 }) }
+    let .Some(fraction) = own.fraction(raw, shared, fog) else { return .None }
+    .Some(step_of(own.detail, fraction))
+}
+/// Between which numbers the planes are guessed to lie, and whether anything at all is known.
+pub fn AirDefines.count_range(own: AirDefines, count: i32, raw: Option<i64>, shared: bool, fog: bool, seed: u32, hour: i32) -> Option<([i32; 2], bool)> {
+    let .Some(fraction) = own.fraction(raw, shared, fog) else { return .None }
+    .Some((map.base.guessed_count(count, fraction, seed.wrapping_add(0x5E2), hour, [own.detail[1], own.detail[2], own.fuzzy_range]), fraction >= own.detail[1]))
+}
+pub fn AirDefines.show_ports(own: AirDefines, raw: Option<i64>, shared: bool, fog: bool) -> Option<bool> {
+    if !own.enabled { return .Some(false) }
+    let .Some(fraction) = own.fraction(raw, shared, fog) else { return .None }
+    .Some(own.icon_threshold <= fraction)
+}
+
+/// The same for naval bases.
+pub struct NavalDefines {
+    maximum: i64
+    detail: [i64; 5]
+    enabled: bool
+}
+pub fn NavalDefines.of(defines: FogDefines, dlc_mask: u32) -> NavalDefines { NavalDefines { maximum: defines.intel_maximums[2], detail: defines.naval_detail_thresholds, enabled: dlc_mask & RESISTANCE != 0 } }
+pub fn NavalDefines.level(own: NavalDefines, raw: Option<i64>, shared: bool, fog: bool) -> Option<u8> {
+    if !own.enabled { return .Some(if shared || !fog { 4 } else { 0 }) }
+    if shared || !fog { return .Some(step_of(own.detail, 100_000)) }
+    let .Some(fraction) = known_fraction(raw, own.maximum) else { return .None }
+    .Some(step_of(own.detail, fraction))
+}
+
+fn saturated(current: u8, term: i32) -> u8 { std.num.min(std.num.max(current.to_i32().wrapping_add(term), 0), 255).to_u8() }
+
+/// How much a spy network adds to a province that is held by another.
+pub fn network_term(cutoff: i32, modifier: i64) -> i32 { (cutoff.wrapping_add(255).to_i64().wrapping_mul(100_000).wrapping_mul(modifier) / 10_000_000_000).to_i32() }
+
+/// What is seen of a unit whose province is seen with `base`.
+pub fn unit_byte(base: u16, modifier: i64) -> u16 {
+    let value = (base.to_i64().wrapping_mul(modifier.wrapping_add(100_000)).wrapping_mul(100_000) / 10_000_000_000).to_i32()
+    std.num.min(std.num.max(value, 0), 255).to_u16()
+}
+
+/// The visibility that belongs to a share of intelligence: pairs of a threshold and a value.
+pub fn map_cutoff(cutoffs: [i64], fraction: i64) -> i32 {
+    let result: i32 = 0
+    for at in 0..cutoffs.len() / 2 {
+        let value = cutoffs[at * 2 + 1]
+        result = (value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / 100_000).to_i32()
+        if cutoffs[at * 2] > fraction { break }
+    }
+    result
+}
+
+/// What the fog of war looks at, besides what the rules of `record.derive.visibility` do.
+pub const FOG_READS: [record.derive.Reads; 13] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Provinces, columns: "state controller" }
+    record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner province reveal_skip" }
+    record.derive.Reads { table: .TaskForces, columns: "fleet logical_owner province" }
+    record.derive.Reads { table: .StateVisibility, columns: "network_modifier" }
+    record.derive.Reads { table: .States, columns: "owner controller" }
+    record.derive.Reads { table: .Fleets, columns: "owner" }
+    record.derive.Reads { table: .LandTheatres, columns: "owner ordinal volunteers_theatre" }
+    record.derive.Reads { table: .TheatreAreas, columns: "provinces" }
+    record.derive.Reads { table: .StationedUnits, columns: "unit" }
+    record.derive.Reads { table: .VolunteerHosts, columns: "host" }
+    record.derive.Reads { table: .RadarCoverage, columns: "provinces" }
+    record.derive.Reads { table: .DivisionMovement, columns: "path" }
+]
+
+/// Every row of a table that is needed whole. The refusal is the table's name.
+fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} fails { record.Invalid } {
+    frame.complete() catch { record.Invalid { .. } => refused(record.derive.Tabled.table<T>().name())? }
+}
+fn refused<T>(why: str) -> T fails { record.Invalid } { fail record.Invalid { why: why.clone() } }
+
+/// One number of every row of a table that is needed whole, beside `ids_of`. The refusal is the table's name.
+fn column(frame: record.derive.Frame, table: record.tables.Table, name: str) -> Vec<i64> fails { record.Invalid } {
+    frame.numbers(table, name) catch { record.Invalid { .. } => refused(table.name())? }
+}
+/// The key of every row of a table whose key is one number.
+fn ids_of(frame: record.derive.Frame, table: record.tables.Table) -> Vec<u64> { if frame.table(table) is .Some(held) { [key.low for key in held.keys] } else { [] } }
+
+/// The rows of a table that belong to a handle, by their ordinals. The table is whole.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, owner: u64) -> Vec<T> from {} fails { record.Invalid } {
+    let first = record.file.Key { high: owner >> 32, low: owner << 32 }
+    frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { record.Invalid { .. } => refused(record.derive.Tabled.table<T>().name())? }
+}
+
+/// What sight looks at of the provinces, divisions and task forces. There are many of them, and a row for each would cost more than all
+/// the rest: so columns, whose numbers stand side by side. The ids rise.
+struct ProvinceColumns {
+    ids: Vec<u64>
+    controllers: Vec<i64>
+    /// The slot of each controller, or none of a number that no country has.
+    holders: Vec<Option<u32>>
+}
+/// Read once for everything that asks who holds a province.
+fn ProvinceColumns.read(frame: record.derive.Frame, links: record.derive.Links) -> ProvinceColumns fails { record.Invalid } {
+    let controllers = frame.numbers(.Provinces, "controller")?
+    let holders: Vec<Option<u32>> = Vec.with_capacity(controllers.len())
+    let known: Map<i64, Option<u32>> = Map.new()
+    let (last, holder): (i64, Option<u32>) = (-1, .None)
+    for own in controllers {
+        // There are far fewer countries than provinces, and neighbours in the list mostly have one.
+        if own != last {
+            let held = try known.get(own)
+            if held is .Ok(slot) { holder = slot } else {
+                holder = links.slot(own.to_u32())
+                known.insert(own, holder)
+            }
+            last = own
+        }
+        holders.push(holder)
+    }
+    ProvinceColumns { ids: ids_of(frame, .Provinces), controllers, holders }
+}
+priv struct UnitColumns { ids: Vec<u64>, owners: Vec<i64>, provinces: Vec<i64> }
+/// The place of a unit, if it is there.
+priv fn UnitColumns.find(units: UnitColumns, id: u64) -> Option<u64> {
+    let at = units.ids.view_of().partition_point({ own => own < id })
+    if at < units.ids.len() && units.ids[at] == id { .Some(at) } else { .None }
+}
+
+/// What decides between two countries at an hour, read once for all questions.
+pub struct Between {
+    links: view record.derive.Links
+    shared: record.derive.visibility.Shared
+    intel: record.derive.visibility.Intel
+    /// Factions, subjects and wars, or why they are not known.
+    pub relations: Result<record.derive.visibility.Relations, record.Invalid>
+}
+/// Needs the lists of `record.derive.visibility`: FAMILY_READS, WAR_READS, SHARED_READS and INTEL_READS.
+pub fn Between.read(frame: record.derive.Frame, links: record.derive.Links) -> Between from { frame, links } fails { record.Invalid } {
+    Between { links, shared: record.derive.visibility.Shared.read(frame, links)?, intel: record.derive.visibility.Intel.read(frame, links)?, relations: try record.derive.visibility.Relations.read(frame, links) }
+}
+/// Whether the first country, by its number, sees what the second one sees.
+pub fn Between.is_shared(between: Between, raw_viewer: u32, raw_target: u32) -> bool fails { record.Invalid } {
+    let viewer = record.derive.visibility.map_slot(between.links, raw_viewer)?
+    let target = record.derive.visibility.map_slot(between.links, raw_target)?
+    if viewer == 0 { return raw_target == 0 || between.shared.reverse(target)? }
+    if target == 0 { return between.shared.forward(viewer)? }
+    record.derive.kept(between.relations)?.shared(viewer, target)
+}
+/// What the first country knows of the second one's army.
+pub fn Between.army(between: Between, raw_viewer: u32, raw_target: u32) -> i64 fails { record.Invalid } {
+    let viewer = record.derive.visibility.map_slot(between.links, raw_viewer)?
+    let target = record.derive.visibility.map_slot(between.links, raw_target)?
+    if viewer == 0 { between.intel.of_zero(raw_target, target, .Army)? } else { between.intel.of(viewer, target, .Army)? }
+}
+
+/// The bytes of all provinces while they are worked out. A province that the recording does not have has none.
+struct Rebuild {
+    between: view Between
+    defines: view FogDefines
+    controllers: Vec<Option<u32>>
+    /// The slot of each controller.
+    slots: Vec<u32>
+    bytes: Vec<Option<u8>>
+    /// What was worked out for two countries, by both numbers. They come again for every border, mostly several times in a row.
+    cutoffs: Map<u64, i32>
+    last: (u64, i32)
+}
+
+fn Rebuild.controller(now: Rebuild, province: u32, why: str) -> u32 fails { record.Invalid } {
+    if province.to_u64() < now.controllers.len() && now.controllers[province.to_u64()] is .Some(own) { return own }
+    refused(why)?
+}
+fn Rebuild.byte(now: Rebuild, province: u32, why: str) -> u8 fails { record.Invalid } {
+    if province.to_u64() < now.bytes.len() && now.bytes[province.to_u64()] is .Some(own) { return own }
+    refused(why)?
+}
+
+/// How much less a country sees of another's provinces, by what it knows of its army.
+fn Rebuild.cutoff(mut now: Rebuild, raw_a: u32, raw_b: u32) -> i32 fails { record.Invalid } {
+    if now.defines.map_cutoffs.len() < 2 { return 0 }
+    let pair = raw_a.to_u64() << 32 | raw_b.to_u64()
+    if now.last.0 == pair { return now.last.1 }
+    if (try now.cutoffs.get(pair)) is .Ok(held) {
+        now.last = (pair, held)
+        return held
+    }
+    let fraction = if now.between.is_shared(raw_a, raw_b)? { 100_000i64 } else { record.derive.visibility.intel_fraction(now.between.army(raw_a, raw_b)?, now.defines.intel_maximums[1])? }
+    let own = map_cutoff(now.defines.map_cutoffs, fraction)
+    now.cutoffs.insert(pair, own)
+    now.last = (pair, own)
+    own
+}
+
+/// The land beside a province is seen too, less far where another country holds it.
+fn Rebuild.neighbors(mut now: Rebuild, topology: Topology, province: u32, base: i32) fails { record.Invalid } {
+    let source = now.controller(province, "visibility source province")?
+    let .Some(neighbors) = topology.neighbors(province) else { fail record.Invalid { why: "visibility province topology" } }
+    for next in neighbors {
+        if !topology.is_land(next) { continue }
+        let other = now.controller(next, "visibility neighbour controller")?
+        // As `record.derive.visibility.same_slot`, whose slots stand here already.
+        if other == source || (other != 0 && source != 0 && now.slots[next.to_u64()] == now.slots[province.to_u64()]) { continue }
+        let value = std.num.min(std.num.max(base.wrapping_add(now.cutoff(source, other)?), 0), 255).to_u8()
+        let before = now.byte(next, "visibility neighbour province")?
+        now.bytes[next.to_u64()] = .Some(std.num.max(before, value))
+    }
+}
+fn Rebuild.reveal(mut now: Rebuild, topology: Topology, province: u32, base: i32) fails { record.Invalid } {
+    let _ = now.byte(province, "visibility revealed province")?
+    now.bytes[province.to_u64()] = .Some(255)
+    now.neighbors(topology, province, base)?
+}
+fn Rebuild.add(mut now: Rebuild, topology: Topology, province: u32, term: i32) fails { record.Invalid } {
+    let before = now.byte(province, "visibility additive province")?
+    now.bytes[province.to_u64()] = .Some(if topology.is_land(province) { saturated(before, term) } else { 0 })
+}
+
+const FOG_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(FOG_READS)
+
+/// How well a country sees each province, from 0 to 255, by province. Nothing for one that the recording does not have.
+/// `relations` holds the attaches. Needs `FOG_READS`.
+fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, provinces: ProvinceColumns, between: Between, ours: u32, fog: FogContent, relations: record.derive.visibility.Relations) -> Vec<Option<u8>> fails { record.Invalid } {
+    frame.check_reads(FOG_NEEDS)?
+    let (topology, defines): (view Topology, view FogDefines) = (fog.topology, fog.defines)
+    let country_slots = column(frame, .Countries, "canonical_slot")?
+    let province_states = column(frame, .Provinces, "state")?
+    let divisions = UnitColumns { ids: ids_of(frame, .Divisions), owners: column(frame, .Divisions, "logical_owner")?, provinces: column(frame, .Divisions, "province")? }
+    let (roster_owners, skips) = (column(frame, .Divisions, "roster_owner")?, column(frame, .Divisions, "reveal_skip")?)
+    let tasks = UnitColumns { ids: ids_of(frame, .TaskForces), owners: column(frame, .TaskForces, "logical_owner")?, provinces: column(frame, .TaskForces, "province")? }
+    let fleets_there = column(frame, .TaskForces, "fleet")?
+    let (network_states, networks) = (ids_of(frame, .StateVisibility), column(frame, .StateVisibility, "network_modifier")?)
+    // The keys of the table have 32 bits, so nothing is cut off.
+    for id in provinces.ids { if topology.neighbors(id.to_u32()) is .None { fail record.Invalid { why: "visibility province topology" } } }
+    // Who holds, owns or leads what. A country without a number has nothing.
+    let owners: Vec<Option<u64>> = Vec.with_capacity(provinces.holders.len())
+    for at in 0..provinces.holders.len() {
+        // One that no country has is refused in the words of the rule.
+        let slot = if provinces.controllers[at] == 0 { 0 } else { provinces.holders[at] ?? slot_of(links, provinces.controllers[at].to_u32())? }
+        owners.push(if slot != 0 { .Some(slot.to_u64()) } else { .None })
+    }
+    let controlled = map.base.Groups.of(owners)
+    let by_state = map.base.Groups.of([if own != 0 { Option<u64>.Some(own.to_u64()) } else { .None } for own in province_states])
+    let state_ids = ids_of(frame, .States)
+    let (state_owners, state_controllers) = (column(frame, .States, "owner")?, column(frame, .States, "controller")?)
+    let taken: Vec<Option<u64>> = []
+    for at in 0..state_owners.len() { taken.push(if slot_of(links, state_owners[at].to_u32())? != slot_of(links, state_controllers[at].to_u32())? { owned(links, state_owners[at].to_u32())? } else { .None }) }
+    let occupied = map.base.Groups.of(taken)
+    let rosters = map.base.Groups.of([owned(links, own.to_u32())? for own in roster_owners])
+    let fleets = ids_of(frame, .Fleets)
+    let fleets_of = map.base.Groups.of([owned(links, own.to_u32())? for own in column(frame, .Fleets, "owner")?])
+    let at_sea: Vec<Option<u64>> = []
+    for at in 0..fleets_there.len() { at_sea.push(if tasks.provinces[at] != 0 { .Some(fleets_there[at].to_u64()) } else { .None }) }
+    let tasks_of = map.base.Groups.of(at_sea)
+    let theatres: Vec<record.tables.domains.land.LandTheatreRow> = whole(frame)?
+    let (sent, here): (Vec<Option<u64>>, Vec<Option<u64>>) = ([], [])
+    for own in theatres {
+        let owner = owned(links, own.owner)?
+        sent.push(if own.volunteers_theatre > 0 { owner } else { .None })
+    }
+    for own in theatres { here.push(if own.volunteers_theatre > 0 && slot_of(links, own.volunteers_theatre.to_u32())? == ours { owned(links, own.owner)? } else { .None }) }
+    let (volunteers_away, volunteers_here) = (map.base.Groups.of(sent), map.base.Groups.of(here))
+    // Of these two few rows are asked for, those of the volunteers' theatres.
+    for table in [record.tables.Table.TheatreAreas, record.tables.Table.StationedUnits] { if !frame.is_complete(table) { fail record.Invalid { why: table.name().clone() } } }
+    let hosts: Vec<record.tables.domains.land.VolunteerHostRow> = whole(frame)?
+    let hosts_of = map.base.Groups.of([owned(links, own.country)? for own in hosts])
+    // Which provinces a radar covers is a list in each row: only the friends' are read.
+    if !frame.is_complete(.RadarCoverage) { fail record.Invalid { why: "RadarCoverage" } }
+    let sweeping = std.u32.MAX
+    for id in ids_of(frame, .RadarCoverage) {
+        let country = (id >> 32).to_u32()
+        if country != sweeping { let _ = slot_of(links, country)? }
+        sweeping = country
+    }
+    let count: u64 = topology.kinds.len()
+    let shown: Vec<u32> = Vec.filled(count, 0u32)
+    let now = Rebuild { between, defines, controllers: Vec.filled(count, Option<u32>.None), slots: Vec.filled(count, 0u32), bytes: Vec.filled(count, Option<u8>.None), cutoffs: Map.new(), last: (std.u64.MAX, 0) }
+    for at in 0..provinces.ids.len() {
+        now.controllers[provinces.ids[at]] = .Some(provinces.controllers[at].to_u32())
+        now.slots[provinces.ids[at]] = (owners[at] ?? 0).to_u32()
+        now.bytes[provinces.ids[at]] = .Some(0)
+    }
+    // The viewer first, then the others by slot.
+    let country_ids = ids_of(frame, .Countries)
+    let order = [(country_slots[at].to_u32(), country_ids[at].to_u32()) for at in 0..country_ids.len()]
+    order.sort()
+    let .Some(first) = order.find_index({ own => own.0 == ours }) else { fail record.Invalid { why: "visibility viewing country" } }
+    let turns: Vec<(u32, u32)> = [order[first]]
+    for own in order { if own.0 != ours { turns.push(own) } }
+    let turn: u32 = 0
+    for (country, raw_country) in turns {
+        turn += 1
+        let key = country.to_u64()
+        if country != ours && !relations.allied_for_fog(country, ours) {
+            // Of a country that is no friend only our volunteers in it see something.
+            let best: Option<u32> = .None
+            for at in volunteers_here.at(key) { if best is .None || theatres[at.to_u64()].ordinal < theatres[(best ?? 0).to_u64()].ordinal { best = .Some(at) } }
+            let .Some(theatre) = best else { continue }
+            let stationed: Vec<record.tables.domains.land.StationedUnitRow> = rows_of(frame, theatres[theatre.to_u64()].id)?
+            for unit in stationed {
+                let (owner, province) = unit_at(divisions, tasks, unit.unit)?
+                if slot_of(links, owner)? == ours && province != 0 { now.reveal(topology, province, 250)? }
+            }
+            continue
+        }
+        for at in controlled.at(key) { now.reveal(topology, provinces.ids[at.to_u64()].to_u32(), 150)? }
+        if country == ours {
+            for at in volunteers_away.at(key) {
+                // They stand by their ordinals.
+                let areas: Vec<record.tables.domains.land.TheatreAreaRow> = rows_of(frame, theatres[at.to_u64()].id)?
+                for area in areas {
+                    if area.provinces.is_empty() { break }
+                    for province in area.provinces { now.reveal(topology, province, 150)? }
+                }
+            }
+            for at in hosts_of.at(key) { for held in controlled.at(slot_of(links, hosts[at.to_u64()].host)?.to_u64()) { now.reveal(topology, provinces.ids[held.to_u64()].to_u32(), 150)? } }
+        }
+        for at in occupied.at(key) {
+            let state = state_ids[at.to_u64()].to_u32()
+            let place = network_states.view_of().partition_point({ own => own < state_ids[at.to_u64()] })
+            if place == network_states.len() || network_states[place] != state_ids[at.to_u64()] { continue }
+            let term = network_term(now.cutoff(raw_country, state_controllers[at.to_u64()].to_u32())?, networks[place])
+            for held in by_state.at(state.to_u64()) { now.add(topology, provinces.ids[held.to_u64()].to_u32(), term)? }
+        }
+        for at in rosters.at(key) {
+            let province = divisions.provinces[at.to_u64()].to_u32()
+            if skips[at.to_u64()] != 0 || province == 0 { continue }
+            // A second division in a province shows nothing more: nothing gets darker between two of them.
+            if province.to_u64() < count {
+                if shown[province.to_u64()] == turn { continue }
+                shown[province.to_u64()] = turn
+            }
+            now.reveal(topology, province, 250)?
+        }
+        for at in fleets_of.at(key) { for task in tasks_of.at(fleets[at.to_u64()]) { now.neighbors(topology, tasks.provinces[task.to_u64()].to_u32(), 250)? } }
+        let sweeps: Vec<record.tables.domains.presentation.RadarCoverageRow> = []
+        for raw in links.raws_of(country) {
+            // The country without a number has no radar of its own.
+            if raw == 0 || country == 0 { continue }
+            let rows: Vec<record.tables.domains.presentation.RadarCoverageRow> = frame.of_first(raw) catch { record.Invalid { .. } => refused("RadarCoverage")? }
+            for row in rows { sweeps.push(row.clone()) }
+        }
+        sweeps.sort_by_key { sweep => sweep.ordinal }
+        for sweep in sweeps {
+            for province in sweep.provinces {
+                let controller = now.controller(province, "RadarCoverage province")?
+                if record.derive.visibility.same_slot(links, controller, raw_country)? { continue }
+                let term = defines.radar_effect.wrapping_add(now.cutoff(raw_country, controller)?)
+                now.add(topology, province, term)?
+            }
+        }
+    }
+    now.bytes
+}
+
+fn slot_of(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } { record.derive.visibility.map_slot(links, raw)? }
+priv fn owned(links: record.derive.Links, raw: u32) -> Option<u64> fails { record.Invalid } {
+    let slot = slot_of(links, raw)?
+    if slot != 0 { .Some(slot.to_u64()) } else { .None }
+}
+/// Whose a stationed unit is and where it stands, a division or a task force.
+priv fn unit_at(divisions: UnitColumns, tasks: UnitColumns, id: u64) -> (u32, u32) fails { record.Invalid } {
+    if divisions.find(id) is .Some(at) { return (divisions.owners[at].to_u32(), divisions.provinces[at].to_u32()) }
+    if tasks.find(id) is .Some(at) { return (tasks.owners[at].to_u32(), tasks.provinces[at].to_u32()) }
+    fail record.Invalid { why: "StationedUnits unit" }
+}

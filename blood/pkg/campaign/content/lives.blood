@@ -1,0 +1,153 @@
+/// From when to when the rows of a table were there, over a line. Some tables say by that alone who had which look, or who was in a group.
+namespace campaign.content
+
+/// A key of a table, and hours without a gap in which its row was there, both ends in them.
+@derive(Copy, Eq)
+struct Life { key: record.file.Key, first: i32, last: i32 }
+/// The part of a line in one run. `unknown`: hours in which the table was not whole.
+struct Lived { run: u32, first: i32, last: i32, unknown: Vec<(i32, i32)>, lives: Vec<Life> }
+
+/// One for each run of the line that has hours, in their order. The runs are read side by side.
+fn lifetimes(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, table: facts.kit.Table) -> Vec<Lived> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let stretches: Vec<record.hour.Stretch> = [stretch for stretch in line.stretches if stretch.first <= stretch.last]
+    let read = std.tasks.par_map_dynamic(stretches, 1) { stretch => try lived_in(on, kept, stretch, table) }
+    let all: Vec<Lived> = Vec.with_capacity(stretches.len())
+    for one in move read { all.push((move one)?) }
+    all
+}
+
+priv fn lived_in(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch, table: facts.kit.Table) -> Lived needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let lived = Lived { run: stretch.run, first: stretch.first, last: stretch.last, unknown: [], lives: [] }
+    let .Some(run) = on.run(stretch.run) else {
+        lived.unknown.push((stretch.first, stretch.last))
+        return lived
+    }
+    let .Some(directory) = run.directory.table(.Recorded(table.id)) else {
+        lived.unknown.push((stretch.first, stretch.last))
+        return lived
+    }
+    let open = Open { since: [], spans: [] }
+    for part in stood_parts(directory, stretch.first, stretch.last) {
+        if part.whole { open.walk(on, kept, table, stretch.run, part)? } else { lived.unknown.push((part.first, part.last)) }
+    }
+    let keys = on.keys_of(kept, directory) catch { refused => fail refusal("damaged: The recording is damaged: ${refused.text()}") }
+    for row in 0..std.num.min(open.spans.len(), keys.len()) { for (first, last) in open.spans[row] { lived.lives.push(Life { key: keys[row], first, last }) } }
+    lived
+}
+
+/// Hours in which a table stood one way.
+@derive(Copy, Eq)
+struct Part { first: i32, last: i32, whole: bool }
+/// The hours of a stretch, split where the table becomes whole or stops being so.
+fn stood_parts(table: record.file.TableDirectory, first: i32, last: i32) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let hour = first
+    for standing in table.standings {
+        if standing.from <= hour || standing.from > last { continue }
+        push_part(mut parts, Part { first: hour, last: standing.from - 1, whole: table.standing_at(hour) is .Complete })
+        hour = standing.from
+    }
+    push_part(mut parts, Part { first: hour, last, whole: table.standing_at(hour) is .Complete })
+    parts
+}
+priv fn push_part(mut parts: Vec<Part>, part: Part) {
+    let count = parts.len()
+    if count > 0 && parts[count - 1].whole == part.whole { parts[count - 1].last = part.last } else { parts.push(part) }
+}
+
+/// By the number of a row: since when it is there, and the hours in which it was.
+struct Open { since: Vec<Option<i32>>, spans: Vec<Vec<(i32, i32)>> }
+fn Open.set(mut open: Open, row: u64, is_there: bool, hour: i32) {
+    if row >= open.since.len() {
+        if !is_there { return }
+        while open.since.len() <= row {
+            open.since.push(.None)
+            open.spans.push([])
+        }
+    }
+    if open.since[row] is .Some(since) {
+        if is_there { return }
+        open.since[row] = .None
+        open.close(row, since, hour - 1)
+    } else if is_there { open.since[row] = .Some(hour) }
+}
+priv fn Open.close(mut open: Open, row: u64, first: i32, last: i32) {
+    if first > last { return }
+    let count = open.spans[row].len()
+    if count > 0 && open.spans[row][count - 1].1.to_i64() + 1 >= first.to_i64() { open.spans[row][count - 1].1 = std.num.max(open.spans[row][count - 1].1, last) } else { open.spans[row].push((first, last)) }
+}
+fn Open.end(mut open: Open, last: i32) {
+    for row in 0..open.since.len() {
+        if open.since[row] is .Some(since) {
+            open.since[row] = .None
+            open.close(row, since, last)
+        }
+    }
+}
+priv fn Open.walk(mut open: Open, on: record.file.Recording, kept: record.hour.Kept, table: facts.kit.Table, run: u32, part: Part) needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let wish = record.hour.Wish { table: .Recorded(table.id), fields: [], rows: .All }
+    let read = record.hour.steps(on, kept, [wish], run, part.first, part.last)
+    let steps: view record.hour.Steps = read[0]
+    if refused_standing(steps.start, table) is .Some(why) { fail refusal(why) }
+    for row in 0..steps.start.alive.len() { open.set(row, steps.start.alive.state(row) == .Value, part.first) }
+    for step in steps.alive.steps { open.set(step.place.to_u64(), step.state == .Value, step.hour) }
+    open.end(part.last)
+}
+/// Why nothing at all can be told of a table at an hour: the run doesn't have it, or it can't be read. One that merely isn't whole is no
+/// reason.
+fn refused_standing(planes: record.hour.Planes, table: facts.kit.Table) -> Option<str> {
+    match planes.standing {
+        .NotInSession => .Some("not in format: session ${planes.at.run}: ${table.name} is not in this session of the recording")
+        .Unreadable(damage) => .Some(damage.told_of(table.name, planes.at.hour))
+        _ => .None
+    }
+}
+
+/// The rows that a table shows at an hour: the low half of each key, and its place in the columns.
+fn shown_rows(on: record.file.Recording, kept: record.hour.Kept, planes: record.hour.Planes, table: facts.kit.Table) -> Vec<(u64, u64)> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    if refused_standing(planes, table) is .Some(why) { fail refusal(why) }
+    if !planes.standing.has_values() { return [] }
+    let .Some(run) = on.run(planes.at.run) else { return [] }
+    let .Some(directory) = run.directory.table(planes.table) else { return [] }
+    let keys = on.keys_of(kept, directory) catch { refused => fail refusal("damaged: The recording is damaged: ${refused.text()}") }
+    [(keys[planes.row(place).to_u64()].low, place) for place in 0..planes.len() if planes.shows(place) && planes.row(place).to_u64() < keys.len()]
+}
+
+/// Which rows a column of numbers is 0 in, over a stretch of hours in which the table is whole.
+fn zero_hours(on: record.file.Recording, kept: record.hour.Kept, field: facts.kit.Field, table: facts.kit.Table, run: u32, part: Part) -> Option<Open> needs { record.file.Reading, std.tasks.Tasks } {
+    let wish = record.hour.Wish { table: .Recorded(table.id), fields: [.Value(field.column)], rows: .All }
+    let read = record.hour.steps(on, kept, [wish], run, part.first, part.last)
+    let steps: view record.hour.Steps = read[0]
+    if refused_standing(steps.start, table) is .Some(_) || steps.columns.len() != 1 { return .None }
+    let rows: Vec<Zero> = []
+    for row in 0..steps.start.alive.len() { rows.push(Zero { there: steps.start.alive.state(row) == .Value, zero: steps.start.columns[0].state(row) == .Value && steps.start.columns[0].numbers[row] == 0 }) }
+    let open = Open { since: [], spans: [] }
+    for row in 0..rows.len() { open.set(row, rows[row].there && rows[row].zero, part.first) }
+    // Both lists rise by hour. What changes in the same hour is taken in before the row is looked at.
+    let (a, b): (u64, u64) = (0, 0)
+    let (lives, values) = (steps.alive.steps.view_of(), steps.columns[0].steps.view_of())
+    while a < lives.len() || b < values.len() {
+        let hour = if b == values.len() || a < lives.len() && lives[a].hour <= values[b].hour { lives[a].hour } else { values[b].hour }
+        let changed: Vec<u64> = []
+        while a < lives.len() && lives[a].hour == hour {
+            let row = lives[a].place.to_u64()
+            grow(mut rows, row)
+            rows[row].there = lives[a].state == .Value
+            changed.push(row)
+            a += 1
+        }
+        while b < values.len() && values[b].hour == hour {
+            let row = values[b].place.to_u64()
+            grow(mut rows, row)
+            rows[row].zero = values[b].state == .Value && values[b].number == 0
+            changed.push(row)
+            b += 1
+        }
+        for row in changed { open.set(row, rows[row].there && rows[row].zero, hour) }
+    }
+    open.end(part.last)
+    .Some(open)
+}
+@derive(Copy)
+priv struct Zero { there: bool, zero: bool }
+priv fn grow(mut rows: Vec<Zero>, row: u64) { while rows.len() <= row { rows.push(Zero { there: false, zero: false }) } }

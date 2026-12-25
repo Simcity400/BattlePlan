@@ -1,0 +1,160 @@
+/// What the game's own numbers and the player's settings say about the camera, the light and the borders.
+namespace map.base
+
+/// How a picture's height is turned into an angle.
+@derive(Copy, Eq)
+pub enum Projection {
+    /// The game's: the angle from bottom to top is always the same.
+    FitHeight
+    /// As if the picture were this high, so that a small window shows less and not everything smaller.
+    ReferenceHeight(f32)
+    FixedScale(f32)
+}
+
+pub fn Projection.scale_for(projection: Projection, viewport: [u32; 2]) -> Option<f32> {
+    match projection {
+        .FitHeight => .None
+        .ReferenceHeight(height) => if height.is_finite() && height > 0.0f32 { .Some(std.num.max(viewport[1], 1).to_f32() / height) } else { .None }
+        .FixedScale(scale) => if scale.is_finite() && scale > 0.0f32 { .Some(scale) } else { .None }
+    }
+}
+
+priv const TILT_SCALE: f32 = 0.3f32
+
+/// `camera_tilt` of the settings, held between 5 and 100.
+pub fn stored_tilt(value: f32) -> f32 { if 5.0f32 > value { 5.0f32 } else if value > 100.0f32 { 100.0f32 } else { value } }
+
+@derive(Copy, Eq)
+pub struct MapDefines {
+    /// How far the map's camera stands south of the place it looks at.
+    pub tilt_lead: f32
+    /// The least and the greatest height.
+    pub heights: [f32; 2]
+    /// How far beyond the map's north and south end the camera may see.
+    pub outside: [f32; 2]
+    pub sun: [f32; 3]
+    pub moon: [f32; 2]
+    pub second_latitude: [f32; 2]
+    pub gradient_borders: [f32; 4]
+    /// Where shadows end, and over which length they fade. The next two likewise.
+    pub shadows: [f32; 2]
+    pub fog: [f32; 2]
+    pub tree_fade: [f32; 2]
+    pub ambient: [[f32; 3]; 6]
+    pub sun_diffuse: [f32; 4]
+    pub moon_diffuse: [f32; 4]
+    pub raid_icons: [f32; 2]
+    pub raid_icons_raid_mode: f32
+    pub sun_specular: f32
+    pub cubemap: f32
+    pub country_names_cutoff: f32
+    pub gradient_field: FieldDefines
+    pub border_width: f32
+    /// The near and far end of the fade of province and of state borders.
+    pub border_fades: [[f32; 2]; 2]
+    pub sprawl_cutoff: f32
+    pub map_objects_cutoff: f32
+    pub railway_cutoff: f32
+    pub railway_cutoff_speed: f32
+    pub projection: Projection
+}
+
+/// How wide the coloured bands along borders are.
+@derive(Copy, Eq)
+pub struct FieldDefines {
+    pub center: f32
+    pub country_thickness: [f32; 2]
+    pub country_area: [f32; 2]
+    pub strategic_thickness: f32
+    pub optimization_range: f32
+    pub navy_neutral: [u8; 3]
+    pub mode_thickness_max: f32
+}
+
+/// A number of the game that must fit an f32.
+pub fn define(defines: content.defines_values.Defines, section: str, key: str) -> f32 fails { content.Failure } {
+    let value = defines.number(section, key)?.to_f32()
+    if !value.is_finite() { fail content.Failure.invalid("NDefines.$section.$key is outside f32") }
+    value
+}
+
+priv fn graphics(defines: content.defines_values.Defines, key: str) -> f32 fails { content.Failure } { define(defines, "NGraphics", key)? }
+
+priv fn color(defines: content.defines_values.Defines, key: str) -> [f32; 3] needs { sys.maths.C } fails { content.Failure } {
+    let hsv = defines.numbers("NGraphics", key)?
+    if hsv.len() != 3 { fail content.Failure.invalid("NDefines.NGraphics.$key is not three numbers") }
+    let rgb = hsv_to_rgb([hsv[0].to_f32(), hsv[1].to_f32(), hsv[2].to_f32()])
+    [sys.maths.C.pow(rgb[0], 2.2f32), sys.maths.C.pow(rgb[1], 2.2f32), sys.maths.C.pow(rgb[2], 2.2f32)]
+}
+
+pub fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
+    let (hue, saturation, value) = (hsv[0], hsv[1], hsv[2])
+    if saturation == 0.0f32 { return [value, value, value] }
+    let sixth = hue * 6.0f32
+    let sector = sixth.floor().min(5.0f32)
+    let fraction = sixth - sector
+    let p = (1.0f32 - saturation) * value
+    let q = (1.0f32 - fraction * saturation) * value
+    let t = (1.0f32 - (1.0f32 - fraction) * saturation) * value
+    if sector == 0.0f32 { [value, t, p] } else if sector == 1.0f32 { [q, value, p] } else if sector == 2.0f32 { [p, value, t] } else if sector == 3.0f32 { [p, q, value] } else if sector == 4.0f32 { [t, p, value] } else { [value, p, q] }
+}
+
+pub fn FieldDefines.load(defines: content.defines_values.Defines) -> FieldDefines fails { content.Failure } {
+    let navy = defines.numbers("NGraphics", "STRATEGIC_NAVY_COLOR_NEUTRAL")?
+    if navy.len() < 3 { fail content.Failure.invalid("NDefines.NGraphics.STRATEGIC_NAVY_COLOR_NEUTRAL is not a colour") }
+    let neutral: [u8; 3] = [(navy[0].clamp(0.0, 1.0) * 255.0).to_u8(), (navy[1].clamp(0.0, 1.0) * 255.0).to_u8(), (navy[2].clamp(0.0, 1.0) * 255.0).to_u8()]
+    FieldDefines {
+        center: graphics(defines, "GRADIENT_BORDERS_COUNTRY_CENTER_THICKNESS")?
+        country_thickness: [graphics(defines, "GRADIENT_BORDERS_THICKNESS_COUNTRY_LOW")?, graphics(defines, "GRADIENT_BORDERS_THICKNESS_COUNTRY_HIGH")?]
+        country_area: [graphics(defines, "GRADIENT_BORDERS_FIELD_COUNTRY_LOW")?, graphics(defines, "GRADIENT_BORDERS_FIELD_COUNTRY_HIGH")?]
+        strategic_thickness: graphics(defines, "GRADIENT_BORDERS_THICKNESS_STRATEGIC_REGIONS")?
+        optimization_range: graphics(defines, "GRADIENT_BORDERS_OPTIMIZATION_RANGE")?
+        navy_neutral: neutral
+        mode_thickness_max: graphics(defines, "GRADIENT_BORDERS_THICKNESS_STATE")?.max(graphics(defines, "GRADIENT_BORDERS_THICKNESS_DIPLOMACY")?).max(graphics(defines, "GRADIENT_BORDERS_THICKNESS_RESISTANCE")?)
+    }
+}
+
+/// `camera_tilt` is what `stored_tilt` made of the settings.
+pub fn MapDefines.load(defines: content.defines_values.Defines, camera_tilt: f32) -> MapDefines needs { sys.maths.C } fails { content.Failure } {
+    let ambient: [[f32; 3]; 6] = [
+        color(defines, "AMBIENT_LIGHT_POS_X")?, color(defines, "AMBIENT_LIGHT_NEG_X")?, color(defines, "AMBIENT_LIGHT_POS_Y")?
+        color(defines, "AMBIENT_LIGHT_NEG_Y")?, color(defines, "AMBIENT_LIGHT_POS_Z")?, color(defines, "AMBIENT_LIGHT_NEG_Z")?
+    ]
+    let sun = color(defines, "SUN_DIFFUSE_COLOR")?
+    let moon = color(defines, "MOON_DIFFUSE_COLOR")?
+    if !camera_tilt.is_finite() { fail content.Failure.invalid("settings.txt camera_tilt is not a number") }
+    MapDefines {
+        tilt_lead: camera_tilt * TILT_SCALE
+        heights: [define(defines, "NFrontend", "CAMERA_MIN_HEIGHT")?, define(defines, "NFrontend", "CAMERA_MAX_HEIGHT")?]
+        outside: [graphics(defines, "CAMERA_OUTSIDE_MAP_DISTANCE_TOP")?, graphics(defines, "CAMERA_OUTSIDE_MAP_DISTANCE_BOTTOM")?]
+        sun: [graphics(defines, "SUN_HEIGHT")?, graphics(defines, "SUN_LATITUDE")?, graphics(defines, "SUN_HEIGHT_WATER")?]
+        moon: [graphics(defines, "MOON_HEIGHT")?, graphics(defines, "MOON_HEIGHT_WATER")?]
+        second_latitude: [graphics(defines, "SECOND_SUN_LATITUDE")?, graphics(defines, "SECOND_MOON_LATITUDE")?]
+        gradient_borders: [
+            graphics(defines, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_STRATEGIC_REGIONS")?, graphics(defines, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_COUNTRY")?
+            graphics(defines, "GRADIENT_BORDERS_OUTLINE_CUTOFF_STRATEGIC_REGIONS")?, graphics(defines, "GRADIENT_BORDERS_OUTLINE_CUTOFF_COUNTRY")?
+        ]
+        shadows: [graphics(defines, "DRAW_SHADOWS_CUTOFF")?, graphics(defines, "DRAW_SHADOWS_FADE_LENGTH")?]
+        fog: [graphics(defines, "DRAW_FOW_CUTOFF")?, graphics(defines, "DRAW_FOW_FADE_LENGTH")?]
+        tree_fade: [graphics(defines, "TREE_FADE_NEAR")?, graphics(defines, "TREE_FADE_FAR")?]
+        ambient
+        sun_diffuse: [sun[0], sun[1], sun[2], graphics(defines, "SUN_INTENSITY")?]
+        moon_diffuse: [moon[0], moon[1], moon[2], graphics(defines, "MOON_INTENSITY")?]
+        raid_icons: [graphics(defines, "RAID_MAP_ICON_DRAW_DISTANCE_MIN")?, graphics(defines, "RAID_MAP_ICON_DRAW_DISTANCE_MAX")?]
+        raid_icons_raid_mode: graphics(defines, "RAID_MAP_ICON_MAX_DRAW_DISTANCE_IN_RAID_MAP_MODE")?
+        sun_specular: graphics(defines, "SUN_SPECULAR_INTENSITY")?
+        cubemap: graphics(defines, "CUBEMAP_INTENSITY")?
+        country_names_cutoff: graphics(defines, "DRAW_COUNTRY_NAMES_CUTOFF")?
+        gradient_field: FieldDefines.load(defines)?
+        border_width: graphics(defines, "BORDER_WIDTH")?
+        border_fades: [
+            [graphics(defines, "PROVINCE_BORDER_FADE_NEAR")?, graphics(defines, "PROVINCE_BORDER_FADE_FAR")?]
+            [graphics(defines, "STATE_BORDER_FADE_NEAR")?, graphics(defines, "STATE_BORDER_FADE_FAR")?]
+        ]
+        sprawl_cutoff: graphics(defines, "CITY_SPRAWL_SHRINK_DISTANCE")?
+        map_objects_cutoff: graphics(defines, "DRAW_MAP_OBJECTS_CUTOFF")?
+        railway_cutoff: graphics(defines, "RAILWAY_CAMERA_CUTOFF")?
+        railway_cutoff_speed: graphics(defines, "RAILWAY_CAMERA_CUTOFF_SPEED")?
+        projection: .FitHeight
+    }
+}

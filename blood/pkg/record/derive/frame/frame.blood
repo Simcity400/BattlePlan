@@ -92,6 +92,102 @@ pub fn Frame.check_complete(frame: Frame, table: record.tables.Table) fails { re
 /// What is told of a table that nobody read.
 pub const NOT_SELECTED: str = "table was not selected"
 
+/// A column of numbers, by the place of a row among the table's keys, for a rule that looks at few columns: nothing is copied, and a row
+/// in the types of `record.tables` costs many times as much.
+@derive(Copy)
+pub struct Column {
+    held: view Held
+    hour: i32
+    at: u64
+}
+/// Of a complete table. Refuses in the words of the rows, also when one cell without a value gives its reason.
+pub fn Frame.column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    held.full_column(frame.hour, name)?
+}
+/// Of the rows that are there.
+pub fn Held.full_column(held: Held, hour: i32, name: str) -> Column from { held } fails { record.Invalid } {
+    let at = held.number_of(hour, name)?
+    assert held.table.columns()[at].kind.is_number()
+    for place in held.places { if !held.columns[at].state(place.to_u64()).carries() { fail held.uncatalogued(hour, name) } }
+    Column { held, hour, at }
+}
+/// A column whose cells are looked at only when somebody asks for one: with `nested`, `bytes` or `recorded`.
+pub fn Frame.loose_column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
+    held.loose_column(frame.hour, name)?
+}
+pub fn Held.loose_column(held: Held, hour: i32, name: str) -> Column from { held } fails { record.Invalid } { Column { held, hour, at: held.number_of(hour, name)? } }
+/// The number of a column that was read. The names of the columns stand in the source, so one that the table lacks is our own mistake.
+priv fn Held.number_of(held: Held, hour: i32, name: str) -> u64 fails { record.Invalid } {
+    let described = held.table.columns()
+    let at = described.find_index({ one => one.name == name }) ?? described.len()
+    assert at < described.len()
+    if !held.keys.is_empty() && held.mask >> at & 1 == 0 { fail record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: its column $name was not selected" } }
+    at
+}
+priv fn Held.uncatalogued(held: Held, hour: i32, name: str) -> record.Invalid { record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: column $name: uncatalogued absent row field" } }
+
+pub fn Column.len(column: Column) -> u64 { column.held.keys.len() }
+pub fn Column.keys(column: Column) -> [record.file.Key] from { column } { column.held.keys }
+@inline
+pub fn Column.number(column: Column, place: u64) -> i64 { column.held.columns[column.at].numbers[column.held.places[place].to_u64()] }
+/// Of a column that may be without a value.
+@inline
+pub fn Column.optional(column: Column, place: u64) -> Option<i64> {
+    let row = column.held.places[place].to_u64()
+    if column.held.columns[column.at].states[row] == .Value { .Some(column.held.columns[column.at].numbers[row]) } else { .None }
+}
+/// The bytes of a row in a column of texts. None where it has none.
+pub fn Column.bytes(column: Column, place: u64) -> [u8] from { column } { column.held.columns[column.at].bytes(column.held.places[place].to_u64()) }
+/// What a row has in a column of numbers that not every recording holds.
+pub fn Column.recorded(column: Column, place: u64) -> record.rows.Recorded<Option<i64>> {
+    let row = column.held.places[place].to_u64()
+    match column.held.columns[column.at].state(row) {
+        .Value => .Value(.Some(column.held.columns[column.at].numbers[row]))
+        .Missing => .Value(.None)
+        .Unrecorded | .Absent => .NotRecorded
+    }
+}
+/// What a row has in a column of values of some shape.
+pub fn Column.nested<T: record.rows.Value>(column: Column, place: u64) -> T from {} fails { record.Invalid } {
+    let (row, plane): (u64, view record.file.Plane) = (column.held.places[place].to_u64(), column.held.columns[column.at])
+    let read: Result<T, record.Invalid> = match plane.state(row) {
+        .Value => try record.rows.nested_of<T>(plane.bytes(row))
+        .Missing => .Err(record.Invalid { why: "a missing cell in a bytes column" })
+        .Unrecorded | .Absent => try record.rows.Value.lacking<T>()
+    }
+    match move read {
+        .Ok(value) => value
+        .Err(refused) => fail record.Invalid { why: "hour ${column.hour} ${column.held.table.name()} is unavailable: column ${column.held.table.columns()[column.at].name}: ${refused.why}" }
+    }
+}
+/// The place of the row with this key, for a table whose key is one number or two.
+pub fn Column.find(column: Column, key: u64) -> Option<u64> { column.find_wide(record.file.Key { high: 0, low: key }) }
+pub fn Column.find_wide(column: Column, key: record.file.Key) -> Option<u64> { column.held.place_of(key) }
+/// The place of the first row whose key is not below this one.
+pub fn Column.first_from(column: Column, key: u64) -> u64 { column.held.keys.view_of().partition_point({ held => held < (record.file.Key { high: 0, low: key }) }) }
+
+/// The numbers of a column in a list, one for each of the table's keys.
+pub fn Frame.numbers(frame: Frame, table: record.tables.Table, name: str) -> Vec<i64> fails { record.Invalid } { frame.column(table, name)?.to_vec() }
+pub fn Held.numbers(held: Held, hour: i32, name: str) -> Vec<i64> fails { record.Invalid } { held.full_column(hour, name)?.to_vec() }
+pub fn Column.to_vec(column: Column) -> Vec<i64> { [column.number(place) for place in 0..column.len()] }
+
+/// Hands each text of a column of a complete table to `use`, with the key of its row. Nothing is copied.
+pub fn Frame.each_text(frame: Frame, table: record.tables.Table, name: str, use: (record.file.Key, [u8]) -> ()) fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.table(table) else { return }
+    let at = held.number_of(frame.hour, name)?
+    assert held.table.columns()[at].kind == .Bytes
+    for place in 0..held.places.len() {
+        let row = held.places[place].to_u64()
+        if held.columns[at].state(row) != .Value { fail held.uncatalogued(frame.hour, name) }
+        use(held.keys[place], held.columns[at].bytes(row))
+    }
+}
+
 /// Every row of a complete table, by key.
 pub fn Frame.complete<T: record.rows.Row + Tabled>(frame: Frame) -> Vec<T> from {} fails { record.Invalid } { frame.complete_in<T>(Tabled.table<T>())? }
 /// The same for a row type that several tables share.
@@ -137,6 +233,16 @@ pub fn Frame.whole<T: record.rows.Row + Tabled>(frame: Frame) -> Option<Vec<T>> 
 pub fn Frame.is_complete(frame: Frame, table: record.tables.Table) -> bool { if frame.table(table) is .Some(held) { held.stand == .Complete } else { false } }
 
 pub fn Held.len(held: Held) -> u64 { held.keys.len() }
+/// The place of the row with this key.
+pub fn Held.place_of(held: Held, key: record.file.Key) -> Option<u64> {
+    let keys = held.keys.view_of()
+    if keys.is_empty() { return .None }
+    // Provinces, states and regions are numbered without a gap, or nearly.
+    let guess = key.low.wrapping_sub(keys[0].low)
+    if guess < keys.len() && keys[guess] == key { return .Some(guess) }
+    let at = keys.partition_point({ one => one < key })
+    if at < keys.len() && keys[at] == key { .Some(at) } else { .None }
+}
 
 /// The rows whose keys lie between the two, both included.
 pub fn Frame.between<T: record.rows.Row + Tabled>(frame: Frame, first: record.file.Key, last: record.file.Key) -> Vec<T> from {} fails { record.Invalid } { frame.between_in<T>(Tabled.table<T>(), first, last)? }
@@ -152,24 +258,40 @@ pub fn Held.rows<T: record.rows.Row>(held: Held, hour: i32) -> Vec<T> from {} fa
 
 priv fn Held.rows_at<T: record.rows.Row>(held: Held, hour: i32, from: u64, to: u64) -> Vec<T> from {} fails { record.Invalid } {
     let rows: Vec<T> = Vec.with_capacity(to - from)
-    let cells = record.rows.Cells.new()
-    for at in from..to { rows.push(held.row<T>(hour, at, mut cells)?) }
+    if from == to { return rows }
+    let cells = record.rows.Cells.with_capacity(held.columns.len())
+    let read = [column for column in 0..held.columns.len() if held.mask >> column & 1 == 1]
+    let are_numbers = std.slice.all(read, { column => held.columns[column].kind == .Number })
+    for at in from..to {
+        let place = held.places[at].to_u64()
+        if at == from || !are_numbers { held.fill(mut cells, place) } else {
+            // Only what was read changes from one row to the next.
+            for column in read {
+                let state = held.columns[column].state(place)
+                cells.replace_number(column, state, if state == .Value { held.columns[column].numbers[place] } else { 0 })
+            }
+        }
+        rows.push(held.row<T>(hour, at, cells)?)
+    }
     rows
 }
 
 pub fn Held.find<T: record.rows.Row>(held: Held, hour: i32, key: record.file.Key) -> Option<T> from {} fails { record.Invalid } {
-    let at = held.keys.view_of().partition_point({ held_key => held_key < key })
-    if at == held.keys.len() || held.keys[at] != key { return .None }
-    let cells = record.rows.Cells.new()
-    .Some(held.row<T>(hour, at, mut cells)?)
+    let .Some(at) = held.place_of(key) else { return .None }
+    .Some(held.one<T>(hour, at)?)
 }
-
-priv fn Held.row<T: record.rows.Row>(held: Held, hour: i32, at: u64, mut cells: record.rows.Cells) -> T from {} fails { record.Invalid } {
+priv fn Held.one<T: record.rows.Row>(held: Held, hour: i32, at: u64) -> T from {} fails { record.Invalid } {
+    let cells = record.rows.Cells.with_capacity(held.columns.len())
+    held.fill(mut cells, held.places[at].to_u64())
+    held.row<T>(hour, at, cells)?
+}
+priv fn Held.fill(held: Held, mut cells: record.rows.Cells, place: u64) {
     cells.clear()
-    let place = held.places[at].to_u64()
     for column in 0..held.columns.len() {
         if held.mask >> column & 1 == 0 { cells.push(.Absent, 0) } else { cells.push_from(held.columns[column], place) }
     }
+}
+priv fn Held.row<T: record.rows.Row>(held: Held, hour: i32, at: u64, cells: record.rows.Cells) -> T from {} fails { record.Invalid } {
     let key = held.keys[at]
     record.rows.row_from_cells<T>(uint.U128.from_u64(key.high).shl(64).bit_or(uint.U128.from_u64(key.low)), held.mask, cells) catch {
         record.Invalid { why } => fail record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: $why" }
@@ -288,6 +410,5 @@ pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.fi
 /// The row with the lowest key.
 pub fn Held.first<T: record.rows.Row>(held: Held, hour: i32) -> Option<T> from {} fails { record.Invalid } {
     if held.keys.is_empty() { return .None }
-    let cells = record.rows.Cells.new()
-    .Some(held.row<T>(hour, 0, mut cells)?)
+    .Some(held.one<T>(hour, 0)?)
 }

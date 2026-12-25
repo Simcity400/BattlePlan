@@ -1,0 +1,57 @@
+/// Who is working on what, so that what several tasks ask for at the same time is made once: the first works, the others wait for it
+/// and then find it where the answers are kept.
+namespace shade
+
+priv linear struct Working {
+    key: [u8; 32]
+    done: std.sync.Shared<std.sync.Latch>
+}
+
+linear struct Turns { priv working: std.sync.Mutex<Vec<Working>> }
+
+fn Turns.new() -> Turns { Turns { working: std.sync.Mutex.new(Vec.new_linear()) } }
+
+/// For when nobody works any more.
+fn Turns.close(move turns: Turns) {
+    let Turns { working } = move turns
+    let left = std.sync.Mutex.into_inner(move working)
+    for one in move left {
+        let Working { done, .. } = move one
+        done.release()
+    }
+}
+
+/// The latch of whoever works on `key`. With nobody the caller does from now on.
+priv fn join_or_begin(mut working: Vec<Working>, key: [u8; 32]) -> Option<std.sync.Shared<std.sync.Latch>> {
+    for one in working { if one.key == key { return .Some(one.done.share()) } }
+    working.push(Working { key, done: std.sync.Shared.new(std.sync.Latch.new(1)) })
+    .None
+}
+
+/// Answers `true` when it is the caller's turn: they look once more whether the answer is there, make it if not, and then call
+/// `Turns.done` in any case. Otherwise somebody else was at it, and has finished now.
+fn Turns.begin(turns: Turns, key: [u8; 32]) -> bool {
+    let other = turns.working.with { mut working => join_or_begin(mut working, key) }
+    match move other {
+        .None => true
+        .Some(done) => {
+            done.with { latch => latch.wait() }
+            done.release()
+            false
+        }
+    }
+}
+
+priv fn end(mut working: Vec<Working>, key: [u8; 32]) {
+    for at in 0..working.len() {
+        if working[at].key != key { continue }
+        if move working.try_remove(at) is .Some(one) {
+            let Working { done, .. } = move one
+            done.with { latch => latch.count_down() }
+            done.release()
+        }
+        return
+    }
+}
+
+fn Turns.done(turns: Turns, key: [u8; 32]) { turns.working.with { mut working => end(mut working, key) } }
