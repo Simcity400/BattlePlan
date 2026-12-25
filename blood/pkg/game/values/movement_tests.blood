@@ -1,5 +1,9 @@
-/// The Rust tests of the same sums (`engine-native/src/cunit.rs`, `eta_tests`).
+/// The Rust tests of the same sums (`engine-native/src/cunit.rs`, `eta_tests`, and `csub_unit_definition.rs` of pull request #2060).
 namespace game.values.movement
+
+test "air defence is rounded as the game does it" {
+    for (defense, wanted) in [(0i64, 0i64), (50_000, 13_060), (150_000, 32_376), (1_000_000, 48_467)] { assert air_defense_value(defense, 100_000, 50_000)? == wanted }
+}
 
 priv fn row(count: u64) -> EtaInputs {
     EtaInputs { division: 51, next: 2, destination: 3, path_total: count.to_u32(), leg_start: 0, leg_len: count, next_leg_count: if count != 0 { 1 } else { 0 }, numerator: 0, current_speed: ONE }

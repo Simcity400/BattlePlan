@@ -1,0 +1,375 @@
+/// What the comparison with the Rust app does not reach, and what charts promise: that nothing is drawn anew that has not changed.
+/// What they are worth against the Rust app: apps/parity/W4.
+namespace widget.chart
+
+/// 1 January 1936, 1:00.
+priv const START: i32 = 60759371
+priv fn known(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
+priv fn a_line(name: str, slot: u8, move readings: Vec<(i32, value.Value<value.number.Fixed>)>) -> DraftLine { DraftLine { line: ChartLine { key: value.RowKey.of(name), name: words(name), paint: .Series(slot) }, readings } }
+/// A reading every seventh hour, up and down between 100 and 100 + `height`.
+priv fn waves(hours: i32, height: i64) -> Vec<(i32, value.Value<value.number.Fixed>)> { [(START + 7 * i, known(100 + (i.to_i64() * 37) % height)) for i in 0..hours / 7 + 1] }
+priv fn a_spec(form: Form) -> ChartSpec { ChartSpec { form, measure: "Losses", format: .Integer } }
+priv fn a_chart(hours: i32, spec: ChartSpec, move lines: Vec<DraftLine>, history: u64) -> TimeChart {
+    match (try TimeChart.of(ChartDraft { origin: START, hour: START + hours, spec: spec.clone(), lines }, draw.marks.Stamp { bits: history })) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; a_chart(hours, spec, [], history) } }
+}
+priv fn chart_given(move now: TimeChart, stamp: u64) -> ChartGiven { ChartGiven { now, stamp: draw.marks.Stamp { bits: stamp } } }
+priv fn laid(given: ChartGiven, state: ChartState, width: f32, move before: Option<ChartLayout>, kit: widget.family.Kit) -> ChartLayout needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { laid_in(given, state, width, 420.0, move before, kit) }
+priv fn laid_in(given: ChartGiven, state: ChartState, width: f32, height: f32, move before: Option<ChartLayout>, kit: widget.family.Kit) -> ChartLayout needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, width, height), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+    let out: Vec<ChartLayout> = []
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } { let (_, own) = lay(given, state, room, move before, kit.cx()); out.push(own) }
+    let .Ok(own) = try out.pop() else { assert false; return laid_in(given, state, width, height, .None, kit) }
+    own
+}
+priv fn shown(from: i32, until: i32) -> ChartState { ChartState { zoom: .Some(.Window(START + from, START + until)) } }
+/// The stamps of the stretches that lie wholly inside the plot.
+priv fn whole_stretches(c: TimeChart, l: ChartLayout) -> Vec<(u64, draw.marks.Stamp)> needs { sys.maths.C } { [(chunk, chunk_stamp(c, l, stretches_of(c, l), chunk)) for chunk in l.chunks.0 + 1..l.chunks.1 - 1] }
+
+test "hours that are dragged draw no stretch of a line anew" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for form in [Form.Lines, Form.Stacked] {
+            let given = chart_given(a_chart(100_000, a_spec(form), [a_line("GER", 0, waves(100_000, 900)), a_line("ENG", 1, waves(100_000, 700))], 1), 1)
+            let first = laid(given, shown(40_000, 60_000), 3000.0, .None, kit)
+            let before = whole_stretches(given.now, first)
+            assert before.len() > 1
+            let (state, l, kept) = (ChartState {}, first, 0u64)
+            for step in 1i32..6 {
+                state = shown(40_000 + 300 * step, 60_000 + 300 * step)
+                l = laid(given, state, 3000.0, .Some(move l), kit)
+                for own in whole_stretches(given.now, l) { for was in before { if was.0 == own.0 { assert was.1 == own.1; kept += 1 } } }
+            }
+            assert kept >= 5
+            // Nor do hours that are zoomed a little.
+            kept = 0
+            for step in 1i32..6 {
+                l = laid(given, shown(40_000 + 100 * step, 60_000 - 100 * step), 3000.0, .Some(move l), kit)
+                for own in whole_stretches(given.now, l) { for was in before { if was.0 == own.0 { assert was.1 == own.1; kept += 1 } } }
+            }
+            assert kept >= 5
+        }
+    }
+}
+test "an hour that comes draws only the last stretch anew" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let (short, long) = (a_chart(20_000, a_spec(.Lines), [a_line("GER", 0, waves(20_000, 900))], 1), a_chart(20_007, a_spec(.Lines), [a_line("GER", 0, waves(20_007, 900))], 1))
+        let state = shown(0, 20_000)
+        let (a, z) = (laid(chart_given(short, 1), state, 3000.0, .None, kit), laid(chart_given(long, 2), state, 3000.0, .None, kit))
+        let (before, after) = (whole_stretches(a_chart(20_000, a_spec(.Lines), [a_line("GER", 0, waves(20_000, 900))], 1), a), whole_stretches(a_chart(20_007, a_spec(.Lines), [a_line("GER", 0, waves(20_007, 900))], 1), z))
+        assert before.len() > 1 && after.len() == before.len()
+        assert before == after
+        // Another history is drawn anew, also where the hours are the same.
+        let other = a_chart(20_000, a_spec(.Lines), [a_line("GER", 0, waves(20_000, 900))], 9)
+        let others = whole_stretches(other, laid(chart_given(a_chart(20_000, a_spec(.Lines), [a_line("GER", 0, waves(20_000, 900))], 9), 3), state, 3000.0, .None, kit))
+        for i in 0..before.len() { assert others[i].1 != before[i].1 }
+    }
+}
+/// Readings that go up and down without a pattern, some of them nothing and some below it.
+priv fn uneven(hours: i32, every: i32, seed: i64) -> Vec<(i32, value.Value<value.number.Fixed>)> {
+    let (out, k): (Vec<(i32, value.Value<value.number.Fixed>)>, i64) = ([], seed)
+    for i in 0..hours / every + 1 {
+        k = (k * 1103515245 + 12345) % 2147483648
+        out.push((START + i * every, known(if k % 5 == 0 { 0 } else if k % 7 == 0 { -(k % 40) } else { k % 900 })))
+    }
+    out
+}
+priv fn uneven_chart(hours: i32, spec: ChartSpec) -> TimeChart { a_chart(hours, spec, [a_line("GER", 0, uneven(hours, 5, 7)), a_line("ENG", 1, uneven(hours, 11, 8)), a_line("SOV", 2, uneven(hours, 3, 9))], 1) }
+test "an axis ends where it would without the steps that were kept" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for spec in [a_spec(.Stacked), ChartSpec { log: true, ..a_spec(.Lines) }, a_spec(.Lines)] {
+            let (k, hours, from, until): (i64, i32, i32, i32) = (3, 3000, 900, 1500)
+            let given = chart_given(uneven_chart(hours, spec), 1)
+            let l = laid(given, shown(from, until), 500.0, .None, kit)
+            for turn in 2..120u64 {
+                k = (k * 1103515245 + 12345) % 2147483648
+                let by = (k / 64 % 90).to_i32()
+                match k / 8 % 6 {
+                    0 => { from -= by; until -= by }
+                    1 => { from += by; until += by }
+                    2 => { from -= by; until += by }
+                    3 => { from += by; until -= by }
+                    4 => { from = by * 20; until = from + 700 }
+                    _ => { hours += by % 9; given = chart_given(uneven_chart(hours, spec), turn); from = hours - 600; until = hours }
+                }
+                from = std.num.max(from, 0)
+                until = std.num.min(std.num.max(until, from + 40), hours)
+                // The hour that is expected next need not be the one that comes.
+                given.next = if turn % 3 == 0 { .Some(a_chart(hours + 8, spec, [a_line("GER", 0, uneven(hours, 5, 7)), a_line("ENG", 1, uneven(hours, 11, 8)), a_line("SOV", 2, [(START + hours + 1, known(5000))])], 1)) } else { .None }
+                l = laid(given, shown(from, until), 500.0, .Some(move l), kit)
+                let fresh = laid(given, shown(from, until), 500.0, .None, kit)
+                assert l.shift == fresh.shift && l.domain == fresh.domain && l.axis == fresh.axis
+            }
+        }
+    }
+}
+/// How many steps are kept, and how many rows of them.
+priv fn kept_steps(l: ChartLayout) -> (u64, u64) {
+    let n: u64 = 0
+    for own in l.ends.asked { n += own.on.each.len() + own.back.each.len() }
+    (n, l.ends.asked.len())
+}
+test "a drag works out the steps that come into sight and no others, whichever way it goes" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for spec in [a_spec(.Stacked), ChartSpec { log: true, ..a_spec(.Lines) }, a_spec(.Lines)] {
+            let given = chart_given(uneven_chart(105_000, spec), 1)
+            let l = laid(given, shown(40_000, 49_000), 900.0, .None, kit)
+            let (first, before) = (l.ends.asked[0].first, kept_steps(l))
+            let step = (1u64 << l.shift.to_u64()).to_i32()
+            // A row that had begun anew would begin with another step and have fewer of them.
+            for by in [step, 2 * step, step, -3 * step, 0, -6 * step] {
+                l = laid(given, shown(40_000 + by, 49_000 + by), 900.0, .Some(move l), kit)
+                assert l.ends.asked[0].first == first
+            }
+            // Two steps later at most and six earlier, in each row of steps.
+            assert kept_steps(l) == (before.0 + 8 * before.1, before.1)
+            // The hour that comes next stands on the same steps.
+            given.next = .Some(uneven_chart(105_000, spec))
+            l = laid(given, shown(40_000, 49_000), 900.0, .Some(move l), kit)
+            assert kept_steps(l) == (before.0 + 8 * before.1, before.1)
+            // Somewhere else the steps begin anew, so that none is worked out that nobody sees.
+            l = laid(given, shown(90_000, 99_000), 900.0, .Some(move l), kit)
+            assert l.ends.asked[0].first != first && kept_steps(l).0 <= before.0 + 2 * before.1
+        }
+    }
+}
+test "a chart is laid out again for everything that is drawn from its state" {
+    let given = chart_given(a_chart(100, a_spec(.Lines), [], 1), 1)
+    let plain = ChartState {}
+    let other: Vec<ChartState> = [
+        ChartState { hover: .Some(START + 1) }, ChartState { at: .Some(draw.marks.Point { x: 1.0, y: 2.0 }) }, ChartState { cursor: .Some(START + 1) }, ChartState { line: .Some(value.RowKey.of("GER")) }
+        ChartState { zoom: .Some(.Whole) }, ChartState { zoom: .Some(.Window(START, START + 50)) }, ChartState { zoom: .Some(.Window(START, START + 51)) }, ChartState { over: .Some(.Plot) }, ChartState { over: .Some(.Legend("GER")) }
+        ChartState { is_legend_open: true }, ChartState { is_expanded: true }, ChartState { playback: .Some(START + 1) }, ChartState { year: .Some(1936) }, ChartState { root: .Some(1936) }
+    ]
+    let seen: Vec<draw.marks.Stamp> = [given.data(plain)]
+    for state in other {
+        let own = given.data(state)
+        assert !seen.contains(own)
+        seen.push(own)
+    }
+    // What is held down is not drawn, nor is the order of labels.
+    assert given.data(ChartState { drag: .Some(ChartDrag { x: 1.0, window: (START, START + 9), is_moved: false, pressed: .None }), labels: [value.RowKey.of("GER")] }) == given.data(plain)
+    assert chart_given(a_chart(100, a_spec(.Lines), [], 1), 2).data(plain) != given.data(plain)
+}
+test "a stack whose plot is of another height is drawn anew" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        // Its hours that are not known are filled from the top to the bottom.
+        let kit = widget.family.Kit.new()
+        let given = chart_given(uneven_chart(20_000, a_spec(.Stacked)), 1)
+        let (high, low) = (laid_in(given, shown(0, 20_000), 900.0, 420.0, .None, kit), laid_in(given, shown(0, 20_000), 900.0, 300.0, .None, kit))
+        let (a, b) = (whole_stretches(given.now, high), whole_stretches(given.now, low))
+        assert high.plot.y1 != low.plot.y1 && high.shift == low.shift && a.len() == b.len() && !a.is_empty()
+        for i in 0..a.len() { assert a[i].0 == b[i].0 && a[i].1 != b[i].1 }
+    }
+}
+test "a layer that has gone out of the hours shown has no label any more" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let given = chart_given(a_chart(20_000, a_spec(.Stacked), [a_line("GER", 0, [(START, known(100))]), a_line("ENG", 1, [(START, known(50)), (START + 10_000, known(0))])], 1), 1)
+        let l = laid(given, shown(5000, 20_000), 900.0, .None, kit)
+        assert l.labels.len() == 2
+        l = laid(given, shown(15_000, 20_000), 900.0, .Some(move l), kit)
+        assert l.labels.len() == 1 && l.labels[0].line == 0
+        l = laid(given, shown(6000, 20_000), 900.0, .Some(move l), kit)
+        assert l.labels.len() == 2
+    }
+}
+test "a month in which a gap begins is drawn anew" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        // Nothing was read in February before the gap, so the month was empty already.
+        let monthly = ChartSpec { months: .Some(Months {}), steps: true, ..a_spec(.Stacked) }
+        let quiet = chart_given(a_chart(800, monthly, [a_line("GER", 0, [(START, known(9))])], 1), 1)
+        let gap = DarkSpan { first: START + 801, last: .None, kind: .Gap, reason: value.Reason.of("off") }
+        let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 810, spec: monthly, lines: [a_line("GER", 0, [(START, known(9))])], gaps: [gap] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let (before, after) = (laid(quiet, ChartState {}, 900.0, .None, kit), laid(chart_given(c, 2), ChartState {}, 900.0, .None, kit))
+        assert before.months is .Some(a) && after.months is .Some(b) && a.slots.len() == 2 && b.slots.len() == 2
+        if before.months is .Some(own) && after.months is .Some(dark) { assert month_stamp(before, own, 0) == month_stamp(after, dark, 0) && month_stamp(before, own, 1) != month_stamp(after, dark, 1) }
+    }
+}
+test "a reading alone at the end of a stretch is drawn as soon as the line does not go on" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        // In steps of eight hours, sixteen to a stretch, the reading is in the last step of the stretch that ends before hour 3968.
+        let lone = DarkSpan { first: START + 3900, last: .Some(START + 3966), kind: .Gap, reason: value.Reason.of("off") }
+        let readings: Vec<(i32, value.Value<value.number.Fixed>)> = waves(3890, 900)
+        readings.push((START + 3967, known(500)))
+        let stamps: Vec<draw.marks.Stamp> = []
+        for own in [(3970i32, false), (3973i32, true), (3976i32, true), (3999i32, true)] {
+            let gaps: Vec<DarkSpan> = [lone.clone()]
+            if own.1 { gaps.push(DarkSpan { first: START + 3972, last: if own.0 > 3973 { .Some(START + 3974) } else { .None }, kind: .Gap, reason: value.Reason.of("off") }) }
+            let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + own.0, spec: ChartSpec { area: true, ..a_spec(.Lines) }, lines: [a_line("GER", 0, readings.clone())], gaps }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+            let given = chart_given(c, own.0.to_u64())
+            let l = laid(given, shown(0, 3900), 700.0, .None, kit)
+            assert l.shift == 3 && l.chunk == 16
+            stamps.push(chunk_stamp(given.now, l, stretches_of(given.now, l), 30))
+        }
+        // Before the second gap the line went on; behind it nothing changes any more once that step is over.
+        assert stamps[1] != stamps[0] && stamps[3] == stamps[2]
+    }
+}
+test "a line that stays level is not drawn on over hours that hold no reading" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for kind in [Darkness.Gap, Darkness.Varies, Darkness.Blind, Darkness.Load] {
+            let dark = DarkSpan { first: START + 100, last: .Some(START + 110), kind, reason: value.Reason.of("off") }
+            let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 200, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(7))])], gaps: [dark] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+            let l = laid(chart_given(c, 1), ChartState {}, 900.0, .None, kit)
+            assert l.lines[0].is_sparse && l.lines[0].tail is .Some(tail) && tail.anchor == 111.0
+        }
+    }
+}
+/// How often laying out the same number of hours takes memory in a campaign of so many.
+priv fn memory_in(hours: i32, kit: widget.family.Kit) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let given = chart_given(a_chart(hours, a_spec(.Lines), [a_line("GER", 0, waves(hours, 900)), a_line("ENG", 1, waves(hours, 700))], 1), 1)
+    let l = laid(given, shown(hours - 9000, hours - 1000), 900.0, .None, kit)
+    let before = std.perf.heap_allocs()
+    let _ = laid(given, shown(hours - 9100, hours - 1100), 900.0, .Some(move l), kit)
+    std.perf.heap_allocs() - before
+}
+test "a campaign of twelve years takes no more than one of a year" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let (short, long) = (memory_in(10_000, kit), memory_in(105_000, kit))
+        assert long <= short + short / 10
+    }
+}
+test "each line on the scale of a logarithm lies at its logarithm" {
+    // In the Rust app only the first of several does.
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let flat: Vec<(i32, value.Value<value.number.Fixed>)> = [(START + i, known(if i % 2 == 0 { 1000 } else { 1001 })) for i in 0i32..400]
+        let given = chart_given(a_chart(400, ChartSpec { log: true, area: true, ..a_spec(.Lines) }, [a_line("GER", 0, waves(400, 900)), a_line("ENG", 1, flat)], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        assert l.scale is .Log && l.lines.len() == 2
+        for line in l.lines {
+            let .Some(own) = line_pieces(given.now, l, given.now.trace(line.line, l.scale), l.chunks.0, 0.0, .None) else { assert false; return }
+            for piece in own.pieces { assert piece.sum.first >= 2.0 && piece.sum.first < 3.01 }
+        }
+    }
+}
+test "a legend has the colours of its lines after the largest is another" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let state = ChartState {}
+        let l: Option<ChartLayout> = .None
+        for turn in 0..4i64 {
+            let lines: Vec<DraftLine> = [a_line("L$i", (i * 3 % 4).to_u8(), [(START, known(100 + (i.to_i64() + turn) % 6 * 50))]) for i in 0..6u64]
+            let given = chart_given(a_chart(9000 + turn.to_i32(), ChartSpec { legend: true, ..a_spec(.Lines) }, lines, 1), turn.to_u64())
+            let own = laid(given, state, 900.0, move l, kit)
+            let .Some(legend) = own.legend else { assert false; return }
+            assert legend.entries.len() == 6
+            for i in 0..6u64 { assert legend.entries[i].colour == own.lines[i].look.colour }
+            l = .Some(own)
+        }
+    }
+}
+test "the name of a marker is written out as soon as it has room" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let draft = ChartDraft { origin: START, hour: START + 1000, spec: ChartSpec { ruled: true, ..a_spec(.Lines) }, lines: [a_line("GER", 0, waves(1000, 900))], markers: [ChartMarker { key: value.RowKey.of("m"), hour: START + 900, title: words("The Fall Of France And The Low Countries") }] }
+        let .Ok(c) = try TimeChart.of(move draft, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let given = chart_given(c, 1)
+        let l = laid(given, ChartState {}, 500.0, .None, kit)
+        assert l.markers[0].label is .Some(line) && line.truncated
+        l = laid(given, shown(890, 1000), 1500.0, .Some(move l), kit)
+        assert l.markers[0].label is .Some(line) && !line.truncated
+    }
+}
+priv fn refusal(move draft: ChartDraft) -> str { match (try TimeChart.of(move draft, draw.marks.Stamp { bits: 1 })) { .Ok(_) => "", .Err(refused) => refused.why } }
+priv fn draft_with(move lines: Vec<DraftLine>) -> ChartDraft { ChartDraft { origin: START, hour: START + 100, spec: a_spec(.Lines), lines } }
+test "a chart that would lie is refused, and says where it is wrong" {
+    let dark = DarkSpan { first: START + 10, last: .Some(START + 20), kind: .Gap, reason: value.Reason.of("off") }
+    assert refusal(draft_with([a_line("GER", 0, []), a_line("GER", 1, [])])).contains("two chart rows share the key")
+    assert refusal(ChartDraft { gaps: [dark.clone()], ..draft_with([a_line("GER", 0, [(START + 15, known(1))])]) }).contains("inside a recording gap")
+    assert refusal(ChartDraft { gaps: [DarkSpan { last: .Some(START + 5), ..dark.clone() }], ..draft_with([]) }).contains("ends before it")
+    assert refusal(ChartDraft { gaps: [dark.clone(), dark.clone()], ..draft_with([]) }).contains("gaps")
+    assert refusal(draft_with([a_line("GER", 0, [(START, known(1)), (START, known(2))])])).contains("two readings at hour")
+    assert refusal(ChartDraft { spec: ChartSpec { partly: [(START, START + 9)], ..a_spec(.Lines) }, ..draft_with([a_line("GER", 0, [(START + 3, known(2))])]) }).contains("partly recorded summary")
+    assert refusal(ChartDraft { spec: ChartSpec { format: .Share, ..a_spec(.Share) }, ..draft_with([a_line("GER", 0, [(START, known(2))])]) }).contains("between zero and one")
+    assert refusal(ChartDraft { spec: ChartSpec { months: .Some(Months {}), ..a_spec(.Lines) }, ..draft_with([]) }).contains("month bars stack")
+    assert refusal(ChartDraft { spec: ChartSpec { months: .Some(Months {}), ..a_spec(.Stacked) }, markers: [ChartMarker { key: value.RowKey.of("m"), hour: START, title: words("x") }], ..draft_with([]) }).contains("no markers")
+    assert refusal(ChartDraft { facts: [DraftFact { line: .None, fact: 3, readings: [] }], ..draft_with([]) }).contains("facts")
+    assert refusal(draft_with([a_line("GER", 0, [(START + 101, known(1))])])) != "" && refusal(draft_with([a_line("GER", 0, [(START, known(1))])])) == ""
+}
+test "an hour in a gap has no figure, and the line breaks there" {
+    let dark = DarkSpan { first: START + 10, last: .Some(START + 20), kind: .Gap, reason: value.Reason.of("off") }
+    let .Ok(c) = try TimeChart.of(ChartDraft { gaps: [dark], ..draft_with([a_line("GER", 0, [(START, known(7))])]) }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+    assert c.answer(0, START + 9) == .Some(.At { hour: START, figure: known(7) }) && c.answer(0, START + 21) == .Some(.At { hour: START, figure: known(7) })
+    assert c.answer(0, START + 10) is .Some(.Dark { .. }) && c.answer(0, START + 20) is .Some(.Dark { .. }) && c.answer(0, START + 101) is .None
+    assert c.darkness_over(0, 101) == (true, false) && c.darkness_over(12, 15) == (true, true) && c.darkness_over(30, 40) == (false, false)
+    let sum = darkened(c, 8, 12, value.series.Summary { flags: value.series.VALUE, ..value.series.Summary.EMPTY })
+    assert sum.breaks_before() && sum.breaks_after()
+}
+test "a year that is opened is saved, held and left again" {
+    let yearly = ChartSpec { months: .Some(Months { yearly: true }), ..a_spec(.Stacked) }
+    let given = chart_given(a_chart(20_000, yearly, [a_line("GER", 0, waves(20_000, 90))], 1), 1)
+    let state = ChartState { year: .Some(1937) }
+    let saved = state.saved()
+    assert given.way_back(state) is .Some(way) && way.suffix == " In 1937"
+    // A chart without years has no way out of one.
+    let plain = chart_given(a_chart(20_000, a_spec(.Lines), [a_line("GER", 0, waves(20_000, 90))], 1), 1)
+    assert plain.way_back(state) is .None
+    let other = ChartState {}
+    other.hold(saved)
+    assert other.year == .Some(1937) && other.root is .None
+    other.leave()
+    assert other.year is .None && other.saved().is_empty()
+    // Saved inside a year, a widget stays in it.
+    other.root_in(saved)
+    other.leave()
+    assert other.year == .Some(1937) && given.way_back(other) is .None
+    other.hold(["y:1938"])
+    assert other.year == .Some(1937)
+    other.root_in([])
+    assert other.root is .None
+}
+test "a card comes only where it says more than is drawn, or a click does something" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let given = chart_given(a_chart(700, a_spec(.Lines), [a_line("GER", 0, waves(700, 90)), a_line("ENG", 1, waves(700, 40))], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        assert l.labels.len() == 2 && l.labels[0].name is .Some(_)
+        assert chart_card(given, l, .Label("GER"), .None, .None) is .None
+        assert chart_card(given, l, .Label("GER"), .None, .Some(.Hide)) is .Some(tip) && tip.click == .Some(.Hide)
+        assert chart_card(given, l, .Hour(START + 7), .None, .None) is .Some(_)
+    }
+}
+test "a year that is open already is not offered a second time" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let given = chart_given(a_chart(20_000, ChartSpec { months: .Some(Months { yearly: true }), ..a_spec(.Stacked) }, [a_line("GER", 0, waves(20_000, 90))], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        let state = ChartState { over: .Some(.Plot), hover: .Some(START + 100), at: .Some(l.plot.centre()) }
+        assert l.months is .Some(m) && m.drills()
+        assert chart_click(given, state, l) == .Some(.Drill)
+        // The page has opened 1936 and not laid it out yet.
+        state.year = .Some(1936)
+        assert chart_click(given, state, l) is .None
+        state.hover = .Some(START + 9000)
+        assert chart_click(given, state, l) == .Some(.Drill)
+    }
+}
+test "a click is offered on the hours of a plot and nowhere else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let given = chart_given(a_chart(12, ChartSpec { legend: true, point: .Some(widget.core.Sibling { view: "wars", options: [] }), ..a_spec(.Lines) }, [a_line("GER", 0, waves(12, 90)), a_line("ENG", 1, waves(12, 90))], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        let y = l.plot.centre().y
+        let (inside, behind) = (draw.marks.Point { x: l.x_of(3.0), y }, draw.marks.Point { x: l.x_of(20.0), y })
+        // The plot shows a whole day, but only half of it has been.
+        assert chart_click(given, ChartState { over: .Some(.Plot), hover: .Some(START + 3), at: .Some(inside) }, l) == .Some(.Drill)
+        assert chart_click(given, ChartState { over: .Some(.Plot), at: .None }, l) is .None
+        let state = ChartState {}
+        let over: Option<widget.core.Over> = .Some(widget.core.Over { key: ChartPlace.Plot.key(), rect: l.plot, local: draw.marks.Point { x: 20.0, y } })
+        let _ = obey_chart(mut state, given, l, .Move { at: behind, over }, kit.cx())
+        assert state.hover is .None && chart_click(given, state, l) is .None
+        let _ = obey_chart(mut state, given, l, .Move { at: inside, over: .Some(widget.core.Over { key: ChartPlace.Plot.key(), rect: l.plot, local: draw.marks.Point { x: 3.0, y } }) }, kit.cx())
+        assert state.hover == .Some(START + 3) && chart_click(given, state, l) == .Some(.Drill)
+        // The places where the keyboard stops are the entries of the legend.
+        assert l.stop(0) == .Some(.Legend("GER")) && l.stop(9) is .None && l.place_of_line(1) == .Some(1)
+    }
+}

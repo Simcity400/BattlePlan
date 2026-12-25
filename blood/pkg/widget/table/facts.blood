@@ -1,0 +1,410 @@
+/// What a cell says: the same words for the drawing, the hover card, the screen reader and what is copied.
+namespace widget.table
+
+pub const RANK: str = "Rank"
+pub const WON: str = "Won"
+pub const LOST: str = "Lost"
+pub const RATE: str = "Win rate"
+pub const DATE: str = "Date"
+priv const DIFFERENCE: str = "Difference"
+/// The field by which hover cards name what a cell shows.
+priv const FACT_COLUMN: str = "column"
+
+/// A part of what a cell says.
+@derive(Copy, Eq)
+pub enum Field { Value, Of, Prefix, Note, Sub, Item(u64), Won, Lost, Rate, A, B, Art(u64), Rank }
+pub fn Field.name(field: Field, column: str) -> str {
+    match field {
+        .Value => column.clone()
+        .Of => "$column of"
+        .Prefix => "$column prefix"
+        .Note => "$column note"
+        .Sub => "$column sub"
+        .Item(k) => "$column item $k"
+        .Won => "$column won"
+        .Lost => "$column lost"
+        .Rate => "$column rate"
+        .A => "$column a"
+        .B => "$column b"
+        .Art(k) => "$column art $k"
+        .Rank => "rank"
+    }
+}
+pub fn item_fact(column: str, field: Field) -> widget.core.Of { widget.core.Of { part: .Some(field.name(column)), ..widget.core.Of.field(FACT_COLUMN) } }
+pub fn column_fact(column: str) -> widget.core.Of { item_fact(column, .Value) }
+
+/// `figure` and `share`: what the words stand for, if that is a number. `is_partial`: it is only partly recorded. `count`: how
+/// many there are of it, if not one.
+@derive(Eq)
+pub struct Item { pub field: Field, pub label: str, pub text: value.format.Formatted, pub figure: Option<value.Value<value.number.Fixed>> = .None, pub share: Option<value.Value<value.number.Ratio>> = .None, pub is_partial: bool = false, pub count: Option<u32> = .None }
+priv fn plain_text(look: value.format.Look, words: str) -> value.format.Formatted { value.format.Formatted { look, drawn: words.clone(), unabbreviated: words.clone(), exact: words.clone(), spoken: words.clone() } }
+priv fn worded(field: Field, label: str, words: str) -> Item { Item { field, label: label.clone(), text: plain_text(.Figure, words) } }
+priv fn is_in_part<T>(own: value.Value<T>) -> bool { own is .Part { .. } }
+priv fn figured(field: Field, label: str, figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Item needs { value.missing.Met } {
+    Item { field, label: label.clone(), text: value.format.printed(figure, format), figure: .Some(figure.clone()), is_partial: is_in_part(figure) }
+}
+/// Counts as many as there are, in all words but the drawn ones.
+priv fn counted(move item: Item, count: Option<u32>) -> Item {
+    let .Some(n) = count else { return item }
+    if n == 1 { return item }
+    item.count = count
+    item.text.unabbreviated.push(" ×$n")
+    item.text.exact.push(" ×$n")
+    item.text.spoken.push(" ×$n")
+    item
+}
+priv fn with_plus(text: str) -> str { if text.starts_with("+") { text.clone() } else { "+$text" } }
+/// A figure above 0 gets its plus, where the sign is what matters.
+priv fn signed(move item: Item) -> Item {
+    let is_above = if item.figure is .Some(own) { if own.figure() is .Some(x) { x.sign() > 0 } else { false } } else { false }
+    if !is_above || item.text.look.is_missing() { return item }
+    item.text = value.format.Formatted { look: item.text.look, drawn: with_plus(item.text.drawn), unabbreviated: with_plus(item.text.unabbreviated), exact: with_plus(item.text.exact), spoken: with_plus(item.text.spoken) }
+    item
+}
+/// It is known, whole and can be written.
+priv fn Item.is_exact(item: Item) -> bool { item.text.look is .Figure | .Zero }
+pub fn text_words(own: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(own, value.format.Options {}) }
+/// The hour that a figure stands for, with its day and time.
+pub fn date_words(own: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } {
+    let .Some(hour) = hour_in(own) else { return value.format.printed(own, .Integer) }
+    let .Ok(text) = try value.Text.of(value.date.format_date_time(hour)) else { return value.format.printed(own, .Integer) }
+    text_words(if own is .Part { reason, bound, .. } { .Part { value: text, reason: reason.clone(), bound } } else { .Known(text) })
+}
+
+/// What a cell is, put into words. What it is drawn with besides stands in the cell itself.
+pub enum Shape {
+    Blank
+    Figure { prefix: Option<Item>, amount: Item, of: Option<Item>, note: Option<Item> }
+    Text { text: Item, note: Option<Item> }
+    List { whole: Item, items: Vec<Item> }
+    NoList(Item)
+    Date(Item)
+    WinRate { won: Item, lost: Item, rate: Item }
+    Pair { a: Item, b: Item, heads: (str, str) }
+    Action(Item)
+    Mark(value.Art)
+}
+pub struct CellFacts { pub column: u64, pub kind: Kind, pub shape: Shape }
+
+priv fn list_facts(label: str, move items: Vec<Item>, partial: Option<value.Reason>, column: Column) -> Shape needs { value.missing.Met } {
+    let whole = plain_text(.Figure, if items.is_empty() { column.blank_word() } else { "" })
+    if !items.is_empty() {
+        whole.exact = std.text.join([item.text.exact.clone() for item in items], ", ")
+        whole.spoken = std.text.join([item.text.spoken.clone() for item in items], ", ")
+    }
+    if partial is .Some(reason) { value.missing.met_here("${reason.text()}", .None, .None) }
+    .List { whole: Item { field: .Value, label: label.clone(), text: whole }, items }
+}
+priv fn named(field: Field, label: str, name: value.Value<value.Text>) -> Item needs { value.missing.Met } { Item { field, label: label.clone(), text: widget.family.name_text(name), is_partial: is_in_part(name) } }
+priv fn noted(note: Option<value.Text>, label: str) -> Option<Item> { if note is .Some(own) { .Some(worded(.Note, label, "${own.text()}")) } else { .None } }
+
+pub fn compose(model: Model, row: u64, column: u64) -> CellFacts needs { value.missing.Met } {
+    let own = model.columns[column]
+    let label = own.label
+    let format = own.format
+    let cell = model.rows[row].cells[column]
+    let is_empty = !cell.applies() && (model.rows[row].info.is_total || model.is_heading(row))
+    if is_empty || cell is .Blank && !(own.kind is .Mark) { return CellFacts { column, kind: own.kind, shape: .Blank } }
+    let shape: Shape = match cell {
+        .Blank => .Text { text: Item { field: .Value, label: label.clone(), text: if own.inapplicable is .Some(word) { plain_text(.Figure, word) } else { plain_text(.NotApplicable, "") } }, note: .None }
+        .Amount(amount) => .Figure { prefix: .None, amount: signed_in(own.kind, figured(.Value, label, amount, format)), of: .None, note: .None }
+        .Figure(boxed) => figure_facts(boxed.view(), own)
+        .Text { text, note } => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(text), is_partial: is_in_part(text) }, note: noted(note, "") }
+        .Who(who) => .Text { text: named(.Value, label, who.view().name), note: noted(who.view().note, "") }
+        .Status(status) => .Text { text: Item { field: .Value, label: label.clone(), text: text_words(status.view().word), is_partial: is_in_part(status.view().word) }, note: .None }
+        .Flags(list) => list_facts(label, [named(.Item(k), label, list.items[k].name) for k in 0..list.items.len()], list.partial, own)
+        .Icons(list) => list_facts(label, [counted(worded(.Item(k), label, "${list.items[k].name.text()}"), list.items[k].count) for k in 0..list.items.len()], list.partial, own)
+        .NoList(why) => .NoList(figured(.Value, label, why, format))
+        .Hour(hour) => .Date(Item { field: .Value, label: if label.is_empty() { DATE.clone() } else { label.clone() }, text: date_words(hour), is_partial: is_in_part(hour) })
+        .WinRate(rate) => .WinRate { won: figured(.Won, WON, rate.view().won, format), lost: figured(.Lost, LOST, rate.view().lost, format), rate: Item { field: .Rate, label: RATE.clone(), text: value.format.printed_share(rate.view().rate), share: .Some(rate.view().rate.clone()), is_partial: is_in_part(rate.view().rate) } }
+        .Pair(pair) => {
+            let heads = own.pair_heads()
+            .Pair { a: figured(.A, "$label (${heads.0})", pair.view().a, format), b: figured(.B, "$label (${heads.1})", pair.view().b, format), heads: heads.clone() }
+        }
+        .Action(words) => .Action(worded(.Value, label, "${words.text()}"))
+        .Mark(mark) => .Mark(mark_art(mark))
+    }
+    CellFacts { column, kind: own.kind, shape }
+}
+/// Only the first of them, without a look at the others.
+priv fn value_item(model: Model, row: u64, column: u64) -> Option<Item> needs { value.missing.Met } {
+    let own = model.columns[column]
+    let cell = model.rows[row].cells[column]
+    if !cell.applies() && (model.rows[row].info.is_total || model.is_heading(row)) { return .None }
+    if cell is .Amount(amount) { return .Some(signed_in(own.kind, figured(.Value, own.label, amount, own.format))) }
+    if cell is .Figure(boxed) { return .Some(signed_in(own.kind, figured(.Value, boxed.view().tip_label.clone() ?? own.label.clone(), boxed.view().amount, boxed.view().format.clone() ?? own.format.clone()))) }
+    for item in compose(model, row, column).items() { if item.field is .Value { return .Some(item.clone()) } }
+    .None
+}
+priv fn signed_in(kind: Kind, move item: Item) -> Item { if kind is .TwoWay | .Shaded { signed(item) } else { item } }
+priv fn figure_facts(cell: Figure, column: Column) -> Shape needs { value.missing.Met } {
+    let label = column.label
+    let format = cell.format.clone() ?? column.format.clone()
+    .Figure {
+        prefix: if cell.prefix is .Some(words) { .Some(worded(.Prefix, "$label prefix", "${words.text()}")) } else { .None }
+        amount: signed_in(column.kind, figured(.Value, cell.tip_label.clone() ?? label.clone(), cell.amount, format))
+        of: if cell.of is .Some(whole) { .Some(figured(.Of, label, whole, format)) } else { .None }
+        note: noted(cell.note, if cell.note_tone is .Plain { "" } else { "$label $DIFFERENCE" })
+    }
+}
+/// The picture a `Mark` stands for.
+pub fn mark_art(mark: Mark) -> value.Art {
+    match mark {
+        .Art(art) => art.clone()
+        .Tile(art) => art.clone()
+        .Glyph(glyph) => match glyph {
+            .Helmet => value.Art.of("glyph:helmet", "H")
+            .Place => value.Art.of("glyph:place", "P")
+            .Loss => value.Art.of("glyph:loss", "L")
+            .Transfer => value.Art.of("glyph:transfer", "T")
+        }
+    }
+}
+/// The picture beside a figure of the kind `Skill`.
+pub fn skill_art(model: Model, row: u64, column: u64) -> Option<value.Art> {
+    if !(model.columns[column].kind is .Skill) { return .None }
+    if model.rows[row].cells[column] is .Figure(own) { if own.view().art is .Some(art) { return .Some(art.clone()) } }
+    model.columns[column].icon.clone()
+}
+/// The pictures of a cell that cannot be shown, with what stands for them.
+pub fn unshown_arts(model: Model, row: u64, column: u64) -> Vec<(Field, str)> needs { draw.icons.Atlas } {
+    let out: Vec<(Field, str)> = []
+    let cell = model.rows[row].cells[column]
+    if !cell.applies() && (model.rows[row].info.is_total || model.is_heading(row)) { return out }
+    match cell {
+        .Amount(_) | .Figure(_) => if skill_art(model, row, column) is .Some(art) { note_unshown(mut out, 0, art) }
+        .Who(who) => if who.view().art is .Some(art) { note_unshown(mut out, 0, art) }
+        .Flags(list) => for k in 0..list.items.len() {
+            if list.items[k].art is .Some(art) { note_unshown(mut out, k, art) } else { out.push((.Art(k), if list.items[k].name.is_absent() { "?" } else { words_of(list.items[k].name) })) }
+        }
+        .Icons(list) => for k in 0..list.items.len() { note_unshown(mut out, k, list.items[k].art) }
+        _ => {}
+    }
+    out
+}
+priv fn note_unshown(mut out: Vec<(Field, str)>, at: u64, art: value.Art) needs { draw.icons.Atlas } { if widget.core.unshown(art) is .Some(why) { out.push((.Art(at), why)) } }
+
+/// Joins those that are not empty.
+priv fn with(parts: [str], by: str) -> str { std.text.join([part.clone() for part in parts if !part.is_empty()], by) }
+priv fn said(item: Option<Item>) -> str { if item is .Some(own) { own.text.spoken.clone() } else { "" } }
+/// As a screen reader says it.
+pub fn CellFacts.speech(facts: CellFacts) -> str {
+    match facts.shape {
+        .Blank => ""
+        .Mark(art) => art.short.clone()
+        .Figure { prefix, amount, of, note } => {
+            let words = amount.text.spoken.clone()
+            if of is .Some(whole) { if !whole.text.look.is_missing() && !amount.text.look.is_missing() { words = "$words of ${whole.text.spoken}" } }
+            with([with([said(prefix), words], " "), said(note)], ", ")
+        }
+        .Text { text, note } => with([text.text.spoken.clone(), said(note)], ", ")
+        .List { whole, .. } => whole.text.spoken.clone()
+        .NoList(item) => item.text.spoken.clone()
+        .Date(item) => item.text.spoken.clone()
+        .Action(item) => item.text.spoken.clone()
+        .WinRate { won, lost, rate } => {
+            let w = won.text.spoken
+            let l = lost.text.spoken
+            let r = rate.text.spoken
+            with([if w.is_empty() { "" } else { "$w won" }, if l.is_empty() { "" } else { "$l lost" }, if r.is_empty() { "" } else { "win rate $r" }], ", ")
+        }
+        .Pair { a, b, heads } => with([if a.text.spoken.is_empty() { "" } else { "${heads.0} ${a.text.spoken}" }, if b.text.spoken.is_empty() { "" } else { "${heads.1} ${b.text.spoken}" }], ", ")
+    }
+}
+/// As it is copied.
+pub fn CellFacts.copied(facts: CellFacts) -> str {
+    match facts.shape {
+        .Blank | .Mark(_) => ""
+        .Figure { prefix, amount, of, note } => {
+            let words = amount.text.spoken.clone()
+            if of is .Some(whole) { words = value.missing.slashed(words, whole.text.spoken) }
+            with([said(prefix), words, said(note)], " ")
+        }
+        .Text { text, note } => with([text.text.spoken.clone(), said(note)], " ")
+        .List { whole, .. } => whole.text.spoken.clone()
+        .NoList(item) => item.text.spoken.clone()
+        .Date(item) => item.text.spoken.clone()
+        .Action(item) => item.text.spoken.clone()
+        .WinRate { won, lost, rate } => {
+            let w = won.text.spoken
+            let l = lost.text.spoken
+            let r = rate.text.spoken
+            with([if w.is_empty() || l.is_empty() { "" } else { "$w–$l" }, if r.is_empty() { "" } else { "${game.text.lower(RATE)} $r" }], ", ")
+        }
+        .Pair { a, b, .. } => with([a.text.spoken.clone(), b.text.spoken.clone()], " / ")
+    }
+}
+/// All that it says, in the order in which a card would.
+pub fn CellFacts.items(facts: CellFacts) -> Vec<Item> {
+    match facts.shape {
+        .Blank | .Mark(_) => []
+        .Figure { prefix, amount, of, note } => {
+            let out: Vec<Item> = []
+            if prefix is .Some(own) { out.push(own.clone()) }
+            out.push(amount.clone())
+            if of is .Some(own) { out.push(own.clone()) }
+            if note is .Some(own) { out.push(own.clone()) }
+            out
+        }
+        .Text { text, note } => {
+            let out = [text.clone()]
+            if note is .Some(own) { out.push(own.clone()) }
+            out
+        }
+        .List { whole, items } => {
+            let out = [whole.clone()]
+            for item in items { out.push(item.clone()) }
+            out
+        }
+        .NoList(item) => [item.clone()]
+        .Date(item) => [item.clone()]
+        .Action(item) => [item.clone()]
+        .WinRate { won, lost, rate } => [won.clone(), lost.clone(), rate.clone()]
+        .Pair { a, b, .. } => [a.clone(), b.clone()]
+    }
+}
+
+priv fn tip_tone(tone: Tone) -> widget.core.Tone {
+    match tone { .Accent => .Accent, .Warning => .Warning, .Positive => .Positive, .Negative => .Negative, .Grey | .Muted => .Muted, .Plain | .Secondary => .Default }
+}
+priv fn shown_icon(art: Option<value.Art>) -> Option<value.Art> { if art is .Some(own) { if own.why_missing() is .None { return art.clone() } }; .None }
+/// A row whose figure is a name beside its picture.
+priv fn named_by_art(move row: widget.core.TipRow, art: Option<value.Art>) -> widget.core.TipRow {
+    let icon = shown_icon(art)
+    if icon is .None { return row }
+    if row.tip is .Figure(name) { row.tip = .Text(name.clone()) }
+    row.art = icon
+    row
+}
+/// A line of a hover card that a view has written itself.
+pub fn tip_line(line: TipLine) -> widget.core.TipRow needs { value.missing.Met } {
+    let row = match line.figure {
+        .Amount { amount, format } => {
+            let tone = if line.tone is .Positive | .Negative { line.tone.for_amount(amount) } else { line.tone }
+            widget.core.TipRow { tone, date: if format is .Date { hour_in(amount) } else { .None }, ..widget.core.TipRow.of(line.label, value.format.printed(amount, format)) }
+        }
+        .Words(words) => widget.core.TipRow { tone: line.tone, ..widget.core.TipRow.of(line.label, text_words(words)) }
+    }
+    if line.restates is .Some(what) {
+        row.of = .Some(match what { .Column(key) => column_fact(key), .Note(key) => item_fact(key, .Note), .Sub => widget.core.Of.sub() })
+    }
+    let is_icon = line.indent && (if line.art is .Some(art) { !art.is_flag() } else { false })
+    if is_icon { row.label_icon = shown_icon(line.art) } else { row = named_by_art(row, line.art) }
+    row.indent = line.indent
+    row.divider = line.divider
+    row.strong = line.strong
+    row
+}
+
+/// How the rows of a card are written. `is_focus`: the card is about this very cell. `title`: the title of the card.
+/// `is_whole`: all of the cell is on the screen, so that only what is not whole is said again.
+@derive(Copy)
+priv struct Told { is_focus: bool, is_whole: bool }
+priv fn Told.says(told: Told, item: Item) -> bool { !told.is_whole || item.is_partial || item.text.look.is_missing() }
+priv fn Told.strong(told: Told, move row: widget.core.TipRow) -> widget.core.TipRow {
+    if told.is_focus { row.strong = true }
+    row
+}
+priv fn item_row(key: str, item: Item) -> widget.core.TipRow { widget.core.TipRow { of: .Some(item_fact(key, item.field)), ..widget.core.TipRow.of(item.label, item.text) } }
+/// `mark`: the tone the figure is drawn in.
+priv fn amount_tone(told: Told, column: Column, item: Item, mark: Tone) -> widget.core.Tone {
+    let .Some(figure) = item.figure else { return .Default }
+    if told.is_focus && figure.is_nothing() { return .Default }
+    if column.is_balance { widget.core.Tone.balance(figure) } else { tip_tone(mark).for_amount(figure) }
+}
+/// `12 of 30` in one row, if both can be said.
+priv fn out_of(amount: Item, whole: Item) -> Option<widget.core.TipValue> {
+    let (a, b) = (widget.core.TipValue.of(amount.text), widget.core.TipValue.of(whole.text))
+    let .Figure(all) = b else { return .None }
+    if a is .Figure(part) { return .Some(.Figure("$part of $all")) }
+    if a is .NotApplicable { .Some(.NotApplicable) } else { .None }
+}
+pub fn CellFacts.tip_rows(facts: CellFacts, model: Model, row: u64, is_focus: bool, title: str, is_whole: bool) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let column = model.columns[facts.column]
+    let key = column.key
+    let told = Told { is_focus, is_whole }
+    let rows: Vec<widget.core.TipRow> = []
+    let tips: Vec<widget.core.TipRow> = []
+    match facts.shape {
+        .Blank | .Mark(_) | .Action(_) => {}
+        .Figure { prefix, amount, of, note } => {
+            if amount.label != column.label { told.is_whole = false }
+            let (is_alert, mark, note_tone): (bool, Option<Tone>, Tone) = (false, .None, .Plain)
+            if model.rows[row].cells[facts.column] is .Figure(boxed) {
+                let own = boxed.view()
+                is_alert = own.is_alert
+                mark = own.mark
+                note_tone = own.note_tone
+                for line in own.tips { tips.push(tip_line(line)) }
+            }
+            if prefix is .Some(own) { if told.says(own) { rows.push(item_row(key, own)) } }
+            let tone = amount_tone(told, column, amount, if is_alert { .Negative } else { mark ?? column.tone })
+            let icon = shown_icon(skill_art(model, row, facts.column))
+            let is_said = told.says(amount)
+            let is_joined = false
+            if of is .Some(whole) { if is_said || told.says(whole) {
+                is_joined = true
+                if out_of(amount, whole) is .Some(both) { rows.push(told.strong(widget.core.TipRow { label: amount.label.clone(), tip: both, tone, label_icon: icon.clone() })) } else {
+                    if is_said { rows.push(told.strong(widget.core.TipRow { tone, label_icon: icon.clone(), ..item_row(key, amount) })) }
+                    if !amount.text.look.is_missing() && told.says(whole) { rows.push(below(item_row(key, whole))) }
+                }
+            } }
+            if !is_joined && is_said { rows.push(told.strong(widget.core.TipRow { tone, label_icon: icon, ..item_row(key, amount) })) }
+            if note is .Some(own) { if told.says(own) { rows.push(widget.core.TipRow { indent: own.label.is_empty(), tone: tip_tone(note_tone), ..item_row(key, own) }) } }
+        }
+        .Text { text, note } => {
+            let cell = model.rows[row].cells[facts.column]
+            if told.says(text) && (!text.is_exact() || text.text.drawn != title) {
+                let art: Option<value.Art> = if cell is .Who(who) { who.view().art.clone() } else { .None }
+                let tone = if cell is .Status(status) { status.view().tone } else { column.tone }
+                rows.push(told.strong(named_by_art(widget.core.TipRow { tone: tip_tone(tone), ..item_row(key, text) }, art)))
+            }
+            if note is .Some(own) { if told.says(own) { rows.push(widget.core.TipRow { indent: own.label.is_empty(), ..item_row(key, own) }) } }
+        }
+        .List { whole, items } => {
+            let art = lone_art(model.rows[row].cells[facts.column])
+            for item in items {
+                if !told.says(item) { continue }
+                let is_first = rows.is_empty()
+                let own = item_row(key, item)
+                own.label = if is_first { column.label.clone() } else { "" }
+                own = named_by_art(own, art)
+                own.indent = !is_first
+                rows.push(own)
+            }
+            if items.is_empty() && !told.is_whole { rows.push(widget.core.TipRow { label: column.label.clone(), tip: .Figure(whole.text.exact.clone()) }) }
+        }
+        .NoList(item) => if told.says(item) { rows.push(told.strong(item_row(key, item))) }
+        .Date(item) => if told.says(item) { rows.push(told.strong(item_row(key, item))) }
+        .WinRate { rate, .. } => if told.says(rate) { rows.push(told.strong(item_row(key, rate))) }
+        .Pair { a, b, heads } => {
+            let tones = (amount_tone(told, column, a, column.tone), amount_tone(told, column, b, column.tone))
+            if (told.says(a) || told.says(b)) && a.is_exact() && b.is_exact() {
+                rows.push(told.strong(widget.core.TipRow { label: column.label.clone(), tip: .Comparison { heads: heads.clone(), figures: (a.text.unabbreviated.clone(), b.text.unabbreviated.clone()), tones } }))
+            } else {
+                if told.says(a) { rows.push(told.strong(widget.core.TipRow { tone: tones.0, ..item_row(key, a) })) }
+                if told.says(b) { rows.push(told.strong(widget.core.TipRow { tone: tones.1, ..item_row(key, b) })) }
+            }
+        }
+    }
+    for own in mut rows { if own.of is .None { own.of = .Some(column_fact(key)) } }
+    for tip in move tips { rows.push(tip) }
+    rows
+}
+priv fn below(move row: widget.core.TipRow) -> widget.core.TipRow {
+    row.label = ""
+    row.indent = true
+    if row.tip is .Figure(all) { row.tip = .Figure("of $all") }
+    row
+}
+/// The picture of a list with one item.
+priv fn lone_art(cell: Cell) -> Option<value.Art> {
+    if cell is .Flags(list) { if list.items.len() == 1 { return list.items[0].art.clone() } }
+    if cell is .Icons(list) { if list.items.len() == 1 { return .Some(list.items[0].art.clone()) } }
+    .None
+}
+/// The rank of a row, for its card.
+pub fn rank_row(rank: u32, is_withheld: bool) -> Option<widget.core.TipRow> {
+    if is_withheld { return .Some(widget.core.TipRow { label: RANK.clone(), tip: .NotApplicable }) }
+    if rank == 0 { .None } else { .Some(widget.core.TipRow { label: RANK.clone(), tip: .Figure("$rank") }) }
+}

@@ -1,0 +1,213 @@
+/// What the cells of a table hold, and what a table knows of each row besides them.
+namespace widget.table
+
+@derive(Eq)
+pub enum TipFigure { Amount { amount: value.Value<value.number.Fixed>, format: value.format.Format }, Words(value.Value<value.Text>) }
+/// Which part of the row a line of its hover card says again.
+@derive(Eq)
+pub enum Restates { Column(str), Note(str), Sub }
+/// A line that a cell or a row adds to its hover card.
+@derive(Eq)
+pub struct TipLine { pub label: str, pub figure: TipFigure, pub art: Option<value.Art> = .None, pub tone: widget.core.Tone = .Default, pub indent: bool = false, pub divider: bool = false, pub strong: bool = false, pub restates: Option<Restates> = .None }
+pub fn TipLine.amount(label: str, amount: value.Value<value.number.Fixed>, format: value.format.Format) -> TipLine { TipLine { label: label.clone(), figure: .Amount { amount: amount.clone(), format: format.clone() } } }
+pub fn TipLine.words(label: str, words: value.Value<value.Text>) -> TipLine { TipLine { label: label.clone(), figure: .Words(words.clone()) } }
+
+/// The row that shows the others of its parent: the first so many of them, or fewer again.
+@derive(Copy, Eq)
+pub enum Fold { More(u16), Fewer }
+/// The list of another widget that the row can be added to.
+@derive(Eq)
+pub struct Collect { pub into: str, pub option: str }
+/// `parent`: the row it belongs under. `is_open`: whether its own rows are shown until somebody chooses. `reveal`: the hour from
+/// which it is there. `band`: it has no figures, only a hatched band with these names.
+@derive(Eq)
+pub struct RowInfo {
+    pub name: value.Value<value.Text>
+    pub parent: Option<str> = .None
+    pub is_branch: bool = false
+    pub is_open: bool = false
+    pub group: Option<u64> = .None
+    pub pane: Option<u64> = .None
+    pub is_total: bool = false
+    pub is_muted: bool = false
+    pub is_live: bool = false
+    pub hour: Option<i32> = .None
+    pub reveal: Option<i32> = .None
+    pub detail: Option<Detail> = .None
+    pub country: Option<str> = .None
+    pub tip_title: Option<str> = .None
+    pub tip_note: Option<str> = .None
+    pub tips: Vec<TipLine> = []
+    pub band: Option<Vec<str>> = .None
+    pub collect: Option<Collect> = .None
+    pub fold: Option<Fold> = .None
+}
+
+/// A country, a person or a thing by its name, its picture or its colour. `note` stands behind the name, `sub` below it.
+@derive(Eq)
+pub struct Who { pub name: value.Value<value.Text>, pub paint: Option<widget.core.Paint> = .None, pub art: Option<value.Art> = .None, pub note: Option<value.Text> = .None, pub sub: Option<value.Value<value.Text>> = .None }
+pub const NO_NAME: str = "This recording does not hold this name"
+pub fn Who.named(name: str) -> Who { Who { name: value.text_or(.Some(name.clone()), value.Reason.of(NO_NAME)) } }
+
+/// A part of the bar of a figure.
+@derive(Copy, Eq)
+pub struct Segment { pub share: value.number.Fixed, pub paint: widget.core.Paint, pub is_hatched: bool = false }
+/// A hatched band over several rows of a column, whose word stands in one of them.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum BandPart { Single, First, Middle, Last }
+@derive(Copy, Eq)
+pub struct Band { pub part: BandPart, pub has_label: bool }
+/// The bands of so many rows below each other; the middle one has the word.
+pub fn Band.run(rows: u64) -> Vec<Band> {
+    let label = rows.saturating_sub(1) / 2
+    [Band { part: if rows == 1 { .Single } else if at == 0 { .First } else if at + 1 == rows { .Last } else { .Middle }, has_label: at == label } for at in 0..rows]
+}
+/// A figure and what stands with it. `of`: what it is part of. `bar`: how full its bar is, from 0 to 1, where that is not its
+/// share of the largest figure. `sort`: by what it is sorted instead. `split`: the parts of its bar. `format`: where it is not
+/// that of its column.
+@derive(Eq)
+pub struct Figure {
+    pub amount: value.Value<value.number.Fixed>
+    pub of: Option<value.Value<value.number.Fixed>> = .None
+    pub bar: Option<value.Value<value.number.Fixed>> = .None
+    pub sort: Option<value.Value<value.number.Fixed>> = .None
+    pub paint: Option<widget.core.Paint> = .None
+    pub note: Option<value.Text> = .None
+    pub prefix: Option<value.Text> = .None
+    pub art: Option<value.Art> = .None
+    pub split: Vec<Segment> = []
+    pub tips: Vec<TipLine> = []
+    pub tip_label: Option<str> = .None
+    pub is_alert: bool = false
+    pub is_strong: bool = false
+    pub note_tone: Tone = .Plain
+    pub mark: Option<Tone> = .None
+    pub band: Option<Band> = .None
+    pub format: Option<value.format.Format> = .None
+}
+
+/// `partial`: why the list is not whole.
+@derive(Eq)
+pub struct Listed<T> { pub items: Vec<T>, pub partial: Option<value.Reason> = .None }
+@derive(Eq)
+pub struct Icon { pub art: value.Art, pub name: value.Text, pub count: Option<u32> = .None, pub detail: Option<value.Value<value.Text>> = .None }
+@derive(Eq)
+pub struct WinRate { pub won: value.Value<value.number.Fixed>, pub lost: value.Value<value.number.Fixed>, pub rate: value.Value<value.number.Ratio> }
+priv const NO_DECIDED: str = "No battles with known results."
+priv const RATE_TOO_LARGE: str = "The battle counts are too large to give a rate."
+pub fn WinRate.of(won: value.Value<value.number.Fixed>, lost: value.Value<value.number.Fixed>) -> WinRate { WinRate { won: won.clone(), lost: lost.clone(), rate: rate_of(won, lost) } }
+priv fn rate_of(won: value.Value<value.number.Fixed>, lost: value.Value<value.number.Fixed>) -> value.Value<value.number.Ratio> {
+    // The first of two gaps in the order of `value.Gap`.
+    if won is .Absent { gap, reason } {
+        if lost is .Absent { gap: other, reason: later } { if other < gap { return .Absent { gap: other, reason: later.clone() } } }
+        return .Absent { gap, reason: reason.clone() }
+    }
+    if lost is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
+    if won is .Part { reason, .. } { return value.not_recorded(reason) }
+    if lost is .Part { reason, .. } { return value.not_recorded(reason) }
+    let decided = value.sum([won.clone(), lost.clone()]) catch { std.Overflow {} => return value.not_applicable(value.Reason.of(RATE_TOO_LARGE)) }
+    if decided.is_zero() { return value.not_applicable(value.Reason.of(NO_DECIDED)) }
+    value.share(won, decided) catch { std.Overflow {} => value.not_applicable(value.Reason.of(RATE_TOO_LARGE)) }
+}
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum StatusMark { Dot, Outline, Fill, Half, Cross, Dash, Won, Lost }
+@derive(Eq)
+pub struct Status { pub word: value.Value<value.Text>, pub mark: StatusMark, pub tone: Tone = .Plain }
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Glyph { Helmet, Place, Loss, Transfer }
+@derive(Eq)
+pub enum Mark { Art(value.Art), Tile(value.Art), Glyph(Glyph) }
+@derive(Eq)
+pub struct Pair { pub a: value.Value<value.number.Fixed>, pub b: value.Value<value.number.Fixed>, pub split: Vec<Segment> = [] }
+
+/// `Amount` is a figure alone, `Figure` one with something beside it. A cell that says why its list is missing is `NoList`.
+@derive(Eq)
+pub enum Cell {
+    Blank
+    Amount(value.Value<value.number.Fixed>)
+    Figure(Box<Figure>)
+    Text { text: value.Value<value.Text>, note: Option<value.Text> }
+    Who(Box<Who>)
+    Flags(Listed<Who>)
+    Icons(Listed<Icon>)
+    NoList(value.Value<value.number.Fixed>)
+    Hour(value.Value<value.number.Fixed>)
+    WinRate(Box<WinRate>)
+    Status(Box<Status>)
+    Action(value.Text)
+    Pair(Box<Pair>)
+    Mark(Mark)
+}
+
+/// The figure of a cell that holds one.
+pub fn Cell.figure(cell: Cell) -> Option<value.Value<value.number.Fixed>> {
+    match cell {
+        .Amount(amount) => .Some(amount.clone())
+        .Figure(own) => .Some(own.view().amount.clone())
+        _ => .None
+    }
+}
+priv fn is_said<T>(own: value.Value<T>) -> bool { !(own is .Absent { gap: .NotApplicable, .. }) }
+/// Whether the row can have this value at all.
+pub fn Cell.applies(cell: Cell) -> bool {
+    match cell {
+        .Blank => false
+        .Amount(amount) => is_said(amount)
+        .Figure(own) => is_said(own.view().amount)
+        .Text { text, .. } => is_said(text)
+        .Who(who) => is_said(who.view().name)
+        .Status(status) => is_said(status.view().word)
+        .Hour(hour) => is_said(hour)
+        .NoList(why) => is_said(why)
+        .Pair(pair) => is_said(pair.view().a) || is_said(pair.view().b)
+        .WinRate(rate) => is_said(rate.view().won) || is_said(rate.view().lost)
+        .Flags(_) | .Icons(_) | .Action(_) | .Mark(_) => true
+    }
+}
+priv fn unread<T>(own: value.Value<T>) -> Option<value.Reason> { if own is .Absent { gap: .NotRecorded, reason } { .Some(reason.clone()) } else { .None } }
+/// Why the cell shows nothing, when it is only that.
+pub fn Cell.unrecorded(cell: Cell) -> Option<value.Reason> {
+    match cell {
+        .Amount(amount) => unread(amount)
+        .Figure(boxed) => {
+            let own = boxed.view()
+            if !own.tips.is_empty() || own.note is .Some(_) || own.prefix is .Some(_) { return .None }
+            if own.of is .Some(of) { if unread(of) is .None { return .None } }
+            unread(own.amount)
+        }
+        .Text { text, .. } => unread(text)
+        .Status(status) => unread(status.view().word)
+        .Hour(hour) => unread(hour)
+        .NoList(why) => unread(why)
+        .Pair(pair) => if unread(pair.view().b) is .Some(_) { unread(pair.view().a) } else { .None }
+        .WinRate(rate) => if unread(rate.view().lost) is .Some(_) { unread(rate.view().won) } else { .None }
+        _ => .None
+    }
+}
+/// Whether its one figure is recorded and 0.
+pub fn Cell.is_zero(cell: Cell) -> bool {
+    match cell {
+        .Amount(amount) => amount.is_zero()
+        .Figure(own) => own.view().amount.is_zero()
+        .Hour(hour) => hour.is_zero()
+        .Pair(pair) => pair.view().a.is_zero()
+        _ => false
+    }
+}
+pub fn Cell.matches(cell: Cell, column: Column) -> bool {
+    match cell {
+        .Blank => true
+        .Amount(_) | .Figure(_) => column.kind.holds_figures()
+        .Text { note, .. } => column.kind is .Text || column.kind is .Figure && column.subject is .Some(_) && note is .None
+        .Who(_) => column.kind is .Who
+        .Flags(_) => column.kind is .Flags
+        .Icons(_) => column.kind is .Icons
+        .NoList(_) => column.kind is .Flags | .Icons
+        .Hour(_) => column.kind is .Date
+        .WinRate(_) => column.kind is .WinRate
+        .Status(_) => column.kind is .Status
+        .Action(_) => column.kind is .Action
+        .Pair(_) => column.kind is .Pair
+        .Mark(_) => column.kind is .Mark
+    }
+}
