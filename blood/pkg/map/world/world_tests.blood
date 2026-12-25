@@ -125,33 +125,16 @@ test "a part that is not there says why" {
     assert !Step.Trees.is_needed() && Step.Relief.is_needed()
 }
 
-test "a kept piece comes back for the same files only, and a damaged one not at all" {
-    provide { std.sys.Host } {
-        let place = std.r#test.TempDir.with_prefix("battleplan-kept")?
-        defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.join("map")?
-        let kept = Kept { folder: .Some(folder.clone()), key: [7u8; 32], stack: "one" }
-        kept.write(.States, [1u8, 2u8, 3u8])?
-        assert kept.read(.States) == .Some([1u8, 2u8, 3u8]) && kept.read(.Texts) == .None
-        assert Kept { key: [8u8; 32], ..kept.clone() }.read(.States) == .None && Kept { stack: "two", ..kept.clone() }.read(.States) == .None
-        let path = std.path.join(folder, "states-one.bin")
-        let whole = std.sys.Fs.read(path)?
-        for at in 0..whole.len() {
-            let torn = whole.clone()
-            torn[at] = torn[at] ^ 1
-            std.sys.Fs.write(path, torn)?
-            assert kept.read(.States) == .None
-        }
-        std.sys.Fs.write(path, whole[..whole.len() - 1].to_vec())?
-        assert kept.read(.States) == .None
-        assert Kept.none().read(.States) == .None
-    }
-}
-
-test "a kept piece of another form is refused" {
-    let out = Found {}
-    assert (try unpack_piece(.Regions, [255u8, 255u8, 255u8], mut out)) is .Err(_)
-    assert (try unpack_piece(.Provinces, [2u8, 2u8, 1u8, 1u8, 1u8, 9u8, 0u8], mut out)) is .Err(_)
+test "the picture of the provinces comes back from its runs, and a wrong one is refused" {
+    let definitions: std.BTreeMap<u32, content.map.ProvinceDefinition> = std.BTreeMap.new()
+    definitions.insert(7, content.map.ProvinceDefinition { id: 7, rgb: [1, 2, 255], kind: .Lake, continent: 3 })
+    let own = Provinces { width: 4, height: 2, ids: [7, 7, 0, 70000, 70000, 70000, 7, 7], definitions }
+    let file = content.kept.kept_bytes(own)
+    let back: Provinces = content.kept.kept_value(file)?
+    assert back.width == 4 && back.height == 2 && back.ids == own.ids && back.definitions == own.definitions
+    let narrow = Provinces { width: 3, height: 2, ids: own.ids.clone(), definitions: std.BTreeMap.new() }
+    let refused: Result<Provinces, std.Malformed> = try content.kept.kept_value(content.kept.kept_bytes(narrow))
+    assert refused is .Err(_)
 }
 
 test "something is loaded while this thread goes on" {

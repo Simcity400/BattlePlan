@@ -8,6 +8,14 @@ pub shareable extern service Native {
     fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
     /// The system's words for a number, in the user's language. Answers how many bytes they take.
     fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
+    // For `listing.blood`, which knows the forms.
+    fn open_folder(path: [u8], mut told: [u64]) -> u64 = "sys_open_folder"
+    fn list_on(folder: u64, volume: u64, mut to: [u8], mut told: [u64]) -> u32 = "sys_list_on"
+    fn shut_folder(folder: u64) = "sys_shut_folder"
+    fn open_file(path: [u8], mut told: [u64]) -> u64 = "sys_open_file"
+    fn file_state(file: u64, mut told: [u64]) -> u32 = "sys_file_state"
+    fn read_on(file: u64, mut to: [u8]) -> u64 = "sys_read_on"
+    fn shut_file(file: u64) = "sys_shut_file"
     // Windows' own, for `names.blood`.
     @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"

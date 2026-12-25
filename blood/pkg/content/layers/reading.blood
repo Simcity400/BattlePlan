@@ -25,6 +25,7 @@ priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs 
 priv fn read_known(layers: Layers, request: [u8], uncovered: bool, known: Option<Hit>) -> Read needs { content.Reading } fails { content.Failure } {
     if layers.stop is .Some(stop) { stop.check()? }
     let .Some(path) = sanitize(request) else { fail not_found(request) }
+    layers.asks(.File(path.clone()))
     let read = try read_found(layers, path, uncovered, known)
     if read is .Err(failed) { layers.mount.standing.count(failed.failure) }
     if layers.reads is .Some(log) {
@@ -33,7 +34,13 @@ priv fn read_known(layers: Layers, request: [u8], uncovered: bool, known: Option
             .Err(failed) => log.add(ContentRead { path: path.clone(), layer: if failed.layer is .Some(index) { .Some(place_of(layers, index)) } else { .None }, outcome: .Error(failed.failure.clone()) })
         }
     }
-    match move read { .Ok(found) => found, .Err(failed) => fail failed.failure }
+    match move read {
+        .Ok(found) => {
+            layers.saw(path, found.bytes)
+            found
+        }
+        .Err(failed) => fail failed.failure
+    }
 }
 /// A read that failed, and the layer whose file it was, if one was found.
 priv struct FailedRead { failure: content.Failure, layer: Option<u64> }
@@ -109,6 +116,7 @@ pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], unco
 
 /// A file of one layer although another may cover it, by its path as the layer lists it.
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    layers.asks(.Everything)
     let index = numbered(layers, layer) ?? fail content.Failure.invalid("no such layer")
     let own: view Layer = layers.mount.layers[index]
     if own.facts == .Carried && own.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${own.id} are withheld: $why") }
@@ -151,6 +159,7 @@ pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading
         log_probe(layers, request, .Ok(.None))
         return false
     }
+    layers.asks(.File(path.clone()))
     let found = try find(layers, path, true)
     if found is .Ok(.Some(hit)) && hit.link {
         let failure = unfollowed(path)
@@ -171,6 +180,7 @@ priv fn log_probe(layers: Layers, path: [u8], found: Result<Option<Hit>, content
 /// The layer that answers for the path, counted from the bottom.
 pub fn Layers.layer_index(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } {
     let .Some(path) = sanitize(request) else { return .None }
+    layers.asks(.From(path.clone()))
     let found = reached(layers, path) ?? .None
     if found is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }
 }
@@ -179,6 +189,7 @@ pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> nee
         log_probe(layers, request, .Ok(.None))
         return .None
     }
+    layers.asks(.From(path.clone()))
     let found = try reached(layers, path)
     log_probe(layers, path, found)
     let layer: Option<u64> = if found is .Ok(.Some(hit)) { .Some(hit.layer) } else { .None }
@@ -188,12 +199,14 @@ pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> nee
 }
 pub fn Layers.uncovered_from_base(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { fail not_found(request) }
+    layers.asks(.From(path.clone()))
     let found = reached(layers, path)?
     found is .Some(hit) && hit.layer == 0
 }
 /// Whether the hash of the file that answers is part of the recording's identity, name included.
 pub fn Layers.stamped(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return false }
+    layers.asks(.File(path.clone()))
     let found = find(layers, path, true)?
     let .Some(hit) = found else { return false }
     let layer: view Layer = layers.mount.layers[hit.layer]
@@ -237,6 +250,8 @@ priv enum Art {
 }
 priv fn art_of(layers: Layers, request: [u8]) -> Art needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return .Missing }
+    layers.asks(.File(path.clone()))
+    layers.asks(.From(path.clone()))
     if layers.unproven_answer(path) is .Some((layer, why)) { return .Away { layer, reason: "its art is withheld: $why" } }
     let found = reached(layers, path)?
     if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Away { layer: place_of(layers, layer), reason } }
@@ -263,29 +278,41 @@ pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs 
 
 /// Every file a reader can see, sorted by its path in small letters, with the layer that answers.
 pub fn Layers.effective_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
+    layers.asks(.Everything)
     refuse_listing(layers, "", [])?
     seen_paths(layers)
+}
+/// Those of them that lie below a folder and end so, whatever the case of their letters. `folder` ends with `/`.
+pub fn Layers.effective_below(layers: Layers, folder: str, ending: str) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
+    let (start, end) = (content.parser.lower(folder), content.parser.lower(ending))
+    layers.asks(.Listed { start: start.clone(), ending: end.clone() })
+    refuse_listing(layers, "", [])?
+    let out: Vec<(Vec<u8>, u64)> = []
+    for (path, layer) in move seen_below(layers, start) { if std.bytes.ends_with(content.parser.lower(path), end) { out.push((path, layer)) } }
+    out
 }
 priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
     let stack = stack_of(layers)
     let out: Vec<(Vec<u8>, u64)> = Vec.with_capacity(stack.effective.len())
-    for one in stack.effective { if layers.sees != .Base || one.layer == 0 { out.push((layers.mount.layers[one.layer].inventory.members[one.member].path.clone(), place_of(layers, one.layer))) } }
+    let places = [place_of(layers, index) for index in 0..layers.mount.layers.len()]
+    for one in stack.effective { if layers.sees != .Base || one.layer == 0 { out.push((topmost_path(layers.mount.layers, one).to_vec(), places[one.layer.to_u64()])) } }
     out
 }
 /// What `effective_paths` has below a folder, which is in small letters and ends with `/`.
-priv fn seen_below(layers: Layers, folder: str) -> Vec<Vec<u8>> {
+priv fn seen_below(layers: Layers, folder: [u8]) -> Vec<(Vec<u8>, u64)> {
     let stack = stack_of(layers)
-    let out: Vec<Vec<u8>> = []
-    let at = std.slice.partition_point(stack.effective, { one => std.slice.cmp(one.lower, folder) == .Less })
-    while at < stack.effective.len() && std.bytes.starts_with(stack.effective[at].lower, folder) {
-        let (layer, member) = (stack.effective[at].layer, stack.effective[at].member)
-        if layers.sees != .Base || layer == 0 { out.push(layers.mount.layers[layer].inventory.members[member].path.clone()) }
+    let out: Vec<(Vec<u8>, u64)> = []
+    let places = [place_of(layers, index) for index in 0..layers.mount.layers.len()]
+    let at = std.slice.partition_point(stack.effective, { one => std.slice.cmp(topmost_lower(layers.mount.layers, one), folder) == .Less })
+    while at < stack.effective.len() && std.bytes.starts_with(topmost_lower(layers.mount.layers, stack.effective[at]), folder) {
+        if layers.sees != .Base || stack.effective[at].layer == 0 { out.push((topmost_path(layers.mount.layers, stack.effective[at]).to_vec(), places[stack.effective[at].layer.to_u64()])) }
         at += 1
     }
     out
 }
 /// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
 pub fn Layers.art_paths(layers: Layers) -> Vec<Vec<u8>> {
+    layers.asks(.Everything)
     let out: Vec<Vec<u8>> = []
     let own = true
     for index in stack_of(layers).at { own = own && layers.mount.layers[index].facts == .Own }
@@ -311,9 +338,10 @@ priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>]) fails {
 
 /// The files whose path begins with `prefix` and ends with `suffix`, sorted. Letters may differ in case.
 pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
-    refuse_listing(layers, prefix, [])?
     let start = content.parser.lower(prefix)
     let end = content.parser.lower(suffix)
+    layers.asks(.Listed { start: start.clone(), ending: end.clone() })
+    refuse_listing(layers, prefix, [])?
     let found = std.BTreeSet.new<Vec<u8>>()
     let masked: Set<Vec<u8>> = Set.new()
     let hidden: Vec<(Vec<u8>, bool)> = []
@@ -322,17 +350,19 @@ pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>>
     while at > 0 {
         at -= 1
         let layer: view Layer = layers.mount.layers[stack.at[at]]
-        for member in layer.inventory.members {
+        let own: view Inventory = layer.inventory
+        for place in own.first_from(start)..own.by_lower.len() {
+            let member = own.by_lower[place].to_u64()
+            let lower = own.lower(member)
+            if !std.bytes.starts_with(lower, start) { break }
             // Beside carried files the Rust app lists no installed artwork here, and of two names that differ
             // only in case the one that counts.
-            if !member.covered || member.path.len() < start.len() || !content.parser.same_word(member.path[..start.len()], start) || layer.facts == .Carried && (member.fact is .None || member.beaten) { continue }
-            let lower = content.parser.lower(member.path)
-            if !std.bytes.ends_with(lower, end) { continue }
-            if withholds_fact(layer, member.path) {
-                let _ = masked.insert(lower)
+            if !own.members[member].covered || !std.bytes.ends_with(lower, end) || layer.facts == .Carried && (own.members[member].fact is .None || own.members[member].beaten) { continue }
+            if withholds_fact(layer, own.path(member)) {
+                let _ = masked.insert(lower.to_vec())
                 continue
             }
-            if !masked.contains(lower) && !hides(layers, layer, lower) && !hidden_above(layers, hidden, lower) { let _ = found.insert(member.path.clone()) }
+            if !(masked.len() > 0 && masked.contains(lower.to_vec())) && !hides(layers, layer, lower) && !hidden_above(layers, hidden, lower) { let _ = found.insert(own.path(member).to_vec()) }
         }
         for path in layer.replace_paths { hidden.push((content.parser.lower(path), layer.is_overlay())) }
     }
@@ -379,7 +409,13 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
     for root in COVERED { walked = walked || below(folder, root) }
     walked = walked || below(folder, "gfx")
     if walked {
-        for member in layer.inventory.members { if fits(member.path, folder, endings) { found.push(member.path.clone()) } }
+        let own: view Inventory = layer.inventory
+        for place in own.first_from(folder)..own.by_lower.len() {
+            let member = own.by_lower[place].to_u64()
+            if !std.bytes.starts_with(own.lower(member), folder) { break }
+            if below(own.lower(member), folder) && ends_so(own.lower(member), endings) { found.push(own.path(member).to_vec()) }
+        }
+        found.sort_by { a, b => std.slice.cmp(a, b) }
     } else if layer.source is .Folder(root) {
         let own = Walked {}
         let shown = layer.facts != .Own || layer.is_overlay()
@@ -391,20 +427,24 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
             walk(place, std.bytes.of_str(cut(place, top.len(), place.len()).replace("\\", "/")), shown, mut own)?
         }
         for (path, link) in own.links { seen.link(path, link) }
-        for (path, names, _) in own.folders { let _ = seen.note(path, .Names(.Some(names))) }
+        for one in own.folders { let _ = seen.note(one.path, .Names(.Some(one.names))) }
         let _ = mount.standing.take(seen)
-        for file in own.files { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
+        for at in 0..own.files.len() {
+            let lower = content.parser.lower(own.path(at))
+            if below(lower, folder) && ends_so(lower, endings) { found.push(own.path(at).to_vec()) }
+        }
         found.sort_by { a, b => std.slice.cmp(a, b) }
     }
     if !layer.is_overlay() && layer.facts == .Own {
-        let seen: Set<Vec<u8>> = Set.new()
-        for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
+        // A walked layer has told of them when it was mounted.
+        if !walked || layer.inventory.ambiguous() is .Some(_) {
+            let seen: Set<Vec<u8>> = Set.new()
+            for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
+        }
     }
     found
 }
-priv fn fits(path: [u8], folder: [u8], endings: Vec<Vec<u8>>) -> bool {
-    let lower = content.parser.lower(path)
-    if !below(lower, folder) { return false }
+priv fn ends_so(lower: [u8], endings: Vec<Vec<u8>>) -> bool {
     for ending in endings { if std.bytes.ends_with(lower, ending) { return true } }
     false
 }
@@ -419,8 +459,10 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     let folder = content.parser.lower(normalize_path(folder)?)
     let endings: Vec<Vec<u8>> = []
     for ending in extensions { endings.push(content.parser.lower(ending)) }
+    layers.asks(.Folder { folder: folder.clone(), endings: endings.clone() })
     refuse_listing(layers, folder, endings)?
     let stack = stack_of(layers)
+    if files_in_plain(layers, folder, endings)? is .Some(files) { return files }
     let listings: Vec<Vec<Vec<u8>>> = []
     // The paths of each listing: in small letters for a folder, as they are for an archive.
     let known: Vec<Set<Vec<u8>>> = []
@@ -452,6 +494,39 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     for (_, path) in move files { out.push(path) }
     out
 }
+/// The same for a stack of which no layer hides what lies below it, as the plain game and most mods are: the topmost layer that has a path
+/// answers for it. Nothing where one path is written in two ways, which only the longer way settles.
+priv fn files_in_plain(layers: Layers, folder: [u8], endings: Vec<Vec<u8>>) -> Option<Vec<Vec<u8>>> needs { content.Reading } fails { content.Failure } {
+    let stack = stack_of(layers)
+    for index in stack.at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.is_overlay() || layer.replace_paths.len() > 0 || layer.unproven is .Some(_) { return .None }
+    }
+    // By their paths in small letters: the paths themselves.
+    let topmost: Map<Vec<u8>, Vec<u8>> = Map.new()
+    let by_layer: Vec<Vec<Vec<u8>>> = []
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let own: Vec<Vec<u8>> = []
+        for path in move files_below(layers.mount, layers.mount.layers[stack.at[at]], folder, endings)? {
+            let lower = content.parser.lower(path)
+            if topmost.get_view(lower) is .Some(known) {
+                if known.view_of() != path.view_of() { return .None }
+                continue
+            }
+            topmost.insert(lower, path.clone())
+            own.push(path)
+        }
+        by_layer.push(own)
+    }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(topmost.len())
+    while by_layer.len() > 0 {
+        let own = std.Vec.pop(mut by_layer) ?? []
+        for path in move own { out.push(path) }
+    }
+    .Some(out)
+}
 /// The place in the stack that answers a request for exactly this path.
 priv fn answering(layers: Layers, known: Vec<Set<Vec<u8>>>, path: Vec<u8>, lower: Vec<u8>) -> Option<u64> {
     let stack = stack_of(layers)
@@ -478,15 +553,20 @@ pub fn Layers.directory_files(layers: Layers, folder: [u8], suffix: str) -> Vec<
 }
 
 pub fn Layers.count(layers: Layers) -> u64 { stack_of(layers).at.len() }
+/// A piece (`kept`) may rest on the name, the kind and the replaced folders of a layer, and on why something of it is missing; not on its files.
 pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[stack_of(layers).at[index]] }
 pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
 pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
+    layers.asks(.Everything)
     let names = std.BTreeSet.new<str>()
     for index in stack_of(layers).at { if dlc_name_of(layers.mount.layers[index])? is .Some(name) { let _ = names.insert(name) } }
     names
 }
 /// The name of the DLC that a layer is, one that comes with the game included; nothing for any other layer.
-pub fn Layers.dlc_name(layers: Layers, layer: u64) -> Option<str> needs { content.Reading } fails { content.Failure } { dlc_name_of(layers.layer(layer))? }
+pub fn Layers.dlc_name(layers: Layers, layer: u64) -> Option<str> needs { content.Reading } fails { content.Failure } {
+    layers.asks(.Everything)
+    dlc_name_of(layers.layer(layer))?
+}
 priv fn dlc_name_of(layer: Layer) -> Option<str> needs { std.sys.Fs } fails { content.Failure } {
     if layer.facts != .Own {
         if layer.dlc_name is .None && layer.role == .Dlc { fail content.Failure.content("the name of DLC ${layer.id} is withheld: ${layer.withheld.clone() ?? "the recording does not give it"}") }
@@ -500,6 +580,15 @@ priv fn dlc_name_of(layer: Layer) -> Option<str> needs { std.sys.Fs } fails { co
 }
 /// The language the recording was made in, if it carries its game files.
 pub fn Layers.recorded_language(layers: Layers) -> Option<str> {
+    layers.asks(.Everything)
+    language_carried(layers)
+}
+/// The language that texts are shown in for somebody who wants this one: a recording that carries its files has no other than its own.
+pub fn Layers.language_for(layers: Layers, wanted: str) -> str {
+    layers.asks(.Language(wanted.clone()))
+    language_carried(layers) ?? wanted.clone()
+}
+priv fn language_carried(layers: Layers) -> Option<str> {
     if layers.mount.packs.len() > 0 { for layer in layers.mount.packs[0].layers { if layer.withheld is .None { return .Some(layers.mount.packs[0].language_name()) } } }
     .None
 }
@@ -517,6 +606,7 @@ pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> {
 pub fn Layers.reads_visual_defines(layers: Layers) -> bool { layers.sees == .PresentationDefines }
 /// Every layer's facts come from the recording itself, not from an installation.
 pub fn Layers.all_carried(layers: Layers) -> bool {
+    layers.asks(.Everything)
     for index in stack_of(layers).at { if layers.mount.layers[index].facts != .Carried { return false } }
     stack_of(layers).at.len() > 0
 }
@@ -524,6 +614,7 @@ pub fn Layers.all_carried(layers: Layers) -> bool {
 /// Names everything these layers can answer: equal digests, equal answers. Files outside the recording's content identity do not
 /// count; `Mount.validate` tells when one of them changes.
 pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
+    layers.asks(.Everything)
     let stack = stack_of(layers)
     let hash = std.hash.Blake3.new()
     hash.update(b"content layers 2")
@@ -558,7 +649,12 @@ pub fn Layers.unproven_layer(layers: Layers, layer: u64) -> Option<view str> fro
 }
 pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
     let out: Vec<(Vec<u8>, u64)> = []
-    for index in stack_of(layers).at { for member in layers.mount.layers[index].inventory.members { if member.covered && withholds_fact(layers.mount.layers[index], member.path) { out.push((member.path.clone(), place_of(layers, index))) } } }
+    for index in stack_of(layers).at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.unproven is .None { continue }
+        layers.asks(.Everything)
+        for at in 0..layer.inventory.members.len() { if layer.inventory.members[at].covered && withholds_fact(layer, layer.inventory.path(at)) { out.push((layer.inventory.path(at).to_vec(), place_of(layers, index))) } }
+    }
     out
 }
 /// The topmost unproven layer that could change the file, and why nobody can say what the game has there.
@@ -566,6 +662,7 @@ pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
 pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> {
     let lower = content.parser.lower(path)
     let stack = stack_of(layers)
+    if stack.at.any({ index => layers.mount.layers[index].unproven is .Some(_) }) { layers.asks(.Everything) }
     let at = stack.at.len()
     while at > 0 {
         at -= 1
