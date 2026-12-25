@@ -240,7 +240,7 @@ priv fn ClickTold.order_wings<W: ClickWorld>(mut told: ClickTold, area: Option<u
 @derive(Copy)
 priv struct Theatres { divisions: Option<record.derive.LooseColumn>, guns: Option<record.derive.LooseColumn> }
 priv fn Theatres.of(frame: record.derive.Frame) -> Theatres from { frame } {
-    Theatres { divisions: (try frame.loose_column(.Divisions, "theatre")).ok(), guns: (try frame.loose_column(.RailwayGunCounterInputs, "theatre")).ok() }
+    Theatres { divisions: theatres_in(frame, .Divisions), guns: theatres_in(frame, .RailwayGunCounterInputs) }
 }
 priv fn Theatres.home(theatres: Theatres, unit: map.base.Unit) -> Result<u64, map.counters.base.TheatreGap> {
     let (held, id): (Option<record.derive.LooseColumn>, u64) = match unit {
@@ -402,4 +402,9 @@ priv fn ClickTold.hear<W: ClickWorld>(mut told: ClickTold, before: [map.base.Uni
         .Ok(own) => { told.sounds = .Some(move own) }
         .Err(refused) => told.notes.push("the selection's sounds: ${refused.why}")
     }
+}
+/// Written out: a build refuses a generic function that hands on what is lent.
+priv fn theatres_in(frame: record.derive.Frame, table: record.tables.Table) -> Option<record.derive.LooseColumn> from { frame } {
+    let own = frame.loose_column(table, "theatre") catch { record.Invalid { .. } => return .None }
+    .Some(own)
 }

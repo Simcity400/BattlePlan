@@ -115,7 +115,7 @@ struct Decks { counts: Map<u64, i32> }
 /// None: a table is not whole, or a wing is missing.
 fn Sea.decks(sea: Sea, bases: [u64]) -> Option<Decks> {
     if !sea.is_whole(.NavalCombatAirBaseWingHandles) || !sea.is_whole(.AirWings) { return .None }
-    let planes = (try sea.frame().loose_column(.AirWings, "planes")).ok()?
+    let planes = sea.frame().loose_column(.AirWings, "planes") catch { record.Invalid { .. } => return .None }
     let counts: Map<u64, i32> = Map.new()
     for base in bases {
         if counts.contains(base) { continue }
