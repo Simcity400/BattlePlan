@@ -359,7 +359,7 @@ priv fn Store.make_lean(store: Store, text: StageText, lean: Lean) -> Result<Ans
 }
 
 priv fn Store.remembered(store: Store, name: Name) -> Option<Result<Answer, str>> { store.known.with { mut known => known.answers.get_cloned(name) } }
-priv fn Store.has(store: Store, name: Name) -> bool { store.known.with { mut known => known.answers.contains(name) } }
+fn Store.has(store: Store, name: Name) -> bool { store.known.with { mut known => known.answers.contains(name) } }
 priv fn Store.remember(store: Store, name: Name, answer: Result<Answer, str>) { store.known.with { mut known => known.answers.insert(name, answer.clone()) } }
 
 /// What the compiler said. `of_lean`: of the lean text, so that every text with the same lean one has this answer. Else it is that of the

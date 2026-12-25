@@ -24,7 +24,7 @@ priv const FUSED: u32 = 50
 
 /// What one number is made of. The places count across and down: 0 and 1.
 @derive(Copy, Eq)
-priv enum FlagPart {
+enum FlagPart {
     /// Nothing of the rectangle.
     Free
     /// The corner's place in the picture, which is nothing of the rectangle either.
@@ -321,7 +321,7 @@ priv fn FlagWalk.store(mut walk: FlagWalk, spirv: Spirv, pointer: u32, id: u32) 
 }
 
 /// What a pointer into a constant block leads to. `is_first`: the block is the one with the rectangle.
-priv fn Spirv.constants_behind(spirv: Spirv, path: Path, is_first: bool) -> Vec<FlagPart> fails { ShaderFault } {
+fn Spirv.constants_behind(spirv: Spirv, path: Path, is_first: bool) -> Vec<FlagPart> fails { ShaderFault } {
     let (ty, offset, by_rows): (u32, u32, bool) = (spirv.pointee(spirv.making(path.root)[1]), 0, false)
     let steps = spirv.written_steps(path)?
     for at in 0..steps.len() {
@@ -345,7 +345,7 @@ priv fn Spirv.constants_behind(spirv: Spirv, path: Path, is_first: bool) -> Vec<
 
 /// Fails when the rectangle stands in a matrix that lies row by row. The library that the Rust app gives its shaders to loads such a one whole
 /// and turns it, and no turned rectangle is followed.
-priv fn Spirv.check_rows(spirv: Spirv, matrix: u32, offset: u32, is_first: bool) fails { ShaderFault } {
+fn Spirv.check_rows(spirv: Spirv, matrix: u32, offset: u32, is_first: bool) fails { ShaderFault } {
     let rows = std.num.max(spirv.parts(matrix), spirv.parts(spirv.part(matrix, 0))).to_u32()
     if is_first && offset < RECTANGLE + RECTANGLE_BYTES && offset.saturating_add(rows * 16) > RECTANGLE { fail other_use() }
 }

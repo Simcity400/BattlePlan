@@ -38,7 +38,7 @@ priv fn drawn_beside_the_frames(artwork: Artwork, card: wgpu.Card, store: Store,
     drawn
 }
 
-priv fn painted(format: content.image.TextureFormat, data: Vec<u8>) -> content.image.Texture {
+priv fn painted(format: content.image.TextureFormat, move data: Vec<u8>) -> content.image.Texture {
     content.image.Texture { format, width: 4, height: 4, faces: 1, mips: [[content.image.MipLevel { width: 4, height: 4, data }]] }
 }
 
@@ -81,7 +81,7 @@ test "a pass that will lie over others gathers its opacity, and must lay its col
     // Alone the shader's own pixels are kept, however it blends.
     assert target_of(own, false)? == (wgpu.ColorTarget { format: .Rgba8Unorm })
     for state in [State { blend: .None, ..own.state.clone() }, State { mask: 3, ..own.state.clone() }, State { blend: .Some(wgpu.Blend { color: GATHERED, ..over }), ..own.state.clone() }] {
-        assert (try target_of(ArtTechnique { state, ..own.clone() }, true)) is .Err(fault) && fault.why.starts_with("a:Up does not blend")
+        assert (try target_of(ArtTechnique { state: state.clone(), ..own.clone() }, true)) is .Err(fault) && fault.why.starts_with("a:Up does not blend")
     }
 }
 

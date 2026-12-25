@@ -146,7 +146,8 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
     for need in asked { if !pictures.kept.contains(need.key) && seen.insert(need.key.clone()) { fresh.push(need.clone()) } }
     if fresh.is_empty() { return }
     pictures.known.prepare(files, mut own, shaders, artwork, fresh, stop)
-    let mounted: Result<content.layers.Layers, str> = match (try files.art_layers()) { .Ok(layers) => .Ok(layers.stopped_by(stop)), .Err(refused) => .Err("$NO_ART${refused.why}") }
+    let art: Result<content.layers.Layers, content.Refused> = try files.art_layers()
+    let mounted: Result<content.layers.Layers, str> = match art { .Ok(layers) => .Ok(layers.stopped_by(stop)), .Err(refused) => .Err("$NO_ART${refused.why}") }
     let known: view Known = pictures.known
     let read = std.tasks.par_map_dynamic(fresh, 1) { need =>
         let from = sys.process.Native.thread_cycles()
@@ -529,7 +530,7 @@ priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: 
 
 /// `before`: what stands before the reason when it can't be drawn.
 priv struct Sprite { name: str, frame: u32, before: str = "" }
-priv struct ResourceIcons { sprite: str, resources: content.names.resources.Resources }
+struct ResourceIcons { sprite: str, resources: content.names.resources.Resources }
 const RESOURCE_ROW: str = "resources_info_entry"
 const RESOURCE_ICON: str = "resources_icon"
 
@@ -542,7 +543,7 @@ priv fn ResourceIcons.read(files: campaign.content.Files, own: campaign.content.
     ResourceIcons { sprite, resources }
 }
 /// The frame of a resource. `ordinal`: which of several declarations with this name, counted from 1.
-priv fn ResourceIcons.frame(icons: ResourceIcons, token: str, ordinal: u32) -> u32 fails { Unavailable } {
+fn ResourceIcons.frame(icons: ResourceIcons, token: str, ordinal: u32) -> u32 fails { Unavailable } {
     let found = icons.resources.declaration(token, ordinal) catch { gap => fail Unavailable { reason: "$token: declaration $ordinal has no known place in the content: ${gap.text()}" } }
     let frame: u32 = if found is .Some(resource) { resource.icon_frame ?? 0 } else { 0 }
     if frame == 0 { fail Unavailable { reason: "$token: the recorded content gives no usable icon frame." } }
@@ -563,6 +564,10 @@ priv fn Known.sprite_of(known: Known, own: campaign.content.Content, what: facts
     match what {
         .EquipmentSprite(name) => declared(own, name, 0)?
         .Sprite { name, frame } => declared(own, name, frame)?
+        .FirstSprite(names) => {
+            for name in names { if declares(own, name)? { return Sprite { name: name.clone(), frame: 0 } } }
+            fail Unavailable { reason: "interface/*.gfx declares none of the sprites ${std.text.join(names, ", ")}" }
+        }
         .Unit(unit) => declared(own, unit_sprite(unit), 0)?
         .Portrait { identity, .. } => {
             if !declares(own, identity)? { fail Unavailable { reason: "Content has no sprite $identity; the game generates this portrait." } }

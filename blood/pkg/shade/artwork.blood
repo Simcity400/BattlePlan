@@ -78,7 +78,7 @@ pub fn Artwork.close(move artwork: Artwork) needs { wgpu.Gpu } {
     ArtBench.close(bench.into_inner())
 }
 
-/// Lets go of what is only kept for speed: the pictures on the card, the pipelines, the buffers, and the shaders, of which the store hears
+/// Lets go of what is only kept for speed: the pictures on the card, the pipelines, and the shaders, of which the store hears
 /// (`Store.release`), for it holds what it knows of a shader until then. The next `draw` makes all of it anew, without the compiler, also
 /// one that is on its way in another task. For when the files of a campaign are closed, or nobody has asked for a while.
 pub fn Artwork.rest(artwork: Artwork, store: Store) needs { wgpu.Gpu } {
@@ -136,10 +136,8 @@ pub fn Artwork.draw(artwork: Artwork, store: Store, layers: content.layers.Layer
     }
     let out: Vec<Result<ArtPixels, ShaderFault>> = Vec.with_capacity(asks.len())
     for answer in move answers {
-        out.push(match move answer {
-            .Some(own) => own
-            .None => .Err(ShaderFault { why: why.clone() })
-        })
+        let own: Result<ArtPixels, ShaderFault> = match move answer { .Some(done) => done, .None => .Err(ShaderFault { why: why.clone() }) }
+        out.push(own)
     }
     out
 }
@@ -277,7 +275,7 @@ fn ArtShaders.flag_answer(mut shaders: ArtShaders, name: Name) -> Option<str> {
         .Some(shader) => .Some(shader.why_not_mapped())
         .None => .None
     }
-    if found is .Some(why) { shaders.checked.insert(name, why) }
+    if found is .Some(why) { shaders.checked.insert(name, why.clone()) }
     found
 }
 

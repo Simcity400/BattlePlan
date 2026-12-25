@@ -4,7 +4,7 @@ namespace campaign.art
 /// A sprite whose `frames` lie side by side, as a file declares it that says nothing else.
 priv fn plain_sprite(texture: str, frames: i32) -> content.gui.native.sprites.Plain {
     content.gui.native.sprites.Plain {
-        texture: std.bytes.of_str(texture).to_vec(), frames, animations: [], default_animation_time: 1.0, effect_file: [], transparence_check: false, transparence_check_set: false, click_sound: [], always_transparent: false, can_be_lowres: false
+        texture: std.bytes.of_str(texture), frames, animations: [], default_animation_time: 1.0, effect_file: [], transparence_check: false, transparence_check_set: false, click_sound: [], always_transparent: false, can_be_lowres: false
         frame_direction: 0, frame_step: [0.0, 0.0], flip_u: false, texture_id: -1, masking_texture: [], legacy_lazy_load: true, dx_offset: [-0.5, 0.5], anchor: [0.0, 0.0], stretch: 1.0, v_scale: 1.0, generate_mip_maps: false
     }
 }
@@ -15,26 +15,34 @@ priv fn moving(kind: i32) -> content.gui.native.sprites.AnimationData {
 priv fn drawing_of(stack: content.layers.Layers, plain: content.gui.native.sprites.Plain, frame: u32, slots: u32) -> Result<Drawing, Unfound> needs { campaign.content.Reading } {
     try sprite_drawing(stack, Sprite { name: "GFX_a", frame }, .Plain(Box.new(plain.clone())), .None, content.image.Decode { force_pow2_textures: false }, .Some(.Ok(slots)))
 }
+/// What came of it. One that was refused fails the test with its reason.
+priv fn there(answer: Result<Drawing, Unfound>) -> Drawing {
+    assert why_undrawn(answer) == "there"
+    match answer { .Ok(own) => own.clone(), .Err(_) => Drawing { what: "", file: "", size: [0, 0], layered: false, draws: [], pictures: [], shows_mods: false } }
+}
 priv fn why_undrawn(answer: Result<Drawing, Unfound>) -> str { if answer is .Err(missing) { missing.reason.clone() } else { "there" } }
 
 test "a frame is drawn out of its sheet, from the lowest row on" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-        with_files([("gfx/tank.tga", flag_file(4, 2, 5)), ("gfx/mask.tga", flag_file(2, 2, 6))], { layers =>
-            assert drawing_of(layers, plain_sprite("gfx/tank.dds", 2), 1, 9) is .Ok(own)
-            assert own.what == "sprite GFX_a" && own.file == "gfx/tank.tga" && own.size == [2, 2] && !own.layered && !own.shows_mods && own.pictures.len() == 1 && own.draws.len() == 1
-            let draw: view shade.ArtDraw = own.draws[0]
-            assert draw.effect == std.bytes.of_str(content.gui.native.sprites.DEFAULT_EFFECT) && draw.defines.is_empty() && draw.pixel_constants && draw.textures == [(0u32, Option<u64>.Some(0))]
-            assert draw.corners == [[0.0f32, 0.0, 1.0, 0.0, 1.0], [0.0f32, 2.0, 1.0, 0.0, 0.0], [2.0f32, 0.0, 1.0, 0.5, 1.0], [2.0f32, 2.0, 1.0, 0.5, 0.0]]
-            let values: view Vec<f32> = draw.constants[0].values
-            assert values.len() == 64 && values.view_of()[..24].to_vec() == [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 1.0, 0.0]
-            // A mask that is there counts, and one that is not is none in the game either.
-            let masked = content.gui.native.sprites.Plain { masking_texture: b"gfx/mask.dds", ..plain_sprite("gfx/tank.dds", 2) }
-            assert drawing_of(layers, masked, 0, 9) is .Ok(with_mask) && with_mask.draws[0].defines == ["MASKING"] && with_mask.draws[0].textures == [(0u32, Option<u64>.Some(0)), (5u32, Option<u64>.Some(1))] && with_mask.pictures.len() == 2
-            assert drawing_of(layers, content.gui.native.sprites.Plain { masking_texture: b"gfx/none.dds", ..masked }, 0, 9) is .Ok(without) && without.draws[0].defines.is_empty() && without.pictures.len() == 1
-            assert why_undrawn(drawing_of(layers, plain_sprite("gfx/tank.dds", 0), 0, 9)) == "sprite GFX_a has invalid frame count 0 or target edge 96"
-            assert why_undrawn(drawing_of(layers, plain_sprite("gfx/tank.dds", 9), 3, 9)) == "sprite GFX_a frame 3 has no pixels (4x2 across 9 frames)"
-            assert why_undrawn(drawing_of(layers, plain_sprite("gfx/ship.dds", 1), 0, 9)) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
-        })?
+        let masked = content.gui.native.sprites.Plain { masking_texture: b"gfx/mask.dds", ..plain_sprite("gfx/tank.dds", 2) }
+        let bare = content.gui.native.sprites.Plain { masking_texture: b"gfx/none.dds", ..plain_sprite("gfx/tank.dds", 2) }
+        let answers: Vec<Result<Drawing, Unfound>> = with_files([("gfx/tank.tga", flag_file(4, 2, 5)), ("gfx/mask.tga", flag_file(2, 2, 6))], { layers => [
+            drawing_of(layers, plain_sprite("gfx/tank.dds", 2), 1, 9), drawing_of(layers, masked, 0, 9), drawing_of(layers, bare, 0, 9)
+            drawing_of(layers, plain_sprite("gfx/tank.dds", 0), 0, 9), drawing_of(layers, plain_sprite("gfx/tank.dds", 9), 3, 9), drawing_of(layers, plain_sprite("gfx/ship.dds", 1), 0, 9)
+        ] })?
+        let own = there(answers[0])
+        assert own.what == "sprite GFX_a" && own.file == "gfx/tank.tga" && own.size == [2, 2] && !own.layered && !own.shows_mods && own.pictures.len() == 1 && own.draws.len() == 1
+        let draw: view shade.ArtDraw = own.draws[0]
+        assert draw.effect == std.bytes.of_str(content.gui.native.sprites.DEFAULT_EFFECT) && draw.defines.is_empty() && draw.pixel_constants && draw.textures == [(0u32, Option<u64>.Some(0))]
+        assert draw.corners == [[0.0f32, 0.0, 1.0, 0.0, 1.0], [0.0f32, 2.0, 1.0, 0.0, 0.0], [2.0f32, 0.0, 1.0, 0.5, 1.0], [2.0f32, 2.0, 1.0, 0.5, 0.0]]
+        let values: view Vec<f32> = draw.constants[0].values
+        assert values.len() == 64 && values.view_of()[..24].to_vec() == [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 1.0, 0.0]
+        // A mask that is there counts, and one that is not is none in the game either.
+        let (with_mask, without) = (there(answers[1]), there(answers[2]))
+        assert with_mask.draws[0].defines == ["MASKING"] && with_mask.draws[0].textures == [(0u32, Option<u64>.Some(0)), (5u32, Option<u64>.Some(1))] && with_mask.pictures.len() == 2
+        assert without.draws[0].defines.is_empty() && without.pictures.len() == 1
+        assert why_undrawn(answers[3]) == "sprite GFX_a has invalid frame count 0 or target edge 96" && why_undrawn(answers[4]) == "sprite GFX_a frame 3 has no pixels (4x2 across 9 frames)"
+        assert why_undrawn(answers[5]) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
     }
 }
 test "a sprite that plays its frames is on its way to the next, and one of another kind is refused" {
@@ -50,19 +58,18 @@ test "a sprite that plays its frames is on its way to the next, and one of anoth
 }
 test "pictures that move over a sprite are given as they stand in their first moment" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-        with_files([("gfx/tank.tga", flag_file(4, 2, 5)), ("gfx/shine.tga", flag_file(2, 2, 6))], { layers =>
-            let hovered = content.gui.native.sprites.AnimationData { trigger_frames: 4, ..moving(2) }
-            let plain = content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [hovered, moving(4), moving(0), moving(1)], ..plain_sprite("gfx/tank.tga", 1) }
-            assert drawing_of(layers, plain, 0, 5) is .Ok(own)
-            let draw: view shade.ArtDraw = own.draws[0]
-            // The first shows only while somebody points at it, and there is room for two.
-            assert draw.defines == ["ANIMATED", "NUM_ANIMATIONS_2"] && own.pictures.len() == 3 && draw.textures == [(0u32, Option<u64>.Some(0)), (1u32, Option<u64>.None), (2u32, Option<u64>.Some(1)), (3u32, Option<u64>.None), (4u32, Option<u64>.Some(2))]
-            let known = [(range.start, range.end) for range in draw.constants[1].known]
-            assert draw.constants[1].slot == 1 && known == [(0u32, 48u32), (80u32, 128u32), (48u32, 68u32), (132u32, 136u32), (140u32, 148u32)]
-            assert draw.constants[1].values[14] == 3.0f32 && draw.constants[1].values[20 + 14] == 0.0f32
-            // A shader without room for them is drawn with as any other.
-            assert drawing_of(layers, plain, 0, 4) is .Ok(bare) && bare.draws[0].defines.is_empty() && bare.draws[0].constants.len() == 1
-        })?
+        let hovered = content.gui.native.sprites.AnimationData { trigger_frames: 4, ..moving(2) }
+        let plain = content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [hovered, moving(4), moving(0), moving(1)], ..plain_sprite("gfx/tank.tga", 1) }
+        let answers: Vec<Result<Drawing, Unfound>> = with_files([("gfx/tank.tga", flag_file(4, 2, 5)), ("gfx/shine.tga", flag_file(2, 2, 6))], { layers => [drawing_of(layers, plain, 0, 5), drawing_of(layers, plain, 0, 4)] })?
+        let (own, bare) = (there(answers[0]), there(answers[1]))
+        let draw: view shade.ArtDraw = own.draws[0]
+        // The first shows only while somebody points at it, and there is room for two.
+        assert draw.defines == ["ANIMATED", "NUM_ANIMATIONS_2"] && own.pictures.len() == 3 && draw.textures == [(0u32, Option<u64>.Some(0)), (1u32, Option<u64>.None), (2u32, Option<u64>.Some(1)), (3u32, Option<u64>.None), (4u32, Option<u64>.Some(2))]
+        let known = [(range.start, range.end) for range in draw.constants[1].known]
+        assert draw.constants[1].slot == 1 && known == [(0u32, 48u32), (80u32, 128u32), (48u32, 68u32), (132u32, 136u32), (140u32, 148u32)]
+        assert draw.constants[1].values[14] == 3.0f32 && draw.constants[1].values[20 + 14] == 0.0f32
+        // A shader without room for them is drawn with as any other.
+        assert bare.draws[0].defines.is_empty() && bare.draws[0].constants.len() == 1
         assert at_rest(moving(4), [4, 2], [2, 2]) == [1.0f32, 0.0, 0.0, 1.0, 1.0, 0.5, 2.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 3.0, 0.0, 0.0]
         let k = 1.0f32 * std.f32.from_bits(0x3fb5_0481)
         let scrolling = at_rest(content.gui.native.sprites.AnimationData { delay: 1.0, ..moving(1) }, [4, 2], [2, 2])

@@ -22,9 +22,6 @@ linear struct ArtBench {
     uploads: Vec<ArtUpload>
     /// Counts how often a picture was asked for.
     clock: u64
-    /// Constants and corners of a round, and its pixels.
-    given: Option<ArtRoom>
-    read: Option<ArtRoom>
     /// For slots to which the game binds nothing: a flat picture and a deep one.
     nothing: [Option<ArtNothing>; 2]
 }
@@ -41,27 +38,18 @@ priv struct ArtUpload {
 }
 
 @derive(Copy)
-priv struct ArtRoom {
-    buffer: wgpu.Buffer
-    size: u64
-}
-
-@derive(Copy)
 priv struct ArtNothing {
     texture: wgpu.Texture
     view: wgpu.TextureView
 }
 
 fn ArtBench.new(move cards: Vec<wgpu.Card>) -> ArtBench {
-    ArtBench { cards, passes: Passes.open(), shaders: ArtShaders.new(), uploads: [], clock: 0, given: .None, read: .None, nothing: [.None, .None] }
+    ArtBench { cards, passes: Passes.open(), shaders: ArtShaders.new(), uploads: [], clock: 0, nothing: [.None, .None] }
 }
 
 /// Gives back all that lies on the card. The card itself keeps each thing until it has done what it was sent.
 fn ArtBench.clear(mut bench: ArtBench) needs { wgpu.Gpu } {
     bench.let_uploads_go()
-    for room in [bench.given, bench.read] { if room is .Some(own) { own.buffer.release() } }
-    bench.given = .None
-    bench.read = .None
     for one in bench.nothing { if one is .Some(own) {
         own.view.release()
         own.texture.release()
@@ -347,6 +335,7 @@ priv fn ArtBench.plan(mut bench: ArtBench, pictures: [content.image.Texture], as
 
 /// What a round makes and gives back.
 priv struct ArtHeld {
+    buffers: Vec<wgpu.Buffer> = []
     textures: Vec<wgpu.Texture> = []
     views: Vec<wgpu.TextureView> = []
     groups: Vec<wgpu.BindGroup> = []
@@ -356,6 +345,13 @@ priv fn ArtHeld.release(held: ArtHeld) needs { wgpu.Gpu } {
     for group in held.groups { group.release() }
     for view in held.views { view.release() }
     for texture in held.textures { texture.release() }
+    for buffer in held.buffers { buffer.release() }
+}
+
+priv fn ArtHeld.room(mut held: ArtHeld, card: wgpu.Card, size: u64, usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: "artwork", size, usage })?
+    held.buffers.push(buffer)
+    buffer
 }
 
 /// An ask with everything that its commands name.
@@ -416,17 +412,6 @@ priv fn ArtReady.record(own: ArtReady, mut encoder: wgpu.Encoder, to: wgpu.Buffe
     encoder.copy_to_buffer(wgpu.Texels.of(own.target), to, own.at, own.row.to_u32(), own.size[1], wgpu.Extent { width: own.size[0], height: own.size[1] })
 }
 
-/// A buffer with room for `bytes`. One that is too small is given back for a larger one.
-priv fn grown(mut held: Option<ArtRoom>, card: wgpu.Card, bytes: u64, usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    if held is .Some(own) && own.size >= bytes { return own.buffer }
-    let size = wgpu.COPY_ROW
-    while size < bytes { size *= 2 }
-    let buffer = card.new_buffer(wgpu.BufferAsk { label: "artwork", size, usage })?
-    if held is .Some(own) { own.buffer.release() }
-    held = .Some(ArtRoom { buffer, size })
-    buffer
-}
-
 /// Where a round ends that begins with the ask at `from`.
 fn end_of_go(pictures: [content.image.Texture], asks: [ArtAsk], from: u64) -> u64 {
     let (to, sum) = (from + 1, weight_of(pictures, asks[from]))
@@ -476,7 +461,7 @@ priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [co
     }
     if plans.is_empty() { return }
     start_anew(mut bytes)
-    let given = grown(mut bench.given, bench.cards[0], bytes.len(), wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_DST)?
+    let given = held.room(bench.cards[0], bytes.len(), wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_DST)?
     bench.cards[0].write(given, 0, bytes)?
     let (ready, total): (Vec<ArtReady>, u64) = ([], 0)
     for own in plans {
@@ -493,7 +478,7 @@ priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [co
         }
     }
     if ready.is_empty() { return }
-    let read = grown(mut bench.read, bench.cards[0], total, wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC)?
+    let read = held.room(bench.cards[0], total, wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC)?
     let encoder = bench.cards[0].encoder()
     for own in ready { own.record(mut encoder, read) }
     let commands = encoder.finish()?

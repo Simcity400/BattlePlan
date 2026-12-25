@@ -159,16 +159,21 @@ priv fn add_animations(stack: content.layers.Layers, plain: content.gui.native.s
             known.push(shade.ByteRange { start: from + 60, end: from + 68 })
         }
         let slot = 1 + count * 2
-        for picture in [mask, texture] {
-            draw.textures.push((slot, if picture is .Some(_) { .Some(pictures.len()) } else { .None }))
-            if picture is .Some(own) { pictures.push(own) }
-            slot += 1
-        }
+        draw.textures.push((slot, put_behind(mut pictures, move mask)))
+        draw.textures.push((slot + 1, put_behind(mut pictures, move texture)))
         count += 1
     }
     if count == 0 { return }
     draw.defines = ["ANIMATED", "NUM_ANIMATIONS_$count"]
     draw.constants.push(shade.ArtConstants { slot: 1, values, known })
+}
+/// Puts a picture behind the others, and answers its place. Nothing for one that is not there.
+priv fn put_behind(mut pictures: Vec<content.image.Texture>, move picture: Option<content.image.Texture>) -> Option<u64> {
+    if move picture is .Some(own) {
+        pictures.push(own)
+        return .Some(pictures.len() - 1)
+    }
+    .None
 }
 priv fn shows_at_rest(data: content.gui.native.sprites.AnimationData) -> bool {
     (data.trigger_frames == 0 || data.trigger_frames & 2 != 0) && (data.frames == std.u32.MAX || data.frames & 2 != 0) && (data.looping || data.time >= 0.0f32 || data.time.is_nan())
@@ -254,7 +259,7 @@ fn Shield.drawing(shield: Shield, flag: Image) -> Drawing {
         constants: [shade.ArtConstants { slot: 0, values: first, known: [shade.ByteRange { start: 0, end: 96 }] }]
     }
     let frame_draw = shade.ArtDraw {
-        effect: std.bytes.of_str(content.gui.native.resources.SHIELD_OVERLAY_EFFECT).to_vec(), defines: [], corners: corners_of(frame), pixel_constants: true, textures: [(0, .Some(2)), (1, .Some(1))]
+        effect: std.bytes.of_str(content.gui.native.resources.SHIELD_OVERLAY_EFFECT), defines: [], corners: corners_of(frame), pixel_constants: true, textures: [(0, .Some(2)), (1, .Some(1))]
         constants: [shade.ArtConstants { slot: 0, values: second, known: [shade.ByteRange { start: 0, end: 104 }] }]
     }
     Drawing {
