@@ -1,0 +1,497 @@
+/// What the family's tables of parts have in common: the spending of factories, of construction and of dockyards on repairs, and
+/// equipment losses. A country's whole is split by source, purpose or cause, that by equipment type or building, and that by design.
+///
+/// The rows are those of `facts.shared.PartKey`. The last id, what a row's name is made from, is a design's number, or the number of a type,
+/// a building or a part of the app's own with a mark above it (`TYPE_MARK`, `BUILDING_MARK`, `FIXED_MARK`).
+namespace facts.production
+
+const ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+
+/// Some columns, and those that tell who holds which slot.
+fn with_holders(own: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let fields = own.to_vec()
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+/// What the names of designs and of their types rest on.
+fn design_and_type_reads() -> Vec<facts.kit.Field> {
+    let fields = facts.shared.design_reads()
+    fields.push(ARCHETYPE)
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+// Who stands where.
+
+/// `Countries are ..`, or the first of the tables that is not whole.
+fn refused_without(tables: facts.kit.Tables, needed: [facts.kit.Table]) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    for table in needed { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    .None
+}
+/// Whether a country stands in the slot: somebody holds it, and it is not only kept free.
+fn stands(desk: facts.shared.Desk, slot: u32) -> bool {
+    if !desk.holding().held(slot) { return false }
+    !(desk.vacant().any({ held => held == slot }) && desk.holding().holder(slot) is .One { .. })
+}
+/// The slots of the asked countries that stand somewhere, in their order.
+fn asked_slots(desk: facts.shared.Desk, which: facts.kit.Which) -> Vec<u32> { [slot for slot in desk.holding().slots() if which.takes_country(slot) && stands(desk, slot)] }
+
+/// The slots of countries by their numbers, each looked up once for an answer: 6,000 designs belong to 130 countries.
+struct Placing { places: Vec<u32> }
+fn Placing.new() -> Placing { Placing { places: [] } }
+fn Placing.slot(mut placing: Placing, tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> Option<u32> {
+    if country >= PLACED_ONCE { return desk.standing_slot(tables, country) }
+    while placing.places.len() <= country.to_u64() { placing.places.push(NOT_ASKED) }
+    let known = placing.places[country.to_u64()]
+    if known == NOWHERE { return .None }
+    if known != NOT_ASKED { return .Some(known) }
+    let found = desk.standing_slot(tables, country)
+    if found is .Some(slot) { if slot < NOWHERE { placing.places[country.to_u64()] = slot } } else { placing.places[country.to_u64()] = NOWHERE }
+    found
+}
+priv const PLACED_ONCE: u32 = 65_536
+priv const NOT_ASKED: u32 = std.u32.MAX
+priv const NOWHERE: u32 = std.u32.MAX - 1
+
+/// The rows of a table by country, by slot and number, those of the asked countries alone. Rows of countries without a slot are counted.
+/// `unplaced`: what is said of them where the hour itself does not say why.
+fn placed_rows(tables: facts.kit.Tables, desk: facts.shared.Desk, table: facts.kit.Table, country: facts.kit.Field, which: facts.kit.Which, unplaced: str, mut answer: facts.kit.Answer) -> Vec<(facts.kit.RowKey, u32)> {
+    let own: view facts.kit.TableAt = tables.at(table)
+    let placing = Placing.new()
+    let found: Vec<(facts.kit.RowKey, u32)> = []
+    for row in own.rows() {
+        if placing.slot(tables, desk, (own.number(country, row) ?? 0).to_u32()) is .Some(slot) {
+            let key = facts.kit.RowKey { high: slot.to_u64() << 32, low: own.key(row).low }
+            if which.takes(.Some(slot), key) { found.push((key, row)) }
+        } else { answer.population.unplaced += 1 }
+    }
+    found.sort_by_key { one => one.0.high }
+    say_unplaced(desk, unplaced, mut answer)
+    found
+}
+fn say_unplaced(desk: facts.shared.Desk, unplaced: str, mut answer: facts.kit.Answer) {
+    if answer.population.unplaced > 0 { answer.population.refused = .Some(value.Reason.of(desk.holding().unplaced() ?? unplaced.clone())) }
+}
+/// Whether a country's number belongs to one that has a place at the hour, or only to places that are kept free. Otherwise what it spent
+/// belongs to nobody, and is counted as such.
+fn is_placed(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> bool { place_of_country(tables, desk, country) != .Nowhere }
+/// Whether a country has a place at the hour, or only ones that are kept free, or none.
+@derive(Copy, Eq)
+enum Placed { Stands, KeptFree, Nowhere }
+fn place_of_country(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> Placed {
+    // Nearly always the links say it.
+    if desk.standing_slot(tables, country) is .Some(_) { return .Stands }
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let (any, all_kept) = (false, true)
+    for row in holders.rows() {
+        let key = holders.key(row)
+        if key.low.to_u32() != country || (key.high >> 32).to_u32() == std.u32.MAX || (key.low >> 32).to_u32() == std.u32.MAX { continue }
+        let slot = (key.low >> 32).to_u32()
+        if stands(desk, slot) { return .Stands }
+        any = true
+        if !desk.holding().held(slot) { all_kept = false }
+    }
+    if any && all_kept { .KeptFree } else { .Nowhere }
+}
+/// The rows of a table that belong to each country, for tables whose keys begin with the country's number `shift` bits above the lower half.
+/// Goes from country to country by halving, so 6,000 rows of 130 countries cost some 2,000 looks.
+fn countries_in(table: facts.kit.TableAt, shift: u64) -> Vec<u32> {
+    let rows = table.between(record.file.Key { high: 0, low: 0 }, record.file.Key { high: std.u64.MAX, low: std.u64.MAX })
+    let countries: Vec<u32> = []
+    let at: u64 = 0
+    while at < rows.len() {
+        let country = table.key(rows[at]).high >> shift
+        let next = at + rows[at..].partition_point({ row => (table.key(row).high >> shift) <= country })
+        let is_there = false
+        for place in at..next { if table.holds(rows[place]) { is_there = true; break } }
+        if is_there { countries.push(country.to_u32()) }
+        at = next
+    }
+    countries
+}
+
+/// Something becomes another in hour `change`: cuts the hours around `hour` in which an answer holds down to those on its side.
+fn turns(mut held: record.hour.Held, hour: i32, change: i32) { if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+/// The word of a number of the game, or nothing where it is not recorded or empty. In an hour without words the reason is that of their table,
+/// where `facts.shared.spelling` speaks of names.
+fn word_or_why(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if words.complete() { facts.shared.spelling(tables, token) } else { .Err(words.refusal().why) }
+}
+fn number_in(id: facts.kit.NameId) -> u64 { if id is .Number(number) { number } else { 0 } }
+/// The number of a design or a line out of a column: all of its 64 bits, whatever the sign.
+fn id_number(held: Option<i64>) -> u64 { (held ?? 0).to_u64() }
+fn wide(units: i64) -> game.number.Wide { game.number.Wide.from_i64(units) }
+fn unrecorded(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// A sum of two counts that are only known when both are.
+fn sum_known(first: Option<i64>, second: Option<i64>) -> Option<i64> {
+    let (.Some(a), .Some(b)) = (first, second) else { return .None }
+    (try a.checked_add(b)).ok()
+}
+
+// The parts.
+
+/// A part: `code` is its place among its neighbours, `name` what its word and its name follow from.
+@derive(Copy, Eq)
+struct PartId { code: u64, name: u64 }
+const NO_PART: PartId = PartId { code: 0, name: 0 }
+/// Marks above the number in `PartId.name` and in the last id of a row. A design's number has none of them.
+const FIXED_MARK: u64 = 1u64 << 63
+const TYPE_MARK: u64 = 1u64 << 62
+const BUILDING_MARK: u64 = 1u64 << 61
+/// A design by the upper half of its number alone, as the tables of losses name it.
+const LOST_MARK: u64 = 1u64 << 60
+priv const MARKS: u64 = FIXED_MARK | TYPE_MARK | BUILDING_MARK | LOST_MARK
+/// Types stand before the part without one, and those before purposes.
+priv const TYPE_CODE: u64 = 1u64 << 40
+priv const NO_TYPE_CODE: u64 = 2u64 << 40
+priv const PURPOSE_CODE: u64 = 3u64 << 40
+
+/// A part of the app's own. `paint`: which colour of a series it has, or `NO_SERIES`.
+struct FixedPart { code: u64, word: str, name: str, paint: u8 }
+const NO_SERIES: u8 = 255
+priv const FIXED_PARTS: [FixedPart; 63] = [
+    FixedPart { code: 1, word: "land", name: "Land", paint: 0 }
+    FixedPart { code: 2, word: "air", name: "Air", paint: 1 }
+    FixedPart { code: 1, word: "naval", name: "Naval", paint: 0 }
+    FixedPart { code: 9, word: "~unresolved", name: "Type not resolved", paint: NO_SERIES }
+    // By purpose as `OutputPurpose` counts them, unknown, new, converted, refit: of dockyards, then of military factories.
+    FixedPart { code: 4, word: "purpose-unrecorded", name: "Purpose not recorded", paint: NO_SERIES }
+    FixedPart { code: 1, word: "new", name: "New ships", paint: 0 }
+    FixedPart { code: 5, word: "other-purpose", name: "Other purposes", paint: NO_SERIES }
+    FixedPart { code: 2, word: "refit", name: "Refits", paint: 1 }
+    FixedPart { code: 3, word: "purpose-unrecorded", name: "Purpose not recorded", paint: NO_SERIES }
+    FixedPart { code: 1, word: "new", name: "New", paint: 0 }
+    FixedPart { code: 2, word: "converted", name: "Converted", paint: 1 }
+    FixedPart { code: 4, word: "other-purpose", name: "Other purposes", paint: NO_SERIES }
+    // The same below a part whose type is not resolved. They have no colour there.
+    FixedPart { code: PURPOSE_CODE, word: "purpose-unrecorded", name: "Purpose not recorded", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 1, word: "new", name: "New ships", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 2, word: "other-purpose", name: "Other purposes", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 3, word: "refit", name: "Refits", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE, word: "purpose-unrecorded", name: "Purpose not recorded", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 1, word: "new", name: "New", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 2, word: "converted", name: "Converted", paint: NO_SERIES }
+    FixedPart { code: PURPOSE_CODE | 3, word: "other-purpose", name: "Other purposes", paint: NO_SERIES }
+    FixedPart { code: NO_TYPE_CODE, word: "~type", name: "Equipment Type Not Recorded", paint: NO_SERIES }
+    FixedPart { code: 1, word: "new", name: "New Buildings", paint: 0 }
+    FixedPart { code: 2, word: "repair", name: "Repairs", paint: 1 }
+    FixedPart { code: 1u64 << 40, word: "railway", name: "Railways", paint: NO_SERIES }
+    FixedPart { code: 3u64 << 40, word: "~building", name: "Building Type Not Recorded", paint: NO_SERIES }
+    FixedPart { code: 1, word: "~unattributed", name: "Unattributed", paint: NO_SERIES }
+    FixedPart { code: 2, word: "~unrecorded", name: "Unrecorded Hours", paint: NO_SERIES }
+    // Why equipment was lost: by the game's combat log, sunk, and by what destroyed it as the game counts the causes.
+    FixedPart { code: 1, word: "combat-log-0", name: "COMBAT_LOG_LOSS_REASON_COMBAT", paint: 0 }
+    FixedPart { code: 2, word: "combat-log-1", name: "Lost For Other Reasons", paint: 1 }
+    FixedPart { code: 3, word: "combat-log-2", name: "Lost In Combat", paint: 2 }
+    FixedPart { code: 4, word: "combat-log-3", name: "Lost In Training", paint: 3 }
+    FixedPart { code: 10, word: "sunk-ships", name: "Sunk Ships", paint: 4 }
+    FixedPart { code: 11, word: "sunk-convoys", name: "Sunk Convoys", paint: 5 }
+    FixedPart { code: 12, word: "lend-lease-sunk", name: "Lend-Lease Equipment Sunk", paint: 6 }
+    FixedPart { code: 100, word: "destruction-unknown", name: "Unrecognised Destruction Caller", paint: 7 }
+    FixedPart { code: 101, word: "destruction-land_combat", name: "COMBAT_LOG_LOSS_REASON_COMBAT", paint: 8 }
+    FixedPart { code: 102, word: "destruction-naval_transport", name: "Naval Transport Losses", paint: 9 }
+    FixedPart { code: 103, word: "destruction-immediate", name: "Immediate Army Damage", paint: 10 }
+    FixedPart { code: 104, word: "destruction-attrition", name: "COMBAT_LOG_LOSS_REASON_ATTRITION", paint: 11 }
+    FixedPart { code: 105, word: "destruction-garrison", name: "Resistance Attacks On Garrisons", paint: 0 }
+    FixedPart { code: 106, word: "destruction-air_nuclear", name: "Nuclear Air Losses", paint: 1 }
+    FixedPart { code: 107, word: "destruction-air_accident", name: "Air Accidents", paint: 2 }
+    FixedPart { code: 108, word: "destruction-air_strategic", name: "Strategic Air Losses", paint: 3 }
+    FixedPart { code: 109, word: "destruction-air_mission_aa", name: "Air Mission Losses", paint: 4 }
+    FixedPart { code: 110, word: "destruction-air_land_combat_cas", name: "Land Combat Anti-Air", paint: 5 }
+    FixedPart { code: 111, word: "destruction-air_raid", name: "Raid Air Losses", paint: 6 }
+    FixedPart { code: 112, word: "destruction-air_naval_aa", name: "Naval Anti-Air", paint: 7 }
+    FixedPart { code: 113, word: "destruction-division_destroyed", name: "Divisions Destroyed In Combat", paint: 8 }
+    FixedPart { code: 114, word: "destruction-division_overrun", name: "Divisions Overrun", paint: 9 }
+    FixedPart { code: 115, word: "destruction-division_deleted", name: "Deleted Divisions", paint: 10 }
+    FixedPart { code: 116, word: "destruction-division_disbanded", name: "Disconnected Disbands", paint: 11 }
+    FixedPart { code: 117, word: "destruction-division_capitulation", name: "Divisions Lost At Capitulation", paint: 0 }
+    FixedPart { code: 118, word: "destruction-division_scripted", name: "Scripted Division Removals", paint: 1 }
+    FixedPart { code: 119, word: "destruction-division_template_removed", name: "Removed Division Templates", paint: 2 }
+    FixedPart { code: 120, word: "destruction-paradrop_disruption", name: "Paradrop Disruption", paint: 3 }
+    FixedPart { code: 121, word: "destruction-division_merged", name: "Unreturned Equipment From Division Merges", paint: 4 }
+    FixedPart { code: 122, word: "destruction-exile_equipment", name: "Exile Equipment Reductions", paint: 5 }
+    FixedPart { code: 123, word: "destruction-volunteer_return_equipment", name: "Volunteer Return Equipment Reductions", paint: 6 }
+    FixedPart { code: 124, word: "destruction-capitulation_escape_equipment", name: "Capitulation Escape Equipment Reductions", paint: 7 }
+    FixedPart { code: 125, word: "destruction-scripted_equipment_fraction", name: "Scripted Equipment Reductions", paint: 8 }
+    FixedPart { code: 126, word: "destruction-scripted_stockpile_fraction", name: "Scripted Stockpile Reductions", paint: 9 }
+    FixedPart { code: 900, word: "~destruction-unread", name: "Unread Destruction Losses", paint: NO_SERIES }
+    FixedPart { code: 901, word: "~combat-log-unread", name: "Unread Land Losses", paint: NO_SERIES }
+]
+const LAND_PART: u64 = 0
+const AIR_PART: u64 = 1
+const NAVAL_PART: u64 = 2
+const UNRESOLVED_PART: u64 = 3
+/// Of dockyards; four later of military factories, and eight later the same below an unresolved type.
+const PURPOSE_PARTS: u64 = 4
+const UNTYPED_PART: u64 = 20
+const NEW_BUILDINGS_PART: u64 = 21
+const BUILDING_REPAIRS_PART: u64 = 22
+const RAILWAY_PART: u64 = 23
+const NO_BUILDING_PART: u64 = 24
+const UNATTRIBUTED_PART: u64 = 25
+const UNRECORDED_HOURS_PART: u64 = 26
+/// Four causes of the combat log, three of what was sunk, and 27 of destruction.
+const COMBAT_LOG_PARTS: u64 = 27
+const SUNK_SHIPS_PART: u64 = 31
+const SUNK_CONVOYS_PART: u64 = 32
+const LEND_LEASE_SUNK_PART: u64 = 33
+const DESTRUCTION_PARTS: u64 = 34
+const UNREAD_DESTRUCTION_PART: u64 = 61
+const UNREAD_COMBAT_LOG_PART: u64 = 62
+/// How the game's own headings begin among the names above; the others are the app's words.
+priv const GAME_HEADING: str = "COMBAT_LOG_"
+
+fn fixed_part(place: u64) -> PartId { PartId { code: FIXED_PARTS[place].code, name: FIXED_MARK | place } }
+/// The part of a type by the number of its word, 0 for one that was not recorded.
+fn type_part(token: u32) -> PartId { if token == 0 { fixed_part(UNTYPED_PART) } else { PartId { code: TYPE_CODE | token.to_u64(), name: TYPE_MARK | token.to_u64() } } }
+/// The part of a design. A number that would touch the marks is none that the game gives out.
+fn design_part_of(variant: u64) -> PartId { PartId { code: variant.saturating_add(1), name: variant & ~MARKS } }
+/// The same for a design that a table of losses names.
+fn lost_design_part(design: u32) -> PartId { PartId { code: design.to_u64() + 1, name: LOST_MARK | design.to_u64() } }
+/// The number of a design from its upper half.
+fn whole_design(design: u32) -> u64 { (design.to_u64() << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64() }
+
+/// `air`, `t5031`, `b412`, `v77309411334`: what a part is called in keys.
+priv fn PartId.word(part: PartId) -> str {
+    if part.name & FIXED_MARK != 0 { return FIXED_PARTS[part.name & ~MARKS].word.clone() }
+    if part.name & TYPE_MARK != 0 { return "t${part.name & ~MARKS}" }
+    if part.name & BUILDING_MARK != 0 { "b${part.name & ~MARKS}" } else { "v${part.name & ~MARKS}" }
+}
+
+/// The reasons that the parts of an answer give, each once, and where they stand among what the answer says.
+struct Whys { texts: Vec<str>, places: Vec<u16> }
+fn Whys.none() -> Whys { Whys { texts: [], places: [] } }
+/// The number of a reason, from 1 on; 0 stands for none.
+fn Whys.of(mut whys: Whys, text: str) -> u16 {
+    if whys.texts.find_index({ held => held == text }) is .Some(at) { return at.to_u16() + 1 }
+    whys.texts.push(text.clone())
+    for _ in 0..4u64 { whys.places.push(0) }
+    whys.texts.len().to_u16()
+}
+fn Whys.text(whys: Whys, why: u16) -> str { whys.texts[why.to_u64() - 1].clone() }
+fn Whys.say(mut whys: Whys, mut answer: facts.kit.Answer, why: u16, remark: facts.kit.Remark) -> u16 {
+    let place = (why.to_u64() - 1) * 4 + (match remark { .Partial => 0u64, .AtLeast => 1, .NotApplicable => 2, _ => 3 })
+    if whys.places[place] == 0 { whys.places[place] = answer.say(remark, value.Reason.of(whys.texts[why.to_u64() - 1])) }
+    whys.places[place]
+}
+
+@derive(Copy, Eq)
+enum Told { Known, Partial, AtLeast, Missing }
+/// A figure of a part on its way into sums, with the number of the reason if it is not simply known.
+@derive(Copy, Eq)
+struct Amount { units: game.number.Wide, told: Told, why: u16 }
+fn Amount.known(units: game.number.Wide) -> Amount { Amount { units, told: .Known, why: 0 } }
+fn Amount.missing(why: u16) -> Amount { Amount { units: game.number.Wide.ZERO, told: .Missing, why } }
+fn Amount.push(amount: Amount, mut answer: facts.kit.Answer, column: u64, mut whys: Whys) {
+    match amount.told {
+        .Known => answer.push_wide(column, amount.units, 0)
+        .Partial => { let said = whys.say(mut answer, amount.why, .Partial); answer.push_wide(column, amount.units, said) }
+        .AtLeast => { let said = whys.say(mut answer, amount.why, .AtLeast); answer.push_wide(column, amount.units, said) }
+        .Missing => { let said = whys.say(mut answer, amount.why, .NotRecorded); answer.push_said(column, 0, said) }
+    }
+}
+
+/// A sum of amounts. What is said of it is the first reason of the strongest kind: something missing before something partial.
+/// `lower`: a reason that only counts where neither is there, which is how costs are summed.
+@derive(Copy, Eq)
+struct PartSum { units: game.number.Wide, measured: u32, missing: u16, partial: u16, lower: u16 }
+const PartSum.NOTHING: PartSum = PartSum { units: game.number.Wide.ZERO, measured: 0, missing: 0, partial: 0, lower: 0 }
+fn PartSum.add(mut sum: PartSum, amount: Amount) {
+    if amount.told != .Missing {
+        sum.units = sum.units.wrapping_add(amount.units)
+        sum.measured += 1
+    }
+    match amount.told {
+        .Known => ()
+        .Partial => if sum.partial == 0 { sum.partial = amount.why }
+        .AtLeast | .Missing => if sum.missing == 0 { sum.missing = amount.why }
+    }
+}
+fn PartSum.add_cost(mut sum: PartSum, cost: Amount) { if cost.told == .Missing { if sum.lower == 0 { sum.lower = cost.why } } else { sum.add(cost) } }
+fn PartSum.amount(sum: PartSum) -> Amount {
+    let (told, why): (Told, u16) = if sum.missing != 0 { (if sum.measured == 0 { .Missing } else { .AtLeast }, sum.missing) } else if sum.partial != 0 { (.Partial, sum.partial) } else if sum.lower != 0 { (if sum.measured == 0 { .Missing } else { .AtLeast }, sum.lower) } else { (.Known, 0) }
+    Amount { units: sum.units, told, why }
+}
+
+/// What a country's whole is split into: one leaf for each design, building or part that is split no further, in the order in which the Rust
+/// app adds them up, because the first reason of several is the one that is told.
+struct PartTree { leaves: Vec<PartLeaf>, whole: PartSum, whole_cost: PartSum }
+/// `cost`: what stands beside the figure in the leaf's own row, `cost_above`: the same as the rows above it count it.
+@derive(Copy)
+struct PartLeaf { parts: [PartId; 3], depth: u64, amount: Amount, cost: Amount, cost_above: Amount }
+fn PartTree.new() -> PartTree { PartTree { leaves: [], whole: PartSum.NOTHING, whole_cost: PartSum.NOTHING } }
+fn PartTree.is_empty(tree: PartTree) -> bool { tree.leaves.is_empty() }
+fn PartTree.add(mut tree: PartTree, parts: [PartId; 3], amount: Amount) { tree.add_priced(parts, amount, Amount.known(game.number.Wide.ZERO), Amount.known(game.number.Wide.ZERO)) }
+fn PartTree.add_priced(mut tree: PartTree, parts: [PartId; 3], amount: Amount, cost: Amount, cost_above: Amount) {
+    tree.whole.add(amount)
+    tree.whole_cost.add_cost(cost_above)
+    tree.leaves.push(PartLeaf { parts, depth: if parts[1].code == 0 { 1 } else if parts[2].code == 0 { 2 } else { 3 }, amount, cost, cost_above })
+}
+
+/// A row of a parts table below its country's whole.
+@derive(Copy)
+struct PartNode { parts: [PartId; 3], depth: u64, sum: PartSum, cost: PartSum }
+/// The rows in their order: each part before those below it. `bound`: why every sum is at least what was counted, or 0.
+fn PartTree.nodes(tree: PartTree, bound: u16) -> Vec<PartNode> {
+    let order: Vec<u32> = [at.to_u32() for at in 0..tree.leaves.len()]
+    order.sort_by_key { at => { let parts = tree.leaves[at.to_u64()].parts; (parts[0].code, parts[1].code, parts[2].code) } }
+    let nodes: Vec<PartNode> = []
+    // By leaf: the places of the rows that count it.
+    let places: Vec<[u32; 3]> = [[0u32; 3] for _ in tree.leaves]
+    let last: [PartId; 3] = [NO_PART; 3]
+    let open: [u32; 3] = [0u32; 3]
+    for at in order {
+        let leaf = tree.leaves[at.to_u64()]
+        let is_same = true
+        for level in 0..leaf.depth {
+            if is_same && last[level].code == leaf.parts[level].code && leaf.parts[level].code != 0 { continue }
+            is_same = false
+            let own: [PartId; 3] = [NO_PART; 3]
+            for above in 0..=level { own[above] = leaf.parts[above] }
+            open[level] = nodes.len().to_u32()
+            nodes.push(PartNode { parts: own, depth: level + 1, sum: PartSum.NOTHING, cost: PartSum.NOTHING })
+            last[level] = leaf.parts[level]
+            for below in level + 1..3 { last[below] = NO_PART }
+        }
+        places[at.to_u64()] = open
+    }
+    for at in 0..tree.leaves.len() {
+        let leaf = tree.leaves[at]
+        for level in 0..leaf.depth {
+            let place = places[at][level].to_u64()
+            nodes[place].sum.add(leaf.amount)
+            nodes[place].cost.add_cost(if level + 1 == leaf.depth { leaf.cost } else { leaf.cost_above })
+        }
+    }
+    if bound != 0 {
+        for node in mut nodes {
+            if node.sum.measured > 0 && node.sum.missing == 0 { node.sum.missing = bound }
+            if node.cost.lower == 0 { node.cost.lower = bound }
+        }
+    }
+    nodes
+}
+
+/// The keys of parts tables, and the words of the parts above the row that comes next.
+struct PartWords { top: facts.kit.NameId, both: facts.kit.NameId }
+fn PartWords.new() -> PartWords { PartWords { top: .Nothing, both: .Nothing } }
+/// Puts in the key and the ids of a country's whole. `beside`: what is said beside it, a number of `Whys`, or 0.
+fn push_whole_row(mut answer: facts.kit.Answer, slot: u32, beside: u16, mut whys: Whys) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: 0 })
+    answer.ids.push(.Number(slot.to_u64()))
+    answer.ids.push(.Nothing)
+    answer.ids.push(.Nothing)
+    let said: facts.kit.NameId = if beside == 0 { .Nothing } else { .Said(whys.say(mut answer, beside, .NotRecorded)) }
+    answer.ids.push(said)
+    answer.ids.push(.Nothing)
+}
+/// The same for a part of it. The figures are the caller's.
+fn push_part_row(mut answer: facts.kit.Answer, slot: u32, node: PartNode, mut words: PartWords) {
+    let own = node.parts[node.depth - 1]
+    let word = own.word()
+    let above: facts.kit.NameId = if node.depth == 1 { .Nothing } else if node.depth == 2 { words.top } else { words.both }
+    let id = answer.word(word)
+    if node.depth == 1 { words.top = id }
+    if node.depth == 2 { words.both = answer.word("${node.parts[0].word()}/$word") }
+    answer.keys.push(part_row_key(slot, node))
+    answer.ids.push(.Number(slot.to_u64()))
+    answer.ids.push(id)
+    answer.ids.push(above)
+    answer.ids.push(.Nothing)
+    answer.ids.push(.Number(own.name))
+}
+/// The slot, two bits of depth, eight for a part of the app's own at the top, eight for one below it, and what a design's number has below
+/// its own 32 bits; then a type or a building, of which every path has at most one, and a design.
+fn part_row_key(slot: u32, node: PartNode) -> facts.kit.RowKey {
+    let (fixed, kind, design): ([u64; 2], u64, u64) = ([0u64; 2], 0, 0)
+    for level in 0..node.depth {
+        let name = node.parts[level].name
+        if name & FIXED_MARK != 0 { if level < 2 { fixed[level] = (name & ~MARKS) + 1 } } else if name & (TYPE_MARK | BUILDING_MARK) != 0 { kind = name & ~MARKS } else { design = if name & LOST_MARK != 0 { whole_design(name.to_u32()) } else { name } }
+    }
+    let extra = if design == 0 { 0u64 } else { (design ^ game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()) & 0x3fff }
+    facts.kit.RowKey { high: (slot.to_u64() << 32) | (node.depth << 30) | (fixed[0] << 22) | (fixed[1] << 14) | extra, low: (kind << 32) | (design >> 32) }
+}
+
+/// Whose row it is. Every dataset of the family but `production.lines` and those without countries has the slot in the upper half of
+/// `RowKey.high`.
+pub fn slot_in(key: facts.kit.RowKey) -> u32 { (key.high >> 32).to_u32() }
+
+/// The names of some rows of a parts table: eight texts, two pictures and one colour, at the places of `facts.shared.PART_NAME` and its
+/// neighbours. `has_categories`: false for construction, which has none of the last three texts and no second picture. Up to 2 us a row
+/// that names a design, less for the others; a widget shows 10 to 40 and `names` keeps what it has said.
+fn part_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32], has_categories: bool) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(if has_categories { 8 } else { 5 }, if has_categories { 2 } else { 1 }, 1, 0)
+    for row in rows {
+        let at = row.to_u64()
+        let slot = number_in(answer.ids[at * facts.shared.PART_IDS]).to_u32()
+        names.texts[facts.shared.PART_OWNER].push(.Some(known(facts.shared.country_key(desk.holding(), slot))))
+        names.texts[facts.shared.PART_WORD].push(if facts.shared.part_word(answer, at) is .Some(word) { Option.Some(known(word)) } else { .None })
+        names.texts[facts.shared.PART_ABOVE].push(if facts.shared.part_above(answer, at) is .Some(words) { Option.Some(known(words)) } else { .None })
+        names.texts[facts.shared.PART_COMPOSITION].push(if facts.shared.said_beside(answer, at) is .Some(why) { Option.Some(known(why)) } else { .None })
+        let category: Option<Result<Option<facts.shared.Category>, str>> = if answer.ids[at * facts.shared.PART_IDS + 4] is .Number(name) { name_part(tables, desk, name, mut names) } else {
+            facts.shared.name_country(desk, .Some(slot), tables.hour, facts.shared.CountrySpots { name: .Some(facts.shared.PART_NAME), tag: .None, paint: .Some(facts.shared.PART_PAINT), art: .Some(facts.shared.PART_ART) }, mut names)
+            .None
+        }
+        if !has_categories { continue }
+        if category is .Some(own) { facts.shared.push_category(own, facts.shared.PART_FACTORY, facts.shared.PART_CATEGORY_ART, mut names) } else {
+            for place in facts.shared.PART_FACTORY..=facts.shared.PART_CATEGORY_KEY { names.texts[place].push(.None) }
+            names.arts[facts.shared.PART_CATEGORY_ART].push(.None)
+        }
+    }
+    names
+}
+/// Puts in the name, the colour and the picture of a part, and gives its category. A part that belongs to none by its nature has nothing.
+priv fn name_part(tables: facts.kit.Tables, desk: facts.shared.Desk, name: u64, mut names: facts.kit.Names) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
+    let number = name & ~MARKS
+    let (text, paint, art, category): (value.Value<value.Text>, u8, Option<value.Art>, Option<Result<Option<facts.shared.Category>, str>>) = if name & FIXED_MARK != 0 {
+        let own: str = FIXED_PARTS[number].name
+        (if number == RAILWAY_PART { railway_name() } else if own.starts_with(GAME_HEADING) { facts.kit.text_of(own) } else { known(own) }, FIXED_PARTS[number].paint, .None, if number == SUNK_CONVOYS_PART { convoy_category(tables) } else { .None })
+    } else if name & TYPE_MARK != 0 {
+        match facts.shared.spelled(tables, number.to_u32()) {
+            .Ok(word) => (facts.kit.text_of(word), NO_SERIES, .None, .Some(facts.shared.category_of(word, false)))
+            .Err(why) => (unrecorded(why), NO_SERIES, .None, .None)
+        }
+    } else if name & BUILDING_MARK != 0 { (building_name(tables, number.to_u32()), NO_SERIES, .None, .None) } else {
+        let design = desk.designs().design(tables, desk.holding(), if name & LOST_MARK != 0 { whole_design(number.to_u32()) } else { number })
+        (design.name, NO_SERIES, .Some(design.art), .Some(design.category))
+    }
+    names.texts[facts.shared.PART_NAME].push(.Some(text))
+    names.paints[facts.shared.PART_PAINT].push(if paint == NO_SERIES { Option.None } else { .Some(facts.kit.PartPaint.Series(paint)) })
+    names.arts[facts.shared.PART_ART].push(art)
+    category
+}
+/// The name of a building by the number of its word.
+priv fn building_name(tables: facts.kit.Tables, token: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match building_word(tables, token) {
+        .Ok(word) => building_text(word)
+        .Err(why) => unrecorded(why)
+    }
+}
+/// The word of a building by its number, or why it is not known.
+fn building_word(tables: facts.kit.Tables, token: u32) -> Result<str, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.refusal().why) }
+    let literal: [u8] = if words.find(0, token.to_u64()) is .Some(row) { words.bytes(facts.shared.LITERAL, row) ?? [] } else { [] }
+    if literal.is_empty() { return .Err("This building's name was not recorded") }
+    if (try std.text.from_utf8_slice(literal)) is .Ok(word) { .Ok(word.clone()) } else { .Err("This building's name could not be read from the recording") }
+}
+/// A building's name by the game's files, or its word where they do not have it.
+fn building_text(word: str) -> value.Value<value.Text> needs { facts.kit.Content } { if facts.kit.Content.building(word) is .Ok(.Some(own)) { facts.kit.text_of(own.name_key) } else { facts.kit.text_of(word) } }
+/// Railways are always called something: by the app's own word, with the reason, where the game's cannot be had.
+priv fn railway_name() -> value.Value<value.Text> needs { facts.kit.Content } {
+    let key: str = match facts.kit.Content.building("rail_way") {
+        .Ok(.Some(building)) => building.name_key.clone()
+        .Ok(.None) => return some_railways("Railways are not in the recording's game content")
+        .Err(why) => return some_railways(why)
+    }
+    match facts.shared.text_found(key, []) {
+        .Ok(.Some(text)) => if (try value.Text.of(text)) is .Ok(own) { .Known(own) } else { some_railways("The recording holds an empty localised name for $key") }
+        .Ok(.None) => facts.kit.text_of(key)
+        .Err(why) => if facts.kit.Content.withheld(key) is .Some(_) { facts.kit.text_of(key) } else { some_railways(why) }
+    }
+}
+priv fn some_railways(why: str) -> value.Value<value.Text> { if (try value.Text.of("Railways")) is .Ok(text) { .Part { value: text, reason: value.Reason.of(why), bound: .Partial } } else { unrecorded(why) } }

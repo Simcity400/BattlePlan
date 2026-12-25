@@ -154,6 +154,7 @@ LOOPS = {
 }
 
 
+# What a pixel stage is given, and what it does with it.
 ABILITIES = {
     "Prim": ("VS_OUTPUT v, uint p : SV_PrimitiveID", "return v.col * ( p & 3 );"),
     "Samp": ("VS_OUTPUT v, uint p : SV_SampleIndex", "return v.col * p;"),
@@ -174,6 +175,7 @@ ABILITIES = {
 FUNCTIONS = {
     "NoInline": ("[noinline] float4 Far( float2 p, int n )\n\t\t{\n\t\t\treturn mul( Many[n], float4( p, 0, 1 ) );\n\t\t}\n\n\t\t", "return Far( v.uv, 1 ) + Far( v.uv.yx, Count & 3 );"),
     "StepKill": ("int Step( float x )\n\t\t{\n\t\t\tif( x > 90.0f ) discard;\n\t\t\treturn 1;\n\t\t}\n\n\t\t", "float s = 0; int i = 0; for( i = 0; i < 5; i += Step( s ) ) { s += Bones[i].x; } return s.xxxx;"),
+    # Zeros that nobody wrote down: a static without a value, a struct that is set to nothing, in arithmetic on written numbers.
     "NullPlain": ("static float Held;\n\t\tstatic float4 Kept;\n\n\t\t", "return ( 0.5f + Held ) * v.col + ( 2.0f - Kept.y );"),
     "NullSum": ("static float Held;\n\n\t\t", "precise float a = 0.5f + Held; return a * v.col;"),
     "NullScale": ("static float Held;\n\n\t\t", "precise float3 a = float3( 1, 2, 3 ) * Held; return float4( a, 1 ) + v.col;"),
@@ -184,6 +186,12 @@ FUNCTIONS = {
     "NullLoop": ("", "VS_OUTPUT o = (VS_OUTPUT)0; float s = 0; for( int i = 0; i < 3; ++i ) { s += ( o.uv.x + 0.5f ) * Tone[i]; if( i > 0 ) o.uv.x = 0.25f - o.uv.y; } return s * v.col;"),
     "LoopReturn": ("float4 Find( float x )\n\t\t{\n\t\t\tfor( int i = 0; i < 5; ++i ) { float4 c = Bones[i] * x; if( c.x > 0.7f ) return c; }\n\t\t\treturn Tone;\n\t\t}\n\n\t\t", "return Find( v.uv.x ) + Find( v.uv.y );"),
 }
+# What the compiler gets of these pixel stages first is one text, because nothing in it names the helper: only the whole texts tell them apart,
+# and the last one is refused by both sides. `Paste` stands among ABILITIES.
+def pasted(result): return f"#define CALL( n ) Pasted##n( v.col )\n\t\tfloat4 Pasted1( float4 c )\n\t\t{{\n\t\t\treturn {result};\n\t\t}}\n\n\t\t"
+FUNCTIONS |= {f"Paste{name}": (pasted(result), "return CALL( 1 );") for name, result in (("Thrice", "c * 3"), ("Turned", "c.wzyx"), ("Sick", "c * not_declared"))}
+# The texel beside a place, the one at the place, and the one beside it with the step in the place. They have one vertex stage, so that their
+# pictures can be laid side by side; BESIDE in compare.py says which have to be equal.
 READS = {
     "Beside": "return Plain_Texture.Load( int3( v.uv * 8, 0 ), int2( 1, 2 ) ) + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ), int2( -1, 1 ) );",
     "Unmoved": "return Plain_Texture.Load( int3( v.uv * 8, 0 ) ) + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ) );",
@@ -204,10 +212,9 @@ def code(name, inputs, body, before=""):
 def write(folder):
     """gfx/FX/made.shader, and made_bones.shader, whose block holds a list that ends inside a row."""
     unused = "float Unused( float x )\n\t\t{\n\t\t\treturn not_declared * x;\n\t\t}\n\n\t\t"
-    pasted = "#define CALL( n ) Pasted##n( v.col )\n\t\tfloat4 Pasted1( float4 c )\n\t\t{\n\t\t\treturn c * 2;\n\t\t}\n\n\t\t"
     end = '}\n\nBlendState BlendState\n{\n\tBlendEnable = yes\n\tSourceBlend = "src_alpha"\n\tDestBlend = "inv_src_alpha"\n}\n\n'
     text = HEAD + "".join(code(name, "VS_OUTPUT v", body, unused if name == "Broken" else "") for name, body in PIXELS.items())
-    text += "".join(code(name, inputs, body, pasted if name == "Paste" else "") for name, (inputs, body) in ABILITIES.items())
+    text += "".join(code(name, inputs, body, pasted("c * 2") if name == "Paste" else "") for name, (inputs, body) in ABILITIES.items())
     text += "".join(code(name, "VS_OUTPUT v", body) for name, body in (LOOPS | READS).items())
     text += "".join(code(name, "VS_OUTPUT v", body, before) for name, (before, body) in FUNCTIONS.items()) + end + WIRES
     text += "".join(effect(name, "Boned" if at % 3 == 0 else "Simple") for at, name in enumerate([*PIXELS, *ABILITIES, *LOOPS, *FUNCTIONS]))

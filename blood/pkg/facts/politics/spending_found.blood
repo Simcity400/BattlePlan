@@ -26,6 +26,12 @@ pub struct FoundItem {
     pub object_kind: u8
     pub object: Option<u64>
     pub target: Option<u32>
+    /// What its name rests on beside its word (`spending_names.blood`). `has_key`: the recorder wrote the word itself and not its number.
+    /// `look`: the place in `looks` of how the payer looked.
+    pub has_key: bool = false
+    pub subject: FoundSaid = NOTHING_SAID
+    pub aimed: FoundAim = AIMED_AT_NOBODY
+    pub look: u32 = 0
 }
 /// The same charge on days that follow each other, or once. `lag`: how many hours before it the day began that it is for.
 @derive(Copy, Eq, record.rows.Value)
@@ -64,6 +70,7 @@ pub struct Spending {
     pub running: Vec<FoundRunning>
     /// Every country that was charged or gained something in the run and that the coverage does not name in that hour.
     pub strays: Vec<FoundStray>
+    pub looks: Vec<PayerLook>
     pub texts: Vec<Vec<u8>>
 }
 @derive(Copy, Eq, record.rows.Value)
@@ -71,7 +78,7 @@ pub struct FoundStray { pub hour: i32, pub payer: u32, pub currency: u8 }
 
 impl facts.sweep.Lasting for Spending {
     fn name() -> str { "power-spending" }
-    fn version() -> u32 { 1 }
+    fn version() -> u32 { 2 }
     fn is_sound(found: Spending, first: i32, through: i32) -> bool {
         let (items, texts) = (found.items.len(), found.texts.len())
         found.items.all({ item => (item.hour >= first && item.hour <= through) && is_text(item.token, texts) && (item.seat is .None || is_text(item.seat ?? 0, texts)) })
@@ -80,11 +87,11 @@ impl facts.sweep.Lasting for Spending {
             && found.covers.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.why, texts) })
             && found.dark.all({ one => (one.first >= first && one.first <= through) && one.last >= one.first && one.last <= through && are_texts([one.coverage, one.charges, one.gains], texts) })
             && found.focuses.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.focus, texts) && (one.item == REFUND || one.item.to_u64() < items) })
-            && found.running.all({ one => one.last >= one.first }) && is_in_order(found)
+            && found.running.all({ one => one.last >= one.first }) && found.items.all({ item => item.is_named_well(texts, found.looks.len()) }) && found.looks.all({ look => look.is_sound(texts) }) && is_in_order(found)
     }
     fn memory(found: Spending) -> u64 {
         facts.sweep.list_bytes(found.items) + facts.sweep.list_bytes(found.charges) + facts.sweep.list_bytes(found.gains) + facts.sweep.list_bytes(found.covers) + facts.sweep.list_bytes(found.dark)
-            + facts.sweep.list_bytes(found.focuses) + facts.sweep.list_bytes(found.running) + facts.sweep.list_bytes(found.strays) + facts.sweep.texts_bytes(found.texts)
+            + facts.sweep.list_bytes(found.focuses) + facts.sweep.list_bytes(found.running) + facts.sweep.list_bytes(found.strays) + facts.sweep.list_bytes(found.looks) + facts.sweep.texts_bytes(found.texts)
     }
 }
 priv fn last_day(first: i32, days: u32) -> i64 { first.to_i64() + (days.to_i64() - 1) * 24 }
@@ -188,6 +195,7 @@ pub struct SpendingSweep {
     /// Slots that countries hold, by the hour in which that was looked up last, and the numbers of the countries in them.
     standing: Vec<u32>
     ids: Map<u32, Vec<u32>>
+    holding: facts.kit.Holding
     is_ready: bool
     /// What was charged in this hour cannot be told, whatever the coverage says.
     is_blind: bool
@@ -195,9 +203,9 @@ pub struct SpendingSweep {
 }
 pub fn SpendingSweep.new() -> SpendingSweep {
     SpendingSweep {
-        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], texts: [] }, texts: FeedTexts.new()
+        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], looks: [], texts: [] }, texts: FeedTexts.new()
         items: Map.new(), charged_last: [], gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
-        refunds: Map.new(), standing: [], ids: Map.new(), is_ready: false, is_blind: false, wake: std.i32.MAX
+        refunds: Map.new(), standing: [], ids: Map.new(), holding: facts.kit.Holding.nothing(), is_ready: false, is_blind: false, wake: std.i32.MAX
     }
 }
 pub fn SpendingSweep.found(mut sweep: SpendingSweep) -> Spending {
@@ -229,6 +237,7 @@ impl facts.sweep.Sweep for SpendingSweep {
         let _ = sweep.wake
         let fields: Vec<facts.kit.Field> = [field for field in SWEPT]
         for field in [CHANGE_AMOUNT, CHANGE_IDENTITY, CHANGE_EPOCH] { fields.push(field) }
+        for field in SPENT_NAMES { fields.push(field) }
         for field in facts.kit.HOLDING_READS { fields.push(field) }
         for field in facts.kit.COUNTRY_READS { fields.push(field) }
         fields
@@ -261,7 +270,7 @@ impl facts.sweep.Sweep for SpendingSweep {
     }
 }
 
-priv fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 { sweep.texts.say(text) }
+fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 { sweep.texts.say(text) }
 
 /// Looks up who holds which slot when that may have changed. True when it did.
 priv fn SpendingSweep.look_at_holders(mut sweep: SpendingSweep, past: facts.sweep.Past) -> bool {
@@ -280,6 +289,7 @@ priv fn SpendingSweep.look_at_holders(mut sweep: SpendingSweep, past: facts.swee
     let is_other = standing != sweep.standing || past.whole
     sweep.standing = standing
     sweep.ids = ids
+    sweep.holding = facts.kit.Holding.at(past.tables)
     is_other
 }
 
@@ -566,14 +576,18 @@ priv fn SpendingSweep.item_of(mut sweep: SpendingSweep, tables: facts.kit.Tables
     let token = sweep.say(said)
     let seat: Option<u32> = if text_in(table.bytes(ITEM_SEAT, row) ?? []) is .Ok(.Some(text)) { .Some(sweep.say(text)) } else { .None }
     let character: Option<u32> = if table.number(ITEM_CHARACTER, row) is .Some(number) { .Some(number.to_u32()) } else if object_kind == LEADER_OBJECT { leader_of(tables, object) } else { .None }
-    let place = sweep.found.items.len().to_u32()
-    sweep.found.items.push(FoundItem {
+    let has_key = text_in(table.bytes(ITEM_KEY, row) ?? []) is .Ok(.Some(_))
+    let own = FoundItem {
         state: 0, kind: (table.number(ITEM_KIND, row) ?? 0).to_u8(), cause: (table.number(ITEM_CAUSE, row) ?? 0).to_u16()
         component: if table.number(ITEM_COMPONENT, row) is .Some(number) { .Some(number.to_u32()) } else { .None }
         charged: table.number(ITEM_CHARGED, row) == .Some(1), worded, token, item_token, seat, character, object_kind, object
         target: if table.number(ITEM_TARGET, row) is .Some(number) { .Some(number.to_u32()) } else { .None }
+        has_key
         ..nothing
-    })
+    }
+    let named = sweep.describe(tables, own, has_key)
+    let place = sweep.found.items.len().to_u32()
+    sweep.found.items.push(named)
     sweep.charged_last.push(0)
     sweep.items.insert((payer, ordinal), place)
     place

@@ -1,0 +1,257 @@
+/// Technologies, doctrines and special projects.
+namespace campaign.content
+
+const NAME_BY_TRIGGER: str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded"
+const NAME_BY_DLC: str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded"
+const FOLDER_BY_TRIGGER: str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded"
+
+// Technologies
+
+@derive(Eq)
+struct TechnologyEntry { database_index: Option<u32>, presentation: Result<content.military.technology.PresentationName, str>, folders: Vec<str> }
+struct Technologies {
+    /// By the token in small letters, every definition in the order of the files.
+    entries: std.BTreeMap<str, Vec<TechnologyEntry>>
+    /// Tokens that a file defines which can't be read to its end.
+    unread: std.BTreeMap<str, str>
+    /// Why no token at all is certain.
+    stopped: Option<str>
+    /// Why the places in the load order are not all known.
+    unplaced: Option<str>
+    shown: Vec<facts.rules.ResearchFolder>
+}
+fn Given.read_technologies(given: Given) -> Piece needs { Reading } {
+    let read = given.named("The recording's technology definitions are unreadable", { products => try content.military.technology.Database.read(given.layers, products.names, products.equipment) })
+    let database = match move read { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let folders = match given.named("The recording's research folders are unreadable", { products => try content.military.technology.read_folders(given.layers, products.names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    .Technologies(Box.new(Technologies.of(database, folders.folders, given.grounds.dlcs)))
+}
+fn Technologies.of(database: content.military.technology.Database, folders: Vec<content.military.technology.FolderDefinition>, dlcs: Result<std.BTreeSet<str>, str>) -> Technologies {
+    let entries: std.BTreeMap<str, Vec<TechnologyEntry>> = std.BTreeMap.new()
+    let unknown_place: Option<str> = .None
+    for definition in database.definitions {
+        if definition.database_index is .None && unknown_place is .None { unknown_place = .Some("technology ${definition.token} and every later definition have no known place in load order") }
+        let key = std.text.ascii_lower_str(definition.token)
+        let own = entries.remove(key) ?? []
+        own.push(TechnologyEntry { database_index: definition.database_index, presentation: definition.presentation.clone(), folders: definition.folders.clone() })
+        entries.insert(key, own)
+    }
+    let unread: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let stopped: Option<str> = .None
+    let unplaced: Option<str> = .None
+    for file in database.unread {
+        if unplaced is .None { unplaced = .Some("${file.why} is not read whole, so no later template has a known place") }
+        if file.tokens is .Some(tokens) { for token in tokens.to_vec_cloned() { if !unread.contains(token) { unread.insert(token.clone(), file.why.clone()) } } } else if stopped is .None { stopped = .Some(file.why.clone()) }
+    }
+    let shown: Vec<facts.rules.ResearchFolder> = []
+    for folder in folders {
+        let available: Option<bool> = match dlcs { .Ok(names) => folder.shown(names), .Err(_) => if folder.available is .None { .Some(true) } else { .None } }
+        shown.push(facts.rules.ResearchFolder { key: folder.key.clone(), available })
+    }
+    Technologies { entries, unread, stopped, unplaced: if unplaced is .Some(_) { unplaced } else { unknown_place }, shown }
+}
+/// The definition of a technology; `at` is the template that the recording names, if it does.
+fn Technologies.find(all: Technologies, token: str, at: Option<u32>) -> Option<view TechnologyEntry> from { all } fails { content.Refused } {
+    let key = std.text.ascii_lower_str(token)
+    let held: Option<view Vec<TechnologyEntry>> = all.entries.get_view(key)
+    let count: u64 = if held is .Some(list) { list.len() } else { 0 }
+    if at is .Some(template) {
+        if held is .Some(list) { for one in 0..list.len() { if list[one].database_index == .Some(template) { return .Some(list[one]) } } }
+        if all.unplaced is .Some(why) { fail refusal("technology $token: recorded template $template is no definition of known place, and $why, so which definition it is is unknown") }
+        if count == 0 { return .None }
+        fail refusal("technology $token: recorded template $template is none of its $count definitions")
+    }
+    let doubt: Option<str> = all.unread.get_cloned(key)
+    if doubt is .None { doubt = all.stopped.clone() }
+    if doubt is .Some(why) { fail refusal("technology $token may be defined in a file not read whole ($why), and which definition it is was not recorded") }
+    let .Some(list) = held else { return .None }
+    for one in 1..list.len() {
+        if list[one].presentation != list[0].presentation || list[one].folders != list[0].folders { fail refusal("technology $token is defined $count times with different names or folders, and which definition it is was not recorded") }
+    }
+    .Some(list[0])
+}
+/// The first of the folders that is shown. `undecided` stands where a condition decides that nobody recorded.
+fn folder_of(placed: [str], folders: [facts.rules.ResearchFolder], undecided: str) -> Option<str> fails { content.Refused } {
+    let undefined: Option<str> = .None
+    for key in placed {
+        let .Some(at) = folders.find_index({ folder => folder.key == key }) else {
+            if undefined is .None { undefined = .Some(key.clone()) }
+            continue
+        }
+        match folders[at].available {
+            .Some(true) => return .Some(key.clone())
+            .Some(false) => ()
+            .None => fail refusal(undecided.clone())
+        }
+    }
+    if undefined is .Some(key) { fail refusal("research folder $key is not defined in common/technology_tags") }
+    .None
+}
+priv fn Content.with_technologies<R>(own: Content, f: (Technologies) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Technologies) { piece => match piece { .Technologies(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+fn Content.research_folders(own: Content) -> Vec<facts.rules.ResearchFolder> fails { content.Refused } {
+    own.check_whole(.ResearchFolders)?
+    own.with_technologies({ all => .Ok(all.shown.clone()) })?
+}
+fn Content.technology(own: Content, token: str, database_index: Option<u32>) -> Option<facts.rules.TechnologyDetails> fails { content.Refused } {
+    own.check_key(.Technologies, token)?
+    let read: Option<(TechnologyEntry, Result<Option<str>, str>)> = own.with_technologies({ all => match (try all.find(token, database_index)) {
+        .Ok(.Some(entry)) => .Ok(.Some((entry.to_owned(), told(try folder_of(entry.folders, all.shown, FOLDER_BY_TRIGGER)))))
+        .Ok(.None) => .Ok(.None)
+        .Err(refused) => .Err(refused.clone())
+    } })?
+    let .Some((entry, folder)) = own.known(.Technologies, move read)? else { return .None }
+    let name_key: Result<str, str> = match entry.presentation { .Err(why) => .Err(why.clone()), .Ok(presentation) => told(try own.named_after(presentation)) }
+    let sprite = "GFX_${token}_medium"
+    let icon: Result<Option<str>, str> = match (try own.declares_sprite(sprite)) { .Ok(is_there) => .Ok(if is_there { .Some(sprite) } else { .None }), .Err(refused) => .Err(refused.why.clone()) }
+    .Some(facts.rules.TechnologyDetails { name_key, folder, icon })
+}
+priv fn Content.named_after(own: Content, presentation: content.military.technology.PresentationName) -> str fails { content.Refused } {
+    presentation.name({ _ => .Err(refusal(NAME_BY_TRIGGER.clone())) }, { child => try own.equipment_named(child) })?
+}
+/// The name of a piece of equipment that a technology unlocks.
+priv fn Content.equipment_named(own: Content, child: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Equipment, child)?
+    let found: Option<str> = own.with_equipment({ equipment => match (try equipment.technology_child(child, .Err(NAME_BY_DLC.clone()))) {
+        .Ok(.Some(kind)) => match (try kind.name_str()) { .Ok(name) => .Ok(.Some(name.clone())), .Err(refused) => .Err(refusal(refused.why())) }
+        .Ok(.None) => .Ok(.None)
+        .Err(refused) => .Err(refused.clone())
+    } })?
+    own.known(.Equipment, found)?
+}
+
+// Doctrines
+
+priv fn Content.with_doctrines<R>(own: Content, f: (content.military.doctrines.Database) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Doctrines) { piece => match piece { .Doctrines(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+/// What the files say of a doctrine: whether they know it at all, the key of its name and the sprite they name.
+priv struct Doctrine { is_known: bool, name_key: Result<Option<str>, str>, sprite: Result<Option<str>, str> }
+priv fn key_of(bytes: [u8], what: str) -> Result<Option<str>, str> { if bytes.len() == 0 { .Ok(.None) } else { match (try utf8(bytes, what)) { .Ok(text) => .Ok(.Some(text.clone())), .Err(refused) => .Err(refused.why.clone()) } } }
+priv fn sprite_of(found: Result<Option<view content.military.doctrines.Presentation>, content.Refused>) -> Result<Option<str>, str> {
+    match found { .Ok(.Some(own)) => key_of(own.icon, "Doctrine sprite"), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+}
+/// `kind`: 0 a grand doctrine, 1 a subdoctrine.
+priv fn doctrine_of(all: content.military.doctrines.Database, kind: u8, token: str) -> Doctrine {
+    let name = try all.name(kind, token)
+    let presentation = try all.presentation(kind, token)
+    let is_known = !(name is .Ok(.None) && presentation is .Ok(.None))
+    let what = if kind == 0 { "Grand doctrine name key" } else { "Subdoctrine name key" }
+    let name_key: Result<Option<str>, str> = match name { .Ok(.Some(entry)) => key_of(entry.value, what), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+    Doctrine { is_known, name_key, sprite: sprite_of(presentation) }
+}
+priv fn Content.choice_of(own: Content, token: str, move doctrine: Doctrine) -> facts.rules.DoctrineChoice {
+    let Doctrine { name_key, sprite, .. } = move doctrine
+    let icon: Result<Option<str>, str> = match sprite { .Ok(.Some(name)) => own.declared_or(name, "doctrine $token"), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) }
+    facts.rules.DoctrineChoice { name_key, icon }
+}
+fn Content.doctrine_folders(own: Content) -> Vec<str> fails { content.Refused } {
+    own.check_whole(.Doctrines)?
+    own.with_doctrines({ all => try folders_of(all) })?
+}
+priv fn folders_of(all: content.military.doctrines.Database) -> Vec<str> fails { content.Refused } {
+    // Fails when the list of folders is not whole.
+    let _ = all.folder_presentation("")?
+    let folders: Vec<str> = []
+    for token in all.folder_order { if all.folder_presentations.get_view(token) is .Some(own) { folders.push(utf8(own.token, "Doctrine folder token")?) } }
+    folders
+}
+fn Content.doctrine_folder(own: Content, token: str) -> Option<facts.rules.DoctrineChoice> fails { content.Refused } {
+    own.check_key(.Doctrines, token)?
+    let read: Doctrine = own.with_doctrines({ all =>
+        let exact = try all.folder_exact(token)
+        let presentation = try all.folder_presentation(token)
+        let name_key: Result<Option<str>, str> = match exact { .Ok(.Some(entry)) => key_of(entry.name, "Doctrine folder name key"), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
+        Result<Doctrine, content.Refused>.Ok(Doctrine { is_known: !(exact is .Ok(.None) && presentation is .Ok(.None)), name_key, sprite: sprite_of(presentation) })
+    })?
+    let found: Option<facts.rules.DoctrineChoice> = if read.is_known { .Some(own.choice_of(token, move read)) } else { .None }
+    own.known(.Doctrines, found)?
+}
+fn Content.grand_doctrine(own: Content, token: str) -> Option<facts.rules.DoctrineChoice> fails { content.Refused } {
+    own.check_key(.Doctrines, token)?
+    let read: Doctrine = own.with_doctrines({ all => .Ok(doctrine_of(all, 0, token)) })?
+    let found: Option<facts.rules.DoctrineChoice> = if read.is_known { .Some(own.choice_of(token, move read)) } else { .None }
+    own.known(.Doctrines, found)?
+}
+fn Content.doctrine_track_name_key(own: Content, grand_doctrine: str, track: u64) -> Option<str> fails { content.Refused } {
+    own.check_key(.Doctrines, grand_doctrine)?
+    let found: Option<str> = own.with_doctrines({ all => try track_key(all, grand_doctrine, track) })?
+    own.known(.Doctrines, found)?
+}
+priv fn track_key(all: content.military.doctrines.Database, grand_doctrine: str, track: u64) -> Option<str> fails { content.Refused } {
+    let _ = all.presentation(0, grand_doctrine)?
+    let .Some(grand) = all.tactic_sources.grand.get_view(content.parser.Token.c_str(grand_doctrine)) else { return .None }
+    if track >= grand.tracks.len() { return .None }
+    let .Some(name) = all.tracks.get_view(grand.tracks[track]) else { return .None }
+    if name.refusal is .Some(why) { fail refusal(why.clone()) }
+    if name.value.is_empty() { .None } else { .Some(utf8(name.value, "Doctrine track name key")?) }
+}
+fn Content.subdoctrine(own: Content, token: str) -> Option<facts.rules.DoctrineSub> fails { content.Refused } {
+    own.check_key(.Doctrines, token)?
+    let default_mastery = told(try own.with_defines({ defines => try defines.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY") }))
+    let (doctrine, rewards): (Doctrine, Result<Vec<facts.rules.DoctrineReward>, str>) = own.with_doctrines({ all =>
+        let read = doctrine_of(all, 1, token)
+        match all.tactic_sources.sub.get_view(content.parser.Token.c_str(token)) {
+            .None => .Ok((read, .Err("The subdoctrine's rewards are not in the content")))
+            .Some(source) => {
+                read.is_known = true
+                match (try rewards_of(token, source.rewards, default_mastery)) { .Ok(list) => .Ok((read, .Ok(list.clone()))), .Err(refused) => .Err(refused.clone()) }
+            }
+        }
+    })?
+    let found: Option<facts.rules.DoctrineSub> = if doctrine.is_known { .Some(facts.rules.DoctrineSub { choice: own.choice_of(token, move doctrine), rewards }) } else { .None }
+    own.known(.Doctrines, found)?
+}
+priv fn rewards_of(token: str, sources: [content.military.doctrines.sources.RewardSource], default_mastery: Result<i64, str>) -> Vec<facts.rules.DoctrineReward> fails { content.Refused } {
+    let whose = utf8(content.parser.c_string(token), "Subdoctrine token")?
+    let rewards: Vec<facts.rules.DoctrineReward> = []
+    for source in sources {
+        let own = utf8(content.parser.c_string(source.token), "Doctrine reward token")?
+        rewards.push(facts.rules.DoctrineReward { name_key: "${whose}_$own", token: own, threshold: if source.mastery == 0 { default_mastery.clone() } else { .Ok(source.mastery) } })
+    }
+    rewards
+}
+
+// Special projects
+
+priv const PLACEHOLDER_ICON: str = "GFX_PLACEHOLDER_sp_project_icon"
+priv struct ProjectRead { name: Option<str>, icon: Option<str>, specialization: Option<str>, is_specialization_known: bool }
+priv fn project_of(catalog: content.military.special_projects.Catalog, token: str) -> Option<ProjectRead> fails { content.Refused } {
+    if catalog.unsettled is .Some(why) { fail refusal(why.clone()) }
+    let .Some(own) = catalog.projects.get_view(token) else { return .None }
+    if own.refusal is .Some(why) { fail refusal(why.clone()) }
+    let is_known = if own.specialization is .Some(kind) { catalog.specializations.contains(kind) } else { false }
+    .Some(ProjectRead { name: own.name.clone(), icon: own.icon.clone(), specialization: own.specialization.clone(), is_specialization_known: is_known })
+}
+fn Content.special_project(own: Content, token: str, tag: Option<str>) -> Option<facts.rules.SpecialProject> fails { content.Refused } {
+    own.check_key(.SpecialProjects, token)?
+    let read: Option<ProjectRead> = own.ask(.SpecialProjects) { piece => match piece { .SpecialProjects(held) => try project_of(held.view(), token), _ => .Err(piece.refusal()) } }?
+    let .Some(project) = own.known(.SpecialProjects, move read)? else { return .None }
+    let authored = token.clone()
+    if project.name is .Some(name) && !name.is_empty() { authored = name.clone() }
+    let name_key = own.country_key(authored, tag)?
+    let specialization_key: Result<Option<str>, str> = .Ok(.None)
+    if project.specialization is .Some(kind) { specialization_key = if project.is_specialization_known { .Ok(.Some(own.country_key(kind, tag)?)) } else { .Err("project $token: specialization $kind is absent from content") } }
+    .Some(facts.rules.SpecialProject { name_key, specialization: project.specialization.clone(), specialization_key, icon: told(try own.project_icon(token, project.icon, tag)) })
+}
+/// The key of a country's own text where the game has one.
+priv fn Content.country_key(own: Content, base: str, tag: Option<str>) -> str fails { content.Refused } {
+    own.with_any_texts({ texts =>
+        let key = base.clone()
+        if tag is .Some(of) && !of.is_empty() && texts.defines("${of}_$base") { key = "${of}_$base" }
+        Result<str, content.Refused>.Ok(key)
+    })?
+}
+priv fn Content.project_icon(own: Content, token: str, custom: Option<str>, tag: Option<str>) -> Option<str> fails { content.Refused } {
+    if custom is .Some(sprite) && !sprite.is_empty() {
+        if own.declares_sprite(sprite)? { return .Some(sprite.clone()) }
+        fail refusal("project $token: sprite $sprite is not declared in the recording's content")
+    }
+    let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" }
+    let names: Vec<str> = []
+    if tag is .Some(of) && !of.is_empty() { names.push("$prefix${of}_$token") }
+    names.push("$prefix$token")
+    names.push(PLACEHOLDER_ICON.clone())
+    own.first_declared(names)?
+}

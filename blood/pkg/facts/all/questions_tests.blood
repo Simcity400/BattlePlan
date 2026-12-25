@@ -17,3 +17,14 @@ test "a page asks each question once, and every widget knows where its own stand
     assert places[0].lines == [0u64] && places[2].lines == [1u64, 0] && places[2].pages == [0u64] && places[2].spans == [1u64, 0]
     assert all.datasets() == [Dataset.Score, Dataset.Fuel]
 }
+test "equal questions have equal words, and others have others" {
+    let own = Questions.of([.ProductionLines, .Autonomy])
+    assert own.text() == "production.lines diplomacy.autonomy" && Questions {}.text() == ""
+    own.rows[0].which = .Of([5, 7])
+    own.rows[1].hour = .Some(90)
+    own.pages.push(PageQuestion { dataset: .Feed, ask: facts.kit.PageAsk { limit: 40 } })
+    own.lines.push(LinesQuestion { dataset: .Army { count: .Owner, parts: .Without }, reach: facts.kit.Reach { across: 256, trailing: .Some(720) } })
+    let words = std.text.split(own.text(), " ")
+    assert words[0] == "production.lines?slots=5,7" && words[1] == "diplomacy.autonomy?hour=90" && words.len() == 4
+    assert words[2].contains("lines=256&trailing=720") && words[3].ends_with("?page=0:40")
+}

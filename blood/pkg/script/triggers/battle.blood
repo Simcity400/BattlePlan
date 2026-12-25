@@ -193,6 +193,7 @@ priv fn Evaluator.has_tactic(mut e: Evaluator, given: Given, battle: Battle, pla
     match answer { .Ok(held) => held, .Err(failure) => fail e.battle_refusal(given, place, failure.message) }
 }
 priv fn Evaluator.tactic_known(mut e: Evaluator, given: Given, battle: Battle, operand: [u8], this: Scope) -> bool fails { Failure } {
+    given.world.look_at(.LexicalTokens)
     let shown = lossy(operand)
     let rows = given.world.rows.lexical_tokens.view_of()
     let spelled: Vec<u64> = []
@@ -202,7 +203,7 @@ priv fn Evaluator.tactic_known(mut e: Evaluator, given: Given, battle: Battle, o
     })
     if spelled.is_empty() {
         // A word may only be missing here, while one that was read is what it is.
-        if given.world.rows.state(.LexicalTokens).refusal(.LexicalTokens, given.world.hour()) is .Some(why) { fail e.notes.refuse("$shown is not in the recorded lexical dictionary, which is not the whole dictionary (LexicalTokens is not complete this hour: $why), so the spelling the trigger looks up is unknown") }
+        if given.world.refusal(.LexicalTokens) is .Some(why) { fail e.notes.refuse("$shown is not in the recorded lexical dictionary, which is not the whole dictionary (LexicalTokens is not complete this hour: $why), so the spelling the trigger looks up is unknown") }
         fail e.notes.refuse("$shown is not in the recorded lexical dictionary, though the trigger's reader interns it")
     }
     if spelled.len() > 1 { fail e.notes.refuse("$shown is spelled by tokens ${rows[spelled[0]].token} and ${rows[spelled[1]].token} in the recorded lexical dictionary, so which the trigger's reader interns is unknown") }

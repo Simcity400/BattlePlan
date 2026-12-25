@@ -1,0 +1,202 @@
+/// Occupied states: how much they resist and comply, for whom, and the manpower that is kept for their garrisons.
+namespace views.wars
+
+const AVERAGE_RESISTANCE: str = "Average Resistance"
+const AVERAGE_COMPLIANCE: str = "Average Compliance"
+priv const AVERAGE_BOTH: str = "Average Resistance and Compliance"
+priv const OCCUPIES_NOTHING: str = "The country occupies no state with active resistance at this hour"
+priv const STATES_WORD: str = "States"
+
+/// Which averages are shown, by the parts of a line. Of both the first puts the countries in order.
+fn occupation_measures(options: views.shared.Options) -> (u32, Option<u32>) {
+    let measure = options.choice(views.shared.MEASURE)
+    if measure == COMPLIANCE { return (facts.wars.OCCUPIERS_COMPLIANCE, .None) }
+    if measure != BOTH { return (facts.wars.OCCUPIERS_RESISTANCE, .None) }
+    if options.choice(RANK_BOTH_BY) == COMPLIANCE { (facts.wars.OCCUPIERS_COMPLIANCE, .Some(facts.wars.OCCUPIERS_RESISTANCE)) } else { (facts.wars.OCCUPIERS_RESISTANCE, .Some(facts.wars.OCCUPIERS_COMPLIANCE)) }
+}
+priv fn average_label(part: u32) -> str { if part == facts.wars.OCCUPIERS_COMPLIANCE { AVERAGE_COMPLIANCE.clone() } else { AVERAGE_RESISTANCE.clone() } }
+/// The name by which the legend hides an average.
+priv fn average_key(part: u32) -> str { if part == facts.wars.OCCUPIERS_COMPLIANCE { COMPLIANCE.clone() } else { RESISTANCE.clone() } }
+priv fn average_format(options: views.shared.Options) -> value.format.Format { .RecordedPercent(if options.count(DIGITS) is .Some(digits) { std.num.min(digits, 255).to_u8() } else { value.format.DEFAULT_PERCENT_DECIMALS }) }
+priv fn average_look(options: views.shared.Options, measure: str) -> views.shared.ChartLook { views.shared.ChartLook { measure: measure.clone(), format: average_format(options), scale: .Decimal(5), absent: OCCUPIES_NOTHING.clone(), steps: true } }
+/// Of how many states the averages are.
+priv fn states_beside(move of: views.shared.LinesOf) -> views.shared.LinesLook {
+    views.shared.LinesLook {
+        of, facts: [views.shared.LineFact { part: facts.wars.OCCUPIERS_STATES, label: STATES_WORD.clone(), format: .Integer, scale: .Decimal(0) }]
+        sample: .Some(widget.chart.SampleCount { label: STATES_WORD.clone(), one: "state", many: "states" })
+    }
+}
+
+fn occupation_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (first, other) = occupation_measures(options)
+    if other is .Some(second) { return views.shared.chart_of(on, options, average_look(options, AVERAGE_BOTH), states_beside(.Pair { first, second, labels: (average_label(first), average_label(second)) }), 0, [], mut work)? }
+    views.shared.chart_of(on, options, average_look(options, average_label(first)), states_beside(.Part(first)), 0, [], mut work)?
+}
+/// Both averages of one country.
+fn occupation_mix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (first, other) = occupation_measures(options)
+    let drawn: Vec<(u32, widget.chart.Role)> = [(first, .Primary)]
+    if other is .Some(second) { drawn.push((second, .Comparison)) }
+    let pictures: Vec<(str, widget.core.Paint)> = [("GFX_resistance_icon", .Series(1)), ("GFX_compliance_icon", .Series(0))]
+    views.shared.chart_of(on, options, average_look(options, AVERAGE_BOTH), states_beside(.Parts(views.shared.PartsLook { names: .Pictured(pictures), drawn })), 0, [], mut work)?
+}
+
+/// The row of a country's part. The rows of lines are in the order of their keys. A search.
+priv fn part_row(answer: facts.kit.Answer, slot: u64, part: u32) -> Option<u64> {
+    let wanted = facts.kit.RowKey { high: slot, low: part.to_u64() }
+    let at = answer.keys.view_of().partition_point({ key => key < wanted })
+    if at < answer.keys.len() && answer.keys[at] == wanted { .Some(at) } else { .None }
+}
+/// What one country has of a part, or nothing where the answer has no such row. A part's figure stands in the column of its number.
+priv fn part_figure(answer: facts.kit.Answer, slot: u64, part: u32) -> Option<value.Value<value.number.Fixed>> { if part_row(answer, slot, part) is .Some(row) { if !answer.is_nothing(part.to_u64(), row) { return .Some(answer.figure(part.to_u64(), row)) } }; .None }
+/// The averages of the shown parts, the first of which ranks, and beside them the states.
+priv fn put_averages(shown: [u32], given: [Option<value.Value<value.number.Fixed>>], states: Option<value.Value<value.number.Fixed>>, mut bar: widget.bars.BarRow) {
+    let missing: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(OCCUPIES_NOTHING))
+    if shown.len() > 1 {
+        // The first stands above the other as the solid bar, which is the right one of a pair.
+        bar.right = given[0].clone()
+        bar.left = .Some(given[1].clone() ?? missing)
+    } else { bar.figure = given[0].clone() }
+    if states is .Some(count) { bar.facts.push(widget.bars.RowFact { label: STATES_WORD.clone(), fact: .Figure { figure: count.clone(), format: .Integer } }) }
+}
+fn occupation_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (first, other) = occupation_measures(options)
+    let both: Vec<u32> = [first]
+    if other is .Some(second) { both.push(second) }
+    // With a legend each of them can be hidden.
+    let hidden = views.shared.hidden_keys(options)
+    let shown: Vec<u32> = [part for part in both if both.len() == 1 || !hidden.any({ key => key == average_key(part) })]
+    let spec = widget.bars.Spec {
+        form: if shown.len() > 1 { .StackedPair } else { .Race }, label: average_label(if shown.is_empty() { first } else { shown[0] }), format: average_format(options), ranks: true
+        sample: .Some(widget.bars.SampleCount { label: STATES_WORD.clone(), one: "state", many: "states" })
+    }
+    if shown.len() > 1 { spec.sides = (average_label(shown[1]), average_label(shown[0])) }
+    let ask = widget.bars.Ask {}
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    if shown.is_empty() {
+        ask.only = .None
+        ask.follows = .None
+    }
+    work.has_countries(on)
+    let answer = work.answer(0)?
+    ask.population = answer.population.clone()
+    let rows: Vec<widget.bars.BarRow> = []
+    // Slots that more than one country holds come together in one bar of nobody.
+    let nobodys: Vec<u64> = []
+    if !shown.is_empty() {
+        for row in 0..answer.keys.len() {
+            if answer.keys[row].low != shown[0].to_u64() { continue }
+            let slot = answer.keys[row].high
+            if on.world.key(slot.to_u32()) is .None { continue }
+            if on.world.tag(slot.to_u32()) is .None { nobodys.push(slot); continue }
+            let bar = views.shared.country_bar(on, options, slot.to_u32())
+            let given: Vec<Option<value.Value<value.number.Fixed>>> = [part_figure(answer, slot, part) for part in shown]
+            put_averages(shown, given, part_figure(answer, slot, facts.wars.OCCUPIERS_STATES), mut bar)
+            rows.push(move bar)
+        }
+    }
+    if nobodys_bar(answer, shown, nobodys) is .Some(bar) { rows.push(bar) }
+    let bars = views.shared.bars_from(on, move spec, rows, move ask)?
+    if both.len() > 1 { bars.spec.pair_legend = [(average_key(part), average_label(part)) for part in both] }
+    bars
+}
+/// The bar of what no country can be given, or nothing where all of it is 0.
+priv fn nobodys_bar(answer: facts.kit.Answer, shown: [u32], slots: [u64]) -> Option<widget.bars.BarRow> {
+    if slots.is_empty() { return .None }
+    let is_something = false
+    let given: Vec<Option<value.Value<value.number.Fixed>>> = []
+    let parts = shown.to_vec()
+    parts.push(facts.wars.OCCUPIERS_STATES)
+    for part in parts {
+        let figures: Vec<value.Value<value.number.Fixed>> = []
+        for slot in slots { if part_figure(answer, slot, part) is .Some(own) { figures.push(own) } }
+        if figures.is_empty() { given.push(.None); continue }
+        if figures.any({ own => !own.is_absent() && !own.is_nothing() }) { is_something = true }
+        given.push(.Some(views.shared.sum_or(figures, "These values are too large to add together.")))
+    }
+    if !is_something { return .None }
+    let bar = widget.bars.BarRow { key: value.RowKey.of(views.shared.UNATTRIBUTED_KEY), name: views.shared.unattributed_name() }
+    put_averages(shown, given, given[given.len() - 1].clone(), mut bar)
+    .Some(bar)
+}
+
+/// Whose states are shown.
+priv fn occupied_scope(options: views.shared.Options) -> views.shared.CountryScope fails { views.shared.Fault } {
+    if options.toggle(views.shared.ONE_COUNTRY) {
+        let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+        return .One(tag.to_owned())
+    }
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.is_empty() { .Every } else { .Among(chosen.to_vec()) }
+}
+/// Whether a state is one of theirs: one that they occupy or, with `is_by_occupied`, one that resists for them.
+priv fn is_state_of(on: views.shared.Ground, scope: views.shared.CountryScope, state: facts.wars.OccupiedRow, is_by_occupied: bool) -> bool {
+    if scope == .Every { return true }
+    let slot = if is_by_occupied { state.occupied } else { state.occupier }
+    if slot is .Some(own) && on.world.key(own) is .Some(key) { scope.holds(key) } else { false }
+}
+/// What the hover card says of a state besides, in the forms of the Rust app: "+0.12 PP/Day", "85.5%". `row`: its place in the answer and
+/// among the names.
+priv fn occupied_tips(answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> Vec<widget.table.TipLine> {
+    let speed: value.format.Format = .Number(value.format.NumberFormat { decimals: 5, signed: true, unit: .Some("PP/Day") })
+    let figures: Vec<(str, u64, value.format.Format)> = [
+        ("Resistance Speed", facts.wars.OCCUPIED_RESISTANCE_SPEED, speed.clone()), ("Compliance Speed", facts.wars.OCCUPIED_COMPLIANCE_SPEED, speed)
+        ("Required Manpower", facts.wars.OCCUPIED_REQUIRED_MANPOWER, .Integer), ("Assigned Manpower", facts.wars.OCCUPIED_ASSIGNED_MANPOWER, .Integer)
+        ("Garrison Strength", facts.wars.OCCUPIED_GARRISON_STRENGTH, .Percent2)
+    ]
+    let lines: Vec<widget.table.TipLine> = [widget.table.TipLine.amount(own.0, answer.figure(own.1, row), own.2) for own in figures]
+    if names.texts[facts.wars.OCCUPIED_COUNTRY][row] is .Some(country) { lines.push(widget.table.TipLine.words("Occupied Country", country)) }
+    lines
+}
+priv const NO_OCCUPIED_STATES: str = "No Occupied States"
+fn occupied_states(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let scope = occupied_scope(options)?
+    let look = views.shared.TableLook {
+        who: "State", by_country: false
+        columns: [
+            views.shared.TableColumn { shown: .Who { name: "owner", art: "owner-art" } }, views.shared.TableColumn { shown: .Who { name: "occupier", art: "occupier-art" }, is_identity: true }
+            views.shared.TableColumn { shown: .Percent { key: "resistance", decimals: 0 }, tone: .Some(.Warning) }, views.shared.TableColumn { shown: .Percent { key: "compliance", decimals: 2 }, tone: .Some(.Accent) }
+            views.shared.TableColumn { shown: .Words("law") }, views.shared.TableColumn { shown: .Plain("garrison"), format: .Some(.Amount) }
+        ]
+        sort: .Some(("resistance", .Descending)), absent: "The recording holds no figure for this state at this hour.", empty: NO_OCCUPIED_STATES.clone(), noun: .Some(("State", "States")), every_bar: true
+    }
+    let table = views.shared.table_of(on, options, look, 0, mut work)?
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    if scope != .Every { work.has_countries(on) }
+    let answer = work.answer(0)?
+    let is_by_occupied = options.choice(ROLE) == OCCUPIED
+    let rows: Vec<widget.table.Row> = []
+    // The table has a row for each of the answer's, in their order.
+    for row in 0..table.rows.len() {
+        if !is_state_of(on, scope, facts.wars.occupied_row(answer, row), is_by_occupied) { continue }
+        let line = table.rows[row].clone()
+        line.info.tips = occupied_tips(answer, names, row)
+        rows.push(move line)
+    }
+    let spec = table.spec.clone()
+    if rows.is_empty() { spec.empty = .Some(widget.table.NoRows { message: NO_OCCUPIED_STATES.clone() }) }
+    widget.table.Model.of(table.hour, move spec, table.columns.clone(), move rows)
+}
+
+priv const RESERVE_LABEL: str = "Reserve Manpower"
+priv const NO_RESERVE: str = "The country holds no occupation reserve manpower from this source at this hour"
+/// The part of a line with entries below zero stands behind that with the whole.
+priv const NEGATIVE_PART: u32 = facts.wars.TOTAL + 1
+/// Out of which countries one country's reserve comes, over time.
+fn reserve_breakdown(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: RESERVE_LABEL.clone(), format: .Integer, scale: .Decimal(0), absent: NO_RESERVE.clone(), steps: true }
+    let lines = views.shared.LinesLook {
+        of: .Parts(views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .None }, form: .Stacked, area: true })
+        facts: [
+            views.shared.LineFact { part: facts.wars.TOTAL, label: "Reserve Manpower Held", format: .Integer, scale: .Decimal(0) }
+            views.shared.LineFact { part: NEGATIVE_PART, label: "Negative Entries", format: .Integer, scale: .Decimal(0) }
+        ]
+    }
+    views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
+}
+/// The same for every country at the page's hour.
+fn reserve_holders(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.MixLook { measure: RESERVE_LABEL.clone(), format: .Integer, form: .Stacked, names: .Rows { ask: 1, otherwise: .None }, absent: NO_RESERVE.clone(), presence: [facts.wars.TOTAL, NEGATIVE_PART] }
+    views.shared.mix_of_lines(on, options, look, 0, mut work)?
+}

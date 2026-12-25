@@ -3,7 +3,8 @@ namespace script.texts
 
 /// The state's name: the one somebody gave it, the one its owner has for it, or the one of the content.
 pub fn Texts.state_name(texts: Texts, id: u32) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.States)
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("state $id: states: ${texts.gap(.States)}") }
     if texts.given_state_name(rows.states[at])? is .Some(name) { return name }
     let .Some(key) = texts.content.state_names.get_cloned(id) else { fail refused("GetName: state $id has no recorded-content template") }
@@ -17,7 +18,9 @@ priv fn Texts.given_state_name(texts: Texts, row: record.tables.domains.world.St
 }
 
 fn Texts.state_continent(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.States)
+    texts.look_at(.LexicalTokens)
+    let rows = texts.given.world.rows
     texts.whole(.States)?
     let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("GetContinent: States lacks state $id") }
     let held = rows.states[at].continent.require("GetContinent: continent of states") catch { why => fail from_rows(why) }
@@ -37,7 +40,9 @@ fn Texts.state_continent(texts: Texts, mut x: Expander, id: u32) -> str fails { 
 
 /// The name of the state's most important place.
 fn Texts.state_capital_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
-    let (world, rows) = (texts.given.world, texts.rows())
+    texts.look_at(.States)
+    let world = texts.given.world
+    let rows = world.rows
     texts.whole(.States)?
     let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("GetCapitalVictoryPointName: States lacks state $id") }
     if world.core_gap(mut x.notes) is .Some(gap) { fail told_failure(gap) }
@@ -50,8 +55,9 @@ fn Texts.state_capital_name(texts: Texts, mut x: Expander, id: u32) -> str fails
 }
 /// Which of the provinces has the most victory points: the first of equal ones, and -1 without any.
 priv fn Texts.best_place(texts: Texts, members: [u32]) -> i32 fails { content.Refused } {
+    texts.look_at(.Provinces)
     texts.whole(.Provinces)?
-    let rows = texts.rows()
+    let rows = texts.given.world.rows
     let (best, most): (i32, i32) = (-1, 0)
     for at in 0..members.len() {
         let .Some(own) = script.triggers.at_number(rows.provinces, members[at]) else { fail refused("GetCapitalVictoryPointName: Provinces lacks province ${members[at]} of the state") }
@@ -65,7 +71,9 @@ priv fn Texts.best_place(texts: Texts, members: [u32]) -> i32 fails { content.Re
 
 /// The province's name: the one it was given, that of its place, or that of its state.
 pub fn Texts.province_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.ProvinceNames)
+    texts.look_at(.Provinces)
+    let rows = texts.given.world.rows
     if script.triggers.at_number(rows.province_names, id) is .Some(at) {
         if !rows.province_names[at].name.is_empty() { return texts.localised(rows.province_names[at].name)? }
     } else if !texts.is_complete(.ProvinceNames) { fail refused("GetName of province $id: province names: ${texts.gap(.ProvinceNames)}") }
@@ -77,7 +85,9 @@ pub fn Texts.province_name(texts: Texts, mut x: Expander, id: u32) -> str fails 
 }
 /// The name of the place for the country whose land it is. Empty: it has none.
 fn Texts.victory_point_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
-    let rows = texts.rows()
+    texts.look_at(.Provinces)
+    texts.look_at(.States)
+    let rows = texts.given.world.rows
     let .Some(at) = script.triggers.at_number(rows.provinces, id) else { fail refused("province $id: provinces: ${texts.gap(.Provinces)}") }
     let owner: u32 = 0
     let state = rows.provinces[at].state

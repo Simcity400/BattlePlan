@@ -1,0 +1,362 @@
+/// Bars by strategic region: who is ahead in the air over each, and the game's yearly statistics.
+namespace views.air
+
+priv const NOT_ACTIVE_HERE: str = "This side is not active in this region"
+priv const NO_SELECTED_SIDE: str = "No selected side has a score"
+priv const OUTSIDE_THEATRES: str = "Outside selected air theatres"
+priv const SIDE_SCORE_UNREAD: str = "One or more sides had unrecorded air superiority scores in this region at this hour"
+priv const SCORE_UNREAD: str = "The air superiority score was not recorded at this hour"
+priv const REGION_UNNAMED: str = "The recording's strategic regions do not name this region at this hour"
+priv const NO_REGION_NAME: str = "This recording does not hold this region's name"
+priv const EVERY_THEATRE: str = "Every Theatre"
+priv const ENEMIES: str = "Enemies"
+
+/// A region's bar before it has its place. `lead`: how far the first is ahead of the second, as a part of all; `total`: all scores together in
+/// hundred-thousandths. `parts`: one for each part of the bars, or none where they are not drawn. `state`: who is ahead.
+struct AreaBar { area: u32, name: value.Value<value.Text>, is_known: bool, lead: f64, total: i64, whole: value.Value<value.number.Fixed>, parts: Vec<Option<value.Value<value.number.Fixed>>>, state: value.Value<value.Text> }
+priv fn unknown_area(area: u32, why: value.Reason, parts: Vec<Option<value.Value<value.number.Fixed>>>) -> AreaBar {
+    AreaBar { area, name: value.not_recorded(why), is_known: false, lead: std.f64.INFINITY, total: 0, whole: value.not_recorded(why), parts: parts.clone(), state: value.not_recorded(why) }
+}
+/// One where nothing is shown, and why.
+priv fn quiet_area(area: u32, state: value.Value<value.Text>, parts: Vec<Option<value.Value<value.number.Fixed>>>) -> AreaBar {
+    AreaBar { area, name: state.clone(), is_known: true, lead: std.f64.INFINITY, total: 0, whole: .Known(value.number.Fixed.ZERO), parts: parts.clone(), state: state.clone() }
+}
+priv fn no_activity() -> value.Value<value.Text> { value.not_applicable(value.Reason.label("No air activity") ?? value.Reason.of("No air activity")) }
+priv fn said(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("State label is empty")) }
+/// A score in hundred-thousandths. A figure drops the zeros it ends in, so its own units are not always these.
+fn raw_score(score: value.Value<value.number.Fixed>) -> Option<i64> {
+    let x = score.figure()?
+    let (units, ten) = (x.units(), game.number.Wide.from_i64(10))
+    for _ in x.scale()..5 { units = units.checked_mul(ten) catch { std.Overflow {} => return .None } }
+    for _ in 5..x.scale() { units = units.checked_div(ten) catch { std.Overflow {} => return .None } }
+    (try units.to_i64()).ok()
+}
+
+/// A region as one country sees it: its friends' score beside its enemies'. `viewer`: what the country is called.
+fn viewed_area(area: u32, friendly: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>, viewer: str) -> AreaBar {
+    if raw_score(friendly) is .Some(ours) && raw_score(enemy) is .Some(theirs) {
+        let whole = value.sum([friendly.clone(), enemy.clone()]) catch { std.Overflow {} => value.not_recorded(value.Reason.of(SCORE_UNREAD)) }
+        let (lead, total) = game.air.view_lead_and_total(ours, theirs)
+        let ahead = game.air.superiority_state(ours, theirs)
+        let state = if ahead is .Some(own) { said(match own { .Friendly => viewer.clone(), .Enemy => ENEMIES.clone(), .Contested => own.label() }) } else { no_activity() }
+        return AreaBar { area, name: state.clone(), is_known: true, lead, total, whole, parts: [.Some(friendly.clone()), .Some(enemy.clone())], state }
+    }
+    let why: value.Reason = if friendly.reason() is .Some(own) { own.to_owned() } else if enemy.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(SCORE_UNREAD) }
+    unknown_area(area, why, [.Some(value.not_recorded(why)), .Some(value.not_recorded(why))])
+}
+/// A region between the sides of the wars. `held`: the score of each side, in the order of the bars' parts, or nothing for one that is not there.
+/// `labels`: what the sides are called. `lack`: why a score of the region is not known. `has_rows`: whether any side that is shown is there.
+fn compared_area(area: u32, held: [Option<value.Value<value.number.Fixed>>], labels: [str], lack: Option<value.Reason>, has_rows: bool) -> AreaBar {
+    if !has_rows { return quiet_area(area, value.not_applicable(value.Reason.of(NO_SELECTED_SIDE)), []) }
+    if lack is .Some(why) { return unknown_area(area, why, []) }
+    let scores: Vec<i64> = []
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    let parts: Vec<Option<value.Value<value.number.Fixed>>> = []
+    let best: Option<(u64, i64)> = .None
+    for at in 0..held.len() {
+        let .Some(own) = held[at].clone() else { parts.push(.Some(value.not_applicable(value.Reason.of(NOT_ACTIVE_HERE)))); continue }
+        let .Some(score) = raw_score(own) else { return unknown_area(area, value.Reason.of(SIDE_SCORE_UNREAD), []) }
+        scores.push(score)
+        if best is .Some(top) { if score > top.1 { best = .Some((at, score)) } } else { best = .Some((at, score)) }
+        figures.push(own.clone())
+        parts.push(.Some(own))
+    }
+    let whole = value.sum(figures) catch { std.Overflow {} => return unknown_area(area, value.Reason.of(SIDE_SCORE_UNREAD), []) }
+    let .Some(leader) = best else { return unknown_area(area, value.Reason.of(SIDE_SCORE_UNREAD), []) }
+    let (lead, total) = game.air.sides_lead_and_total(scores)
+    let state = no_activity()
+    if total > 0 {
+        let is_ahead = game.air.superiority_state(leader.1, total.saturating_sub(leader.1)) == .Some(.Friendly)
+        state = said(if is_ahead { labels[leader.0].clone() } else { game.air.SuperiorityState.Contested.label() })
+    }
+    AreaBar { area, name: state.clone(), is_known: true, lead, total, whole, parts, state }
+}
+
+/// Puts the bars in order: the most contested first, the most active, or by name. Those whose scores are not known come last, but by name.
+fn areas_in_order(mut bars: Vec<AreaBar>, order: str) {
+    match order {
+        "active" => bars.sort_by({ a, b => std.Ord.cmp(!a.is_known, !b.is_known).then(b.total.cmp(a.total)).then(a.area.cmp(b.area)) })
+        "name" => {
+            let names: Map<u32, (str, str)> = Map.new()
+            for bar in bars {
+                let name: str = if bar.name.measured() is .Some(text) { text.text().to_owned() } else { "Region ${bar.area}" }
+                names.insert(bar.area, (game.text.lower(name), name))
+            }
+            bars.sort_by({ a, b => by_two(names.get_cloned(a.area) ?? ("", ""), names.get_cloned(b.area) ?? ("", "")).then(a.area.cmp(b.area)) })
+        }
+        _ => bars.sort_by({ a, b => std.Ord.cmp(!a.is_known, !b.is_known).then(game.number.total_cmp(a.lead, b.lead)).then(b.total.cmp(a.total)).then(a.area.cmp(b.area)) })
+    }
+}
+priv fn by_two(a: (str, str), b: (str, str)) -> Ordering { std.Ord.cmp(a.0, b.0).then(std.Ord.cmp(a.1, b.1)) }
+/// The regions that somebody picked come first, in the order of the choice. `quiet`: a bar for each of them, for those where nothing flies.
+fn picked_first(bars: [AreaBar], quiet: [AreaBar]) -> Vec<AreaBar> {
+    let out: Vec<AreaBar> = []
+    for own in quiet {
+        if out.any({ bar => bar.area == own.area }) { continue }
+        out.push(if bars.find_index({ bar => bar.area == own.area }) is .Some(at) { bars[at].clone() } else { own.clone() })
+    }
+    for bar in bars { if !quiet.any({ own => own.area == bar.area }) { out.push(bar.clone()) } }
+    out
+}
+
+/// What some regions are called in the list of all of them, as far as it has them. `ask_at`: the question with its rows, `AirStrategicRegions`.
+fn strategic_names(on: views.shared.Ground, ask_at: u64, areas: [u32], mut work: views.shared.Work) -> Map<u32, value.Value<value.Text>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (rows, named): (Vec<u32>, Vec<u32>) = ([], [])
+    if work.answer_or_why(ask_at) is .Ok(answer) {
+        for area in areas {
+            let at = answer.keys.view_of().partition_point({ key => key.low < area.to_u64() })
+            if at < answer.keys.len() { if answer.keys[at].low == area.to_u64() { rows.push(at.to_u32()); named.push(area) } }
+        }
+    }
+    let out: Map<u32, value.Value<value.Text>> = Map.new()
+    if rows.is_empty() { return out }
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    for at in 0..named.len() { if names.texts[0][at] is .Some(name) { out.insert(named[at], name.clone()) } }
+    out
+}
+/// The country in a slot as it is shown: in the colour that the user chose for it, where they chose one.
+fn shown_country(options: views.shared.Options, on: views.shared.Ground, slot: u32) -> views.shared.Who { on.world.who(slot).painted(options, (on.world.key(slot) ?? "").to_owned()) }
+/// The name of a region out of such a list, or its number with the reason `why`.
+fn area_named(names: Map<u32, value.Value<value.Text>>, area: u32, why: str) -> value.Value<value.Text> {
+    if names.get_cloned(area) is .Some(own) { return own }
+    let reason = value.Reason.of(why)
+    if (try value.Text.of("Region $area")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+/// "14 air wings", for the hover card.
+fn wings_words(count: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let .Some(x) = count.figure() else { return value.not_recorded(if count.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SCORE_UNREAD) }) }
+    let printed = value.format.format_shown(x, .Integer) catch { _ => return value.not_recorded(value.Reason.of(SCORE_UNREAD)) }
+    said("$printed air ${if x == value.number.Fixed.integer(1) { "wing" } else { "wings" }}")
+}
+/// The wings over some regions, out of the rows of `AirRegionWings`. A region without a row has none.
+priv fn wings_over(areas: [AreaBar], ask_at: u64, work: views.shared.Work) -> Vec<value.Value<value.Text>> {
+    match work.answer_or_why(ask_at) {
+        .Err(why) => [value.not_recorded(value.Reason.of(why.why)) for _ in areas]
+        .Ok(answer) => {
+            let out: Vec<value.Value<value.Text>> = []
+            for bar in areas {
+                let at = answer.keys.view_of().partition_point({ key => key.low < bar.area.to_u64() })
+                let is_there = at < answer.keys.len() && answer.keys[at].low == bar.area.to_u64()
+                out.push(wings_words(if is_there { answer.figure(facts.air.REGION_WINGS, at) } else { .Known(value.number.Fixed.ZERO) }))
+            }
+            out
+        }
+    }
+}
+/// "Every Theatre", the name of the only one that is chosen, or "3 Theatres".
+priv fn theatres_shown(options: views.shared.Options, on: views.shared.Ground, ask_at: u64, mut work: views.shared.Work) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if options.rows(THEATRES).is_empty() { return EVERY_THEATRE.clone() }
+    let picks = views.shared.picked_rows(on, options, theatres_option(), ask_at, mut work) catch { why => match why { .Rewritten(refused) => fail .Rewritten(refused), .Blocked(_) => return EVERY_THEATRE.clone() } }
+    let names = views.shared.Work.names(on, mut work, ask_at, picks.rows)?
+    let called: Vec<str> = []
+    for own in names.texts[0] { if own is .Some(name) { if name.measured() is .Some(text) { called.push(text.text().to_owned()) } } }
+    if called.len() == 1 { called[0].clone() } else { "${std.num.max(called.len(), picks.keys.len())} Theatres" }
+}
+
+/// `air-superiority/region`. In a frame: nothing while the answers stand; else a bar for each region where something flies, and names only for
+/// one row of each region and side.
+fn superiority_regions(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let areas = chosen_theatre_areas(options, 4, work)?
+    let spec = widget.bars.Spec {
+        form: .Shares, label: "Air superiority score", format: .Number(value.format.NumberFormat { decimals: 2 }), unit: .Some("Air Score"), empty: .Some(value.body.Empty { label: "No Active Air Regions" })
+        legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec(), readout_header: .Some("Superiority"), is_noted: true
+    }
+    let is_viewpoint = options.choice(MODE) == VIEWPOINT
+    let bars = if is_viewpoint { viewpoint_areas(options, on, areas, mut spec, mut work)? } else { side_areas(options, on, areas, mut spec, mut work)? }
+    if spec.unranked is .None && bars.any({ bar => !bar.is_known }) { spec.unranked = .Some("A region's air superiority scores are not recorded at this hour.") }
+    areas_in_order(mut bars, options.choice(views.shared.ORDER).to_owned())
+    let picked = views.shared.picked_areas(options)
+    if !picked.is_empty() {
+        let names = strategic_names(on, 2, picked, mut work)?
+        let nothing: Vec<Option<value.Value<value.number.Fixed>>> = if is_viewpoint { [.Some(.Known(value.number.Fixed.ZERO)), .Some(.Known(value.number.Fixed.ZERO))] } else { [] }
+        let quiet: Vec<AreaBar> = []
+        for area in picked {
+            let state = if is_within(areas, area) { no_activity() } else { value.not_applicable(value.Reason.of(OUTSIDE_THEATRES)) }
+            quiet.push(AreaBar { name: area_named(names, area, REGION_UNNAMED), ..quiet_area(area, state, nothing) })
+        }
+        bars = picked_first(bars, quiet)
+    }
+    let within = theatres_shown(options, on, 3, mut work)?
+    spec.foot = [.Words(value.format.counted(bars.len().to_i64(), "Region", "Regions")), .Words(within)]
+    let wings = wings_over(bars, 1, work)
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in 0..bars.len() {
+        rows.push(widget.bars.BarRow { key: value.RowKey.of("${bars[at].area}"), name: bars[at].name.clone(), figure: .Some(bars[at].whole.clone()), parts: bars[at].parts.clone(), readout: .Some(bars[at].state.clone()), note: .Some(wings[at].clone()) })
+    }
+    bars_made(on.hour(), spec, rows)?
+}
+priv fn viewpoint_areas(options: views.shared.Options, on: views.shared.Ground, areas: Option<Vec<u32>>, mut spec: widget.bars.Spec, mut work: views.shared.Work) -> Vec<AreaBar> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let _ = work.answer(0)?
+    let slot = views.shared.chosen_slot(options, on.world)?
+    let viewer = shown_country(options, on, slot)
+    let label: str = if viewer.name.measured() is .Some(text) { text.text().to_owned() } else if options.country(views.shared.COUNTRY) is .Some(tag) { tag.to_owned() } else { "" }
+    let own = views.shared.data_paint(viewer.paint) ?? widget.core.Paint.Series(0)
+    let other: widget.core.Paint = if own == .Series(1) { .Series(2) } else { .Series(1) }
+    spec.parts = [widget.bars.BarPart { key: "part:friendly", label: label.clone(), paint: .Some(own) }, widget.bars.BarPart { key: "part:enemy", label: ENEMIES.clone(), paint: .Some(other) }]
+    let (bars, rows): (Vec<AreaBar>, Vec<u32>) = ([], [])
+    {
+        let answer = work.answer(0)?
+        if answer.population.refused is .Some(why) { spec.unranked = .Some(why.text().to_owned()) }
+        for row in 0..answer.keys.len() {
+            let area = answer.keys[row].low.to_u32()
+            if answer.keys[row].high.to_u32() != slot || !is_within(areas, area) { continue }
+            rows.push(row.to_u32())
+            bars.push(viewed_area(area, answer.figure(facts.air.SCORE_FRIENDLY, row), answer.figure(facts.air.SCORE_ENEMY, row), label))
+        }
+    }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    for at in 0..bars.len() { bars[at].name = views.shared.text_at(names, 0, at, NO_REGION_NAME) }
+    bars
+}
+
+/// A side of the wars as the legend has it. `is_refusal`: it stands for the reason why a region's sides are not known.
+struct ComparedSide { word: str, label: str, faction: Option<i64>, paint: Option<widget.core.Paint>, is_refusal: bool }
+/// Factions come first, by their numbers, then the others by their words. Answers places.
+fn sides_in_order(sides: [ComparedSide]) -> Vec<u64> {
+    let order: Vec<u64> = [at for at in 0..sides.len() if !sides[at].is_refusal]
+    order.sort_by({ a, b =>
+        let (one, two) = (sides[a].faction, sides[b].faction)
+        std.Ord.cmp(one is .None, two is .None).then((one ?? 0).cmp(two ?? 0)).then(std.Ord.cmp(sides[a].word, sides[b].word))
+    })
+    order
+}
+/// A row of the dataset: the region and the side by their places among those that are met, and its score.
+priv struct AreaScore { area: u64, side: u64, score: value.Value<value.number.Fixed> }
+priv fn side_areas(options: views.shared.Options, on: views.shared.Ground, areas: Option<Vec<u32>>, mut spec: widget.bars.Spec, mut work: views.shared.Work) -> Vec<AreaBar> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let picks = views.shared.picked_rows(on, options, sides_option(), 0, mut work)?
+    if picks.gone is .Some(why) { spec.warnings.push(why.clone()) }
+    let (met, area_rows, side_rows): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let scores: Vec<AreaScore> = []
+    let sides: Vec<ComparedSide> = []
+    let excluded: Option<value.number.Fixed> = .None
+    {
+        let answer = work.answer(0)?
+        let places: Map<u64, u64> = Map.new()
+        if !answer.keys.is_empty() { excluded = answer.figure(facts.air.SIDES_EXCLUDED, 0).figure() }
+        for row in 0..answer.keys.len() {
+            let (area, side) = (answer.keys[row].high.to_u32(), answer.keys[row].low)
+            if !is_within(areas, area) { continue }
+            // The rows come by region.
+            if met.is_empty() || met[met.len() - 1] != area { met.push(area); area_rows.push(row.to_u32()) }
+            if !places.contains(side) {
+                places.insert(side, sides.len())
+                side_rows.push(row.to_u32())
+                let faction: Option<i64> = if answer.is_nothing(facts.air.SIDE_FACTION, row) { .None } else { .Some(answer.figures[facts.air.SIDE_FACTION].units[row]) }
+                let colour: Option<widget.core.Paint> = if facts.air.side_colour_faction(answer, row) is .Some(own) { .Some(side_faction_paint(own)) } else { .None }
+                sides.push(ComparedSide { word: "", label: "", faction, paint: colour, is_refusal: false })
+            }
+            scores.push(AreaScore { area: met.len() - 1, side: places.get_cloned(side) ?? 0, score: answer.figure(facts.air.SIDE_SCORE, row) })
+        }
+    }
+    let area_names = views.shared.Work.names(on, mut work, 0, area_rows)?
+    let names = views.shared.Work.names(on, mut work, 0, side_rows)?
+    for at in 0..sides.len() {
+        let word: str = if names.texts[facts.air.SIDE_WORD][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { "*" }
+        sides[at].label = if names.texts[facts.air.SIDE_NAME][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { word.clone() }
+        sides[at].is_refusal = word == "*"
+        sides[at].word = word
+        if sides[at].paint is .None { if names.paints[facts.air.SIDE_PAINT][at] is .Some(own) { sides[at].paint = .Some(views.shared.paint_of(own)) } }
+    }
+    let order = [at for at in sides_in_order(sides) if picks.holds(sides[at].word)]
+    let ranks: Vec<Option<u64>> = Vec.filled(sides.len(), .None)
+    let labels: Vec<str> = []
+    for rank in 0..order.len() {
+        let side = sides[order[rank]].clone()
+        ranks[order[rank]] = .Some(rank)
+        labels.push(side.label.clone())
+        spec.parts.push(widget.bars.BarPart { key: "part:${side.word}", label: side.label.clone(), paint: .Some(side.paint ?? widget.core.Paint.Series((rank % 256).to_u8())) })
+    }
+    if excluded is .Some(count) { if !count.is_zero() && !count.is_negative() { spec.caption = .Some(said("Excluded sides: $count")) } }
+
+    let bars: Vec<AreaBar> = []
+    let next: u64 = 0
+    for at in 0..met.len() {
+        let held: Vec<Option<value.Value<value.number.Fixed>>> = Vec.filled(order.len(), .None)
+        let lack: Option<value.Reason> = .None
+        let has_rows = false
+        while next < scores.len() && scores[next].area == at {
+            let own = scores[next].clone()
+            next += 1
+            if !sides[own.side].is_refusal && ranks[own.side] is .None { continue }
+            has_rows = true
+            if lack is .None { if own.score.reason() is .Some(why) { lack = .Some(why.to_owned()) } }
+            if ranks[own.side] is .Some(rank) { held[rank] = .Some(own.score) }
+        }
+        bars.push(AreaBar { name: views.shared.text_at(area_names, facts.air.SIDE_REGION_NAME, at, NO_REGION_NAME), ..compared_area(met[at], held, labels, lack, has_rows) })
+    }
+    bars
+}
+/// The colour that the app gives a faction by its number.
+fn side_faction_paint(faction: u64) -> widget.core.Paint { views.shared.paint_of(facts.kit.faction_paint(faction)) }
+
+priv const BELOW_NOTHING: str = "The recorded air statistics value is negative, so butterfly bars cannot draw it."
+priv const NO_READING: str = "air.statistics holds no reading for this country in this region at this hour"
+/// A region of a country's statistics. `row`: its place in the answer, or nothing for a picked region without one. `activity`: both together.
+struct StatisticArea { area: u32, row: Option<u64>, ours: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>, activity: Option<value.number.Fixed> }
+fn statistic_area(area: u32, row: Option<u64>, ours: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>) -> StatisticArea {
+    let (own, theirs) = (not_below(ours), not_below(enemy))
+    let activity: Option<value.number.Fixed> = .None
+    if own.figure() is .Some(x) && theirs.figure() is .Some(y) { activity = (try x.checked_add(y)).ok() }
+    StatisticArea { area, row, ours: own, enemy: theirs, activity }
+}
+priv fn not_below(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure.is_below_zero() { value.not_recorded(value.Reason.of(BELOW_NOTHING)) } else { figure.clone() } }
+/// The regions with the most activity first; those of which it is not known last.
+fn statistics_in_order(mut areas: Vec<StatisticArea>) {
+    areas.sort_by({ a, b => std.Ord.cmp(a.activity is .None, b.activity is .None).then(std.Ord.cmp(b.activity ?? value.number.Fixed.ZERO, a.activity ?? value.number.Fixed.ZERO)).then(a.area.cmp(b.area)) })
+}
+/// `air-statistics/default`: one statistic of a country and of its enemies, by region. In a frame: nothing while the answer stands; else a pass
+/// over the country's regions, and names only for those that are shown.
+fn statistics_picture(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let _ = work.answer(0)?
+    let slot = views.shared.chosen_slot(options, on.world)?
+    let channel = views.shared.picked_one(on, options, channel_option(), 1, mut work)?
+    let statistic = std.num.parse_u64(channel.key) ?? facts.air.STATISTICS
+    if statistic >= facts.air.STATISTICS { fail views.shared.not_recorded("Unknown air statistics channel ${game.text.quoted(channel.key)}") }
+    let within = chosen_theatre_areas(options, 4, work)?
+    let picked = views.shared.picked_areas(options)
+    let spec = widget.bars.Spec {
+        form: .Paired, sides: (facts.air.statistic_label(statistic, false), facts.air.statistic_label(statistic, true)), format: .Number(value.format.NumberFormat { decimals: 2 })
+        name_header: .Some("Region"), empty: .Some(value.body.Empty { label: "No Air Activity" }), ratio: if options.toggle(views.shared.RATIO) { .Some(views.shared.RATIO_DECIMALS) } else { .None }
+    }
+    let areas: Vec<StatisticArea> = []
+    {
+        let answer = work.answer(0)?
+        if answer.population.refused is .Some(why) { spec.unranked = .Some(why.text().to_owned()) }
+        for row in 0..answer.keys.len() {
+            let area = answer.keys[row].low.to_u32()
+            if answer.keys[row].high.to_u32() != slot || !is_within(within, area) || !picked.is_empty() && !picked.contains(area) { continue }
+            areas.push(statistic_area(area, .Some(row), answer.figure(facts.air.FIRST_OWN + statistic, row), answer.figure(facts.air.FIRST_ENEMY + statistic, row)))
+        }
+        for area in picked { if !areas.any({ own => own.area == area }) { areas.push(statistic_area(area, .None, value.not_recorded(value.Reason.of(NO_READING)), value.not_recorded(value.Reason.of(NO_READING)))) } }
+        statistics_in_order(mut areas)
+        if picked.is_empty() {
+            if options.count(views.shared.TOP) is .Some(top) { areas.truncate(top.to_u64()) }
+            if !areas.any({ own => !is_quiet(answer, own.row ?? 0) }) { areas.clear() }
+        }
+    }
+    if spec.unranked is .None && areas.any({ own => own.activity is .None }) { spec.unranked = .Some("A region's air statistics are not recorded at this hour.") }
+    let (rows, unread): (Vec<u32>, Vec<u32>) = ([], [])
+    for own in areas { if own.row is .Some(row) { rows.push(row.to_u32()) } else { unread.push(own.area) } }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let others = strategic_names(on, 2, unread, mut work)?
+    let paint = views.shared.data_paint(shown_country(options, on, slot).paint)
+    let bars: Vec<widget.bars.BarRow> = []
+    let next: u64 = 0
+    for own in areas {
+        let name = area_named(others, own.area, REGION_UNNAMED)
+        if own.row is .Some(_) {
+            name = views.shared.text_at(names, 0, next, NO_REGION_NAME)
+            next += 1
+        }
+        bars.push(widget.bars.BarRow { key: value.RowKey.of("${own.area}"), name, paint, left: .Some(own.ours.clone()), right: .Some(own.enemy.clone()) })
+    }
+    bars_made(on.hour(), spec, bars)?
+}
+/// Whether none of the 24 statistics of a row has anything to show.
+priv fn is_quiet(answer: facts.kit.Answer, row: u64) -> bool {
+    for column in facts.air.FIRST_OWN..facts.air.FIRST_ENEMY + facts.air.STATISTICS { if !answer.figure(column, row).is_zero() { return false } }
+    true
+}

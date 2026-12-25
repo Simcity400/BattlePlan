@@ -115,6 +115,7 @@ priv fn Evaluator.subjects_of(mut e: Evaluator, given: Given, country: u32) -> V
     subjects
 }
 priv fn Evaluator.collection_step(mut e: Evaluator, given: Given, operator: content.politics.collections.Operator, country: u32) -> Vec<Scope> fails { Failure } {
+    given.world.look_at(.FactionMembers)
     let world = given.world
     let targets: Vec<Scope> = []
     match operator {

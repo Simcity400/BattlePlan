@@ -1,0 +1,438 @@
+/// What held between countries from when until when: subjects, agreements and civil wars. Each picture is made anew when a span begins or ends,
+/// and in no other hour.
+namespace views.diplomacy
+
+/// The hours of a span as a run of a lane. One that lasted a single hour is an event.
+priv fn run_of(lane: str, id: str, start: i32, end: Option<i32>) -> widget.timeline.Run {
+    let last: Option<i32> = if end is .Some(own) { .Some(std.num.max(own, start)) } else { .None }
+    widget.timeline.Run { lane: value.RowKey.of(lane), id: id.clone(), start, end: last, shape: if last == .Some(start) { .Event } else { .Bar } }
+}
+priv fn run_of_span(lane: str, span: facts.kit.Span) -> widget.timeline.Run {
+    let run = run_of(lane, "${span.key}@${span.start}#${span.id}", span.start, span.end)
+    run.since = views.shared.since_of(span)
+    run.until = views.shared.until_of(span)
+    run
+}
+/// The first hour of the line. Somebody holds a tag in it, if that was recorded at all.
+priv fn first_of_line(on: views.shared.Ground, spans: facts.kit.Spans) -> i32 {
+    let first = if spans.spans.is_empty() { on.hour() } else { std.num.min(spans.spans[0].start, on.hour()) }
+    let tenures = on.tenures.list()
+    if tenures.is_empty() { first } else { std.num.min(tenures[0].first, first) }
+}
+priv fn spec_of(on: views.shared.Ground, spans: facts.kit.Spans) -> widget.timeline.TimelineSpec { widget.timeline.TimelineSpec { first: first_of_line(on, spans), gaps: views.shared.history_gaps(spans) } }
+/// The one country that held a slot at an hour, by its place among those of the line.
+priv fn country_at(tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> Option<u32> {
+    for own in tenancy.spans(slot, hour, hour) { if own.by is .One(place) { return .Some(place) } }
+    .None
+}
+/// The countries of the line that are chosen, or nothing when none is.
+priv fn chosen_countries(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy) -> Option<Vec<u32>> fails { views.shared.Fault } {
+    let tags = options.countries(views.shared.COUNTRIES)
+    if tags.is_empty() { return .None }
+    if on.tenures.refused() is .Some(why) {
+        let words: str = why.to_owned()
+        fail views.shared.not_recorded(words)
+    }
+    let chosen: Vec<u32> = []
+    for tag in tags { for country in tenancy.countries_of(tag) { chosen.push(country) } }
+    .Some(chosen)
+}
+
+/// The country that had the slot then, in the colour that the user chose for it.
+priv fn painted_then(options: views.shared.Options, on: views.shared.Ground, slot: u32, hour: i32) -> views.shared.Who needs { facts.kit.Content } {
+    let who = views.shared.who_held(on, slot, hour)
+    if on.tenures.only_tag(slot, hour) is .Some(tag) { who.painted(options, "$tag#$slot") } else { who }
+}
+/// The same for the page's own hour.
+priv fn painted_now(options: views.shared.Options, on: views.shared.Ground, slot: u32) -> views.shared.Who { on.world.who(slot).painted(options, views.shared.country_row_key(on.world, slot)) }
+
+// Subjects.
+
+/// A country as a lane names it. `country`: its place among those of the line, if one country held the slot then.
+priv struct LaneWho { key: str, country: Option<u32>, who: views.shared.Who }
+priv fn lane_who(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> LaneWho needs { facts.kit.Content } {
+    if country_at(tenancy, slot, hour) is .Some(place) {
+        let own: view views.shared.LineCountry = tenancy.countries[place.to_u64()]
+        return LaneWho { key: "c:${own.id}", country: .Some(place), who: own.who.painted(options, own.key) }
+    }
+    // Without who held what there are only the countries of the hour.
+    LaneWho { key: "s:$slot", country: .None, who: if on.tenures.refused() is .Some(_) { painted_now(options, on, slot) } else { painted_then(options, on, slot, hour) } }
+}
+/// `spans`: their places in the history.
+priv struct HeldSubject { who: LaneWho, since: i32, is_ongoing: bool, spans: Vec<u64> }
+priv struct Overlord { who: LaneWho, first: i32, subjects: Vec<HeldSubject>, count: u64, former: u64 }
+
+priv const NO_LEVEL_WORDS: str = "The game holds no autonomy level for this subject: its subject relation was applied without one"
+priv const LEVEL_NOT_READ: str = "The subject's autonomy tier is not recorded at this hour"
+priv const LEVEL_UNNAMED: str = "No name for this autonomy level at this hour"
+/// The names and colours of the levels, by their numbers in rising order. `why`: why there are none.
+priv struct Levels { numbers: Vec<u32>, names: facts.kit.Names, why: str }
+priv fn levels_in(on: views.shared.Ground, mut work: views.shared.Work) -> Levels needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let answer: view facts.kit.Answer = work.given(0).answer
+    let numbers: Vec<u32> = [key.low.to_u32() for key in answer.keys]
+    let why: str = if answer.missing is .Some(missing) { missing.why.clone() } else { LEVEL_UNNAMED.clone() }
+    let rows: Vec<u32> = [at.to_u32() for at in 0..numbers.len()]
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    Levels { numbers, names, why }
+}
+priv fn Levels.name(levels: Levels, level: u32) -> value.Value<value.Text> {
+    if level == facts.diplomacy.NO_LEVEL { return value.not_applicable(value.Reason.of(NO_LEVEL_WORDS)) }
+    if level == facts.diplomacy.LEVEL_UNREAD { return value.not_recorded(value.Reason.of(LEVEL_NOT_READ)) }
+    if levels.numbers.find_index({ own => own == level }) is .Some(at) && levels.names.texts[0][at] is .Some(name) { return name.clone() }
+    value.not_recorded(value.Reason.of(levels.why))
+}
+priv fn Levels.paint(levels: Levels, level: u32) -> Option<widget.core.Paint> {
+    let .Some(at) = levels.numbers.find_index({ own => own == level }) else { return .None }
+    if levels.names.paints[0][at] is .Some(paint) { .Some(views.shared.paint_of(paint)) } else { .None }
+}
+/// Every overlord with its subjects, those of now and those before.
+fn subjects_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    work.settle_tenancy(on)
+    if on.tenures.refused() is .Some(_) { work.has_countries(on) }
+    let levels = levels_in(on, mut work)?
+    let spans = work.spans(0)?
+    let tenancy: view views.shared.Tenancy = work.tenancy[0]
+    let chosen = chosen_countries(options, on, tenancy)?
+    let has_names = options.toggle(LEVEL_NAMES)
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for lord in overlords(options, on, tenancy, chosen, spans) {
+        let group = "o:${lord.who.key}"
+        lanes.push(widget.timeline.Lane {
+            key: value.RowKey.of(group), name: lord.who.who.name.clone(), kind: .Group, sub: .Some(words(count_words(lord.count, lord.former))), opens: .Some(true), swatch: views.shared.data_paint(lord.who.who.paint), flag: lord.who.who.art.clone()
+        })
+        for held in lord.subjects {
+            let lane = "$group:${held.who.key}"
+            let said = status_of(levels, spans, held.spans, on.hour())
+            lanes.push(widget.timeline.Lane {
+                key: value.RowKey.of(lane), name: held.who.who.name.clone(), parent: .Some(value.RowKey.of(group)), sub: .Some(said.clone()), swatch: views.shared.data_paint(held.who.who.paint), flag: held.who.who.art.clone()
+            })
+            for at in held.spans {
+                let run = run_of_span(lane, spans.spans[at])
+                let level = facts.diplomacy.subject_level(spans.spans[at].id)
+                let name = levels.name(level)
+                if has_names && !name.is_absent() { run.label = .Some(name) } else { run.facts.push(("Level", name)) }
+                run.facts.push(("Status", said.clone()))
+                run.paint = levels.paint(level)
+                runs.push(move run)
+            }
+        }
+    }
+    views.shared.timeline_from(on, options, spec_of(on, spans), move lanes, runs)?
+}
+priv fn count_words(count: u64, former: u64) -> str {
+    if count == 0 { return if former == 0 { "No Subjects" } else { "$former Former" } }
+    if former == 0 { value.format.counted(count.to_i64(), "Subject", "Subjects") } else { "$count Current \u{b7} $former Former" }
+}
+/// How the relation stands: since when and at which level, or when it ended.
+priv fn status_of(levels: Levels, spans: facts.kit.Spans, own: [u64], hour: i32) -> value.Value<value.Text> {
+    // The one that still holds, else the one that ended last, of several the one that began last.
+    let last = own[0]
+    for at in own { if !comes_before(spans.spans[at], spans.spans[last]) { last = at } }
+    let span = spans.spans[last]
+    if span.end is .Some(end) { return words(if span.unseen { "Last Recorded ${value.date.format_day(std.num.min(end, hour))}" } else { "Ended ${value.date.format_day(end)}" }) }
+    let since = facts.diplomacy.subject_since(span.id)
+    let level = levels.name(facts.diplomacy.subject_level(span.id))
+    let dated: str = if since > 0 { "Since ${value.date.format_day(since)}" } else { "" }
+    if level.measured() is .Some(text) { return words(if dated.is_empty() { text.text().to_owned() } else { "${text.text()} \u{b7} $dated" }) }
+    if dated.is_empty() { level } else { words(dated) }
+}
+priv fn comes_before(a: facts.kit.Span, b: facts.kit.Span) -> bool {
+    if (a.end is .None) != (b.end is .None) { return !(a.end is .None) }
+    let (first, second) = (a.end ?? 0, b.end ?? 0)
+    if first != second { first < second } else { a.start < b.start }
+}
+priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, chosen: Option<Vec<u32>>, spans: facts.kit.Spans) -> Vec<Overlord> needs { facts.kit.Content } {
+    let all: Vec<Overlord> = []
+    let places: Map<str, u64> = Map.new()
+    let below: Map<str, u64> = Map.new()
+    for at in 0..spans.spans.len() {
+        let span = spans.spans[at]
+        let lord = lane_who(options, on, tenancy, facts.diplomacy.overlord_of(span.key), span.start)
+        let held = lane_who(options, on, tenancy, facts.diplomacy.subject_of(span.key), span.start)
+        let pair = "${lord.key}/${held.key}"
+        if !places.contains(lord.key) {
+            places.insert(lord.key.clone(), all.len())
+            all.push(Overlord { who: lord.clone(), first: span.start, subjects: [], count: 0, former: 0 })
+        }
+        let own = places.get_cloned(lord.key) ?? 0
+        all[own].first = std.num.min(all[own].first, span.start)
+        if !below.contains(pair) {
+            below.insert(pair.clone(), all[own].subjects.len())
+            all[own].subjects.push(HeldSubject { who: held, since: span.start, is_ongoing: false, spans: [] })
+        }
+        let place = below.get_cloned(pair) ?? 0
+        all[own].subjects[place].since = std.num.min(all[own].subjects[place].since, span.start)
+        if span.end is .None { all[own].subjects[place].is_ongoing = true }
+        all[own].subjects[place].spans.push(at)
+    }
+    let has_former = options.toggle(ENDED)
+    let by_name = options.choice(SUBJECT_ORDER) == BY_NAME
+    let shown: Vec<Overlord> = []
+    for lord in mut all {
+        if chosen is .Some(countries) && !is_among(countries, lord) { continue }
+        let ongoing_now = ongoing_of(lord.subjects)
+        let over = lord.subjects.len() - ongoing_now
+        lord.count += ongoing_now
+        if has_former { lord.former += over }
+        if !has_former {
+            lord.subjects = only_ongoing(lord.subjects)
+        }
+        if lord.subjects.is_empty() { continue }
+        lord.subjects.sort_by({ a, b => if by_name || a.since == b.since { compare_lanes(a.who, b.who) } else { a.since.cmp(b.since) } })
+        shown.push(lord.clone())
+    }
+    let order: str = options.choice(views.shared.ORDER).to_owned()
+    shown.sort_by({ a, b =>
+        if order == BY_NAME { compare_lanes(a.who, b.who) } else if order == MOST_SUBJECTS && a.count != b.count { b.count.cmp(a.count) } else { a.first.cmp(b.first).then(a.who.key.cmp(b.who.key)) }
+    })
+    shown
+}
+priv fn compare_lanes(a: LaneWho, b: LaneWho) -> Ordering { a.who.name.compare(b.who.name, .Ascending).then(a.key.cmp(b.key)) }
+/// Whether the overlord or one of its subjects is chosen.
+priv fn is_among(countries: [u32], lord: Overlord) -> bool {
+    if lord.who.country is .Some(own) && countries.any({ place => place == own }) { return true }
+    for held in lord.subjects { if held.who.country is .Some(own) && countries.any({ place => place == own }) { return true } }
+    false
+}
+
+// Agreements.
+
+/// From whose side an agreement is seen.
+@derive(Copy, Eq, Ord)
+priv enum Way { Mutual, Outgoing, Incoming }
+priv fn Way.slug(way: Way) -> str { match way { .Mutual => "mut", .Outgoing => "out", .Incoming => "in" } }
+priv struct Partner { kind: u32, way: Way, slot: u32, is_ongoing: bool, first: i32, spans: Vec<u64> }
+priv struct PactKind { kind: u32, name: value.Value<value.Text>, paint: Option<widget.core.Paint>, order: u64 }
+/// Whom a country has agreements with, those of each kind and direction apart.
+priv fn partners_of(options: views.shared.Options, spans: facts.kit.Spans, chosen: u32) -> Vec<Partner> {
+    let wanted: Vec<u32> = []
+    for key in options.rows(KINDS) {
+        if !key.starts_with("#") { continue }
+        let kind: Option<u32> = try std.num.parse_u32(key[1..])
+        if kind is .Some(own) { wanted.push(own) }
+    }
+    let has_ended = options.toggle(ENDED)
+    let partners: Vec<Partner> = []
+    for at in 0..spans.spans.len() {
+        let span = spans.spans[at]
+        if !has_ended && span.end is .Some(_) { continue }
+        let (first, second) = facts.diplomacy.pact_countries(span.key)
+        if first != chosen && second != chosen { continue }
+        let kind = facts.diplomacy.pact_kind(span.key)
+        if !wanted.is_empty() && !wanted.contains(kind) { continue }
+        let way: Way = if game.model.diplomacy.is_mutual_pact(kind) { .Mutual } else if first == chosen { .Outgoing } else { .Incoming }
+        let slot = if first == chosen { second } else { first }
+        let place = partners.find_index({ own => own.kind == kind && own.way == way && own.slot == slot }) ?? partners.len()
+        if place == partners.len() { partners.push(Partner { kind, way, slot, is_ongoing: false, first: span.start, spans: [] }) }
+        if span.end is .None { partners[place].is_ongoing = true }
+        partners[place].first = std.num.min(partners[place].first, span.start)
+        partners[place].spans.push(at)
+    }
+    partners.sort_by({ a, b => if a.is_ongoing != b.is_ongoing { if a.is_ongoing { .Less } else { .Greater } } else { a.first.cmp(b.first).then(a.slot.cmp(b.slot)) } })
+    partners
+}
+/// The agreements of one country, by kind and then by partner.
+fn pacts_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    work.has_countries(on)
+    let chosen = views.shared.chosen_slot(options, on.world)?
+    let partners = partners_of(options, work.spans(0)?, chosen)
+    let kinds = pact_kinds_of(on, partners, mut work)?
+    let spans = work.spans(0)?
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for kind in kinds {
+        let group = "kind:${kind.kind}"
+        let active: u64 = 0
+        for own in partners { if own.kind == kind.kind && own.is_ongoing { active += 1 } }
+        lanes.push(widget.timeline.Lane { key: value.RowKey.of(group), name: kind.name.clone(), kind: .Group, opens: .Some(true), sub: .Some(words("$active In Force")), swatch: kind.paint })
+        let ways: Vec<Way> = if game.model.diplomacy.is_mutual_pact(kind.kind) { [.Mutual] } else if game.model.diplomacy.incoming_first_pact(kind.kind) { [.Incoming, .Outgoing] } else { [.Outgoing, .Incoming] }
+        for way in ways {
+            let is_headed = way == .Mutual
+            for own in partners {
+                if own.kind != kind.kind || own.way != way { continue }
+                if !is_headed {
+                    lanes.push(widget.timeline.Lane { key: value.RowKey.of("$group:${way.slug()}"), name: words(if way == .Outgoing { "Outgoing" } else { "Incoming" }), kind: .Heading, parent: .Some(value.RowKey.of(group)) })
+                    is_headed = true
+                }
+                push_partner(mut lanes, mut runs, options, on, spans, kind, own)
+            }
+        }
+    }
+    let spec = spec_of(on, spans)
+    if kinds.is_empty() { spec.empty = "No Agreements" }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+priv fn push_partner(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, options: views.shared.Options, on: views.shared.Ground, spans: facts.kit.Spans, kind: PactKind, own: Partner) {
+    let lane = "pact:${kind.kind}:${own.way.slug()}:${own.slot}"
+    let who = painted_now(options, on, own.slot)
+    lanes.push(widget.timeline.Lane { key: value.RowKey.of(lane), name: who.name.clone(), parent: .Some(value.RowKey.of("kind:${kind.kind}")), swatch: views.shared.data_paint(who.paint), flag: who.art.clone() })
+    let ordered = own.spans.clone()
+    ordered.sort_by({ a, b => spans.spans[a].start.cmp(spans.spans[b].start).then(spans.spans[a].id.cmp(spans.spans[b].id)) })
+    for at in ordered {
+        let run = run_of_span(lane, spans.spans[at])
+        run.label = .Some(kind.name.clone())
+        run.paint = kind.paint
+        if facts.diplomacy.pact_expires(spans.spans[at].id) is .Some(hour) { run.facts.push(("Expires", words(value.date.format_day(hour)))) }
+        runs.push(move run)
+    }
+}
+/// The kinds that some partner has, in the game's order and then by name.
+priv fn pact_kinds_of(on: views.shared.Ground, partners: [Partner], mut work: views.shared.Work) -> Vec<PactKind> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (asked, numbers): (Vec<u32>, Vec<u32>) = ([], [])
+    let missing: str = if work.given(0).answer.missing is .Some(why) { why.why.clone() } else { "diplomacy.pact-kinds holds no name for this line at this hour." }
+    let kinds: Vec<PactKind> = []
+    for own in partners {
+        if kinds.any({ held => held.kind == own.kind }) { continue }
+        kinds.push(PactKind { kind: own.kind, name: value.not_recorded(value.Reason.of(missing)), paint: .None, order: game.model.diplomacy.pact_kind_order(own.kind) })
+        if work.given(0).answer.keys.find_index({ key => key.low == own.kind.to_u64() }) is .Some(row) { asked.push(row.to_u32()); numbers.push(own.kind) }
+    }
+    let names = views.shared.Work.names(on, mut work, 0, asked)?
+    for kind in mut kinds {
+        let .Some(at) = numbers.find_index({ number => number == kind.kind }) else { continue }
+        if names.texts[0][at] is .Some(name) { kind.name = name.clone() }
+        if names.paints[0][at] is .Some(paint) { kind.paint = views.shared.data_paint(.Some(views.shared.paint_of(paint))) }
+    }
+    kinds.sort_by({ a, b => a.order.cmp(b.order).then(sort_words(a.name).cmp(sort_words(b.name))).then(a.kind.cmp(b.kind)) })
+    kinds
+}
+/// The name, or why there is none.
+priv fn sort_words(name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().to_owned() } else if name.reason() is .Some(why) { why.text().to_owned() } else { "" } }
+
+// Civil wars.
+
+/// Stands in the id of a war's span when it is known who annexed whom.
+priv const ANNEXATIONS_READ: i64 = 1
+priv struct WarSide { slot: u32, first: i32, last: i32, is_ongoing: bool, held_before: bool, unseen: bool }
+/// `spans`: the listings of the game that make it up. `sides`: in the order in which they came.
+priv struct Episode { id: str, first: i32, last: i32, is_ongoing: bool, held_before: bool, unseen: bool, is_told: bool, sides: Vec<WarSide> }
+@derive(Copy)
+priv struct Annexation { annexer: u32, annexed: u32, hour: i32 }
+/// A listing of the game with the span it was made of.
+priv struct ListedRun { listing: game.model.civil_wars.Listing, span: facts.kit.Span }
+/// Of the runs of a war, or of one of its sides: whether one goes on, whether all that it begins with held before, and whether nobody saw how
+/// those ended that it ends with.
+priv fn has_slot(run: ListedRun, slot: Option<u32>) -> bool { if slot is .Some(own) { run.listing.a == own || run.listing.b == own } else { true } }
+priv fn is_going_on(runs: [ListedRun], slot: Option<u32>) -> bool { runs.any({ run => has_slot(run, slot) && run.span.end is .None }) }
+priv fn held_before_at(runs: [ListedRun], slot: Option<u32>, first: i32) -> bool { !runs.any({ run => has_slot(run, slot) && run.listing.first == first && !run.span.held_before }) }
+priv fn unseen_at(runs: [ListedRun], slot: Option<u32>, last: i32) -> bool { !runs.any({ run => has_slot(run, slot) && run.listing.last == last && !run.span.unseen }) }
+
+/// Every civil war with its sides and who won it.
+fn civil_wars_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let _ = work.spans(0)?
+    work.settle_tenancy(on)
+    let spans = work.spans(0)?
+    let tenancy: view views.shared.Tenancy = work.tenancy[0]
+    let chosen = chosen_countries(options, on, tenancy)?
+    let annexations: Vec<Annexation> = []
+    let listed: Vec<ListedRun> = []
+    for span in spans.spans {
+        match facts.diplomacy.CivilWarSpan.of(span.key) {
+            .War(a, b) => listed.push(ListedRun { listing: game.model.civil_wars.Listing { a, b, first: span.start, last: std.num.max(span.end ?? on.hour(), span.start) }, span })
+            .Annexed { annexer, annexed } => annexations.push(Annexation { annexer, annexed, hour: span.start })
+        }
+    }
+    let (episodes, matched) = episodes_of(options, tenancy, chosen, listed)
+    let spec = spec_of(on, spans)
+    if episodes.is_empty() { spec.empty = if chosen is .Some(_) && matched == 0 { "No Civil Wars For These Countries" } else if matched > 0 { "No Ongoing Civil Wars" } else { "No Civil Wars Yet" } }
+    let lanes: Vec<widget.timeline.Lane> = []
+    let runs: Vec<widget.timeline.Run> = []
+    for own in episodes { push_episode(mut lanes, mut runs, options, on, tenancy, own, annexations) }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+/// The wars to show, those that go on first and then the latest, and how many there are of the chosen countries whether shown or not.
+priv fn episodes_of(options: views.shared.Options, tenancy: views.shared.Tenancy, chosen: Option<Vec<u32>>, listed: [ListedRun]) -> (Vec<Episode>, u64) {
+    let has_ended = options.toggle(ENDED)
+    let matched: u64 = 0
+    let episodes: Vec<Episode> = []
+    let listings: Vec<game.model.civil_wars.Listing> = [own.listing for own in listed]
+    for group in game.model.civil_wars.group_episodes(move listings) {
+        let sides = game.model.civil_wars.side_spans(group)
+        let order = game.model.civil_wars.side_order(sides)
+        if chosen is .Some(countries) && !sides.any({ side => country_at(tenancy, side.holder, side.first) is .Some(own) && countries.contains(own) }) { continue }
+        matched += 1
+        let runs: Vec<ListedRun> = []
+        for own in listed { if group.any({ listing => listing == own.listing }) { runs.push(own.clone()) } }
+        let (first, last) = (group[0].first, group[0].last)
+        for listing in group { first = std.num.min(first, listing.first); last = std.num.max(last, listing.last) }
+        let is_ongoing = is_going_on(runs, .None)
+        if !has_ended && !is_ongoing { continue }
+        let own: Vec<WarSide> = []
+        for slot in order {
+            let .Some(at) = sides.find_index({ side => side.holder == slot }) else { continue }
+            let side = sides[at]
+            let goes_on = is_going_on(runs, .Some(slot))
+            own.push(WarSide { slot, first: side.first, last: side.last, is_ongoing: goes_on, held_before: held_before_at(runs, .Some(slot), side.first), unseen: !goes_on && unseen_at(runs, .Some(slot), side.last) })
+        }
+        episodes.push(Episode {
+            id: game.model.civil_wars.episode_id(first, if order.is_empty() { 0 } else { order[0] }), first, last, is_ongoing, held_before: held_before_at(runs, .None, first), unseen: !is_ongoing && unseen_at(runs, .None, last)
+            is_told: !runs.any({ run => run.span.id != ANNEXATIONS_READ }), sides: own
+        })
+    }
+    episodes.sort_by({ a, b => if a.is_ongoing != b.is_ongoing { if a.is_ongoing { .Less } else { .Greater } } else { b.first.cmp(a.first).then(a.id.cmp(b.id)) } })
+    (episodes, matched)
+}
+priv const OUTCOME_UNSEEN: str = "This civil war ended in hours the recording did not read in full, so who won is not known"
+priv const OUTCOME_UNREAD: str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again"
+priv const NO_TAG: str = "This side's country was not known when it joined."
+/// The last side that nobody annexed has won.
+priv fn outcome_of(own: Episode, annexations: [Annexation], on: views.shared.Ground) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if own.unseen { return value.not_recorded(value.Reason.of(OUTCOME_UNSEEN)) }
+    if !own.is_told { return value.not_recorded(value.Reason.of(OUTCOME_UNREAD)) }
+    let out: Vec<u32> = []
+    for taken in annexations {
+        if !own.sides.any({ side => side.slot == taken.annexer }) { continue }
+        if own.sides.any({ side => side.slot == taken.annexed && side.first <= taken.hour && taken.hour <= side.last.saturating_add(1) }) { out.push(taken.annexed) }
+    }
+    if out.is_empty() { return words("Ended without annexation") }
+    let left: Vec<u32> = [side.slot for side in own.sides if !out.contains(side.slot)]
+    if left.len() != 1 { return words("Ended") }
+    let winner = views.shared.who_held(on, left[0], own.last).name
+    if winner.measured() is .Some(name) { value.relabelled(winner, "Won by ${name.text()}") } else { winner }
+}
+priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, own: Episode, annexations: [Annexation]) needs { facts.kit.Content } {
+    let war = "cw:${own.id}"
+    let lead = painted_then(options, on, if own.sides.is_empty() { 0 } else { own.sides[0].slot }, own.first)
+    let paint = views.shared.data_paint(lead.paint)
+    let end: Option<i32> = if own.is_ongoing { .None } else { .Some(std.num.max(own.last, own.first)) }
+    let began = value.date.format_day(own.first)
+    let dates = "${if own.held_before { "< " } else { "" }}$began \u{2013} ${if end is .Some(last) { value.date.format_day(last) } else { "Now" }}"
+    let lane = widget.timeline.Lane {
+        key: value.RowKey.of(war), name: lead.name.clone(), kind: .Group, sub: .Some(words(dates)), sub_days: .Some((own.first, end)), outcome: .Some(if own.is_ongoing { words("Ongoing") } else { outcome_of(own, annexations, on) })
+        opens: .Some(own.is_ongoing), swatch: paint, flag: lead.art.clone()
+    }
+    if own.sides.len() > 1 {
+        let second = views.shared.who_held(on, own.sides[1].slot, own.first)
+        lane.pair = .Some(second.name.clone())
+        lane.pair_flag = second.art.clone()
+    }
+    lanes.push(move lane)
+    let run = run_of(war, "war", own.first, end)
+    run.label = .Some(lead.name.clone())
+    run.since = if own.held_before { .HeldBefore } else { .Seen }
+    run.until = if own.unseen { .Unseen } else { .Seen }
+    run.paint = paint
+    runs.push(move run)
+    for side in own.sides {
+        let key = "$war:s:${side.slot}"
+        let who = painted_then(options, on, side.slot, side.first)
+        let colour = views.shared.data_paint(who.paint)
+        lanes.push(widget.timeline.Lane { key: value.RowKey.of(key), name: who.name.clone(), parent: .Some(value.RowKey.of(war)), swatch: colour, flag: who.art.clone() })
+        let part = run_of(key, "s:${side.slot}", side.first, if side.is_ongoing { .None } else { .Some(side.last) })
+        part.label = .Some(who.name.clone())
+        part.facts.push(("Tag", if country_at(tenancy, side.slot, side.first) is .Some(place) { words(tenancy.countries[place.to_u64()].id) } else { value.not_recorded(value.Reason.of(NO_TAG)) }))
+        part.since = if side.held_before { .HeldBefore } else { .Seen }
+        part.until = if side.unseen { .Unseen } else { .Seen }
+        part.paint = colour
+        runs.push(move part)
+    }
+}
+priv fn only_ongoing(subjects: [HeldSubject]) -> Vec<HeldSubject> from {} { [held.clone() for held in subjects if held.is_ongoing] }
+priv fn ongoing_of(subjects: [HeldSubject]) -> u64 {
+    let count: u64 = 0
+    for held in subjects { if held.is_ongoing { count += 1 } }
+    count
+}

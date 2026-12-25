@@ -1,0 +1,523 @@
+/// `intelligence.decryption`: who works on whose cipher, how far they are, since when, and since when it is broken.
+///
+/// Whether a cipher is broken follows from the amount, from the target's strength and from two defines of the game's files. A finding asks no
+/// files, so it keeps what the recorder saw of amounts and strengths (`CipherWork`). When a recording is opened, the hours at which attempts
+/// began and broke their ciphers are worked out from it once for each run of a line (`CipherEntry`).
+namespace facts.intelligence
+
+/// What was recorded of a country's work on a cipher, by the game's numbers for both, from hour `first` until the next of the same pair: an
+/// amount that `count` - 1 times, `apart` hours after each other, grew by `more`. `gone`: nobody worked on it any more and nothing was left.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCipher { pub decryptor: u32, pub target: u32, pub first: i32, pub count: u32, pub apart: i32, pub amount: i64, pub more: i64, pub decrypting: bool, pub bonus: bool, pub gone: bool }
+/// The strength of a country's ciphers from an hour on, in the whole levels that the game reckons with. `state`: 0 it is `level`, 1 it was
+/// not recorded, 2 the country has no row.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundStrength { pub target: u32, pub hour: i32, pub state: u8, pub level: i32 }
+@derive(Eq, record.rows.Value)
+pub struct CipherWork {
+    /// By both countries and first hour.
+    pub ciphers: Vec<FoundCipher>
+    /// By country and hour.
+    pub strengths: Vec<FoundStrength>
+    /// The hours in which the ciphers, and those in which the strengths were not whole.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub blind: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn CipherWork.nothing() -> CipherWork { CipherWork { ciphers: [], strengths: [], dark: [], blind: [], texts: [] } }
+impl facts.sweep.Lasting for CipherWork {
+    fn name() -> str { "cipher-work" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: CipherWork, first: i32, through: i32) -> bool {
+        found.ciphers.all({ one => one.is_sound(first, through) }) && found.strengths.all({ one => one.state <= 2 && first <= one.hour && one.hour <= through })
+            && facts.sweep.is_sound_dark(found.dark, found.texts.len(), first, through) && facts.sweep.is_sound_dark(found.blind, found.texts.len(), first, through)
+    }
+    fn memory(found: CipherWork) -> u64 { facts.sweep.list_bytes(found.ciphers) + facts.sweep.list_bytes(found.strengths) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.blind) + facts.sweep.texts_bytes(found.texts) }
+}
+/// Whether it grew within the hours of the run and never to more than a number holds.
+priv fn FoundCipher.is_sound(one: FoundCipher, first: i32, through: i32) -> bool {
+    if one.count == 0 || one.first < first || one.first > through { return false }
+    if one.count == 1 { return true }
+    let grown = try (one.count.to_i64() - 1).checked_mul(one.more)
+    let .Ok(more) = grown else { return false }
+    one.apart > 0 && one.more > 0 && !one.gone && one.first.to_i64() + (one.count.to_i64() - 1) * one.apart.to_i64() <= through.to_i64() && (try one.amount.checked_add(more)) is .Ok(_)
+}
+/// Which of its amounts counts at an hour.
+priv fn FoundCipher.step_at(one: FoundCipher, hour: i32) -> i64 { if one.count == 1 { 0 } else { std.num.min((hour.to_i64() - one.first.to_i64()) / one.apart.to_i64(), one.count.to_i64() - 1) } }
+priv fn FoundCipher.amount_at(one: FoundCipher, hour: i32) -> i64 { one.amount + one.step_at(hour) * one.more }
+/// The hour of a step.
+priv fn FoundCipher.hour_of(one: FoundCipher, step: i64) -> i32 { (one.first.to_i64() + step * one.apart.to_i64()).to_i32() }
+
+const CIPHER_AMOUNT_RAW: facts.kit.Field = facts.kit.CRYPTOLOGY.field("amount_raw")
+const CIPHER_BONUS_LEFT: facts.kit.Field = facts.kit.CRYPTOLOGY.field("bonus_days")
+const CIPHER_BONUS: facts.kit.Field = facts.kit.CRYPTOLOGY.field("bonus_active")
+const CIPHER_WORKED_ON: facts.kit.Field = facts.kit.CRYPTOLOGY.field("decrypting")
+const STRENGTH: facts.kit.Field = facts.kit.RAID_INTEL_INPUTS.field("crypto_strength")
+const CIPHER_FIELDS: [facts.kit.Field; 5] = [CIPHER_AMOUNT_RAW, CIPHER_BONUS_LEFT, CIPHER_BONUS, CIPHER_WORKED_ON, STRENGTH]
+pub fn decryption_reads() -> Vec<facts.kit.Field> {
+    let fields = CIPHER_FIELDS.to_vec()
+    fields.push(facts.kit.TAG_HOLDERS.rows())
+    fields.push(LINKED)
+    fields
+}
+
+/// A cipher as one hour has it.
+@derive(Copy, Eq)
+priv struct Cipher { amount: i64, bonus_days: i32, bonus: bool, decrypting: bool }
+/// Nothing for one that nobody works on, or of which something was not recorded.
+priv fn cipher_in(table: facts.kit.TableAt, row: u32) -> Option<Cipher> {
+    let amount = table.number(CIPHER_AMOUNT_RAW, row)?
+    let bonus_days = table.number(CIPHER_BONUS_LEFT, row)?
+    let bonus = table.number(CIPHER_BONUS, row)?
+    let decrypting = table.number(CIPHER_WORKED_ON, row)?
+    let own = Cipher { amount, bonus_days: bonus_days.to_i32(), bonus: bonus.to_u8() != 0, decrypting: decrypting.to_u8() != 0 }
+    if own.decrypting || own.bonus || own.amount > 0 { .Some(own) } else { .None }
+}
+
+/// The run once. An hour costs the ciphers and strengths that moved in it.
+pub struct CipherSweep { found: CipherWork, open: Map<(u32, u32), u32>, strengths: Map<u32, FoundStrength>, was_told: bool, was_seen: bool }
+pub fn CipherSweep.new() -> CipherSweep { CipherSweep { found: CipherWork.nothing(), open: Map.new(), strengths: Map.new(), was_told: false, was_seen: false } }
+pub fn CipherSweep.found(mut sweep: CipherSweep) -> CipherWork { std.mem.replace(mut sweep.found, CipherWork.nothing()) }
+impl facts.sweep.Sweep for CipherSweep {
+    fn reads(_sweep: CipherSweep) -> Vec<facts.kit.Field> { CIPHER_FIELDS.to_vec() }
+    fn hour(mut sweep: CipherSweep, mut past: facts.sweep.Past) {
+        let ciphers: view facts.kit.TableAt = past.at(facts.kit.CRYPTOLOGY)
+        let strengths: view facts.kit.TableAt = past.at(facts.kit.RAID_INTEL_INPUTS)
+        let dark: Option<u32> = if ciphers.complete() { .None } else { .Some(facts.sweep.place_of(mut sweep.found.texts, ciphers.stand.refused("Ciphers are").why)) }
+        let blind: Option<u32> = if strengths.complete() { .None } else { .Some(facts.sweep.place_of(mut sweep.found.texts, strengths.refusal().why)) }
+        tell_dark(mut sweep.found.dark, past.hour, dark)
+        tell_dark(mut sweep.found.blind, past.hour, blind)
+        if dark is .None { sweep.take_ciphers(past, !sweep.was_told) }
+        if blind is .None { sweep.take_strengths(past, !sweep.was_seen) }
+        sweep.was_told = dark is .None
+        sweep.was_seen = blind is .None
+    }
+    fn wake(_sweep: CipherSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: CipherSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: CipherSweep, through: i32) {
+        facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
+        facts.sweep.close(mut sweep.found.blind, through.saturating_add(1))
+        sweep.found.ciphers.sort_by_key { one => (one.decryptor, one.target, one.first) }
+        sweep.found.strengths.sort_by_key { one => (one.target, one.hour) }
+    }
+}
+/// `all`: the hour before was not told, so every cipher is looked at.
+priv fn CipherSweep.take_ciphers(mut sweep: CipherSweep, past: facts.sweep.Past, all: bool) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.CRYPTOLOGY)
+    let pairs: Vec<(u32, u32)> = []
+    let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.CRYPTOLOGY).all() }
+    for row in rows { pairs.push(((table.key(row).low >> 32).to_u32(), table.key(row).low.to_u32())) }
+    if all { for pair in sweep.open.keys_view() { pairs.push(pair) } }
+    pairs.sort()
+    pairs.dedup()
+    for pair in pairs {
+        let now: Option<Cipher> = if table.find(0, (pair.0.to_u64() << 32) | pair.1.to_u64()) is .Some(row) { cipher_in(table, row) } else { .None }
+        sweep.take_cipher(pair, now, past.hour)
+    }
+}
+priv fn CipherSweep.take_cipher(mut sweep: CipherSweep, pair: (u32, u32), now: Option<Cipher>, hour: i32) {
+    let next = FoundCipher { decryptor: pair.0, target: pair.1, first: hour, count: 1, apart: 0, amount: 0, more: 0, decrypting: false, bonus: false, gone: now is .None }
+    if now is .Some(own) { next = FoundCipher { amount: own.amount, decrypting: own.decrypting, bonus: own.bonus, ..next } }
+    if sweep.open.get_cloned(pair) is .Some(place) {
+        let held = sweep.found.ciphers[place.to_u64()]
+        let is_same_work = held.decrypting == next.decrypting && held.bonus == next.bonus && held.gone == next.gone
+        let last = held.amount + (held.count.to_i64() - 1) * held.more
+        if is_same_work && last == next.amount { return }
+        if is_same_work && last > 0 && next.amount > last {
+            let more = next.amount - last
+            if held.count == 1 {
+                sweep.found.ciphers[place.to_u64()] = FoundCipher { count: 2, apart: hour - held.first, more, ..held }
+                return
+            }
+            if more == held.more && hour.to_i64() == held.first.to_i64() + held.count.to_i64() * held.apart.to_i64() {
+                sweep.found.ciphers[place.to_u64()].count = held.count + 1
+                return
+            }
+        }
+    } else if next.gone { return }
+    sweep.open.insert(pair, sweep.found.ciphers.len().to_u32())
+    sweep.found.ciphers.push(next)
+}
+priv fn CipherSweep.take_strengths(mut sweep: CipherSweep, past: facts.sweep.Past, all: bool) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.RAID_INTEL_INPUTS)
+    let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.RAID_INTEL_INPUTS).all() }
+    let targets: Vec<u32> = [table.key(row).low.to_u32() for row in rows]
+    if all { for target in sweep.strengths.keys_view() { targets.push(target) } }
+    targets.sort()
+    targets.dedup()
+    for target in targets {
+        let next = FoundStrength { target, hour: past.hour, state: 2, level: 0 }
+        if table.find(0, target.to_u64()) is .Some(row) {
+            if table.number(STRENGTH, row) is .Some(raw) { next = FoundStrength { state: 0, level: rounded_level(raw), ..next } } else { next.state = 1 }
+        }
+        if sweep.strengths.get_cloned(target) is .Some(held) && held.state == next.state && held.level == next.level { continue }
+        sweep.strengths.insert(target, next)
+        sweep.found.strengths.push(next)
+    }
+}
+
+/// Hundred-thousandths as the game rounds them to whole numbers.
+@overflow(wrap)
+fn game_round(units: i64) -> i64 { if units < 0 { (units - 50_000) / 100_000 } else { (units + 50_000) / 100_000 } }
+priv fn rounded_level(strength: i64) -> i32 { game_round(strength).to_i32() }
+
+/// What it takes to break a cipher: a base and more for each level of its strength, out of the game's files.
+@derive(Copy, Eq)
+pub struct CipherRules { pub base: i64, pub upgrade: i64 }
+pub fn CipherRules.read() -> Result<CipherRules, str> needs { facts.kit.Content } {
+    let base = facts.kit.Content.define_fixed5("NOperatives", "CRYPTO_BASE_CRYPTO_LEVEL")
+    let upgrade = facts.kit.Content.define_fixed5("NOperatives", "CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE")
+    if base is .Ok(own) && upgrade is .Ok(more) { .Ok(CipherRules { base: own, upgrade: more }) } else { .Err("The game's cipher rules could not be read from the recording") }
+}
+@overflow(wrap)
+fn CipherRules.needed(rules: CipherRules, level: i32) -> i64 { level.to_i64() * 100_000 * rules.upgrade / 100_000 + rules.base }
+
+/// How an attempt stands at an hour, as `CipherLife.step` leaves it.
+@derive(Copy, Eq)
+priv struct CipherSeen { amount: i64, decrypting: bool, bonus: bool, is_told: bool }
+/// An attempt on its way through the hours. `has_ended`: one before it was seen ending, so the next begins when it is seen. `before`: the
+/// hour before, or nothing when it was not told.
+@derive(Copy, Eq)
+struct CipherLife { started: Option<Since>, broke: Option<Since>, has_ended: bool, before: Option<CipherSeen> }
+priv const CipherLife.ANEW: CipherLife = CipherLife { started: .None, broke: .None, has_ended: false, before: .None }
+/// Goes on to an hour. `needed`: what it takes to break the cipher, if that is known. `is_first`: nothing was missed before the hour.
+fn CipherLife.step(mut life: CipherLife, hour: i32, now: (i64, bool, bool), needed: Option<i64>, is_first: bool) {
+    let (amount, decrypting, bonus) = now
+    let is_broken = bonus || (needed is .Some(all) && amount >= all)
+    if life.before is .Some(before) {
+        if (before.bonus && !bonus) || (before.amount > 0 && amount <= 0 && !decrypting && !bonus) { life = CipherLife { has_ended: true, ..CipherLife.ANEW } }
+        if life.started is .None && (decrypting || bonus || (amount > 0 && amount > before.amount)) { life.started = .Some(Since { hour, late: !life.has_ended }) }
+        if life.started is .Some(_) && life.broke is .None && is_broken { life.broke = .Some(Since { hour, late: !before.is_told }) }
+    } else {
+        let since: Option<Since> = if decrypting || bonus || amount > 0 { .Some(Since { hour, late: !is_first }) } else { .None }
+        life = CipherLife { started: since, broke: if is_broken { since } else { .None }, ..CipherLife.ANEW }
+    }
+    life.before = .Some(CipherSeen { amount, decrypting, bonus, is_told: bonus || needed is .Some(_) })
+}
+
+/// What it takes to break the ciphers of a country, from each of some hours on: nothing where that is not known.
+priv struct Needs { from: Vec<i32>, needed: Vec<Option<i64>> }
+priv fn CipherWork.needs(found: CipherWork, rules: Result<CipherRules, str>, target: u32) -> Needs {
+    let needs = Needs { from: [std.i32.MIN], needed: [] }
+    let first = found.strengths.view_of().partition_point({ one => one.target < target })
+    let end = first
+    while end < found.strengths.len() && found.strengths[end].target == target {
+        needs.from.push(found.strengths[end].hour)
+        end += 1
+    }
+    for hours in found.blind {
+        needs.from.push(hours.first)
+        needs.from.push(hours.last.saturating_add(1))
+    }
+    needs.from.sort()
+    needs.from.dedup()
+    for hour in needs.from {
+        let held = found.strengths.view_of()[first..end].partition_point({ one => one.hour <= hour })
+        let known: Option<i64> = if held == 0 || dark_at(found.blind, hour) is .Some(_) { .None } else {
+            let one = found.strengths[first + held - 1]
+            if one.state == 0 && rules is .Ok(own) { .Some(own.needed(one.level)) } else { .None }
+        }
+        needs.needed.push(known)
+    }
+    needs
+}
+priv fn Needs.place(needs: Needs, hour: i32) -> u64 { needs.from.view_of().partition_point({ from => from <= hour }) - 1 }
+priv fn Needs.at(needs: Needs, hour: i32) -> Option<i64> { needs.needed[needs.place(hour)] }
+/// The first hour of some in which the cipher is broken without a bonus, and whether it was known the hour before what that takes.
+priv fn Needs.first_broken(needs: Needs, one: FoundCipher, from: i32, until: i32) -> Option<(i32, bool)> {
+    if from > until { return .None }
+    let at = needs.place(from)
+    while at < needs.from.len() && needs.from[at] <= until {
+        let begin = std.num.max(from, needs.from[at])
+        let end = if at + 1 < needs.from.len() { std.num.min(until, needs.from[at + 1] - 1) } else { until }
+        if needs.needed[at] is .Some(all) && one.reaches(all, begin) is .Some(hour) && hour <= end { return .Some((hour, hour > begin || needs.at(hour - 1) is .Some(_))) }
+        at += 1
+    }
+    .None
+}
+/// The first hour from `begin` on in which the amount is so much, if it ever is.
+priv fn FoundCipher.reaches(one: FoundCipher, needed: i64, begin: i32) -> Option<i32> {
+    if one.amount_at(begin) >= needed { return .Some(begin) }
+    if one.count == 1 { return .None }
+    let left = needed.saturating_sub(one.amount)
+    let step = left / one.more + (if left % one.more > 0 { 1 } else { 0 })
+    if step < one.count.to_i64() { .Some(one.hour_of(step)) } else { .None }
+}
+
+/// From this hour on an attempt began and broke its cipher so.
+@derive(Copy, Eq)
+priv struct CipherTurn { decryptor: u32, target: u32, hour: i32, started: Option<Since>, broke: Option<Since> }
+@derive(Copy, Eq)
+priv struct KeptCipher { decryptor: u32, target: u32, life: CipherLife }
+/// What a line brings into a run, and what became of the attempts in it.
+pub struct CipherEntry {
+    from: i32
+    before: Before
+    rules: Result<CipherRules, str>
+    /// The attempts in the hour before the run, by both countries.
+    kept: Vec<KeptCipher>
+    /// By both countries and hour.
+    turns: Vec<CipherTurn>
+}
+/// What a line has in a run that nothing is taken into. `found`: what was found in that run.
+pub fn CipherEntry.first(from: i32, found: Option<view CipherWork>) -> CipherEntry needs { facts.kit.Content } { CipherEntry.on(from, .Nothing, [], found) }
+/// `found`: of the run that the line leaves; `next`: of the one it enters.
+pub fn CipherEntry.handed_on(before: CipherEntry, found: CipherWork, next: Option<view CipherWork>, over: facts.kit.Handover) -> CipherEntry needs { facts.kit.Content } {
+    if !over.joined || dark_at(found.dark, over.at.hour) is .Some(_) { return CipherEntry.on(over.from, .Untold, [], next) }
+    let turns: Vec<CipherTurn> = []
+    let kept = before.follow(found, over.at.hour, mut turns)
+    CipherEntry.on(over.from, .Told, kept, next)
+}
+priv fn CipherEntry.on(from: i32, before: Before, kept: Vec<KeptCipher>, found: Option<view CipherWork>) -> CipherEntry needs { facts.kit.Content } {
+    let entry = CipherEntry { from, before, rules: CipherRules.read(), kept: kept.clone(), turns: [] }
+    if found is .Some(own) {
+        let turns: Vec<CipherTurn> = []
+        let _ = entry.follow(own, std.i32.MAX, mut turns)
+        entry.turns = turns
+    }
+    entry
+}
+/// Goes through the run up to an hour, writes down how the attempts stood, and returns them as they stand then.
+priv fn CipherEntry.follow(entry: CipherEntry, found: CipherWork, until: i32, mut turns: Vec<CipherTurn>) -> Vec<KeptCipher> {
+    let left: Vec<KeptCipher> = []
+    let needs: Map<u32, u64> = Map.new()
+    let of_target: Vec<Needs> = []
+    let lit = lit_stretches(found.dark, entry.from, until)
+    let (own, held): (u64, u64) = (0, 0)
+    while own < found.ciphers.len() || held < entry.kept.len() {
+        let a: (u32, u32) = if own < found.ciphers.len() { (found.ciphers[own].decryptor, found.ciphers[own].target) } else { (std.u32.MAX, std.u32.MAX) }
+        let b: (u32, u32) = if held < entry.kept.len() { (entry.kept[held].decryptor, entry.kept[held].target) } else { (std.u32.MAX, std.u32.MAX) }
+        let pair = if own < found.ciphers.len() && (held >= entry.kept.len() || a <= b) { a } else { b }
+        let first = own
+        while own < found.ciphers.len() && found.ciphers[own].decryptor == pair.0 && found.ciphers[own].target == pair.1 { own += 1 }
+        let life: Option<CipherLife> = .None
+        if held < entry.kept.len() && b == pair {
+            life = .Some(entry.kept[held].life)
+            held += 1
+        }
+        if !needs.contains(pair.1) {
+            needs.insert(pair.1, of_target.len())
+            of_target.push(found.needs(entry.rules, pair.1))
+        }
+        let way = CipherWay { pair, life, told: .None, next: 0 }
+        for stretch in lit { way.go_through(found.ciphers.view_of()[first..own], of_target[needs.get_cloned(pair.1) ?? 0], stretch, if stretch.0 == entry.from { entry.before } else { .Untold }, mut turns) }
+        if way.life is .Some(last) { left.push(KeptCipher { decryptor: pair.0, target: pair.1, life: last }) }
+    }
+    left
+}
+/// The hours from one to another that can be told, in stretches.
+fn lit_stretches(dark: [facts.kit.DarkHours], from: i32, until: i32) -> Vec<(i32, i32)> {
+    let lit: Vec<(i32, i32)> = []
+    let next = from
+    for hours in dark {
+        if hours.last < next { continue }
+        if hours.first > until { break }
+        if hours.first > next { lit.push((next, hours.first - 1)) }
+        if hours.last >= until { return lit }
+        next = hours.last + 1
+    }
+    if next <= until { lit.push((next, until)) }
+    lit
+}
+
+/// A pair of countries on its way through a run. `life`: nothing while there is nothing to remember. `told`: the turn that was written down
+/// last.
+priv struct CipherWay { pair: (u32, u32), life: Option<CipherLife>, told: Option<(Option<Since>, Option<Since>)>, next: u64 }
+/// Goes through a stretch of hours that can be told. `list`: what was recorded of the pair. `before`: how things stood before the stretch.
+priv fn CipherWay.go_through(mut way: CipherWay, list: [FoundCipher], needs: Needs, stretch: (i32, i32), before: Before, mut turns: Vec<CipherTurn>) {
+    let (begin, end) = stretch
+    if before != .Told { way.life = .Some(CipherLife.ANEW) }
+    while way.next < list.len() && list[way.next].first <= begin { way.next += 1 }
+    let one = if way.next > 0 { list[way.next - 1] } else { FoundCipher { decryptor: way.pair.0, target: way.pair.1, first: begin, count: 1, apart: 0, amount: 0, more: 0, decrypting: false, bonus: false, gone: true } }
+    let hour = begin
+    loop {
+        let last = if way.next < list.len() && list[way.next].first <= end { list[way.next].first - 1 } else { end }
+        way.go_along(one, needs, hour, last, before == .Nothing, mut turns)
+        if last == end { return }
+        one = list[way.next]
+        hour = one.first
+        way.next += 1
+    }
+}
+/// Goes through the hours in which one record counts.
+priv fn CipherWay.go_along(mut way: CipherWay, one: FoundCipher, needs: Needs, from: i32, last: i32, is_first: bool, mut turns: Vec<CipherTurn>) {
+    if way.life is .None {
+        if one.gone { return }
+        // It was idle before, and whether idling breaks a cipher is known when what it takes is.
+        way.life = .Some(CipherLife { before: .Some(CipherSeen { amount: 0, decrypting: false, bonus: false, is_told: needs.at(from) is .Some(_) }), ..CipherLife.ANEW })
+    }
+    let life: CipherLife = way.life ?? CipherLife.ANEW
+    let hour = from
+    life.step(hour, (one.amount_at(hour), one.decrypting, one.bonus), needs.at(hour), is_first)
+    way.tell(hour, life, mut turns)
+    if life.started is .None && one.step_at(hour) + 1 < one.count.to_i64() && one.hour_of(one.step_at(hour) + 1) <= last {
+        life.before = .Some(CipherSeen { amount: one.amount_at(hour), decrypting: one.decrypting, bonus: one.bonus, is_told: one.bonus || needs.at(one.hour_of(one.step_at(hour) + 1) - 1) is .Some(_) })
+        hour = one.hour_of(one.step_at(hour) + 1)
+        life.step(hour, (one.amount_at(hour), one.decrypting, one.bonus), needs.at(hour), is_first)
+        way.tell(hour, life, mut turns)
+    }
+    if life.started is .Some(_) && life.broke is .None && hour < last && needs.first_broken(one, hour + 1, last) is .Some((broken, was_known)) {
+        life.broke = .Some(Since { hour: broken, late: !was_known })
+        way.tell(broken, life, mut turns)
+    }
+    life.before = .Some(CipherSeen { amount: one.amount_at(last), decrypting: one.decrypting, bonus: one.bonus, is_told: one.bonus || needs.at(last) is .Some(_) })
+    way.life = if one.gone && life.started is .None && life.broke is .None && !life.has_ended { .None } else { .Some(life) }
+}
+priv fn CipherWay.tell(mut way: CipherWay, hour: i32, life: CipherLife, mut turns: Vec<CipherTurn>) {
+    if way.told == .Some((life.started, life.broke)) { return }
+    way.told = .Some((life.started, life.broke))
+    turns.push(CipherTurn { decryptor: way.pair.0, target: way.pair.1, hour, started: life.started, broke: life.broke })
+}
+/// Since when an attempt goes on at an hour of the run, and since when it has broken its cipher.
+priv fn CipherEntry.since(entry: CipherEntry, pair: (u32, u32), hour: i32) -> (Option<Since>, Option<Since>) {
+    let behind = entry.turns.view_of().partition_point({ turn => (turn.decryptor, turn.target, turn.hour) <= (pair.0, pair.1, hour) })
+    if behind == 0 || entry.turns[behind - 1].decryptor != pair.0 || entry.turns[behind - 1].target != pair.1 { return (.None, .None) }
+    (entry.turns[behind - 1].started, entry.turns[behind - 1].broke)
+}
+
+/// The figures of a row: decryptor, target, percent done, the amount and what it takes, the days of the bonus, and the hours at which the
+/// attempt began and at which it broke the cipher.
+pub const CIPHER_FROM: u64 = 0
+pub const CIPHER_TO: u64 = 1
+pub const CIPHER_PROGRESS: u64 = 2
+pub const CIPHER_AMOUNT: u64 = 3
+pub const CIPHER_THRESHOLD: u64 = 4
+pub const CIPHER_BONUS_DAYS: u64 = 5
+pub const CIPHER_STARTED: u64 = 6
+pub const CIPHER_BROKEN_AT: u64 = 7
+const CIPHER_DECIMALS: [u8; 8] = [0, 0, 0, 5, 5, 0, 0, 0]
+/// How a cipher stands. `Untold`: nothing settles whether it is broken, for the reason beside its threshold.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum CipherState { Broken, Decrypting, Paused, Untold }
+pub fn CipherState.word(state: CipherState) -> str { match state { .Broken => "Broken", .Decrypting => "Decrypting", .Paused => "Paused", .Untold => "" } }
+/// What a matrix says of a pair without a row, and the reasons for a figure that does not apply.
+pub const NO_ATTEMPT: str = "No decryption attempt at this hour"
+pub const NO_BONUS: str = "No decryption bonus active"
+pub const NO_CURRENT_ATTEMPT: str = "No attempt on this cipher is under way"
+pub const NOT_BROKEN: str = "The current attempt has not broken this cipher"
+priv const CIPHER_SEEN_LATE: str = "The recording first saw this at this hour, after an hour it did not read or an attempt it did not see begin, so it happened no later than this"
+priv const CIPHERS_UNPLACED: str = "Some ciphers could not be placed on a country at this hour"
+priv const NO_STRENGTH: str = "The target's cryptology strength was not recorded"
+priv const NO_TARGET_ROW: str = "The target's intelligence was not recorded at this hour"
+priv const PROGRESS_OVERFLOW: str = "Decryption progress could not be computed from this threshold"
+
+pub fn decryption_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if countries_refused(tables) is .Some(why) { return .Some(why) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CRYPTOLOGY)
+    if table.complete() { .None } else { .Some(table.stand.refused("Ciphers are")) }
+}
+/// A frame: one row for each cipher in work and each country that has a part in one, in an hour in which an amount, a bonus or a strength
+/// moved. The hours of start and break are looked up, not worked out.
+pub fn decryption(tables: facts.kit.Tables, at: record.file.RunHour, entry: CipherEntry) -> facts.kit.Answer {
+    if decryption_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, CIPHER_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CIPHER_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CRYPTOLOGY)
+    let places = Places.at(tables.at(facts.kit.TAG_HOLDERS))
+    let told: Vec<u32> = [row for row in table.rows() if cipher_in(table, row) is .Some(_)]
+    let own = placed(tables, table, places, told)
+    let countries: Vec<u64> = []
+    for pair in own.pairs {
+        countries.push(pair.0.high)
+        countries.push(pair.0.low)
+    }
+    countries.sort()
+    countries.dedup()
+    let idle = answer.say(.NotApplicable, value.Reason.of(NO_ATTEMPT))
+    let next: u64 = 0
+    for slot in countries {
+        while next < own.pairs.len() && own.pairs[next].0.high == slot {
+            push_cipher(tables, table, own.pairs[next], entry, mut answer)
+            next += 1
+        }
+        answer.keys.push(facts.kit.RowKey { high: slot, low: OWNER_ROW })
+        answer.push(CIPHER_FROM, .Known(slot.to_i64()))
+        answer.push(CIPHER_TO, .Nothing)
+        answer.push_said(CIPHER_PROGRESS, 0, idle)
+        for column in CIPHER_AMOUNT..=CIPHER_BROKEN_AT { answer.push(column, .Nothing) }
+        answer.ids.push(.Nothing)
+    }
+    note_unplaced(mut answer, own.unplaced, CIPHERS_UNPLACED)
+    answer
+}
+/// What it takes to break the ciphers of a country at the hour of the tables, or why nobody knows.
+priv fn threshold(tables: facts.kit.Tables, rules: Result<CipherRules, str>, target: u32) -> Result<i64, str> {
+    let strengths: view facts.kit.TableAt = tables.at(facts.kit.RAID_INTEL_INPUTS)
+    if !strengths.complete() { return .Err(strengths.refusal().why) }
+    let own: CipherRules = match rules { .Ok(held) => held, .Err(why) => return .Err(why.clone()) }
+    let .Some(row) = strengths.find(0, target.to_u64()) else { return .Err(NO_TARGET_ROW.clone()) }
+    if strengths.number(STRENGTH, row) is .Some(raw) { .Ok(own.needed(rounded_level(raw))) } else { .Err(NO_STRENGTH.clone()) }
+}
+/// How far a cipher is, in whole percent, as the game reckons it for its meter.
+@overflow(wrap)
+pub fn progress_percent(amount: i64, bonus: bool, needed: i64) -> Option<i64> {
+    let ratio: i64 = 0xffff_ffff
+    if needed != 0 && amount.to_u64() + 0x7fff_ffff_ffff_fffe <= 0xffff_ffff_ffff_fffc {
+        if needed == -1 && amount * 100_000 == std.i64.MIN { return .None }
+        ratio = amount * 100_000 / needed
+    }
+    if bonus { ratio = 100_000 }
+    .Some(std.num.min(std.num.max(game_round(ratio * 100).to_i32(), 0), 100).to_i64())
+}
+priv fn push_cipher(tables: facts.kit.Tables, table: facts.kit.TableAt, placed: (facts.kit.RowKey, u32), entry: CipherEntry, mut answer: facts.kit.Answer) {
+    let (key, row) = placed
+    let own = cipher_in(table, row) ?? Cipher { amount: 0, bonus_days: 0, bonus: false, decrypting: false }
+    let pair = table.key(row).low
+    let (started, broke) = entry.since(((pair >> 32).to_u32(), pair.to_u32()), answer.at.hour)
+    answer.keys.push(key)
+    answer.push(CIPHER_FROM, .Known(key.high.to_i64()))
+    answer.push(CIPHER_TO, .Known(key.low.to_i64()))
+    let state: facts.kit.NameId = .Nothing
+    match threshold(tables, entry.rules, pair.to_u32()) {
+        .Ok(needed) => {
+            answer.push(CIPHER_PROGRESS, if progress_percent(own.amount, own.bonus, needed) is .Some(percent) { .Known(percent) } else { facts.kit.Figure.missing(PROGRESS_OVERFLOW) })
+            answer.push(CIPHER_THRESHOLD, .Known(needed))
+            let how: CipherState = if own.bonus || own.amount >= needed { .Broken } else if own.decrypting { .Decrypting } else { .Paused }
+            state = .Number(std.arena.Ordinal.index(how))
+        }
+        .Err(why) => {
+            answer.push(CIPHER_PROGRESS, if own.bonus { .Incomplete { units: 100, remark: .Partial, why: why.clone() } } else { facts.kit.Figure.missing(why) })
+            answer.push(CIPHER_THRESHOLD, facts.kit.Figure.missing(why))
+            state = if own.bonus { .Number(std.arena.Ordinal.index(CipherState.Broken)) } else { .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+        }
+    }
+    answer.push(CIPHER_AMOUNT, .Known(own.amount))
+    answer.push(CIPHER_BONUS_DAYS, if own.bonus { .Known(own.bonus_days.to_i64()) } else { .None { remark: .NotApplicable, why: NO_BONUS.clone() } })
+    answer.push(CIPHER_STARTED, if started is .Some(since) { since_figure(since, CIPHER_SEEN_LATE) } else { .None { remark: .NotApplicable, why: NO_CURRENT_ATTEMPT.clone() } })
+    answer.push(CIPHER_BROKEN_AT, if broke is .Some(since) { since_figure(since, CIPHER_SEEN_LATE) } else { .None { remark: .NotApplicable, why: NOT_BROKEN.clone() } })
+    answer.ids.push(state)
+}
+/// How the cipher of a row stands, or nothing in the row of a country itself. It costs no name: the word is the only text of a row.
+pub fn cipher_state(answer: facts.kit.Answer, row: u64) -> Option<CipherState> {
+    match answer.ids[row] {
+        .Number(state) => .Some(std.arena.Ordinal.of(state))
+        .Said(_) => .Some(.Untold)
+        _ => .None
+    }
+}
+pub fn cipher_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows {
+        let told: Option<value.Value<value.Text>> = if answer.ids[row.to_u64()] is .Said(place) { .Some(text_said(answer, place)) } else if cipher_state(answer, row.to_u64()) is .Some(state) { .Some(known_text(state.word(), "")) } else { .None }
+        names.texts[0].push(told)
+    }
+    names
+}
+
+pub fn decryption_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.decryption", version: 3, choices: "", title: "Decryption ciphers", needs_content: true
+        key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots"
+        missing: "The hour is refused, naming why, while who holds each tag or Cryptology is not complete; missing cipher defines or incomplete RaidIntelInputs keep the hour shown with thresholds and non-bonus progress marked not recorded naming why; ciphers whose decryptor or target no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "from", label: "Decryptor", kind: .Figure, meaning: "The decrypting country's canonical holder slot, matching the #slot suffix in world.countries" }
+            facts.all.Column { key: "to", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot on a cipher pair row; empty on an owner coverage row" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, unit: "%", meaning: "Decryption progress in whole percent (0 to 100): 100 times the amount over the threshold, rounded half away from zero as the game rounds it for its cipher meter, whose first frame also stands for 0; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row" }
+            facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Broken, Decrypting, Paused, or not recorded naming why when neither threshold nor bonus settles whether the cipher is broken; empty on an owner coverage row" }
+            facts.all.Column { key: "amount", label: "Amount", kind: .Figure, decimals: 5, meaning: "Recorded raw decryption amount in fixed5 points; empty on an owner coverage row" }
+            facts.all.Column { key: "threshold", label: "Threshold", kind: .Figure, decimals: 5, meaning: "Cipher strength threshold computed from CRYPTO_BASE_CRYPTO_LEVEL, CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE and the target's recorded cryptology strength; not recorded naming why when defines or raid intel inputs are absent" }
+            facts.all.Column { key: "bonus-days", label: "Bonus Days", kind: .Figure, meaning: "Remaining decryption bonus days when the bonus is active; not applicable otherwise" }
+            facts.all.Column { key: "started", label: "Started", kind: .Figure, meaning: "The hour the attempt current at this hour began: the first hour the pair was seen working (decrypting, a growing amount, or an active bonus) after it was idle; partial, an upper bound, when the attempt was already under way at the first hour of the branch or after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none, or no earlier attempt was seen ending; not applicable when no attempt is under way; empty on an owner coverage row" }
+            facts.all.Column { key: "broken-at", label: "Broken", kind: .Figure, meaning: "The hour the current attempt broke the cipher: the first hour it was seen broken; partial, an upper bound, when whether it was broken the hour before was not known; not applicable while it is not broken; empty on an owner coverage row" }
+        ]
+    }
+}

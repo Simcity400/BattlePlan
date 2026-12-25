@@ -104,6 +104,7 @@ fn Lines.take_blocks(mut lines: Lines, move points: Points, from: i64) {
     lines.take_doubts(points)
     for block in move points.into_blocks(from) {
         for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
+        for line in mut block.lines { if line.why != NO_REASON { line.why = numbers[line.why.to_u64()] } }
         for held in mut block.lights { held.light = held.light.renumbered(numbers) }
         block.used = lines.asked
         lines.put_block(move block)

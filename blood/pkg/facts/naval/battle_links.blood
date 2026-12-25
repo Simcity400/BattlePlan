@@ -1,0 +1,421 @@
+/// `naval.battle-links`: which hours of which battle can be played, who led the attack, and which combats a result sums up. Windows look battles up
+/// in it. It tells each run alone, so the sweep over battles writes its rows.
+namespace facts.naval
+
+priv const NOBODY_LED: str = game.model.battle_link.LEAD_ATTACKER_NOT_RECORDED
+priv const TAG_UNKNOWN: str = game.model.battle_link.LEAD_TAG_NOT_RECORDED
+priv const SEVERAL_TAGS: str = "More than one country held the attacker's place at this hour, so which one attacked is not known"
+
+/// Hours from one to another, both included.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundHours { pub first: i32, pub last: i32 }
+/// The hours of a combat that a result sums up.
+@derive(Copy, Eq, Ord, record.rows.Value)
+pub struct FoundSource { pub combat: u64, pub first: i32, pub last: i32 }
+/// Everything that a row shows. `is_result`: the row is known from its result alone, whose number is `combat`. `lead_tag`, `lead_why`: places in
+/// `BattleLinks.texts`, the second only without a tag.
+@derive(Eq, record.rows.Value)
+pub struct LinkShown {
+    pub is_result: bool
+    pub combat: u64
+    pub start: i32
+    pub end: Option<i32>
+    pub end_seen: bool
+    pub province: Option<u32>
+    pub lead_slot: Option<u32>
+    pub lead_tag: Option<u32>
+    pub lead_why: Option<u32>
+    /// The closed stretches in which the battle could be watched, and the first hour of the one that goes on.
+    pub spans: Vec<FoundHours>
+    pub open_live: Option<i32>
+    /// The last hour in which it was listed, the first one of a stretch that goes on, and the hour in which it was surely gone.
+    pub battle_last: Option<i32>
+    pub battle_open: Option<i32>
+    pub deletion: Option<i32>
+    /// Its result, with the first hour that holds it and the one that the game wrote into it.
+    pub result: Option<u64>
+    pub result_from: i32
+    pub result_hour: i32
+    pub sources: Vec<FoundSource>
+}
+/// The rows of the log in one run, ready for pages. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`.
+@derive(Eq, record.rows.Value)
+pub struct BattleLinks { pub log: facts.kit.LogRows, pub rows: Vec<LinkShown>, pub changes: Vec<LinkShown>, pub texts: Vec<Vec<u8>> }
+fn BattleLinks.nothing() -> BattleLinks { BattleLinks { log: facts.kit.LogRows.nothing(), rows: [], changes: [], texts: [] } }
+fn BattleLinks.is_sound(links: BattleLinks, first: i32, through: i32) -> bool {
+    facts.sweep.is_sound_log(links.log, links.rows.len(), first, through) && links.changes.len() == links.log.amended.len()
+        && links.rows.all({ row => row.is_sound(links.texts.len()) }) && links.changes.all({ row => row.is_sound(links.texts.len()) })
+}
+fn BattleLinks.memory(links: BattleLinks) -> u64 { facts.sweep.log_bytes(links.log) + shown_bytes(links.rows) + shown_bytes(links.changes) + facts.sweep.texts_bytes(links.texts) }
+priv fn shown_bytes(rows: Vec<LinkShown>) -> u64 {
+    let bytes = facts.sweep.list_bytes(rows)
+    for row in rows { bytes += facts.sweep.list_bytes(row.spans) + facts.sweep.list_bytes(row.sources) }
+    bytes
+}
+priv fn LinkShown.is_sound(shown: LinkShown, texts: u64) -> bool { is_place(shown.lead_tag, texts) && is_place(shown.lead_why, texts) }
+
+/// A battle that something may still happen to. `tag`, `why`: the tag of the country that led, or why nobody knows it. `combats`, `results`: what the row is found under. `shown`: what
+/// was told last, in a list of its own, which is empty before the row is born.
+priv struct Link { now: LinkShown, tag: Option<str>, why: Option<str>, combats: Vec<u64>, results: Vec<u64>, shown: Vec<LinkShown>, told_combats: u64, told_results: u64, row: u32 }
+/// Follows battles through a run for `naval.battle-links`. `battles`: in the order in which they came.
+struct LinkWatch {
+    run: u32
+    book: facts.sweep.LogBook
+    battles: Vec<Link>
+    lives: Map<(u64, i32), u32>
+    results: Map<u64, u32>
+    active: Vec<(u64, i32)>
+    seen_sources: Set<u64>
+    /// By result: the combats that it came from, with the hour in which each began and the one in which the source was written.
+    sources: Map<u64, Vec<FoundSource>>
+    holding: Vec<facts.kit.Holding>
+    had_combats: bool
+}
+fn LinkWatch.new(run: u32) -> LinkWatch { LinkWatch { run, book: facts.sweep.LogBook.new(), battles: [], lives: Map.new(), results: Map.new(), active: [], seen_sources: Set.new(), sources: Map.new(), holding: [], had_combats: false } }
+/// Says whether the hour can be told. `was_lit`: whether the one before could. Where it cannot, the stretches of every battle end.
+fn LinkWatch.tell(mut watch: LinkWatch, hour: i32, dark: Option<str>, was_lit: bool) {
+    watch.book.tell(hour, dark)
+    if dark is .None { return }
+    let last: Option<i32> = if was_lit { .Some(hour - 1) } else { .None }
+    for link in mut watch.battles {
+        link.close_live(last)
+        link.close_battle(last)
+    }
+    watch.had_combats = false
+}
+priv fn Link.close_live(mut link: Link, last: Option<i32>) {
+    let .Some(first) = link.now.open_live else { return }
+    link.now.open_live = .None
+    let .Some(end) = last else { return }
+    if first > end { return }
+    let spans: Vec<game.model.battle_link.HourSpan> = [game.model.battle_link.HourSpan { first: held.first, last: held.last } for held in link.now.spans]
+    spans.push(game.model.battle_link.HourSpan { first, last: end })
+    link.now.spans = [FoundHours { first: held.first, last: held.last } for held in game.model.battle_link.merge_spans(spans)]
+}
+priv fn Link.close_battle(mut link: Link, last: Option<i32>) {
+    let .Some(first) = link.now.battle_open else { return }
+    link.now.battle_open = .None
+    if last is .Some(end) && first <= end { link.now.battle_last = .Some(std.num.max(link.now.battle_last ?? end, end)) }
+}
+fn LinkWatch.end(mut watch: LinkWatch, through: i32, mut links: BattleLinks) {
+    let (log, order) = watch.book.finish(through)
+    links.log = log
+    links.changes = [links.changes[at.to_u64()].clone() for at in order]
+}
+
+fn LinkWatch.hour(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut links: BattleLinks) {
+    let is_placed_anew = at.is_anew || [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS].any({ table => stirred(past, table) })
+    // In hours in which nobody can tell the battles the holders move unseen, and the run may begin with such hours.
+    if at.is_anew || stirred(past, facts.kit.TAG_HOLDERS) || stirred(past, facts.kit.TAG_NAMES) { watch.holding = [facts.kit.Holding.at(past.tables)] }
+    let is_moved = is_placed_anew || at.all_results || !at.moved.is_empty() || !at.results.is_empty() || stirred(past, facts.kit.NAVAL_RESULT_SOURCES)
+        || [facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS].any({ table => past.moves(table).stood })
+    let combats: view facts.kit.TableAt = past.at(facts.kit.NAVAL_COMBATS)
+    if is_moved {
+        let touched: Vec<u32> = []
+        watch.take_sources(past, at, mut touched)
+        for live in at.lives { watch.follow(past.tables, at, live, mut touched) }
+        watch.end_battles(combats, at, mut touched)
+        watch.take_results(past.tables, at, is_placed_anew, mut touched)
+        touched.sort()
+        touched.dedup()
+        for place in touched { watch.publish(place, at.hour, mut links) }
+    }
+    watch.had_combats = combats.complete()
+}
+/// The combats that results came from, each source once. As in the Rust app those that are written down in an hour in which the battles or the
+/// sources are not whole are not taken later.
+priv fn LinkWatch.take_sources(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut touched: Vec<u32>) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
+    if !table.complete() { return }
+    for row in past.touched(facts.kit.NAVAL_RESULT_SOURCES) {
+        if !watch.seen_sources.insert(table.key(row).low) { continue }
+        let (written, result, combat, created) = (table.small_number(SOURCE_HOUR, row), table.number(SOURCE_RESULT, row), handle_in(table, SOURCE_COMBAT, row), table.small_number(SOURCE_CREATED, row))
+        let (.Some(last), .Some(of), .Some(own), .Some(first)) = (written, result, combat, created) else { continue }
+        if last > at.hour { continue }
+        let list = watch.sources.get_cloned(of.to_u64()) ?? []
+        let source = FoundSource { combat: own, first, last }
+        if !list.contains(source) {
+            list.push(source)
+            watch.sources.insert(of.to_u64(), list)
+        }
+        let .Some(place) = watch.results.get_cloned(of.to_u64()) else { continue }
+        if watch.battles[place.to_u64()].now.result is .None { continue }
+        watch.battles[place.to_u64()].add_span(FoundSource { last: std.num.min(last, watch.battles[place.to_u64()].now.result_hour), ..source })
+        touched.push(place)
+    }
+}
+/// Numbers are only ever added at the end.
+fn add_number(mut numbers: Vec<u64>, number: u64) { if !numbers.contains(number) { numbers.push(number) } }
+priv fn LinkWatch.add(mut watch: LinkWatch, now: LinkShown, combats: Vec<u64>) -> u32 {
+    watch.battles.push(Link { now: now.clone(), tag: .None, why: .None, combats: combats.clone(), results: [], shown: [], told_combats: 0, told_results: 0, row: 0 })
+    watch.battles.len().to_u32() - 1
+}
+priv fn blank_link(is_result: bool, combat: u64, start: i32) -> LinkShown {
+    LinkShown {
+        is_result, combat, start, end: .None, end_seen: false, province: .None, lead_slot: .None, lead_tag: .None, lead_why: .None, spans: [], open_live: .None, battle_last: .None, battle_open: .None
+        deletion: .None, result: .None, result_from: 0, result_hour: 0, sources: []
+    }
+}
+/// A battle that goes on.
+priv fn LinkWatch.follow(mut watch: LinkWatch, tables: facts.kit.Tables, at: BattleHour, live: LiveRow, mut touched: Vec<u32>) {
+    let known = watch.lives.get_cloned((live.combat, live.first_hour))
+    let place: u32 = if known is .Some(own) { own } else { watch.add(LinkShown { battle_open: .Some(at.hour), ..blank_link(false, live.combat, live.first_hour) }, [live.combat]) }
+    if known is .None { watch.lives.insert((live.combat, live.first_hour), place) }
+    let own = place.to_u64()
+    if watch.battles[own].now.battle_open is .None { watch.battles[own].now.battle_open = .Some(at.hour) }
+    let combats: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBATS)
+    let row: Option<u32> = if combats.complete() { combats.find(0, live.combat) } else { .None }
+    if row is .Some(there) {
+        if watch.battles[own].now.open_live is .None { watch.battles[own].now.open_live = .Some(at.hour) }
+        if watch.battles[own].now.province is .None { watch.battles[own].now.province = named_province(number_u32(combats, COMBAT_PROVINCE, there)) }
+    } else { watch.battles[own].close_live(at.before()) }
+    if watch.battles[own].now.lead_tag is .None {
+        if watch.battles[own].now.lead_slot is .None {
+            match attacker_of(tables, live.combat) {
+                .Ok(slot) => { watch.battles[own].now.lead_slot = .Some(slot); watch.battles[own].why = .None }
+                .Err(why) => watch.battles[own].why = .Some(why)
+            }
+        }
+        watch.name_lead(own)
+    }
+    touched.push(place)
+}
+priv fn named_province(province: Option<u32>) -> Option<u32> { if province == .Some(0) { .None } else { province } }
+/// The slot of the first ship's owner on the attacker's side, or why nobody knows it.
+priv fn attacker_of(tables: facts.kit.Tables, combat: u64) -> Result<u32, str> {
+    let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
+    if !members.complete() { return .Err(members.refusal().why) }
+    for row in members_of(members, combat) {
+        if (members.key(row).low >> 32) & 1 != 0 { break }
+        if number_u32(members, MEMBER_OWNER, row) is .Some(owner) { return leading_slot(tables, owner) }
+    }
+    .Err(NOBODY_LED)
+}
+priv fn leading_slot(tables: facts.kit.Tables, owner: u32) -> Result<u32, str> {
+    let slot = owner_slot(tables.at(facts.kit.COUNTRY_LINKS), owner)
+    if slot is .Ok(own) && own == std.u32.MAX { .Err(OWNER_UNKNOWN) } else { slot }
+}
+/// Looks up the tag of the country that led, as it is held at the hour.
+priv fn LinkWatch.name_lead(mut watch: LinkWatch, own: u64) {
+    let .Some(slot) = watch.battles[own].now.lead_slot else { return }
+    let told = tag_held(watch.holding[0], slot)
+    match move told {
+        .Ok(tag) => { watch.battles[own].tag = .Some(move tag); watch.battles[own].why = .None }
+        .Err(why) => { watch.battles[own].why = .Some(move why) }
+    }
+}
+priv fn tag_held(holding: facts.kit.Holding, slot: u32) -> Result<str, str> {
+    if holding.refused is .Some(refused) { return .Err(refused.why.clone()) }
+    match holding.holder(slot) {
+        .One { tag, .. } => if tag.is_empty() { .Err(TAG_UNKNOWN) } else { .Ok(tag.clone()) }
+        .Many(_) => .Err(SEVERAL_TAGS)
+        .Nobody => .Err(TAG_UNKNOWN)
+    }
+}
+/// Battles that were there in the hour before and are not now.
+priv fn LinkWatch.end_battles(mut watch: LinkWatch, combats: facts.kit.TableAt, at: BattleHour, mut touched: Vec<u32>) {
+    for (combat, first_hour) in watch.active {
+        if at.has_live(combat, first_hour) { continue }
+        let .Some(place) = watch.lives.get_cloned((combat, first_hour)) else { continue }
+        let own = place.to_u64()
+        watch.battles[own].close_live(at.before())
+        watch.battles[own].close_battle(at.before())
+        watch.battles[own].now.end_seen = true
+        if at.before() is .Some(last) {
+            let gone = game.model.battle_link.proven_deletion_hour(true, last, at.hour, watch.had_combats, combats.complete(), at.has_live(combat, at.hour))
+            if gone is .Some(_) { watch.battles[own].now.deletion = gone }
+        }
+        touched.push(place)
+    }
+    watch.active = [(live.combat, live.first_hour) for live in at.lives]
+}
+priv fn LinkWatch.take_results(mut watch: LinkWatch, tables: facts.kit.Tables, at: BattleHour, is_placed_anew: bool, mut touched: Vec<u32>) {
+    let results: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULTS)
+    let seen: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
+    let heard: Vec<u32> = []
+    for row in if is_placed_anew { results.rows() } else { at.result_rows(results) } {
+        let result = results.key(row).low
+        let .Some(result_hour) = results.small_number(RESULT_HOUR, row) else { continue }
+        let province = named_province(number_u32(results, RESULT_PROVINCE, row))
+        let linked: Option<(u64, i32)> = .None
+        if observation_of(tables, result) is .Some(own) && handle_in(seen, SEEN_COMBAT, own) is .Some(combat) && seen.small_number(SEEN_BEGAN, own) is .Some(first_hour) && first_hour <= result_hour { linked = .Some((combat, first_hour)) }
+        let place = watch.result_place(result, linked, result_hour, province)
+        let own = place.to_u64()
+        if watch.battles[own].now.province is .None { watch.battles[own].now.province = province }
+        watch.battles[own].now.end_seen = true
+        watch.battles[own].now.end = .Some(result_hour)
+        add_number(mut watch.battles[own].results, result)
+        if watch.battles[own].now.result is .None {
+            watch.battles[own].now.result = .Some(result)
+            watch.battles[own].now.result_from = std.num.max(at.hour, result_hour)
+            watch.battles[own].now.result_hour = result_hour
+        }
+        if linked is .Some((combat, first_hour)) { watch.battles[own].add_span(FoundSource { combat, first: first_hour, last: result_hour }) }
+        for source in watch.sources.get_cloned(result) ?? [] { watch.battles[own].add_span(FoundSource { last: std.num.min(source.last, result_hour), ..source }) }
+        if watch.battles[own].now.lead_tag is .None {
+            if watch.battles[own].now.lead_slot is .None {
+                match result_leader(tables, result) {
+                    .Ok(slot) => { watch.battles[own].now.lead_slot = .Some(slot); watch.battles[own].why = .None }
+                    .Err(why) => if watch.battles[own].why is .None { watch.battles[own].why = .Some(why) }
+                }
+            }
+            watch.name_lead(own)
+        }
+        touched.push(place)
+        heard.push(place)
+    }
+    for result in at.results { if watch.results.get_cloned(result) is .Some(place) { heard.push(place) } }
+    heard.sort()
+    heard.dedup()
+    for place in heard { watch.end_by_last(results, place, mut touched) }
+}
+/// Where more than one result belongs to a battle the last one by number that is listed says when it ended: the Rust app goes through all of them, in
+/// their order, in every hour.
+priv fn LinkWatch.end_by_last(mut watch: LinkWatch, results: facts.kit.TableAt, place: u32, mut touched: Vec<u32>) {
+    let own = place.to_u64()
+    if watch.battles[own].results.len() < 2 { return }
+    let last: Option<(u64, i32)> = .None
+    for result in watch.battles[own].results {
+        let .Some(row) = results.find(0, result) else { continue }
+        let .Some(hour) = results.small_number(RESULT_HOUR, row) else { continue }
+        if last is .Some(held) && held.0 > result { continue }
+        last = .Some((result, hour))
+    }
+    if last is .Some(end) {
+        watch.battles[own].now.end = .Some(end.1)
+        touched.push(place)
+    }
+}
+/// The hours of a combat that the battle's result sums up.
+priv fn Link.add_span(mut link: Link, source: FoundSource) {
+    add_number(mut link.combats, source.combat)
+    if link.now.sources.contains(source) { return }
+    link.now.sources.push(source)
+    link.now.sources.sort()
+}
+/// The battle that a result belongs to: the one that it had before, the one that the recorder saw it come from, or one of its own.
+priv fn LinkWatch.result_place(mut watch: LinkWatch, result: u64, linked: Option<(u64, i32)>, result_hour: i32, province: Option<u32>) -> u32 {
+    if watch.results.get_cloned(result) is .Some(own) { return own }
+    let place: Option<u32> = if linked is .Some(key) { watch.lives.get_cloned(key) } else { .None }
+    let own: u32 = if place is .Some(held) { held } else { watch.add(LinkShown { end: .Some(result_hour), end_seen: true, province, ..blank_link(true, result, result_hour) }, []) }
+    watch.results.insert(result, own)
+    own
+}
+/// The slot of the first country that a result names for the attacker.
+priv fn result_leader(tables: facts.kit.Tables, result: u64) -> Result<u32, str> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULT_COUNTRIES)
+    if !table.complete() { return .Err(table.refusal().why) }
+    let (first, last) = (record.file.Key { high: result >> 24, low: result << 40 }, record.file.Key { high: result >> 24, low: (result << 40) | 0xffff_ffff })
+    let leader: Option<(u32, u32)> = .None
+    for row in table.between(first, last) {
+        if !table.holds(row) { continue }
+        let own = (number_u32(table, RESULT_ORDINAL, row) ?? std.u32.MAX, table.key(row).low.to_u32())
+        if leader is .Some(before) && before <= own { continue }
+        leader = .Some(own)
+    }
+    if leader is .Some((_, country)) { leading_slot(tables, country) } else { .Err(NOBODY_LED) }
+}
+/// Writes the row down, if it says something else than before.
+priv fn LinkWatch.publish(mut watch: LinkWatch, place: u32, hour: i32, mut links: BattleLinks) {
+    let own = place.to_u64()
+    let now = watch.battles[own].now.clone()
+    if watch.battles[own].tag is .Some(tag) && now.lead_tag is .None {
+        now.lead_tag = .Some(facts.sweep.place_of(mut links.texts, tag))
+        watch.battles[own].now.lead_tag = now.lead_tag
+    }
+    if now.lead_tag is .None {
+        let why = watch.battles[own].why.clone() ?? (if now.lead_slot is .Some(_) { TAG_UNKNOWN } else { NOBODY_LED })
+        now.lead_why = .Some(facts.sweep.place_of(mut links.texts, why))
+    }
+    let is_new = watch.battles[own].shown.is_empty()
+    if is_new {
+        watch.battles[own].row = watch.book.born(hour, place.to_u64())
+        links.rows.push(now.clone())
+    }
+    let row = watch.battles[own].row
+    let (combats, results) = (new_numbers(watch.battles[own].combats, watch.battles[own].told_combats), new_numbers(watch.battles[own].results, watch.battles[own].told_results))
+    if !is_new {
+        if combats.is_empty() && results.is_empty() && watch.battles[own].shown[0] == now { return }
+        links.changes.push(now.clone())
+        watch.book.amend(watch.run, row, hour)
+    }
+    for combat in combats { watch.book.choose(row, LINKS_COMBAT, combat, hour) }
+    for result in results { watch.book.choose(row, LINKS_RESULT, result, hour) }
+    watch.battles[own].told_combats = watch.battles[own].combats.len()
+    watch.battles[own].told_results = watch.battles[own].results.len()
+    watch.battles[own].shown.clear()
+    watch.battles[own].shown.push(now)
+}
+/// Those that were added after the first `told`.
+fn new_numbers(numbers: [u64], told: u64) -> Vec<u64> { numbers[told..].to_vec() }
+
+/// The columns that a page is chosen by.
+pub const LINKS_COMBAT: u8 = 1
+pub const LINKS_RESULT: u8 = 2
+/// The figures of a row. Two of the rows are only looked up by.
+const LINKS_START: u64 = 2
+const LINKS_END: u64 = 3
+const LINKS_END_SEEN: u64 = 4
+const LINKS_PROVINCE: u64 = 5
+const LINKS_LEAD_SLOT: u64 = 6
+const LINKS_OPEN_LIVE: u64 = 7
+const LINKS_BATTLE_LAST: u64 = 8
+const LINKS_BATTLE_OPEN: u64 = 9
+const LINKS_DELETION: u64 = 10
+/// The ids of a row are its texts: key, tag, hours that can be played, reference of the result, combats behind it.
+const LINK_IDS: u64 = 5
+/// Puts the row as it is after its last change at the end of an answer and returns 1, for `Dataset.put_log_row`. `changes`: the places of the
+/// row's changes up to the asked hour.
+pub fn BattleLinks.put(links: BattleLinks, run: u32, row: u32, changes: [u32], mut answer: facts.kit.Answer) -> u32 {
+    if changes.is_empty() { links.rows[row.to_u64()].put(links.texts, run, row, mut answer) } else { links.changes[changes[changes.len() - 1].to_u64()].put(links.texts, run, row, mut answer) }
+    1
+}
+priv fn LinkShown.put(own: LinkShown, texts: [Vec<u8>], run: u32, row: u32, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | row.to_u64(), low: 0 })
+    answer.push(0, .Nothing)
+    answer.push(1, .Nothing)
+    answer.push(LINKS_START, .Known(own.start.to_i64()))
+    answer.push(LINKS_END, hour_or_nothing(own.end))
+    answer.push(LINKS_END_SEEN, .Known(if own.end_seen { 1 } else { 0 }))
+    answer.push(LINKS_PROVINCE, if own.province is .Some(province) { .Known(province.to_i64()) } else { .None { remark: .NotRecorded, why: game.model.battle_link.PLACE_NOT_RECORDED, label: true } })
+    let why = if own.lead_why is .Some(place) { std.text.from_utf8_lossy(texts[place.to_u64()]) } else { "" }
+    answer.push(LINKS_LEAD_SLOT, if own.lead_slot is .Some(slot) { .Known(slot.to_i64()) } else { facts.kit.Figure.missing(why) })
+    answer.push(LINKS_OPEN_LIVE, hour_or_nothing(own.open_live))
+    answer.push(LINKS_BATTLE_LAST, hour_or_nothing(own.battle_last))
+    answer.push(LINKS_BATTLE_OPEN, hour_or_nothing(own.battle_open))
+    answer.push(LINKS_DELETION, hour_or_nothing(own.deletion))
+    let key: game.model.battle_link.NavalBattleKey = if own.is_result { .Result { id: own.combat } } else { .Live { combat: own.combat, first_hour: own.start } }
+    push_word(key.encode(), mut answer)
+    if own.lead_tag is .Some(place) { push_word(std.text.from_utf8_lossy(texts[place.to_u64()]), mut answer) } else {
+        let said = answer.say(.NotRecorded, value.Reason.of(why))
+        answer.ids.push(.Said(said))
+    }
+    let spans: Vec<game.model.battle_link.HourSpan> = [game.model.battle_link.HourSpan { first: held.first, last: held.last } for held in own.spans]
+    push_word(game.model.battle_link.encode_spans(spans), mut answer)
+    push_word(if own.result is .Some(id) { (game.model.battle_link.ResultRef { id, from_hour: own.result_from, result_hour: own.result_hour }).encode() } else { "" }, mut answer)
+    let sources: Vec<game.model.battle_link.SourceSpan> = [game.model.battle_link.SourceSpan { combat: held.combat, start_hour: held.first, end_hour: held.last } for held in own.sources]
+    push_word(game.model.battle_link.encode_source_spans(sources), mut answer)
+}
+fn hour_or_nothing(hour: Option<i32>) -> facts.kit.Figure { if hour is .Some(own) { .Known(own.to_i64()) } else { .Nothing } }
+/// A text as an id, or nothing for an empty one.
+fn push_word(text: str, mut answer: facts.kit.Answer) {
+    let id: facts.kit.NameId = if text.is_empty() { .Nothing } else { answer.word(text) }
+    answer.ids.push(id)
+}
+/// Key, tag of the leading attacker, hours it could be watched, reference of the result, and the combats behind it. They follow from the
+/// recording alone.
+pub fn battle_links_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(LINK_IDS, 0)
+    for row in rows {
+        for text in 0..LINK_IDS {
+            let at = row.to_u64() * LINK_IDS + text
+            let told: Option<value.Value<value.Text>> = match answer.ids[at] {
+                .Word(_) => .Some(known_or(word_at(answer, at), ""))
+                .Said(_) => .Some(not_known(said_at(answer, at) ?? ""))
+                _ => .None
+            }
+            names.texts[text].push(told)
+        }
+    }
+    names
+}

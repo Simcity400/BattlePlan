@@ -1,0 +1,282 @@
+/// What a page decides without a recording: hours, boxes, options by time, chips of the header, keys and wheels, and what stays when a page is
+/// arranged anew. What it asks and draws is compared with the Rust app.
+namespace dash.page
+
+test "an hour is the one before the position, and the next one only while time goes slower than the frames" {
+    assert Moment.resting(-5).hour() == -5
+    assert Moment { position: 10.75 }.hour() == 10
+    assert Moment { position: -0.25 }.hour() == -1
+    assert Moment { position: 1.0e18 }.hour() == std.i32.MAX
+    let slow = Moment { position: 10.25, hours_per_second: 24.0, is_playing: true }
+    assert slow.next() == .Some(11)
+    assert slow.fraction() == 0.25
+    assert Moment { is_playing: false, ..slow }.next() is .None
+    assert Moment { is_playing: false, ..slow }.fraction() == 0.0
+    // A frame for every hour or fewer: nothing moves between two of them.
+    assert Moment { hours_per_second: 60.0, ..slow }.next() is .None
+    assert slow.interval() > 0.0416 && slow.interval() < 0.0417
+    assert Moment.resting(3).interval() == std.f32.INFINITY
+}
+
+test "boxes lie on whole pixels, each edge rounded for itself" {
+    let own = settings.pages.Arrangement { derived: false, widgets: [settings.pages.Arranged { id: settings.pages.PlacementId { number: 1 }, cell: a_cell(), rect: settings.pages.Rect { x: 0.0, y: 0.0, w: 100.3, h: 50.2 } }, settings.pages.Arranged { id: settings.pages.PlacementId { number: 2 }, cell: a_cell(), rect: settings.pages.Rect { x: 110.3, y: 0.0, w: 100.3, h: 50.2 } }], height: 50.2 }
+    let all = boxes(own, draw.marks.Point { x: 8.0, y: 40.0 }, 1.5)
+    assert all[0] == draw.marks.Rect.of(8.0, 40.0, 158.0, 115.0)
+    assert all[1] == draw.marks.Rect.of(173.0, 40.0, 324.0, 115.0)
+}
+priv fn a_cell() -> settings.pages.Cell { settings.pages.Cell { x: settings.pages.Share.ZERO, y: 0, w: settings.pages.Share.WHOLE, h: 4 } }
+
+priv fn one(name: str, move held: settings.widgets.OptionValue) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let out = std.BTreeMap.new<str, settings.widgets.OptionValue>()
+    out.insert(name.clone(), move held)
+    out
+}
+test "what flows is a rate at an hour and a sum over hours" {
+    // At an hour nothing is said unless the view says it itself.
+    assert options_in_time(std.BTreeMap.new(), .Follow, 900).is_empty()
+    let at_hour = options_in_time(one(views.shared.PERIOD, .Choice("total")), .Pin(5), 900)
+    assert at_hour.get_cloned(views.shared.PERIOD) == .Some(.Choice("rate"))
+    assert at_hour.get_cloned(views.shared.SINCE) == .Some(.Number(.None))
+    let whole = options_in_time(std.BTreeMap.new(), .Campaign, 900)
+    assert whole.get_cloned(views.shared.PERIOD) == .Some(.Choice("total"))
+    assert whole.get_cloned(views.shared.SINCE) == .Some(.Number(.None))
+    assert whole.get_cloned(views.shared.UNTIL) == .Some(.Number(.Some(900)))
+    // A range ends with the history at the latest.
+    let range = options_in_time(std.BTreeMap.new(), .Range(settings.pages.Hours { from: 100, to: 5000 }), 900)
+    assert range.get_cloned(views.shared.SINCE) == .Some(.Number(.Some(100)))
+    assert range.get_cloned(views.shared.UNTIL) == .Some(.Number(.Some(900)))
+}
+test "a chart shows the last months only while it follows the page" {
+    assert options_in_time(one(views.shared.WINDOW, .Choice("year")), .Follow, 900).get_cloned(views.shared.WINDOW) == .Some(.Choice("year"))
+    assert options_in_time(one(views.shared.WINDOW, .Choice("year")), .Pin(5), 900).get_cloned(views.shared.WINDOW) == .Some(.Choice(views.shared.WHOLE_TIME))
+}
+
+test "a chart is asked for the nearest power of two" {
+    assert points_across(0.0) == 1
+    assert points_across(256.0) == 256
+    assert points_across(360.0) == 256
+    assert points_across(363.0) == 512
+    assert points_across(700.0) == 512
+}
+test "a range holds a zoom inside it" {
+    let range: settings.pages.TimeMode = .Range(settings.pages.Hours { from: 100, to: 500 })
+    assert zoom_in(range, .None) == .Some((100, 500))
+    assert zoom_in(range, .Some((50, 300))) == .Some((100, 300))
+    assert zoom_in(.Follow, .Some((50, 300))) == .Some((50, 300))
+    assert zoom_in(.Campaign, .None) is .None
+}
+
+test "a wheel goes by rows of a table, a touchpad by pixels" {
+    let (far, step) = wheel_of(draw.marks.Point { x: 0.0, y: -2.0 }, .Lines, 24.0)
+    assert far.y == 48.0
+    assert step == .Notches(2)
+    let (near, free) = wheel_of(draw.marks.Point { x: 3.0, y: -7.5 }, .Points, 24.0)
+    assert near.x == -3.0 && near.y == 7.5
+    assert free == .Free
+    // Half a notch is no whole step.
+    assert wheel_of(draw.marks.Point { x: 0.0, y: -0.5 }, .Lines, 24.0).1 == .Free
+}
+test "keys mean the same in every widget" {
+    assert nav_of(.Enter) == .Some(.Activate)
+    assert nav_of(.Space) == .Some(.Activate)
+    assert nav_of(.S) == .Some(.Char(std.text.Char(0x73)))
+    assert nav_of(.Num7) == .Some(.Char(std.text.Char(0x37)))
+    assert nav_of(.F5) is .None
+    assert nav_of(.Tab) is .None
+}
+test "a letter that comes as a key and as text counts once" {
+    let page = Page.new()
+    let key = page.read_input(.Key { key: .S, mods: window.input.Mods {}, repeat: false }, 1, 24.0)
+    assert key.len() == 1
+    assert page.read_input(.Typed(.Text("S")), 2, 24.0).is_empty()
+    // The next one was not told as a key: an input method wrote it.
+    assert page.read_input(.Typed(.Text("s")), 3, 24.0).len() == 1
+    let _ = page.read_input(.Key { key: .C, mods: window.input.Mods { ctrl: true }, repeat: false }, 4, 24.0)
+    assert page.read_input(.Typed(.Copy), 5, 24.0).is_empty()
+    assert page.read_input(.Typed(.Copy), 6, 24.0).len() == 1
+}
+
+priv fn said_of(bound: settings.pages.BoundCountry, is_there: bool) -> (str, bool) {
+    let chip = country_chip(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), a_widget(1), .Some(bound.clone()), .None, { tag => Named { name: if is_there { "Germany" } else { tag.clone() }, is_there } })
+    if chip is .Some(own) { (own.label.clone(), own.pinned) } else { ("", false) }
+}
+test "a country is named, pinned, or said to be gone" {
+    assert said_of(.Following("GER"), true) == ("Germany", false)
+    assert said_of(.Pinned("GER"), true) == ("Germany · Pinned", true)
+    assert said_of(.Pinned("GER"), false) == ("GER · Not at this date", false)
+    assert said_of(.Gone("GER"), true) == ("GER · Not at this date", false)
+    assert said_of(.Unset, true) == ("Choose Country", false)
+    assert said_of(.Every, true) == (EVERY_COUNTRY, false)
+}
+priv fn a_widget(number: u32) -> settings.pages.Placement {
+    settings.pages.Placement {
+        id: settings.pages.PlacementId { number }, view: settings.pages.ViewRef { kind: "nothing", view: "default" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new(), cell: a_cell(), title: .None, preset: .None, zoom: 100
+        countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: []
+    }
+}
+
+priv fn tile_of(number: u32) -> Tile {
+    let (kinds, catalogue, icons) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>())
+    Tile.new(a_widget(number), Placing { kinds, catalogue, icons, role: settings.campaigns.Role { number: 0 } })
+}
+test "a widget of a kind that is not there says so and asks nothing" {
+    let tile = tile_of(7)
+    assert tile.lone is .Some(.Unavailable { .. })
+    tile.settle(dash.kinds.Kinds.of([]))
+    assert !tile.is_asking
+    assert tile.key() == 7
+    assert tile.exact_key() != tile.key()
+}
+test "a header says only what is known of a widget that can't be asked" {
+    let tile = tile_of(7)
+    tile.country = .Some(widget.core.CountryChip { label: "Germany" })
+    tile.compose(HeadOf {})
+    assert tile.given.frame.country is .None
+    assert tile.given.frame.expand == .Some(.Expand)
+    tile.compose(HeadOf { is_editing: true })
+    assert tile.given.frame.expand is .None && tile.given.frame.editing
+}
+test "steps lead in and back out, one at a time or all at once" {
+    let tile = tile_of(7)
+    for name in ["Army", "Infantry"] { tile.enter(widget.core.Into { ids: [name.clone()], name: name.clone(), title: name.clone() }) }
+    assert tile.sibling() is .None
+    assert tile.go_back(.None)
+    assert tile.drilling.steps.len() == 1
+    tile.enter(widget.core.Into { ids: ["over"], name: "Over Time", title: "Over Time", sibling: .Some(widget.core.Sibling { view: "over-time", options: [] }) })
+    assert tile.sibling() is .Some(_)
+    assert tile.go_back(.Some(0))
+    assert tile.drilling.steps.is_empty()
+    // At its beginning there is no way back.
+    assert !tile.go_back(.None)
+}
+
+test "lanes that show the same go along with the hour and glide to the next one" {
+    let bodies = Bodies.new([])
+    let spec = widget.lanes.Spec { scale: widget.heat.Scale { format: .Integer }, start: 0, end: 900 }
+    bodies.lanes.push(LanesHeld { given: widget.lanes.Given { now: widget.lanes.Lanes { hour: 5, spec, lanes: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+    let first = bodies.stamp()
+    assert !bodies.glide(.None) && bodies.stamp() == first
+    bodies.go_to(6)
+    assert bodies.glide(.Some(7))
+    assert bodies.lanes[0].given.now.hour == 6 && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 7
+    assert bodies.stamp() != first
+    bodies.go_to(7)
+    assert bodies.glide(.Some(8)) && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 8
+    // Time stands still: nothing lies ahead any more.
+    assert !bodies.glide(.None) && bodies.lanes[0].given.next.is_empty()
+}
+test "whatever stands beside a picture has it drawn anew each time that changes" {
+    let bodies = Bodies.new([])
+    bodies.bars.push(BarsHeld { given: widget.bars.Given { now: widget.bars.Bars { hour: 5, spec: widget.bars.Spec { form: .Race }, rows: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    let seen: Vec<draw.marks.Stamp> = []
+    for window in ["division", "ship", "ace"] {
+        let around = widget.family.Around { withheld: [window.clone()] }
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert !seen.contains(bodies.stamp())
+        seen.push(bodies.stamp())
+        // The same once more is no other picture.
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert seen.contains(bodies.stamp())
+    }
+}
+test "a widget with other options begins anew, one with something hidden goes on" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
+    let tile = tile_of(7)
+    let options = views.shared.Options.defaults([views.shared.top_option(), views.shared.hidden_option()])
+    tile.choose(options.clone(), track)
+    tile.enter(widget.core.Into { ids: ["a"], name: "Army", title: "Army" })
+    tile.after_step()
+    tile.bodies.chart.year = .Some(1940)
+    tile.choose(options.with_row(views.shared.HIDDEN, "GER"), track)
+    assert tile.drilling.steps.len() == 1 && tile.bodies.chart.year == .Some(1940)
+    tile.choose(options.unranked(), track)
+    assert tile.drilling.steps.is_empty() && tile.bodies.chart.year is .None
+}
+test "an answer for another part of a log is asked for once it is scrolled to" {
+    let tile = tile_of(7)
+    assert tile.bodies.page_from() == 0 && !tile.is_behind()
+    // Only a widget that asks at all can be behind with its questions.
+    tile.is_asking = true
+    tile.page_from = 64
+    assert tile.is_behind()
+}
+
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn place_named(name: str) -> settings.pages.ShownPage { settings.pages.ShownPage { page: settings.pages.PageId { text: name.clone() }, layout: settings.pages.LayoutId { number: 1 }, era: 0 } }
+test "a page that comes back as it was left has its own widgets" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (one, many) = (place_named("one"), place_named("many"))
+        let (own, others) = ([a_widget(1)], [a_widget(2), a_widget(3), a_widget(4)])
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0), draw.marks.Rect.of(110.0, 0.0, 210.0, 100.0), draw.marks.Rect.of(220.0, 0.0, 320.0, 100.0)]
+        let page = Page.new()
+        for _ in 0..2 {
+            page.show(Shown { kinds, place: one, catalogue, role, placements: own, rects: boxes[..1], area, height: 100.0, icons, around, previews: [] }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [1]
+            page.show(Shown { kinds, place: many, catalogue, role, placements: others, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [2, 3, 4] && page.leaves.len() == 2
+        }
+    }
+}
+test "a later change of the same thing takes the place of the one before" {
+    let changes: Vec<settings.app.WidgetChange> = []
+    let id = settings.pages.PlacementId { number: 3 }
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a"]) })
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Table(settings.widgets.TableChoices.new()) })
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a", "b"]) })
+    assert changes.len() == 2
+    assert changes[1].change == .Folded(["a", "b"])
+}
+test "a page without widgets answers every question" {
+    let page = Page.new()
+    assert page.widgets().is_empty()
+    assert page.next_turn() is .None
+    assert page.map_spot() is .None
+    assert page.waiting().is_empty() && page.waiting_for_art().is_empty() && page.absent(5).is_empty()
+    assert !page.is_turning() && !page.is_gliding()
+    assert page.under(draw.marks.Point { x: 1.0, y: 1.0 }) is .None
+    page.clear()
+    assert page.take_changes().is_empty()
+}
+test "a widget is found again by the key of its place" {
+    let page = Page.new()
+    page.listed.push(WidgetAt { placement: settings.pages.PlacementId { number: 4 }, title: "a", name: "a", rect: draw.marks.Rect {} })
+    page.listed.push(WidgetAt { placement: settings.pages.PlacementId { number: 9 }, title: "b", name: "b", rect: draw.marks.Rect {} })
+    assert page.at_key(widget_key(settings.pages.PlacementId { number: 9 })) == .Some(1)
+    assert page.at_key(widget_key(settings.pages.PlacementId { number: 5 })) is .None
+    assert page.at(settings.pages.PlacementId { number: 4 }) == .Some(0)
+}
+test "a widget tells what it asked, and nothing of a campaign that is not open" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (place, own, boxes) = (place_named("one"), [a_widget(1)], [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0)])
+        let page = Page.new()
+        assert page.read_counts(0) == (ReadCounts {}) && page.turned() == (0u64, 0u64)
+        page.show(Shown { kinds, place, catalogue, role, placements: own, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
+        page.leaves[0].tiles[0].role = .Some(role)
+        page.leaves[0].tiles[0].changed = 3
+        page.leaves[0].tiles[0].is_asking = true
+        page.leaves[0].tiles[0].questions = facts.all.Questions.of([facts.all.Dataset.ProductionLines])
+        page.leaves[0].fields.push(Field.new(role, 1, 0))
+        page.leaves[0].fields[0].did = campaign.open.Did { asked: 5, made: 2 }
+        assert page.read_counts(0) == (ReadCounts { changed: 3 }) && page.turned() == (0u64, 0u64)
+        page.leaves[0].fields[0].is_open = true
+        assert page.read_counts(0) == (ReadCounts { asked: .Some(0), changed: 3, source: .Some("production.lines") }) && page.turned() == (5u64, 2u64)
+    }
+}

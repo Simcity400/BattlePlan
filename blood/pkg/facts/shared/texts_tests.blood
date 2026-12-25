@@ -1,0 +1,31 @@
+namespace facts.shared
+
+test "a recorded text ends at its first zero and loses the game's colour marks" {
+    let bytes = std.bytes.of_str(" \u{a7}YHeer\u{a7}! ")
+    bytes.push(0)
+    bytes.push('x')
+    assert stored_text(bytes) == .Some("Heer") && stored_text(std.bytes.of_str("\u{a7}\u{e9}1")) == .Some("1")
+    assert stored_text([0, 65]) is .None && stored_text(std.bytes.of_str(" \u{a7}R ")) is .None && stored_text([0xff]) is .None
+}
+
+test "texts are ordered by the numbers in them" {
+    let names: Vec<str> = ["10th Army", "army 2", "2nd Army", "Army", "Army 10", "1st Army"]
+    names.sort_by { a, b => natural_order(a, b) }
+    assert names == ["1st Army", "2nd Army", "10th Army", "Army", "army 2", "Army 10"]
+    assert natural_order("Army 2", "army 2") is .Equal && natural_order("7", "a") is .Less
+}
+
+test "a text is the game's, and where it follows from the world it is right for its hour only" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let filled = text_with("xp", [facts.rules.Fill { name: "VAL", with: .Fixed5(20_000) }])
+        assert known_text("The xp") == .Some(filled) && label("xp") == "The xp"
+        let (plain, is_plain) = text_from("focus", .Country(3), 9)
+        let (told, is_told) = text_from("SCRIPTED", .Country(3), 9)
+        assert known_text("The focus") == .Some(plain) && !is_plain
+        assert known_text("SCRIPTED [GetName] at 9") == .Some(told) && is_told
+        // Nobody knows what it was about, so its own words have to do.
+        let (bare, needs) = text_of_occurrence("SCRIPTED", 9, { => .None })
+        assert known_text("The SCRIPTED") == .Some(bare) && needs
+        assert text_with("", [facts.rules.Fill { name: "VAL", with: .Number(1) }]).reason() is .Some(_)
+    }
+}

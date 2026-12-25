@@ -1,8 +1,9 @@
 /// Histories, from question to question. The spans of a line are put together once over all of its runs; an hour only cuts them off.
 namespace facts.all
 
-/// A history, and what it answers.
+/// A history, and what it answers. `is_new`: as in `Given`.
 pub struct GivenSpans {
+    pub is_new: bool = false
     pub dataset: Dataset
     line: u64
     pub hour: i32
@@ -40,6 +41,7 @@ pub fn spans(found: [Found], entries: [Entry], line: record.hour.Line, questions
             }
         } else if out.spans[place].held.holds(at) {
             out.spans[place].hour = at
+            out.spans[place].is_new = false
             continue
         }
         let ready = !out.spans[place].whole.is_empty()
@@ -54,6 +56,7 @@ pub fn spans(found: [Found], entries: [Entry], line: record.hour.Line, questions
         out.spans[place].held = if ready { between(out.spans[place].turns, at) } else { facts.kit.no_hour(at) }
         out.spans[place].missing = if ready { .None } else { .Some(value.missing.Missing.whole("${dataset.descriptor().name} was asked before the recording was made ready for it")) }
         out.spans[place].spans = move next
+        out.spans[place].is_new = true
     }
 }
 priv fn nothing() -> facts.kit.Spans { facts.kit.Spans { spans: [], gaps: [], reasons: [] } }

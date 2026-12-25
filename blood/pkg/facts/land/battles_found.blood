@@ -1,0 +1,646 @@
+/// The finding behind `land.battles-log` and `land.battle-links`: every land battle that a run saw, what was known of it from hour to hour,
+/// and in which hours it can be played.
+///
+/// A battle is told by the number of its combat and the hour in which it began, because the game gives a number again. One that began and
+/// ended between two readings is known by its result alone.
+namespace facts.land
+
+const BATTLE_PEAKS: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLES.field("peak_attackers"), facts.kit.LAND_BATTLES.field("peak_defenders")]
+const END_KIND: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("kind")
+const END_HOUR: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("end_hour")
+const END_PROVINCE: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("province")
+const END_UNKNOWN: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("countries_unknown")
+const END_RESULT_READ: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("result_read")
+const END_WINNERS: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("winners")
+const END_RESULT_UNKNOWN: facts.kit.Field = facts.kit.LAND_BATTLE_ENDS.field("result_unknown")
+// By side, the attackers first.
+const END_PEAKS: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("peak_attackers"), facts.kit.LAND_BATTLE_ENDS.field("peak_defenders")]
+const END_MEN: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("attacker_manpower"), facts.kit.LAND_BATTLE_ENDS.field("defender_manpower")]
+const END_SIDES: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("attackers"), facts.kit.LAND_BATTLE_ENDS.field("defenders")]
+const END_FINAL_MEN: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("attacker_terminal"), facts.kit.LAND_BATTLE_ENDS.field("defender_terminal")]
+const END_RESULT_SIDES: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("result_attackers"), facts.kit.LAND_BATTLE_ENDS.field("result_defenders")]
+const END_EQUIPMENT: [facts.kit.Field; 2] = [facts.kit.LAND_BATTLE_ENDS.field("attacker_terminal_equipment"), facts.kit.LAND_BATTLE_ENDS.field("defender_terminal_equipment")]
+const COMBAT_MEMBERS: [facts.kit.Field; 2] = [COMBAT_ATTACKERS, COMBAT_DEFENDERS]
+const SIDE_COUNTRIES: [[facts.kit.Field; 2]; 2] = [[ATTACKER_PRIMARY, ATTACKER_SECONDARY], [DEFENDER_PRIMARY, DEFENDER_SECONDARY]]
+const PROGRESS_MEN: [facts.kit.Field; 2] = [facts.kit.LAND_COMBAT_PROGRESS.field("attacker_manpower_loss"), facts.kit.LAND_COMBAT_PROGRESS.field("defender_manpower_loss")]
+const PROGRESS_EQUIPMENT: [facts.kit.Field; 2] = [facts.kit.LAND_COMBAT_PROGRESS.field("attacker_equipment_losses"), facts.kit.LAND_COMBAT_PROGRESS.field("defender_equipment_losses")]
+const BUILD_COST: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[9]")
+const EDGE_KIND: facts.kit.Field = facts.kit.LAND_COMBAT_EDGES.field("kind")
+const EDGE_DIVISION: facts.kit.Field = facts.kit.LAND_COMBAT_EDGES.field("division")
+const EDGE_SIDE: facts.kit.Field = facts.kit.LAND_COMBAT_EDGES.field("side")
+const EDGE_WITHHELD: facts.kit.Field = facts.kit.LAND_COMBAT_EDGES.field("withheld")
+/// What battles and their courses read alike.
+fn battle_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.place_name_reads(), [BATTLE_START, BATTLE_PEAKS[0], BATTLE_PEAKS[1], END_KIND, END_HOUR, END_PROVINCE, END_UNKNOWN, END_RESULT_READ, END_WINNERS, END_RESULT_UNKNOWN], both_of([
+        END_PEAKS, END_MEN, END_SIDES, END_FINAL_MEN, END_RESULT_SIDES, END_EQUIPMENT, COMBAT_MEMBERS, SIDE_COUNTRIES[0], SIDE_COUNTRIES[1], PROGRESS_MEN, PROGRESS_EQUIPMENT
+    ]), [COMBAT_PROVINCE, BUILD_COST, EDGE_KIND, EDGE_DIVISION, EDGE_SIDE, EDGE_WITHHELD, DIVISION_ROSTER, DIVISION_LENDER]])
+}
+priv fn both_of(pairs: [[facts.kit.Field; 2]]) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for pair in pairs { fields.push(pair[0]); fields.push(pair[1]) }
+    fields
+}
+/// The kind of an end whose hour the game did not say.
+const END_NOT_KNOWN: i64 = 3
+
+// Which battles are on, which ended and which are gone, from hour to hour.
+
+/// The combat, whether the battle is known by its result alone, and the hour in which it began, in a key of `LandBattleEnds`.
+fn end_key(key: record.file.Key) -> (u64, bool, i32) { ((key.high << 31) | (key.low >> 33), (key.low >> 32) & 1 == 1, key.low.to_u32().to_i32()) }
+@derive(Copy)
+struct LiveBattle { combat: u64, start: i32, row: u32 }
+@derive(Copy)
+struct BattleEnd { combat: u64, start: i32, is_result: bool, row: u32 }
+/// `live` and `ends` by combat. `gone`: battles that are on no more and of which no end is told. `results_gone`: results that the recorder
+/// has taken away.
+struct BattlesNow { live: Vec<LiveBattle>, ends: Vec<BattleEnd>, gone: Vec<(u64, i32)>, results_gone: Vec<(u64, i32)> }
+/// `ended`: battles whose end was told. `results`: results that stand in the table.
+struct BattleWatch { live: Vec<(u64, i32)>, ended: Set<(u64, i32)>, results: Set<(u64, i32)>, is_stale: bool }
+fn BattleWatch.nothing() -> BattleWatch { BattleWatch { live: [], ended: Set.new(), results: Set.new(), is_stale: true } }
+/// Goes on to an hour in which battles and ends can be told.
+fn BattleWatch.go_on(mut watch: BattleWatch, past: facts.sweep.Past) -> BattlesNow {
+    let battles: view facts.kit.TableAt = past.at(facts.kit.LAND_BATTLES)
+    let ends: view facts.kit.TableAt = past.at(facts.kit.LAND_BATTLE_ENDS)
+    let now = BattlesNow { live: [], ends: [], gone: [], results_gone: [] }
+    let is_all = watch.is_stale || past.whole || past.moves(facts.kit.LAND_BATTLE_ENDS).stood
+    watch.is_stale = false
+    let there: Set<(u64, i32)> = Set.new()
+    for row in if is_all { ends.rows() } else { past.touched(facts.kit.LAND_BATTLE_ENDS).to_vec() } {
+        let (combat, is_result, start) = end_key(ends.key(row))
+        if is_result { let _ = there.insert((combat, start)) }
+        let is_new = if is_result { watch.results.insert((combat, start)) } else { !watch.ended.contains((combat, start)) }
+        if is_new { now.ends.push(BattleEnd { combat, start, is_result, row }) }
+    }
+    if is_all { watch.results.for_each { key => if !there.contains(key) { now.results_gone.push(key) } } } else {
+        for row in past.died(facts.kit.LAND_BATTLE_ENDS) {
+            let (combat, is_result, start) = end_key(ends.key(row))
+            if is_result && watch.results.contains((combat, start)) { now.results_gone.push((combat, start)) }
+        }
+    }
+    for key in now.results_gone { let _ = watch.results.remove(key) }
+    now.ends.sort_by { a, b => a.combat.cmp(b.combat).then(a.is_result.cmp(b.is_result)).then(a.start.cmp(b.start)) }
+    let ending: Set<(u64, i32)> = Set.new()
+    for end in now.ends { if !end.is_result { let _ = ending.insert((end.combat, end.start)) } }
+
+    let standing: Set<(u64, i32)> = Set.new()
+    let live: Vec<(u64, i32)> = []
+    for row in battles.rows() {
+        let key = (battles.key(row).low, battles.small_number(BATTLE_START, row) ?? past.hour)
+        let _ = standing.insert(key)
+        live.push(key)
+        if !ending.contains(key) && !watch.ended.contains(key) { now.live.push(LiveBattle { combat: key.0, start: key.1, row }) }
+    }
+    for key in watch.live { if !standing.contains(key) && !ending.contains(key) { now.gone.push(key) } }
+    watch.live = move live
+    ending.for_each { key => let _ = watch.ended.insert(key) }
+    now
+}
+
+// Who was in a battle that nobody saw, from the notes on who opened a combat and who left it.
+
+@derive(Copy, Eq)
+enum RosterCount { MostAtOnce(u32), AtStart(u32), StartUnseen }
+struct Roster { opened: bool, opening_whole: bool, withheld: bool, replaced: Option<i32>, start: [Vec<u64>; 2], exited: [Vec<u64>; 2], countries: [Vec<u32>; 2], unknown: [bool; 2] }
+priv fn Roster.nothing() -> Roster { Roster { opened: false, opening_whole: false, withheld: false, replaced: .None, start: [[], []], exited: [[], []], countries: [[], []], unknown: [false, false] } }
+/// How many divisions a side had: the most at once when everybody who left had been there from the start.
+fn Roster.count(roster: Roster, side: u64) -> RosterCount {
+    if !roster.opened || !roster.opening_whole { return .StartUnseen }
+    let count = roster.start[side].len().to_u32()
+    if !roster.withheld && roster.exited[side] == roster.start[side] { .MostAtOnce(count) } else { .AtStart(count) }
+}
+struct Rosters { of: Map<u64, Roster> }
+fn Rosters.nothing() -> Rosters { Rosters { of: Map.new() } }
+fn Rosters.clear(mut rosters: Rosters) { rosters.of = Map.new() }
+fn Rosters.drop(mut rosters: Rosters, combat: u64) { let _ = rosters.of.remove(combat) }
+/// The roster of a combat that is over, unless another one took its number in this hour.
+fn Rosters.ended(mut rosters: Rosters, combat: u64, hour: i32) -> Option<Roster> {
+    let .Some(own) = rosters.of.get_cloned(combat) else { return .None }
+    if own.replaced == .Some(hour) { return .None }
+    let _ = rosters.of.remove(combat)
+    .Some(own)
+}
+priv const EDGE_OPENED: i64 = 0
+priv const EDGE_EXITED: i64 = 1
+priv const COMBAT_UNREADABLE: i64 = 1
+/// The division could not be read, or it was on neither side.
+priv const EDGE_ROW_WITHHELD: i64 = 6
+fn Rosters.follow(mut rosters: Rosters, past: facts.sweep.Past) {
+    let edges: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBAT_EDGES)
+    if !edges.complete() { rosters.clear(); return }
+    let rows: Vec<u32> = if past.whole { edges.rows() } else { past.touched(facts.kit.LAND_COMBAT_EDGES).to_vec() }
+    if rows.is_empty() { return }
+    rows.sort_by { a, b => edges.key(a).cmp(edges.key(b)) }
+    if rows.any({ row => (edges.number(EDGE_WITHHELD, row) ?? 0) & COMBAT_UNREADABLE != 0 }) { rosters.clear(); return }
+    for row in rows {
+        let combat = edges.key(row).high
+        let kind = edges.number(EDGE_KIND, row) ?? -1
+        let known = rosters.of.get_cloned(combat)
+        if kind != EDGE_OPENED && kind != EDGE_EXITED {
+            if known is .Some(held) { rosters.of.insert(combat, Roster { withheld: true, ..held }) }
+            continue
+        }
+        let own = known ?? Roster.nothing()
+        let opening = kind == EDGE_OPENED
+        if opening && (!own.exited[0].is_empty() || !own.exited[1].is_empty()) { own = Roster { replaced: .Some(past.hour), ..Roster.nothing() } }
+        if opening && !own.opened {
+            own.opened = true
+            own.opening_whole = true
+        }
+        let withheld = if edges.number(EDGE_WITHHELD, row) is .Some(bits) { bits & EDGE_ROW_WITHHELD != 0 } else { true }
+        let side = edges.number(EDGE_SIDE, row) ?? -1
+        let has_side = side == 0 || side == 1
+        let division = edges.number(EDGE_DIVISION, row)
+        if has_side && !withheld && division is .Some(number) && number >= 0 {
+            let at = side.to_u64()
+            if opening { put_sorted(mut own.start[at], number.to_u64()) } else { put_sorted(mut own.exited[at], number.to_u64()) }
+            if division_link(past.tables, number.to_u64()) is .Some(slot) { put_sorted(mut own.countries[at], slot) } else { own.unknown[at] = true }
+        } else if !(opening && !has_side && division is .None && !withheld) {
+            own.withheld = true
+            if opening { own.opening_whole = false }
+        }
+        rosters.of.insert(combat, own)
+    }
+}
+priv fn put_sorted<T: std.Copy + std.Ord>(mut list: Vec<T>, item: T) {
+    let at = list.view_of().partition_point({ held => held < item })
+    if at < list.len() && !(item < list[at]) { return }
+    list.insert(at, item.clone()) catch { _ => assert false }
+}
+/// The slot that the link of a division's country names.
+priv fn division_link(tables: facts.kit.Tables, division: u64) -> Option<u32> {
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    if !divisions.complete() { return .None }
+    let .Some(row) = divisions.find(0, division) else { return .None }
+    let slot = linked_slot(tables, division_owner(divisions, row))
+    if slot == .Some(std.u32.MAX) { .None } else { slot }
+}
+
+// What is known of a battle.
+
+/// The countries of a side by their slots, in the order in which they were met. `partly`: some of them are not known.
+@derive(Eq)
+struct SideSlots { slots: Vec<u32>, partly: bool }
+priv fn SideSlots.add(mut side: SideSlots, slot: Option<u32>) {
+    if slot is .Some(own) && own != std.u32.MAX { if !side.slots.contains(own) { side.slots.push(own) } } else { side.partly = true }
+}
+/// The sides of a combat as it goes on. Both are not known where the table does not tell of it.
+fn sides_now(tables: facts.kit.Tables, combat: u64) -> [SideSlots; 2] {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_SIDES)
+    let out: [SideSlots; 2] = [SideSlots { slots: [], partly: true }, SideSlots { slots: [], partly: true }]
+    if !table.complete() { return out }
+    let .Some(row) = table.find(0, combat) else { return out }
+    for side in 0..2u64 {
+        out[side].partly = false
+        for field in SIDE_COUNTRIES[side] { for country in small_numbers(table, field, row) { out[side].add(linked_slot(tables, country)) } }
+    }
+    out
+}
+priv fn listed_slots(ends: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> SideSlots {
+    let side = SideSlots { slots: [], partly: false }
+    for slot in small_numbers(ends, field, row) { side.add(.Some(slot)) }
+    side
+}
+/// Whether the game told a result.
+fn is_resulted(ends: facts.kit.TableAt, end: BattleEnd) -> bool { end.is_result || ends.number(END_RESULT_READ, end.row) == .Some(1) }
+/// The sides of a battle that ended. Those of the result count where it names any.
+fn sides_ended(ends: facts.kit.TableAt, end: BattleEnd) -> [SideSlots; 2] {
+    let out: [SideSlots; 2] = [listed_slots(ends, END_SIDES[0], end.row), listed_slots(ends, END_SIDES[1], end.row)]
+    let unknown = ends.number(END_UNKNOWN, end.row) ?? 0
+    let result_unknown = ends.number(END_RESULT_UNKNOWN, end.row) ?? 0
+    for side in 0..2u64 {
+        let bit: i64 = if side == 0 { 1 } else { 2 }
+        if unknown & bit != 0 { out[side].partly = true }
+        if !is_resulted(ends, end) { continue }
+        let told = listed_slots(ends, END_RESULT_SIDES[side], end.row)
+        let partly = told.partly || result_unknown & bit != 0
+        if !told.slots.is_empty() || out[side].slots.is_empty() { out[side].slots = told.slots.clone() }
+        out[side].partly = partly
+    }
+    out
+}
+/// Adds the countries that a roster names.
+fn SideSlots.join(mut side: SideSlots, roster: Roster, at: u64) {
+    if roster.countries[at].is_empty() { return }
+    for country in roster.countries[at] { if !side.slots.contains(country) { side.slots.push(country) } }
+    side.partly = roster.unknown[at]
+}
+
+/// The factory work in lost equipment, or nothing where a price is not known.
+fn work_lost(tables: facts.kit.Tables, table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<i64> {
+    let .Some(pool) = lost_equipment(table, field, row) else { return .None }
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    let total: i64 = 0
+    if !pool.is_empty() && !stats.complete() { return .None }
+    for item in pool {
+        if item.amount_raw == 0 { continue }
+        let .Some(price) = design_price(stats, item.variant) else { return .None }
+        let .Some(work) = game.model.land_battle.design_ic_fixed5(item.amount_raw, price) else { return .None }
+        let sum = try total.checked_add(work)
+        let .Ok(more) = sum else { return .None }
+        total = more
+    }
+    .Some(total)
+}
+fn design_price(stats: facts.kit.TableAt, variant: u64) -> Option<i64> { if stats.find(0, variant) is .Some(row) { stats.number(BUILD_COST, row) } else { .None } }
+fn lost_equipment(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<record.tables.base.LandEquipmentLoss>> {
+    let read: Option<Result<Vec<record.tables.base.LandEquipmentLoss>, record.Invalid>> = nested(table, field, row)
+    match move read { .Some(.Ok(pool)) => .Some(pool), _ => .None }
+}
+/// How many different divisions a side has.
+fn members_of(combats: facts.kit.TableAt, row: u32, side: u64) -> Option<Vec<u64>> {
+    let .Some(bytes) = combats.bytes(COMBAT_MEMBERS[side], row) else { return .None }
+    let .Some(all) = long_list(bytes) else { return .None }
+    all.sort()
+    all.dedup()
+    .Some(all)
+}
+
+// How a battle stands, by numbers in a finding.
+const RESULT_ONGOING: u8 = 0
+const RESULT_ATTACKER: u8 = 1
+const RESULT_DEFENDER: u8 = 2
+const RESULT_UNTOLD: u8 = 3
+const RESULT_VANISHED: u8 = 4
+fn result_of(ends: facts.kit.TableAt, end: BattleEnd) -> u8 {
+    let winners = ends.number(END_WINNERS, end.row) ?? 0
+    if is_resulted(ends, end) && (winners == 1 || winners == 2) { winners.to_u8() } else { RESULT_UNTOLD }
+}
+// How many divisions a side had, or why that is not known.
+const COUNT_KNOWN: u8 = 0
+const COUNT_UNREAD: u8 = 1
+const COUNT_BETWEEN: u8 = 2
+const COUNT_UNSEEN: u8 = 3
+
+/// A side of a battle from an hour on. `slots`: a number of the texts, which hold `4,17`, or 0 where nobody is known. `men_so_far`: more
+/// may have been lost than is counted.
+@derive(Copy, Eq, record.rows.Value)
+pub struct BattleSide { pub slots: u32, pub partly: bool, pub men: Option<i64>, pub men_so_far: bool, pub work: Option<i64>, pub divisions: u32, pub counted: u8 }
+/// `place`: what the name of the place follows from, a number of the texts. `only_place`: nothing else is another than before.
+@derive(Copy, Eq, record.rows.Value)
+pub struct BattleSaid { pub place: u32, pub attacker: BattleSide, pub defender: BattleSide, pub work_so_far: bool, pub result: u8, pub at_start: bool, pub only_place: bool }
+/// `closed`: the hour in which its end was told, and for a result that stands alone `there_until` the last hour in which it stood in the
+/// table; the largest number for neither.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundBattle { pub combat: u64, pub start: i32, pub result_hour: Option<i32>, pub closed: i32, pub there_until: i32, pub said: BattleSaid }
+
+/// What a run knows of the hours of a battle. `spans`: from place to place in `LandBattles.spans`. `tag`, `untold`: numbers of the texts.
+@derive(Copy, Eq, record.rows.Value)
+pub struct LinkSaid { pub end: Option<i32>, pub end_seen: bool, pub province: Option<u32>, pub slot: Option<u32>, pub tag: u32, pub untold: u32, pub first_span: u32, pub last_span: u32, pub open_from: Option<i32> }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLink { pub combat: u64, pub start: i32, pub result_hour: Option<i32>, pub said: LinkSaid }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpan { pub first: i32, pub last: i32 }
+
+/// `changes`, `link_changes`: one for each of the `amended` of their log.
+@derive(Eq, record.rows.Value)
+pub struct LandBattles {
+    pub log: facts.kit.LogRows
+    pub battles: Vec<FoundBattle>
+    pub changes: Vec<BattleSaid>
+    pub link_log: facts.kit.LogRows
+    pub links: Vec<FoundLink>
+    pub link_changes: Vec<LinkSaid>
+    pub spans: Vec<FoundSpan>
+    pub texts: Vec<Vec<u8>>
+}
+impl facts.sweep.Lasting for LandBattles {
+    fn name() -> str { "land-battles" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: LandBattles, first: i32, through: i32) -> bool {
+        let (texts, spans) = (found.texts.len(), found.spans.len())
+        facts.sweep.is_sound_log(found.log, found.battles.len(), first, through) && facts.sweep.is_sound_log(found.link_log, found.links.len(), first, through)
+            && found.changes.len() == found.log.amended.len() && found.link_changes.len() == found.link_log.amended.len()
+            && found.battles.all({ own => own.said.is_sound(texts) }) && found.changes.all({ said => said.is_sound(texts) })
+            && found.links.all({ own => own.said.is_sound(texts, spans) }) && found.link_changes.all({ said => said.is_sound(texts, spans) })
+    }
+    fn memory(found: LandBattles) -> u64 {
+        facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.battles) + facts.sweep.list_bytes(found.changes) + facts.sweep.log_bytes(found.link_log) + facts.sweep.list_bytes(found.links)
+            + facts.sweep.list_bytes(found.link_changes) + facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.texts)
+    }
+}
+priv fn BattleSaid.is_sound(said: BattleSaid, texts: u64) -> bool { is_kept(said.place, texts) && is_kept(said.attacker.slots, texts) && is_kept(said.defender.slots, texts) && said.result <= RESULT_VANISHED }
+priv fn LinkSaid.is_sound(said: LinkSaid, texts: u64, spans: u64) -> bool { is_kept(said.tag, texts) && is_kept(said.untold, texts) && said.first_span <= said.last_span && said.last_span.to_u64() <= spans }
+
+// The sweep.
+
+@derive(Copy)
+priv struct OpenBattle { row: u32, said: BattleSaid }
+priv struct OpenLink { row: Option<u32>, id: u64, province: Option<u32>, slot: Option<u32>, tag: u32, untold: u32, spans: Vec<game.model.battle_link.HourSpan>, open_from: Option<i32>, end: Option<i32>, end_seen: bool, said: Option<LinkSaid> }
+priv fn OpenLink.new(id: u64) -> OpenLink { OpenLink { row: .None, id, province: .None, slot: .None, tag: 0, untold: 0, spans: [], open_from: .None, end: .None, end_seen: false, said: .None } }
+priv fn OpenLink.close(mut link: OpenLink, last: Option<i32>) {
+    let from = link.open_from
+    link.open_from = .None
+    if from is .Some(first) && last is .Some(end) && first <= end {
+        link.spans.push(game.model.battle_link.HourSpan { first, last: end })
+        link.spans = game.model.battle_link.merge_spans(link.spans)
+    }
+}
+
+pub struct BattleSweep {
+    run: u32
+    seating: Seating
+    texts: TextBook
+    book: facts.sweep.LogBook
+    link_book: facts.sweep.LogBook
+    found: LandBattles
+    watch: BattleWatch
+    rosters: Rosters
+    open: Map<(u64, i32), OpenBattle>
+    /// By combat and start the rows of results that stand alone.
+    results: Map<(u64, i32), u32>
+    link_watch: BattleWatch
+    links: Map<(u64, i32), OpenLink>
+    next_link: u64
+    /// Whether battles could be told in the hour before.
+    was_lit: bool
+}
+/// `run`: its number in the recording.
+pub fn BattleSweep.new(run: u32) -> BattleSweep {
+    let nothing = LandBattles { log: facts.kit.LogRows.nothing(), battles: [], changes: [], link_log: facts.kit.LogRows.nothing(), links: [], link_changes: [], spans: [], texts: [] }
+    BattleSweep {
+        run, seating: Seating.nothing(), texts: TextBook.nothing(), book: facts.sweep.LogBook.new(), link_book: facts.sweep.LogBook.new(), found: nothing, watch: BattleWatch.nothing(), rosters: Rosters.nothing(), open: Map.new()
+        results: Map.new(), link_watch: BattleWatch.nothing(), links: Map.new(), next_link: 0, was_lit: false
+    }
+}
+pub fn BattleSweep.found(move sweep: BattleSweep) -> LandBattles {
+    let BattleSweep { found, texts, .. } = move sweep
+    found.texts = texts.list.clone()
+    found
+}
+impl facts.sweep.Sweep for BattleSweep {
+    fn reads(_sweep: BattleSweep) -> Vec<facts.kit.Field> { battle_reads() }
+    fn hour(mut sweep: BattleSweep, mut past: facts.sweep.Past) {
+        sweep.seating.follow(past)
+        let dark: Option<str> = .None
+        for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_BATTLE_ENDS] { if dark is .None && !past.at(table).complete() { dark = .Some(past.at(table).refusal().why) } }
+        sweep.link_book.tell(past.hour, dark)
+        if dark is .Some(_) { sweep.darken_links(past.hour) } else { sweep.follow_links(past) }
+        if sweep.seating.refused() is .Some(why) { dark = .Some(why) }
+        sweep.book.tell(past.hour, dark)
+        if dark is .Some(_) {
+            sweep.watch.is_stale = true
+            sweep.rosters.clear()
+        } else { sweep.follow_log(past) }
+    }
+    fn wake(_sweep: BattleSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: BattleSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: BattleSweep, through: i32) {
+        let (log, order) = sweep.book.finish(through)
+        sweep.found.changes = [sweep.found.changes[at.to_u64()] for at in order]
+        sweep.found.log = move log
+        let (link_log, link_order) = sweep.link_book.finish(through)
+        sweep.found.link_changes = [sweep.found.link_changes[at.to_u64()] for at in link_order]
+        sweep.found.link_log = move link_log
+    }
+}
+
+// The log.
+
+priv fn BattleSweep.side(mut sweep: BattleSweep, slots: SideSlots) -> BattleSide {
+    let text: u32 = if slots.slots.is_empty() { 0 } else { sweep.texts.keep_text(std.text.join(["$slot" for slot in slots.slots], ",")) }
+    // Where nobody is known it says nothing that somebody is missing, so it is no change either.
+    BattleSide { slots: text, partly: slots.partly && text != 0, men: .None, men_so_far: true, work: .None, divisions: 0, counted: COUNT_UNREAD }
+}
+/// A side that is not read keeps those who were read before.
+fn BattleSide.after(side: BattleSide, before: BattleSide) -> BattleSide { if side.slots == 0 && before.slots != 0 { BattleSide { slots: before.slots, partly: before.partly, ..side } } else { side } }
+priv fn BattleSweep.follow_log(mut sweep: BattleSweep, past: facts.sweep.Past) {
+    let anew = sweep.watch.is_stale || past.whole
+    let now = sweep.watch.go_on(past)
+    sweep.rosters.follow(past)
+    // Whoever is on needs no roster: his sides stand in the tables.
+    for battle in past.at(facts.kit.LAND_BATTLES).rows() { sweep.rosters.drop(past.at(facts.kit.LAND_BATTLES).key(battle).low) }
+    for key in now.results_gone { if sweep.results.get_cloned(key) is .Some(row) { sweep.found.battles[row.to_u64()].there_until = past.hour - 1; let _ = sweep.results.remove(key) } }
+
+    let places = [facts.kit.PROVINCES, facts.kit.PROVINCE_NAMES, facts.kit.STATES, facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS].any({ table => past.moved(table) || past.moves(table).stood })
+    let all = anew || [facts.kit.COUNTRY_LINKS, facts.kit.VARIANT_STATS].any({ table => past.moved(table) || past.moves(table).stood })
+    let touched: Set<u64> = Set.new()
+    for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_COMBATS, facts.kit.LAND_COMBAT_SIDES, facts.kit.LAND_COMBAT_PROGRESS] {
+        if past.moves(table).stood { all = true }
+        for row in past.moves(table).all() { let _ = touched.insert(past.at(table).key(row).low) }
+    }
+    for battle in now.live {
+        let held = sweep.open.get_cloned((battle.combat, battle.start))
+        if !all && !places && held is .Some(_) && !touched.contains(battle.combat) { continue }
+        let said = if held is .Some(before) && !all && !touched.contains(battle.combat) { BattleSaid { place: sweep.live_place(past.tables, battle.combat), ..before.said } } else { sweep.said_live(past.tables, battle) }
+        let result_hour: Option<i32> = .None
+        if held is .Some(before) { sweep.change(before, said, (battle.combat, battle.start), past.hour) } else { sweep.begin(FoundBattle { combat: battle.combat, start: battle.start, result_hour, closed: std.i32.MAX, there_until: std.i32.MAX, said }, past.hour) }
+    }
+    for end in now.ends {
+        // A combat of this number may have ended twice in the hour.
+        let roster: Option<Roster> = if end.is_result { sweep.rosters.ended(end.combat, past.hour) } else { .None }
+        if !end.is_result && !now.ends.any({ other => other.is_result && other.combat == end.combat }) { sweep.rosters.drop(end.combat) }
+        let said = sweep.said_ended(past.tables, end, roster)
+        let key = (end.combat, end.start)
+        if !end.is_result && sweep.open.get_cloned(key) is .Some(before) {
+            sweep.change(before, said, key, past.hour)
+            sweep.found.battles[before.row.to_u64()].closed = past.hour
+            let _ = sweep.open.remove(key)
+            continue
+        }
+        let row = sweep.found.battles.len().to_u32()
+        sweep.begin(FoundBattle { combat: end.combat, start: end.start, result_hour: if end.is_result { .Some(past.hour) } else { .None }, closed: past.hour, there_until: std.i32.MAX, said }, past.hour)
+        if end.is_result { sweep.results.insert(key, row) }
+    }
+    for key in now.gone { if sweep.open.get_cloned(key) is .Some(before) { sweep.change(before, BattleSaid { result: RESULT_VANISHED, ..before.said }, key, past.hour) } }
+}
+priv fn BattleSweep.begin(mut sweep: BattleSweep, battle: FoundBattle, hour: i32) {
+    let row = sweep.book.born(hour, sweep.found.battles.len())
+    let slots: Vec<u32> = []
+    for side in [battle.said.attacker, battle.said.defender] { for slot in slots_in(kept_text(sweep.texts.list, side.slots)) { slots.push(slot) } }
+    for slot in slots { sweep.book.choose(row, BATTLES_COUNTRY, slot.to_u64(), hour) }
+    if battle.closed == std.i32.MAX { sweep.open.insert((battle.combat, battle.start), OpenBattle { row, said: battle.said }) }
+    sweep.found.battles.push(battle)
+}
+/// Slots out of a text of this finding.
+fn slots_in(text: str) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    if text.is_empty() { return slots }
+    for part in text.split(",") {
+        let slot: Option<u32> = try std.num.parse_u32(part)
+        if slot is .Some(own) { slots.push(own) }
+    }
+    slots
+}
+priv fn BattleSweep.change(mut sweep: BattleSweep, before: OpenBattle, said: BattleSaid, key: (u64, i32), hour: i32) {
+    let own = BattleSaid { attacker: said.attacker.after(before.said.attacker), defender: said.defender.after(before.said.defender), only_place: false, ..said }
+    let was = BattleSaid { only_place: false, ..before.said }
+    if own == was { return }
+    let now = BattleSaid { only_place: own == (BattleSaid { place: own.place, ..was }), ..own }
+    sweep.found.changes.push(now)
+    sweep.book.amend(sweep.run, before.row, hour)
+    sweep.open.insert(key, OpenBattle { row: before.row, said: now })
+}
+priv fn BattleSweep.live_place(mut sweep: BattleSweep, tables: facts.kit.Tables, combat: u64) -> u32 {
+    let combats: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBATS)
+    if !combats.complete() { return 0 }
+    let .Some(row) = combats.find(0, combat) else { return 0 }
+    sweep.texts.keep_place(tables, sweep.seating.desk, whole_number(combats, COMBAT_PROVINCE, row) ?? 0)
+}
+priv fn BattleSweep.said_live(mut sweep: BattleSweep, tables: facts.kit.Tables, battle: LiveBattle) -> BattleSaid {
+    let combats: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBATS)
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.LAND_BATTLES)
+    let progress: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_PROGRESS)
+    let combat_row: Option<u32> = if combats.complete() { combats.find(0, battle.combat) } else { .None }
+    let progress_row: Option<u32> = if progress.complete() { progress.find(0, battle.combat) } else { .None }
+    let slots = sides_now(tables, battle.combat)
+    let sides: [BattleSide; 2] = [sweep.side(slots[0]), sweep.side(slots[1])]
+    for side in 0..2u64 {
+        let members: Option<Vec<u64>> = if combat_row is .Some(row) { members_of(combats, row, side) } else { .None }
+        let count: Option<u32> = if members is .Some(own) { .Some(own.len().to_u32()) } else { whole_number(battles, BATTLE_PEAKS[side], battle.row) }
+        if count is .Some(divisions) {
+            sides[side].divisions = divisions
+            sides[side].counted = COUNT_KNOWN
+        }
+        if progress_row is .Some(row) {
+            sides[side].men = progress.number(PROGRESS_MEN[side], row)
+            sides[side].work = work_lost(tables, progress, PROGRESS_EQUIPMENT[side], row)
+        }
+    }
+    let place = sweep.live_place(tables, battle.combat)
+    BattleSaid { place, attacker: sides[0], defender: sides[1], work_so_far: true, result: RESULT_ONGOING, at_start: false, only_place: false }
+}
+priv fn BattleSweep.said_ended(mut sweep: BattleSweep, tables: facts.kit.Tables, end: BattleEnd, roster: Option<Roster>) -> BattleSaid {
+    let ends: view facts.kit.TableAt = tables.at(facts.kit.LAND_BATTLE_ENDS)
+    let slots = sides_ended(ends, end)
+    if roster is .Some(own) { for side in 0..2u64 { slots[side].join(own, side) } }
+    let sides: [BattleSide; 2] = [sweep.side(slots[0]), sweep.side(slots[1])]
+    let at_start = false
+    for side in 0..2u64 {
+        let final_men = ends.number(END_FINAL_MEN[side], end.row)
+        sides[side].men = if final_men is .Some(_) { final_men } else { ends.number(END_MEN[side], end.row) }
+        sides[side].men_so_far = final_men is .None
+        sides[side].work = work_lost(tables, ends, END_EQUIPMENT[side], end.row)
+        if whole_number(ends, END_PEAKS[side], end.row) is .Some(peak) {
+            sides[side].divisions = peak
+            sides[side].counted = COUNT_KNOWN
+            continue
+        }
+        if !end.is_result { continue }
+        sides[side].counted = COUNT_BETWEEN
+        if roster is .Some(own) {
+            match own.count(side) {
+                .MostAtOnce(count) => { sides[side].divisions = count; sides[side].counted = COUNT_KNOWN }
+                .AtStart(count) => { sides[side].divisions = count; sides[side].counted = COUNT_KNOWN; at_start = true }
+                .StartUnseen => sides[side].counted = COUNT_UNSEEN
+            }
+        }
+    }
+    let place = sweep.texts.keep_place(tables, sweep.seating.desk, whole_number(ends, END_PROVINCE, end.row) ?? 0)
+    BattleSaid { place, attacker: sides[0], defender: sides[1], work_so_far: false, result: result_of(ends, end), at_start, only_place: false }
+}
+
+// The links.
+
+priv fn BattleSweep.darken_links(mut sweep: BattleSweep, hour: i32) {
+    let last: Option<i32> = if sweep.was_lit { .Some(hour - 1) } else { .None }
+    sweep.was_lit = false
+    sweep.link_watch.is_stale = true
+    let open: Vec<(u64, i32)> = []
+    sweep.links.for_each { key, link => if link.open_from is .Some(_) { open.push(key) } }
+    for key in open { if sweep.links.get_cloned(key) is .Some(link) { let own = link; own.close(last); sweep.links.insert(key, own) } }
+}
+priv const SEVERAL_LEADERS: str = "More than one country held the attacker's place at this hour, so which one attacked is not known"
+priv fn BattleSweep.follow_links(mut sweep: BattleSweep, past: facts.sweep.Past) {
+    let now = sweep.link_watch.go_on(past)
+    // The sweep is not called for hours in which nothing moved.
+    let before: Option<i32> = if sweep.was_lit { .Some(past.hour - 1) } else { .None }
+    let combats: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBATS)
+    let moved = past.whole || past.moves(facts.kit.LAND_COMBATS).stood || before is .None
+    let touched: Set<u64> = Set.new()
+    for row in past.moves(facts.kit.LAND_COMBATS).all() { let _ = touched.insert(combats.key(row).low) }
+    // What is published in an hour goes by the keys of the battles.
+    let told: Vec<(u64, i32, Option<i32>, OpenLink)> = []
+    for battle in now.live {
+        let key = (battle.combat, battle.start)
+        let held = sweep.links.get_cloned(key)
+        // Only a battle of which something is still unknown, or whose combat moved, can be another one now.
+        if !moved && !touched.contains(battle.combat) && held is .Some(own) && own.tag != 0 && own.province is .Some(_) { continue }
+        let link = held ?? sweep.new_link()
+        let row: Option<u32> = if combats.complete() { combats.find(0, battle.combat) } else { .None }
+        if row is .Some(at) {
+            if link.open_from is .None { link.open_from = .Some(past.hour) }
+            if link.province is .None { link.province = some_province(whole_number(combats, COMBAT_PROVINCE, at)) }
+        } else { link.close(before) }
+        if link.tag == 0 { sweep.look_for_leader(past.tables, battle.combat, mut link) }
+        told.push((battle.combat, battle.start, .None, link))
+    }
+    let ends: view facts.kit.TableAt = past.at(facts.kit.LAND_BATTLE_ENDS)
+    for end in now.ends {
+        let held: Option<OpenLink> = if end.is_result { .None } else { sweep.links.get_cloned((end.combat, end.start)) }
+        let link = held ?? sweep.new_link()
+        link.close(before)
+        link.end_seen = true
+        if ends.number(END_KIND, end.row) != .Some(END_NOT_KNOWN) { link.end = ends.small_number(END_HOUR, end.row) }
+        if link.province is .None { link.province = some_province(whole_number(ends, END_PROVINCE, end.row)) }
+        told.push((end.combat, end.start, if end.is_result { .Some(past.hour) } else { .None }, link))
+    }
+    for key in now.gone {
+        if sweep.links.get_cloned(key) is .Some(link) {
+            let own = link
+            own.close(before)
+            own.end_seen = true
+            told.push((key.0, key.1, .None, own))
+        }
+    }
+    sweep.was_lit = true
+    told.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    let ended: Set<(u64, i32)> = Set.new()
+    for end in now.ends { if !end.is_result { let _ = ended.insert((end.combat, end.start)) } }
+    for (combat, start, result_hour, link) in told { sweep.publish(combat, start, result_hour, link, result_hour is .Some(_) || ended.contains((combat, start)), past.hour) }
+}
+priv fn some_province(province: Option<u32>) -> Option<u32> { if province == .Some(0) { .None } else { province } }
+priv fn BattleSweep.new_link(mut sweep: BattleSweep) -> OpenLink {
+    let id = sweep.next_link
+    sweep.next_link += 1
+    OpenLink.new(id)
+}
+/// The country that attacks: the first of the attackers', by its link, and the tag that stands in its slot.
+priv fn BattleSweep.look_for_leader(mut sweep: BattleSweep, tables: facts.kit.Tables, combat: u64, mut link: OpenLink) {
+    if link.slot is .None {
+        let sides: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_SIDES)
+        let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+        let row: Option<u32> = if sides.complete() { sides.find(0, combat) } else { .None }
+        let countries: Vec<u32> = if row is .Some(at) { small_numbers(sides, ATTACKER_PRIMARY, at) } else { [] }
+        let slot: Option<u32> = if countries.is_empty() { .None } else { linked_slot(tables, countries[0]) }
+        if slot is .Some(own) && own != std.u32.MAX {
+            link.slot = .Some(own)
+            link.untold = 0
+        } else { link.untold = sweep.texts.keep_text(if !sides.complete() { sides.refusal().why } else if !countries.is_empty() && !links.complete() { links.refusal().why } else { game.model.battle_link.LEAD_ATTACKER_NOT_RECORDED }) }
+    }
+    let .Some(slot) = link.slot else { return }
+    if sweep.seating.refused() is .Some(why) { link.untold = sweep.texts.keep_text(why); return }
+    match sweep.seating.desk.holding().holder(slot) {
+        .One { tag, .. } if !tag.is_empty() => {
+            link.tag = sweep.texts.keep_text(tag)
+            link.untold = 0
+        }
+        .Many(_) => link.untold = sweep.texts.keep_text(SEVERAL_LEADERS)
+        _ => link.untold = sweep.texts.keep_text(game.model.battle_link.LEAD_TAG_NOT_RECORDED)
+    }
+}
+/// Writes down what is another than before. `closes`: nothing more is told of the battle in this run.
+priv fn BattleSweep.publish(mut sweep: BattleSweep, combat: u64, start: i32, result_hour: Option<i32>, link: OpenLink, closes: bool, hour: i32) {
+    let own = link.clone()
+    let same_spans = if own.said is .Some(before) { before.last_span - before.first_span == own.spans.len().to_u32() && (own.spans.is_empty() || sweep.found.spans[before.last_span.to_u64() - 1].last == own.spans[own.spans.len() - 1].last) } else { false }
+    let (first_span, last_span): (u32, u32) = (0, 0)
+    if same_spans { if own.said is .Some(before) { first_span = before.first_span; last_span = before.last_span } } else {
+        first_span = sweep.found.spans.len().to_u32()
+        for span in own.spans { sweep.found.spans.push(FoundSpan { first: span.first, last: span.last }) }
+        last_span = sweep.found.spans.len().to_u32()
+    }
+    let said = LinkSaid { end: own.end, end_seen: own.end_seen, province: own.province, slot: own.slot, tag: own.tag, untold: own.untold, first_span, last_span, open_from: own.open_from }
+    if own.said != .Some(said) {
+        if own.row is .Some(row) {
+            sweep.link_book.amend(sweep.run, row, hour)
+            sweep.found.link_changes.push(said)
+        } else {
+            let row = sweep.link_book.born(hour, own.id)
+            sweep.link_book.choose(row, BATTLE_COMBAT, combat, hour)
+            sweep.found.links.push(FoundLink { combat, start, result_hour, said })
+            own.row = .Some(row)
+        }
+        own.said = .Some(said)
+    }
+    if result_hour is .Some(_) { return }
+    if closes { let _ = sweep.links.remove((combat, start)) } else { sweep.links.insert((combat, start), own) }
+}

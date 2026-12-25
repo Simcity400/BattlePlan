@@ -1,0 +1,212 @@
+/// `politics.focus`: the national focus of each country, how far it is, and every focus that was completed, with the hour.
+///
+/// The recording has the list of completed focuses, not when each came into it. That, and how much a focus gains in a day, is what the
+/// finding tells (`focuses_found.blood`).
+namespace facts.politics
+
+/// What a row is. Its number stands in the column of roles.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FocusRole { Completed, Current, Continuous }
+
+pub const FOCUS_UNDATED: str = "The focus was already complete when the list was first read, or was completed while the list was not recorded"
+pub const FOCUS_NO_ROW: str = "No focus was recorded for this country"
+pub const FOCUS_INCOMPLETE: str = "The country's completed focus list was not recorded whole"
+pub const FOCUS_UNREAD: str = "This country's focus was not recorded at this hour"
+pub const FOCUS_NONE: str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus"
+pub const FOCUS_NO_DURATION: str = "The focus's duration was not recorded"
+pub const FOCUS_NO_GAIN: str = "Daily progress was not recorded"
+priv const FOCUS_UNPLACED: str = "Some countries' focuses could not be placed on a country at this hour"
+
+const FOCUS_RAW: facts.kit.Field = facts.kit.FOCUS.field("progress")
+priv const FOCUS_IS_PAUSED: facts.kit.Field = facts.kit.FOCUS.field("paused")
+const FOCUS_COUNT: facts.kit.Field = facts.kit.FOCUS.field("completed_count")
+const DONE_TOKEN: facts.kit.Field = facts.kit.COMPLETED_FOCUSES.field("token")
+priv const FOCUS_COLUMNS: [facts.kit.Field; 6] = [FOCUS_CURRENT, FOCUS_CONTINUOUS, FOCUS_RAW, FOCUS_IS_PAUSED, FOCUS_COUNT, DONE_TOKEN]
+pub fn focus_reads() -> Vec<facts.kit.Field> { with_countries(FOCUS_COLUMNS) }
+
+/// The word in a column that may say that there is none: nothing when that was not recorded, `.Some(.None)` when the game had none.
+fn focus_word(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Option<str>> {
+    let held: Option<Option<Vec<u8>>> = nested_at(table, field, row)
+    let own = held?
+    if own is .Some(bytes) && !bytes.is_empty() { .Some(.Some(std.text.from_utf8_lossy(bytes))) } else { .Some(.None) }
+}
+/// The focuses that a country completed, in their order, or nothing when they are not all there. `count`: how many the game has.
+fn completed_of(tables: facts.kit.Tables, country: u32, count: Option<i64>) -> Option<Vec<str>> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COMPLETED_FOCUSES)
+    let words: Vec<str> = []
+    for row in rows_of_country(table, country) {
+        let .Some(bytes) = table.bytes(DONE_TOKEN, row) else { continue }
+        if bytes.is_empty() || table.key(row).low.to_u32().to_u64() != words.len() { return .None }
+        words.push(std.text.from_utf8_lossy(bytes))
+    }
+    if count == .Some(words.len().to_i64()) { .Some(words) } else { .None }
+}
+
+pub fn focus_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    if !tables.at(facts.kit.FOCUS).complete() { return .Some(tables.at(facts.kit.FOCUS).stand.refused("National focuses are")) }
+    if tables.at(facts.kit.COMPLETED_FOCUSES).complete() { .None } else { .Some(tables.at(facts.kit.COMPLETED_FOCUSES).stand.refused("Completed national focuses are")) }
+}
+
+/// The figures: the role, days of progress, 1 when paused, the hour of completion, how many are completed, days that it takes, days that it
+/// gains a day. Days are hundred thousandths.
+pub const FOCUS_ROLE: u64 = 0
+pub const FOCUS_PROGRESS: u64 = 1
+pub const FOCUS_PAUSED: u64 = 2
+pub const FOCUS_COMPLETED: u64 = 3
+pub const FOCUS_LISTED: u64 = 4
+pub const FOCUS_DURATION: u64 = 5
+pub const FOCUS_GAIN: u64 = 6
+priv const FOCUS_DECIMALS: [u8; 7] = [0, 5, 0, 0, 0, 5, 5]
+/// The part of the key of a country's focus in progress. Those that it completed have their place in the list.
+priv const IN_PROGRESS: u64 = 0xffff_ffff
+/// The ids of a row: the focus's word, the country's tag, and the role. A row without a focus has the number 0 where none is in progress, and
+/// nothing where that was not recorded.
+priv const FOCUS_IDS: u64 = 3
+
+/// How long a focus takes is told by the game's files. For one country it reads that country's rows alone. A country has its completed
+/// focuses first, in the game's order, then the one in progress.
+///
+///     focus(tables, desk, at, found, entry, facts.kit.Which.countries([slot]))
+pub fn focus(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: FocusFound, entry: FocusEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if focus_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, FOCUS_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, FOCUS_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FOCUS)
+    let placing = Placing.at(tables)
+    for slot in desk.holding().slots() {
+        if !which.takes_country(slot) || !stands_in(desk.holding(), desk.vacant(), slot) { continue }
+        let ids = placing.ids_of(slot)
+        let .Some(own) = ids.find_index({ id => table.find(0, id.to_u64()) is .Some(_) }) else { continue }
+        let country = ids[own]
+        let row = table.find(0, country.to_u64()) ?? 0
+        let tag = tag_of(desk.holding(), slot)
+        let listed = completed_of(tables, country, table.number(FOCUS_COUNT, row))
+        if listed is .Some(words) { push_completed(slot, tag, words, entry.completed_at(found, country, at.hour), mut answer) }
+        let count: facts.kit.Figure = if listed is .Some(words) { .Known(words.len().to_i64()) } else { facts.kit.Figure.missing(FOCUS_INCOMPLETE) }
+        let (gain, held) = entry.gain_at(found, country, at.hour)
+        answer.held = answer.held.and(held)
+        push_in_progress(table, row, slot, tag, count, gain, mut answer)
+    }
+    let unplaced: u32 = 0
+    for row in table.rows() { if !placing.is_placed(table.key(row).low.to_u32()) { unplaced += 1 } }
+    answer.population.unplaced = unplaced
+    if desk.holding().unplaced() is .Some(why) { answer.population.refused = .Some(value.Reason.of(why)) } else if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(FOCUS_UNPLACED)) }
+    answer
+}
+priv fn push_focus(slot: u32, place: u64, tag: Option<str>, id: facts.kit.NameId, role: FocusRole, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: place })
+    answer.ids.push(id)
+    push_word(mut answer, tag)
+    answer.ids.push(.Number(std.arena.Ordinal.index(role)))
+    answer.push(FOCUS_ROLE, .Known(std.arena.Ordinal.index(role).to_i64()))
+}
+/// `hours`: when each was completed, as far as somebody saw it.
+priv fn push_completed(slot: u32, tag: Option<str>, words: [str], hours: [Option<i32>], mut answer: facts.kit.Answer) {
+    let undated = answer.say(.NotRecorded, value.Reason.of(FOCUS_UNDATED))
+    for place in 0..words.len() {
+        let id = answer.word(words[place])
+        push_focus(slot, place, tag, id, .Completed, mut answer)
+        for column in [FOCUS_PROGRESS, FOCUS_PAUSED, FOCUS_LISTED, FOCUS_DURATION, FOCUS_GAIN] { answer.push(column, .Nothing) }
+        let hour: Option<i32> = if place < hours.len() { hours[place] } else { .None }
+        if hour is .Some(own) { answer.push(FOCUS_COMPLETED, .Known(own.to_i64())) } else { answer.push_said(FOCUS_COMPLETED, 0, undated) }
+    }
+}
+priv fn push_in_progress(table: facts.kit.TableAt, row: u32, slot: u32, tag: Option<str>, listed: facts.kit.Figure, gain: Option<i64>, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+    let (current, continuous) = (focus_word(table, FOCUS_CURRENT, row), focus_word(table, FOCUS_CONTINUOUS, row))
+    let role: FocusRole = .Current
+    let id: facts.kit.NameId = .Nothing
+    let (duration, gains): (facts.kit.Figure, facts.kit.Figure) = (.Nothing, .Nothing)
+    if current is .Some(.Some(token)) {
+        id = answer.word(token)
+        duration = duration_of(token, tag)
+        gains = figure_or(gain, FOCUS_NO_GAIN)
+    } else if current is .Some(.None) && continuous is .Some(.Some(token)) {
+        id = answer.word(token)
+        role = .Continuous
+    } else if current is .Some(.None) && continuous is .Some(.None) {
+        id = .Number(0)
+        duration = saved_limit()
+    }
+    push_focus(slot, IN_PROGRESS, tag, id, role, mut answer)
+    answer.push(FOCUS_PROGRESS, if role == .Current { figure_or(table.number(FOCUS_RAW, row), FOCUS_UNREAD) } else { .Nothing })
+    let paused: Option<i64> = if table.number(FOCUS_IS_PAUSED, row) is .Some(own) { .Some(if own != 0 { 1 } else { 0 }) } else { .None }
+    answer.push(FOCUS_PAUSED, figure_or(paused, FOCUS_UNREAD))
+    answer.push(FOCUS_COMPLETED, .Nothing)
+    answer.push(FOCUS_LISTED, listed)
+    answer.push(FOCUS_DURATION, duration)
+    answer.push(FOCUS_GAIN, gains)
+}
+priv fn duration_of(token: str, tag: Option<str>) -> facts.kit.Figure needs { facts.kit.Content } {
+    match facts.kit.Content.focus_details(token, false, tag) {
+        .Ok(.Some(details)) => match details.days {
+            .Ok(days) => figure_or(days, FOCUS_NO_DURATION)
+            .Err(why) => facts.kit.Figure.missing(why)
+        }
+        .Ok(.None) => facts.kit.Figure.missing(FOCUS_NO_DURATION)
+        .Err(why) => facts.kit.Figure.missing(if why == facts.rules.NOT_OPENED { FOCUS_NO_DURATION } else { why })
+    }
+}
+/// How much progress the game saves for the next focus.
+priv fn saved_limit() -> facts.kit.Figure needs { facts.kit.Content } {
+    match facts.kit.Content.define_fixed5("NFocus", "MAX_SAVED_FOCUS_PROGRESS") {
+        .Ok(limit) => .Known(limit)
+        .Err(why) => facts.kit.Figure.missing(why)
+    }
+}
+
+/// One text, the focus's name, and its picture. A name or a picture that the game works out from the state of the world passes with its hour.
+pub fn focus_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 1)
+    for row in rows {
+        let at = row.to_u64() * FOCUS_IDS
+        let .Some(token) = word_in(answer, at) else {
+            names.texts[0].push(.Some(if number_id(answer, at) is .Some(_) { value.not_applicable<value.Text>(value.Reason.of(FOCUS_NONE)) } else { text_missing(FOCUS_UNREAD) }))
+            names.arts[0].push(.None)
+            continue
+        }
+        let is_continuous = number_id(answer, at + 2) == .Some(std.arena.Ordinal.index(FocusRole.Continuous))
+        let (name, art, passes) = focus_look(token, is_continuous, word_in(answer, at + 1), answer.at.hour)
+        if passes { names.only_now(names.texts[0].len()) }
+        names.texts[0].push(.Some(name))
+        names.arts[0].push(.Some(art))
+    }
+    names
+}
+priv fn focus_look(token: str, is_continuous: bool, tag: Option<str>, hour: i32) -> (value.Value<value.Text>, value.Art, bool) needs { facts.kit.Content } {
+    match facts.kit.Content.focus_details(token, is_continuous, tag) {
+        .Ok(.Some(details)) => {
+            let (name, is_scripted) = if tag is .Some(own) { facts.kit.text_in(details.name_key, own, hour) } else { (facts.kit.text_of(details.name_key), facts.kit.Content.scripted(details.name_key) is .Some(_)) }
+            let short = words_or(name, token)
+            match details.icon {
+                .Ok(.Sprite(sprite)) => (name, sprite_or(sprite, facts.shared.GOAL_UNKNOWN, short), is_scripted)
+                .Ok(.Scripted { fallback }) => {
+                    let chosen: Result<str, str> = if tag is .Some(own) { facts.kit.Content.scripted_focus_icon(own, hour, token, is_continuous) } else { .Err("No country for focus $token") }
+                    match chosen {
+                        .Ok(sprite) => (name, sprite_or(sprite, facts.shared.GOAL_UNKNOWN, short), true)
+                        .Err(why) => (name, facts.shared.picture_missing(fallback ?? facts.shared.GOAL_UNKNOWN, short, why), true)
+                    }
+                }
+                .Err(why) => (name, facts.shared.picture_missing(facts.shared.GOAL_UNKNOWN, short, why), is_scripted)
+            }
+        }
+        .Ok(.None) => (facts.kit.text_of(token), facts.shared.sprite(facts.shared.GOAL_UNKNOWN, token), false)
+        .Err(why) => {
+            if is_continuous || why != facts.rules.NOT_OPENED { return (facts.kit.text_of(token), facts.shared.picture_missing(facts.shared.GOAL_UNKNOWN, token, why), false) }
+            let name = facts.kit.text_of(if facts.kit.Content.focus(token) is .Ok(.Some(key)) { key } else { token })
+            (name, facts.shared.picture_missing(facts.shared.GOAL_UNKNOWN, words_or(name, token), why), false)
+        }
+    }
+}
+
+/// `GER#1/current`, `GER#1/done/12`
+pub fn focus_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let country = facts.shared.country_key(holding, answer.keys[row].high.to_u32())
+    if answer.keys[row].low == IN_PROGRESS { "$country/current" } else { "$country/done/${answer.keys[row].low}" }
+}
+/// The row of a country's focus in progress, or that says there is none. A search by halves.
+pub fn focus_row(answer: facts.kit.Answer, slot: u32) -> Option<u64> {
+    let wanted = facts.kit.RowKey { high: slot.to_u64(), low: IN_PROGRESS }
+    let at = answer.keys.view_of().partition_point({ key => key < wanted })
+    if at < answer.keys.len() && answer.keys[at] == wanted { .Some(at) } else { .None }
+}

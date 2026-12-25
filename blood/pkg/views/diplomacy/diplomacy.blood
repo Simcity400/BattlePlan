@@ -1,0 +1,137 @@
+/// How countries stand to each other: subjects, opinions, autonomy, war goals, volunteers, agreements, civil wars and peace deals.
+namespace views.diplomacy
+
+/// In the order of the Rust app's list.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum DiplomacyView { Subjects, Relations, AutonomyMeters, WarGoals, Volunteers, Pacts, CivilWars, AutonomyLines, PeaceDeals }
+pub const DIPLOMACY_VIEWS: [DiplomacyView; 9] = [
+    DiplomacyView.Subjects, DiplomacyView.Relations, DiplomacyView.AutonomyMeters, DiplomacyView.WarGoals, DiplomacyView.Volunteers, DiplomacyView.Pacts, DiplomacyView.CivilWars, DiplomacyView.AutonomyLines, DiplomacyView.PeaceDeals
+]
+
+/// Whether what is over is shown too.
+const ENDED: str = "ended"
+/// By what the subjects of an overlord are put in order, and whether bars have the names of the levels.
+const SUBJECT_ORDER: str = "subjects"
+const LEVEL_NAMES: str = "names"
+const BY_NAME: str = "name"
+const MOST_SUBJECTS: str = "subjects"
+const FIRST_SUBJECT: str = "first"
+/// Whether the chosen countries are overlords or subjects.
+const ROLE: str = "countriesAre"
+const AS_SUBJECTS: str = "subjects"
+const KINDS: str = "kinds"
+
+priv fn toggled(name: str, label: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default: true } } }
+/// The first is chosen at first.
+priv fn chosen_by(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer {
+    views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(own.0.clone(), own.1.clone()) for own in choices], default: choices[0].0.clone() } }
+}
+priv fn asks_country(words: str) -> Option<views.shared.Prompt> { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }) }
+/// Asked once, when the list of all views is made.
+pub fn DiplomacyView.sheet(view: DiplomacyView) -> views.shared.Sheet {
+    match view {
+        .Subjects => views.shared.Sheet {
+            kind: "subjects", view: "default", title: "Subjects", label: "Timeline", family: .Timeline
+            offers: [
+                views.shared.countries_option(), chosen_by(views.shared.ORDER, "Overlords", [(FIRST_SUBJECT, "First Subject"), (MOST_SUBJECTS, "Most Subjects"), (BY_NAME, "Name")])
+                chosen_by(SUBJECT_ORDER, "Subjects", [("since", "Date Became Subject"), (BY_NAME, "Name")]), toggled(ENDED, "Former Subjects"), toggled(LEVEL_NAMES, "Level Names In Bars")
+            ]
+        }
+        .Relations => views.shared.Sheet {
+            kind: "diplomatic-relations", view: "default", title: "Diplomatic Relations", label: "Matrix", family: .Matrix
+            offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.matrix_order_option(), views.shared.legend_option(), views.shared.hidden_option()]
+        }
+        .AutonomyMeters => views.shared.Sheet {
+            kind: "autonomy", view: "meters", title: "Autonomy", label: "Meters", family: .Meter
+            offers: [views.shared.countries_option(), chosen_by(ROLE, "Chosen Countries Are", [("overlords", "Overlords"), (AS_SUBJECTS, "Subjects")])]
+        }
+        .WarGoals => views.shared.Sheet { kind: "war-goals", view: "default", title: "War Goals", label: "Cards", family: .Card, offers: [views.shared.country_option()], prompt: asks_country("Choose a country to see its war goals.") }
+        .Volunteers => views.shared.Sheet {
+            kind: "volunteers", view: "default", title: "Volunteers & Expeditionaries", label: "Flow", family: .Flow
+            offers: [
+                views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.between_option([("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")])
+                views.shared.legend_option(), views.shared.hidden_option()
+            ]
+        }
+        .Pacts => {
+            let choices = views.shared.Choices { dataset: .PactKinds, label: "name", choose: "Choose Kinds", find: "Find An Agreement Kind", unset: .Every }
+            views.shared.Sheet {
+                kind: "diplomatic-pacts", view: "default", title: "Diplomatic Agreements", label: "Timeline", family: .Timeline, prompt: asks_country("Choose a country to see its diplomatic agreements.")
+                offers: [views.shared.country_option(), views.shared.Offer { name: KINDS.clone(), label: "Kinds", kind: .Rows(Box.new(choices)) }, toggled(ENDED, "Ended Agreements")]
+            }
+        }
+        .CivilWars => views.shared.Sheet { kind: "civil-wars", view: "default", title: "Civil Wars", label: "Timeline", family: .Timeline, offers: [views.shared.countries_option(), toggled(ENDED, "Ended Civil Wars")] }
+        .AutonomyLines => views.shared.Sheet { kind: "autonomy", view: "lines", title: "Autonomy", label: "Lines", family: .Chart, offers: [views.shared.countries_option(), views.shared.legend_option(), views.shared.hidden_option()] }
+        .PeaceDeals => views.shared.Sheet { kind: "peace-deals", view: "default", title: "Peace Deals", label: "Table", family: .Table, offers: [views.shared.search_option(), views.shared.countries_option()] }
+    }
+}
+
+/// Puts the view's questions among those of the page.
+pub fn DiplomacyView.ask(view: DiplomacyView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .Subjects => {
+            let _ = asks.spans(.Subjects)
+            let _ = asks.rows(.AutonomyTiers)
+        }
+        .Relations => {
+            // Pairs grow with the square of the countries, so chosen ones are asked for alone. Which are the largest is only known with the answer.
+            let chosen = options.countries(views.shared.COUNTRIES)
+            if chosen.is_empty() { let _ = asks.rows(.Relations) } else {
+                let slots: Vec<u32> = []
+                for tag in chosen { for slot in slots_there(on, tag) { slots.push(slot) } }
+                if options.country(views.shared.FOLLOW) is .Some(tag) { for slot in slots_there(on, tag) { slots.push(slot) } }
+                let _ = asks.rows_of(.Relations, facts.kit.Which.countries(slots))
+            }
+            let _ = asks.rows(.Factories)
+        }
+        .AutonomyMeters => { let _ = asks.rows(.AutonomyLevels) }
+        .WarGoals => { let _ = asks.rows_of_country(.WarGoals, options, on) }
+        .Volunteers => { let _ = asks.rows(.Volunteers) }
+        .Pacts => {
+            let _ = asks.spans(.Pacts)
+            let _ = asks.rows(.PactKinds)
+        }
+        .CivilWars => { let _ = asks.spans(.CivilWars) }
+        .AutonomyLines => { let _ = asks.lines(.Autonomy, views.shared.chart_reach(options, on.room)) }
+        .PeaceDeals => { let _ = asks.page(.PeaceLog, views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column: facts.diplomacy.PEACE_COUNTRY, option: views.shared.COUNTRIES.clone() }))) }
+    }
+}
+/// The slots that a tag stands for, or all it ever had while the countries of the hour are not there yet.
+priv fn slots_there(on: views.shared.Known, tag: str) -> Vec<u32> { if on.world.held().holds(on.hour) { on.world.slots(tag) } else { views.shared.slots_ever(on.tenures, tag) } }
+
+/// The picture out of the answers. Only called when an answer, a name or an option is another one than the last time.
+pub fn DiplomacyView.make(view: DiplomacyView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .Subjects => .Timeline(Box.new(subjects_timeline(options, on, mut work)?))
+        .Relations => {
+            let look = views.shared.MatrixLook {
+                figure: facts.diplomacy.OPINION_OF, scale: widget.heat.Scale { ramp: .Diverging, format: .Number(value.format.NumberFormat { decimals: 0, signed: true }), unit: .Some("Opinion") }
+                unread: "This country's opinions have not been read", unheld: "This country was not held at this hour."
+                rank: .Answer { ask: 1, figure: work.columns(1).figure("all.built"), none: "This view reads no factory totals (world.factories) to rank top countries." }
+                label: .Some("{row}'s Opinion"), back: .Some("{column}'s Opinion"), axes: ("From", "Towards")
+            }
+            let pairs = views.shared.pairs_of(work.answer(0)?, facts.diplomacy.OPINION_FROM, facts.diplomacy.OPINION_TO)
+            .Matrix(Box.new(views.shared.matrix_of(on, options, look, 0, pairs, mut work)?))
+        }
+        .AutonomyMeters => .Meters(Box.new(autonomy_meters(options, on, mut work)?))
+        .WarGoals => .Card(Box.new(goals_card(options, on, mut work)?))
+        .Volunteers => {
+            let look = views.shared.FlowLook {
+                heads: ("Senders", "Hosts"), verbs: ("Sent", "Hosted"), unread: "A sender's divisions were not recorded at this hour", has_legend: true, label: "Divisions", format: .Integer, unit: "Divisions"
+            }
+            let pairs = views.shared.pairs_of(work.answer(0)?, facts.diplomacy.AbroadFigure.From.place(), facts.diplomacy.AbroadFigure.To.place())
+            let flows = views.shared.flows_of(on, look, 0, pairs, facts.diplomacy.AbroadFigure.Divisions.place(), .Some("part:"), mut work)?
+            work.has_countries(on)
+            .Flow(Box.new(views.shared.flow_of(on, look, views.shared.flow_choice(options), move flows)?))
+        }
+        .Pacts => .Timeline(Box.new(pacts_timeline(options, on, mut work)?))
+        .CivilWars => .Timeline(Box.new(civil_wars_timeline(options, on, mut work)?))
+        .AutonomyLines => {
+            let look = views.shared.ChartLook { measure: "Within Level", format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS), scale: .Decimal(3), absent: "The country is not a subject at this hour", steps: true }
+            .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Countries }, 0, [], mut work)?))
+        }
+        .PeaceDeals => .Table(Box.new(peace_table(options, on, mut work)?))
+    }
+}
+/// Words that are known.
+fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("The recording gives no reason.")) }

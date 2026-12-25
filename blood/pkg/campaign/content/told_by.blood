@@ -1,0 +1,15 @@
+/// What the campaign's page tells about the game's files.
+namespace campaign.content
+
+/// The define that holds how long an hour takes at each of the game's five speeds.
+const GAME_SPEEDS: (str, str) = ("NGame", "GAME_SPEED_SECONDS")
+
+/// Once at an opening, when `.Defines` is read. `builds` holds no comparison with the installed game: the Rust app has the words for one and
+/// never says them, because it does not look at the installed program when it opens a campaign.
+pub fn told_by(files: Files, own: Content, records: record.session.RecordedCampaign) -> campaign.open.ToldByContent needs { Reading } {
+    let sessions: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
+    let builds: Vec<str> = []
+    if unverified(records.identity, sessions) is .Some(why) { builds.push(why) }
+    let levels: settings.play.MapLevels = match (try own.define_numbers(GAME_SPEEDS.0, GAME_SPEEDS.1)) { .Ok(seconds) => settings.play.MapLevels.from_define(seconds), .Err(refused) => .Missing(refused.why.clone()) }
+    campaign.open.ToldByContent { builds, mods: partly_withheld(records.identity, sessions), dlc: files.dlc_names(), levels }
+}

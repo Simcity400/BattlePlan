@@ -1,0 +1,546 @@
+/// The entries of divisions: battles they took part in, what the game wrote into their histories, medals, and how they came and went.
+/// `land.service-record` shows those of one division.
+///
+/// A sweep goes through a run as if nothing had been before it, so it finds again what the runs before had told: when a game is loaded, the
+/// whole history of every division stands in the tables anew. `seen_before` says which entries these are, and they are left out once, when
+/// a recording is opened.
+namespace facts.land
+
+/// `land.service-record`: the entries of a division, by its number. All of them, all but the medals, or the medals.
+pub const SERVICE_ALL: u8 = 0
+pub const SERVICE_CAREER: u8 = 1
+pub const SERVICE_AWARDS: u8 = 2
+
+const HISTORY_SUBJECT: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("name")
+const HISTORY_OWN_WORDS: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("custom_name")
+const HISTORY_KIND: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("kind")
+const HISTORY_TARGET: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("target_country")
+const HISTORY_HOUR: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("hour")
+const HISTORY_COUNT: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("medal_count")
+const HISTORY_MULTIPLIER: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("multiplier")
+const HISTORY_ORDERS: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("orders")
+const HISTORY_PROVINCES: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("provinces")
+const HISTORY_SHIP: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("sunk_ship")
+const BATTLE_START: facts.kit.Field = facts.kit.LAND_BATTLES.field("start_hour")
+const COMBAT_PROVINCE: facts.kit.Field = facts.kit.LAND_COMBATS.field("province")
+const ATTACKER_PRIMARY: facts.kit.Field = facts.kit.LAND_COMBAT_SIDES.field("attacker_primary")
+const ATTACKER_SECONDARY: facts.kit.Field = facts.kit.LAND_COMBAT_SIDES.field("attacker_secondary")
+const DEFENDER_PRIMARY: facts.kit.Field = facts.kit.LAND_COMBAT_SIDES.field("defender_primary")
+const DEFENDER_SECONDARY: facts.kit.Field = facts.kit.LAND_COMBAT_SIDES.field("defender_secondary")
+
+// What an entry is, which is also the order of those of one date.
+const ENTRY_CREATED: u8 = 0
+const ENTRY_BATTLE: u8 = 1
+const ENTRY_CAREER: u8 = 2
+const ENTRY_AWARD: u8 = 3
+const ENTRY_REMOVED: u8 = 4
+const ENTRY_WORDS: [str; 5] = ["created", "battle", "career", "award", "removed"]
+
+/// An entry. `kind`: the game's kind of a history entry, or the `event_word` of a removal. `place`: a number of `texts`. `detail`: of a
+/// battle its place in `fights`, otherwise a number of `texts` with what the title and the picture follow from.
+@derive(Copy, Eq, record.rows.Value)
+pub struct ServiceEntry { pub division: u64, pub date: i32, pub owner: Option<u32>, pub other: Option<u32>, pub what: u8, pub kind: i32, pub place: u32, pub detail: u32 }
+/// A battle that entries name.
+@derive(Copy, Eq, record.rows.Value)
+pub struct ServiceFight { pub combat: u64, pub start: i32 }
+/// When the run saw an entry of a division's history, by its list and its place in it. `row`: the entry that was made of it, or `NO_ENTRY`
+/// when it was taken out of the history again. `is_first`: the run had not seen that place before.
+@derive(Copy, Eq, record.rows.Value)
+pub struct HistorySeen { pub division: u64, pub ordinal: u64, pub hour: i32, pub date: i32, pub row: u32, pub is_first: bool, pub is_gone: bool }
+const NO_ENTRY: u32 = std.u32.MAX
+
+@derive(Eq, record.rows.Value)
+pub struct ServiceRecords { pub log: facts.kit.LogRows, pub rows: Vec<ServiceEntry>, pub fights: Vec<ServiceFight>, pub seen: Vec<HistorySeen>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for ServiceRecords {
+    fn name() -> str { "service-records" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ServiceRecords, first: i32, through: i32) -> bool {
+        let (texts, fights, rows) = (found.texts.len(), found.fights.len(), found.rows.len())
+        let hours: Vec<i32> = [own.hour for own in found.seen]
+        facts.sweep.is_sound_log(found.log, rows, first, through) && found.log.amended.is_empty() && facts.sweep.in_hours(hours, first, through)
+            && found.rows.all({ own => own.what <= ENTRY_REMOVED && is_kept(own.place, texts) && (if own.what == ENTRY_BATTLE { own.detail.to_u64() < fights } else { is_kept(own.detail, texts) }) && (own.what != ENTRY_REMOVED || (own.kind >= 0 && own.kind.to_u64() < EVENT_WORDS.len())) })
+            && found.seen.all({ own => own.row == NO_ENTRY || own.row.to_u64() < rows })
+    }
+    fn memory(found: ServiceRecords) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.rows) + facts.sweep.list_bytes(found.fights) + facts.sweep.list_bytes(found.seen) + facts.sweep.texts_bytes(found.texts) }
+}
+
+pub struct ServiceSweep {
+    seating: Seating
+    book: facts.sweep.LogBook
+    texts: TextBook
+    log: facts.kit.LogRows
+    rows: Vec<ServiceEntry>
+    fights: Vec<ServiceFight>
+    fight_places: Map<(u64, i32), u32>
+    seen: Vec<HistorySeen>
+    /// Who took part in which battle, and the date under which each place of a history was told last.
+    took_part: Set<(u64, i32, u64)>
+    told: Map<(u64, u64), i32>
+    ever: Set<(u64, u64)>
+    was_dark: bool
+}
+pub fn ServiceSweep.new() -> ServiceSweep {
+    ServiceSweep {
+        seating: Seating.nothing(), book: facts.sweep.LogBook.new(), texts: TextBook.nothing(), log: facts.kit.LogRows.nothing(), rows: [], fights: [], fight_places: Map.new(), seen: []
+        took_part: Set.new(), told: Map.new(), ever: Set.new(), was_dark: true
+    }
+}
+pub fn ServiceSweep.found(move sweep: ServiceSweep) -> ServiceRecords {
+    let ServiceSweep { log, rows, fights, seen, texts, .. } = move sweep
+    ServiceRecords { log, rows, fights, seen, texts: texts.list }
+}
+
+/// An entry on its way, with what it is sorted by.
+priv struct NewEntry { group: u8, key: record.file.Key, entry: ServiceEntry, ordinal: Option<u64> }
+
+impl facts.sweep.Sweep for ServiceSweep {
+    fn reads(_sweep: ServiceSweep) -> Vec<facts.kit.Field> {
+        all_of([facts.shared.place_name_reads(), [
+            DIVISION_ROSTER, DIVISION_LENDER, HISTORY_AVAILABLE, HISTORY_SUBJECT, HISTORY_OWN_WORDS, HISTORY_KIND, HISTORY_TARGET, HISTORY_HOUR, HISTORY_MEDAL, HISTORY_DEFINITION, HISTORY_COUNT
+            HISTORY_ENABLED, HISTORY_MULTIPLIER, HISTORY_ORDERS, HISTORY_PROVINCES, HISTORY_SHIP, BATTLE_START, COMBAT_PROVINCE, COMBAT_ATTACKERS, COMBAT_DEFENDERS
+            ATTACKER_PRIMARY, ATTACKER_SECONDARY, DEFENDER_PRIMARY, DEFENDER_SECONDARY, facts.shared.LITERAL
+            EVENT_DISPOSITION, EVENT_CAUSE, EVENT_OWNER, EVENT_DATE, EVENT_PROVINCE, EVENT_UNIT, EVENT_CUSTOM, EVENT_UNIT_NAME, EVENT_KILLER
+        ]])
+    }
+    fn hour(mut sweep: ServiceSweep, mut past: facts.sweep.Past) {
+        sweep.seating.follow(past)
+        let dark: Option<str> = sweep.seating.refused()
+        for table in [facts.kit.DIVISIONS, facts.kit.DIVISION_HISTORY, facts.kit.LAND_COMBATS, facts.kit.LAND_BATTLES, facts.kit.DIVISION_EVENTS] { if dark is .None && !past.at(table).complete() { dark = .Some(past.at(table).refusal().why) } }
+        sweep.book.tell(past.hour, dark)
+        if dark is .Some(_) {
+            sweep.was_dark = true
+            return
+        }
+        let anew = sweep.was_dark || past.whole
+        sweep.was_dark = false
+        let fresh: Vec<NewEntry> = []
+        sweep.fight(past, anew, mut fresh)
+        sweep.follow_history(past, anew, mut fresh)
+        sweep.follow_events(past, mut fresh)
+        sweep.settle(past.hour, move fresh)
+    }
+    fn wake(_sweep: ServiceSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: ServiceSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: ServiceSweep, through: i32) {
+        let (log, _) = sweep.book.finish(through)
+        sweep.log = move log
+    }
+}
+/// Writes the entries of an hour down in their order.
+priv fn ServiceSweep.settle(mut sweep: ServiceSweep, hour: i32, move fresh: Vec<NewEntry>) {
+    let entries = move fresh
+    entries.sort_by_key { own => (own.entry.date, own.group, own.entry.division, own.key) }
+    for at in 0..entries.len() {
+        let entry = entries[at].entry
+        let row = sweep.book.born(hour, at)
+        sweep.book.choose(row, SERVICE_ALL, entry.division, hour)
+        sweep.book.choose(row, if entry.what == ENTRY_AWARD { SERVICE_AWARDS } else { SERVICE_CAREER }, entry.division, hour)
+        if entries[at].ordinal is .Some(ordinal) { sweep.seen.push(HistorySeen { division: entry.division, ordinal, hour, date: entry.date, row, is_first: sweep.ever.insert((entry.division, ordinal)), is_gone: false }) }
+        sweep.rows.push(entry)
+    }
+}
+priv fn ServiceSweep.owner_slot(sweep: ServiceSweep, tables: facts.kit.Tables, division: u64) -> Option<u32> {
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let .Some(row) = divisions.find(0, division) else { return .None }
+    sweep.seating.slot_of(tables, division_owner(divisions, row))
+}
+
+/// Those who fight for the first time in a battle.
+priv fn ServiceSweep.fight(mut sweep: ServiceSweep, past: facts.sweep.Past, anew: bool, mut fresh: Vec<NewEntry>) {
+    let combats: view facts.kit.TableAt = past.at(facts.kit.LAND_COMBATS)
+    let battles: view facts.kit.TableAt = past.at(facts.kit.LAND_BATTLES)
+    let ids: Vec<u64> = []
+    if anew || past.moves(facts.kit.LAND_COMBATS).stood || past.moves(facts.kit.LAND_BATTLES).stood { for row in combats.rows() { ids.push(combats.key(row).low) } } else {
+        for row in past.moves(facts.kit.LAND_COMBATS).touched { ids.push(combats.key(row).low) }
+        for row in past.moves(facts.kit.LAND_BATTLES).touched { ids.push(battles.key(row).low) }
+        ids.sort()
+        ids.dedup()
+    }
+    for combat in ids {
+        let (.Some(row), .Some(battle)) = (combats.find(0, combat), battles.find(0, combat)) else { continue }
+        let .Some(start) = battles.small_number(BATTLE_START, battle) else { continue }
+        let sides: [Vec<u64>; 2] = [long_list(combats.bytes(COMBAT_ATTACKERS, row) ?? []) ?? [], long_list(combats.bytes(COMBAT_DEFENDERS, row) ?? []) ?? []]
+        if !sweep.is_joined_by(combat, start, sides[0]) && !sweep.is_joined_by(combat, start, sides[1]) { continue }
+        let opponents = sweep.opponents(past.tables, combat)
+        let place = sweep.texts.keep_place(past.tables, sweep.seating.desk, whole_number(combats, COMBAT_PROVINCE, row) ?? 0)
+        let fight = sweep.fight_place(combat, start)
+        for side in 0..2u64 {
+            for division in sides[side] {
+                if !sweep.took_part.insert((combat, start, division)) { continue }
+                let owner = sweep.owner_slot(past.tables, division)
+                let entry = ServiceEntry { division, date: past.hour, owner, other: opponents[side], what: ENTRY_BATTLE, kind: 0, place, detail: fight }
+                fresh.push(NewEntry { group: ENTRY_BATTLE, key: record.file.Key { high: 0, low: combat }, entry, ordinal: .None })
+            }
+        }
+    }
+}
+/// Whether one of them was not in the battle before.
+priv fn ServiceSweep.is_joined_by(sweep: ServiceSweep, combat: u64, start: i32, divisions: [u64]) -> bool { divisions.any({ division => !sweep.took_part.contains((combat, start, division)) }) }
+/// For the attackers the country that they fight, if it is one alone, and the same for the defenders.
+priv fn ServiceSweep.opponents(sweep: ServiceSweep, tables: facts.kit.Tables, combat: u64) -> [Option<u32>; 2] {
+    let sides: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_SIDES)
+    if !sides.complete() { return [.None, .None] }
+    let .Some(row) = sides.find(0, combat) else { return [.None, .None] }
+    let attacker = game.model.division_career.single_side_country(small_numbers(sides, ATTACKER_PRIMARY, row), small_numbers(sides, ATTACKER_SECONDARY, row))
+    let defender = game.model.division_career.single_side_country(small_numbers(sides, DEFENDER_PRIMARY, row), small_numbers(sides, DEFENDER_SECONDARY, row))
+    [if defender is .Some(country) { sweep.seating.slot_of(tables, country) } else { .None }, if attacker is .Some(country) { sweep.seating.slot_of(tables, country) } else { .None }]
+}
+priv fn ServiceSweep.fight_place(mut sweep: ServiceSweep, combat: u64, start: i32) -> u32 {
+    if sweep.fight_places.get_cloned((combat, start)) is .Some(at) { return at }
+    let at = sweep.fights.len().to_u32()
+    sweep.fights.push(ServiceFight { combat, start })
+    sweep.fight_places.insert((combat, start), at)
+    at
+}
+
+/// The list and the place in it, as one number.
+priv fn ordinal_of(list: u8, place: u32) -> u64 { (list.to_u64() << 32) | place.to_u64() }
+/// The keys of all rows of one list of a division.
+fn history_keys(division: u64, list: u8) -> (record.file.Key, record.file.Key) {
+    let low = (division << 34) | (list.to_u64() << 32)
+    (record.file.Key { high: division >> 30, low }, record.file.Key { high: division >> 30, low: low | 0xffff_ffff })
+}
+priv fn ServiceSweep.follow_history(mut sweep: ServiceSweep, past: facts.sweep.Past, anew: bool, mut fresh: Vec<NewEntry>) {
+    let history: view facts.kit.TableAt = past.at(facts.kit.DIVISION_HISTORY)
+    let all = anew || past.moves(facts.kit.DIVISION_HISTORY).stood
+    if !all { sweep.forget_gone(past) }
+    for row in if all { history.rows() } else { past.moves(facts.kit.DIVISION_HISTORY).touched.clone() } {
+        let (division, list, place) = history_place(history.key(row))
+        if list == game.model.division_career.HISTORY_SUMMARY { continue }
+        let is_award = list == game.model.division_career.HISTORY_AWARDS
+        if is_award && (history.number(HISTORY_ENABLED, row) ?? 0) == 0 { continue }
+        let .Some(date) = history.small_number(HISTORY_HOUR, row) else { continue }
+        let ordinal = ordinal_of(list, place)
+        if sweep.told.get_cloned((division, ordinal)) == .Some(date) { continue }
+        sweep.told.insert((division, ordinal), date)
+        let owner = sweep.owner_slot(past.tables, division)
+        let other = sweep.seating.slot_of(past.tables, whole_number(history, HISTORY_TARGET, row) ?? 0)
+        let kind = history.small_number(HISTORY_KIND, row) ?? -1
+        let entry = ServiceEntry { division, date, owner, other, what: if is_award { ENTRY_AWARD } else { ENTRY_CAREER }, kind, place: 0, detail: 0 }
+        if is_award {
+            let spelled = spelled_medal(past.tables, history, row)
+            entry.detail = sweep.texts.keep_text(spelled)
+        } else {
+            let provinces = small_numbers(history, HISTORY_PROVINCES, row)
+            entry.place = sweep.texts.keep_place(past.tables, sweep.seating.desk, if provinces.is_empty() { 0 } else { provinces[0] })
+            let spelled = sweep.spelled_career(past.tables, history, row, kind)
+            entry.detail = sweep.texts.keep_text(spelled)
+        }
+        fresh.push(NewEntry { group: entry.what, key: history.key(row), entry, ordinal: .Some(ordinal) })
+    }
+}
+/// An entry that is taken out of the history of a division that goes on and whose history can be read may come again.
+priv fn ServiceSweep.forget_gone(mut sweep: ServiceSweep, past: facts.sweep.Past) {
+    let history: view facts.kit.TableAt = past.at(facts.kit.DIVISION_HISTORY)
+    for row in past.died(facts.kit.DIVISION_HISTORY) {
+        let (division, list, place) = history_place(history.key(row))
+        let ordinal = ordinal_of(list, place)
+        if list == game.model.division_career.HISTORY_SUMMARY || !sweep.told.contains((division, ordinal)) { continue }
+        if past.at(facts.kit.DIVISIONS).find(0, division) is .None { continue }
+        let (first, last) = history_keys(division, game.model.division_career.HISTORY_SUMMARY)
+        if !history.between(first, last).any({ own => history.holds(own) && (history.number(HISTORY_AVAILABLE, own) ?? 0) != 0 }) { continue }
+        let _ = sweep.told.remove((division, ordinal))
+        sweep.seen.push(HistorySeen { division, ordinal, hour: past.hour, date: 0, row: NO_ENTRY, is_first: false, is_gone: true })
+    }
+}
+priv fn ServiceSweep.follow_events(mut sweep: ServiceSweep, past: facts.sweep.Past, mut fresh: Vec<NewEntry>) {
+    let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
+    for row in events_now(past) {
+        let (kind, _, division) = event_key(events.key(row))
+        if kind == EVENT_VANISHED { continue }
+        let what = if kind == EVENT_CREATED { ENTRY_CREATED } else { ENTRY_REMOVED }
+        let counter: str = ""
+        facts.rules.put_number(mut counter, (events.number(EVENT_UNIT, row) ?? 0).to_u64())
+        facts.rules.put_bytes(mut counter, events.bytes(EVENT_UNIT_NAME, row) ?? [])
+        facts.rules.put_number(mut counter, (events.number(EVENT_CUSTOM, row) ?? -1).to_u64())
+        let place = sweep.texts.keep_place(past.tables, sweep.seating.desk, whole_number(events, EVENT_PROVINCE, row) ?? 0)
+        let entry = ServiceEntry {
+            division, date: events.small_number(EVENT_DATE, row) ?? past.hour, owner: slot_number(events, EVENT_OWNER, row), other: slot_number(events, EVENT_KILLER, row), what
+            kind: event_word(kind, events.number(EVENT_DISPOSITION, row), events.number(EVENT_CAUSE, row)).to_i32(), place, detail: sweep.texts.keep_text(counter)
+        }
+        fresh.push(NewEntry { group: what, key: events.key(row), entry, ordinal: .None })
+    }
+}
+
+/// What the title and the picture of a medal follow from: its word or why there is none, and its place in the game's files.
+priv fn spelled_medal(tables: facts.kit.Tables, history: facts.kit.TableAt, row: u32) -> str {
+    let out: str = ""
+    let token = history.small_number(HISTORY_MEDAL, row)
+    let word: Result<str, str> = if token is .Some(number) { template_word(tables, number.to_u32()) } else { .Err("The award's medal identity was not recorded") }
+    facts.rules.put_text_or_why(mut out, word)
+    let definition = history.small_number(HISTORY_DEFINITION, row)
+    facts.rules.put_mark(mut out, definition is .Some(_))
+    if definition is .Some(place) { facts.rules.put_number(mut out, place.to_u32().to_u64()) }
+    out
+}
+/// Everything that the title of an entry of a career follows from, in the order in which `take_career` reads it.
+priv fn ServiceSweep.spelled_career(sweep: ServiceSweep, tables: facts.kit.Tables, history: facts.kit.TableAt, row: u32, kind: i32) -> str {
+    let out: str = ""
+    let ship: Option<Result<Option<record.tables.base.SunkShipEntry>, record.Invalid>> = nested(history, HISTORY_SHIP, row)
+    let sunk: Option<Vec<u8>> = .None
+    if ship is .Some(.Ok(.Some(own))) { sunk = .Some(own.ship_name.clone()) }
+    facts.rules.put_bytes_or_none(mut out, sunk)
+    facts.rules.put_number(mut out, kind.to_u32().to_u64())
+    facts.rules.put_bytes(mut out, history.bytes(HISTORY_SUBJECT, row) ?? [])
+    facts.rules.put_bytes(mut out, history.bytes(HISTORY_OWN_WORDS, row) ?? [])
+    let target = whole_number(history, HISTORY_TARGET, row) ?? 0
+    facts.rules.put_mark(mut out, target != 0)
+    if target != 0 {
+        let slot = sweep.seating.slot_of(tables, target)
+        let tag: Option<str> = if slot is .Some(own) { tag_in(sweep.seating.desk, own) } else { .None }
+        facts.rules.put_text_or_none(mut out, tag)
+    }
+    let provinces: Option<Vec<u32>> = if history.bytes(HISTORY_PROVINCES, row) is .Some(bytes) { small_list(bytes) } else { .Some([]) }
+    facts.rules.put_mark(mut out, provinces is .Some(_))
+    let list = provinces ?? []
+    facts.rules.put_number(mut out, list.len())
+    for province in list {
+        facts.rules.put_number(mut out, province.to_u64())
+        if province != 0 { facts.rules.put_text(mut out, facts.shared.place_query(tables, sweep.seating.desk, province).spelled()) }
+    }
+    for number in [(history.small_number(HISTORY_HOUR, row) ?? 0).to_i64(), history.number(HISTORY_MULTIPLIER, row) ?? 0, (history.small_number(HISTORY_COUNT, row) ?? 0).to_i64(), (history.small_number(HISTORY_ORDERS, row) ?? 0).to_i64()] { facts.rules.put_number(mut out, number.to_u64()) }
+    out
+}
+
+// What an entry is called.
+
+priv const UNREADABLE_ENTRY: str = "This entry could not be read from the recording"
+/// The title of an entry of a career, from what `spelled_career` kept.
+priv fn career_title(spelled: str) -> value.Value<value.Text> needs { facts.kit.Content } { take_career(spelled) catch { game.Refused { .. } => absent(UNREADABLE_ENTRY) } }
+priv fn take_career(spelled: str) -> value.Value<value.Text> needs { facts.kit.Content } fails { game.Refused } {
+    let at: u64 = 0
+    let ship = facts.rules.take_bytes_or_none(spelled, mut at)?
+    if ship is .Some(name) { return if some_text(name) is .Some(text) { value.text_or(.Some(text), value.Reason.of("Sunk ship name is not valid text")) } else { absent("Sunk ship name is not valid text") } }
+    let kind = facts.rules.take_small(spelled, mut at)?.to_i32()
+    let subject_bytes = facts.rules.take_bytes(spelled, mut at)?
+    let own_words = facts.rules.take_bytes(spelled, mut at)?
+    let has_country = facts.rules.take_mark(spelled, mut at)?
+    let tag: Option<str> = if has_country { facts.rules.take_text_or_none(spelled, mut at)? } else { .None }
+
+    let .Some(raw) = utf8(subject_bytes) else { return absent("Entry subject is not UTF-8") }
+    if !raw.is_empty() && facts.kit.Content.withheld(raw) is .Some(_) { return facts.kit.text_of(raw) }
+    let subject: str = if raw.is_empty() { "" } else { words_or(facts.kit.text_of(raw), raw) }
+    if (kind == game.model.division_career.HISTORY_OPERATION || kind == game.model.division_career.HISTORY_OPERATION_EXCELLED) && !subject.is_empty() { return value.text_or(.Some(subject), value.Reason.of("Entry subject is blank")) }
+    let named = try game.model.division_career.history_event_key(kind, own_words)
+    let key_bytes: Vec<u8> = match named { .Ok(bytes) => bytes, .Err(refused) => return absent(refused.why) }
+    let .Some(key) = utf8(key_bytes) else { return absent("This event's name could not be read from the recording") }
+    let country: str = ""
+    if has_country {
+        let .Some(letters) = tag else { return absent("The entry's country is not recorded") }
+        if facts.kit.Content.withheld(letters) is .Some(_) { return facts.kit.text_of(letters) }
+        country = words_or(facts.kit.text_of(letters), letters)
+    }
+    if !facts.rules.take_mark(spelled, mut at)? { return absent("Where this happened could not be read from the recording") }
+    let count = facts.rules.take_number(spelled, mut at)?
+    let places: Vec<str> = []
+    let uncertain: Option<value.Reason> = .None
+    // The text ends long before a wrong count does.
+    for _ in 0..count {
+        let province = facts.rules.take_number(spelled, mut at)?
+        let name: value.Value<value.Text> = value.not_recorded(short_reason("Location not recorded"))
+        if province != 0 {
+            let query = facts.rules.take_text(spelled, mut at)?
+            if facts.shared.PlaceQuery.read(query) is .Some(own) { name = facts.shared.province_name(own) }
+        }
+        if uncertain is .None && name.reason() is .Some(why) { uncertain = .Some(why.to_owned()) }
+        places.push(words_or(name, "Province $province"))
+    }
+    let hour = facts.rules.take_number(spelled, mut at)?.to_i64().to_i32()
+    let multiplier = facts.rules.take_number(spelled, mut at)?.to_i64()
+    let medals = facts.rules.take_number(spelled, mut at)?.to_i64().to_i32()
+    let orders = facts.rules.take_number(spelled, mut at)?.to_i64().to_i32()
+    facts.rules.take_end(spelled, at)?
+    let fills: Vec<facts.rules.Fill> = [
+        facts.rules.Fill { name: "DATE", with: .Text(game.model.naval_losses.dotted_date(hour)) }, facts.rules.Fill { name: "SUBJECT", with: .Text(subject) }
+        facts.rules.Fill { name: "TARGET_COUNTRY", with: .Text(country) }, facts.rules.Fill { name: "PROVINCE", with: .Text(listed_places(places)) }
+        facts.rules.Fill { name: "VALUE", with: .Fixed5(multiplier) }, facts.rules.Fill { name: "AMOUNT", with: .Number(medals) }, facts.rules.Fill { name: "ORDERS", with: .Number(orders) }
+    ]
+    let title = facts.shared.text_with(key, fills)
+    if uncertain is .Some(why) && title is .Known(text) { if facts.kit.Content.needs_fill(key, "PROVINCE", fills) { return .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } }
+    title
+}
+/// The words of a text, or other ones where it has none.
+fn words_or(text: value.Value<value.Text>, instead: str) -> str { if text.measured() is .Some(own) { own.text().to_owned() } else { instead.clone() } }
+/// Places in the game's words for a list: "Berlin and Hamburg".
+priv fn listed_places(places: [str]) -> str needs { facts.kit.Content } {
+    if places.is_empty() { return "" }
+    if places.len() == 1 { return places[0].clone() }
+    if places.len() == 2 {
+        let both = facts.shared.text_found("HISTORY_PROVINCE_LIST_TWO_ITEMS", [facts.rules.Fill { name: "FIRST", with: .Text(places[0].clone()) }, facts.rules.Fill { name: "SECOND", with: .Text(places[1].clone()) }])
+        return if both is .Ok(.Some(text)) { text } else { "${places[0]}, ${places[1]}" }
+    }
+    let (between, before_last) = (separator("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_SEPARATOR"), separator("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_LATTER_SEPARATOR"))
+    let last = places.len() - 1
+    "${std.text.join(places[..last].to_vec(), between)}$before_last${places[last]}"
+}
+priv fn separator(key: str) -> str needs { facts.kit.Content } { if facts.shared.text_found(key, []) is .Ok(.Some(text)) { text } else { ", " } }
+
+/// The name and the picture of a medal, from what `spelled_medal` kept.
+priv fn medal_told(spelled: str) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } { take_medal(spelled) catch { game.Refused { .. } => (absent(UNREADABLE_ENTRY), .None) } }
+priv fn take_medal(spelled: str) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } fails { game.Refused } {
+    let at: u64 = 0
+    let word = facts.rules.take_text_or_why(spelled, mut at)?
+    let has_place = facts.rules.take_mark(spelled, mut at)?
+    let definition: Option<i32> = if has_place { .Some(facts.rules.take_small(spelled, mut at)?.to_i32()) } else { .None }
+    facts.rules.take_end(spelled, at)?
+    match word {
+        .Err(why) => (absent(why), .None)
+        .Ok(key) => {
+            let called = facts.kit.text_of(key)
+            let picture = medal_picture(definition, key, words_or(called, key))
+            (called, picture.ok())
+        }
+    }
+}
+priv fn counter_told(spelled: str) -> Option<value.Art> { take_counter(spelled) catch { game.Refused { .. } => .None } }
+priv fn take_counter(spelled: str) -> Option<value.Art> fails { game.Refused } {
+    let at: u64 = 0
+    let unit = facts.rules.take_number(spelled, mut at)?.to_i64()
+    let name = facts.rules.take_bytes(spelled, mut at)?
+    let custom = facts.rules.take_number(spelled, mut at)?.to_i64()
+    facts.rules.take_end(spelled, at)?
+    counter_of(unit, name, custom)
+}
+
+/// Puts an entry into an answer: when, whose, and the other country. The second id is the key of the battle, for `battle_of`.
+pub fn put_service_entry(found: ServiceRecords, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 {
+    let own = found.rows[row.to_u64()]
+    answer.keys.push(facts.kit.RowKey { high: found_id(run, row), low: 0 })
+    answer.push(0, .Known(own.date.to_i64()))
+    answer.push(1, if own.owner is .Some(slot) { .Known(slot.to_i64()) } else { unknown("Division owner was not recorded for this entry") })
+    answer.push(2, if own.other is .Some(slot) { .Known(slot.to_i64()) } else { not_for("No other country applies to this entry") })
+    answer.ids.push(.Number(found_id(run, row)))
+    let battle: facts.kit.NameId = .Nothing
+    if own.what == ENTRY_BATTLE {
+        let fight = found.fights[own.detail.to_u64()]
+        battle = answer.word(game.model.battle_link.LandBattleKey { combat: fight.combat, start_hour: fight.start, result_only_hour: .None }.encode())
+    }
+    answer.ids.push(battle)
+    1
+}
+/// Six texts: the division, what the entry is, its title, its status, the place and the key of the battle; and a picture. They follow from
+/// the finding alone. About 10 us for a row that was not named before.
+pub fn service_record_names(found: [facts.all.Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 1)
+    for row in rows {
+        let (run, place) = found_place(answer, row.to_u64() * 2)
+        let .Some(records) = facts.all.service_records_of(found, run) else {
+            for column in 0..6u64 { names.texts[column].push(.None) }
+            names.arts[0].push(.None)
+            continue
+        }
+        let own = records.rows[place]
+        let where = place_called(records.texts, own.place)
+        let status: Option<str> = .None
+        let title: value.Value<value.Text> = plain("Division Removed")
+        let picture: Option<value.Art> = .Some(facts.shared.sprite_frame("GFX_landbattle_strip", 0, game.model.division_career.BATTLE_TITLE))
+        match own.what {
+            ENTRY_BATTLE => {
+                title = plain(game.model.division_career.BATTLE_TITLE)
+                status = .Some(game.model.division_career.STATUS_TOOK_PART)
+            }
+            ENTRY_CAREER => {
+                title = career_title(kept_text(records.texts, own.detail))
+                status = game.model.division_career.history_status(false, own.kind)
+                if own.place == 0 { where = value.not_recorded(short_reason("Place not recorded")) }
+            }
+            ENTRY_AWARD => {
+                let (name, art) = medal_told(kept_text(records.texts, own.detail))
+                title = name
+                picture = art
+                status = game.model.division_career.history_status(true, own.kind)
+                where = inapplicable("Does not apply to an award")
+            }
+            _ => {
+                picture = counter_told(kept_text(records.texts, own.detail))
+                if own.what == ENTRY_CREATED { title = plain(EVENT_WORDS[1]) }
+            }
+        }
+        names.texts[0].push(.Some(plain("${own.division}")))
+        names.texts[1].push(.Some(plain(ENTRY_WORDS[own.what.to_u64()])))
+        names.texts[2].push(.Some(title))
+        names.texts[3].push(.Some(if own.what == ENTRY_REMOVED { event_said(own.kind.to_u8()) } else if status is .Some(text) { plain(text) } else { inapplicable("No status applies to this entry") }))
+        names.texts[4].push(.Some(where))
+        names.texts[5].push(if word_at(answer, row.to_u64() * 2 + 1) is .Some(key) { .Some(plain(key)) } else { .None })
+        names.arts[0].push(picture)
+    }
+    names
+}
+
+// What a line had told before.
+
+/// Which entries of a run the line had told already when it came into the run, by their rows in rising order. `from`: how it goes on.
+///
+/// Only entries that are old enough are looked for, and nearly all of them are found in the run before: a pass over that one, some
+/// milliseconds for a long campaign, once at opening.
+fn seen_before(found: [facts.all.Found], place: u64, from: facts.all.GoesOn) -> Vec<u32> {
+    let hidden: Vec<u32> = []
+    let .Some(own) = facts.all.lent(found[place].service_records) else { return hidden }
+    let (run, last) = (found[from.before].run, from.hours.last)
+    let fights: Map<(u64, i32, u64), u32> = Map.new()
+    for row in 0..own.rows.len() {
+        let entry = own.rows[row]
+        if entry.what != ENTRY_BATTLE { continue }
+        let fight = own.fights[entry.detail.to_u64()]
+        if fight.start <= last { fights.insert((fight.combat, fight.start, entry.division), row.to_u32()) }
+    }
+    let entries: Map<(u64, u64), (u32, i32)> = Map.new()
+    for seen in own.seen { if seen.is_first && !seen.is_gone && seen.row != NO_ENTRY && seen.date <= last { entries.insert((seen.division, seen.ordinal), (seen.row, seen.date)) } }
+    while !fights.is_empty() || !entries.is_empty() {
+        let .Some(at) = facts.all.place_of_run(found, run) else { break }
+        let .Some(earlier) = facts.all.lent(found[at].service_records) else { break }
+        for row in 0..earlier.rows.len() {
+            if earlier.log.born[row].hour > last { break }
+            let entry = earlier.rows[row]
+            if entry.what != ENTRY_BATTLE { continue }
+            let fight = earlier.fights[entry.detail.to_u64()]
+            let key = (fight.combat, fight.start, entry.division)
+            if fights.get_cloned(key) is .Some(own_row) {
+                hidden.push(own_row)
+                let _ = fights.remove(key)
+            }
+        }
+        // The last that this run had to say of each place of a history, as far as the line went in it.
+        let states: Map<(u64, u64), Option<i32>> = Map.new()
+        for seen in earlier.seen {
+            if seen.hour > last { break }
+            let key = (seen.division, seen.ordinal)
+            if entries.contains(key) { states.insert(key, if seen.is_gone { .None } else { .Some(seen.date) }) }
+        }
+        states.for_each { key, date =>
+            if entries.get_cloned(key) is .Some(wanted) {
+                if date == .Some(wanted.1) { hidden.push(wanted.0) }
+                let _ = entries.remove(key)
+            }
+        }
+        let .Some(way) = found[at].service_from else { break }
+        run = way.0
+        last = way.1
+    }
+    hidden.sort()
+    hidden
+}
+/// Leaves entries out for good. What was seen of histories stays, for the runs that go on from this one.
+fn ServiceRecords.without(mut records: ServiceRecords, hidden: [u32]) {
+    if hidden.is_empty() { return }
+    let places: Vec<u32> = Vec.with_capacity(records.rows.len())
+    let (rows, born): (Vec<ServiceEntry>, Vec<facts.kit.Birth>) = ([], [])
+    let next: u64 = 0
+    for row in 0..records.rows.len() {
+        if next < hidden.len() && hidden[next].to_u64() == row {
+            next += 1
+            places.push(NO_ENTRY)
+            continue
+        }
+        places.push(rows.len().to_u32())
+        let hour = records.log.born[row].hour
+        // They are counted anew in each hour.
+        let id = if !born.is_empty() && born[born.len() - 1].hour == hour { born[born.len() - 1].id + 1 } else { 0 }
+        born.push(facts.kit.Birth { hour, id })
+        rows.push(records.rows[row])
+    }
+    records.log.chosen = [facts.kit.Chosen { row: places[own.row.to_u64()], ..own } for own in records.log.chosen if places[own.row.to_u64()] != NO_ENTRY]
+    for own in mut records.seen { if own.row != NO_ENTRY { own.row = places[own.row.to_u64()] } }
+    records.log.born = move born
+    records.rows = move rows
+}

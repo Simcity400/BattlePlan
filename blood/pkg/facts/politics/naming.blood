@@ -1,0 +1,348 @@
+/// Names of events and decisions: the game's texts for the rows whose figures `feed.blood`, `choices.blood` and `decisions.blood` make.
+///
+/// All three name things as they were called when they happened, in the words of whom they happened to. The ids of a row lead to the finding
+/// of the run in which that was, so whoever asks brings that finding along. Such a name holds for every hour.
+namespace facts.politics
+
+/// What something was about when it happened, for texts that the game works out from the state of the world.
+struct Fired { hour: i32, about: facts.rules.Occurrence }
+fn text_fired(key: str, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(own) = fired else { return facts.kit.text_of(key) }
+    let (text, _) = facts.shared.text_of_occurrence(key, own.hour, { => .Some(own.about.clone()) })
+    text
+}
+priv const DECISION_STATE: str = "a state can join this decision's title scope, and the recording does not hold which"
+priv const NO_ACTOR_HELD: str = "no country held the deciding country at this hour"
+priv const NO_TARGET_HELD: str = "no country held the decision's target at this hour"
+priv const NO_AIM_KEPT: str = "this record does not keep what the decision was taken on"
+priv const NO_SCOPES_KEPT: str = "this row does not keep the scopes its event fired with"
+priv fn scope_alone(holds: facts.rules.Holds, at: u32, from: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root: at, from, prev: at, names: .None } }
+priv fn holds_country(slot: Option<u32>, why: str) -> facts.rules.Holds { if slot is .Some(own) { .Country(own) } else { .Unproven(why.clone()) } }
+/// The scopes with which an event was fired, as a finding keeps them.
+priv fn occurrence_of(scopes: FoundScopes, texts: [Vec<u8>]) -> facts.rules.Occurrence {
+    let own: Vec<facts.rules.OccurrenceScope> = []
+    for scope in scopes.list {
+        let holds: facts.rules.Holds = match scope.holds {
+            0 => .Country(scope.slot)
+            1 => .State(scope.object)
+            2 => .CountryState { country: scope.slot, state: scope.object }
+            3 => .Character(scope.object)
+            _ => .Unproven(std.text.from_utf8_lossy(texts[scope.why.to_u64()]))
+        }
+        let names: Option<[str; 3]> = if scope.names is .Some(said) { .Some([std.text.from_utf8_lossy(texts[said[0].to_u64()]), std.text.from_utf8_lossy(texts[said[1].to_u64()]), std.text.from_utf8_lossy(texts[said[2].to_u64()])]) } else { .None }
+        own.push(facts.rules.OccurrenceScope { holds, root: scope.bindings[0], from: scope.bindings[1], prev: scope.bindings[2], names })
+    }
+    facts.rules.Occurrence { scopes: own }
+}
+/// An event of which nobody knows what it was about.
+priv fn unscoped(hour: i32) -> Option<Fired> { .Some(Fired { hour, about: facts.rules.Occurrence { scopes: [scope_alone(.Unproven(NO_SCOPES_KEPT), 0, 0)] } }) }
+/// A country alone.
+fn fired_by(slot: Option<u32>, hour: i32) -> Option<Fired> { .Some(Fired { hour, about: facts.rules.Occurrence { scopes: [scope_alone(holds_country(slot, NO_ACTOR_HELD), 0, 0)] } }) }
+/// What a decision was taken on. A slot is missing where no country held one.
+@derive(Copy)
+enum DecisionAim { Nothing, Unkept, Country(Option<u32>), State(u32) }
+/// The scopes of a decision's title. A state that is lit up on the map may stand in it as well, unless the game's files say otherwise.
+fn fired_decision(token: Option<str>, actor: Option<u32>, aim: DecisionAim, hour: i32) -> Option<Fired> needs { facts.kit.Content } {
+    let lights_state = if token is .Some(own) && facts.kit.Content.decision(own) is .Ok(.Some(decision)) { decision.state_in_title } else { true }
+    let owner = holds_country(actor, NO_ACTOR_HELD)
+    let target: Option<facts.rules.Holds> = match aim {
+        .Nothing => .None
+        .Unkept => .Some(.Unproven(NO_AIM_KEPT))
+        .Country(slot) => .Some(holds_country(slot, NO_TARGET_HELD))
+        .State(state) => .Some(.State(state))
+    }
+    let scopes: Vec<facts.rules.OccurrenceScope> = []
+    if target is .Some(aimed) {
+        scopes.push(scope_alone(owner, 0, 1))
+        scopes.push(scope_alone(aimed, 1, if lights_state { 2 } else { 1 }))
+        if lights_state { scopes.push(scope_alone(.Unproven(DECISION_STATE), 2, 2)) }
+    } else {
+        scopes.push(scope_alone(owner, 0, if lights_state { 1 } else { 0 }))
+        if lights_state { scopes.push(scope_alone(.Unproven(DECISION_STATE), 1, 1)) }
+    }
+    .Some(Fired { hour, about: facts.rules.Occurrence { scopes } })
+}
+
+// Events.
+
+pub const NO_TOKEN: str = "The recording names no decision or event for this occurrence"
+priv const NOT_AN_EVENT: str = "This event is not in the recording's game content"
+priv const NO_EVENT_DESCRIPTION: str = "The event has no description in the recording's content"
+priv const NOT_WRITTEN: str = "The game writes this description only when it shows the event to a player"
+priv const OPTION_UNKNOWN: str = "The chosen option was not recorded"
+priv const NAMELESS_OPTION: str = "This event option has no name in the recording's game content"
+
+fn event_title(token: str, fired: Option<Fired>) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
+    match facts.kit.Content.event(token) {
+        .Ok(.Some(event)) => {
+            let title = match event.title_key {
+                .Ok(.Some(key)) => text_fired(key, fired)
+                .Ok(.None) => text_said(token, NO_TOKEN)
+                .Err(why) => text_in_part(token, why)
+            }
+            let short = words_or(title, token)
+            let art: Option<value.Art> = match event.picture {
+                .Ok(.Some(sprite)) => .Some(facts.shared.sprite(sprite, short))
+                .Ok(.None) => .None
+                .Err(why) => .Some(facts.shared.picture_missing(facts.shared.EVENT_UNKNOWN, short, why))
+            }
+            (title, art)
+        }
+        .Ok(.None) => (text_in_part(token, NOT_AN_EVENT), .None)
+        .Err(why) => (text_in_part(token, why), .None)
+    }
+}
+/// What the window of an event said, if it was seen: nothing nobody saw one, false none was shown.
+enum ShownWindow { Unseen, NotShown, Said(str) }
+/// The description of an event, or what its window said instead.
+fn event_description(token: str, fired: Option<Fired>, window: ShownWindow) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if window is .Said(text) { if (try value.Text.of("${game.text.trim(text)}")) is .Ok(own) { return .Known(own) } }
+    match facts.kit.Content.event(token) {
+        .Ok(.Some(event)) => match event.description_key {
+            .Ok(.Some(key)) => text_fired(key, fired)
+            .Ok(.None) => value.not_applicable(value.Reason.of(NO_EVENT_DESCRIPTION))
+            .Err(why) => if window is .NotShown { value.not_applicable(value.Reason.of(NOT_WRITTEN)) } else { text_missing(why) }
+        }
+        .Ok(.None) => text_missing(NOT_AN_EVENT)
+        .Err(why) => text_missing(why)
+    }
+}
+/// The option that was chosen, by its number from 0 on.
+fn event_option(token: Option<str>, option: Option<u64>, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(number) = option else { return text_missing(OPTION_UNKNOWN) }
+    let words = "Option ${number + 1}"
+    let .Some(own) = token else { return text_in_part(words, NO_TOKEN) }
+    match facts.kit.Content.event(own) {
+        .Ok(.Some(event)) => if number < event.option_keys.len() { option_text(event.option_keys[number], words, fired) } else { text_in_part(words, "This event option is not in the recording's game content") }
+        .Ok(.None) => text_in_part(words, NOT_AN_EVENT)
+        .Err(why) => text_in_part(words, why)
+    }
+}
+priv fn option_text(key: Result<Option<str>, str>, words: str, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match key {
+        .Ok(.Some(own)) => text_fired(own, fired)
+        .Ok(.None) => text_in_part(words, NAMELESS_OPTION)
+        .Err(why) => text_in_part(words, why)
+    }
+}
+/// An option that a window of `count` options did not offer.
+priv fn event_option_of(token: str, option: u64, count: u64, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.event(token) {
+        .Ok(.Some(event)) => if event.option_keys.len() == count && option < count { option_text(event.option_keys[option], "Option ${option + 1}", fired) } else { text_missing("The recording's content gives this event ${event.option_keys.len()} options where its window was built with $count") }
+        .Ok(.None) => text_missing(NOT_AN_EVENT)
+        .Err(why) => text_missing(why)
+    }
+}
+
+// Decisions.
+
+priv const NOT_A_DECISION: str = "The decision is not defined in the recording's content"
+priv const DECISIONS_UNREAD: str = "Decision names were not read"
+priv const LOOK_UNKNOWN: str = "Decision naming inputs were unavailable at this hour"
+/// How the country looked in whose words a decision is named. `missing`: why that is not known.
+struct DecisionWords { tag: Option<str>, missing: Option<str>, cosmetic: str, ruling: str }
+priv fn words_of_look(look: DecisionLook, texts: [Vec<u8>]) -> DecisionWords {
+    DecisionWords { tag: maybe_text(texts, look.tag), missing: maybe_text(texts, look.missing), cosmetic: std.text.from_utf8_lossy(texts[look.cosmetic.to_u64()]), ruling: std.text.from_utf8_lossy(texts[look.ruling.to_u64()]) }
+}
+priv fn maybe_text(texts: [Vec<u8>], place: Option<u32>) -> Option<str> { if place is .Some(own) { .Some(std.text.from_utf8_lossy(texts[own.to_u64()])) } else { .None } }
+fn decision_name(token: str, look: Option<DecisionWords>, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(own) = look else { return text_missing(DECISIONS_UNREAD) }
+    let is_known = own.tag is .Some(_) && own.missing is .None
+    let key: str = match facts.kit.Content.decision_name_key(token, own.tag ?? "", if is_known { own.cosmetic } else { "" }, if is_known { own.ruling } else { "" }) {
+        .Ok(.Some(held)) => held
+        .Ok(.None) => return text_missing(NOT_A_DECISION)
+        .Err(why) => return text_missing(why)
+    }
+    let name = text_fired(key, fired)
+    if !is_known && name is .Known(text) { return .Part { value: text.clone(), reason: value.Reason.of("${own.missing ?? LOOK_UNKNOWN}; decision name overrides could not be checked"), bound: .Partial } }
+    name
+}
+fn decision_art(token: str, name: value.Value<value.Text>) -> value.Art needs { facts.kit.Content } {
+    let short = words_or(name, token)
+    match facts.kit.Content.decision_icon(token) {
+        .Ok(.Some(sprite)) => sprite_or(sprite, facts.shared.DECISION_UNKNOWN, short)
+        .Ok(.None) => facts.shared.sprite(facts.shared.DECISION_UNKNOWN, short)
+        .Err(why) => facts.shared.picture_missing(facts.shared.DECISION_UNKNOWN, short, why)
+    }
+}
+priv fn decision_category(token: str, fired: Option<Fired>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.decision(token) {
+        .Ok(.Some(decision)) => text_fired(decision.category, fired)
+        .Ok(.None) => text_missing(NOT_A_DECISION)
+        .Err(why) => text_missing(why)
+    }
+}
+
+// `politics.event-choices`.
+
+/// The texts: title, kind, the chosen option, description, the option's letter and the event's word. There is one picture.
+pub const CHOICE_EVENT: u64 = 0
+pub const CHOICE_KIND: u64 = 1
+pub const CHOICE_OPTION: u64 = 2
+pub const CHOICE_DESCRIPTION: u64 = 3
+pub const CHOICE_LETTER: u64 = 4
+pub const CHOICE_WORD: u64 = 5
+priv fn no_part() -> Option<value.Value<value.Text>> { .Some(value.not_applicable<value.Text>(value.Reason.of(NOT_AN_OCCURRENCE))) }
+/// Names an event or one of its steps. `found`: of the run that `choice_run` gives.
+pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view ChoiceEvents>, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let fired: Option<Fired> = if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) && found is .Some(own) { .Some(Fired { hour: id_number(answer, row * CHOICE_IDS + 8).to_i32(), about: occurrence_of(own.scopes[place.to_u32().to_u64()], own.texts) }) } else { .None }
+    let (option, letter): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>) = if chosen_option(answer, row) is .Some((number, word)) {
+        (.Some(event_option(word, number, fired)), .Some(if number is .Some(own) { text_said(option_letter(own), NO_TOKEN) } else { text_missing(OPTION_UNKNOWN) }))
+    } else { (choice_state(answer, row), choice_state(answer, row)) }
+    if !is_choice(answer, row) {
+        names.texts[CHOICE_EVENT].push(.Some(text_said(choice_words(answer, row), NO_TOKEN)))
+        names.texts[CHOICE_OPTION].push(option)
+        for text in [CHOICE_KIND, CHOICE_DESCRIPTION, CHOICE_LETTER, CHOICE_WORD] { names.texts[text].push(no_part()) }
+        names.arts[0].push(.None)
+        return
+    }
+    names.texts[CHOICE_KIND].push(.Some(text_said(choice_words(answer, row), NO_TOKEN)))
+    names.texts[CHOICE_OPTION].push(option)
+    names.texts[CHOICE_LETTER].push(letter)
+    let .Some(token) = choice_token(answer, row) else {
+        for text in [CHOICE_EVENT, CHOICE_DESCRIPTION, CHOICE_WORD] { names.texts[text].push(.Some(text_missing(NO_TOKEN))) }
+        names.arts[0].push(.None)
+        return
+    }
+    let (title, art) = event_title(token, fired)
+    let window: ShownWindow = match answer.ids[row * CHOICE_IDS + 6] {
+        .Word(place) => .Said(answer.words[place.to_u64()].clone())
+        .Number(_) => .NotShown
+        _ => .Unseen
+    }
+    names.texts[CHOICE_EVENT].push(.Some(if number_id(answer, row * CHOICE_IDS + 7) is .Some(_) { opened_before(title) } else { title }))
+    names.texts[CHOICE_DESCRIPTION].push(.Some(event_description(token, fired, window)))
+    names.texts[CHOICE_WORD].push(.Some(text_said(token, NO_TOKEN)))
+    names.arts[0].push(art)
+}
+/// The title of an event that fired before the recording saw it.
+priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text> {
+    match title {
+        .Known(text) => .Part { value: text.clone(), reason: value.Reason.of(OPENED_BEFORE), bound: .Partial }
+        .Part { value: text, reason, bound } => .Part { value: text.clone(), reason: value.Reason.of("${reason.text()}; $OPENED_BEFORE"), bound }
+        _ => title.clone()
+    }
+}
+/// The run whose finding says whom the event of a row is about.
+pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
+
+// `politics.decisions`.
+
+/// The texts: the decision's name or what a step is, its category, how it stands, the state it is aimed at, and its word. There is one picture.
+pub const DECISION_NAME_TEXT: u64 = 0
+pub const DECISION_CATEGORY: u64 = 1
+pub const DECISION_STATUS: u64 = 2
+pub const DECISION_PLACE: u64 = 3
+pub const DECISION_WORD: u64 = 4
+priv const NO_PLACE: str = "No target state"
+priv const PLACE_NOT_RECORDED: str = "Target state not recorded"
+/// Names a decision or one of its steps. `found`: of the run that `decision_look` gives.
+pub fn put_decision_names(answer: facts.kit.Answer, row: u64, found: Option<view FoundDecisions>, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    names.texts[DECISION_STATUS].push(.Some(decision_status(answer, row)))
+    if decision_step(answer, row) is .Some(step) {
+        names.texts[DECISION_NAME_TEXT].push(.Some(text_said(step, NO_TOKEN)))
+        for text in [DECISION_CATEGORY, DECISION_PLACE, DECISION_WORD] { names.texts[text].push(no_part()) }
+        names.arts[0].push(.None)
+        return
+    }
+    let (country, state) = decision_aim(answer, row)
+    let place: value.Value<value.Text> = if country is .Some(_) || state is .None { value.not_applicable((try value.Reason.label(NO_PLACE)).ok() ?? value.Reason.of(NO_PLACE)) } else if state is .Some(own) && own > 0 { facts.shared.state_template_name(own) } else { text_missing(PLACE_NOT_RECORDED) }
+    names.texts[DECISION_PLACE].push(.Some(place))
+    let .Some(token) = decision_token(answer, row) else {
+        for text in [DECISION_NAME_TEXT, DECISION_CATEGORY, DECISION_WORD] { names.texts[text].push(.Some(text_missing(NO_TOKEN))) }
+        names.arts[0].push(.None)
+        return
+    }
+    let actor: Option<u32> = if number_id(answer, row * DECISION_IDS + 7) is .Some(slot) { .Some(slot.to_u32()) } else { .None }
+    let hour = id_number(answer, row * DECISION_IDS + 8).to_i32()
+    let aim: DecisionAim = if country is .Some(slot) { .Country(slot) } else if state is .Some(own) && own > 0 { .State(own) } else { .Nothing }
+    let look: Option<DecisionWords> = if decision_look(answer, row) is .Some((_, at)) && found is .Some(own) { .Some(words_of_look(own.looks[at.to_u64()], own.texts)) } else { .None }
+    let name = decision_name(token, look, fired_decision(.Some(token.clone()), actor, aim, hour))
+    names.arts[0].push(.Some(decision_art(token, name)))
+    names.texts[DECISION_NAME_TEXT].push(.Some(name))
+    names.texts[DECISION_CATEGORY].push(.Some(decision_category(token, fired_by(actor, hour))))
+    names.texts[DECISION_WORD].push(.Some(text_said(token, NO_TOKEN)))
+}
+
+// `politics.feed`.
+
+/// The texts: what happened, its category, and what it happened to. There is one picture.
+pub const FEED_KIND: u64 = 0
+pub const FEED_CATEGORY: u64 = 1
+pub const FEED_EVENT: u64 = 2
+priv const ACE_UNTOLD: str = "Whether this country event is an air ace event is not known"
+/// Names an event or one of its details. `found`: of the run that `feed_word` gives. `words`: those of the game, for the names of factions.
+pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view FoundFeed>, words: facts.shared.Words, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let (kind, category) = feed_kind(answer, row)
+    let (word, _) = feed_word(answer, row)
+    let hour = feed_hour(answer, row)
+    let kind_text = text_said(kind, NO_TOKEN)
+    // Which events tell of an air ace is known by the game's files.
+    if kind == FEED_SWITCHES[0].word && word.code == EVENT_TITLE && found is .Some(own) && word.a != NOT_THERE {
+        match facts.kit.Content.ace_event(own.text(word.a)) {
+            .Ok(tells_of_ace) => if tells_of_ace { kind_text = text_said(FEED_SWITCHES[2].word, NO_TOKEN) }
+            .Err(why) => kind_text = text_in_part(kind, "$ACE_UNTOLD: $why")
+        }
+    }
+    names.texts[FEED_KIND].push(.Some(kind_text))
+    names.texts[FEED_CATEGORY].push(.Some(if category is .Some(own) { text_said(own, NO_TOKEN) } else { value.not_applicable(value.Reason.of(NOT_AN_EFFECT)) }))
+    if feed_text(answer, row) is .Some(said) {
+        names.texts[FEED_EVENT].push(.Some(said))
+        names.arts[0].push(.None)
+        return
+    }
+    let (text, art): (value.Value<value.Text>, Option<value.Art>) = if found is .Some(own) { own.names_word(word, hour, words) } else { (text_missing(NO_TOKEN), .None) }
+    names.texts[FEED_EVENT].push(.Some(text))
+    names.arts[0].push(art)
+}
+priv fn FoundFeed.fired(found: FoundFeed, scopes: u32, hour: i32) -> Option<Fired> { if scopes == NOT_THERE { .None } else { .Some(Fired { hour, about: occurrence_of(found.scopes[scopes.to_u64()], found.texts) }) } }
+priv fn FoundFeed.maybe(found: FoundFeed, place: u32) -> Option<str> { if place == NOT_THERE { .None } else { .Some(found.text(place)) } }
+/// The text that a word of the finding stands for, and its picture.
+priv fn FoundFeed.names_word(found: FoundFeed, word: FeedWord, hour: i32, words: facts.shared.Words) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
+    match word.code {
+        11 => if found.maybe(word.a) is .Some(token) { event_title(token, found.fired(word.b, hour)) } else { (text_missing(NO_TOKEN), .None) }
+        12 => {
+            let .Some(token) = found.maybe(word.a) else { return (text_missing(NO_TOKEN), .None) }
+            let aimed = found.aims[word.c.to_u64()]
+            let aim: DecisionAim = if aimed.country is .Some(side) { .Country(slot_of_side(side)) } else if aimed.state is .Some(state) && state > 0 && state <= std.u32.MAX.to_i64() { .State(state.to_u32()) } else { .Nothing }
+            let look: Option<DecisionWords> = if word.b == NOT_THERE { .None } else { .Some(words_of_look(found.looks[word.b.to_u64()], found.texts)) }
+            let name = decision_name(token, look, fired_decision(.Some(token.clone()), aimed.actor, aim, hour))
+            let art = decision_art(token, name)
+            (name, .Some(art))
+        }
+        13 => {
+            let title: value.Value<value.Text> = if found.maybe(word.a) is .Some(said) { text_said(said, NO_TOKEN) } else if found.maybe(word.b) is .Some(token) { event_title(token, unscoped(hour)).0 } else { text_missing("The window's title was not recorded") }
+            let picture = found.maybe(word.c) ?? ""
+            let art: Option<value.Art> = if !picture.is_empty() && facts.kit.Content.declares_sprite(picture) is .Ok(true) { .Some(facts.shared.sprite(picture, words_or(title, picture))) } else { .None }
+            (title, art)
+        }
+        14 => (facts.kit.text_of(found.text(word.a)), .None)
+        15 => (found.faction_text(found.factions[word.a.to_u64()], words), .None)
+        16 => (project_text(found.text(word.a), found.maybe(word.b)), .None)
+        17 => (facts.shared.state_template_name(word.a), .None)
+        18 => (decision_category(found.text(word.a), fired_by(if word.b == NOT_THERE { .None } else { .Some(word.b) }, hour)), .None)
+        19 => (event_option(found.maybe(word.a), if word.b == NOT_THERE { .None } else { .Some(word.b.to_u64()) }, found.fired(word.c, hour)), .None)
+        20 => (event_description(found.text(word.a), found.fired(word.b, hour), if word.c == 0 { .Unseen } else if word.c == 1 { .NotShown } else { .Said(found.text(word.c - 2)) }), .None)
+        21 => (event_option_of(found.text(word.a), word.b.to_u64(), word.c.to_u64(), unscoped(hour)), .None)
+        22 => (facts.shared.province_name(facts.shared.PlaceQuery { province: word.a, tag: found.maybe(word.c), state: if word.b == NOT_THERE { .None } else { .Some(word.b) } }), .None)
+        _ => (text_missing(NO_TOKEN), .None)
+    }
+}
+/// The name that the game gave a special project for the country, otherwise that of everybody.
+priv fn project_text(token: str, tag: Option<str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if tag is .Some(own) {
+        let key = "${own}_$token"
+        if facts.kit.Content.holds_text(key) {
+            if facts.kit.Content.withheld(key) is .Some(_) { return facts.kit.text_of(key) }
+            if facts.kit.Content.text(key) is .Text(text) && !game.text.trim(text).is_empty() { return text_said(text, NO_TOKEN) }
+        }
+    }
+    facts.kit.text_of(token)
+}
+priv const FACTION_GONE: str = "This faction's name was not recorded at this hour, so it is shown by number"
+priv const FACTION_WORDLESS: str = "This faction's name was not recorded, so it is shown by number"
+priv fn FoundFeed.faction_text(found: FoundFeed, faction: FeedFaction, words: facts.shared.Words) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let stored: Vec<u8> = if faction.stored is .Some(place) { found.texts[place.to_u64()].clone() } else { [] }
+    let template: Result<Option<str>, str> = if !faction.is_there { .Err(FACTION_GONE) } else if faction.spelled is .Some(place) { .Ok(.Some(found.text(place))) } else if faction.template is .Some(_) { .Err(FACTION_WORDLESS) } else { .Ok(.None) }
+    facts.shared.faction_name(faction.id, stored, template, words)
+}

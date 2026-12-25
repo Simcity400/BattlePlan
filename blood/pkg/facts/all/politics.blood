@@ -1,0 +1,341 @@
+/// What the Rust app's descriptors say of the political datasets. What `facts.all` asks of them stands in `politics_answers.blood`; what they
+/// say stands in `facts.politics`.
+namespace facts.all
+
+priv fn politics_figure(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, meaning: meaning.clone() } }
+priv fn politics_text(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Text, meaning: meaning.clone() } }
+priv fn politics_art(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Art, meaning: meaning.clone() } }
+
+/// The columns of a country's name, colour, flag and tag.
+priv fn politics_name() -> Column { politics_text("name", "name", "The country's name at the hour, from the recording's own content and identities") }
+priv fn politics_paint() -> Column { Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" } }
+priv fn politics_flag() -> Column { politics_art("art", "art", "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn") }
+priv fn politics_tag() -> Column { politics_text("tag", "tag", "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag") }
+
+/// The columns that `politics.active-ideas` and `politics.idea-names` share.
+priv fn idea_name_column() -> Column { politics_text("name", "name", "The idea's or advisor character's name from the recording's own content, country appearance, characters and localisation; partial with the key naming why where required tables are missing") }
+priv fn idea_kind_column() -> Column { politics_text("kind", "Kind", "Law, Advisor, Idea (an idea filling a slot of an idea category), National spirit (from an authored national_spirit category) or Other idea; not recorded naming why where the recording's content does not define the idea or its category") }
+priv fn idea_category_column() -> Column { politics_text("category", "Category", "The localised name of the idea category holding the idea's slot or advisor seat; not recorded naming why") }
+priv fn idea_slot_column() -> Column { politics_text("slot", "Slot", "The localised name of the slot or advisor seat the idea fills, as the recording's content names the idea's group or the recording names the seat; not applicable for an idea filling no slot") }
+priv fn idea_art_column() -> Column { politics_art("art", "Icon", "The idea's sprite or advisor's small portrait from the recording's own content; empty where none is declared") }
+priv fn idea_category_key_column() -> Column { politics_text("category-key", "Category Key", "The authored idea-category token holding the idea or advisor seat; not recorded naming why") }
+priv fn idea_slot_key_column() -> Column { politics_text("slot-key", "Slot Key", "The authored slot or advisor-seat token the idea fills; not applicable for an idea filling no slot") }
+priv fn idea_description_column() -> Column { politics_text("description", "Description", "The localised description of the idea from the recording's own content; empty where none is authored") }
+
+fn politics_descriptor(dataset: facts.politics.PoliticsDataset) -> Descriptor {
+    match dataset {
+        .ActiveIdeas => active_ideas_descriptor()
+        .AdvisorModifiers => advisor_modifiers_descriptor()
+        .CommandPower => command_power_descriptor()
+        .CountryLeaders => country_leaders_descriptor()
+        .Elections => elections_descriptor()
+        .Exiles => exiles_descriptor()
+        .Focus => focus_descriptor()
+        .GovernmentChanges => government_changes_descriptor()
+        .IdeaCategories => idea_categories_descriptor()
+        .IdeaNames => idea_names_descriptor()
+        .Ideas => ideas_descriptor()
+        .Parties => parties_descriptor()
+        .PowerBalance => power_balance_descriptor()
+        .RulingParty => ruling_party_descriptor()
+        .Stability => stability_descriptor()
+        .StabilityParts => stability_parts_descriptor()
+    }
+}
+
+priv fn active_ideas_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.active-ideas", version: 3, choices: "", title: "Ideas held", needs_content: true
+        key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen; a session gap, or a load that missed hours, begins every holding again as held before; a load that missed none carries each holding's since hour"
+        columns: [
+            idea_name_column(), idea_kind_column(), idea_category_column(), idea_slot_column()
+            politics_figure("since", "Since", "The game hour the country was first seen holding the idea, unbroken by a session gap, and carried across a load that missed no hours")
+            politics_figure("held-before", "Held Before", "1 where the holding's start was not seen, because the country already held the idea at the stretch's first hour or when its ideas were first read after hours they were not, so it was held before its since hour; else 0")
+            idea_art_column(), idea_category_key_column(), idea_slot_key_column(), idea_description_column()
+        ]
+    }
+}
+priv fn advisor_modifiers_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.advisor-modifiers", version: 1, choices: "", title: "Advisor role modifiers", needs_content: true
+        key: "One row per line the game lists for an advisor role, keyed <character>/<role>/<order>: each modifier of the role's recorded modifier cache in the game's order, then its tooltip lines"
+        missing: "The hour is refused, naming why, while AdvisorRoles or the game's modifier definitions are not complete; a role whose modifier cache or tooltip keys were not recorded is one row naming why; a modifier without a recorded definition is not recorded, naming why"
+        columns: [
+            politics_figure("character", "character", "The character id holding the role, as Characters and land.leader-career's character key it")
+            politics_figure("role", "role", "The role's ordinal among the character's advisor roles (AdvisorRoles.ordinal)")
+            politics_text("role-key", "role-key", "The role's key as the game stores it (AdvisorRoles.key)")
+            politics_text("idea", "idea", "The idea token the role is hired as (AdvisorRoles.idea), as politics.active-ideas keys the seat")
+            politics_text("slot", "Slot", "The advisor slot the role fills (AdvisorRoles.slot), such as army_chief or high_command")
+            politics_text("name", "Modifier", "What the line gives: the modifier's name from its recorded definition and the recording's localisation, or the game's whole line where the game writes the value into it")
+            politics_figure("value", "Value", "The value as authored: a fixed5 amount for a modifier, a stat adjuster or an experience factor, a whole number for a skill bonus")
+            politics_text("text", "Shown", "The value as the game's tooltip writes it, by the recorded definition's flags, precision and postfix; not applicable where the game writes the value into the line's name")
+            politics_text("tone", "tone", "good, bad or neutral, as the game colours the value")
+            politics_figure("order", "order", "The line's place in the game's advisor tooltip, from 0")
+        ]
+    }
+}
+priv fn command_power_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.command-power", version: 2, choices: "", shape: .Series, title: "Command power and maximum by country"
+        key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 command power, 1 maximum)"
+        missing: "Command power or maximum command power the recording does not hold is not recorded with its reason; a country without a row is absent from the hour, never zero; while only one of Countries or CountryStability is incomplete, the recorded part stays known and the other is not recorded naming the missing table; the hour is dark while who holds each tag is not known or both Countries and CountryStability are incomplete"
+        columns: [
+            Column { unit: "Points", decimals: 5, ..politics_figure("points", "Command Power", "The country's command power in points; the recording holds hundred-thousandths of a point") }
+            Column { unit: "Points", decimals: 5, ..politics_figure("maximum", "Maximum", "The country's command power ceiling in points; the recording holds hundred-thousandths of a point") }
+        ]
+    }
+}
+priv fn country_leaders_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.country-leaders", version: 1, choices: "", title: "Country leaders", needs_content: true
+        key: "The holder's TAG#slot; one row for every held country"
+        missing: "The hour is refused, naming why, while who holds each tag or PoliticalParties is not complete; a country whose parties mark no single party ruling has every cell not recorded; while PartyLeaders, Characters, CountryLeaderRoles, LexicalTokens or CountryAppearance is not complete, the cells that need it are not recorded with the reason"
+        columns: [
+            politics_text("leader", "Leader", "The country leader: the first leader the ruling party lists, as the game takes it, named by the character's recorded name, else its name in the recording's own content and localisation")
+            politics_text("ideology", "Leader Ideology", "The country leader's own ideology (CountryLeaderRoles.current_ideology), named through the recording's localisation")
+            politics_text("party", "Ruling Party", "The ruling party's name as the game makes it: its own name where the game holds one, else TAG_ideology_party, then the same with the country's original tag, then the ideology's name, in the recording's localisation")
+        ]
+    }
+}
+priv fn elections_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.elections", version: 1, choices: "", title: "Next elections", needs_content: true
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that holds elections or whose election eligibility is not recorded at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag or the politics table is not complete; a country whose election eligibility or owned-state count is not recorded keeps a row with last and next not recorded naming why; a country whose next election or term start is not recorded keeps that cell not recorded"
+        columns: [
+            politics_name(), politics_paint(), politics_flag(), politics_tag()
+            Column { unit: "Hour", ..politics_figure("last", "Last Election", "The game hour of the country's last election; not recorded when the last election date needs the cache or eligibility is not recorded") }
+            Column { unit: "Hour", ..politics_figure("next", "Election", "The game hour of the country's next election, from last election plus interval or the recorded election cache") }
+            Column { unit: "Month", ..politics_figure("interval", "Election Interval", "Months between the country's elections, as the recording holds them; not recorded where the interval was not read") }
+        ]
+    }
+}
+priv fn exiles_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.exiles", version: 1, choices: "", title: "Governments in exile", needs_content: true
+        key: "The exiled country's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a recorded exile host above zero at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryStabilityInputs is not complete; countries whose exile host is not recorded are counted in the population refusal; a host without identity keeps its recorded id with the reason; each figure not recorded keeps its own reason"
+        columns: [
+            politics_name(), politics_paint(), politics_flag(), politics_tag()
+            politics_text("host", "Host", "The host country's name at the hour, from the recording's own content and identities; the recorded host country id with the reason when the host has no identity")
+            politics_art("host-art", "Host Flag", "The host country's recorded flag chain at the hour")
+            politics_text("host-tag", "Host Tag", "The host country's tag at the hour; empty when the host has no identity")
+            Column { unit: "%", decimals: 5, ..politics_figure("legitimacy", "Legitimacy", "Exile legitimacy in percentage points (recorded in hundred-thousandths)") }
+            politics_figure("manpower", "Manpower", "Exile manpower available")
+            politics_figure("manpower-cap", "Manpower Cap", "Exile manpower cap")
+            politics_figure("air-crews", "Air Crews", "Deployed exile air crews")
+            politics_figure("leaders", "Army Leaders", "Exile army leaders")
+            politics_figure("read-hour", "Resources Last Read", "The game hour the recording last read this country's exile figures (CountryStabilityInputs is read a share of countries at a time), from the recording's slice reads; not recorded naming why when that hour is not known")
+        ]
+    }
+}
+priv fn feed_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.feed", version: 14, choices: "", shape: .Log, title: "Event feed", needs_content: true
+        key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country, air ace or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details"
+        missing: "An hour whose holders are not known is dark and emits no events; an hour where any input table (feed events, nuclear strikes, countries, country links, war relations, capitulation, factions, faction members, subjects, slice reads, projects or project history) is not complete is dark and skips only the kinds that need it; an hour whose feed read in part (a recorded incomplete read or refused script families), whose event windows were not recorded, or whose inferred peace or unattributed war/capitulation/subject transition could not be resolved is dark and still lists proven events; an hour no session recorded is dark; a country no slot holds is not recorded naming why; when country appearance, political parties or event feed history are unavailable at the hour, affected decision names and mission lifecycle details are marked partial or not recorded naming why; where the recorded content's air ace on_action hooks cannot be read, a country event stays a country event marked partial naming why"
+        columns: [
+            politics_figure("date", "Date", "The game hour of the event; on a child row, the hour the detail is dated")
+            politics_text("kind", "Kind", "What happened, as the feed words it; on a child row, which detail")
+            politics_text("category", "Category", "Wars & peace, Diplomacy, Politics or Milestones; not applicable on a child row")
+            politics_text("event", "Event", "The event's item: a decision's or event's localised name from the recording's own content (or partial naming why), a window's recorded title, a nuclear weapon's localised name, a faction's name, or a special project's name; not applicable for a kind that names none; on a child row, the detail in words")
+            politics_figure("actor", "Country", "The acting country's holder slot at the event's hour; on a child row, the country the detail names; not applicable naming why, or not recorded naming why")
+            politics_figure("target", "Target", "The target country's holder slot at the event's hour; not applicable naming why, or not recorded naming why")
+            Column { figure_decimals: .Some(7), ..politics_figure("amount", "Amount", "On a child row, the detail's figure in the unit its kind names; not recorded naming why; not applicable where the detail is no figure") }
+            Column { is_indexed: true, ..politics_figure("country", "country", "Every holder slot the event involves: the column a view filters on") }
+            politics_art("art", "Icon", "The decision icon or event picture sprite handle from the recording's own definitions; empty for other kinds or when absent or refused")
+        ]
+    }
+}
+priv fn focus_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.focus", version: 6, choices: "", title: "National focus", needs_content: true
+        key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows"
+        missing: "The hour is refused, naming why, while who holds each tag, Focus or CompletedFocuses is not complete; a country whose completed list does not match its recorded count keeps its /current row with listed not recorded and no /done rows; completion hours are known for focuses completed after the branch's first hour while the list was read hour by hour, and are kept across gaps and carried across loads; a focus already complete when the branch's focuses were first read is dated that first hour, by which it was complete; a focus completed in hours not read, such as in a gap, is not recorded naming why"
+        columns: [
+            politics_text("name", "Focus", "The focus's name from the recording's own focus definitions and localisation, else its token as a localisation key, and the key itself where the localisation has no entry for it, as the game shows it; partial with the key where the localisation needs scripted text; not applicable on /current while no focus is in progress")
+            politics_figure("role", "Role", "0 for a completed focus, 1 for the national focus in progress (or none), 2 for a continuous focus")
+            Column { unit: "Days", decimals: 5, ..politics_figure("progress", "Progress", "Days of progress on the focus in progress, as recorded, or, with none in progress, the progress the game saves for the next focus; not recorded naming why; empty on a completed or continuous focus") }
+            politics_figure("paused", "Paused", "1 where the focus in progress is paused, else 0; empty on a completed focus")
+            politics_figure("completed", "Completed", "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed, kept across gaps and carried across loads; for a focus already complete when the branch's focuses were first read, at the campaign's start or later, that first hour, as of which it is shown; not recorded naming why when its completion was not seen")
+            politics_figure("listed", "Completed Focuses", "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given")
+            Column { unit: "Days", decimals: 5, ..politics_figure("duration", "Duration", "Progress target in days from the recording's focus cost and defines. With no focus selected this is the maximum progress saved for the next focus. Empty on completed and continuous focuses.") }
+            Column { unit: "Days", decimals: 5, ..politics_figure("gain", "Daily Gain", "Observed daily progress gain of the focus in progress in days from its last contiguous positive progress step, or zero once its progress has stood still through a whole day; not recorded naming why before the first step; empty on a completed, continuous or empty focus") }
+            politics_art("art", "Icon", "The focus's sprite from the recording's own content; empty where no sprite is declared")
+        ]
+    }
+}
+priv fn government_changes_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.government-changes", version: 3, choices: "", shape: .Log, title: "Government changes"
+        key: "One occurrence for each government change the recording keeps in GovernmentChanges (each country's change sequence in each epoch), first witnessed in the stretch"
+        missing: "An hour whose GovernmentChanges table is not complete is dark and placed as a gap, so a recording without the table holds no change and says why; a country CountryLinks does not link, or a token LexicalTokens does not spell, is not recorded with its reason while the change is kept"
+        columns: [
+            politics_figure("date", "Date", "The game hour the new government took power")
+            Column { is_indexed: true, ..politics_figure("country", "Country", "The country's canonical holder slot at the hour the change was witnessed; not recorded with the reason when CountryLinks does not link it") }
+            politics_text("ideology", "Ruling Party", "The new ruling ideology's token as the game spells it (LexicalTokens); not recorded with the reason when absent")
+        ]
+    }
+}
+priv fn idea_categories_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.idea-categories", version: 2, choices: "", title: "Idea categories", needs_content: true
+        key: "<category> for each political-screen idea category with slots, and <category>/<ordinal> for each authored slot in that category"
+        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read idea categories"
+        columns: [
+            politics_text("name", "Category", "The localised name of the idea category on category rows; empty on slot rows so choices list only categories")
+            politics_text("parent", "Parent", "The parent category token on slot rows; empty on category rows")
+            politics_text("slot", "Slot Key", "The authored slot token on slot rows; empty on category rows")
+            politics_text("slot-name", "Slot", "The localised name of the slot on slot rows; empty on category rows")
+            politics_figure("character", "Character Slot", "1 on character-advisor slots, 0 on ordinary idea slots; empty on category rows")
+            politics_figure("seats", "Seats", "Number of authored seats in this slot on slot rows; empty on category rows")
+            politics_figure("order", "Order", "Declaration order within the recording's content")
+            politics_text("name-note", "name-note", "Where the game holds no name for the row's key, that the app names it in its own words, with the key; not applicable where the game names it")
+        ]
+    }
+}
+priv fn idea_names_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.idea-names", version: 3, choices: "", title: "Idea names", needs_content: true
+        key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row"
+        missing: "Rows gather along the whole line, across gaps and loads, so an hour whose ideas are not complete adds none and keeps every name read before it; two tokens sharing one key are both not recorded naming why"
+        columns: [
+            idea_name_column(), idea_kind_column(), idea_category_column(), idea_slot_column(), idea_art_column(), idea_category_key_column(), idea_slot_key_column(), idea_description_column()
+        ]
+    }
+}
+priv fn ideas_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.ideas", version: 3, choices: "", shape: .History, title: "Ideas held over time", needs_content: true
+        key: "A run for every idea a holder slot held: key (slot << 32) | idea, the idea being the deterministic hash of its token that keys politics.idea-names; lane the holder slot; id character_id + 1 on hired advisors so character swaps split runs, else 0"
+        missing: "An hour is dark, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete, and through hours no session recorded; a run open on both sides of a dark stretch is ended and begun again, the second as held before; an idea whose start was not seen is held before"
+        columns: []
+    }
+}
+priv fn parties_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.parties", version: 2, choices: "", title: "Political party popularity by country and ideology", needs_content: true
+        key: "Table rows are keyed by #<part> (one row per active ideology group token with its localised name and recorded ideology colour from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is 1 + the ideology's authored order when defined, or a high-bit hash fallback for uncatalogued tokens (0 for unnamed/invalid tokens)"
+        missing: "The hour is refused (and the series dark) while TagHolders or PoliticalParties is not complete; a party row with an empty or invalid UTF-8 token or missing popularity is not recorded with its reason; duplicate party tokens for one country or hash collisions are refused by name; unlocalised ideology tokens show as partial text with the token and reason; uncatalogued or uncoloured ideologies carry no recorded paint and fall back after authored ideologies"
+        columns: [politics_name(), politics_paint(), politics_flag(), politics_text("token", "Token", "The recorded ideology group token")]
+    }
+}
+priv fn power_balance_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.power-balance", version: 3, choices: "", title: "Balance of power by country", needs_content: true
+        key: "Table rows are keyed by #<part> (one row per active power balance token with its localised name, side names, axis bounds and authored ranges from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the balance token's deterministic hash (0 for unnamed/invalid or unresolved records)"
+        missing: "The hour is refused (and the series dark) while TagHolders, PowerBalances or PowerBalanceMembers is not complete; a membership whose PowerBalances record is absent or carries an empty/invalid UTF-8 token or missing value is not recorded with its reason; countries with no balance of power are absent, never zero; unlocalised balance tokens show as partial text with the token and reason; side names, axis bounds and ranges are not recorded with why when the recording's balance definitions are absent or unavailable"
+        columns: [
+            politics_name(), politics_paint(), politics_flag(), politics_text("token", "Token", "The recorded power balance token")
+            politics_text("left", "Left Side", "The balance's left side name from the recording's content definitions and localisation")
+            politics_text("right", "Right Side", "The balance's right side name from the recording's content definitions and localisation")
+            Column { decimals: 5, ..politics_figure("min", "Axis Min", "The balance axis lower bound in hundred-thousandths, at most -100,000") }
+            Column { decimals: 5, ..politics_figure("max", "Axis Max", "The balance axis upper bound in hundred-thousandths, at least 100,000") }
+            politics_text("ranges", "Ranges", "Authored range bounds and names in authored order (min..max=name per line)")
+        ]
+    }
+}
+priv fn ruling_party_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.ruling-party", version: 2, choices: "", shape: .History, title: "Ruling party by country", needs_content: true
+        key: "A run for each party that ruled a holder slot: key (slot << 32) | part, the part numbering the ideology as politics.parties numbers it; lane the holder slot; id 0"
+        missing: "An hour is dark, naming why, while who holds each tag or PoliticalParties is not complete, and through hours no session recorded; a slot whose parties mark none ruling, more than one ruling, or a ruling party without a recorded token holds no run at that hour; a run whose start was not seen is held before"
+        columns: []
+    }
+}
+priv fn stability_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.stability", version: 1, choices: "", shape: .Series, title: "Stability and war support by country"
+        key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the part (0 stability, 1 war support)"
+        missing: "Stability or war support the recording does not hold is not recorded with its reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryStability is not complete or who holds each tag is not known"
+        columns: [
+            Column { unit: "%", decimals: 3, ..politics_figure("stability", "Stability", "The country's stability in percent; the recording holds hundred-thousandths of a fraction (thousandths of a percent)") }
+            Column { unit: "%", decimals: 3, ..politics_figure("war-support", "War Support", "The country's war support in percent; the recording holds hundred-thousandths of a fraction (thousandths of a percent)") }
+        ]
+    }
+}
+priv fn stability_parts_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.stability-parts", version: 3, choices: "", title: "What makes up a country's stability and war support at the hour", needs_content: true
+        key: "<slot>/<measure>/<part>: measure 0 stability, 1 war support; part the source's id (term:<term>, line:<kind>:<identity>:<id>:<secondary>[:<script>:<saved>], unpaired:<text>, unpaired-refused:<bytes>, remainder, clamp, total); parts of one source are summed"
+        missing: "The hour is refused, naming why, while who holds each tag, StabilityParts or StabilityPartKeys is not complete; a measure whose terms were not recorded has only its total, not recorded; a part with no key entry keeps its reason; rows of a country no tag holds are left out and counted"
+        columns: [
+            politics_text("name", "Source", "The part's name by the old app's rule: a line through the recording's content and localisation (a key with no entry shows itself), a term by its label, the clamp and remainder by theirs")
+            politics_figure("measure", "Measure", "0 stability; 1 war support")
+            politics_figure("kind", "Kind", "0 line; 1 formula term; 2 remainder of the modifier total; 3 clamp; 4 the displayed total")
+            politics_text("part", "Part", "The source's id, as the row key names it")
+            politics_figure("value", "Effect", "StabilityParts.value over 100,000: the part's effect, or the displayed value on the total row; not recorded where the measure's terms were not")
+        ]
+    }
+}
+
+/// All that the Rust app says of the three political datasets with cases of their own, for their arms in `Dataset.descriptor`: those say
+/// neither what a row and a column mean nor what stands for something that is missing, and label two columns otherwise.
+fn power_spending_descriptor(currency: facts.politics.Currency) -> Descriptor {
+    let of = if currency == .Political { "political" } else { "command" }
+    Descriptor {
+        name: "politics.power-spending", version: 12, choices: "currency=$of", title: "Power spending", needs_content: true
+        key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category, the days saved up for a national focus) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch. A national focus is one category: what the daily political power cost charged for a running focus (the mod stack's gain_focus modifier, on each day a focus was running at the daily update), and what each pick charged for the days saved up before it; what the game gives back for a dropped focus is taken off what was paid for it and is not in gained"
+        missing: "The hour is refused, naming why, while who holds each tag or PowerSpendCoverage is not complete; before a country's first covered hour in the branch its whole row is not recorded with the coverage reason; the sums run on across loads and gaps, and after a coverage hole in PowerSpendCoverage, PowerSpendPayments or PowerSpendDays, a gap or hours missed at a load, nothing is summed over the hours not covered and the country's sums are at least what was counted, with that reason; a hole every country shares (a table not complete, a gap or hours missed at a load) is said from the hours the fold could not count from it on, with each cause and its dates, a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour) included, so the words grow with later loads; a run's first hour, whose backlog the recorder does not count, is not a hole; payments with missing costs or items missing from PowerItems carry their named reasons; unlocalised content keys show as partial text with the key and reason; an item the recording's content definitions cannot group stays under its category with why"
+        columns: [
+            politics_text("owner", "owner", "The owning country's row key in world.countries (TAG#slot)")
+            politics_text("part", "part", "The part's own key; empty on the owner's whole")
+            politics_text("parent", "parent", "The key of the part this row splits; empty on the whole and on a part of the whole")
+            politics_text("name", "name", "The part's name, or the key with the reason when the recording holds no name")
+            Column { key: "paint", label: "paint", kind: .Paint, meaning: "The part's colour, when the recording gives one" }
+            politics_art("art", "art", "The part's art, when the recording names one")
+            Column { unit: "Points", decimals: 5, ..politics_figure("value", "Spent", "Cumulative power spent since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point") }
+            politics_text("composition", "composition", "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole")
+            Column { unit: "Hour", ..politics_figure("last", "Last", "The latest game hour a payment or daily charge was read for this category or item; empty on the owner's whole row") }
+            Column { unit: "Points", decimals: 5, ..politics_figure("gained", "Gained", "Cumulative power gained before the cap since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point; populated on the owner's whole row") }
+            Column { unit: "Points", decimals: 5, ..politics_figure("lost-at-cap", "Lost At Cap", "Cumulative power lost at the cap since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point; populated on the owner's whole row") }
+        ]
+    }
+}
+fn event_choices_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.event-choices", version: 19, choices: "", shape: .Log, title: "Event choices", needs_content: true
+        key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event"
+        missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap, and an event still awaiting a choice has its choice not recorded from then until its next recorded event; an event still awaiting when a session joins the one before it goes on in the joining session when the game it took up still holds the same pending event, and is not recorded, naming the join, when it does not; an option chosen for an event fired before the branch is begun as its own occurrence, saying so; an event the recording never saw the game hold for a choice has its choice not recorded naming why; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why"
+        columns: [
+            politics_figure("date", "Date", "The game hour the event fired; on a child row, the hour the option was chosen")
+            politics_text("event", "Event", "The event's localised title from the recording's own event definitions, or partial naming why; on a child row, what happened")
+            politics_text("kind", "Kind", "Country event or News event")
+            politics_figure("receiver", "Country", "The receiving country's holder slot; not recorded naming why")
+            politics_text("option", "Choice", "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while the game holds the event awaiting a choice, after it expired without one, or for an event that offers none; not recorded naming why when the recording cannot tell")
+            politics_figure("resolved", "Resolved", "The game hour the option was chosen, or the hour the game removed the event unanswered when it expired; not applicable while awaiting or for an event that offers no choice; not recorded naming why")
+            Column { is_indexed: true, ..politics_figure("country", "country", "The receiving country's holder slot: the column a view filters on") }
+            politics_figure("sender", "Sender", "The sending country's holder slot when distinct from the receiver; not applicable when none")
+            politics_text("description", "Description", "The event's localised description from the recording's own event definitions; not applicable when none; not recorded or partial naming why")
+            politics_art("art", "Icon", "The event's picture sprite handle from the recording's event and sprite definitions; empty when absent or refused")
+            politics_text("letter", "Option", "The chosen option's letter from its recorded ordinal (A for the first option); not applicable while awaiting a choice; not recorded when the ordinal was not recorded")
+            politics_text("token", "Token", "The event's recorded token; not recorded naming why")
+            politics_figure("expires", "Expires", "The game hour the game's pending event falls due, from the game's pending-event registry when it fired; the game removes an unanswered event at its first daily check after that hour; not applicable for an event that offers no choice; not recorded naming why")
+        ]
+    }
+}
+fn decisions_descriptor() -> Descriptor {
+    Descriptor {
+        name: "politics.decisions", version: 9, choices: "", shape: .Log, title: "Decisions", needs_content: true
+        key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener"
+        missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap and an active decision's status becomes not recorded until its next event; a decision whose opening came before the stretch is begun at its first recorded event, saying so; when country appearance or political parties are unavailable at the hour, decision names are marked partial because overrides could not be checked; when event feed history is absent, incomplete or refused, mission lifecycle states are not recorded naming why; on a partial feed read, costs are withheld"
+        columns: [
+            politics_figure("date", "Date", "The game hour of the decision's first recorded event; on a child row, the event's hour")
+            politics_text("decision", "Decision", "The decision's localised name from the recording's own content using the deciding country's tag, cosmetic tag and ruling group at the hour, or partial naming why; on a child row, what happened")
+            politics_text("category", "Category", "The localised name of the decision's category from the recording's own decision definitions; not recorded naming why")
+            politics_figure("actor", "Country", "The deciding country's holder slot when the decision opened; not recorded naming why")
+            politics_figure("target", "Target", "The target country's holder slot; not applicable for a decision without one")
+            politics_text("status", "Status", "Taken, Active, Available, Completed, Failed, Aborted, Cancelled, Timed out, Removed or Unsupported by its latest recorded event and event-feed-history lifecycle; not recorded naming the hours while an active decision's events were not recorded since")
+            Column { unit: "Days", ..politics_figure("timer", "Timer", "The decision's timer in days from its latest timed event; not applicable without one") }
+            politics_figure("timer-from", "Timer From", "The game hour the timer was read from")
+            Column { is_indexed: true, ..politics_figure("country", "country", "The deciding country's holder slot: the column a view filters on") }
+            Column { unit: "PP", decimals: 5, ..politics_figure("pp-cost", "PP Cost", "The political power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no political power was charged; not recorded or partial naming why") }
+            Column { unit: "CP", decimals: 5, ..politics_figure("cp-cost", "CP Cost", "The command power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no command power was charged; not recorded or partial naming why") }
+            politics_art("art", "Icon", "The decision's sprite handle from the recording's decision and sprite definitions; empty when absent or refused")
+            politics_text("place", "Place", "The localised name of the state the decision targets, from the state target of the event that opened it through the recording's state definitions; not applicable when it targets a country or no state; not recorded when its state target was not recorded")
+            politics_text("token", "Token", "The decision's recorded token; not recorded naming why")
+            Column { unit: "PP", decimals: 5, of_parents_only: true, ..politics_figure("price", "Price", "The political power the decision costs to take, from the recording's own decision definitions; not applicable when it defines no cost") }
+        ]
+    }
+}

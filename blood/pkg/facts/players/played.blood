@@ -1,0 +1,599 @@
+/// What the players of a line did, hour by hour: the orders that they gave, the time that they were there, and what they did to the clock.
+///
+/// It is told by the packets with which the game sends every order, and not by a table of the hour. The recorder keeps each packet as it
+/// comes, often after the hour that it tells of was written, so there is no finding in the file: it is put together once a line, when a
+/// page first asks (`Played.of`). Everything stands here added up from the first hour on, so what was done between two hours is the
+/// difference of two entries, whichever run they lie in.
+///
+/// Most players are there for years and give an order now and then. So an entry stands only where something changes; in the hours between two
+/// of them the session's clock says how much time went by (`Played.after`).
+namespace facts.players
+
+/// `LeftOut`: orders given while the game ran, over the time that it ran. `Counted`: every order, over all the time that somebody was there.
+@derive(Copy, Eq, Hash)
+pub enum Paused { LeftOut, Counted }
+pub fn Paused.choice(paused: Paused) -> str { if paused == .LeftOut { "left-out" } else { "counted" } }
+/// What a point of the lines is. `Real`: the rate over the last minute of play. `Game`: that of its own hour.
+@derive(Copy, Eq, Hash)
+pub enum Axis { Real, Game }
+pub fn Axis.choice(axis: Axis) -> str { if axis == .Real { "real" } else { "game" } }
+
+/// What a country or a player had done by the end of an hour, counted from the first hour of the line. `there`: in how many hours it did
+/// anything or was there. The three behind it are how many of those there were in which its time was measured, in which orders or time are
+/// missing, and in which nobody knows whether the game was paused. `broken`: a run that begins in this hour or before it has a jump of the
+/// clock between two hours of play. The time is in ticks of `Played.frequency`. `seat`: which of the line's sightings it is, in their order.
+/// `follows`: 0, or that it is there without an order in all the hours that the session at this place, counted from 1, has until the next
+/// entry. `tick`: which of that session's hours this is.
+@derive(Copy)
+struct Stay {
+    hour: i32
+    seat: u32
+    follows: u32
+    tick: u32
+    there: u32
+    measured: u32
+    incomplete: u32
+    pause_unknown: u32
+    broken: i32
+    orders: u32
+    paused: u32
+    unresolved: u32
+    unclassified: u32
+    paused_unresolved: u32
+    running: u64
+    present: u64
+}
+const NO_STAY: Stay = Stay {
+    hour: std.i32.MIN, seat: 0, follows: 0, tick: 0, there: 0, measured: 0, incomplete: 0, pause_unknown: 0, broken: std.i32.MIN, orders: 0, paused: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0, running: 0, present: 0
+}
+/// Whose stays they are: a country's slot, and for a player its place in `Played.names`.
+struct Lane { slot: u32, player: u32, stays: Vec<Stay> }
+/// A country that no slot can be given, in these hours. `follows`: as in `Stay`, while the orders are counted.
+struct Unplaced { country: u32, first: i32, last: i32, why: str, follows: u32 }
+/// What a player was called from an hour on.
+struct NameFrom { hour: i32, name: str }
+
+/// The clock of one session at the end of an hour, counted from its first. `from`, `to`: the ticks between which the hour lay. `unknown`,
+/// `broken`: in how many hours nobody knows how long it was paused, and in how many something is missing within them or before them.
+@derive(Copy)
+struct ClockHour { hour: i32, covered_from: u64, from: u64, to: u64, recorded: u64, playing: u64, unknown: u32, broken: u32, is_complete: bool }
+/// `controls`: orders to pause and to change the speed were recorded.
+struct SessionClock { timeline: u32, session: u64, frequency: u64, controls: bool, hours: Vec<ClockHour> }
+/// Whose country it is that changed the clock, or why nobody can say. `state` 0: it stands in `slot`. 1: he only watches. 2: `why`.
+struct ChangeSide { state: u8, slot: u32, why: str }
+/// A pause, a going on or another speed. `player`: its name, or why there is none. `after`: how many ticks of each frequency were recorded
+/// in its hour after it. `pauses`, `speeds`: how many of each there were by then, itself included.
+struct Change { hour: i32, timeline: u32, session: u64, at: u64, is_speed: bool, word: str, player: Result<str, str>, side: ChangeSide, after: Vec<(u64, u64)>, pauses: u32, speeds: u32 }
+
+pub struct Played {
+    /// Why nothing is known of any hour, because the orders cannot be read; and whether any were recorded at all.
+    refused: Option<str>
+    is_recorded: bool
+    /// Ticks a second of all stays. Should a session have another number, its ticks are turned into these and cut.
+    frequency: u64
+    /// By slot, and by slot and player.
+    countries: Vec<Lane>
+    players: Vec<Lane>
+    names: Vec<Vec<NameFrom>>
+    unplaced: Vec<Unplaced>
+    /// The hours that somebody saw.
+    seen: Vec<(i32, i32)>
+    /// Hours in which a session's clock went on from another time than that at which it had stopped, with the hour before in that session.
+    breaks: Vec<(i32, i32)>
+    /// By the order in which the sessions came.
+    sessions: Vec<SessionClock>
+    changes: Vec<Change>
+    /// Hours of which no session tells, those that are not whole, and those from before the speed was recorded.
+    missed: Vec<(i32, i32)>
+    lacking: Vec<(i32, i32)>
+    speedless: Vec<(i32, i32)>
+    /// Hours of a run that is still being written which the orders have not reached yet.
+    awaited: Vec<(i32, i32)>
+}
+fn Played.nothing(refused: Option<str>, is_recorded: bool) -> Played {
+    Played { refused: refused.clone(), is_recorded, frequency: 1, countries: [], players: [], names: [], unplaced: [], seen: [], breaks: [], sessions: [], changes: [], missed: [(std.i32.MIN, std.i32.MAX)], lacking: [], speedless: [], awaited: [] }
+}
+/// While nobody has read the orders. `why`: what is said then.
+pub fn Played.none(why: str) -> Played { Played.nothing(.Some(why.clone()), false) }
+/// Why nothing is known of any hour.
+pub fn Played.refused(played: Played) -> Option<view str> { if played.refused is .Some(why) { .Some(why) } else { .None } }
+/// The last hour that the orders have reached, where an hour lies behind it in a run that is still being written: nobody can tell of it yet.
+pub fn Played.reached(played: Played, hour: i32) -> Option<i32> {
+    for (first, last) in played.awaited { if first <= hour && hour <= last { return .Some(first - 1) } }
+    .None
+}
+
+/// What a page needs to know of all orders of a line. A pass over its hours for the clock, and one over those in which something changes
+/// for the players; every question afterwards is a search.
+pub fn Played.of(commands: facts.shared.Commands) -> Played {
+    let covered = commands.covered_through()
+    let made = Making.new(commands)
+    if commands.refused() is .Some(why) { made.played = Played.none(why.to_owned()) } else if !commands.recorded() { made.played = Played.nothing(.None, false) } else if first_told(commands) is .Some(first) && covered is .Some(last) { made.take_all(commands, first, last) }
+    for (first, last) in commands.open {
+        let from = std.num.max(first, if covered is .Some(own) { own.saturating_add(1) } else { first })
+        if from <= last { made.played.awaited.push((from, last)) }
+    }
+    made.done()
+}
+priv fn Making.take_all(mut made: Making, commands: facts.shared.Commands, first: i32, last: i32) {
+    made.played.seen = commands.covered.clone()
+    // Before the first hour and behind the last nobody saw anything.
+    made.played.missed = []
+    if first > std.i32.MIN { made.played.missed.push((std.i32.MIN, first - 1)) }
+    made.take_clocks(commands, first, last)
+    if last < std.i32.MAX { made.played.missed.push((last + 1, std.i32.MAX)) }
+    for hour in made.hours_of_change(commands, first, last) { made.take_orders(commands, hour) }
+    made.settle_unplaced(last.saturating_add(1))
+}
+/// The first hour of which any session tells, as `covered_through` is the last. `covered` leaves out hours in which one session ends and
+/// another begins: somebody who loads again in the first hour of a campaign has two in it.
+priv fn first_told(commands: facts.shared.Commands) -> Option<i32> {
+    let first: Option<i32> = .None
+    for session in commands.sessions {
+        if session.of.spans.is_empty() { continue }
+        let own = std.num.max(session.of.spans[0].hour, session.of.hours.0)
+        first = .Some(std.num.min(own, first ?? own))
+    }
+    first
+}
+/// Lengthens the last stretch of hours by one, or begins another.
+priv fn note_hour(mut hours: Vec<(i32, i32)>, hour: i32) {
+    let count = hours.len()
+    if count > 0 && hours[count - 1].1.saturating_add(1) >= hour { hours[count - 1].1 = std.num.max(hours[count - 1].1, hour) } else { hours.push((hour, hour)) }
+}
+
+/// The orders of a line on their way. `country_at`, `player_at`: the place of a lane, by slot and by slot and player. `player_of`: the place of
+/// a player among the names. `unplaced_at`: the last entry of a country without a slot; `going`: those that are there still. `sightings`: every
+/// time that a player was seen as one country, session by session; those of session n begin at `seats[n]`. `clock_of`: the place of a
+/// session's clock among `Played.sessions`.
+priv struct Making {
+    played: Played
+    country_at: Map<u32, u32>
+    player_at: Map<(u32, u32), u32>
+    country_tracks: Vec<Track>
+    player_tracks: Vec<Track>
+    player_of: Map<str, u32>
+    unplaced_at: Map<u32, u32>
+    going: Vec<u64>
+    sightings: Vec<Sighting>
+    seats: Vec<u64>
+    clock_of: Vec<Option<u64>>
+}
+/// Of a lane: the last hour in which it was seen, and the last in which its time was measured, as far as no entry follows a session.
+@derive(Copy)
+priv struct Track { seen: i32, measured_at: i32 }
+/// `from`, `to`: outside of these hours nothing is told of it. `player`: the player's place among the names, once one was given.
+priv struct Sighting { who: u64, sight: u64, from: i32, to: i32, player: Option<u32>, name: str }
+priv fn Making.new(commands: facts.shared.Commands) -> Making {
+    let (sightings, seats): (Vec<Sighting>, Vec<u64>) = ([], [])
+    for at in 0..commands.sessions.len() {
+        let session: view facts.shared.TimedOrders = commands.sessions[at]
+        seats.push(sightings.len())
+        for who in 0..session.of.actors.len() {
+            for sight in 0..session.of.actors[who].observations.len() {
+                let (from, to) = session.hours_of(session.of.actors[who].observations[sight])
+                sightings.push(Sighting { who, sight, from, to, player: .None, name: "" })
+            }
+        }
+    }
+    seats.push(sightings.len())
+    Making {
+        played: Played.nothing(.None, true), country_at: Map.new(), player_at: Map.new(), country_tracks: [], player_tracks: [], player_of: Map.new(), unplaced_at: Map.new(), going: [], sightings, seats
+        clock_of: [.None for _ in commands.sessions]
+    }
+}
+priv fn Making.done(move made: Making) -> Played {
+    let Making { played, .. } = move made
+    played.countries.sort_by_key { lane => lane.slot }
+    played.players.sort_by { a, b => a.slot.cmp(b.slot).then(a.player.cmp(b.player)) }
+    played
+}
+
+/// Every clock that ran in these hours, and what was done to it.
+priv fn Making.take_clocks(mut made: Making, commands: facts.shared.Commands, first: i32, last: i32) {
+    let next: Vec<u64> = [session.of.spans.view_of().partition_point({ span => span.hour < first }) for session in commands.sessions]
+    let changed: Vec<i32> = []
+    for session in commands.sessions { for change in session.of.clock { changed.push(change.hour) } }
+    changed.sort()
+    let change = changed.view_of().partition_point({ hour => hour < first })
+    for hour in first..=last {
+        let is_told = false
+        for at in 0..commands.sessions.len() {
+            let session: view facts.shared.TimedOrders = commands.sessions[at]
+            let before = next[at]
+            while next[at] < session.of.spans.len() && session.of.spans[next[at]].hour <= hour { next[at] += 1 }
+            if next[at] == before { continue }
+            let .Some(own) = session.hour_spans(hour) else { continue }
+            is_told = true
+            let reading = session.reading(at, own)
+            let is_whole = made.take_reading(reading, hour)
+            if !is_whole { note_hour(mut made.played.lacking, hour) }
+            if !reading.controls { note_hour(mut made.played.speedless, hour) }
+        }
+        if !is_told { note_hour(mut made.played.missed, hour) }
+        if change == changed.len() || changed[change] != hour { continue }
+        while change < changed.len() && changed[change] == hour { change += 1 }
+        made.take_changes(commands, hour)
+    }
+    for at in 0..commands.sessions.len() { made.clock_of[at] = made.played.sessions.find_index({ own => own.timeline.to_u64() == at }) }
+}
+priv fn Making.take_changes(mut made: Making, commands: facts.shared.Commands, hour: i32) {
+    for change in commands.clock_changes(hour) {
+        let count = made.played.changes.len()
+        let (pauses, speeds): (u32, u32) = if count > 0 { (made.played.changes[count - 1].pauses, made.played.changes[count - 1].speeds) } else { (0, 0) }
+        let is_speed = change.change.control == .Speed
+        let after: Vec<(u64, u64)> = []
+        for session in made.played.sessions {
+            if session.frequency == 0 || after.any({ own => own.0 == session.frequency }) { continue }
+            let ticks = commands.recorded_after(change, session.frequency).low_u64()
+            if ticks > 0 { after.push((session.frequency, ticks)) }
+        }
+        made.played.changes.push(Change {
+            hour, timeline: change.timeline, session: change.session, at: change.change.at, is_speed, word: change.change.word(), player: maker_of(change), side: side_of(change), after
+            pauses: pauses + (if !is_speed && change.change.paused { 1 } else { 0 }), speeds: speeds + (if is_speed { 1 } else { 0 })
+        })
+    }
+}
+/// Notes how a session's clock stood. False when something is missing in the hour or before it.
+priv fn Making.take_reading(mut made: Making, reading: facts.shared.ClockReading, hour: i32) -> bool {
+    let place = made.played.sessions.find_index({ own => own.timeline == reading.timeline })
+    let own = ClockHour { hour, covered_from: reading.covered_from, from: reading.from, to: reading.to, recorded: reading.recorded.low_u64(), playing: 0, unknown: 0, broken: 0, is_complete: reading.complete }
+    if reading.playing is .Some(ticks) { own.playing = ticks.low_u64() } else { own.unknown = 1 }
+    if made.played.sessions.is_empty() { made.played.frequency = std.num.max(reading.frequency, 1) }
+    let .Some(at) = place else {
+        // The game waited between two sessions and nothing is missing, or it is the first of all.
+        let follows = made.played.sessions.is_empty() || made.played.sessions.any({ before => before.session == reading.session && before.goes_on_at(reading.covered_from, hour) })
+        if !reading.complete { own.broken = 1 }
+        made.played.sessions.push(SessionClock { timeline: reading.timeline, session: reading.session, frequency: reading.frequency, controls: reading.controls, hours: [own] })
+        return reading.complete && follows
+    }
+    let before = made.played.sessions[at].hours[made.played.sessions[at].hours.len() - 1]
+    if before.to != reading.from { made.played.breaks.push((hour, before.hour)) }
+    let is_whole = reading.complete && reading.from == before.to && hour.to_i64() <= before.hour.to_i64() + 1
+    own.recorded = own.recorded.saturating_add(before.recorded)
+    own.playing = own.playing.saturating_add(before.playing)
+    own.unknown += before.unknown
+    own.broken = before.broken + (if is_whole { 0 } else { 1 })
+    own.to = std.num.max(own.to, before.to)
+    made.played.sessions[at].hours.push(own)
+    is_whole
+}
+priv fn SessionClock.goes_on_at(clock: SessionClock, from: u64, hour: i32) -> bool {
+    let last = clock.hours[clock.hours.len() - 1]
+    last.to == from && (last.hour.to_i64() - hour.to_i64()).abs() <= 1
+}
+const NO_PLAYER: str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did."
+const EARLIER: str = "This part of the recording was made before pause and speed commands were recorded, so the player who made this change is not known."
+const UNROSTERED_PLAYER: str = "The player who made this change was not on the recorded player roster."
+const UNROSTERED: str = "The player who made this change was not on the recorded player roster, so their country is not known."
+priv fn maker_of(change: facts.shared.ClockChangeHour) -> Result<str, str> {
+    let .Some(by) = change.change.by else { return .Err(if change.controls { NO_PLAYER } else { EARLIER }) }
+    if by.name is .Some(name) { .Ok(name.label(by.key)) } else { .Err(UNROSTERED_PLAYER) }
+}
+priv fn side_of(change: facts.shared.ClockChangeHour) -> ChangeSide {
+    let .Some(country) = change.country else { return ChangeSide { state: 2, slot: 0, why: if change.change.by is .Some(_) { UNROSTERED } else if change.controls { NO_PLAYER } else { EARLIER } } }
+    match country {
+        .Observer => ChangeSide { state: 1, slot: 0, why: "" }
+        .Unplaced { why, .. } => ChangeSide { state: 2, slot: 0, why: why.clone() }
+        .Placed { slot, .. } => ChangeSide { state: 0, slot, why: "" }
+    }
+}
+
+/// The hours in which more happens than that the same players are there and time goes by, in their order: those that are gone through one by
+/// one. In every other hour each lane stands as it did in the hour before, and each session's hour is whole.
+priv fn Making.hours_of_change(made: Making, commands: facts.shared.Commands, first: i32, last: i32) -> Vec<i32> {
+    let hours: Vec<i32> = [first]
+    for at in 0..commands.sessions.len() {
+        let session: view facts.shared.TimedOrders = commands.sessions[at]
+        // What changes in an hour is over in the next one.
+        for own in [session.of.unknown_hours.view_of(), session.of.paused_unknown_hours.view_of()] { for hour in own { push_with_next(mut hours, hour) } }
+        for hour in [session.of.hours.0, session.of.hours.1] { push_with_next(mut hours, hour) }
+        if made.clock_of[at] is .Some(place) {
+            let clock: view SessionClock = made.played.sessions[place]
+            let is_other = clock.frequency != made.played.frequency
+            for tick in 0..clock.hours.len() {
+                let own = clock.hours[tick]
+                let goes_on = tick > 0 && clock.hours[tick - 1].hour.saturating_add(1) == own.hour && clock.hours[tick - 1].to == own.from
+                if is_other || !own.is_complete || !goes_on || own.from >= own.to || tick + 1 == clock.hours.len() { push_with_next(mut hours, own.hour) }
+            }
+            for other in 0..at {
+                let .Some(beside) = made.clock_of[other] else { continue }
+                let (one, two): ([ClockHour], [ClockHour]) = (clock.hours, made.played.sessions[beside].hours)
+                push_all(mut hours, std.num.max(one[0].hour, two[0].hour), std.num.min(one[one.len() - 1].hour, two[two.len() - 1].hour))
+            }
+        }
+        for seat in made.seats[at]..made.seats[at + 1] {
+            let own: view Sighting = made.sightings[seat]
+            if own.from > own.to { continue }
+            let seen: view facts.shared.Observation = session.of.actors[own.who].observations[own.sight]
+            let (came, left) = session.time_hours(seen)
+            if came <= left {
+                push_with_next(mut hours, came)
+                push_with_next(mut hours, left)
+            }
+            // Outside of its time an order stands beside whatever else is known of the hour.
+            for entry in seen.counts { if entry.incomplete || entry.counts != facts.shared.NO_ORDERS { if came < entry.hour && entry.hour < left { hours.push(entry.hour) } else { push_with_next(mut hours, entry.hour) } } }
+            // Two sightings of one player beside each other, as nobody expects them, add up in every hour that both are there.
+            for before in made.seats[at]..seat {
+                let other: view Sighting = made.sightings[before]
+                if other.who == own.who || other.from > own.to || other.to < own.from { continue }
+                if is_same_player(session.of.actors[other.who], other.sight, session.of.actors[own.who], own.sight) { push_all(mut hours, std.num.max(own.from, other.from), std.num.min(own.to, other.to)) }
+            }
+        }
+    }
+    for place in commands.places { for (hour, _) in place.from { hours.push(hour) } }
+    hours.sort()
+    hours.dedup()
+    hours.retain({ hour => first <= hour && hour <= last })
+    hours
+}
+priv fn push_with_next(mut hours: Vec<i32>, hour: i32) {
+    hours.push(hour)
+    hours.push(hour.saturating_add(1))
+}
+priv fn push_all(mut hours: Vec<i32>, first: i32, last: i32) { if first <= last { for hour in first..=last { push_with_next(mut hours, hour) } } }
+/// Whether two sightings are of a player that goes by one place among the names (`Making.player`).
+priv fn is_same_player(one: facts.shared.ActorTimeline, sight: u64, other: facts.shared.ActorTimeline, place: u64) -> bool {
+    let (a, b): (view facts.shared.Observation, view facts.shared.Observation) = (one.observations[sight], other.observations[place])
+    let (is_named, is_other_named) = (a.name is .Set(_), b.name is .Set(_))
+    is_named == is_other_named && (if is_named { one.player_id == other.player_id } else { a.player == b.player })
+}
+
+/// Time in an hour of a session. `follows`, `tick`: as in `Stay`, where it is all of an hour of which everything is known, else 0.
+@derive(Copy)
+priv struct TimeHere { ticks: facts.shared.ClockTicks, follows: u32, tick: u32 }
+/// A country in an hour, while its players are gone through. `key`: 0 and its slot, or 1 and its number where it has none. `own`: its time in the
+/// running session while one of its players was there, `first` and `more`: from when until when each of them was. Those who overlap count once.
+priv struct CountryHere { key: (u32, u32), counts: facts.shared.OrderCounts, is_incomplete: bool, is_pause_unknown: bool, times: Vec<TimeHere>, own: Option<TimeHere>, first: (u64, u64), more: Vec<(u64, u64)>, why: str }
+
+/// Everybody who gave orders or was there in an hour, by country and by player.
+priv fn Making.take_orders(mut made: Making, commands: facts.shared.Commands, hour: i32) {
+    made.settle_unplaced(hour)
+    let here: Vec<CountryHere> = []
+    for at in 0..commands.sessions.len() {
+        let session: view facts.shared.TimedOrders = commands.sessions[at]
+        if !session.contains(hour) { continue }
+        let spans = session.hour_spans(hour)
+        let is_pause_unknown = facts.shared.holds_hour(session.of.paused_unknown_hours, hour)
+        let whole: Option<TimeHere> = if spans is .Some(own) { made.whole_hour(session, own, at, hour, is_pause_unknown) } else { .None }
+        for seat in made.seats[at]..made.seats[at + 1] {
+            if hour < made.sightings[seat].from || hour > made.sightings[seat].to { continue }
+            let actor: view facts.shared.ActorTimeline = session.of.actors[made.sightings[seat].who]
+            let seen: view facts.shared.Observation = actor.observations[made.sightings[seat].sight]
+            let time: Option<TimeHere> = .None
+            if spans is .Some(own) {
+                if whole is .Some(_) && seen.at <= own.begins && seen.end >= own.ends { time = whole } else if session.measured(own, seen.at, seen.end) is .Some(ticks) { time = .Some(TimeHere { ticks, follows: 0, tick: 0 }) }
+            }
+            let (counts, is_incomplete) = seen.counts_at(hour)
+            if time is .None && counts == facts.shared.NO_ORDERS && !is_incomplete { continue }
+            let slot: Option<u32> = if seen.country == 0 { .None } else { (commands.placed(seen.country, hour)).ok() }
+            let key: (u32, u32) = (if slot is .Some(_) { 0 } else { 1 }, slot ?? seen.country)
+            if slot is .None && commands.actor_country(seen.country, seen.tag, hour) is .Observer { continue }
+            let place = here.find_index({ own => own.key == key }) ?? here.len()
+            if place == here.len() {
+                let why: str = if slot is .Some(_) { "" } else { why_unplaced(commands.actor_country(seen.country, seen.tag, hour)) }
+                here.push(CountryHere { key, counts: facts.shared.NO_ORDERS, is_incomplete: false, is_pause_unknown: false, times: [], own: .None, first: (0, 0), more: [], why })
+            }
+            here[place].counts = here[place].counts.and(counts)
+            if is_incomplete { here[place].is_incomplete = true }
+            if time is .Some(own) {
+                if here[place].own is .None {
+                    here[place].own = .Some(own)
+                    here[place].first = (seen.at, seen.end)
+                } else { here[place].more.push((seen.at, seen.end)) }
+            }
+            let .Some(country) = slot else { continue }
+            let player = made.player(seat, actor.player_id, seen, hour)
+            if !made.player_at.contains((country, player)) {
+                made.player_at.insert((country, player), made.played.players.len().to_u32())
+                made.played.players.push(Lane { slot: country, player, stays: [] })
+                made.player_tracks.push(Track { seen: std.i32.MIN, measured_at: std.i32.MIN })
+            }
+            let lane = (made.player_at.get_cloned((country, player)) ?? 0).to_u64()
+            let did = Did { hour, seat: seat.to_u32(), counts, is_incomplete, is_pause_unknown: time is .Some(_) && is_pause_unknown }
+            let times: Vec<TimeHere> = if time is .Some(own) { [own] } else { [] }
+            add_stay(mut made.played.players[lane], mut made.player_tracks[lane], made.played.sessions, made.played.breaks, made.played.frequency, did, times)
+        }
+        let .Some(own_spans) = spans else { continue }
+        for country in mut here {
+            let .Some(alone) = country.own else { continue }
+            let time: Option<TimeHere> = .Some(alone)
+            if !country.more.is_empty() && alone.follows == 0 {
+                let together: Vec<(u64, u64)> = [country.first]
+                together.append_copy(country.more)
+                time = .None
+                if session.time_of(own_spans, together) is .Some(ticks) {
+                    let own = TimeHere { ticks, follows: 0, tick: 0 }
+                    if whole is .Some(all) && all.ticks == ticks { own = all }
+                    time = .Some(own)
+                }
+            }
+            if time is .Some(own) {
+                country.times.push(own)
+                if is_pause_unknown { country.is_pause_unknown = true }
+            }
+            country.own = .None
+            country.more.clear()
+        }
+    }
+    here.sort_by_key { own => own.key }
+    for country in here {
+        let (kind, number) = country.key
+        if kind == 1 {
+            made.note_unplaced(number, hour, country.why, if country.times.len() == 1 { country.times[0].follows } else { 0 })
+            continue
+        }
+        if !made.country_at.contains(number) {
+            made.country_at.insert(number, made.played.countries.len().to_u32())
+            made.played.countries.push(Lane { slot: number, player: 0, stays: [] })
+            made.country_tracks.push(Track { seen: std.i32.MIN, measured_at: std.i32.MIN })
+        }
+        let at = (made.country_at.get_cloned(number) ?? 0).to_u64()
+        let did = Did { hour, seat: 0, counts: country.counts, is_incomplete: country.is_incomplete, is_pause_unknown: country.is_pause_unknown }
+        add_stay(mut made.played.countries[at], mut made.country_tracks[at], made.played.sessions, made.played.breaks, made.played.frequency, did, country.times)
+    }
+    // Whoever is not there any more was there last in the hour before.
+    for at in 0..made.country_tracks.len() { end_stay(mut made.played.countries[at], mut made.country_tracks[at], made.played.sessions, hour) }
+    for at in 0..made.player_tracks.len() { end_stay(mut made.played.players[at], mut made.player_tracks[at], made.played.sessions, hour) }
+}
+/// All of a session's hour, for those who were there throughout; nothing where something of it is missing or it cannot be followed.
+priv fn Making.whole_hour(made: Making, session: facts.shared.TimedOrders, spans: facts.shared.HourSpans, at: u64, hour: i32, is_pause_unknown: bool) -> Option<TimeHere> {
+    let place = made.clock_of[at]?
+    if is_pause_unknown || spans.begins >= spans.ends || made.played.sessions[place].frequency != made.played.frequency { return .None }
+    let ticks = session.measured(spans, spans.begins, spans.ends)?
+    if !ticks.complete { return .None }
+    let hours = made.played.sessions[place].hours.view_of()
+    let tick = hours.partition_point({ own => own.hour < hour })
+    if tick < hours.len() && hours[tick].hour == hour { .Some(TimeHere { ticks, follows: place.to_u32() + 1, tick: tick.to_u32() }) } else { .None }
+}
+priv fn why_unplaced(country: facts.shared.ActorCountry) -> str { if country is .Unplaced { why, .. } { why.clone() } else { "" } }
+priv fn Making.note_unplaced(mut made: Making, country: u32, hour: i32, why: str, follows: u32) {
+    let place = made.played.unplaced.len()
+    if made.unplaced_at.get_cloned(country) is .Some(known) {
+        let at = known.to_u64()
+        if made.played.unplaced[at].why == why && made.played.unplaced[at].last.saturating_add(1) >= hour { place = at }
+    }
+    if place == made.played.unplaced.len() {
+        made.unplaced_at.insert(country, place.to_u32())
+        made.played.unplaced.push(Unplaced { country, first: hour, last: hour, why: why.clone(), follows: 0 })
+    }
+    made.played.unplaced[place].last = hour
+    made.played.unplaced[place].follows = follows
+    if follows != 0 { made.going.push(place) }
+}
+/// Countries without a slot that were there in every hour before this one.
+priv fn Making.settle_unplaced(mut made: Making, hour: i32) {
+    for place in made.going {
+        let follows = made.played.unplaced[place].follows
+        if follows == 0 { continue }
+        let hours = made.played.sessions[follows.to_u64() - 1].hours.view_of()
+        let count = hours.partition_point({ own => own.hour < hour })
+        if count > 0 { made.played.unplaced[place].last = std.num.max(made.played.unplaced[place].last, hours[count - 1].hour) }
+        made.played.unplaced[place].follows = 0
+    }
+    made.going.clear()
+}
+/// The place of a player among the names. One without a name is known by the game's number for it.
+priv fn Making.player(mut made: Making, seat: u64, id: str, seen: facts.shared.Observation, hour: i32) -> u32 {
+    if made.sightings[seat].player is .None {
+        let key: str = if seen.name is .Set(_) { "id $id" } else { "key ${seen.player}" }
+        let place = made.player_of.get_cloned(key) ?? made.played.names.len().to_u32()
+        if place.to_u64() == made.played.names.len() {
+            made.player_of.insert(key, place)
+            made.played.names.push([])
+        }
+        made.sightings[seat].player = .Some(place)
+        made.sightings[seat].name = seen.name.label(seen.player)
+    }
+    let known: view Sighting = made.sightings[seat]
+    let player = known.player ?? 0
+    let at = player.to_u64()
+    let count = made.played.names[at].len()
+    if count == 0 || made.played.names[at][count - 1].name != known.name {
+        let name = known.name.clone()
+        made.played.names[at].push(NameFrom { hour, name })
+    }
+    player
+}
+/// What somebody did in an hour.
+@derive(Copy)
+priv struct Did { hour: i32, seat: u32, counts: facts.shared.OrderCounts, is_incomplete: bool, is_pause_unknown: bool }
+/// Adds an hour to what went before, or to what is there of the same hour. Nothing where the last entry says it already.
+priv fn add_stay(mut lane: Lane, mut track: Track, sessions: [SessionClock], breaks: [(i32, i32)], frequency: u64, did: Did, times: [TimeHere]) {
+    let count = lane.stays.len()
+    let last = if count > 0 { lane.stays[count - 1] } else { NO_STAY }
+    let is_again = track.seen == did.hour
+    let before = after(last, if is_again { did.hour } else { did.hour - 1 }, sessions)
+    let measured_at = if last.follows != 0 { before.hour } else { track.measured_at }
+    let broken = before.broken
+    if !times.is_empty() && before.measured > 0 {
+        let at = breaks.partition_point({ jump => jump.0 <= did.hour })
+        while at > 0 && breaks[at - 1].0 > measured_at {
+            at -= 1
+            broken = std.num.max(broken, std.num.min(measured_at, breaks[at].1))
+        }
+    }
+    track.seen = did.hour
+    let (follows, tick): (u32, u32) = if times.len() == 1 && !is_again { (times[0].follows, times[0].tick) } else { (0, 0) }
+    if follows != 0 && last.follows == follows && last.seat == did.seat && broken == before.broken && did.counts == facts.shared.NO_ORDERS && !did.is_incomplete { return }
+    track.measured_at = if times.is_empty() { measured_at } else { did.hour }
+    let (running, present, is_whole): (u64, u64, bool) = (0, 0, true)
+    for own in times {
+        running = running.saturating_add(ticks_in(own.ticks.playing, own.ticks.frequency, frequency))
+        present = present.saturating_add(ticks_in(own.ticks.present, own.ticks.frequency, frequency))
+        if !own.ticks.complete { is_whole = false }
+    }
+    let next = Stay {
+        hour: did.hour, seat: if is_again { before.seat } else { did.seat }, follows, tick, there: before.there + (if is_again { 0 } else { 1 }), measured: before.measured + (if times.is_empty() { 0 } else { 1 })
+        incomplete: before.incomplete + (if did.is_incomplete || !is_whole { 1 } else { 0 }), pause_unknown: before.pause_unknown + (if did.is_pause_unknown { 1 } else { 0 }), broken
+        orders: add_count(before.orders, did.counts.orders), paused: add_count(before.paused, did.counts.paused), unresolved: add_count(before.unresolved, did.counts.unresolved)
+        unclassified: add_count(before.unclassified, did.counts.unclassified), paused_unresolved: add_count(before.paused_unresolved, did.counts.paused_unresolved)
+        running: before.running.saturating_add(running), present: before.present.saturating_add(present)
+    }
+    if count > 0 && last.hour == did.hour { lane.stays[count - 1] = next } else { lane.stays.push(next) }
+}
+/// Ends what followed a session, unless it was seen in this hour.
+priv fn end_stay(mut lane: Lane, mut track: Track, sessions: [SessionClock], hour: i32) {
+    let count = lane.stays.len()
+    if track.seen == hour || count == 0 || lane.stays[count - 1].follows == 0 { return }
+    let last = lane.stays[count - 1]
+    let end = Stay { follows: 0, ..after(last, hour - 1, sessions) }
+    if end.hour > last.hour { lane.stays.push(end) } else { lane.stays[count - 1] = end }
+    track.measured_at = end.hour
+}
+priv fn add_count(sum: u32, more: u64) -> u32 { sum.saturating_add(std.num.min(more, std.u32.MAX.to_u64()).to_u32()) }
+/// How a stay stands by the end of a later hour, before the next entry. Its `hour` is the last in which it was there.
+fn after(stay: Stay, hour: i32, sessions: [SessionClock]) -> Stay {
+    if stay.follows == 0 || hour <= stay.hour { return stay }
+    let hours = sessions[stay.follows.to_u64() - 1].hours.view_of()
+    // Hours follow each other nearly everywhere.
+    let place = stay.tick.to_u64() + (hour.to_i64() - stay.hour.to_i64()).to_u64()
+    if place >= hours.len() || hours[place].hour != hour { place = hours.partition_point({ own => own.hour <= hour }) - 1 }
+    let count = (place - stay.tick.to_u64()).to_u32()
+    if count == 0 { return stay }
+    let (from, to) = (hours[stay.tick.to_u64()], hours[place])
+    Stay { hour: to.hour, tick: place.to_u32(), there: stay.there + count, measured: stay.measured + count, running: stay.running.saturating_add(to.playing - from.playing), present: stay.present.saturating_add(to.recorded - from.recorded), ..stay }
+}
+/// How a lane stands by the end of an hour.
+fn Played.at(played: Played, lane: Lane, hour: i32) -> Stay {
+    let count = lane.stays.view_of().partition_point({ stay => stay.hour <= hour })
+    if count == 0 { NO_STAY } else { after(lane.stays[count - 1], hour, played.sessions) }
+}
+/// The first hour from this one on in which a lane is there, and its seat then.
+fn Played.comes(played: Played, lane: Lane, hour: i32) -> Option<(i32, u32)> {
+    let next = lane.stays.view_of().partition_point({ stay => stay.hour < hour })
+    let until = if next < lane.stays.len() { lane.stays[next].hour } else { std.i32.MAX }
+    if next > 0 && lane.stays[next - 1].follows != 0 {
+        let hours = played.sessions[lane.stays[next - 1].follows.to_u64() - 1].hours.view_of()
+        let place = hours.partition_point({ own => own.hour < hour })
+        if place < hours.len() && hours[place].hour < until { return .Some((hours[place].hour, lane.stays[next - 1].seat)) }
+    }
+    if next < lane.stays.len() { .Some((until, lane.stays[next].seat)) } else { .None }
+}
+/// Ticks of a clock that counts `of` a second as those of one that counts `into`.
+priv fn ticks_in(ticks: uint.U128, of: u64, into: u64) -> u64 {
+    if of == into || of == 0 { return ticks.low_u64() }
+    let turned = ticks.wrapping_mul_u64(into).div(uint.U128.from_u64(of)) catch { std.DivByZero {} => uint.U128.ZERO }
+    turned.low_u64()
+}
+
+/// The hours of a list that lie in a stretch: the first, the last and how many.
+@derive(Copy, Eq)
+struct HoursOf { first: i32, last: i32, count: u64 }
+fn hours_within(hours: [(i32, i32)], first: i32, last: i32) -> HoursOf {
+    let found = HoursOf { first: 0, last: 0, count: 0 }
+    let at = hours.partition_point({ own => own.1 < first })
+    while at < hours.len() && hours[at].0 <= last {
+        let (from, to) = (std.num.max(hours[at].0, first), std.num.min(hours[at].1, last))
+        if found.count == 0 { found.first = from }
+        found.last = to
+        found.count += (to.to_i64() - from.to_i64() + 1).to_u64()
+        at += 1
+    }
+    found
+}
+/// The next hour behind `hour` that is in a list.
+fn next_within(hours: [(i32, i32)], hour: i32) -> i32 {
+    let at = hours.partition_point({ own => own.1 <= hour })
+    if at == hours.len() { std.i32.MAX } else { std.num.max(hours[at].0, hour + 1) }
+}

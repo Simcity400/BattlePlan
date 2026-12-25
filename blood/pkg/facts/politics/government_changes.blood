@@ -1,0 +1,101 @@
+/// `politics.government-changes`: which governments came to power, as the recorder wrote them down. A log of the asked hour's run: every run
+/// begins it anew and shows its own alone.
+namespace facts.politics
+
+/// A government that came to power. `ideology`: a place in `texts`, its word or, if it is not known, why. `no_slot`: why the country has no
+/// slot, a place in `texts` as well.
+@derive(Copy, Eq, record.rows.Value)
+pub struct GovernmentChange { pub hour: i32, pub slot: Option<u32>, pub no_slot: u32, pub ideology: u32, pub is_known: bool }
+/// The finding behind it, row for row of `log`.
+@derive(Eq, record.rows.Value)
+pub struct GovernmentFound { pub log: facts.kit.LogRows, pub changes: Vec<GovernmentChange>, pub texts: Vec<Vec<u8>> }
+priv fn GovernmentFound.nothing() -> GovernmentFound { GovernmentFound { log: facts.kit.LogRows.nothing(), changes: [], texts: [] } }
+impl facts.sweep.Lasting for GovernmentFound {
+    fn name() -> str { "government-changes" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: GovernmentFound, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.is_sound_log(found.log, found.changes.len(), first, through) && found.changes.all({ change => is_text(change.ideology, texts) && is_text(change.no_slot, texts) })
+    }
+    fn memory(found: GovernmentFound) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.changes) + facts.sweep.texts_bytes(found.texts) }
+}
+const CHANGE_EPOCH_OF: facts.kit.Field = facts.kit.GOVERNMENT_CHANGES.field("epoch")
+const CHANGE_HOUR: facts.kit.Field = facts.kit.GOVERNMENT_CHANGES.field("hour")
+const CHANGE_IDEOLOGY: facts.kit.Field = facts.kit.GOVERNMENT_CHANGES.field("after_ideology")
+pub const GOVERNMENT_NO_COUNTRY: str = "The government change names no country the recording links to a holder slot"
+priv const NO_IDEOLOGY: str = "The new ruling ideology was not recorded"
+
+pub struct GovernmentSweep { found: GovernmentFound, book: facts.sweep.LogBook, texts: FeedTexts, seen: Set<(u64, u64, u64)> }
+pub fn GovernmentSweep.new() -> GovernmentSweep { GovernmentSweep { found: GovernmentFound.nothing(), book: facts.sweep.LogBook.new(), texts: FeedTexts.new(), seen: Set.new() } }
+pub fn GovernmentSweep.found(mut sweep: GovernmentSweep) -> GovernmentFound {
+    let found = std.mem.replace(mut sweep.found, GovernmentFound.nothing())
+    found.texts = std.mem.replace(mut sweep.texts.list, [])
+    found
+}
+impl facts.sweep.Sweep for GovernmentSweep {
+    fn reads(_sweep: GovernmentSweep) -> Vec<facts.kit.Field> { [CHANGE_EPOCH_OF, CHANGE_HOUR, CHANGE_IDEOLOGY, LINK_SLOT, LITERAL_WORD] }
+    fn hour(mut sweep: GovernmentSweep, mut past: facts.sweep.Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.GOVERNMENT_CHANGES)
+        sweep.book.tell(past.hour, if table.complete() { .None } else { .Some(table.refusal().why) })
+        if !table.complete() { return }
+        let moves = past.moves(facts.kit.GOVERNMENT_CHANGES)
+        let rows: Vec<u32> = if past.whole || moves.stood { table.rows() } else { moves.touched.clone() }
+        for row in rows { sweep.take(past.tables, row) }
+    }
+    fn wake(_sweep: GovernmentSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: GovernmentSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: GovernmentSweep, through: i32) {
+        let (log, _) = sweep.book.finish(through)
+        sweep.found.log = move log
+    }
+}
+/// Each change once, by the country, its number there and the stretch of the recorder's counting.
+priv fn GovernmentSweep.take(mut sweep: GovernmentSweep, tables: facts.kit.Tables, row: u32) {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.GOVERNMENT_CHANGES)
+    let (.Some(epoch), .Some(hour)) = (table.number(CHANGE_EPOCH_OF, row), table.small_number(CHANGE_HOUR, row)) else { return }
+    let key = table.key(row)
+    if epoch < 0 || !sweep.seen.insert((key.high, key.low, epoch.to_u64())) { return }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let slot: Option<u32> = if links.complete() { facts.kit.slot_of(links, key.high.to_u32()) } else { .None }
+    let no_slot = sweep.texts.say(if links.complete() { GOVERNMENT_NO_COUNTRY } else { links.refusal().why })
+    let word = ideology_word(tables, id_at(table, CHANGE_IDEOLOGY, row))
+    let is_known = word is .Ok(_)
+    let ideology = sweep.texts.say(match word { .Ok(own) => own, .Err(why) => why })
+    let place = sweep.book.born(tables.hour, sweep.found.changes.len())
+    if slot is .Some(own) { sweep.book.choose(place, GOVERNMENT_COUNTRY, own.to_u64(), tables.hour) }
+    sweep.found.changes.push(GovernmentChange { hour, slot, no_slot, ideology, is_known })
+}
+priv fn ideology_word(tables: facts.kit.Tables, token: Option<u32>) -> Result<str, str> {
+    let .Some(number) = token else { return .Err(NO_IDEOLOGY) }
+    match facts.shared.spelling(tables, number) {
+        .Ok(.Some(word)) => if game.text.trim(word).is_empty() { .Err(NO_IDEOLOGY) } else { .Ok(word) }
+        .Ok(.None) => .Err("This ideology's name was not recorded")
+        .Err(why) => .Err(why)
+    }
+}
+
+/// The figures: the hour, and the country's slot.
+pub const GOVERNMENT_DATE: u64 = 0
+pub const GOVERNMENT_SLOT: u64 = 1
+/// The column that a page is chosen by, counted as in the descriptor.
+pub const GOVERNMENT_COUNTRY: u8 = 1
+/// Puts a row into an answer. It returns 1: nothing stands below it, and nothing changes it later.
+pub fn put_government_change(found: GovernmentFound, run: u32, at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let change = found.changes[at.row.to_u64()]
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | at.row.to_u64(), low: 0 })
+    answer.push(GOVERNMENT_DATE, .Known(change.hour.to_i64()))
+    answer.push(GOVERNMENT_SLOT, if change.slot is .Some(slot) { .Known(slot.to_i64()) } else { facts.kit.Figure.missing(std.text.from_utf8_lossy(found.texts[change.no_slot.to_u64()])) })
+    push_word(mut answer, .Some(std.text.from_utf8_lossy(found.texts[change.ideology.to_u64()])))
+    answer.ids.push(.Number(if change.is_known { 1 } else { 0 }))
+    1
+}
+/// One text, the ideology's word. It stands in the recording.
+pub fn government_changes_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows {
+        let at = row.to_u64() * 2
+        let word = word_in(answer, at) ?? ""
+        names.texts[0].push(.Some(if number_id(answer, at + 1) == .Some(1) { text_said(word, NO_IDEOLOGY) } else { text_missing(word) }))
+    }
+    names
+}

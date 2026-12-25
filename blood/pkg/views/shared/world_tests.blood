@@ -1,0 +1,69 @@
+namespace views.shared
+
+priv fn country_there(slot: u32, tag: str, name: str) -> WorldCountry {
+    let who = Who { name: value.text_or(.Some(name.clone()), value.Reason.of("no name")), paint: .None, art: .None }
+    WorldCountry { slot, key: if tag.is_empty() { "#$slot" } else { "$tag#$slot" }, tag: tag.clone(), shown_tag: tag.clone(), who }
+}
+/// Germany, Italy, two countries that are Spain, and a slot that several hold.
+fn made_world() -> World { World { run: 0, held: record.hour.Held.EVER, countries: [country_there(1, "GER", "Germany"), country_there(2, "ITA", "Italy"), country_there(3, "SPR", "Spain"), country_there(7, "", "Nobody"), country_there(300, "SPR", "Nationalist Spain")], refused: .None } }
+
+test "a tag stands for its slots, and one with a number for that slot alone" {
+    let world = made_world()
+    assert world.slots("SPR") == [3u32, 300] && world.slots("SPR#300") == [300u32] && world.slots("SPR#1").is_empty() && world.slots("").is_empty()
+    assert world.who(2).name.measured() is .Some(name) && name.text() == "Italy"
+    assert world.who(9).name.is_absent() && world.key(9) is .None && world.tag(7) is .None && world.key(7) is .Some(key) && key == "#7"
+    assert world.names_of(["GER"]) == .Some("Germany") && world.names_of(["GER", "ITA", "SPR"]) == .Some("Germany, Italy and Spain") && world.names_of(["GER", "ENG"]) is .None
+    // Germany, Italy, Nationalist Spain, Spain.
+    let ranks: Vec<(i64, u32)> = [(1, 0), (2, 1), (300, 2), (3, 3)]
+    assert world.name_ranks() == ranks
+}
+
+test "the one chosen country is asked for where there is none, more than one, or nobody is chosen" {
+    let world = made_world()
+    let slot = chosen_slot(holding_options([(COUNTRY, .Country(.Some("ITA")))]), world)?
+    assert slot == 2
+    for chosen in [Option<str>.None, .Some("ENG"), .Some("SPR")] {
+        let refused: Result<u32, Fault> = try chosen_slot(holding_options([(COUNTRY, .Country(chosen.clone()))]), world)
+        assert refused is .Err(.Blocked(.Asking { .. }))
+    }
+    assert CountryScope.One("GER").holds("GER#1") && !CountryScope.One("GER#2").holds("GER#1") && CountryScope.Every.holds("X") && CountryScope.Among(["ITA"]).holds("ITA#2")
+}
+
+test "hours in which two have a slot are nobody's" {
+    let spans = spans_of([HeldPart { by: 0, first: 0, last: 9 }, HeldPart { by: 1, first: 10, last: 20 }, HeldPart { by: 2, first: 15, last: 30 }], 5, 40)
+    let told: Vec<HolderSpan> = [HolderSpan { first: 5, last: 9, by: .One(0) }, HolderSpan { first: 10, last: 14, by: .One(1) }, HolderSpan { first: 15, last: 20, by: .Many }, HolderSpan { first: 21, last: 30, by: .One(2) }, HolderSpan { first: 31, last: 40, by: .Nobody }]
+    assert spans == told && spans_of([], 3, 2).is_empty()
+}
+
+test "a ranking shows who has something, who is followed and who was chosen" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 5 }, [0])
+    for (slot, amount) in [(1u64, 5i64), (2, 0), (3, 0), (300, 2)] {
+        answer.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+        answer.push(0, .Known(amount))
+    }
+    let world = made_world()
+    let open = contenders(holding_options([(FOLLOW, .Country(.Some("ITA")))]), world, answer, [0])
+    assert open.rows == [0u32, 1, 3] && open.missing.is_empty()
+    let chosen = contenders(holding_options([(COUNTRIES, .Countries(["ITA", "GER", "SPR", "ENG"]))]), world, answer, [0])
+    assert chosen.rows == [0u32, 1] && chosen.missing == ["SPR", "ENG"]
+    // Without figures to go by every row is shown.
+    assert contenders(holding_options([]), world, answer, []).rows.len() == 4
+}
+
+test "a tag that reads like a line's number or a part gets a mark" {
+    assert line_id("GER") == "GER" && line_id("12") == "12#" && line_id("part3") == "part3#"
+    assert tag_part("GER#1") == "GER" && tag_part("GER") == "GER" && number_behind("faction#12") == .Some(12) && number_behind("12") is .None
+}
+
+test "a log is asked for the slots that a country has taken by the hour" {
+    let rows = facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 1, tag: 0, first: 0, last: 90 }, facts.shared.TenureSpan { slot: 7, tag: 0, first: 50, last: 90 }], tags: [std.bytes.of_str("GER")] }
+    let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 90, rows }])
+    assert slots_by(tenures, "GER", 20) == [1u32] && slots_by(tenures, "GER", 60) == [1u32, 7] && slots_by(tenures, "GER#7", 20) == [7u32] && slots_by(tenures, "ENG", 60).is_empty()
+}
+
+test "factions have the colours that the design sets apart for them" {
+    provide { sys.maths.C64 } {
+        let own = widget.core.FactionColours.of(draw.style.Design.built_in())
+        for faction in 0..22u64 { assert paint_of(facts.kit.faction_paint(faction)) == own.paint(faction) }
+    }
+}

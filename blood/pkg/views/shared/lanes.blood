@@ -1,0 +1,535 @@
+/// Lanes over time: a row for each region or country, coloured by what a dataset's line holds; and what timelines and bars by month have in
+/// common.
+namespace views.shared
+
+/// What a tile shows: a figure on a scale, or one of some codes.
+pub enum Tiles { Level(widget.heat.Scale), Codes(Vec<TileCode>) }
+pub struct TileCode { pub units: i64, pub category: widget.heat.Category }
+/// How lanes are named: by the rows of another question, whose keys the lines have, or by country.
+pub enum LaneNames { Rows { ask: u64 }, Countries }
+pub struct LanesLook { pub tiles: Tiles, pub scale: value.number.Scale, pub names: LaneNames }
+/// The lanes of the lines of question `ask_at`. `only`: these keys, in this order.
+///
+/// In a frame: the whole steps stay, the hours after them are put together anew, like in a chart.
+pub fn lanes_of(on: Ground, options: Options, look: LanesLook, ask_at: u64, only: Option<Vec<u64>>, mut work: Work) -> widget.lanes.Lanes needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let is_held = if look.names is .Rows { ask } { work.given(ask).dataset is .Holders { .. } } else { true }
+    if is_held { work.settle_tenancy(on) }
+    let memory: LanesMemory = match work.memory.lanes.try_pop() {
+        .Some(own) => own
+        .None => LanesMemory.nothing()
+    }
+    let tenancy: (u64, i32) = if is_held { (work.tenancy[0].mark, work.tenancy[0].hour) } else { (0, 0) }
+    memory.go_to(work.lines(ask_at)?, look, draw.marks.Stamp.of((options.stamp().bits, on.at.run, ask_at, tenancy)))
+    let keys = memory.keys(work.lines(ask_at)?)
+    let sources = if is_held { held_lanes(options, work, keys, memory.first, work.lines(ask_at)?.frame.last) } else {
+        let ask = if look.names is .Rows { ask: own } { own } else { 0 }
+        named_lanes(on, options, keys, only, ask, memory.first, work.lines(ask_at)?.frame.last, mut work)?
+    }
+    let lines = work.lines(ask_at)?
+    let hour = lines.frame.last
+    let gaps: Vec<widget.lanes.Gap> = []
+    let bands = memory.bands.clone()
+    open_bands(lines, memory.first, mut bands)
+    for band in bands { if band.first <= hour && band.kind.is_gap() { gaps.push(widget.lanes.Gap { first: band.first, last: std.num.min(band.last ?? hour, hour) }) } }
+    let spec = widget.lanes.Spec {
+        scale: if look.tiles is .Level(scale) { scale.clone() } else { widget.heat.Scale { format: .Integer } }
+        categories: if look.tiles is .Codes(codes) { [code.category.clone() for code in codes] } else { [] }
+        start: memory.first, end: hour, gaps, legend: legend_at(options), hidden: hidden_keys(options).to_vec()
+    }
+    let lanes: Vec<widget.lanes.Lane> = []
+    let steps: Vec<LaneSteps> = []
+    for source in sources {
+        let held = memory.steps_of(lines, look, source)
+        let book = held.book.clone()
+        steps.push(held)
+        put_open_hours(lines, look, source.segments, mut book)
+        book.end(hour)
+        lanes.push(widget.lanes.Lane { key: value.RowKey.of(source.id), name: source.name.clone(), art: source.art.clone(), runs: book.runs })
+    }
+    memory.lanes = steps
+    work.memory.lanes = [memory]
+    let model = widget.lanes.Lanes { hour, spec, lanes }
+    model.check() catch { why => fail not_built(why.why) }
+    model
+}
+/// What `lanes_of` keeps from one hour to the next: of each lane what its whole steps come to.
+struct LanesMemory { stamp: draw.marks.Stamp, first: i32, shift: u32, edge: i32, stepped: Vec<u64>, bands: Vec<widget.chart.DarkSpan>, lanes: Vec<LaneSteps> }
+/// `segments`: up to the hour before `LanesMemory.edge`.
+struct LaneSteps { id: str, segments: Vec<Segment>, book: LaneBook }
+fn LanesMemory.nothing() -> LanesMemory { LanesMemory { stamp: draw.marks.Stamp { bits: 0 }, first: 0, shift: 0, edge: std.i32.MIN, stepped: [], bands: [], lanes: [] } }
+/// A lane before it is drawn: out of which stretches of the dataset's lines, and what it is called.
+priv struct LaneSource { id: str, name: value.Value<value.Text>, art: Option<value.Art>, segments: Vec<Segment> }
+/// The runs of a lane, put in hour by hour. `open`: what it holds now and since when, or none.
+struct LaneBook { runs: Vec<widget.lanes.Run>, open: Vec<(i32, widget.lanes.Tile)> }
+fn LaneBook.at(mut book: LaneBook, hour: i32, tile: Option<widget.lanes.Tile>) {
+    if !book.open.is_empty() {
+        if tile is .Some(own) { if book.open[0].1 == own { return } }
+        if book.open[0].0 < hour { book.runs.push(widget.lanes.Run { start: book.open[0].0, end: .Some(hour - 1), tile: book.open[0].1.clone() }) }
+        book.open.clear()
+    }
+    if tile is .Some(own) { book.open.push((hour, own.clone())) }
+}
+/// What goes on in the last hour has no end.
+fn LaneBook.end(mut book: LaneBook, last: i32) {
+    if !book.open.is_empty() { book.runs.push(widget.lanes.Run { start: book.open[0].0, end: .None, tile: book.open[0].1.clone() }); book.open.clear() }
+    book.runs.retain({ run => run.start <= last })
+    for run in mut book.runs { if run.end is .Some(end) { if end >= last { run.end = .None } } }
+}
+priv fn LanesMemory.go_to(mut memory: LanesMemory, lines: facts.kit.Lines, look: LanesLook, stamp: draw.marks.Stamp) {
+    let is_same = memory.stamp == stamp && memory.first == lines.frame.first && memory.shift == lines.frame.shift
+    if is_same && memory.edge == lines.edge { return }
+    if is_same && memory.shift == 0 && memory.edge < std.i32.MAX && memory.edge + 1 == lines.edge { memory.take_hour(lines, look) } else {
+        memory.stepped = lines.stepped()
+        memory.lanes = []
+        let (bands, _) = step_bands(lines, lines.frame.first)
+        memory.bands = bands
+    }
+    memory.stamp = stamp
+    memory.first = lines.frame.first
+    memory.shift = lines.frame.shift
+    memory.edge = lines.edge
+}
+/// The hour that has just become a whole step, where steps are hours.
+priv fn LanesMemory.take_hour(mut memory: LanesMemory, lines: facts.kit.Lines, look: LanesLook) {
+    let hour = lines.edge - 1
+    take_lit_hour(lines, mut memory.stepped, mut memory.bands)
+    for lane in mut memory.lanes {
+        for own in mut lane.segments {
+            if own.last != hour - 1 { continue }
+            own.last = hour
+            lane.book.at(hour, tile_at(lines, look, own.key, hour))
+        }
+    }
+}
+priv fn tile_at(lines: facts.kit.Lines, look: LanesLook, key: u64, hour: i32) -> Option<widget.lanes.Tile> {
+    let .Some(open) = open_at(lines, key) else { return .None }
+    if stretch_of(lines.reading(open, hour), lines.reasons) is .Some(own) { tile_of(look, own) } else { .None }
+}
+/// Every line that shows anything up to the hour, in rising order.
+priv fn LanesMemory.keys(memory: LanesMemory, lines: facts.kit.Lines) -> Vec<u64> {
+    let keys = memory.stepped.clone()
+    for at in 0..lines.open.len() { if lines.entered(at) != .Absent || !lines.changes(at).is_empty() { keys.push(lines.open[at].key) } }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+/// The lanes that rows of another question name, those of `only` in its order. Their keys are those of the regions' rows, `#12`.
+priv fn named_lanes(on: Ground, options: Options, keys: [u64], only: Option<Vec<u64>>, ask: u64, first: i32, hour: i32, mut work: Work) -> Vec<LaneSource> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let shown: Vec<u64> = []
+    if only is .Some(wanted) { for key in wanted { if !shown.contains(key) { shown.push(key) } } } else { shown = keys.to_vec() }
+    let looks = row_looks(on, options, shown, ask, .None, mut work)?
+    [LaneSource { id: "#${shown[at]}", name: looks[at].name.clone(), art: looks[at].art.clone(), segments: [Segment { key: shown[at], first, last: hour }] } for at in 0..shown.len()]
+}
+priv const HELD_BY_NOBODY: str = "No single country held this at these hours, so these readings are not given to a country."
+/// A lane for each country, whichever slots it had, and one for each slot that several had at once.
+priv fn held_lanes(options: Options, work: Work, keys: [u64], first: i32, hour: i32) -> Vec<LaneSource> {
+    let tenancy: view Tenancy = work.tenancy[0]
+    let places: Map<PlotId, u64> = Map.new()
+    let lanes: Vec<(u64, LaneSource)> = []
+    for key in keys {
+        for span in tenancy.spans(key.to_u32(), first, hour) {
+            let id: PlotId = match span.by { .Nobody => continue, .Many => .Number(key), .One(country) => .Country(country) }
+            let at = places.get_cloned(id) ?? lanes.len()
+            if at == lanes.len() {
+                places.insert(id, at)
+                lanes.push(match id {
+                    .Country(country) => {
+                        let own: view LineCountry = tenancy.countries[country.to_u64()]
+                        let who = own.who.painted(options, own.key)
+                        (own.seed.to_u64(), LaneSource { id: own.id.clone(), name: who.name.clone(), art: who.art.clone(), segments: [] })
+                    }
+                    _ => (key, LaneSource { id: "$key", name: value.not_recorded(value.Reason.of(HELD_BY_NOBODY)), art: .None, segments: [] })
+                })
+            }
+            lanes[at].1.segments.push(Segment { key, first: span.first, last: span.last })
+        }
+    }
+    lanes.sort_by_key { lane => (lane.0, lane.1.id.clone()) }
+    [lane.1.clone() for lane in lanes]
+}
+/// The whole steps of a lane: those kept, or put together now.
+priv fn LanesMemory.steps_of(mut memory: LanesMemory, lines: facts.kit.Lines, look: LanesLook, source: LaneSource) -> LaneSteps {
+    let within: Vec<Segment> = []
+    for own in source.segments { if own.first < lines.edge { within.push(Segment { last: std.num.min(own.last, lines.edge - 1), ..own }) } }
+    if memory.lanes.find_index({ lane => lane.id == source.id }) is .Some(at) {
+        if memory.lanes[at].segments == within { return std.mem.replace(mut memory.lanes[at], LaneSteps { id: "", segments: [], book: LaneBook { runs: [], open: [] } }) }
+    }
+    LaneSteps { id: source.id.clone(), book: book_of(lines, look, within, memory.first), segments: within }
+}
+priv const CHANGED_HANDS: str = "Another country took this place within these hours; a finer zoom shows whose each reading is."
+priv fn book_of(lines: facts.kit.Lines, look: LanesLook, segments: [Segment], first: i32) -> LaneBook {
+    let book = LaneBook { runs: [], open: [] }
+    if lines.steps == 0 { return book }
+    // What each step shows; the one in which a slot changes hands says so.
+    let tiles: Vec<Option<widget.lanes.Tile>> = Vec.filled(lines.steps, .None)
+    let is_whole = segments.len() == 1 && segments[0].first <= first && segments[0].last >= lines.edge - 1
+    let hours: Vec<(i32, i32)> = [step_hours_of(lines, step, first) for step in 0..lines.steps]
+    if !is_whole {
+        for step in 0..lines.steps {
+            let is_met = segments.any({ own => own.first <= hours[step].1 && own.last >= hours[step].0 })
+            if is_met && !segments.any({ own => own.first <= hours[step].0 && own.last >= hours[step].1 }) { tiles[step] = .Some(.Level(value.not_recorded(value.Reason.of(CHANGED_HANDS)))) }
+        }
+    }
+    for own in segments {
+        lines.each_step(own.key, { step, sum, why =>
+            if own.first <= hours[step].0 && own.last >= hours[step].1 { if stretch_of_step(sum, why, lines.reasons) is .Some(stretch) { tiles[step] = tile_of(look, stretch) } }
+        })
+    }
+    for step in 0..lines.steps { book.at(hours[step].0, tiles[step]) }
+    book
+}
+/// The hours behind the whole steps.
+priv fn put_open_hours(lines: facts.kit.Lines, look: LanesLook, segments: [Segment], mut book: LaneBook) {
+    let last = lines.frame.last
+    let first = std.num.max(lines.edge, lines.frame.first)
+    let hours: Vec<i32> = [first]
+    for own in segments {
+        if own.last < first { continue }
+        for cut in [own.first, own.last.saturating_add(1)] { if cut > first && cut <= last { hours.push(cut) } }
+        if open_at(lines, own.key) is .Some(open) { for change in lines.changes(open) { if change.hour > first && change.hour >= own.first && change.hour <= own.last { hours.push(change.hour) } } }
+    }
+    hours.sort()
+    hours.dedup()
+    for hour in hours {
+        let at = segments.find_index({ own => own.first <= hour && hour <= own.last }) ?? segments.len()
+        book.at(hour, if at < segments.len() { tile_at(lines, look, segments[at].key, hour) } else { .None })
+    }
+}
+
+// For lanes that a view makes itself, such as superiority with both sides' scores.
+/// Calls for each stretch of hours in which a line holds the same: its first hour, its last or nothing while it holds, and what it is. A
+/// summed step comes as one stretch, with what it held last.
+pub fn each_stretch(lines: facts.kit.Lines, key: u64, f: (i32, Option<i32>, Stretch) -> ()) {
+    let last = lines.frame.last
+    let held: Vec<(i32, Stretch)> = []
+    let next: u64 = 0
+    let ends: Vec<i32> = []
+    lines.each_step(key, { step, sum, why =>
+        let (from, _) = step_hours_of(lines, step, lines.frame.first)
+        // Between two steps in which the line shows something it may have been gone.
+        if step > next && held.len() > ends.len() { ends.push(step_hours_of(lines, next, lines.frame.first).0 - 1) }
+        next = step + 1
+        if stretch_of_step(sum, why, lines.reasons) is .Some(own) { note_stretch(from, own, mut held, mut ends) } else if held.len() > ends.len() { ends.push(from - 1) }
+    })
+    if next < lines.steps && held.len() > ends.len() { ends.push(step_hours_of(lines, next, lines.frame.first).0 - 1) }
+    if open_at(lines, key) is .Some(open) {
+        let first = std.num.max(lines.edge, lines.frame.first)
+        let hours: Vec<i32> = [first]
+        for change in lines.changes(open) { if change.hour > first { hours.push(change.hour) } }
+        for hour in hours { if stretch_of(lines.reading(open, hour), lines.reasons) is .Some(own) { note_stretch(hour, own, mut held, mut ends) } else if held.len() > ends.len() { ends.push(hour - 1) } }
+    } else if held.len() > ends.len() && lines.edge <= last { ends.push(lines.edge - 1) }
+    for at in 0..held.len() {
+        let end: Option<i32> = if at < ends.len() && ends[at] < last { .Some(ends[at]) } else { .None }
+        f(held[at].0, end, held[at].1)
+    }
+}
+/// `ends`: one for each stretch that is over; the last of `held` may still go on.
+priv fn note_stretch(from: i32, own: Stretch, mut held: Vec<(i32, Stretch)>, mut ends: Vec<i32>) {
+    if held.len() > ends.len() {
+        if held[held.len() - 1].1 == own { return }
+        ends.push(from - 1)
+    }
+    held.push((from, own.clone()))
+}
+/// What a line holds at an hour, or nothing where there is none.
+priv fn stretch_of(reading: facts.kit.Reading, reasons: [str]) -> Option<Stretch> {
+    match reading {
+        .Absent => .None
+        .Value(units) => .Some(Stretch { units: .Some(units), why: .None, is_bound: false, mixed: .None })
+        .Missing(why) => .Some(Stretch { units: .None, why: .Some(reason_at(reasons, why)), is_bound: false, mixed: .None })
+        .AtLeast { units, why } => .Some(Stretch { units: .Some(units), why: .Some(reason_at(reasons, why)), is_bound: true, mixed: .None })
+    }
+}
+/// What a whole step comes to: its last figure, with a word where some of its hours were not recorded.
+priv fn stretch_of_step(sum: facts.kit.Sum, why: u32, reasons: [str]) -> Option<Stretch> {
+    let is_missing = sum.flags & value.series.MISSING != 0
+    if !is_missing { return if sum.has_value() { .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .None }) } else { .None } }
+    let said: str = if sum.has_varied() { VARIES.clone() } else { reason_at(reasons, why) }
+    if !sum.has_value() { return .Some(Stretch { units: .None, why: .Some(said), is_bound: false, mixed: .None }) }
+    let (before, after) = (sum.flags & value.series.BREAK_BEFORE != 0, sum.flags & value.series.BREAK_AFTER != 0)
+    let at = if before && after { "at its start and at its end" } else if before { "at its start" } else if after { "at its end" } else { "between its recorded hours" }
+    let mixed = "Recorded for only part of these hours, and not recorded $at: $said The value shown is the last one recorded in them; a finer zoom shows each hour."
+    .Some(Stretch { units: .Some(sum.last), why: .None, is_bound: sum.is_partial(), mixed: .Some(mixed) })
+}
+/// `mixed`: the words for a step that was recorded only in part.
+@derive(Eq)
+pub struct Stretch { pub units: Option<i64>, pub why: Option<str>, pub is_bound: bool, pub mixed: Option<str> }
+/// The tile of a stretch, or nothing where there is no line.
+pub fn tile_of(look: LanesLook, stretch: Stretch) -> Option<widget.lanes.Tile> { tile_in(look.tiles, look.scale, stretch) }
+/// It is asked for each step of each lane, so the codes are lent: a match on `look.tiles` itself would copy them all.
+priv fn tile_in(tiles: Tiles, scale: value.number.Scale, stretch: Stretch) -> Option<widget.lanes.Tile> {
+    let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Level(value.not_recorded(value.Reason.of(why)))) } else { .None } }
+    match tiles {
+        .Level(_) => {
+            let made: Option<value.number.Fixed> = (try scale.fixed(units)).ok()
+            let .Some(x) = made else { return .Some(.Level(value.not_recorded(value.Reason.of(TILE_TOO_LARGE)))) }
+            if stretch.mixed is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .Partial })) }
+            if stretch.is_bound && stretch.why is .Some(why) { return .Some(.Level(.Part { value: x, reason: value.Reason.of(why), bound: .AtLeast })) }
+            .Some(.Level(.Known(x)))
+        }
+        .Codes(codes) => {
+            if stretch.is_bound && stretch.why is .Some(_) { return .Some(.Level(value.not_recorded(value.Reason.of(BOUND_CODE)))) }
+            let at = codes.find_index({ code => code.units == units }) ?? codes.len()
+            if at == codes.len() { return .Some(.Level(value.not_recorded(value.Reason.of(NO_SUCH_CODE)))) }
+            if stretch.mixed is .Some(why) { return .Some(.Level(value.not_recorded(value.Reason.of("${codes[at].category.label} at its last recorded hour. $why")))) }
+            .Some(.Category(codes[at].category.key.clone()))
+        }
+    }
+}
+priv const TILE_TOO_LARGE: str = "This figure is too large to show at this scale."
+priv const BOUND_CODE: str = "The recording holds only a lower bound here, and a lower bound names no code."
+priv const NO_SUCH_CODE: str = "This recording holds a value these lanes do not name."
+/// The scores of the two sides of an area at the same hours (`facts.shared.side_line`), put together into runs. One side alone says of the
+/// other that it was not recorded.
+pub fn paired_scores(lines: facts.kit.Lines, friendly: u64, enemy: u64) -> Vec<widget.lanes.Score> {
+    // When either side's score becomes another one: the hour, the side, and the score or nothing.
+    let changes: Vec<(i32, u8, Option<value.Value<value.number.Fixed>>)> = []
+    for side in 0u8..2 {
+        each_stretch(lines, if side == 0 { friendly } else { enemy }, { from, until, stretch =>
+            changes.push((from, side, .Some(score_in(stretch))))
+            if until is .Some(end) { changes.push((end + 1, side, .None)) }
+        })
+    }
+    changes.sort_by_key { change => change.0 }
+    let scores: Vec<widget.lanes.Score> = []
+    let (ours, theirs): (Option<value.Value<value.number.Fixed>>, Option<value.Value<value.number.Fixed>>) = (.None, .None)
+    let at: u64 = 0
+    let is_open = false
+    while at < changes.len() {
+        let hour = changes[at].0
+        // A side whose score ends in this hour and has another one begins with that.
+        let (ends, begins): (Vec<u8>, Vec<u8>) = ([], [])
+        while at < changes.len() && changes[at].0 == hour {
+            if changes[at].2 is .Some(own) {
+                if changes[at].1 == 0 { ours = .Some(own.clone()) } else { theirs = .Some(own.clone()) }
+                begins.push(changes[at].1)
+            } else { ends.push(changes[at].1) }
+            at += 1
+        }
+        for side in ends { if !begins.contains(side) { if side == 0 { ours = .None } else { theirs = .None } } }
+        let one_side: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of("The recording holds only one side's score at this hour."))
+        let is_there = ours is .Some(_) || theirs is .Some(_)
+        let (left, right) = (ours.clone() ?? one_side.clone(), theirs.clone() ?? one_side)
+        let count = scores.len()
+        if is_open {
+            if is_there && scores[count - 1].friendly == left && scores[count - 1].enemy == right { continue }
+            scores[count - 1].end = .Some(hour - 1)
+        }
+        if is_there { scores.push(widget.lanes.Score { start: hour, end: .None, friendly: left, enemy: right }) }
+        is_open = is_there
+    }
+    scores
+}
+/// Scores have five decimals.
+priv fn score_in(stretch: Stretch) -> value.Value<value.number.Fixed> {
+    let .Some(units) = stretch.units else { return value.not_recorded(value.Reason.of(stretch.why.clone() ?? "")) }
+    let made: Option<value.number.Fixed> = (try value.number.Fixed.from_i64(units, 5)).ok()
+    let .Some(x) = made else { return value.not_recorded(value.Reason.of(TILE_TOO_LARGE)) }
+    if stretch.mixed is .Some(why) { return .Part { value: x, reason: value.Reason.of(why), bound: .Partial } }
+    if stretch.is_bound && stretch.why is .Some(why) { return .Part { value: x, reason: value.Reason.of(why), bound: .AtLeast } }
+    .Known(x)
+}
+
+/// The keys that were dragged into place, from `LANE_ORDER`.
+pub fn lanes_by_hand(options: Options) -> Vec<str> { [if key.starts_with("#") { "${key[1..]}" } else { key.clone() } for key in options.rows(LANE_ORDER)] }
+/// A lane before it is given its place: whether it shows something at the hour, and when it did last.
+pub struct SeenLane { pub key: str, pub is_active: bool, pub latest: i32 }
+/// The order of the lanes: those dragged, then those picked, else the active ones and then by when they showed something last.
+pub fn arranged_lanes(by_hand: [str], picked: [str], seen: [SeenLane]) -> Vec<str> {
+    let base: Vec<str> = []
+    if picked.is_empty() {
+        let order: Vec<u64> = [at for at in 0..seen.len()]
+        order.sort_by({ a, b => compare_seen(seen[a], seen[b]) })
+        for at in order { base.push(seen[at].key.clone()) }
+    } else { for key in picked { if !base.contains(key) { base.push(key.clone()) } } }
+    let out: Vec<str> = []
+    for key in by_hand { if base.contains(key) && !out.contains(key) { out.push(key.clone()) } }
+    for key in base { if !out.contains(key) { out.push(key.clone()) } }
+    out
+}
+/// The active ones first, then those that showed something last; regions by their numbers.
+priv fn compare_seen(a: SeenLane, b: SeenLane) -> Ordering {
+    if a.is_active != b.is_active { return if a.is_active { .Less } else { .Greater } }
+    if a.latest != b.latest { return b.latest.cmp(a.latest) }
+    let (first, second): (Option<u64>, Option<u64>) = ((try std.num.parse_u64(a.key)).ok(), (try std.num.parse_u64(b.key)).ok())
+    if first is .Some(x) && second is .Some(y) { if x != y { return x.cmp(y) } } else if first is .Some(_) { return .Greater } else if second is .Some(_) { return .Less }
+    std.Ord.cmp(a.key, b.key)
+}
+/// Lanes that were there keep their places while time goes on; new ones come first, or last when they were put in order by hand. It is for a
+/// view that has put its lanes in order itself, and remembers them for the next hour.
+pub fn keep_lanes(options: Options, by_hand: bool, mut lanes: widget.lanes.Lanes, mut work: Work) {
+    let stamp = options.stamp()
+    let held: Vec<LaneOrder> = std.mem.replace(mut work.memory.order, [])
+    if !held.is_empty() && held[0].options == stamp && held[0].hour <= lanes.hour {
+        let before: view Vec<str> = held[0].keys
+        let (stayed, added): (Vec<widget.lanes.Lane>, Vec<widget.lanes.Lane>) = ([], [])
+        for key in before.view_of() { if lanes.position(key) is .Some(at) { stayed.push(lanes.lanes[at].clone()) } }
+        for lane in lanes.lanes { if !before.contains(lane.key.text) { added.push(lane.clone()) } }
+        let (first, last) = if by_hand { (stayed, added) } else { (added, stayed) }
+        let order = first
+        for lane in last { order.push(lane.clone()) }
+        lanes.lanes = order
+    }
+    work.memory.order = [LaneOrder { options: stamp, hour: lanes.hour, keys: [lane.key.text.clone() for lane in lanes.lanes] }]
+}
+/// In which order lanes stood at an hour, with which options.
+struct LaneOrder { options: draw.marks.Stamp, hour: i32, keys: Vec<str> }
+
+/// The region that a widget with lanes was opened at, whether that is its own subject, and its name.
+pub struct DrilledArea { pub area: u32, pub is_root: bool, pub label: str }
+pub fn drilled_area(options: Options) -> Option<DrilledArea> fails { Fault } {
+    let path = options.drilled()
+    if path.is_empty() { return .None }
+    let label: str = options.drill.label.clone() ?? path[path.len() - 1].clone()
+    let area: Option<u32> = try std.num.parse_u32(path[0])
+    let .Some(own) = area else { fail drill_gone(label) }
+    .Some(DrilledArea { area: own, is_root: !options.drill.root.is_empty(), label })
+}
+/// The step into a region. `title`: "Air Superiority".
+pub fn into_area(area: u32, name: value.Value<value.Text>, title: str) -> widget.core.Into {
+    let own: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Region $area" }
+    widget.core.Into { ids: ["$area"], title: "$own $title", name: own }
+}
+
+// Timelines.
+/// For a timeline that a view makes itself.
+pub fn since_of(span: facts.kit.Span) -> widget.timeline.Since { if span.held_before { .HeldBefore } else { .Seen } }
+pub fn until_of(span: facts.kit.Span) -> widget.timeline.Until { if span.unseen { .Unseen } else { .Seen } }
+pub fn history_gaps(spans: facts.kit.Spans) -> Vec<widget.chart.DarkSpan> { [widget.chart.DarkSpan { first: gap.first, last: gap.last, kind: darkness_of(gap.light), reason: value.Reason.of(light_reason(gap.light, spans.reasons)) } for gap in spans.gaps] }
+/// The end of every timeline that a view makes itself: the options of its window and its legend, and its fault as ours.
+pub fn timeline_from(on: Ground, options: Options, move spec: widget.timeline.TimelineSpec, move lanes: Vec<widget.timeline.Lane>, runs: [widget.timeline.Run]) -> widget.timeline.Timeline fails { Fault } {
+    let own = move spec
+    if trailing_hours(options) is .Some(hours) { own.reach = .Trailing(hours) }
+    own.placed = legend_at(options)
+    own.hidden = hidden_keys(options).to_vec()
+    widget.timeline.Timeline.of(on.hour(), own, move lanes, runs) catch { why => fail not_built(why.why) }
+}
+
+/// Bars by month, stacked by part, out of a table with a row for each country, month and part (`..-months` datasets). Its columns are the
+/// figures `slot`, `month` and `amount` and the texts `part` and `name`.
+///
+/// `nothing`: what is said without any month, `unread` when that is so because one is not known ("Not Recorded" where it says nothing),
+/// `absent` when nobody has the chosen tag. `fixed`: the parts in this order; else the largest first. `names`: the labels of the columns of a
+/// dataset whose keys the parts have.
+pub struct MonthsLook { pub measure: str, pub unit: str, pub format: value.format.Format, pub nothing: str, pub absent: str, pub unread: Option<str> = .None, pub fixed: Option<Vec<str>> = .None, pub names: Option<facts.all.Dataset> = .None }
+/// `tables`: the questions with such tables, which are added up. `lines`: a question for lines of the same campaign, whose hours without a
+/// recording the bars leave open.
+///
+/// In a frame: nothing between two hours in which the month's amounts change.
+pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64], lines: u64, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let (first, last, origin): (i32, i32, i32) = (work.lines(lines)?.frame.first, work.lines(lines)?.frame.last, origin_of(work.lines(lines)?))
+    let hour = std.num.max(last, origin)
+    let slot = slot_then(options, on.tenures, hour)?
+    let spec = widget.chart.ChartSpec { form: .Stacked, measure: look.measure.clone(), format: look.format.clone(), unit: .Some(look.unit.clone()) }
+    chart_by_options(options, mut spec)
+    if first > origin { spec.first = .Some(first) }
+    let drafts: Vec<widget.chart.DraftLine> = []
+    let history = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((options.stamp().bits, on.at.run, first), mut history)
+    if slot is .Some(own) {
+        let now = game.time.month_index(hour)
+        let found = month_parts(on, look, tables, own, first, now, mut work)?
+        let count = found.months.len()
+        if found.parts.is_empty() && found.unread is .None && count > 0 && (found.months[count - 1].to_i64() - found.months[0].to_i64() + 1).to_u64() == count {
+            if spec.months is .Some(months) { spec.months = .Some(widget.chart.Months { quiet: .Some((found.months[0], found.months[count - 1])), ..months }) }
+        }
+        spec.empty = .Some(value.body.Empty { label: if found.parts.is_empty() && found.unread is .Some(_) { look.unread.clone() ?? value.missing.NOT_RECORDED.clone() } else { look.nothing.clone() } })
+        history.u32(own)
+        for part in found.parts {
+            history.text(part.key)
+            let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+            for month in found.months {
+                let .Some(amount) = part.months.get_view(month) else { continue }
+                readings.push((std.num.min(game.time.month_last_hour(month), hour), amount.to_owned()))
+                // The running month still grows; what is drawn of those before it stays.
+                if month < now { draw.marks.Keyed.feed((month, if amount.figure() is .Some(x) { x.approx_f64() } else { -1.0 }), mut history) }
+            }
+            drafts.push(widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of(part.key), name: part.name.clone(), paint: .Series(widget.core.slot_named(part.key)) }, readings })
+        }
+    } else { spec.empty = .Some(value.body.Empty { label: look.absent.clone() }) }
+    let gaps = dark_spans(work.lines(lines)?, first)
+    widget.chart.TimeChart.of(widget.chart.ChartDraft { origin, hour, spec, lines: drafts, gaps }, history.stamp()) catch { why => fail not_built(why.why) }
+}
+/// The parts of one country's months, for whoever counts them otherwise. `unread`: why some month is not known.
+pub struct MonthPart { pub key: str, pub name: value.Value<value.Text>, pub months: std.BTreeMap<i32, value.Value<value.number.Fixed>> }
+pub struct MonthParts { pub parts: Vec<MonthPart>, pub months: Vec<i32>, pub unread: Option<str> }
+pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first: i32, last: i32, mut work: Work) -> MonthParts needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let out = MonthParts { parts: [], months: [], unread: .None }
+    // By month: why it is not known, and what is known of a month without parts.
+    let unread: std.BTreeMap<i32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    let partial: std.BTreeMap<i32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    for ask in tables {
+        let columns = work.columns(ask)
+        let (slot_at, month_at, amount_at, part_at) = (columns.figure("slot"), columns.figure("month"), columns.figure("amount"), columns.text("part"))
+        let name_at: Option<u64> = if columns.has("name") { .Some(columns.text("name")) } else { .None }
+        let rows: Vec<u32> = month_rows(work.answer(ask)?, slot_at, month_at, slot, first, last)
+        let names = Work.names(on, mut work, ask, rows)?
+        let answer = work.answer(ask)?
+        for place in 0..rows.len() {
+            let row = rows[place].to_u64()
+            let month = answer.figures[month_at].units[row].to_i32()
+            let amount = figure_at(answer, amount_at, row, look.absent)
+            out.months.push(month)
+            let key: Option<str> = if names.texts[part_at][place] is .Some(own) { if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None } } else { .None }
+            let .Some(own_key) = key else {
+                if amount.is_absent() { if !unread.contains(month) { unread.insert(month, amount) } } else if amount is .Part { .. } && !partial.contains(month) { partial.insert(month, amount) }
+                continue
+            }
+            let at = out.parts.find_index({ part => part.key == own_key }) ?? out.parts.len()
+            if at == out.parts.len() {
+                let named: Option<value.Value<value.Text>> = if name_at is .Some(column) { names.texts[column][place].clone() } else { .None }
+                out.parts.push(MonthPart { key: own_key, name: named ?? month_part_name(look, own_key), months: std.BTreeMap.new() })
+            }
+            let whole = if out.parts[at].months.get_view(month) is .Some(held) { sum_or([held.to_owned(), amount], "The month's spending is too large to hold") } else { amount }
+            out.parts[at].months.insert(month, whole)
+        }
+    }
+    out.months.sort()
+    out.months.dedup()
+    out.parts = ordered_parts(look, out.parts)
+    for part in mut out.parts {
+        for month in out.months {
+            if part.months.contains(month) { continue }
+            part.months.insert(month, if partial.get_view(month) is .Some(own) { own.to_owned() } else { .Known(value.number.Fixed.ZERO) })
+        }
+        unread.for_each({ month, why => part.months.insert(month, why.clone()) })
+    }
+    // The last month of each kind, those that are not known at all before those known in part.
+    partial.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
+    unread.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
+    out
+}
+/// The rows of a country in the months from the one with hour `first` to month `last`.
+priv fn month_rows(answer: facts.kit.Answer, slot_at: u64, month_at: u64, slot: u32, first: i32, last: i32) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    for row in 0..answer.keys.len() {
+        if answer.figures[slot_at].said[row] != 0 || answer.figures[slot_at].units[row] != slot.to_i64() || answer.figures[month_at].said[row] != 0 { continue }
+        let .Some(month) = game.number.fit_i32(answer.figures[month_at].units[row]) else { continue }
+        if month <= last && game.time.month_last_hour(month) >= first { rows.push(row.to_u32()) }
+    }
+    rows
+}
+priv fn month_part_name(look: MonthsLook, key: str) -> value.Value<value.Text> {
+    let label = key.clone()
+    if look.names is .Some(dataset) { for column in dataset.descriptor().columns { if column.key == key { label = column.label.clone() } } }
+    value.text_or(.Some(label), value.Reason.of(look.absent))
+}
+/// Those of `fixed`, or the largest first.
+priv fn ordered_parts(look: MonthsLook, parts: [MonthPart]) -> Vec<MonthPart> {
+    let out: Vec<MonthPart> = []
+    if look.fixed is .Some(keys) {
+        for key in keys { if parts.find_index({ part => part.key == key }) is .Some(at) { out.push(parts[at].clone()) } }
+        return out
+    }
+    let sizes: Vec<value.number.Fixed> = [month_size(part) for part in parts]
+    let order: Vec<u64> = [at for at in 0..parts.len()]
+    order.sort_by({ a, b => std.Ord.cmp(sizes[b], sizes[a]).then(std.Ord.cmp(parts[a].key, parts[b].key)) })
+    for at in order { out.push(parts[at].clone()) }
+    out
+}
+/// What all of its months come to, however they count.
+priv fn month_size(part: MonthPart) -> value.number.Fixed {
+    let sum = value.number.Fixed.ZERO
+    part.months.for_each({ _, own => if own.figure() is .Some(x) { let size = x.abs() ?? x; let more = sum.checked_add(size) ?? sum; sum = more } })
+    sum
+}

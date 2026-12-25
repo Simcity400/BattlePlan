@@ -68,10 +68,19 @@ pub struct LooseCell { pub row: u32, pub column: u16, pub holds: Loose }
 @derive(Eq)
 pub struct PartColumn { pub column: u64, pub figures: u64, pub key: str, pub id: NameId }
 /// What the part columns are called, one entry for each.
-pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<PartPaint>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<PartPaint>>, pub arts: Vec<Option<value.Art>>, pub held: record.hour.Held }
 /// The colour that the recording has for something, or one of those that charts give out by number.
 @derive(Copy, Eq)
 pub enum PartPaint { Recorded(Rgb), Series(u8) }
+/// The colours of factions, which the game gives none, as the Rust app has them: `widget.core.FactionColours` of the built-in design, worked
+/// out once. `views/shared` holds them against it.
+pub const FACTION_COLOURS: [Rgb; 11] = [
+    Rgb { red: 0x58, green: 0x8d, blue: 0xd5 }, Rgb { red: 0xcf, green: 0x74, blue: 0x49 }, Rgb { red: 0x34, green: 0x9e, blue: 0x82 }, Rgb { red: 0xbc, green: 0x98, blue: 0x37 }
+    Rgb { red: 0xbf, green: 0x5e, blue: 0x79 }, Rgb { red: 0x9e, green: 0x8f, blue: 0xe2 }, Rgb { red: 0x78, green: 0x8a, blue: 0x2e }, Rgb { red: 0xa7, green: 0x59, blue: 0xab }
+    Rgb { red: 0x71, green: 0xb1, blue: 0x63 }, Rgb { red: 0x3a, green: 0xaa, blue: 0xc5 }, Rgb { red: 0x89, green: 0x6a, blue: 0xab }
+]
+/// The colour of a faction by its number in the game.
+pub fn faction_paint(faction: u64) -> PartPaint { .Recorded(FACTION_COLOURS[faction % 11]) }
 /// A colour as the recording has it.
 @derive(Copy, Eq)
 pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
@@ -254,7 +263,7 @@ pub fn Answer.figure(answer: Answer, column: u64, row: u64) -> value.Value<value
 /// They follow from the row's ids and the hour alone, so rows with the same ids are named once.
 pub struct Names {
     pub texts: Vec<Vec<Option<value.Value<value.Text>>>>
-    pub arts: Vec<Vec<Option<Art>>>
+    pub arts: Vec<Vec<Option<value.Art>>>
     pub paints: Vec<Vec<Option<PartPaint>>>
     pub lists: Vec<Vec<Vec<value.Value<value.Text>>>>
     /// The asked rows, by their places, whose names are only right for the hour they were asked at (`only_now`).

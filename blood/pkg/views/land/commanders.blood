@@ -1,0 +1,298 @@
+/// Tables of those who lead and those who were decorated: generals or admirals with their traits and battles, and divisions with their medals.
+///
+/// In a frame: nothing while the answers stand; else a pass over the rows, and the names of those that were never named.
+namespace views.land
+
+const LEADERS: str = "leaders"
+priv const ADMIRALS: str = "navy"
+fn commanders_sheet() -> views.shared.Sheet {
+    let force = choice_option(LEADERS, "Leaders", [("army", "Generals"), (ADMIRALS, "Admirals")])
+    views.shared.Sheet { kind: "generals", view: "default", title: "Generals", label: "Table", family: .Table, offers: [force, views.shared.countries_option()] }
+}
+fn decorated_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "most-decorated-divisions", view: "default", title: "Most Decorated Divisions", label: "Table", family: .Table, offers: [views.shared.countries_option()] } }
+
+/// The slot under which `land.leaders` has the pictures of the skills.
+const SKILL_PICTURES: u32 = std.u32.MAX
+fn is_navy(options: views.shared.Options) -> bool { options.choice(LEADERS) == ADMIRALS }
+fn ask_commanders(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let which = of_chosen(options, on)
+    let force: facts.land.Force = if is_navy(options) { .Navy } else { .Army }
+    if which is .Of(slots) {
+        let own = slots.clone()
+        own.push(SKILL_PICTURES)
+        let _ = asks.rows_of(.Leaders { force }, facts.kit.Which.countries(own))
+    } else { let _ = asks.rows(.Leaders { force }) }
+    let _ = asks.rows_of(.LeaderCareer, which)
+}
+
+/// The columns of `land.leaders` by their places among its figures and its texts.
+const TRAIT_DATE: u64 = 5
+const TRAIT_GAIN: u64 = 6
+const LEADER_NAME: u64 = 1
+const LEADER_RANK: u64 = 2
+const LEADER_COUNTRY: u64 = 3
+const LEADER_TRAITS: u64 = 4
+/// The columns of the skills and their heads. The last two are called otherwise at sea.
+priv const SKILL_KEYS: [str; 5] = ["skill", "attack", "defense", "third", "fourth"]
+priv const LAND_SKILLS: [str; 5] = ["Skill", "Attack", "Defense", "Planning", "Logistics"]
+priv const SEA_SKILLS: [str; 5] = ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"]
+/// The columns of `land.leader-career` with the battles.
+const CAREER_FOUGHT: u64 = 9
+const CAREER_WON: u64 = 10
+const CAREER_LOST: u64 = 11
+priv const NOT_OF_COMMANDER: str = "Not recorded for this commander at this hour"
+
+fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    let absent = no_figure(NOT_OF_COMMANDER)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.media = .Some(.Standard)
+    table.spec.noun = .Some(("Commander", "Commanders"))
+    let who = table.names("commander", "Commander")
+    table.pin(who)
+    let flags = table.flags("country", "Country")
+    table.columns[flags.at].short = .Some("Flag")
+    let skills: Vec<widget.table.Col<widget.table.Figure>> = []
+    for at in 0..SKILL_KEYS.len() {
+        let own = table.figures_as(SKILL_KEYS[at], if is_navy(options) { SEA_SKILLS[at] } else { LAND_SKILLS[at] }, .Integer, .Skill)
+        table.fill(own, absent)
+        skills.push(own)
+    }
+    let strip = table.icons("traits", "Traits")
+    table.columns[strip.at].can_sort = false
+    let won = battle_column("won", "Battles Won", "Won", .Positive, absent, mut table)
+    let lost = battle_column("lost", "Battles Lost", "Lost", .Negative, absent, mut table)
+    let rate = table.win_rates("win-rate", "Win rate")
+    let fought = hidden_column("fought", "Battles Fought", absent, mut table)
+    let open = hidden_column("unresolved", "Unresolved", absent, mut table)
+    table.sort(skills[0], .Descending)
+    warn_of(answer.population, "commander", "are not placed", mut table)
+    table.spec.empty = .Some(widget.table.NoRows { message: "No Commanders" })
+    let wanted = wanted_slots(options, on)
+    let known = TableWords.nothing()
+    let at: u64 = 0
+    while at < answer.keys.len() {
+        let (slot, low) = ((answer.keys[at].high >> 32).to_u32(), answer.keys[at].low)
+        if slot == SKILL_PICTURES {
+            if low < skills.len() { table.columns[skills[low].at].icon = names.arts[0][at].clone() }
+            at += 1
+            continue
+        }
+        // The rows of his traits stand below a commander.
+        let end = at + 1
+        while end < answer.keys.len() && answer.keys[end].high.to_u32() != 0 && answer.keys[end].low == low { end += 1 }
+        if is_among(wanted, slot) {
+            let line = widget.table.Line.new("$low")
+            line.put(who, commander_cell(names, at))
+            if !known.flags.contains(slot) { known.flags.insert(slot, owner_flag_or_tag(on, names, LEADER_COUNTRY, at)) }
+            line.put(flags, widget.table.Listed { items: known.flag(slot) })
+            for skill in 0..skills.len() { line.amount(skills[skill], views.shared.figure_at(answer, skill, at, NOT_OF_COMMANDER)) }
+            let untold: Option<value.Reason> = if names.texts[LEADER_TRAITS][at] is .Some(told) { if told is .Absent { gap: .NotRecorded, reason } { .Some(reason.clone()) } else { .None } } else { .None }
+            if untold is .Some(why) { line.no_list(strip, why) } else {
+                let icons = trait_icons(answer, names, at + 1, end, mut known)
+                line.put(strip, widget.table.Listed { items: icons })
+            }
+            let counts = battles_of(work, low)
+            line.amount(won, counts[1])
+            line.amount(lost, counts[2])
+            line.put(rate, widget.table.WinRate.of(counts[1], counts[2]))
+            line.amount(fought, counts[0])
+            line.amount(open, unresolved(counts[0], counts[1], counts[2]))
+            line.info.detail = .Some(widget.table.Detail { window: facts.land.DOSSIER_DETAIL.clone(), name: "Dossier", subject: "$low" })
+            line.info.country = tag_at(names, LEADER_COUNTRY, at)
+            table.push(move line)
+        }
+        at = end
+    }
+    views.shared.built(move table)?
+}
+/// What many rows of one table say alike, made for the first of them: the flag of a country by its slot, and when a trait came by its hour
+/// and how that is known.
+struct TableWords { flags: Map<u32, widget.table.Who>, dates: Map<(i64, i64), value.Value<value.Text>> }
+fn TableWords.nothing() -> TableWords { TableWords { flags: Map.new(), dates: Map.new() } }
+fn TableWords.flag(known: TableWords, slot: u32) -> Vec<widget.table.Who> { if known.flags.get_cloned(slot) is .Some(own) { [own] } else { [] } }
+fn TableWords.date(mut known: TableWords, date: Option<i64>, how: Option<i64>) -> value.Value<value.Text> {
+    let key: (i64, i64) = (date ?? std.i64.MIN, how ?? std.i64.MIN)
+    if known.dates.get_cloned(key) is .Some(told) { return told }
+    let told = own_words(trait_held(date, how))
+    known.dates.insert(key, told.clone())
+    told
+}
+/// The slots of the chosen countries at this hour, or nothing when all are shown.
+fn wanted_slots(options: views.shared.Options, on: views.shared.Ground) -> Option<Vec<u32>> {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.is_empty() { return .None }
+    let slots: Vec<u32> = []
+    for tag in chosen { for slot in on.world.slots(tag) { slots.push(slot) } }
+    .Some(slots)
+}
+fn is_among(wanted: Option<Vec<u32>>, slot: u32) -> bool { if wanted is .Some(slots) { slots.contains(slot) } else { true } }
+priv fn battle_column(key: str, label: str, short: str, tone: widget.table.Tone, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let own = amount_column(key, label, .Some(short.clone()), absent, mut table)
+    table.columns[own.at].unit = .Some("Battles")
+    table.columns[own.at].tone = tone
+    own
+}
+/// Only the hover card and whoever sorts by it know of such a column.
+priv fn hidden_column(key: str, label: str, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let own = amount_column(key, label, .None, absent, mut table)
+    table.columns[own.at].visibility = .Hidden
+    own
+}
+priv fn commander_cell(names: facts.kit.Names, place: u64) -> widget.table.Who {
+    let who = widget.table.Who { name: views.shared.text_at(names, LEADER_NAME, place, NOT_OF_COMMANDER), art: names.arts[0][place].clone() }
+    if names.texts[LEADER_RANK][place] is .Some(rank) { if rank.measured() is .Some(text) { who.sub = .Some(.Known(text.to_owned())) } }
+    who
+}
+/// The flag with the country's name, or with its tag where it has none.
+priv fn owner_flag_or_tag(on: views.shared.Ground, names: facts.kit.Names, column: u64, place: u64) -> widget.table.Who {
+    let name = views.shared.text_at(names, column, place, NOT_OF_COMMANDER)
+    if tag_at(names, column, place) is .Some(tag) { if on.world.tag_name(tag) is .Some(own) { name = own_words(own) } }
+    widget.table.Who { name, art: names.arts[1][place].clone() }
+}
+/// The name of a picture in a strip: that of its row, else the word of the picture itself.
+priv fn icon_name(names: facts.kit.Names, column: u64, place: u64, short: str, otherwise: str) -> Option<value.Text> {
+    let known: Option<value.Text> = .None
+    if names.texts[column][place] is .Some(own) { known = if own.measured() is .Some(text) { .Some(text.to_owned()) } else { own_text(short) } }
+    if known is .Some(_) { known } else { own_text(otherwise) }
+}
+/// The traits in the rows from one to another, those that have a picture, each with the hour since when it is held.
+priv fn trait_icons(answer: facts.kit.Answer, names: facts.kit.Names, from: u64, to: u64, mut known: TableWords) -> Vec<widget.table.Icon> {
+    let icons: Vec<widget.table.Icon> = []
+    for row in from..to {
+        let .Some(art) = names.arts[0][row] else { continue }
+        let .Some(name) = icon_name(names, LEADER_NAME, row, art.short, "The trait has no name in the recording") else { continue }
+        let held = known.date(whole_at(answer, TRAIT_DATE, row), whole_at(answer, TRAIT_GAIN, row))
+        icons.push(widget.table.Icon { art: art.clone(), name, detail: .Some(held) })
+    }
+    icons
+}
+/// `how`: one of the numbers of `game.model.leader_career.GAIN_HELD_BEFORE` and its like.
+fn trait_held(date: Option<i64>, how: Option<i64>) -> str {
+    let unknown = "Date not recorded"
+    let (.Some(hour), .Some(gain)) = (date, how) else { return unknown }
+    let words: str = match gain {
+        0 => "Held before"
+        1 => "Gained"
+        2 => "First observed"
+        _ => return unknown
+    }
+    if game.number.fit_i32(hour) is .Some(own) { "$words ${value.date.format_date_time(own)}" } else { unknown }
+}
+/// The battles that a commander fought, won and lost, out of his row of `land.leader-career`.
+priv fn battles_of(work: views.shared.Work, leader: u64) -> [value.Value<value.number.Fixed>; 3] {
+    match work.answer_or_why(1) {
+        .Err(missing) => { let own = no_figure(missing.why); [own.clone(), own.clone(), own] }
+        .Ok(career) => {
+            let row = own_row(career, leader) ?? career.keys.len()
+            if row == career.keys.len() { let own = no_figure("This commander's battle counts were not recorded at this hour"); return [own.clone(), own.clone(), own] }
+            [views.shared.figure_at(career, CAREER_FOUGHT, row, NOT_OF_COMMANDER), views.shared.figure_at(career, CAREER_WON, row, NOT_OF_COMMANDER), views.shared.figure_at(career, CAREER_LOST, row, NOT_OF_COMMANDER)]
+        }
+    }
+}
+/// The row of a commander or a division in an answer whose rows are in the order of their numbers. A search by halves.
+fn own_row(answer: facts.kit.Answer, number: u64) -> Option<u64> {
+    let at = answer.keys.view_of().partition_point({ key => key.low < number })
+    if at < answer.keys.len() && answer.keys[at] == (facts.kit.RowKey { high: 0, low: number }) { .Some(at) } else { .None }
+}
+/// The battles that ended without a winner; the first reason where one of the counts is not known.
+fn unresolved(fought: value.Value<value.number.Fixed>, won: value.Value<value.number.Fixed>, lost: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if fought.figure() is .None { return fought.clone() }
+    if won.figure() is .None { return won.clone() }
+    if lost.figure() is .None { return lost.clone() }
+    let zero = value.number.Fixed.ZERO
+    let left: Option<value.number.Fixed> = try (fought.figure() ?? zero).checked_sub(won.figure() ?? zero)
+    let .Some(others) = left else { return no_figure(TOO_MANY) }
+    let open: Option<value.number.Fixed> = try others.checked_sub(lost.figure() ?? zero)
+    if open is .Some(count) && !count.is_negative() { .Known(count) } else { no_figure(TOO_MANY) }
+}
+priv const TOO_MANY: str = "The recorded battles won and lost exceed the battles fought"
+
+// Divisions with medals.
+
+/// The columns of `land.decorated-divisions`.
+const MEDAL_COUNT: u64 = 0
+const LOSSES_TAKEN: u64 = 2
+const DECORATED_NAME: u64 = 1
+const DECORATED_TEMPLATE: u64 = 2
+const DECORATED_COUNTRY: u64 = 3
+const DECORATED_LEVEL: u64 = 4
+priv const NOT_OF_DIVISION: str = "Not recorded for this division at this hour"
+priv const DIVISION_UNOWNED: str = "The recording names no country by this division's owner tag at this hour"
+fn decorated(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    let absent = no_figure(NOT_OF_DIVISION)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Division", "Divisions"))
+    let who = table.names("division", "Division")
+    table.pin(who)
+    let flags = table.flags("country", "Country")
+    table.columns[flags.at].short = .Some("Flag")
+    if options.countries(views.shared.COUNTRIES).len() == 1 { table.columns[flags.at].visibility = .Expanded }
+    let medals = amount_column("medals", "Medals", .None, absent, mut table)
+    let awards = table.icons("awards", "Awards")
+    table.columns[awards.at].can_sort = false
+    let level = table.words("experience", "Experience")
+    table.columns[level.at].short = .Some("Exp.")
+    let killed = amount_column("enemy-killed", "Kills", .None, absent, mut table)
+    let casualties = amount_column("casualties", "Casualties", .None, absent, mut table)
+    table.sort(medals, .Descending)
+    warn_of(answer.population, "division", "are not ranked", mut table)
+    table.spec.empty = .Some(widget.table.NoRows { message: "No Decorated Divisions" })
+    let wanted = wanted_slots(options, on)
+    let known = TableWords.nothing()
+    let at: u64 = 0
+    while at < answer.keys.len() {
+        // The rows of its medals stand below a division.
+        let end = at + 1
+        while end < answer.keys.len() && answer.keys[end].high.to_u32() != 0 { end += 1 }
+        let slot = (answer.keys[at].high >> 32).to_u32()
+        if is_among(wanted, slot) {
+            let line = widget.table.Line.new("${answer.keys[at].low}")
+            line.put(who, decorated_cell(names, at))
+            if !known.flags.contains(slot) { known.flags.insert(slot, owner_flag(on, names, DECORATED_COUNTRY, at, DIVISION_UNOWNED)) }
+            line.put(flags, widget.table.Listed { items: known.flag(slot) })
+            line.amount(medals, views.shared.figure_at(answer, MEDAL_COUNT, at, NOT_OF_DIVISION))
+            let icons = medal_icons(answer, names, at + 1, end)
+            if icons.is_empty() { line.no_list(awards, value.Reason.of("Medal artwork was not recorded for this division")) } else { line.put(awards, widget.table.Listed { items: icons }) }
+            line.put(level, widget.table.Words { text: views.shared.text_at(names, DECORATED_LEVEL, at, NOT_OF_DIVISION) })
+            line.amount(killed, kills_of(work, answer.keys[at].low))
+            line.amount(casualties, views.shared.figure_at(answer, LOSSES_TAKEN, at, NOT_OF_DIVISION))
+            line.info.country = tag_at(names, DECORATED_COUNTRY, at)
+            table.push(move line)
+        }
+        at = end
+    }
+    views.shared.built(move table)?
+}
+/// The division, and below it its template where that is not what it is called.
+priv fn decorated_cell(names: facts.kit.Names, place: u64) -> widget.table.Who {
+    let name = views.shared.text_at(names, DECORATED_NAME, place, NOT_OF_DIVISION)
+    let who = widget.table.Who { name: name.clone(), art: names.arts[0][place].clone() }
+    if names.texts[DECORATED_TEMPLATE][place] is .Some(template) { if template.measured() is .Some(text) { if text_in(name) != .Some(text.text().to_owned()) { who.sub = .Some(.Known(text.to_owned())) } } }
+    who
+}
+priv fn medal_icons(answer: facts.kit.Answer, names: facts.kit.Names, from: u64, to: u64) -> Vec<widget.table.Icon> {
+    let icons: Vec<widget.table.Icon> = []
+    for row in from..to {
+        let .Some(art) = names.arts[0][row] else { continue }
+        let .Some(name) = icon_name(names, DECORATED_NAME, row, art.short, "Unnamed medal") else { continue }
+        let count = whole_at(answer, MEDAL_COUNT, row) ?? 0
+        icons.push(widget.table.Icon { art: art.clone(), name, count: if count > 1 && count <= std.u32.MAX.to_i64() { .Some(count.to_u32()) } else { .None } })
+    }
+    icons
+}
+/// The enemies that a division killed, out of its row of `land.division-choices`.
+priv fn kills_of(work: views.shared.Work, division: u64) -> value.Value<value.number.Fixed> {
+    let otherwise = "This division's kills were not recorded at this hour"
+    match work.answer_or_why(1) {
+        .Err(missing) => no_figure(missing.why)
+        .Ok(divisions) => if own_row(divisions, division) is .Some(row) { views.shared.figure_at(divisions, ENEMY_KILLED, row, otherwise) } else { no_figure(otherwise) }
+    }
+}

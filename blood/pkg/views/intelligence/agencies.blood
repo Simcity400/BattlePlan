@@ -1,0 +1,284 @@
+/// Intelligence agencies: all of them compared in a table, and the tree of upgrades of one.
+namespace views.intelligence
+
+const RANK: str = "rank"
+const UNCREATED: str = "uncreated"
+priv const BY_DEFENSE: str = "defense"
+priv const BY_ACTIVE: str = "active"
+priv const BY_MOST: str = "maximum"
+fn agency_comparison_sheet() -> views.shared.Sheet {
+    let created = views.shared.Offer { name: UNCREATED.clone(), label: "Include Agencies Not Created", kind: .Toggle { default: false } }
+    views.shared.Sheet {
+        kind: "agency-comparison", view: "default", title: "Agency Comparison", label: "Table", family: .Table
+        offers: [any_number_option(), choice_option(RANK, "Top Countries By", [(BY_DEFENSE, "Counter-Intelligence"), (BY_ACTIVE, "Active Operatives"), (BY_MOST, "Maximum Operatives")]), created, views.shared.follow_option(), views.shared.countries_option()]
+    }
+}
+
+priv const NO_READING: str = "The recording holds no agency reading for this country at this hour."
+priv const NO_AGENCY_YET: str = "No intelligence agency yet"
+const NOT_CREATED: str = "Not Created"
+/// The rows of a table, by their places in the answer, and the chosen tags for which it has not one row alone.
+priv struct ShownAgencies { rows: Vec<u32>, missing: Vec<str> }
+/// Agencies that were created, all when they are asked for, and in any case that of the followed country.
+priv fn shown_agencies(answer: facts.kit.Answer, options: views.shared.Options, world: views.shared.World) -> ShownAgencies {
+    let is_every = options.toggle(UNCREATED)
+    let followed: Vec<u32> = if options.country(views.shared.FOLLOW) is .Some(tag) { world.slots(tag) } else { [] }
+    let kept: Vec<(u32, u32)> = []
+    for row in 0..answer.keys.len() {
+        let slot = answer.keys[row].high.to_u32()
+        if is_every || facts.intelligence.is_created(answer, row) || followed.contains(slot) { kept.push((slot, row.to_u32())) }
+    }
+    let only = options.countries(views.shared.COUNTRIES)
+    let asked: Vec<str> = only.to_vec()
+    if options.country(views.shared.FOLLOW) is .Some(tag) { if !asked.any({ own => own == tag }) { asked.push(tag.to_owned()) } }
+    let shown = ShownAgencies { rows: [], missing: [] }
+    for tag in asked {
+        let slots = world.slots(tag)
+        let there: Vec<u32> = [own.1 for own in kept if slots.contains(own.0)]
+        if there.len() == 1 { shown.rows.push(there[0]) } else { shown.missing.push(tag.clone()) }
+    }
+    if only.is_empty() { shown.rows = [own.1 for own in kept] } else {
+        shown.rows.sort()
+        shown.rows.dedup()
+    }
+    shown
+}
+
+/// A column that nobody sees, by which another one is sorted.
+priv fn sorting(mut table: widget.table.Builder, key: str, label: str, format: value.format.Format) -> widget.table.Col<widget.table.Figure> {
+    let own = table.figures("sort:$key", label, format)
+    table.columns[own.at].visibility = .Hidden
+    table.columns[own.at].can_hide = false
+    table.columns[own.at].can_sort = false
+    own
+}
+/// The columns of the comparison. `by_most`: only while the operatives are sorted by how many there may be.
+priv struct AgencyColumns { country: widget.table.Col<widget.table.Who>, by_level: widget.table.Col<widget.table.Figure>, defense: widget.table.Col<widget.table.Words>, by_most: Option<widget.table.Col<widget.table.Figure>>, active: widget.table.Col<widget.table.Figure>, agency: widget.table.Col<widget.table.Words>, upgrades: widget.table.Col<widget.table.Figure> }
+priv fn AgencyColumns.of(mut table: widget.table.Builder, labels: views.shared.Columns, rank: str) -> AgencyColumns {
+    let country = table.names("country", "Country")
+    table.pin(country)
+    let by_level = sorting(mut table, "defense-level", labels.column("defense-level").label, .Amount)
+    let defense = table.words("defense", "CI")
+    table.columns[defense.at].sort_by = .Some(by_level.at)
+    let by_most: Option<widget.table.Col<widget.table.Figure>> = if rank == BY_MOST { .Some(sorting(mut table, "maximum", labels.column("maximum").label, .Integer)) } else { .None }
+    let active = table.figures_as("active", "Operatives", .Integer, .OutOf)
+    if by_most is .Some(own) { table.columns[active.at].sort_by = .Some(own.at) }
+    let agency = table.words("agency", labels.column("agency").label)
+    let upgrades = table.figures("upgrades", labels.column("upgrades").label, .Integer)
+    table.columns[upgrades.at].has_bars = true
+    if rank == BY_ACTIVE || rank == BY_MOST { table.sort(active, .Descending) } else { table.sort(defense, .Descending) }
+    AgencyColumns { country, by_level, defense, by_most, active, agency, upgrades }
+}
+fn agency_comparison(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let shown = shown_agencies(work.answer(0)?, options, on.world)
+    let names = views.shared.Work.names(on, mut work, 0, shown.rows)?
+    let labels = work.columns(0)
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let columns = AgencyColumns.of(mut table, labels, options.choice(RANK))
+    for place in 0..shown.rows.len() {
+        let row = shown.rows[place].to_u64()
+        let slot = answer.keys[row].high.to_u32()
+        let line = widget.table.Line.new(slot_key(on, slot))
+        line.put(columns.country, views.shared.country_cell(on, options, slot))
+        if facts.intelligence.is_created(answer, row) {
+            line.amount(columns.by_level, views.shared.figure_at(answer, facts.intelligence.AGENCY_DEFENSE, row, NO_READING))
+            line.put(columns.defense, widget.table.Words { text: padded_level(views.shared.text_at(names, facts.intelligence.AGENCY_DEFENSE_WORDS, place, NO_READING)) })
+            let most = views.shared.figure_at(answer, facts.intelligence.AGENCY_MOST, row, NO_READING)
+            if columns.by_most is .Some(own) { line.amount(own, most) }
+            line.put(columns.active, widget.table.Figure { amount: views.shared.figure_at(answer, facts.intelligence.AGENCY_ACTIVE, row, NO_READING), of: .Some(most) })
+            line.put(columns.agency, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.AGENCY_NAME, place, NO_READING) })
+            line.amount(columns.upgrades, views.shared.figure_at(answer, facts.intelligence.AGENCY_LEVELS, row, NO_READING))
+        } else { fill_line(mut line, columns, value.not_applicable(value.Reason.of(NO_AGENCY_YET)), fixed_words(NOT_CREATED)) }
+        let tag = views.shared.tag_part(line.key).to_owned()
+        line.info.country = .Some(tag)
+        table.push(move line)
+    }
+    for tag in shown.missing {
+        let why = value.Reason.of("More than one country is listed for $tag at this hour.")
+        let line = widget.table.Line.new(tag)
+        line.put(columns.country, views.shared.unheld_cell(on, tag, why.text().to_owned()))
+        fill_line(mut line, columns, value.not_recorded(why), value.not_recorded(why))
+        line.info.country = .Some(tag.clone())
+        table.push(move line)
+    }
+    if shown.rows.is_empty() && shown.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Intelligence Agencies" }) }
+    views.shared.rank_countries(options, on, answer, mut table)
+    views.shared.built(move table)?
+}
+/// A row without figures: all of them say the same.
+priv fn fill_line(mut line: widget.table.Line, columns: AgencyColumns, figure: value.Value<value.number.Fixed>, agency: value.Value<value.Text>) {
+    line.amount(columns.by_level, figure)
+    let words: value.Value<value.Text> = if figure is .Absent { gap, reason } { .Absent { gap, reason: reason.clone() } } else { agency.clone() }
+    line.put(columns.defense, widget.table.Words { text: words })
+    if columns.by_most is .Some(own) { line.amount(own, figure) }
+    line.amount(columns.active, figure)
+    line.put(columns.agency, widget.table.Words { text: agency.clone() })
+    line.amount(columns.upgrades, figure)
+}
+priv const LEVEL_DECIMALS: u8 = 2
+/// A level that is a plain number is written with as many places as all others.
+fn padded_level(level: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Known(text) = level else { return level.clone() }
+    let .Ok(number) = try value.number.Fixed.parse(text.text()) else { return level.clone() }
+    let .Ok(shown) = try value.format.format_padded(number, LEVEL_DECIMALS) else { return level.clone() }
+    value.relabelled(level, shown)
+}
+
+fn agency_upgrades_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "agency-upgrades", view: "default", title: "Agency Upgrades", label: "Upgrades", family: .Upgrades
+        offers: [views.shared.country_option()]
+        prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: "Choose a country to see its intelligence agency" })
+    }
+}
+priv const NO_AGENCY: str = "The recording holds no intelligence agency reading for this country at this hour"
+priv const NO_START: str = "The hour this upgrade was started is not recorded at this hour"
+priv const NO_ENTRY_NAME: str = "The recording holds no name for this entry"
+/// The row of the country's agency: a created one first.
+fn own_agency(answer: facts.kit.Answer, slots: [u32]) -> Option<u32> {
+    let first: Option<u32> = .None
+    for row in 0..answer.keys.len() {
+        if !slots.any({ slot => slot == answer.keys[row].high.to_u32() }) { continue }
+        if facts.intelligence.is_created(answer, row) { return .Some(row.to_u32()) }
+        if first is .None { first = .Some(row.to_u32()) }
+    }
+    first
+}
+
+/// What an agency has of an upgrade: the hours at which it reached its levels, by level, and the level that it works on with the hour at
+/// which it began.
+struct SeenUpgrade { branch: str, upgrade: str, reached: Vec<(u32, value.Value<value.number.Fixed>)>, working: Option<(u32, value.Value<value.number.Fixed>)> }
+/// `unnamed`: why the recorder could not say of some level what it is of, or why no level can be told.
+struct SeenLevels { upgrades: Vec<SeenUpgrade>, unnamed: Option<value.Reason> }
+/// The levels of one agency, by the words of their upgrades. A pass over the levels of all agencies.
+fn SeenLevels.of(answer: facts.kit.Answer, slot: u32) -> SeenLevels {
+    let seen = SeenLevels { upgrades: [], unnamed: .None }
+    for row in 0..answer.keys.len() {
+        if answer.keys[row].high >> 32 != slot.to_u64() { continue }
+        let reached = answer.figure(facts.intelligence.UPGRADE_REACHED, row)
+        let .Some((branch, upgrade)) = facts.intelligence.upgrade_words(answer, row) else {
+            if seen.unnamed is .None { seen.unnamed = .Some(if reached.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_ENTRY_NAME) }) }
+            continue
+        }
+        let .Some(level) = answer.figure(facts.intelligence.UPGRADE_LEVEL, row).exact() else { continue }
+        let number = whole_of(level).to_u32()
+        let at = seen.upgrades.find_index({ own => own.branch == branch && own.upgrade == upgrade }) ?? seen.upgrades.len()
+        if at == seen.upgrades.len() { seen.upgrades.push(SeenUpgrade { branch: branch.to_owned(), upgrade: upgrade.to_owned(), reached: [], working: .None }) }
+        if reached is .Absent { gap: .NotApplicable, .. } { seen.upgrades[at].working = .Some((number, answer.figure(facts.intelligence.UPGRADE_STARTED, row))) } else { seen.upgrades[at].reached.push((number, reached)) }
+    }
+    seen.upgrades.sort_by_key { own => (own.branch.clone(), own.upgrade.clone()) }
+    seen
+}
+/// Every level up to the highest one, with the hour at which it was reached. One that the recording never showed was reached unseen.
+fn SeenUpgrade.levels(own: SeenUpgrade) -> Vec<value.Value<i32>> {
+    let top: u32 = 0
+    for level in own.reached { top = std.num.max(top, level.0) }
+    let levels: Vec<value.Value<i32>> = Vec.filled(top.to_u64(), value.not_recorded(value.Reason.of(facts.intelligence.LEVEL_SEEN_LATE)))
+    for (level, hour) in own.reached { if level > 0 { levels[level.to_u64() - 1] = hour_of(hour) } }
+    levels
+}
+/// A figure as the hour that it is.
+fn hour_of(figure: value.Value<value.number.Fixed>) -> value.Value<i32> {
+    match figure {
+        .Known(own) => .Known(whole_of(own).to_i32())
+        .Part { value: own, reason, bound } => .Part { value: whole_of(own).to_i32(), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+priv fn level_of(figure: value.Value<value.number.Fixed>) -> value.Value<u32> {
+    match figure {
+        .Known(own) => .Known(whole_of(own).to_u32())
+        .Part { value: own, reason, bound } => .Part { value: whole_of(own).to_u32(), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+
+/// The upgrades that the game's files know, branch by branch. `names`: of all rows.
+priv fn defined_branches(answer: facts.kit.Answer, names: facts.kit.Names) -> Vec<widget.upgrades.Branch> {
+    let branches: Vec<widget.upgrades.Branch> = []
+    for row in 0..answer.keys.len() {
+        let branch = views.shared.text_at(names, facts.intelligence.DEFINITION_BRANCH, row, NO_ENTRY_NAME)
+        let upgrade = views.shared.text_at(names, facts.intelligence.DEFINITION_UPGRADE, row, NO_ENTRY_NAME)
+        let .Known(branch_word) = branch else { continue }
+        let .Known(word) = upgrade else { continue }
+        let levels: u32 = if answer.figure(facts.intelligence.DEFINITION_LEVELS, row).exact() is .Some(count) { whole_of(count).to_u32() } else { 1 }
+        let at = branch_place(mut branches, branch_word.text().to_owned(), views.shared.text_at(names, facts.intelligence.DEFINITION_BRANCH_NAME, row, NO_ENTRY_NAME))
+        branches[at].upgrades.push(widget.upgrades.Upgrade { key: word.text().to_owned(), name: views.shared.text_at(names, facts.intelligence.DEFINITION_NAME, row, NO_ENTRY_NAME), art: names.arts[0][row].clone(), levels, held: .Levels([]) })
+    }
+    branches
+}
+/// The place of a branch, which is added when it is new.
+priv fn branch_place(mut branches: Vec<widget.upgrades.Branch>, key: str, name: value.Value<value.Text>) -> u64 {
+    let at = branches.find_index({ own => own.key == key }) ?? branches.len()
+    if at == branches.len() { branches.push(widget.upgrades.Branch { key: key.clone(), name: name.clone(), upgrades: [] }) }
+    at
+}
+/// The place of an upgrade. One that the files do not know is added by its words.
+priv fn upgrade_place(mut branches: Vec<widget.upgrades.Branch>, branch: str, key: str) -> (u64, u64) {
+    let b = branch_place(mut branches, branch, fixed_words(branch))
+    let u = branches[b].upgrades.find_index({ own => own.key == key }) ?? branches[b].upgrades.len()
+    if u == branches[b].upgrades.len() { branches[b].upgrades.push(widget.upgrades.Upgrade { key: key.clone(), name: fixed_words(key), levels: 1, held: .Levels([]) }) }
+    (b, u)
+}
+/// The upgrade in work, as the agency's row says it. `names`: of that row alone.
+priv struct WorkingUpgrade { branch: str, upgrade: str, level: value.Value<value.number.Fixed>, done: value.Value<value.number.Fixed>, cost: value.Value<value.number.Fixed>, left: value.Value<value.number.Fixed> }
+priv fn working_upgrade(answer: facts.kit.Answer, row: u64, names: facts.kit.Names) -> Option<WorkingUpgrade> {
+    let .Known(branch) = views.shared.text_at(names, facts.intelligence.AGENCY_WORK_BRANCH, 0, NO_ENTRY_NAME) else { return .None }
+    let .Known(upgrade) = views.shared.text_at(names, facts.intelligence.AGENCY_WORK_KEY, 0, NO_ENTRY_NAME) else { return .None }
+    .Some(WorkingUpgrade {
+        branch: branch.text().to_owned(), upgrade: upgrade.text().to_owned(), level: answer.figure(facts.intelligence.AGENCY_WORK_LEVEL, row), done: answer.figure(facts.intelligence.AGENCY_WORK_DONE, row)
+        cost: answer.figure(facts.intelligence.AGENCY_WORK_COST, row), left: answer.figure(facts.intelligence.AGENCY_WORK_LEFT, row)
+    })
+}
+/// Puts what the agency holds and what it works on into the tree of what there is.
+priv fn hold_upgrades(mut branches: Vec<widget.upgrades.Branch>, seen: SeenLevels, work: Option<WorkingUpgrade>) {
+    for own in seen.upgrades {
+        let (b, u) = upgrade_place(mut branches, own.branch, own.upgrade)
+        let levels = own.levels()
+        branches[b].upgrades[u].levels = std.num.max(branches[b].upgrades[u].levels, levels.len().to_u32())
+        branches[b].upgrades[u].held = .Levels(levels)
+    }
+    if work is .Some(own) {
+        let target: Option<u32> = if own.level.exact() is .Some(level) { .Some(whole_of(level).to_u32()) } else { .None }
+        let started: value.Value<i32> = value.not_recorded(value.Reason.of(NO_START))
+        for held in seen.upgrades { if held.branch == own.branch && held.upgrade == own.upgrade { if held.working is .Some(begun) { if target == .Some(begun.0) { started = hour_of(begun.1) } } } }
+        let (b, u) = upgrade_place(mut branches, own.branch, own.upgrade)
+        branches[b].upgrades[u].levels = std.num.max(branches[b].upgrades[u].levels, target ?? 0)
+        branches[b].upgrades[u].work = .Some(widget.upgrades.Work { level: level_of(own.level), done: own.done.clone(), cost: own.cost.clone(), left: own.left.clone(), started, unit: "Days" })
+    }
+    if seen.unnamed is .Some(why) { for branch in mut branches { for own in mut branch.upgrades { if own.held.count() == .Some(0) { own.held = .NotRecorded(why.clone()) } } } }
+}
+fn agency_upgrades(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.upgrades.Upgrades needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    work.has_countries(on)
+    let .Some(row) = own_agency(work.answer(0)?, on.world.slots(tag)) else { fail views.shared.not_recorded(NO_AGENCY) }
+    let names = views.shared.Work.names(on, mut work, 0, [row])?
+    let lead = agency_lead(work.answer(0)?, row.to_u64(), names)
+    let refused: Option<str> = match work.answer_or_why(2) { .Ok(_) => .None, .Err(why) => .Some(why.why.clone()) }
+    if refused is .Some(why) { return built_tree(on.hour(), move lead, .NotRecorded(value.Reason.of(why)))? }
+    let every = all_rows(work.answer(2)?)
+    let defined = views.shared.Work.names(on, mut work, 2, every)?
+    let branches = defined_branches(work.answer(2)?, defined)
+    let agencies = work.answer(0)?
+    let seen: SeenLevels = match work.answer_or_why(1) {
+        .Ok(levels) => SeenLevels.of(levels, agencies.keys[row.to_u64()].high.to_u32())
+        .Err(why) => SeenLevels { upgrades: [], unnamed: .Some(value.Reason.of(why.why)) }
+    }
+    hold_upgrades(mut branches, seen, working_upgrade(agencies, row.to_u64(), names))
+    built_tree(on.hour(), move lead, .Branches(branches))?
+}
+priv fn built_tree(hour: i32, move lead: widget.upgrades.LeadLine, move tree: widget.upgrades.Tree) -> widget.upgrades.Upgrades fails { views.shared.Fault } { widget.upgrades.Upgrades.of(hour, move lead, move tree) catch { refused => fail views.shared.not_built(refused.why) } }
+/// Whose agency it is, with its defense and its operatives.
+priv fn agency_lead(answer: facts.kit.Answer, row: u64, names: facts.kit.Names) -> widget.upgrades.LeadLine needs { facts.kit.Content } {
+    let defense = padded_level(views.shared.text_at(names, facts.intelligence.AGENCY_DEFENSE_WORDS, 0, NO_ENTRY_NAME))
+    widget.upgrades.LeadLine {
+        flag: names.arts[0][0].clone(), name: views.shared.text_at(names, facts.intelligence.AGENCY_NAME, 0, NO_ENTRY_NAME), sub: views.shared.text_at(names, facts.intelligence.AGENCY_COUNTRY, 0, NO_ENTRY_NAME)
+        status: if facts.intelligence.is_created(answer, row) { .None } else { .Some(fixed_words(NOT_CREATED)) }
+        figures: [
+            widget.upgrades.LeadFigure { label: facts.intelligence.agency_defense_label(), reading: .Words(defense), format: .Amount }
+            widget.upgrades.LeadFigure { label: "Operatives", reading: .Figure(answer.figure(facts.intelligence.AGENCY_ACTIVE, row)), of: .Some(.Figure(answer.figure(facts.intelligence.AGENCY_MOST, row))), is_compact: true }
+        ]
+    }
+}

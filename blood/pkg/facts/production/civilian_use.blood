@@ -1,0 +1,379 @@
+/// `production.civilian-use`: what a country's civilian factories work on, how many of them, what that gives a day, and both added up since
+/// the first hour of the campaign that was recorded.
+///
+/// It is one of the tables of rates over time (Rust's `dataset::totals`): a rate, the hour since which it stands, and what had come
+/// together up to that hour. Who shows it adds the hours since then.
+namespace facts.production
+
+/// The finding tells it all, also of hours that cannot be told; the hour itself is not read.
+pub fn civilian_use_reads() -> Vec<facts.kit.Field> { [] }
+/// The words of the buildings.
+pub fn civilian_use_name_reads() -> Vec<facts.kit.Field> { [facts.shared.LITERAL] }
+
+/// The places of the figures. `USE_FROM` is always empty: a use belongs to one country, `USE_COUNTRY`. Both sums reach up to `USE_SINCE`,
+/// in hundred-thousandths of a factory for an hour and of an IC a day for an hour.
+pub const USE_FROM: u64 = 0
+pub const USE_COUNTRY: u64 = 1
+pub const USE_SINCE: u64 = 2
+pub const USE_FACTORIES: u64 = 3
+pub const USE_IC: u64 = 4
+pub const USE_FACTORY_SUM: u64 = 5
+pub const USE_IC_SUM: u64 = 6
+const USE_DECIMALS: [u8; 7] = [0, 0, 0, 5, 5, 0, 0]
+/// The places of its texts and its colour: the part, the part that it splits, and its name.
+pub const USE_PART: u64 = 0
+pub const USE_ABOVE: u64 = 1
+pub const USE_NAME: u64 = 2
+pub const USE_PAINT: u64 = 0
+
+/// What each named use is called in keys, and how people read it.
+priv const USE_WORDS: [(str, str); 8] = [
+    ("construction", "Construction")
+    ("consumer-goods", "Consumer Goods")
+    ("market-contracts", "Market Contracts")
+    ("national-projects", "National Projects")
+    ("license-imports", "Licence Imports")
+    ("trade-imports", "Trade Imports")
+    ("overlord", "Given to Overlord")
+    ("others", "Given to Other Countries")
+]
+priv const UNNAMED_USE: str = "The game counts these civilian factories in use but names no consumer, construction line or transfer for them at this hour"
+
+/// The reasons that every entry has, by their numbers (one more than their places).
+priv const USE_REASONS: [str; 3] = ["No production modifiers for this country at this hour", "The civilian factories in use were not recorded at this hour", "Not recorded at this hour"]
+priv const NO_MODIFIERS: u32 = 1
+priv const NO_WHOLE: u32 = 2
+priv const NO_COUNT: u32 = 3
+
+/// From `first` on every factory of the country in the slot gives `output` a day, or nobody knows how much (`why`, the number of a reason).
+/// `before`: the outputs of all hours of the slot before `first`, added up. `lost`: the place of the next stretch, this one included, in
+/// which it is not known, or `NONE_LOST`.
+@derive(Copy)
+struct OutputStretch { slot: u32, first: i32, output: i64, why: u32, before: i64, lost: u32 }
+priv const NONE_LOST: u32 = std.u32.MAX
+/// A use at some hour. `sums`: factories and IC up to `since`, in which one of the two rates changed last. `counted`: the same up to `reached`,
+/// from where this run counts on; it is another hour than `since` only for a use that came with the line. `lost`: the numbers of the
+/// reasons why each sum is a lower bound, or 0.
+@derive(Copy)
+struct UseHeld { since: i32, factories: Option<i64>, unsplit: u8, sums: (i64, i64), reached: i32, counted: (i64, i64), lost: (u32, u32) }
+/// How a use stood when the line left the run before: with what a factory gave then, and why hours are missing that nobody saw.
+@derive(Copy)
+priv struct CarriedUse { slot: u32, used: u64, held: UseHeld, output: (i64, u32), lower: u32 }
+/// A use in this run. `steps` changes of it come behind `from`, from `first_step` on in the finding; before every sixteenth of them stands
+/// how it was by then in `CivilianEntry.held`, so that an hour is found by halving and 15 steps at most. `begun`: from when on dark hours
+/// are missing in its sums.
+@derive(Copy)
+priv struct UseLine { slot: u32, used: u64, first_step: u32, steps: u32, first_held: u32, begun: i32, lower: u32 }
+priv const STEPS_BETWEEN: u64 = 16
+
+/// What a line brings into a run, and for the run itself what a factory gave in each stretch of hours, and how each use stood here and there.
+pub struct CivilianEntry {
+    from: i32
+    outputs: Vec<OutputStretch>
+    uses: Vec<UseLine>
+    held: Vec<UseHeld>
+    /// By use: what the game calls the sources of national projects, those of earlier runs too.
+    projects: Vec<FoundProject>
+    texts: Vec<str>
+}
+
+/// What a line has in a run that nothing is taken into. The two numbers of the game's files are asked here, once.
+pub fn CivilianEntry.first(from: i32, found: Option<view CivilianFound>) -> CivilianEntry needs { facts.kit.Content } {
+    let texts: Vec<str> = [text.clone() for text in USE_REASONS]
+    if found is .Some(own) { CivilianEntry.made(from, [], [], own, mut texts) } else { CivilianEntry.made(from, [], [], CivilianFound.nothing(), mut texts) }
+}
+/// `found`: what was found in the run that is left, `next`: in the one that begins. The rates at the end of the one before count until the
+/// first hour of the new one, also over hours that nobody recorded, as in the Rust app.
+pub fn CivilianEntry.handed_on(entry: CivilianEntry, over: facts.kit.Handover, found: CivilianFound, next: Option<view CivilianFound>) -> CivilianEntry needs { facts.kit.Content } {
+    let texts = entry.texts.clone()
+    let hour = over.at.hour
+    let missed: u32 = if over.joined { 0 } else { reason_number(mut texts, HOUR_NOT_RECORDED) }
+    let carried: Vec<CarriedUse> = []
+    for line in entry.uses {
+        let held = entry.use_at(found, line, hour)
+        if held.since == UNSEEN { continue }
+        let output = entry.output_at(line.slot, hour)
+        let (factories, ic, lost) = entry.counted_until(line.slot, held, over.from)
+        held.counted = (held.counted.0.saturating_add(factories), held.counted.1.saturating_add(ic))
+        held.reached = over.from
+        if held.lost.1 == 0 { held.lost.1 = lost }
+        let lower = entry.lower_of(found, line, hour, mut texts)
+        carried.push(CarriedUse { slot: line.slot, used: line.used, held, output, lower: if lower == 0 { missed } else { lower } })
+    }
+    let projects = entry.projects.clone()
+    for one in found.projects { if !projects.any({ held => held.used == one.used }) { projects.push(one.clone()) } }
+    if next is .Some(own) { CivilianEntry.made(over.from, carried, projects, own, mut texts) } else { CivilianEntry.made(over.from, carried, projects, CivilianFound.nothing(), mut texts) }
+}
+priv fn reason_number(mut texts: Vec<str>, text: str) -> u32 {
+    if texts.find_index({ held => held == text }) is .Some(at) { return at.to_u32() + 1 }
+    texts.push(text.clone())
+    texts.len().to_u32()
+}
+
+/// Goes once through what was found in a run: some 100,000 steps in a long one, a few milliseconds.
+priv fn CivilianEntry.made(from: i32, carried: [CarriedUse], projects: [FoundProject], found: CivilianFound, mut texts: Vec<str>) -> CivilianEntry needs { facts.kit.Content } {
+    let entry = CivilianEntry { from, outputs: outputs_of(found, from, mut texts), uses: [], held: [], projects: projects.to_vec(), texts: [] }
+    for one in found.projects { if !entry.projects.any({ held => held.used == one.used }) { entry.projects.push(one.clone()) } }
+    entry.projects.sort_by_key { one => one.used }
+    let (step, old): (u64, u64) = (0, 0)
+    while step < found.taken.len() || old < carried.len() {
+        let next: (u32, u64) = if step < found.taken.len() { (found.taken[step].slot, found.taken[step].used) } else { (std.u32.MAX, std.u64.MAX) }
+        let is_old = old < carried.len() && (step == found.taken.len() || (carried[old].slot, carried[old].used) <= next)
+        let own: (u32, u64) = if is_old { (carried[old].slot, carried[old].used) } else { next }
+        let held: UseHeld = if is_old { carried[old].held } else { UseHeld { since: UNSEEN, factories: .Some(0), unsplit: 0, sums: (0, 0), reached: UNSEEN, counted: (0, 0), lost: (0, 0) } }
+        // The state in the first hour that counts. What it does not find there takes nothing any more.
+        let begin: Option<FoundTaken> = .None
+        while step < found.taken.len() && (found.taken[step].slot, found.taken[step].used) == own && found.taken[step].first <= from { begin = .Some(found.taken[step]); step += 1 }
+        if begin is .Some(one) { held = entry.stepped(held, own.0, own.1, from, one.factories, one.unsplit) } else if is_old { held = entry.stepped(held, own.0, own.1, from, .Some(0), held.unsplit) }
+        if is_old && held.since != from && held.since != UNSEEN && takes_any(held) && !entry.gives_the_same(own.0, held, carried[old].output) { held.since = from; held.sums = held.counted }
+        let line = UseLine { slot: own.0, used: own.1, first_step: step.to_u32(), steps: 0, first_held: entry.held.len().to_u32(), begun: from, lower: if is_old { carried[old].lower } else { 0 } }
+        let is_new = held.since == UNSEEN
+        entry.held.push(held)
+        while step < found.taken.len() && (found.taken[step].slot, found.taken[step].used) == own {
+            if is_new && line.steps == 0 { line.begun = found.taken[step].first }
+            held = entry.stepped(held, own.0, own.1, found.taken[step].first, found.taken[step].factories, found.taken[step].unsplit)
+            step += 1
+            line.steps += 1
+            if line.steps.to_u64() % STEPS_BETWEEN == 0 { entry.held.push(held) }
+        }
+        entry.uses.push(line)
+        if is_old { old += 1 }
+    }
+    entry.texts = texts.clone()
+    entry
+}
+priv fn takes_any(held: UseHeld) -> bool { held.factories is .Some(count) && count != 0 }
+/// Whether what a use gives in the first hour of the run is what it gave in the last of the one before.
+priv fn CivilianEntry.gives_the_same(entry: CivilianEntry, slot: u32, held: UseHeld, before: (i64, u32)) -> bool {
+    let now = entry.output_at(slot, entry.from)
+    let count = held.factories ?? 0
+    now.1 == before.1 && (now.1 != 0 || output_of(count, now.0) == output_of(count, before.0))
+}
+/// What so many factories give a day, cut off as the Rust app does.
+priv fn output_of(factories: i64, output: i64) -> i64 { factories.saturating_mul(output) / ONE_FACTORY }
+
+/// What a factory gave in each country, from the first hour that counts on.
+priv fn outputs_of(found: CivilianFound, from: i32, mut texts: Vec<str>) -> Vec<OutputStretch> needs { facts.kit.Content } {
+    let speed = facts.shared.CivilianSpeed.read()
+    let all: Vec<OutputStretch> = []
+    for at in 0..found.power.len() {
+        let one = found.power[at]
+        // Of those that the first hour finds, the last is the one that counts.
+        if one.first <= from && at + 1 < found.power.len() && found.power[at + 1].slot == one.slot && found.power[at + 1].first <= from { continue }
+        let (output, why): (i64, u32) = (0, 0)
+        if one.has_row && speed is .Err(text) { why = reason_number(mut texts, text) } else if one.why != 0 { why = reason_number(mut texts, std.text.from_utf8_lossy(found.texts[one.why.to_u64() - 1])) } else if speed is .Ok(own) {
+            if own.of_power(one.power, one.impact) is .Some(given) { output = given } else { why = reason_number(mut texts, "The country's civilian factory output is out of range") }
+        }
+        let last = all.len()
+        let first = std.num.max(one.first, from)
+        if last == 0 || all[last - 1].slot != one.slot { all.push(OutputStretch { slot: one.slot, first, output, why, before: 0, lost: NONE_LOST }); continue }
+        let before = all[last - 1]
+        if before.output == output && before.why == why { continue }
+        all.push(OutputStretch { slot: one.slot, first, output, why, before: before.before.saturating_add(before.output.saturating_mul(first.to_i64() - before.first.to_i64())), lost: NONE_LOST })
+    }
+    let at = all.len()
+    while at > 0 {
+        at -= 1
+        if all[at].why != 0 { all[at].lost = at.to_u32() } else if at + 1 < all.len() && all[at + 1].slot == all[at].slot { all[at].lost = all[at + 1].lost }
+    }
+    all
+}
+/// The place of the stretch that holds at an hour.
+priv fn CivilianEntry.stretch_at(entry: CivilianEntry, slot: u32, hour: i32) -> Option<u64> {
+    let at = entry.outputs.view_of().partition_point({ one => (one.slot, one.first) <= (slot, hour) })
+    if at > 0 && entry.outputs[at - 1].slot == slot { .Some(at - 1) } else { .None }
+}
+priv fn CivilianEntry.output_at(entry: CivilianEntry, slot: u32, hour: i32) -> (i64, u32) { if entry.stretch_at(slot, hour) is .Some(at) { (entry.outputs[at].output, entry.outputs[at].why) } else { (0, NO_MODIFIERS) } }
+
+/// What a use adds from where it was counted up to an hour, that one not counted: factories, IC, and the number of the reason why some of
+/// the IC is not known, or 0.
+fn CivilianEntry.counted_until(entry: CivilianEntry, slot: u32, held: UseHeld, hour: i32) -> (i64, i64, u32) {
+    let hours = hour.to_i64() - held.reached.to_i64()
+    let count = held.factories ?? 0
+    if count == 0 || hours <= 0 { return (0, 0, 0) }
+    let taken = count.saturating_mul(hours)
+    let (.Some(first), .Some(last)) = (entry.stretch_at(slot, held.reached), entry.stretch_at(slot, hour - 1)) else { return (taken, 0, NO_MODIFIERS) }
+    let lost = entry.outputs[first].lost
+    let why: u32 = if lost != NONE_LOST && lost.to_u64() <= last { entry.outputs[lost.to_u64()].why } else { 0 }
+    if count % ONE_FACTORY == 0 {
+        // Whole factories give their number times what one gave, whatever that was in between.
+        let given = entry.given_by(last, hour) - entry.given_by(first, held.reached)
+        return (taken, (count / ONE_FACTORY).saturating_mul(given), why)
+    }
+    let given: i64 = 0
+    for at in first..=last {
+        let from = std.num.max(entry.outputs[at].first, held.reached)
+        let to = if at == last { hour } else { entry.outputs[at + 1].first }
+        given = given.saturating_add(output_of(count, entry.outputs[at].output).saturating_mul(to.to_i64() - from.to_i64()))
+    }
+    (taken, given, why)
+}
+/// What one factory gave in all hours of the run before an hour that lies in or right behind a stretch.
+priv fn CivilianEntry.given_by(entry: CivilianEntry, at: u64, hour: i32) -> i64 {
+    let one = entry.outputs[at]
+    one.before.saturating_add(one.output.saturating_mul(hour.to_i64() - one.first.to_i64()))
+}
+/// A use after it was told to take so many factories from an hour on.
+priv fn CivilianEntry.stepped(entry: CivilianEntry, held: UseHeld, slot: u32, used: u64, hour: i32, factories: Option<i64>, unsplit: u8) -> UseHeld {
+    let now: UseHeld = held
+    now.unsplit = unsplit
+    if held.since != UNSEEN && held.factories == factories { return now }
+    if held.since != UNSEEN {
+        let (taken, given, why) = entry.counted_until(slot, held, hour)
+        now.counted = (held.counted.0.saturating_add(taken), held.counted.1.saturating_add(given))
+        if now.lost.1 == 0 { now.lost.1 = why }
+    }
+    now.sums = now.counted
+    now.since = hour
+    now.reached = hour
+    now.factories = factories
+    if factories is .None {
+        let why = if used == 0 { NO_WHOLE } else { NO_COUNT }
+        if now.lost.0 == 0 { now.lost.0 = why }
+        if now.lost.1 == 0 { now.lost.1 = why }
+    }
+    now
+}
+/// A use as it stood at an hour, or with `since` at `UNSEEN` when there was none yet.
+priv fn CivilianEntry.use_at(entry: CivilianEntry, found: CivilianFound, line: UseLine, hour: i32) -> UseHeld {
+    let steps: [FoundTaken] = found.taken[line.first_step.to_u64()..line.first_step.to_u64() + line.steps.to_u64()]
+    let done = steps.partition_point({ one => one.first <= hour })
+    let block = done / STEPS_BETWEEN
+    let held = entry.held[line.first_held.to_u64() + block]
+    for at in block * STEPS_BETWEEN..done { held = entry.stepped(held, line.slot, line.used, steps[at].first, steps[at].factories, steps[at].unsplit) }
+    if held.since == UNSEEN || !takes_any(held) { return held }
+    // What a factory gives may have changed since.
+    let .Some(at) = entry.stretch_at(line.slot, hour) else { if held.lost.1 == 0 { held.lost.1 = NO_MODIFIERS }; return held }
+    let count = held.factories ?? 0
+    while at > 0 && entry.outputs[at].first > held.reached && entry.outputs[at - 1].slot == line.slot && entry.outputs[at].why == 0 && entry.outputs[at - 1].why == 0 && output_of(count, entry.outputs[at].output) == output_of(count, entry.outputs[at - 1].output) { at -= 1 }
+    let since = entry.outputs[at].first
+    if since > held.reached {
+        let (taken, given, why) = entry.counted_until(line.slot, held, since)
+        held.counted = (held.counted.0.saturating_add(taken), held.counted.1.saturating_add(given))
+        if held.lost.1 == 0 { held.lost.1 = why }
+        held.sums = held.counted
+        held.since = since
+        held.reached = since
+    }
+    if held.lost.1 == 0 { held.lost.1 = entry.outputs[at].why }
+    held
+}
+/// The number of the reason why hours are missing in both sums of a use, or 0: what the line brought along, or dark hours of this run.
+priv fn CivilianEntry.lower_of(entry: CivilianEntry, found: CivilianFound, line: UseLine, hour: i32, mut texts: Vec<str>) -> u32 {
+    if line.lower != 0 { return line.lower }
+    let _ = entry.from
+    for dark in found.dark {
+        if dark.first > hour { break }
+        if dark.last >= line.begun { return reason_number(mut texts, std.text.from_utf8_lossy(found.texts[dark.why.to_u64()])) }
+    }
+    0
+}
+
+/// The uses at an hour, by country and number. In an hour that cannot be told the rows stay, with rates of 0 and what had come together.
+///
+/// Some 1,500 rows of all countries, 15 of one: two or three searches by halves and a few steps for each use. `held` reaches from one change
+/// to the next, which for one country is often a day or more. The Rust app walks through every hour for it.
+pub fn civilian_use(at: record.file.RunHour, found: CivilianFound, entry: CivilianEntry, which: facts.kit.Which) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, USE_DECIMALS)
+    let texts = entry.texts.clone()
+    // By the number of a reason: what the answer says for it as a lower bound, and as something missing.
+    let said: Vec<[u16; 2]> = []
+    let held = record.hour.Held.EVER
+    for line in entry.uses {
+        let key = facts.kit.RowKey { high: line.slot.to_u64() << 32, low: line.used }
+        if !which.takes(.Some(line.slot), key) { continue }
+        entry.narrow(found, line, at.hour, mut held)
+        let own = entry.use_at(found, line, at.hour)
+        if own.since == UNSEEN { continue }
+        let lower = entry.lower_of(found, line, at.hour, mut texts)
+        let (output, unknown): (i64, u32) = if takes_any(own) { entry.output_at(line.slot, at.hour) } else { (0, 0) }
+        let missing: u32 = if own.factories is .None { if line.used == 0 { NO_WHOLE } else { NO_COUNT } } else { 0 }
+        answer.keys.push(key)
+        answer.push_said(USE_FROM, 0, facts.kit.NOTHING)
+        answer.push_said(USE_COUNTRY, line.slot.to_i64(), 0)
+        answer.push_said(USE_SINCE, own.since.to_i64(), 0)
+        push_use(mut answer, USE_FACTORIES, own.factories ?? 0, missing, 1, texts, mut said)
+        push_use(mut answer, USE_IC, output_of(own.factories ?? 0, output), if missing != 0 { missing } else { unknown }, 1, texts, mut said)
+        push_use(mut answer, USE_FACTORY_SUM, own.sums.0, if lower != 0 { lower } else { own.lost.0 }, 0, texts, mut said)
+        push_use(mut answer, USE_IC_SUM, own.sums.1, if lower != 0 { lower } else { own.lost.1 }, 0, texts, mut said)
+        let id: facts.kit.NameId = if line.used >> USE_TOP_SHIFT == PROJECTS_USE + 1 && (line.used >> USE_MID_SHIFT) & 15 == 1 { answer.word(entry.project_name(line.used)) } else { .Number(own.unsplit.to_u64()) }
+        answer.ids.push(.Number(line.used))
+        answer.ids.push(id)
+    }
+    answer.held = held
+    answer
+}
+/// `why`: the number of a reason, or 0. `kind`: 0 for a figure that is at least so much, 1 for one that is missing.
+priv fn push_use(mut answer: facts.kit.Answer, column: u64, units: i64, why: u32, kind: u64, texts: [str], mut said: Vec<[u16; 2]>) {
+    if why == 0 { answer.push_said(column, units, 0); return }
+    while said.len() < why.to_u64() { said.push([0u16; 2]) }
+    let place = why.to_u64() - 1
+    if said[place][kind] == 0 { said[place][kind] = answer.say(if kind == 0 { .AtLeast } else { .NotRecorded }, value.Reason.of(texts[place])) }
+    answer.push_said(column, if kind == 0 { units } else { 0 }, said[place][kind])
+}
+/// Cuts the hours down to those in which nothing of a use changes.
+priv fn CivilianEntry.narrow(entry: CivilianEntry, found: CivilianFound, line: UseLine, hour: i32, mut held: record.hour.Held) {
+    let steps: [FoundTaken] = found.taken[line.first_step.to_u64()..line.first_step.to_u64() + line.steps.to_u64()]
+    let done = steps.partition_point({ one => one.first <= hour })
+    if done > 0 { held.from = std.num.max(held.from, steps[done - 1].first) }
+    if done < steps.len() { held.until = std.num.min(held.until, steps[done].first) }
+    if entry.stretch_at(line.slot, hour) is .Some(at) {
+        held.from = std.num.max(held.from, entry.outputs[at].first)
+        if at + 1 < entry.outputs.len() && entry.outputs[at + 1].slot == line.slot { held.until = std.num.min(held.until, entry.outputs[at + 1].first) }
+    }
+    for dark in found.dark { if dark.first > hour { held.until = std.num.min(held.until, dark.first); break } else { held.from = std.num.max(held.from, dark.first) } }
+}
+/// What the game calls a source of national projects; nothing where it has no readable name.
+priv fn CivilianEntry.project_name(entry: CivilianEntry, used: u64) -> str {
+    let at = entry.projects.view_of().partition_point({ one => one.used < used })
+    if at == entry.projects.len() || entry.projects[at].used != used { return "" }
+    if (try std.text.from_utf8_slice(entry.projects[at].name)) is .Ok(name) { name.clone() } else { "" }
+}
+/// `?>1>1152921504606846976`: nobody, the slot and the number of the use.
+pub fn civilian_use_key(answer: facts.kit.Answer, row: u64) -> str { "?>${slot_in(answer.keys[row])}>${answer.keys[row].low}" }
+/// The ids of a row: which use it is, because rows with the same ids are named once, and what its name needs besides.
+priv const USE_IDS: u64 = 2
+/// Three texts and a colour.
+pub fn civilian_use_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 0, 1, 0)
+    for row in rows {
+        let used = answer.keys[row.to_u64()].low
+        let (part, above, paint) = use_place(used)
+        names.texts[USE_PART].push(if part.is_empty() { Option.None } else { .Some(known(part)) })
+        names.texts[USE_ABOVE].push(if above.is_empty() { Option.None } else { .Some(known(above)) })
+        names.texts[USE_NAME].push(.Some(use_name(tables, answer, row.to_u64(), used)))
+        names.paints[USE_PAINT].push(if paint == NO_SERIES { Option.None } else { .Some(facts.kit.PartPaint.Series(paint)) })
+    }
+    names
+}
+/// The word of a use, the words of what it splits, and its colour.
+priv fn use_place(used: u64) -> (str, str, u8) {
+    let (top, mid, low) = (used >> USE_TOP_SHIFT, (used >> USE_MID_SHIFT) & 15, used & USE_LOW_MASK)
+    if top == 0 { return ("", "", NO_SERIES) }
+    if top > NAMED_USES { return ("other", "", NO_SERIES) }
+    let word: str = USE_WORDS[top - 1].0
+    if mid == 0 { return (word.clone(), "", top.to_u8() - 1) }
+    if mid == UNSPLIT_USE { return ("~unsplit", word.clone(), NO_SERIES) }
+    if top == PROJECTS_USE + 1 { return ("s${std.text.fmt_hex_u64(low, 0)}", word.clone(), NO_SERIES) }
+    let split = if mid == REPAIRS_USE { "repair" } else { "new" }
+    if low == 0 { return (split, word.clone(), if mid == REPAIRS_USE { 1 } else { 0 }) }
+    let kind = (low >> 32).to_u8() - 1
+    let own: str = if kind == record.tables.domains.economy.CONSTRUCTION_BUILDING { "b${low & std.u32.MAX.to_u64()}" } else if kind == record.tables.domains.economy.CONSTRUCTION_RAILWAY { "railway" } else { "railway-gun" }
+    (own, "$word/$split", NO_SERIES)
+}
+priv fn use_name(tables: facts.kit.Tables, answer: facts.kit.Answer, row: u64, used: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let (top, mid, low) = (used >> USE_TOP_SHIFT, (used >> USE_MID_SHIFT) & 15, used & USE_LOW_MASK)
+    if top == 0 { return known("Civilian Factory Use") }
+    if top > NAMED_USES { return if (try value.Text.of("Other")) is .Ok(text) { .Part { value: text, reason: value.Reason.of(UNNAMED_USE), bound: .Partial } } else { unrecorded(UNNAMED_USE) } }
+    if mid == 0 { return known(USE_WORDS[top - 1].1) }
+    if mid == UNSPLIT_USE { return unrecorded(UNSPLIT_WHYS[number_in(answer.ids[row * USE_IDS + 1])]) }
+    if top == PROJECTS_USE + 1 {
+        let name: str = if answer.ids[row * USE_IDS + 1] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        return if name.is_empty() { unrecorded("The game names this source with no readable text") } else { facts.kit.text_of(name) }
+    }
+    if low == 0 { return known(if mid == REPAIRS_USE { "Repairs" } else { "New Buildings" }) }
+    let kind = (low >> 32).to_u8() - 1
+    if kind == record.tables.domains.economy.CONSTRUCTION_BUILDING { return building_name(tables, low.to_u32()) }
+    if kind != record.tables.domains.economy.CONSTRUCTION_RAILWAY { return known("Railway Gun Repairs") }
+    if facts.kit.Content.building("rail_way") is .Ok(.Some(building)) { facts.kit.text_of(building.name_key) } else { known("Railways") }
+}
