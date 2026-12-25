@@ -53,6 +53,33 @@ test "a camera reads for the layers that it can see" {
     }
 }
 
+test "a province is shown wherever a copy of the map has it in the ground" {
+    let width = 5_632.0f32
+    let place: [f32; 4] = [100.0f32, 40.0f32, 160.0f32, 90.0f32]
+    // On the map itself, with an edge that just touches; over the east end; over the west end; then far out and over everything.
+    let shows: Vec<(f32, f32, bool)> = [
+        (0.0f32, 99.0f32, false), (0.0f32, 100.0f32, true), (120.0f32, 130.0f32, true), (160.0f32, 200.0f32, true), (161.0f32, 5_632.0f32, false), (0.0f32, 5_632.0f32, true)
+        (5_500.0f32, 5_731.0f32, false), (5_500.0f32, 5_732.0f32, true), (5_792.0f32, 5_900.0f32, true), (5_793.0f32, 6_000.0f32, false)
+        (-5_600.0f32, -5_533.0f32, false), (-5_600.0f32, -5_532.0f32, true), (-5_472.0f32, -10.0f32, true), (-5_471.0f32, -10.0f32, false), (-300.0f32, 99.0f32, false)
+        (11_300.0f32, 11_364.0f32, true), (11_425.0f32, 11_500.0f32, false), (-200.0f32, 5_600.0f32, true), (-9_000.0f32, 9_000.0f32, true)
+    ]
+    for (west, east, is_shown) in shows {
+        let ground = Ground { west, east, south: 0.0f32, north: 60.0f32 }
+        assert ground.meets(place, width) == is_shown
+        // By the plain look at each copy.
+        let copies: Vec<i32> = [-3, -2, -1, 0, 1, 2, 3]
+        assert is_shown == copies.any({ copy => place[0] + copy.to_f32() * width <= east && west <= place[2] + copy.to_f32() * width })
+        // Nothing north or south of it is shown, and the edge is.
+        for (south, north, is_there) in [(0.0f32, 39.0f32, false), (0.0f32, 40.0f32, true), (90.0f32, 200.0f32, true), (91.0f32, 200.0f32, false)] {
+            let other = Ground { west, east, south, north }
+            assert other.meets(place, width) == (is_shown && is_there)
+        }
+    }
+    // A map without a width has no copies, and ground that nobody knows shows nothing.
+    let (elsewhere, nowhere) = (Ground { west: 5_700.0f32, east: 5_900.0f32, south: 0.0f32, north: 60.0f32 }, Ground { west: 0.0f32 / 0.0f32, east: 0.0f32 / 0.0f32, south: 0.0f32, north: 60.0f32 })
+    assert elsewhere.meets(place, width) && !elsewhere.meets(place, 0.0f32) && !nowhere.meets(place, width)
+}
+
 test "one layer by itself brings those that it needs, from every height" {
     let far = Heights { height: 1800.0f32, target: .None }
     for (layer, those) in [(Layer.MapText, "viewer, vision, map_text"), (.Political, "viewer, political, naval"), (.Counters, "viewer, vision, relations, counters"), (.Rails, "rails")] {
@@ -226,7 +253,7 @@ priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { rec
     let history = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
     let shown = map.hour.HourColumns.of(history, every)
     let chosen = shown.choose(every)
-    let layers = Layers.nothing()
+    let layers = Layers.counted_from(0)
     layers.adopt(set, shown)
     Bench {
         history: move history, shown: move shown, chosen: move chosen, layers: move layers, options: options("default"), camera: Heights { height: 1800.0f32, target: .None }
@@ -273,7 +300,7 @@ test "a layer is built when something it reads has changed, and a failure takes 
         bench.options.sound = true
         assert bench.turn(on, 1_500, mut made) == "viewer 1, political 3, radar 1: no rings today, naval 3"
         for layer in [Layer.Viewer, .Political, .Radar, .Naval] { made.choices.push((layer, .Sound)) }
-        bench.layers = Layers.nothing()
+        bench.layers = Layers.counted_from(0)
         bench.layers.adopt(set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))]), bench.shown)
         assert bench.turn(on, 1_500, mut made) == "viewer 1, political 1, radar 1: no rings today, naval 1"
         bench.options.sound = false
@@ -568,6 +595,41 @@ test "what a layer has stays with it when the view is made anew, its refusal too
         bench.layers.adopt(set, bench.shown)
         assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
         assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
+    }
+}
+
+test "no result has the number of another one, also when its layer was gone for a while" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // The radar is built more often than the viewer, goes with the camera and comes back.
+        let (near, far) = (set_of([(.Viewer, named([])), (.Radar, named([MOVING]))]), set_of([(.Viewer, named([]))]))
+        let bench = Bench.new(on, near)
+        let made = Pretended.new()
+        let numbers: Vec<u64> = []
+        for hour in 1_200i32..1_260 {
+            if hour % 10 == 0 {
+                bench.layers.adopt(far, bench.shown)
+                let _ = bench.turn(on, hour, mut made)
+                bench.layers.adopt(near, bench.shown)
+                assert bench.layers.slot(.Radar) is .Some(empty) && empty.version == 0
+            }
+            let _ = bench.turn(on, hour, mut made)
+            let .Some(radar) = bench.layers.slot(.Radar) else { assert false; return }
+            if numbers.is_empty() || numbers[numbers.len() - 1] != radar.version {
+                assert !numbers.contains(radar.version)
+                numbers.push(radar.version)
+            }
+        }
+        assert numbers.len() > 50
+        // Those of another view begin elsewhere.
+        let (one, other) = (Layers.nothing(), Layers.nothing())
+        assert one.newest > 1_000_000 && other.newest >= one.newest
     }
 }
 
