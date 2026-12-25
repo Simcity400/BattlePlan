@@ -34,6 +34,14 @@ test "what stands beside a row has the row's number and a hundred more" {
             // Right after an opening: both sweeps began with one.
             if row == 41 { assert own.forgot == [.Recording { is_kept: true }, .Recording { is_kept: true }] }
         }
+        // The same half a second after an opening, near: the last of these rounds.
+        let (gate, own) = (paced_gate(), MadeUp {})
+        gate.begin_turn(turn_of(42 + BESIDE, 6, 12))
+        conducted(mut gate, mut own)
+        assert gate.rows.timed_ones.len() == 48 && own.told == 12 && own.forgot.len() == 2 && own.camera.height == 300.0f32
+        gate.begin_turn(turn_of(42 + BESIDE, 18, 6))
+        conducted(mut gate, mut own)
+        assert own.told == 18 && own.camera.height == 200.0f32
         assert Row.of(0).is_none() && Row.of(60).is_none() && Row.of(BESIDE).is_none() && Row.of(BESIDE + 60).is_none() && Row.of(59).is_some()
     }
 }

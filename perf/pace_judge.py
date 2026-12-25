@@ -158,7 +158,7 @@ def beside(row):
     """What is timed beside a row because the row is timed as wrongly as its baseline: the same scene, other rounds, under a number of
     its own. No baseline is of the same thing, so it is held against Rust in the same run, or against a goal of the user's own."""
     goal = {"goal_ms": row["beside_goal_ms"], "at": 95} if "beside_goal_ms" in row else {}
-    return {key: value for key, value in row.items() if not key.startswith("beside")} | {
+    return {key: value for key, value in row.items() if not key.startswith("beside") and key not in ("goal_ms", "at")} | {
         "name": row["name"] + BESIDE_IT, "number": row["number"] + BESIDE, "inputs": row["beside_inputs"], "times": row["beside"], "process": row.get("beside_process", row["process"]), "baseline_stood_still": True} | goal
 
 

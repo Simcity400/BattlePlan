@@ -85,7 +85,7 @@ FIRST_OPENING, NEXT_MAP = "opening", "next-map"
 """Processes that begin in another folder than the rest: empty for Rust too, and the one that a first map has left."""
 FIRST_MAP, ANY_PAGE = "map_load_cold", "dashboard_page_switch_warm"
 STARTS, LEAST = {"four": 8, "emptied": 12}, 5
-SLOW = ("opening", "after-opening", "first-map", "next-map", "page-storm", "map-storm", "used-map")
+SLOW = ("opening", "after-opening", "first-map", "next-map", "page-storm", "map-storm", "used-map", "first-seconds")
 """The programs are started so often in a run. An interval takes five starts at least, which are enough where a start holds minutes of a row
 (SLOW) and where a run is only told. More read the added work back better: Z8 took twelve, and twenty with the cache emptied. That made a
 pass of a week; `--starts` asks for them where a run turns out to count for nothing."""

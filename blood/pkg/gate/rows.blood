@@ -92,6 +92,9 @@ priv const RESTING: f64 = 0.85
 priv const PLAYS_FROM: f64 = 0.25
 priv const SEEKS: [f64; 3] = [0.15, 0.5, 0.85]
 priv const PREVIEWS: [f64; 3] = [0.2, 0.5, 0.8]
+/// A drag begins so many seconds after an opening, seen from where the map lies first and from close above the middle of Europe.
+priv const AFTER_OPENING: [f64; 4] = [0.0, 0.5, 1.0, 2.0]
+priv const NEAR: settings.map.Place = settings.map.Place { x: 3085.0f32, z: 1448.0f32, height: 200.0f32 }
 priv const SWEEP: u32 = 6
 priv const PLAYED: u64 = 120
 priv const SLIDER_STEPS: u32 = 16
@@ -109,6 +112,9 @@ fn Row.of(operation: u32) -> Option<Row> {
 }
 /// Beside a row whose baseline drops the caches before its first input alone stands that first one by itself.
 priv fn Row.is_first_alone(row: Row) -> bool { row.is_beside && (row.course is .Scroll | .Chart || (row.course is .MapMoves && row.slot is .ZoomCold)) }
+
+/// Beside the map's drags stand those that begin right after an opening.
+priv fn Row.is_after_opening(row: Row) -> bool { row.is_beside && row.home is .Map && row.course is .Drag }
 
 struct Rows {
     subject: Subject
@@ -248,7 +254,7 @@ priv fn Gate.prepare(mut gate: Gate, stands: Stands) -> bool {
         if !gate.known.has_room { return gate.ask(.Room, .Room) }
         if has_marks && !gate.known.is_probed && gate.known.probe(stands, PATIENCE, mut gate.scenes) { return true }
     }
-    if row.course is .MapMoves | .UsedStorm && gate.rows.map_room.is_none() { return gate.ask(.MapRoom, .Room) }
+    if (row.course is .MapMoves | .UsedStorm || row.is_after_opening()) && gate.rows.map_room.is_none() { return gate.ask(.MapRoom, .Room) }
     if row.course is .Slider && gate.rows.slider.is_none() { return gate.ask(.Slider, .PreviewDate) }
     if row.course is .UsedStorm && !gate.rows.is_used {
         // The map is used as the script uses it before this storm: moved, pointed at, clicked, and dragged through time.
@@ -387,12 +393,19 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
         .Drag => {
             let hours = gate.rows.sweep(true)
             let scenes: Vec<Scene> = []
-            if row.is_beside && is_map {
-                // The same right after the campaign was opened and the map shown for the first time.
-                scenes.push(Scene { forget: .Some(.Recording { is_kept: true }), take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Seen(Wanted {}), is_anchor: true })
-                scenes.push(Scene { take: Take { events: [.Go(.Map), .Playback(.Seek(hours[0]))] }, until: .Seen(Wanted { hour: .Some(hours[0]), is_map: .Some(true) }) })
-                scenes.push(Scene { take: Take { events: [.Playback(.ScrubBegin(hours[0].to_f64()))] } })
-                push_frames(mut scenes, hours, 0, .Cold)
+            if row.is_after_opening() {
+                // The same right after the campaign was opened and the map shown for the first time. Beside the warm drag: also a while later, and near.
+                let is_later = row.slot is .Warm
+                for after in AFTER_OPENING {
+                    for is_near in [false, true] {
+                        if !is_later && (is_near || after > 0.0) { continue }
+                        scenes.push(Scene { forget: .Some(.Recording { is_kept: true }), take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Seen(Wanted {}), is_anchor: true })
+                        scenes.push(Scene { take: Take { events: [.Go(.Map), .Playback(.Seek(hours[0]))] }, until: .Seen(Wanted { hour: .Some(hours[0]), is_map: .Some(true) }) })
+                        scenes.push(Scene { place: if is_near { .Some(NEAR) } else { gate.rows.camera }, until: .Passed(after) })
+                        scenes.push(Scene { take: Take { events: [.Playback(.ScrubBegin(hours[0].to_f64()))] } })
+                        push_frames(mut scenes, hours, 0, row.slot)
+                    }
+                }
                 return scenes
             }
             push_sweep(mut scenes, hours, 0, true, .Cold, .Nothing, PATIENCE)

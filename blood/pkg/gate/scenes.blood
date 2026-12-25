@@ -25,6 +25,8 @@ fn Wanted.is_shown(wanted: Wanted, stands: Stands) -> bool {
 enum Until {
     /// Whatever there is after one turn.
     Turn
+    /// So many seconds have gone by since the scene began (`Gate.over`).
+    Passed(f64)
     Seen(Wanted)
     /// This widget's card under the pointer says more than the mark. `probes`: or a click there leads down.
     Card { placement: settings.pages.PlacementId, probes: bool }
@@ -52,6 +54,7 @@ enum Until {
 fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
     match until {
         .Turn => true
+        .Passed(_) => false
         .Seen(wanted) => wanted.is_shown(stands)
         .Card { placement, probes } => stands.card_of == .Some(placement) || (probes && stands.leads_down)
         .Expanded(placement) => stands.expanded == .Some(placement) && stands.pending == 0

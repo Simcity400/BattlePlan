@@ -196,8 +196,8 @@ priv fn Watch.turn_begins(mut watch: Watch, pause: Pause, now: u64) {
     watch.is_beating = pause is .Beat
 }
 
-/// A round of the gate waits so long for what it is to show, and then counts as one without an answer. The Rust app opens the gate's recording in 85.
-priv const PATIENCE: f64 = 600.0
+/// A round of the gate waits so long for what it is to show, and then counts as one without an answer. The Rust app opens the gate's recording for the first time in 85 seconds, and on a full computer in 400 to 900.
+priv const PATIENCE: f64 = 1800.0
 
 /// What the app is to do now. `stands`: what was seen after the last thing it did, `Stands {}` before the first.
 ///
@@ -352,6 +352,7 @@ priv fn Gate.turn_begins(mut gate: Gate) needs { std.sys.Clock, sys.process.Nati
 priv fn Gate.passed_ms(gate: Gate) -> f64 needs { std.sys.Clock } { ms_of(std.sys.Clock.now().saturating_sub(gate.watch.from_)) }
 priv fn Gate.over(gate: Gate, stands: Stands) -> Over needs { std.sys.Clock } {
     if gate.scenes[gate.at].until.holds(stands, gate.watch.quiet) { return .Seen }
+    if gate.scenes[gate.at].until is .Passed(seconds) && gate.passed_ms() >= seconds * 1000.0 { return .Seen }
     if stands.refused.is_some() || gate.scenes[gate.at].until.is_hopeless(gate.watch.quiet) { return .Missed }
     let limit = if gate.is_paced { PATIENCE } else { gate.scenes[gate.at].limit }
     if gate.passed_ms() > limit * 1000.0 { .Missed } else { .Not }

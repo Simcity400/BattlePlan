@@ -25,9 +25,9 @@ def prove_gate(check):
             (Path(folder) / name).write_bytes(name.encode())
         options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, processes=None, runs=3, starts=None, chip=None, eight_cores=False, no_old=True, table=True)
         rows = gate.rows_asked(options)
-        check("lines of the table: the rows, and what stands beside nine of them", len(rows), 59 + 9, 0)
+        check("lines of the table: the rows, and what stands beside ten of them", len(rows), 59 + 10, 0)
         planned = gate.plan(options, rows)
-        check("runs that a whole pass makes: three on four cores for each of eleven processes", len(planned), 3 * 11, 0)
+        check("runs that a whole pass makes: three on four cores for each of twelve processes", len(planned), 3 * 12, 0)
         check("rows that are done in each of the three: all but the nine that are judged on others' rounds", sum(len(one.rows) for one in planned), 3 * (len(rows) - 9), 0)
         options.eight_cores = True
         eight = gate.plan(options, rows)
@@ -35,9 +35,9 @@ def prove_gate(check):
             "recording_first_open", "map_load_cold", "map_drag_settle", "map_load_repeat", "map_storm_used_change", "export_preview_scrub_cold_p50", "dashboard_drag_settle", "map_seek_cold_p50", "map_storm_seek_far_p50", "dashboard_seek_cold_p50",
         } and {one.purpose for one in eight} == {"eight"}), 1, 0)
         options.eight_cores = False
-        check("the runs of one process lie apart: how many of others lie between its first two", [one.process for one in planned].index(planned[0].process, 1) - 1, 11 - 1, 0)
+        check("the runs of one process lie apart: how many of others lie between its first two", [one.process for one in planned].index(planned[0].process, 1) - 1, 12 - 1, 0)
         uneven, unlike = [], []
-        for one in planned[:11]:
+        for one in planned[:12]:
             asked = [pace.read_words(gate.words_of(options, one, name)) for name in one.rows]
             for each in asked:
                 pace.for_the_row(each, pace.MOST_PAIRS)
@@ -46,6 +46,8 @@ def prove_gate(check):
             unlike += [one.process] if len({(each.starts, each.cores, each.threads, each.clock, each.rust_beside) for each in asked}) > 1 else []
         check("rows whose turns, as gate.py asks for them, do not do every input equally often", len(uneven), 0, 0)
         check("processes whose rows, as gate.py asks for them, cannot share their starts", len(unlike), 0, 0)
+        later = row_named("map_drag_warm_p50 beside")
+        check("the drag of the first seconds: a goal of its own row's does not count for it, only Rust in the same run", float(pace_judge.goal_ms(later) is None and "at" not in later and pace_judge.goal_ms(row_named("map_drag_warm_p50")) == 4), 1, 0)
         options.processes = ["export"]
         check("the rows of one process alone", float([one["name"] for one in gate.rows_asked(options)] == [one["name"] for one in rows if one["process"] == "export"] and len(gate.rows_asked(options)) == 3), 1, 0)
         options.processes = ["no such"]

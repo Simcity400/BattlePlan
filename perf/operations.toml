@@ -599,6 +599,9 @@ at = 95
 inputs = 6
 times = "the same six jumps again"
 fault = "timed whatever it shows"
+beside = "the drag that begins 0, 0.5, 1 and 2 seconds after the recording was opened and the map shown for the first time, from where the map lies first and from close above the middle of Europe: what is filled behind the first picture must not hold up a frame (lead, 25 December, 21:20)"
+beside_inputs = 48
+beside_process = "first-seconds"
 now = "In Blood: the drag prototype with its own clock"
 blood_now = false
 
