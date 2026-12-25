@@ -14,8 +14,7 @@ fn Opened.close(move opened: Opened) {
 /// Reads what the simulator needs. `--game DIR --user DIR --cache DIR [--recording FILE]`.
 fn open(asked: Asked) -> Opened needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     let began = std.sys.Clock.now()
-    let places = content.layers.ResolveOptions { game_dir: asked.needs("game")?, user_dir: asked.needs("user")?, cache_dir: asked.needs("cache")? }
-    let (mount, starts, rules) = if asked.get("recording") is .Some(path) { recorded(path, places)? } else { installed(places)? }
+    let (mount, starts, rules) = mounts(asked)?
     let mounted = std.sys.Clock.now()
     let read = try simulator.loadout.Content.read(mount.layers(), rules)
     std.sys.Stdio.eprintln("game opened in ${(std.sys.Clock.now() - began) / 1_000_000} ms, ${(std.sys.Clock.now() - mounted) / 1_000_000} of them for what the simulator reads")
@@ -28,7 +27,12 @@ fn open(asked: Asked) -> Opened needs { content.Reading, lua.Native, std.sys.Std
         }
     }
 }
-priv fn failed(failure: content.Failure) -> Failed { Failed { why: failure.why.clone() } }
+/// What `open` reads from, with the rules of the program whose words they have.
+fn mounts(asked: Asked) -> (content.layers.Mount, Vec<content.layers.Mount>, Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading } fails { Failed } {
+    let places = content.layers.ResolveOptions { game_dir: asked.needs("game")?, user_dir: asked.needs("user")?, cache_dir: asked.needs("cache")? }
+    if asked.get("recording") is .Some(path) { recorded(path, places)? } else { installed(places)? }
+}
+fn failed(failure: content.Failure) -> Failed { Failed { why: failure.why.clone() } }
 
 priv fn installed(places: content.layers.ResolveOptions) -> (content.layers.Mount, Vec<content.layers.Mount>, Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading } fails { Failed } {
     let options = content.layers.GatherOptions { game_dir: places.game_dir.clone(), user_dir: places.user_dir.clone(), cache_dir: places.cache_dir.clone(), dlc_order: .None }

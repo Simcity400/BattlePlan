@@ -2,7 +2,6 @@
 /// Rust: `dataset::art`.
 namespace facts.shared
 
-const FIRST_SPRITE: str = "first-sprite/1/"
 
 /// The first of these sprites that the game has: `first-sprite/1/GFX_idea_a;GFX_idea_b`.
 pub fn first_sprite(names: [str], short: str) -> value.Art { value.Art.of("$FIRST_SPRITE${std.text.join(names.to_vec(), ";")}", short) }

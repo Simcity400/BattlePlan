@@ -8,6 +8,8 @@ const USAGE: str = "answers|plan|hours|hunt|rounds|time|histories --game DIR --u
   hours    [--whole HOUR|end|all]; hunt likewise
   rounds   OUT/NAME.json, every report between the rounds, one a line [--battles 4096]
   time     [--battles 20] [--rounds 3] thread time of the battles alone
+  lab      OUT/catalogue.json; for --own TAG:YEAR --enemy TAG:YEAR OUT/setup.json with its code behind it; with --fleets N OUT/search.json and the codes of
+           the best fleets
   powers, clocks, codes   read what navy or the setups' file say and count what is answered otherwise"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
@@ -27,6 +29,7 @@ fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.
         "powers" => { return powers(asked)? }
         "clocks" => { return clocks(asked)? }
         "codes" => { return codes(asked)? }
+        "lab" => { return lab(asked)? }
         _ => {}
     }
     let opened = open(asked)?

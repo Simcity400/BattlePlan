@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "NS1"))
-from edges import ANVIL, PERCH, PICKET, SCALE, battle, force, side
+from edges import ANVIL, PERCH, PICKET, SCALE, battle, force, harmless, side
 import run as reference
 
 
@@ -24,22 +24,26 @@ def deck(name, **more):
 
 
 def settings(setup, section, **values):
-    return {**setup, "edits": [{"Setting": {"section": section, "key": key, "values": [value]}} for key, value in values.items()]}
+    return {**setup, "edits": [*setup["edits"], *({"Setting": {"section": section, "key": key, "values": [value]}} for key, value in values.items())]}
 
 
 def plain():
     worn = {**force([(ANVIL, 4)], repair="Medium"), "ships": [{"design": ANVIL, "count": 4, "strength": 47_000}]}
-    raiders = side("ZZA", deck("Deck"), planes=[wing("Bombers", "Deck", 60)])
-    guarded = side("ZZB", deck("First", stance=0), deck("Second", stance=4), convoys=[{"count": 30, "arrives": 0}],
-                   planes=[wing("One", "First", 40, fighter=True), wing("Two", "Second", 40, fighter=True)])
-    fast = side("ZZB", deck("First"), force([(ANVIL, 3)]), planes=[wing("One", "First", 40, fighter=True, speed=90_000_000)])
-    led = side("ZZA", deck("Deck"), planes=[wing("Bombers", "Deck", 60, ace="zz_steady_hand", equipment="zz_kite_1")])
+    line = force([(ANVIL, 6)])
+    raiders = side("ZZA", deck("Deck"), line, planes=[wing("Bombers", "Deck", 20)])
+    guarded = side("ZZB", deck("First", stance=0), deck("Second", stance=4), line, convoys=[{"count": 30, "arrives": 0}],
+                   planes=[wing("One", "First", 20, fighter=True), wing("Two", "Second", 20, fighter=True)])
+    fast = side("ZZB", deck("First"), line, planes=[wing("One", "First", 20, fighter=True, speed=90_000_000)])
+    led = side("ZZA", deck("Deck"), line, planes=[wing("Bombers", "Deck", 20, ace="zz_steady_hand", equipment="zz_kite_1")])
     return {
         "just-whole-enough": battle(side("ZZA", force([(PICKET, 2)], mission="Patrol", risk="Medium"), worn, force([(ANVIL, 3)], arrives=5)), side("ZZB", force([(ANVIL, 2)], mission="Patrol")),
                                     "Hunting", search_days=30),
-        "two-equal-carriers": battle(raiders, guarded),
-        "fighters-far-faster": battle(raiders, fast),
-        "ace-after-an-ace": settings(battle(led, fast), "NAir", ACE_DEATH_CHANCE_BASE=SCALE, ACE_EARN_CHANCE_BASE=SCALE),
+        # Guns that do no harm keep the battle going until planes have struck often.
+        # Convoys that don't get away and that planes like best.
+        "two-equal-carriers": harmless(battle(raiders, guarded), BASE_ESCAPE_SPEED=[0], SPEED_TO_ESCAPE_SPEED=[0], ESCAPE_SPEED_PER_COMBAT_DAY=[0],
+                                       NAVAL_COMBAT_AIR_CONVOY_TARGET_BASE=[100 * SCALE], NAVAL_COMBAT_AIR_CONVOY_TARGET_SCALE=[100 * SCALE]),
+        "fighters-far-faster": harmless(battle(raiders, fast)),
+        "ace-after-an-ace": settings(harmless(battle(led, fast)), "NAir", ACE_DEATH_CHANCE_BASE=SCALE, ACE_EARN_CHANCE_BASE=SCALE),
     }
 
 

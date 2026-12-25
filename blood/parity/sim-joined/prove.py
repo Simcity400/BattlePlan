@@ -134,16 +134,15 @@ def rounds(ours, rust):
 
 
 def time(program, out):
-    """One command on one machine: three rounds, the programs in turn; the fight alone, without the opening of the game."""
+    """One command on one machine: three rounds, the programs in turn, 100 battles of a yardstick against 1,000 of ours; the fight alone, without the
+    opening of the game."""
     program = Path(program)
-    common = f"--setups {reference.NAVY}/setups/starts.vanilla.jsonl --rounds 1"
-    steps = []
+    common = f"--setups {reference.NAVY}/setups/starts.vanilla.jsonl --only yard-small,yard-middle,yard-large,yard-hunt --rounds 1"
     rust, ours = reference.lab("vanilla", "cache-rust"), reference.lab("vanilla", "cache-ours")
+    steps = []
     for round in range(3):
-        for at, (yards, count) in enumerate(reference.YARDS.items()):
-            asked = f"{common} --only {yards}"
-            steps.append(reference.navy(f"time {asked} {rust} --battles {count} --out rust.{at}.{round}", "navy-shipped"))
-            steps.append(f"./{program.name} time {asked} {ours} --battles {count * (10 if at else 4)} --out ours.{at}.{round}")
+        steps.append(reference.navy(f"time {common} {rust} --battles 100 --out rust.{round}", "navy-shipped"))
+        steps.append(f"./{program.name} time {common} {ours} --battles 1000 --out ours.{round}")
     command = reference.warm("vanilla", "cache-rust") + "; ".join([*steps, "uptime", "grep -H . rust.* ours.*"])
     data = [f"{reference.NAVY}/caches/vanilla", reference.PROGRAMS]
     return subprocess.call([sys.executable, BOAT, "--send", str(program), "--data", *data, "--cache", "cache-ours", "--fetch", "rust.*", "ours.*", "--to", out, "--", command])
