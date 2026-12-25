@@ -41,7 +41,7 @@ MISTAKES = [
     ("war_goals/war_goals.blood", "if collector.observe.changes.countries.named(receiver, first, 0, mut found)", "found.at(found.len() - 1)", "found.at(0)", "WarGoals"),
     ("war_goals/war_goals.blood", "ActivityInsert => is_justification(", SECOND, FIRST, "Justifications"),
     ("wings/wings.blood", "pub fn move_airplanes_before(", f"wing_changed({SECOND}); ", "", "WingPools"),
-    ("world_inputs/world_inputs.blood", "pub fn design_mio_move_before(", f"DESIGN_ORGANISATIONS.touch_also({SECOND}); ", "", "DesignOrganisations"),
+    ("world_inputs/world_inputs.blood", f"    DESIGN_ORGANISATIONS.touch_also({SECOND})", SECOND, FIRST, "DesignOrganisations"),
     ("doctrines/doctrines.blood", "pub fn doctrine_daily_grants_before(", f"DOCTRINES.touch_also(part(.StatusFolders, {FIRST})); ", "", "daily"),
     ("political_status/political_status.blood", "if is_named { for i in 0..found.len()", "found.at(i).to_u64()", "(found.at(i) ^ 1).to_u64()", "Popularities"),
     ("strikes/strikes.blood", "    call.kept[0] = 0", "= 0", "= call.kept[0]", "unasked-strike"),
