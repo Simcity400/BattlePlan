@@ -3,8 +3,8 @@ what = "recorded fleets and battles of the Naval Simulator (campaign/navies), ag
 folders = ["pkg/campaign/navies", "apps/parity/NS8", "parity/NS8"]
 build = "PATCHED=1 python tools/blood.py build parity_ns8.main --final -o parity_ns8.exe"
 rust = "L:/battleplan-blood/reference/programs/5cab099c3a/navy.exe (setups recorded, replies simulator catalogue --fields recorded) and navy-shipped.exe"
-compare = "python blood/parity/NS8/run.py compare parity_ns8.exe OUT plain uk8 long8 --rust-listed RUST_DIR"
-inputs = "plain (made-up recording of NS1), uk8 (218 fleets, 1,686 battles; all 16/16 parts), long8 (83 fleets, 532 battles; all 1,061 setups)"
+compare = "python blood/parity/NS8/run.py compare parity_ns8.exe OUT plain uk8 long8 --rust-listed RUST_DIR --rust-uk8-extra RUST_UK8_REST"
+inputs = "plain (made-up recording of NS1: 3 fleets, 2 battles, 4 setups + hand-derived side), uk8 (218 fleets, 1,686 battles; all 16/16 parts, 3,372 setups), long8 (83 fleets, 532 battles; all 4/4 parts, 1,061 setups)"
 
 [[case]]
 name = "listed"
@@ -53,11 +53,11 @@ approved = true
 agreed = "the lead, 26 December"
 
 [cost]
-measured = "run.py time (parity_ns8-final.exe built with --final vs navy-shipped.exe from 5cab099c3a) on one Boat machine under Wine 9 in 3 paired rounds (plain/long8 load 5.9 to 11.2, uk8 load 4.8 to 5.5). Rust reports wall time of naval_record::battles alone (no fleets); ours reports listed() (both fleets and battles, round 0 first and round 1 warm) as wall / main-thread / process CPU, plus one-time prepare(needed()) sweep"
+measured = "run.py time (parity_ns8-final3.exe built from 1b0e90243e with --final vs navy-shipped.exe from 5cab099c3a) on one Boat machine under Wine 9 in 3 paired rounds each (uk8 load 5.7 to 6.3; plain load 3.2; long8 load 13.6 to 15.2). Rust reports wall time of naval_record::battles alone (no fleets); ours reports listed() (both fleets and battles, round 0 first and round 1 warm) as wall / main-thread / process CPU, plus one-time prepare(needed()) sweep"
 rows = "recording (fleets, battles) | ours listed first wall (thread / cpu) | ours listed warm wall (thread / cpu) | ours prepare wall (cpu) | Rust battles wall | ratio ours:Rust (listed wall)"
 table = [
-  "plain (3, 2) | 0 to 1 ms (0 ms / 0 to 10 ms) | 0 to 1 ms (0 ms / 0 ms) | 1 ms (0 ms) | 0.0 to 0.1 s | <=0.01x",
-  "long8 (83, 532) | 226 to 332 ms (40 to 60 ms / 220 to 340 ms) | 233 to 326 ms (50 to 100 ms / 250 to 330 ms) | 574 to 771 ms (880 to 1,080 ms) | 0.9 to 1.0 s | 0.25x to 0.33x",
-  "uk8 (218, 1,686) | 532 to 602 ms (90 to 110 ms / 540 to 620 ms) | 520 to 690 ms (80 to 110 ms / 540 to 710 ms) | 1,999 to 2,679 ms (2,090 to 2,590 ms) | 3.8 to 14.7 s (earlier 2 rounds: 2.8 s vs ours 436 to 492 ms) | 0.04x to 0.14x (0.16x to 0.18x vs 2.8 s)",
+  "plain (3, 2) | 0 to 1 ms (0 to 10 ms / 0 to 10 ms) | 0 to 1 ms (0 to 10 ms / 0 ms) | 1 to 2 ms (0 ms) | 0.0 s | <=0.01x",
+  "long8 (83, 532) | 100 to 298 ms (10 to 110 ms / 240 to 290 ms) | 95 to 252 ms (10 to 100 ms / 230 to 320 ms) | 557 to 1,135 ms (870 to 1,050 ms) | 0.8 to 2.0 s | 0.11x to 0.20x (5x to 9x faster)",
+  "uk8 (218, 1,686) | 159 to 209 ms (80 to 160 ms / 690 to 800 ms) | 190 to 223 ms (20 to 140 ms / 650 to 840 ms) | 1,499 to 1,572 ms (1,510 to 1,650 ms) | 3.4 to 5.9 s (earlier quiet 2.8 s) | 0.03x to 0.06x (17x to 34x faster; 12.6x to 17.6x vs 2.8 s)",
 ]
-where = "listed() is 6x to 7x faster than Rust on uk8 and 3x to 4x on long8 (even cold prepare + listed beats Rust on uk8), so joining the three reads in listed() was not needed; remaining ~530 ms on uk8 is Countries table stepping across battle end hours plus one-per-run NavalResultSources and NavalCombatResultDetails reads"
+where = "listed() is 17x to 34x faster than Rust on uk8 and 5x to 9x on long8 after replacing per-battle Countries lookups with a per-run forward sweep, indexing Results.gone by run/hour, mapping run places once, reading NavalResultSources in parallel across runs via log_born, and splitting NavalCombatResultDetails asks into 128-ask hour-ordered buckets stepped in parallel"
