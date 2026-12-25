@@ -1,7 +1,7 @@
 """Plants ten wrong values in one build, one in each kind of window and one in how a window hears of a flag that came later, and says which of them a comparison has found.
 
     python wrong.py plant          puts them into the working tree (commit first); build, then `git checkout -- blood/pkg/map/windows`
-    python wrong.py judge REPORT   reads what compare.py printed with --show 400
+    python wrong.py judge REPORT   reads what compare.py printed with --show=400
 """
 from pathlib import Path
 import re

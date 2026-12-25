@@ -1,6 +1,6 @@
 """Compares the windows that both programs wrote down.
 
-    python compare.py OURS RUST CASES [--show N] [--kinds value,quad,..]
+    python compare.py OURS RUST CASES [--show=N] [--kinds=value,quad,..]
 
 OURS and RUST are the folders with a file for each line of CASES. `controls` of ours stands beside `picker`, `minimap` and `find` of the Rust app, which draws them one by one.
 Values are compared by the path of their element, sprites in their order; texts of the report as sets, because neither side gives them an order. Exit code 1 when anything differs.
@@ -68,6 +68,11 @@ def quad(rest):
     """Without the layer, which counts otherwise on each side, and with one name for every picture that has no file of its own."""
     words = ["@" if w.startswith("@") else w for w in rest.split(" ")]
     return tuple(words[:14] + words[15:])
+
+
+def rested(words):
+    """Ours with the clocks of its sprites at 0, where the Rust app's stand: ours run from 5000 s on (windows.blood), and a sprite keeps the time at which it began."""
+    return tuple("00000000" if len(w) == 8 and w.startswith("459c") and 5000 <= struct.unpack(">f", bytes.fromhex(w))[0] < 5012 else w for w in words)
 
 
 def quad_path(words):
@@ -142,6 +147,7 @@ for line in Path(cases).read_text(encoding="utf-8").splitlines():
             differ("control", f"{'ours' if own in a else 'the Rust app'}: {own}")
     if "quad" in kinds:
         mine, theirs = ([quad(x) for x in side["quad"]] for side in (ours, rust))
+        mine = [rested(own) for own in mine]
         same = sum(a == b for a, b in zip(mine, theirs))
         if mine != theirs:
             close = sum(len(a) == len(b) and all(map(near, a, b)) for a, b in zip(mine, theirs))

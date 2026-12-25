@@ -1,12 +1,13 @@
 unit = "map-windows"
 folders = ["pkg/map/windows", "pkg/map/raids"]
-compare = "python blood/apps/parity/map-windows/compare.py OURS RUST blood/apps/parity/map-windows/long8.txt [--show N] [--kinds value,quad,..]"
+compare = "python blood/apps/parity/map-windows/compare.py OURS RUST blood/apps/parity/map-windows/long8.txt [--show=N] [--kinds=value,quad,..]"
 rust = "the app's own viewer, with blood/apps/parity/map-windows/reference laid in (python blood/apps/parity/map-windows/reference.py TREE OUT): with MW_CASES and MW_OUT set, `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720 --presentation-time 0 --game-dir GAME --user-dir USER --out UNUSED` writes each window of the list down and ends"
 build = "python tools/blood.py build parity_map_windows.main -o OURS"
-wrong = "python blood/apps/parity/map-windows/wrong.py plant, build, compare with --show 400 > REPORT, python blood/apps/parity/map-windows/wrong.py judge REPORT"
+wrong = "python blood/apps/parity/map-windows/wrong.py plant, build, compare with --show=400 > REPORT, python blood/apps/parity/map-windows/wrong.py judge REPORT"
 inputs = """
 long8.txt names the windows of hour 60792793 of the recording long8: GAME USER CACHE OUT DXC RECORDING 60792793 long8.txt are the words of our program. A picture that is no file has no name on
-either side; which layer a sprite lies on counts otherwise on each side and is left out. Both need a graphics card."""
+either side; which layer a sprite lies on counts otherwise on each side and is left out. Ours drives its windows as the live map does, with a clock that runs from 5000 s on and pictures that arrive
+some pictures later; the times at which its sprites began count as the Rust app's 0. Both need a graphics card."""
 
 [[case]]
 name = "windows"

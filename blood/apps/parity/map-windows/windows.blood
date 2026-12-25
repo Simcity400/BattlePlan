@@ -148,7 +148,8 @@ priv fn read_more(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card,
 priv const PICTURES: u64 = 600
 priv const ARRIVES: u64 = 3
 priv const RESTS: u64 = 12
-priv fn seconds_at(picture: u64) -> f32 { picture.to_f32() / 60.0f32 }
+/// 64 pictures a second, so that each time is a whole number of steps; and far from 0, so that a clock among the constants of a sprite is taken for nothing else (compare.py).
+priv fn seconds_at(picture: u64) -> f32 { 5000.0f32 + picture.to_f32() / 64.0f32 }
 
 priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, has_tactics: bool, mut parts: map.world.Parts, mut card: wgpu.Card, mut room: map.windows.land_combat.host.WindowRoom, mut out: Vec<str>) needs { All } fails { Broken } {
     let own = map.windows.land_combat.host.CombatWindow.new()
