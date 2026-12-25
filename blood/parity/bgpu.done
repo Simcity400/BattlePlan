@@ -15,6 +15,7 @@ llvmpipe (Mesa 25.2.8), bgpu                   332        0           185   ALL 
 llvmpipe, wgpu-native                          332        0           183   ALL PASS, plain, with SCRUB and with GUARD
 The two that failed are `loops` with Direct3D 12, where naga 30 writes HLSL that the compiler refuses. The comparison asks only bgpu now.
 X1's comparison was not run on the AMD chip with Direct3D 12 again.
+On Mesa with wgpu-native X1's comparison told one more failure, of the run and not of the library: the folder that abi.py reads was not sent.
 D2's recorded drawings: 20 tapes with either file, 0 pictures differ from Rust's, and both print the same. 40 made-up sheets, a store that
 lived 220 turns and a card that goes away pass with either file.
 The binding and the library agree on 126 functions and 444 numbers of webgpu.h and wgpu.h (abi.py).
@@ -22,10 +23,10 @@ The binding and the library agree on 126 functions and 444 numbers of webgpu.h a
 A MISTAKE IN RECORDING refuses its own encoder and no other: `mistakes` passes with both files. With bgpu as it was before (compiled in,
 1201d73004) 2 of its 4 checks fail: the next three encoders were refused as well.
 
-A MISTAKE INSIDE THE LIBRARY ends the call it happens in; the program hears that the card is lost, and by which function. Tried with a library
-that fails at every write to a buffer. Before the card's lock: all programs end with that sentence. Under the lock: nothing hangs; 4 of 6
-programs that write hear the sentence, 2 end, because the next thing they ask for is a handle and they get none. A panic in
-wgpu-native ends the program always.
+A MISTAKE INSIDE THE LIBRARY ends the call it happens in; the program hears that the card is lost, and by which function. Tried with a
+library that fails at every write to a buffer. Before the card's lock: every program tried ends with that sentence. Under the lock: nothing
+hangs; 4 of 6 programs hear the sentence, 2 end, because the next thing they ask for is a handle and they get none. A panic in wgpu-native
+ends the program always.
 
 WRONG VALUES in one library, RTX 5090 with Vulkan: 13 of 15 found by the programs
 Found: a place that is used again under the same handle, a pass that keeps nothing alive, a moving offset, a vertex offset and the base of
@@ -38,6 +39,6 @@ TIME of a second, unchanged `check pkg/draw` on one machine, by turns, in second
 the joined branch (5b27bc13ea) 105, 109, 122 and 131.
 
 TESTS
-python tools/blood.py bgpu test: 314 passed, 0 failed. python tools/blood.py test pkg/wgpu pkg/draw/card: 30 passed. No stub.
+python tools/blood.py bgpu test: 314 passed, 0 failed, with either compiler. python tools/blood.py test pkg/wgpu pkg/draw/card: 30 passed. No stub.
 
 What is left is in the lead's list for later, one line each.
