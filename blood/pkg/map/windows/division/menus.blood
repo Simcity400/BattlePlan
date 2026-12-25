@@ -94,9 +94,11 @@ priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, 
         if std.slice.any(passed[..used], { own => own == folded }) || !group.is_for(around.tag) { continue }
         let (is_open, why) = holds_for(group, asked, mut evaluator, country)
         if why is .Some(failure) { menus.warnings.push("Name group ${group.key}: $failure") }
-        if !is_open || group.name is .None || std.slice.any(passed[used..], { own => own == folded }) { continue }
+        if !is_open || std.slice.any(passed[used..], { own => own == folded }) { continue }
+        let title: str = if group.name is .Some(own) { own.clone() } else { continue }
         passed.push(folded)
-        menus.entries.push(entry_to(map.windows.equipment.text_or_key(given.given.texts, group.name ?? group.key), Edit { names: .Some(group.key.clone()), ..edit.closed() }))
+        let name: str = map.windows.equipment.text_or_key(given.given.texts, title)
+        menus.entries.push(entry_to(name, Edit { names: .Some(group.key.clone()), ..edit.closed() }))
     }
     menus.warn_broken(given.files, given.files.groups.len())
 }
