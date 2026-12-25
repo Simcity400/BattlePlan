@@ -1,6 +1,7 @@
 namespace record.file
 
-/// Goes through every epoch of a recording. Its trace, replayed to each hour, must give the cells that a read of that hour gives.
+/// Goes through every epoch of a recording. Its trace, replayed to an hour, must give the cells that a read of that hour gives. Of a long epoch
+/// these are 50 hours, the last one among them: `parity_p2 traces` goes through all.
 priv fn traces_are_reads(path: str) -> (u64, u64, u64) needs { Reading, std.tasks.Tasks } fails { Refused, NotOpened } {
     let unpacker = Unpacker.open()
     defer unpacker.close()
@@ -20,7 +21,9 @@ priv fn traces_are_reads(path: str) -> (u64, u64, u64) needs { Reading, std.task
                         let wanted = Chunks.for_rows(table.rows())
                         walker.walk(on.container, place, wanted)?
                         let sections = on.container.sections([part.section.extent for part in place.parts], mut unpacker)
-                        for hour in entry.first..entry.last + 1 {
+                        let step = (entry.last - entry.first) / 50 + 1
+                        for back in 0..(entry.last - entry.first) / step + 1 {
+                            let hour = entry.last - back * step
                             let read = sections.cells_in(entry, place.parts, hour, wanted)?
                             if is_at(walker.trace, hour, read) { hours += 1 } else { wrong += 1 }
                         }
@@ -57,7 +60,7 @@ priv fn is_at(trace: Trace, hour: i32, plane: Plane) -> bool {
     true
 }
 
-test "a trace holds the cells of every hour" {
+test "a trace holds the cells of its hours" {
     let (following, extremes) = provide { std.sys.Host } { (std.sys.Fs.read("pkg/record/vectors/following.recording")?, std.sys.Fs.read("pkg/record/vectors/extremes.recording")?) }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("following", following)?

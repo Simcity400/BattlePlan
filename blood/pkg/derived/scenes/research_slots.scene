@@ -1,0 +1,58 @@
+# What a country researches in each slot, from reading to reading: the same, finished, exchanged, moved, and one that is only
+# found finished later. The research of a country is read once a day.
+writers Research
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+ResearchInputs 9@32+0 technology_handle=1005 technology_present=1 token="radio" classifier=0 level=0 database_index=5
+ResearchInputs 9@32+1 technology_handle=1006 technology_present=1 token="tanks" classifier=0 level=0 database_index=6
+ResearchInputs 9@32+2 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+ResearchTechnologies 9@32+5 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+6 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+7 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+8 classifier=0 level=0 researched=0
+ResearchTechnologies 9@32+9 classifier=0 level=2 researched=0
+SliceReads ResearchInputs@32+9 sample_hour=100
+hour
+hour 124  # a day later, nothing has changed. Hours are missing before it, but the game counts on
+SliceReads ResearchInputs@32+9 sample_hour=124
+hour  # radio is finished and its slot is empty; tanks go on
+hour
+SliceReads ResearchInputs@32+9 sample_hour=126
+ResearchInputs 9@32+0 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+ResearchTechnologies 9@32+5 classifier=0 level=1 researched=1
+hour  # tanks make room for ships; something new in the first slot
+SliceReads ResearchInputs@32+9 sample_hour=127
+ResearchInputs 9@32+1 technology_handle=1007 technology_present=1 token="ships" classifier=0 level=0 database_index=7
+ResearchInputs 9@32+0 technology_handle=1008 technology_present=1 token="aircraft" classifier=0 level=0 database_index=8
+hour  # the ships move to the third slot
+SliceReads ResearchInputs@32+9 sample_hour=128
+ResearchInputs 9@32+1 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+ResearchInputs 9@32+2 technology_handle=1007 technology_present=1 token="ships" classifier=0 level=0 database_index=7
+hour  # tanks were finished after all
+SliceReads ResearchInputs@32+9 sample_hour=129
+ResearchTechnologies 9@32+6 classifier=0 level=1 researched=1
+hour  # a technology with several levels: it is left at the second one, and comes back
+SliceReads ResearchInputs@32+9 sample_hour=130
+ResearchInputs 9@32+1 technology_handle=1009 technology_present=1 token="industry" classifier=0 level=2 database_index=9
+hour
+SliceReads ResearchInputs@32+9 sample_hour=131
+ResearchInputs 9@32+1 technology_handle=1010 technology_present=1 token="rubber" classifier=0 level=0 database_index=10
+ResearchTechnologies 9@32+10 classifier=0 level=0 researched=0
+hour
+SliceReads ResearchInputs@32+9 sample_hour=132
+ResearchInputs 9@32+1 technology_handle=1009 technology_present=1 token="industry" classifier=0 level=2 database_index=9
+hour  # it leaves again and is not seen for a day
+SliceReads ResearchInputs@32+9 sample_hour=133
+ResearchInputs 9@32+1 technology_present=0 token="" database_index=0 technology_handle=0 classifier=0 level=0
+hour
+SliceReads ResearchInputs@32+9 sample_hour=134
+resume
+hour 158
+SliceReads ResearchInputs@32+9 sample_hour=158
+hour 159
+SliceReads ResearchInputs@32+9 sample_hour=159
+hour  # classifier 4 says that it is finished, whatever its level
+SliceReads ResearchInputs@32+9 sample_hour=160
+ResearchInputs 9@32+0 technology_handle=1008 technology_present=1 token="aircraft" classifier=4 level=0 database_index=8

@@ -1,0 +1,235 @@
+/// The state of `Peace` as bytes: the tags by their numbers, when each was first seen, and the snapshots whole.
+namespace derived.politics
+
+priv const TOO_MANY: str = "Peace's state counts more entries than it holds"
+
+fn save_peace(writer: Peace, mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, writer.tags.len())
+    for tag in writer.tags.keys_view() { derived.kit.put_framed(mut out, tag) }
+    record.codec.push_varint_u64(mut out, writer.first_existing.len())
+    writer.first_existing.for_each { tag, hour =>
+        record.codec.push_varint_u64(mut out, tag.to_u64())
+        record.codec.push_zigzag(mut out, hour.to_i64())
+    }
+    out.push_byte((if writer.has_active { 1u8 } else { 0 }) | (if writer.has_ambiguous { 2u8 } else { 0 }))
+    save_snapshot(writer.world, mut out, writer.previous)
+    record.codec.push_varint_u64(mut out, writer.conferences.len())
+    for conference in writer.conferences {
+        let row = conference.row
+        record.codec.push_varint_u64(mut out, row.conference)
+        for hour in [row.first_observed_hour, row.last_observed_hour, row.current_turn] { record.codec.push_zigzag(mut out, hour.to_i64()) }
+        out.push_byte(row.finalized)
+        put_maybe(mut out, row.first_finalized_hour)
+        put_maybe(mut out, row.first_absent_hour)
+        out.push_byte(row.comparison)
+        put_maybe(mut out, row.before_hour)
+        put_maybe(mut out, row.compared_hour)
+        out.push_byte((if conference.is_open { 1u8 } else { 0 }) | (if conference.is_waiting { 2u8 } else { 0 }) | (if conference.is_processed { 4u8 } else { 0 }) | (if conference.is_unassigned { 8u8 } else { 0 }))
+        save_snapshot(writer.world, mut out, conference.before)
+    }
+}
+
+fn load_peace(bytes: [u8]) -> Peace fails { record.Invalid } {
+    let writer = Peace.new()
+    let at: u64 = 0
+    for number in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let tag = derived.kit.take_framed(bytes, mut at)?
+        let _ = writer.tags.put(tag.to_vec(), number.to_u32())
+    }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        writer.first_existing.insert(tag, take_hour(bytes, mut at)?)
+    }
+    let flags = record.columnar.leaf.take_byte(bytes, mut at)?
+    writer.has_active = flags & 1 != 0
+    writer.has_ambiguous = flags & 2 != 0
+    writer.previous = load_snapshot(mut writer.world, bytes, mut at)?
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let row = begun_span(record.columnar.leaf.take_varint(bytes, mut at)?, take_hour(bytes, mut at)?)
+        row.last_observed_hour = take_hour(bytes, mut at)?
+        row.current_turn = take_hour(bytes, mut at)?
+        row.finalized = record.columnar.leaf.take_byte(bytes, mut at)?
+        row.first_finalized_hour = take_maybe(bytes, mut at)?
+        row.first_absent_hour = take_maybe(bytes, mut at)?
+        row.comparison = record.columnar.leaf.take_byte(bytes, mut at)?
+        row.before_hour = take_maybe(bytes, mut at)?
+        row.compared_hour = take_maybe(bytes, mut at)?
+        let state = record.columnar.leaf.take_byte(bytes, mut at)?
+        let before = load_snapshot(mut writer.world, bytes, mut at)?
+        let conference = Conference { row, before, is_open: state & 1 != 0, is_waiting: state & 2 != 0, is_processed: state & 4 != 0, is_unassigned: state & 8 != 0 }
+        let place = writer.conferences.view_of().partition_point({ one => one.row.conference < row.conference })
+        if place < writer.conferences.len() && writer.conferences[place].row.conference == row.conference { writer.conferences[place] = conference } else { assert (try writer.conferences.insert(place, conference)).is_ok() }
+    }
+    record.columnar.leaf.finish(bytes, at)?
+    writer
+}
+
+priv fn put_number(mut out: std.bytes.Bytes, number: u32) { record.codec.push_varint_u64(mut out, number.to_u64()) }
+priv fn put_signed(mut out: std.bytes.Bytes, number: i64) { record.codec.push_zigzag(mut out, number) }
+priv fn put_there(mut out: std.bytes.Bytes, is_there: bool) { out.push_byte(if is_there { 1 } else { 0 }) }
+
+priv fn put_maybe(mut out: std.bytes.Bytes, hour: Option<i32>) {
+    put_there(mut out, hour.is_some())
+    if hour is .Some(known) { put_signed(mut out, known.to_i64()) }
+}
+
+priv fn put_maybe_text(mut out: std.bytes.Bytes, text: Option<[u8]>) {
+    put_there(mut out, text.is_some())
+    if text is .Some(known) { derived.kit.put_framed(mut out, known) }
+}
+
+priv fn take_hour(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } {
+    let hour = derived.kit.take_zigzag(bytes, mut at)?
+    if hour < std.i32.MIN.to_i64() || hour > std.i32.MAX.to_i64() { fail record.Invalid { why: "Peace's state holds an hour past 32 bits" } }
+    hour.to_i32()
+}
+
+priv fn is_there(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } { record.columnar.leaf.take_byte(bytes, mut at)? != 0 }
+
+priv fn take_maybe(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } { if is_there(bytes, mut at)? { .Some(take_hour(bytes, mut at)?) } else { .None } }
+
+priv fn take_maybe_text(bytes: [u8], mut at: u64) -> Option<Vec<u8>> fails { record.Invalid } { if is_there(bytes, mut at)? { .Some(derived.kit.take_framed(bytes, mut at)?.to_vec()) } else { .None } }
+
+priv fn take_pair(bytes: [u8], mut at: u64) -> (u32, u32) fails { record.Invalid } {
+    let first = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    (first, record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+}
+
+priv fn save_snapshot(world: World, mut out: std.bytes.Bytes, snapshot: Option<Snapshot>) {
+    put_there(mut out, snapshot.is_some())
+    let .Some(own) = snapshot else { return }
+    put_signed(mut out, own.hour.to_i64())
+    put_there(mut out, own.has_roster)
+    let countries = world.countries.at(own.countries)
+    put_numbers(mut out, countries.tags)
+    record.codec.push_varint_u64(mut out, countries.identities.len())
+    countries.identities.for_each { tag, identity => for number in [tag, identity.0, identity.1] { put_number(mut out, number) } }
+    put_numbers(mut out, world.owners.at(own.owners))
+    let wars = world.wars.at(own.wars)
+    record.codec.push_varint_u64(mut out, wars.pairs.len())
+    wars.pairs.for_each { pair, hours =>
+        put_pair(mut out, pair)
+        put_signed(mut out, hours.0.to_i64())
+        put_signed(mut out, hours.1.to_i64())
+    }
+    record.codec.push_varint_u64(mut out, wars.unresolved.len())
+    for (a, b) in wars.unresolved { put_pair(mut out, pair_of(a, b)) }
+    put_there(mut out, own.rest.points.is_some())
+    if own.rest.points is .Some(part) {
+        record.codec.push_varint_u64(mut out, world.points.at(part).len())
+        world.points.at(part).for_each { state, points =>
+            put_number(mut out, state)
+            put_signed(mut out, points)
+        }
+    }
+    put_there(mut out, own.rest.subjects.is_some())
+    if own.rest.subjects is .Some(part) {
+        record.codec.push_varint_u64(mut out, world.subjects.at(part).len())
+        world.subjects.at(part).for_each { pair, start =>
+            put_pair(mut out, pair)
+            put_signed(mut out, start.to_i64())
+        }
+    }
+    put_there(mut out, own.rest.governments.is_some())
+    if own.rest.governments is .Some(part) {
+        record.codec.push_varint_u64(mut out, world.governments.at(part).len())
+        world.governments.at(part).for_each { tag, government =>
+            put_number(mut out, tag)
+            put_there(mut out, government.ruling.is_some())
+            if government.ruling is .Some(ruling) { put_signed(mut out, ruling.to_i64()) }
+            put_maybe_text(mut out, if government.party is .Some(party) { .Some(party.view_of()) } else { .None })
+            put_maybe_text(mut out, if government.ideology is .Some(ideology) { .Some(ideology.view_of()) } else { .None })
+        }
+    }
+    put_there(mut out, own.rest.exists.is_some())
+    if own.rest.exists is .Some(part) {
+        record.codec.push_varint_u64(mut out, world.exists.at(part).len())
+        world.exists.at(part).for_each { country, has_states =>
+            put_number(mut out, country)
+            put_there(mut out, has_states)
+        }
+    }
+}
+
+priv fn put_pair(mut out: std.bytes.Bytes, pair: u64) {
+    record.codec.push_varint_u64(mut out, pair >> 32)
+    record.codec.push_varint_u64(mut out, pair & 0xffff_ffff)
+}
+
+priv fn put_numbers(mut out: std.bytes.Bytes, numbers: std.BTreeMap<u32, u32>) {
+    record.codec.push_varint_u64(mut out, numbers.len())
+    numbers.for_each { key, number => put_pair(mut out, pair_of(key, number)) }
+}
+
+priv fn take_numbers(bytes: [u8], mut at: u64) -> std.BTreeMap<u32, u32> fails { record.Invalid } {
+    let numbers: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let (key, number) = take_pair(bytes, mut at)?
+        numbers.insert(key, number)
+    }
+    numbers
+}
+
+priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snapshot> fails { record.Invalid } {
+    if !is_there(bytes, mut at)? { return .None }
+    let hour = take_hour(bytes, mut at)?
+    let has_roster = is_there(bytes, mut at)?
+    let countries = PeaceCountries { tags: take_numbers(bytes, mut at)?, identities: std.BTreeMap.new() }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        countries.identities.insert(tag, take_pair(bytes, mut at)?)
+    }
+    let owners = take_numbers(bytes, mut at)?
+    let wars = PeaceWars.new()
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+        let (a, b) = take_pair(bytes, mut at)?
+        let start = take_hour(bytes, mut at)?
+        wars.pairs.insert(pair_of(a, b), (start, take_hour(bytes, mut at)?))
+    }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? { wars.unresolved.push(take_pair(bytes, mut at)?) }
+    let parts = NO_PARTS
+    parts.countries = .Some(world.countries.put(move countries))
+    parts.owners = .Some(world.owners.put(move owners))
+    parts.wars = .Some(world.wars.put(move wars))
+    if is_there(bytes, mut at)? {
+        let points: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let state = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            points.insert(state, derived.kit.take_zigzag(bytes, mut at)?)
+        }
+        parts.points = .Some(world.points.put(move points))
+    }
+    if is_there(bytes, mut at)? {
+        let subjects: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let (overlord, subject) = take_pair(bytes, mut at)?
+            subjects.insert(pair_of(overlord, subject), take_hour(bytes, mut at)?)
+        }
+        parts.subjects = .Some(world.subjects.put(move subjects))
+    }
+    if is_there(bytes, mut at)? {
+        let governments: std.BTreeMap<u32, PeaceGovernment> = std.BTreeMap.new()
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let government = PeaceGovernment { ruling: .None, party: .None, ideology: .None }
+            if is_there(bytes, mut at)? {
+                let ruling = derived.kit.take_zigzag(bytes, mut at)?
+                if ruling < 0 || ruling > std.u32.MAX.to_i64() { fail record.Invalid { why: "Peace's state holds a party past 32 bits" } }
+                government.ruling = .Some(ruling.to_u32())
+            }
+            government.party = take_maybe_text(bytes, mut at)?
+            government.ideology = take_maybe_text(bytes, mut at)?
+            governments.insert(tag, move government)
+        }
+        parts.governments = .Some(world.governments.put(move governments))
+    }
+    if is_there(bytes, mut at)? {
+        let exists: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
+            let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            exists.insert(country, is_there(bytes, mut at)?)
+        }
+        parts.exists = .Some(world.exists.put(move exists))
+    }
+    Snapshot.of(hour, has_roster, parts)
+}
