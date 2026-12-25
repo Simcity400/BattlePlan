@@ -17,6 +17,9 @@ struct Walked {
     wrong: Vec<str>
 }
 
+/// A walk and the layers cut a run into chapters far more often than the map does. The history that the layers are held to is cut like the map's.
+const CUT_OFTEN: i64 = 16
+
 /// The columns of one table.
 priv struct Single {
     table: record.file.TableId
@@ -49,7 +52,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let both = map.hour.Wanted.nothing()
     both.add_all(wanted)
     both.add_all(near)
-    let history = in_two_parts(on, wanted, both)
+    let history = in_two_parts(on, wanted, both, CUT_OFTEN)
     let ground = map.hour.Near.nothing()
     ground.fill(on, near)
     let pair = map.hour.Pair.of(history, both)

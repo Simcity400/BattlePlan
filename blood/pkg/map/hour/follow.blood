@@ -110,7 +110,7 @@ priv fn Followed.plan(mut news: Followed, history: History, on: record.file.Reco
     let asked: Vec<PlanAsked> = []
     for run in 0..news.runs.len() {
         if !news.runs[run].is_new { continue }
-        let one = PlanAsked { run, first: news.runs[run].now.first, after: news.runs[run].now.first }
+        let one = PlanAsked { run, first: news.runs[run].now.first, after: news.runs[run].now.first, weight: history.cut_weight }
         if news.runs[run].before is .Some(held) && history.runs[held].is_planned {
             let (from, to) = history.runs[held].chapters
             one.first = history.chapters[to - 1].first

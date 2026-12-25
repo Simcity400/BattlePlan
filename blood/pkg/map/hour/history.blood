@@ -82,6 +82,8 @@ pub struct History {
     recording: u64
     /// The game's settings that its looks are for.
     looks: Option<record.looks.Rules>
+    /// How many times what went counts against what is there (`cuts_of`). The comparisons give more, so that short recordings have chapters too.
+    pub cut_weight: i64
 }
 
 /// A table of a run that is not held.
@@ -99,7 +101,7 @@ pub const FAR_SHARE: u64 = 1
 /// The same for the columns that only a camera near the ground reads. There are many more of them, so memory counts for more.
 pub const NEAR_SHARE: u64 = 4
 
-pub fn History.nothing() -> History { History { runs: [], chapters: [], lanes: [], tables: [], rows: MapRows { tables: [] }, every: Wanted.nothing(), unheld: [], stamp: 0, recording: 0, looks: .None } }
+pub fn History.nothing() -> History { History { runs: [], chapters: [], lanes: [], tables: [], rows: MapRows { tables: [] }, every: Wanted.nothing(), unheld: [], stamp: 0, recording: 0, looks: .None, cut_weight: 1 } }
 
 /// Whether the history holds the column, in every run or by saying that a run lacks it.
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
@@ -152,7 +154,9 @@ pub fn History.chapter_starts(history: History) -> Vec<record.file.RunHour> { [r
 pub fn History.fill(on: record.file.Recording, held: Wanted, every: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
     let rows = every.clone()
     rows.add_all(held)
-    History.filled(on, held, rows, share)
+    let history = History.begun(on, held, rows, share)
+    let _ = history.take(history.follow(on))
+    history
 }
 
 /// What the first picture of a recording needs and no more: the hour of `moment` with all columns of `every`, straight from the file,
@@ -182,21 +186,14 @@ pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment
     (history, shown)
 }
 
-/// The names of what a history is to hold. Nothing is read yet.
-priv fn History.begun(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History {
+/// The names of what a history is to hold, `rows` with all tables of `held`. Nothing is read yet: that is what `follow` and `take` are for.
+pub fn History.begun(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History {
     let history = History.nothing()
     history.name_lanes(held, share)
     history.looks = held.rules
     history.rows = MapRows.named(rows)
     history.every = rows.clone()
     history.recording = stamped(stamped(0, on.container.digest.0), on.container.digest.1)
-    history
-}
-
-priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
-    let history = History.begun(on, held, rows, share)
-    let everything = history.follow(on)
-    let _ = history.take(everything)
     history
 }
 
