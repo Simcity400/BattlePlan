@@ -72,7 +72,7 @@ fn RaidHour.province_of(hour: RaidHour, scope: record.tables.domains.projects.Ra
     if scope.leader_province != 0 { return .Some(scope.leader_province) }
     let state: u32 = if scope.state != 0 { scope.state } else if scope.building_type != 0 && scope.building_flags & 2 != 0 { scope.building_location } else { 0 }
     let .Some(provinces) = hour.ways.state_provinces.get_view(state) else { return .None }
-    hour.ways.geometry.nearest_to_centre(provinces)
+    hour.ways.geometry.nearest_to_centre(provinces.view_of())
 }
 
 /// The provinces of a state in the game's order, if the recording has the same ones.
@@ -410,7 +410,7 @@ fn RaidHour.way_length(hour: RaidHour, first: u32, last: Option<u32>, path: cont
     let recorded: Result<Option<record.tables.domains.projects.RaidPathDistanceRow>, record.Invalid> = try hour.frame.find(key)
     if recorded is .Ok(.Some(row)) { return if row.ok != 0 { .Some(row.distance) } else { .None } }
     let way: view RaidWay = found.rows[found.find(hour.ways, first, end, path).to_u64()]
-    if way.why is .Some(why) { fail refused(why) }
+    if way.why is .Some(why) { fail content.Refused { why: why.clone() } }
     way.distance
 }
 

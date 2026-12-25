@@ -62,7 +62,6 @@ fn HeldPast.new() -> HeldPast {
 }
 
 /// The line that is shown, and what its memories are worked out with.
-@derive(Copy)
 pub struct LineAsk {
     pub line: view record.hour.Line
     pub basis: view map.world.Basis

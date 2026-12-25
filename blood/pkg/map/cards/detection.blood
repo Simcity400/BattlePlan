@@ -95,7 +95,7 @@ priv fn weather_of(given: RowsGiven, area: u32) -> Option<i64> fails { content.R
     if penalty is .None { return .Some(0) }
     // The modifier with the number 1 is that of the detection.
     let definition = present(told(try given.frame.find_by<record.tables.domains.politics.ModifierDefinitionRow>(1))?, "regional Air modifier metadata is unavailable")?
-    .Some(told(try record.derive.modifiers.effective(definition, record.derive.modifiers.features_of(given.frame), penalty.to_owned()))?)
+    .Some(told(try record.derive.modifiers.effective(definition, record.derive.modifiers.features_of(given.frame), penalty))?)
 }
 priv fn wings_over(given: RowsGiven, area: u32) -> Vec<(u32, record.tables.domains.air.AirWingRow)> fails { content.Refused } {
     let missions = told(try given.frame.column(.AirRegionalMissions, "ordinal"))?
@@ -175,7 +175,7 @@ priv fn RegionalDetection.radar(detection: RegionalDetection, slot: u32, provinc
 pub fn RegionalDetection.of_country(detection: RegionalDetection, slot: u32) -> (i64, str) fails { content.Refused } {
     let given = detection.given
     if told(try map.reads.air.console_override(given.frame, slot))? is .Some(raw) {
-        let prefix = given.world.basis().layers().words().air_detection_override_prefix()?
+        let prefix = given.world.basis().words().air_detection_override_prefix()?
         return (raw, "$prefix${game.values.fixed5.fixed5_to_string(raw.wrapping_mul(100), 0)}%\n")
     }
     let own = cards_of(given.world)?

@@ -17,7 +17,7 @@ struct NavyDefines {
     mine_intel_factor: Result<i64, str>
 }
 fn NavyDefines.read(defines: content.defines_values.Defines) -> NavyDefines {
-    let sources = try record.derive.naval.DominanceDefines.read({ group, name => defines.fixed5(group, name)? })
+    let sources = try record.derive.naval.DominanceDefines.read<content.Failure>({ group, name => defines.fixed5(group, name)? })
     NavyDefines {
         sources: sources.map_err({ move failure => failure.why })
         ratio: fixed_define(defines, "NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), gain: fixed_define(defines, "NNavy", "DOMINANCE_DAILY_GAIN_FACTOR")

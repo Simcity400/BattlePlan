@@ -61,7 +61,7 @@ fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { cont
     let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
     basis.states.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) }
     let graph = worded(try content.map.province_graph.ProvinceGraph.read(layers, names))
-    let (temperatures, neighbors) = match graph {
+    let (temperatures, neighbors): (Result<record.tables.domains.weather.temperature.Plan, str>, Result<std.BTreeMap<u32, Vec<u32>>, str>) = match graph {
         .Err(why) => (.Err(why.clone()), .Err(why.clone()))
         .Ok((ways, geometry)) => (worded(try temperature_plan(layers, ways, geometry)), worded(try ways.neighbor_states(members)))
     }
@@ -97,7 +97,7 @@ priv fn temperature_plan(layers: content.layers.Layers, graph: content.map.provi
 priv fn resource_content(layers: content.layers.Layers, defines: content.defines_values.Defines, mut notes: Vec<str>) -> map.base.sight.ResourceContent needs { content.Reading } fails { content.Failure } {
     let (resources, warnings) = content.names.resources.read(layers)?
     let own = map.base.sight.ResourceContent.of(resources, defines)?
-    for warning in warnings { notes.push(warning.message.clone()) }
+    for warning in warnings { notes.push(warning.text.clone()) }
     own
 }
 priv fn division_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.texts.division_names.Database needs { content.Reading } fails { content.Failure } {
@@ -105,7 +105,7 @@ priv fn division_names(layers: content.layers.Layers, names: content.script.key_
     database
 }
 priv fn has_modifier(layers: content.layers.Layers, names: content.script.key_names.KeyNames, name: str) -> bool needs { content.Reading } fails { content.Failure } {
-    let found = content.politics.static_modifiers.read_identifiers(layers, names, [name])?
+    let found = content.politics.static_modifiers.read_identifiers(layers, names, [name.clone()])?
     found.identifiers.len() == 1 && found.identifiers[0] is .Ok(.Some(_))
 }
 priv fn unit_keys_of(units: Result<content.script.sub_units.SubUnits, str>) -> Result<content.tables.table_access.TokenKeys, str> {
@@ -239,10 +239,9 @@ priv fn card_text(room: CardRoom, given: CardGiven, ask: Ask, mut voice: Voice, 
         return out
     }
     if !ask.wants_ways() { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
-    let ways = try ways_of(given.world)
-    let .Ok(land) = ways else { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
-    let read = try map.reads.moves.Moves.read(desk.frame(), desk.links(), desk.triggers(), land)
-    let .Ok(moves) = read else { return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    let land = ways_of(given.world) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
+    let scripts = desk.triggers()
+    let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, land) catch { _ => return written_with(desk, ask, .None, mut voice, mut names, mut temperatures) }
     written_with(desk, ask, .Some(moves), mut voice, mut names, mut temperatures)
 }
 priv fn written_with(desk: Desk, ask: Ask, moves: Option<view map.reads.moves.Moves>, mut voice: Voice, mut names: CountryWords, mut temperatures: Temperatures) -> map.base.Tooltip {

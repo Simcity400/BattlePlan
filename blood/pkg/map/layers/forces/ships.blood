@@ -146,7 +146,7 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
     out.find_forces(given, forces)?
     out.find_missions(given, forces)?
     if out.forces.is_empty() && out.missions.is_empty() { return }
-    let tables = map.units.ChoiceTables.of(hour)?
+    let tables = map.units.ChoiceTables.of(hour, given.viewer()?, given.world)?
     out.choices.begin(tables, figures)?
     let whose = ForceColumns.of(forces)?
     // Of the hour only the day enters into it, so that an hour in which nothing moves keeps the ships.

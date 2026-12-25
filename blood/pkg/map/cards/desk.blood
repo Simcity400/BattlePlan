@@ -8,10 +8,10 @@ struct Desk { given: CardGiven, rows: RowsGiven, cards: view Cards, scripts: vie
 fn Desk.frame(desk: Desk) -> view record.derive.Frame from { desk } { desk.rows.frame }
 fn Desk.links(desk: Desk) -> view record.derive.Links from { desk } { desk.rows.links }
 fn Desk.basis(desk: Desk) -> view map.world.Basis from { desk } { desk.given.world.basis() }
-fn Desk.texts(desk: Desk) -> view content.texts.localisation.Localisation from { desk } { desk.given.world.basis().texts }
+fn Desk.texts(desk: Desk) -> view content.texts.localisation.Localisation from { desk } { texts_of(desk.given.world.basis()) }
 fn Desk.seen(desk: Desk) -> view map.base.sight.Vision from { desk } { desk.given.vision.seen }
 fn Desk.ours(desk: Desk) -> u32 { desk.given.vision.seen.ours }
-fn Desk.say(desk: Desk, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { say(desk.texts(), key, arguments)? }
+fn Desk.say(desk: Desk, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { map.cards.say(desk.texts(), key, arguments)? }
 /// A text that somebody typed or the game made while it ran, as the recording has it.
 fn Desk.stored(desk: Desk, bytes: [u8], what: str) -> str fails { content.Refused } { content.tables.stored_text(desk.texts().language, desk.given.scripts.recorded_language, bytes, what)? }
 fn Desk.words(desk: Desk) -> script.texts.variants.Words from { desk } { script.texts.variants.Words { localisation: desk.texts(), recorded: desk.given.scripts.recorded_language } }
@@ -35,7 +35,7 @@ fn Desk.country_name(desk: Desk, slot: u32) -> str fails { content.Refused } { l
 /// How many frames a small picture in a text has, and which of them it asks for.
 fn Desk.icon(desk: Desk, name: str) -> Option<(u32, i64)> {
     let (names, frame) = content.texts.localisation.icon_lookup(name)
-    for own in names { if desk.basis().interface.registry.sprite_summary(own) is .Some(summary) { return .Some((std.num.max(summary.frames.to_i64(), 1).to_u32(), (frame ?? 0).to_i64())) } }
+    for own in names { if desk.basis().interface.registry.sprite(own) is .Some(facts) { return .Some((std.num.max(map.gui.sprites.frames_in(facts), 1).to_u32(), (frame ?? 0).to_i64())) } }
     .None
 }
 /// The text, if the map can draw all of it.
@@ -64,7 +64,7 @@ fn miss(mut out: map.base.Tooltip, line: str, why: str) { out.refuse("counter $l
 /// Puts the words of the game's file on a card.
 fn Desk.tell_authored(desk: Desk, tip: map.gui.sprites.AuthoredTip, mut out: map.base.Tooltip) { tip.tell(desk.texts(), { name => desk.icon(name) }, mut out) }
 /// The text without the last line end.
-fn trimmed_end(text: str) -> str { if text.ends_with("\n") { text[..text.len() - 1].to_owned() } else { text.clone() } }
+fn trimmed_end(text: str) -> str { if text.ends_with("\n") { text[..text.len() - 1].clone() } else { text.clone() } }
 fn why_of<T>(answer: Result<T, content.Refused>) -> Option<str> { if answer is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
 
 /// What the game's scripts are answered from at one hour. One for each thread; what it read of the files stays from card to card.
@@ -86,7 +86,8 @@ fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Readi
     if hour.at == .Some(at) { return }
     let before = std.mem.replace(mut hour.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
     hour.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
-    let (layers, key_names) = (given.world.basis().layers(), given.world.basis().names.names)
+    let layers = given.world.basis().layers()
+    let key_names: view content.script.key_names.KeyNames = given.world.basis().names.names
     let words = std.mem.replace(mut hour.names, [])
     let last = (try words.pop()).ok()
     hour.names.push(match move last {
@@ -111,7 +112,7 @@ fn ScriptHour.catch_up(mut hour: ScriptHour, mut voice: Voice, given: CardGiven)
 
 /// What a trigger is answered from.
 fn Desk.triggers(desk: Desk) -> script.triggers.Given from { desk } {
-    script.triggers.Given { world: desk.scripts.world, facts: desk.given.facts, words: desk.basis().layers().words(), battle: .None, code: desk.scripts.code, texts: .Some(desk.texts()) }
+    script.triggers.Given { world: desk.scripts.world, facts: desk.given.facts, words: desk.basis().words(), battle: .None, code: desk.scripts.code, texts: .Some(desk.texts()) }
 }
 /// The texts as the viewing country reads them.
 fn Desk.spoken(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {

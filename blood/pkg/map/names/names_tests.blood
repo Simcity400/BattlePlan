@@ -45,7 +45,7 @@ priv fn settle_land(mut land: NamedLand, letters: Letters, marks: [u32], names: 
     for at in 0..names.len() { land.seat(at, at) }
     land.marks.clear()
     for own in marks { land.marks.push(own) }
-    blank(mut land.touched, names.len() + 1, false)
+    map.reads.fill(mut land.touched, names.len() + 1, false)
     for at in 0..names.len() { if land.owners[at].shown != names[at] { land.call(at, "c$at", .Ok(names[at].clone()), true, 1) } }
     land.find_pieces(letters)
 }

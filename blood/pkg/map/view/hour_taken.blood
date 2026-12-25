@@ -53,7 +53,7 @@ struct HourShown {
 
 fn HourShown.new() -> HourShown {
     HourShown {
-        stripes: map.modes.Stripes.nothing(), fleets: map.modes.FleetChoice.nothing(), ways: map.cards.WayArrows.new(), missions: map.aircraft.AirOrders {}, transfers: map.aircraft.AirTransfers {}, rings: map.aircraft.RangeRings {}
+        stripes: map.modes.Stripes.nothing(), fleets: map.modes.FleetChoice.nothing(), ways: map.cards.WayArrows.new(), missions: map.aircraft.AirOrders.new(), transfers: map.aircraft.AirTransfers {}, rings: map.aircraft.RangeRings {}
         marked: MarkedHeld {}, no_painting: map.modes.Painting.nothing(), no_names: map.names.Names.nothing(), no_labels: map.names.GroundTexts.new()
     }
 }
@@ -91,7 +91,7 @@ fn MarkedHeld.follow(mut held: MarkedHeld, marked: Marked) -> MarkedNews {
 }
 priv fn copy_into<T: std.Copy>(mut to: Vec<T>, from_: [T]) {
     to.clear()
-    for own in from_ { to.push(own) }
+    to.append_cloned(from_)
 }
 
 @derive(Copy, Eq)

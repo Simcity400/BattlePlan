@@ -123,7 +123,8 @@ pub fn Units.build(mut out: Units, given: map.layers.run.LayerGiven) needs { map
         out.withhold(why.clone())?
         return
     }
-    let asked = try map.units.ChoiceTables.of(hour)
+    let viewer = given.viewer()?
+    let asked = try map.units.ChoiceTables.of(hour, viewer, given.world)
     if asked is .Err(refusal) { out.withhold(refusal.why.clone())? }
     let .Ok(tables) = asked else { return }
     let begun = try out.choices.begin(tables, figures)

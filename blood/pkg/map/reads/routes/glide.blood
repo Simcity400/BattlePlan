@@ -61,6 +61,8 @@ pub fn Track.moves(track: Track) -> bool {
 pub struct GlideFrame {
     /// The clock of the program, in seconds.
     pub time: f32
+    /// The hour of the picture, which its ways are of. The head runs ahead of it: places are looked for between the hours around the head.
+    pub hour: i32
     pub head: Head
     /// The game's speed at the hour, where it is recorded. Nothing glides without it.
     pub clock_speed: Option<i32>
@@ -152,9 +154,9 @@ pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
     if frame.still || (before is .Some(last) && frame.time < last.time) {
         glides.units.clear()
         glides.tracks.clear()
-    } else if frame.starts || frame.clock_speed is .None { glides.units.clear() } else if before is .Some(last) && last.head.hour != frame.head.hour {
+    } else if frame.starts || frame.clock_speed is .None { glides.units.clear() } else if before is .Some(last) && last.hour != frame.hour {
         // A unit that the last hour did not have begins anew.
-        let hour = last.head.hour
+        let hour = last.hour
         glides.units.retain({ own => own.hour == hour })
     }
 }
@@ -204,13 +206,13 @@ pub fn Glides.offer(mut glides: Glides, unit: map.base.Unit, move course: Course
     let at = glides.place(unit)
     if at == glides.units.len() || glides.units[at].unit != unit {
         if course.samples.is_empty() { return }
-        let _ = try glides.units.insert(at, Moving { unit, shown: course.clone(), current: course, arc: if frame.starts { SETTLED_ARC } else { 0.0 }, arriving: false, deadline: .None, advanced: 0, hour: frame.head.hour })
+        let _ = try glides.units.insert(at, Moving { unit, shown: course.clone(), current: course, arc: if frame.starts { SETTLED_ARC } else { 0.0 }, arriving: false, deadline: .None, advanced: 0, hour: frame.hour })
         return
     }
-    let day = day_of(frame.head.hour)
+    let day = day_of(frame.hour)
     let own = glides.units[at].shown.is_same_way(course)
     let follows = !own && glides.units[at].follows(course, day, (frame.clock_speed ?? 0) >= FASTEST)
-    glides.units[at].hour = frame.head.hour
+    glides.units[at].hour = frame.hour
     glides.units[at].current = move course
     if own {
         glides.units[at].shown = glides.units[at].current.clone()
@@ -227,7 +229,7 @@ priv fn Moving.follows(moving: Moving, next: Course, day: i64, fastest: bool) ->
 }
 
 /// Moves a unit on by one frame, once a frame, and answers where it is drawn. Nothing when it stands at the place of its hour. A unit that
-/// is not in view does not move on.
+/// is not in view does not move on, and one at the end of its way is at that place already.
 pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> Option<Drawn> needs { sys.maths.C } {
     let .Some(frame) = glides.frame else { return .None }
     if frame.still || frame.clock_speed is .None { return .None }
@@ -235,7 +237,7 @@ pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> O
     if at == glides.units.len() || glides.units[at].unit != unit { return .None }
     if glides.units[at].advanced != glides.frames && in_view {
         let step = glides.delta * glides.units[at].current.speed(frame.speeds)
-        glides.units[at].advance(step, day_of(frame.head.hour), (frame.clock_speed ?? 0) >= FASTEST)
+        glides.units[at].advance(step, day_of(frame.hour), (frame.clock_speed ?? 0) >= FASTEST)
         glides.units[at].advanced = glides.frames
     }
     if glides.units[at].shown.samples.is_empty() {
@@ -244,9 +246,15 @@ pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> O
     }
     let own: view Moving = glides.units[at]
     if own.current.snapped { return .None }
-    let .Some(piece) = piece_of(own.shown.samples, own.shown.next, own.arc) else { return .None }
-    let motion = motion_in(own.shown.samples, piece, own.arc, own.shown.width, own.shown.ends)
-    .Some(Drawn { at: motion.at, heading: .Some(motion.heading), scale: .Some(own.shown.scale(own.arc)) })
+    let .Some(drawn) = own.shown.at(own.arc) else { return .None }
+    // At the end of its way it is where the hour has it (counter_move.rs, `sample`).
+    if own.current.at(SETTLED_ARC) == .Some(drawn) { .None } else { .Some(drawn) }
+}
+/// Where a unit is drawn that has come this far.
+priv fn Course.at(course: Course, arc: f32) -> Option<Drawn> needs { sys.maths.C } {
+    let .Some(piece) = piece_of(course.samples, course.next, arc) else { return .None }
+    let motion = motion_in(course.samples, piece, arc, course.width, course.ends)
+    .Some(Drawn { at: motion.at, heading: .Some(motion.heading), scale: .Some(course.scale(arc)) })
 }
 
 priv fn Moving.advance(mut moving: Moving, step: f32, day: i64, fastest: bool) {

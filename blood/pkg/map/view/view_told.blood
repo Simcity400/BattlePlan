@@ -44,13 +44,15 @@ pub fn View.lacks(view_: View, world: map.world.World, shape: ViewShape) -> Vec<
     steps_lacking(world, [], plain)
 }
 
+priv fn holds_step(steps: [map.world.Step], step: map.world.Step) -> bool { std.slice.any(steps, { own => own == step }) }
+
 /// What has passes and has arrived, but is not among those that there are: `made` for the quality that is asked for, `plain` for passes that are the same in each.
 fn steps_lacking(world: map.world.World, made: [map.world.Step], plain: [map.world.Step]) -> Vec<map.world.Step> {
     let out: Vec<map.world.Step> = []
     for at in 0..map.world.STEPS {
         let step = map.world.Step.of(at)
         if !has_passes(step) || !world.parts.holds(step) { continue }
-        let is_there = if follows_quality(step) { made.contains(step) } else { plain.contains(step) || made.contains(step) }
+        let is_there = if follows_quality(step) { holds_step(made, step) } else { holds_step(plain, step) || holds_step(made, step) }
         if !is_there { out.push(step) }
     }
     out
@@ -139,13 +141,13 @@ pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSoun
             if library.event(event).sound is .Some(name) {
                 // On the table only what comes down belongs to a fight.
                 let in_combat = if kind == .Table { !world.parts.table.is_empty() && figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
-                tell(name, ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
+                tell(name.clone(), ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
             }
         }
     }
     if figures.person.is_there() && figures.library(world, figures.person.kind()) is .Some(library) {
         figures.person.crowd.each_sound(library) { event =>
-            if library.event(event).sound is .Some(name) { tell(name, ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
+            if library.event(event).sound is .Some(name) { tell(name.clone(), ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
         }
     }
     for own in figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }

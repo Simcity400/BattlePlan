@@ -261,7 +261,7 @@ priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut co
     land.marks.reserve(slot_of.len())
     for slot in slot_of { land.marks.push(if slot.to_u64() < land.numbers.len() { land.numbers[slot.to_u64()] } else { 0 }) }
     land.count_marks()
-    blank(mut land.touched, land.owners.len() + 1, false)
+    map.reads.fill(mut land.touched, land.owners.len() + 1, false)
     for at in 0..own {
         if land.owners[at].count == 0 { continue }
         countries.settle(at, source.basis.texts)
@@ -307,7 +307,7 @@ priv fn NamedLand.read_states(mut land: NamedLand, source: NameSource) fails { m
         land.number(state, at.to_u32() + 1)
     }
     land.owners.truncate(land.listed.len())
-    blank(mut land.marks, source.letters.kinds.len(), 0u32)
+    map.reads.fill(mut land.marks, source.letters.kinds.len(), 0u32)
     let rows = provinces.there(mut land.rows)
     let state_of = provinces.numbers(STATE_OF)?.of_rows(rows, 0, mut land.values)
     for at in 0..rows.len() {
@@ -315,7 +315,7 @@ priv fn NamedLand.read_states(mut land: NamedLand, source: NameSource) fails { m
         if state != 0 && state < land.numbers.len() && source.letters.is_defined(province) { land.marks[province] = land.numbers[state] }
     }
     land.count_marks()
-    blank(mut land.touched, land.owners.len() + 1, false)
+    map.reads.fill(mut land.touched, land.owners.len() + 1, false)
     let since = states.last_change([CUSTOM_NAME.column, OWNER_NAME.column])?
     let are_known = since is .Some(_) && since == land.named_from
     let (customs, given) = (states.bytes(CUSTOM_NAME)?, states.bytes(OWNER_NAME)?)
@@ -361,9 +361,9 @@ priv fn NamedLand.read_regions(mut land: NamedLand, source: NameSource) {
     let letters = source.letters
     land.is_changed = true
     let count = letters.kinds.len()
-    blank(mut land.marks, count, 0u32)
-    blank(mut land.area_of, count, 0u32)
-    blank(mut land.touched, source.basis.regions.len() + 1, false)
+    map.reads.fill(mut land.marks, count, 0u32)
+    map.reads.fill(mut land.area_of, count, 0u32)
+    map.reads.fill(mut land.touched, source.basis.regions.len() + 1, false)
     // By province the last owner who came to it.
     let reached: Vec<u32> = Vec.filled(count, 0u32)
     source.basis.regions.for_each { _, own => land.add_region(own, source, mut reached) }
@@ -440,7 +440,7 @@ fn NamedLand.find_pieces(mut land: NamedLand, letters: Letters) {
             land.touched[now.to_u64()] = true
             if before.to_u64() < land.touched.len() { land.touched[before.to_u64()] = true }
         }
-    } else { blank(mut land.touched, land.owners.len() + 1, true) }
+    } else { map.reads.fill(mut land.touched, land.owners.len() + 1, true) }
     if is_same && !land.is_renamed { return }
     land.is_changed = true
     land.look_for_pieces(letters)
@@ -452,7 +452,7 @@ fn NamedLand.find_pieces(mut land: NamedLand, letters: Letters) {
     land.areas.clear()
     land.places.clear()
     land.provinces.clear()
-    blank(mut land.area_of, land.marks.len(), 0u32)
+    map.reads.fill(mut land.area_of, land.marks.len(), 0u32)
     let (old, next): (u64, u64) = (0, 0)
     for number in 1u32..land.owners.len().to_u32() + 1 {
         if is_known && !land.touched[number.to_u64()] {
@@ -476,7 +476,7 @@ priv fn NamedLand.look_for_pieces(mut land: NamedLand, letters: Letters) {
     land.pieces.clear()
     land.sorted.clear()
     land.looked.clear()
-    blank(mut land.seen, land.marks.len(), false)
+    map.reads.fill(mut land.seen, land.marks.len(), false)
     for province in 0..land.marks.len() {
         let number = land.marks[province]
         if number == 0 || land.seen[province] || !land.touched[number.to_u64()] { continue }

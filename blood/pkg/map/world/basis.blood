@@ -169,6 +169,9 @@ pub fn Basis.close(move basis: Basis) {
 /// The recorded files, artwork from the visual mods.
 pub fn Basis.layers(basis: Basis) -> content.layers.Layers from { basis } { basis.mount.layers() }
 
+/// The words of the game's program for the recorded build.
+pub fn Basis.words(basis: Basis) -> view content.script.Vocabulary from { basis } { basis.mount.words }
+
 /// How units find their way. Without it the map is drawn all the same: moving units stand at their province, and nothing tells when they
 /// arrive. The reason stands among the warnings.
 pub fn Basis.movement(basis: Basis) -> view Movement from { basis } fails { map.hour.Withheld } {

@@ -125,7 +125,7 @@ priv fn MineField.reduction(field: MineField, raw: u32) -> i64 fails { content.R
     let definition = present(row, "mine reduction modifier definition is unavailable")?
     let features = told(try frame.complete<record.tables.domains.presentation.SimulationFeatureRow>())?
     let mask: Option<u32> = if features.is_empty() { .None } else { .Some(features[0].dlc_mask) }
-    told(try record.derive.modifiers.effective(definition, mask, own.to_owned()))?
+    told(try record.derive.modifiers.effective(definition, mask, own))?
 }
 fn density(amount: i64, maximum: i64) -> i64 { guarded_fraction(if amount < 0 { 0 } else if maximum < amount { maximum } else { amount }, maximum, NO_QUOTIENT) }
 fn guarded_fraction(value: i64, divisor: i64, empty: i64) -> i64 {

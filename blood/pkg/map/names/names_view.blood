@@ -126,7 +126,7 @@ priv fn same_copies(one: [f32], other: [f32]) -> bool {
 /// is looked for in the west first. All of a copy come before those of the next one.
 priv fn LetterRuns.add_seen(mut runs: LetterRuns, land: NamedLand, sides: Vec<map.base.Sides>, regions: RegionNames, west: f32, turn: u32, blocks: [u32; 2]) {
     runs.shown.clear()
-    let chosen = if regions is .Around(province) && land.are_regions() { .Some(province) } else { Option<Option<u32>>.None }
+    let chosen: Option<Option<u32>> = if regions is .Around(province) && land.are_regions() { .Some(province) } else { .None }
     for at in 0..land.areas.len() { runs.shown.push(if is_chosen(land, at, chosen) { land.first_copy(at, sides, west) } else { (0u32, false) }) }
     for copy in 0..sides.len() {
         for at in 0..runs.shown.len() {

@@ -133,7 +133,6 @@ priv const BAND_TIME: u32 = 48
 
 /// What a technique of `maparrows.txt` becomes on the card. A sign has other corners, one picture less and its block at another register.
 struct OpenedArrow { tied: map.base.Tied, stencil: u32, marks: bool, motion: map.base.Motion, by_texel: Option<str> }
-@derive(Copy)
 struct ArrowAsk {
     /// What the Rust app calls the shader in its line about shadows.
     shader: str

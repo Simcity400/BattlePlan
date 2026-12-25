@@ -931,7 +931,8 @@ priv fn StackRoom.action_lack(room: StackRoom, scene: Scene, own: Counter) -> Op
 }
 priv fn StackWindows.tell_flag(mut windows: StackWindows, scene: Scene, country: u32, is_coarse: bool) {
     if scene.brush(windows.room.layouts[0]).flag(country, is_coarse) is .Some(_) { return }
-    if flag_in(scene.countries.flags, country) is .Some(own) && own.refusal is .Some(why) { windows.notes.tell(.Flags, why) }
+    let refusal: Option<str> = if flag_in(scene.countries.flags, country) is .Some(own) { own.refusal.clone() } else { .None }
+    if refusal is .Some(why) { windows.notes.tell(.Flags, why) }
 }
 /// Of ships only what the app tells in one line with the divisions.
 priv fn StackWindows.tell_ships(mut windows: StackWindows, scene: Scene, own: Counter) {

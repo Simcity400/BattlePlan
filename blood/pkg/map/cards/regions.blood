@@ -10,7 +10,7 @@ pub struct RowsGiven {
     pub frame: view record.derive.Frame
     pub links: view record.derive.Links
 }
-fn RowsGiven.texts(given: RowsGiven) -> view content.texts.localisation.Localisation from { given } { given.world.basis().texts }
+fn RowsGiven.texts(given: RowsGiven) -> view content.texts.localisation.Localisation from { given } { texts_of(given.world.basis()) }
 /// The strategic region with this number.
 fn RowsGiven.area(given: RowsGiven, area: u32, absent: str) -> view content.map.regions.StrategicRegion from { given } fails { content.Refused } {
     let .Some(own) = given.world.basis().regions.get_view(area) else { fail refused(absent) }
@@ -135,10 +135,10 @@ const DOMINANCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(DOMINA
 
 /// The kind of sea that a region is.
 fn RowsGiven.sea(given: RowsGiven, area: content.map.regions.StrategicRegion) -> view content.script.terrain.TerrainCategory from { given } fails { content.Refused } {
-    let terrain: view content.script.terrain.TerrainDefinitions = given.world.basis().terrain
-    let at = present(terrain.naval_category(area.naval_terrain), "naval terrain and ocean fallback are absent from recorded content")?
-    terrain.categories[at]
+    let at = present(given.world.basis().terrain.naval_category(area.naval_terrain), "naval terrain and ocean fallback are absent from recorded content")?
+    category_in(given.world.basis().terrain, at)
 }
+priv fn category_in(terrain: content.script.terrain.TerrainDefinitions, at: u64) -> view content.script.terrain.TerrainCategory from { terrain } { terrain.categories[at] }
 /// `naval` is the same for all countries and regions of the hour: `record.derive.naval.NavalWorld.read(frame, links)`.
 pub fn region_dominance(given: RowsGiven, naval: record.derive.naval.NavalWorld, viewer: u32, area: u32) -> RegionDominance fails { content.Refused } {
     let minimum = given.sea(given.area(area, "strategic region content is unavailable")?)?.minimum_seazone_dominance

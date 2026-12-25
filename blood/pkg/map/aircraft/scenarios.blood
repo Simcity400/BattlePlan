@@ -257,11 +257,14 @@ priv fn Scheduler.divert(mut plan: Scheduler, given: SceneGiven, mut bombers: Ve
         if !plan.has_room(4, PLAIN, given.rules.bomber.limit) { break }
         let wing = draw_out(mut candidates, mut random)
         let input = given.wings[wing.to_u64()].input
-        bombers.retain({ own => given.wings[own.to_u64()].input != input })
+        leave_out(mut bombers, given, input)
         plan.emit(alone(wing, 4, PLAIN, given.target(wing)), 1)
     }
     true
 }
+
+/// Takes the wings with this mission out of a list.
+priv fn leave_out(mut wings: Vec<u32>, given: SceneGiven, input: u32) { wings.retain({ own => given.wings[own.to_u64()].input != input }) }
 
 /// Fighters against bombers or transports.
 priv fn Scheduler.opposed(mut plan: Scheduler, given: SceneGiven, mut wings: Vec<u32>, fighters: [u32], kind: u8, outcome: u8, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>) {

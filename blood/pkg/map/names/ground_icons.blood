@@ -16,8 +16,9 @@ pub struct GroundIcons {
 }
 
 /// Lent, for they are long. None where they could not be read.
-fn GroundIcons.resource_rules(icons: GroundIcons) -> Option<view ResourceRules> from { icons } { match icons.resources { .Ok(rules) => .Some(rules), .Err(_) => .None } }
-fn GroundIcons.occupation_rules(icons: GroundIcons) -> Option<view OccupationRules> from { icons } { match icons.marks { .Ok(rules) => .Some(rules), .Err(_) => .None } }
+fn GroundIcons.resource_rules(icons: GroundIcons) -> Option<view ResourceRules> from { icons } { known_rules(icons.resources) }
+fn GroundIcons.occupation_rules(icons: GroundIcons) -> Option<view OccupationRules> from { icons } { known_rules(icons.marks) }
+priv fn known_rules<T>(read: Result<T, str>) -> Option<view T> from { read } { match read { .Ok(rules) => .Some(rules), .Err(_) => .None } }
 
 /// Where the icons of a state stand; and why nobody knows it for any.
 fn GroundIcons.state_place(icons: GroundIcons, state: u32) -> StatePlace {
@@ -118,11 +119,11 @@ pub struct ModifierId { at: u32 }
 
 /// What the game's files say of all of them, for the card that a pointer brings up. Refused in the words that the marks are refused with.
 pub fn GroundIcons.occupation(icons: GroundIcons) -> view content.politics.occupation_modifiers.Definitions from { icons } fails { content.Refused } {
-    match icons.marks {
-        .Ok(rules) => rules.definitions
-        .Err(why) => fail content.Refused { why: why.clone() }
-    }
+    if icons.marks is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Some(rules) = icons.occupation_rules() else { fail content.Refused { why: "" } }
+    definitions_in(rules)
 }
+priv fn definitions_in(rules: OccupationRules) -> view content.politics.occupation_modifiers.Definitions from { rules } { rules.definitions }
 
 /// The word that the files know a modifier by. `GroundIcons.occupation()?.find(token)` has the rest.
 pub fn OccupationRules.token(rules: OccupationRules, modifier: ModifierId) -> str from { rules } { rules.tokens[modifier.at.to_u64()].clone() }
@@ -414,7 +415,7 @@ const COLOR_MARK: str = "\u{11}"
 pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
     let assets = map.gui.files.Assets.new()
     assets.add_text("$ICON_MARK$RESOURCE_STRIP|1 $ICON_MARK$RISING_ARROW $ICON_MARK$FALLING_ARROW ")
-    for name in assets.sprites.to_vec_cloned() { let _ = wanted.sprites.insert(name) }
+    for name in assets.sprites.to_vec_cloned() { let _ = wanted.sprites.insert(name.clone()) }
     let read = try content.politics.occupation_modifiers.read(basis.layers(), basis.names.names)
     if read is .Ok(modifiers) {
         modifiers.definitions.for_each { _, own =>

@@ -138,7 +138,7 @@ priv const NATIONALITY_MODIFIER: str = "operative_nationality_mission"
 priv const NATIONALITY_KEY: str = "root_out_resistance_effectiveness_factor"
 
 /// What an hour's icons of intelligence are worked out with.
-fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { match raids.intel { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } } }
+fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { map.cards.lent(raids.intel)? }
 
 /// Finishes what hangs on several files, and tells what a person should hear of them, in the app's words.
 priv fn Raids.settle(mut out: Raids, basis: map.world.Basis, buildings: content.names.buildings.Buildings, nationality: Result<i64, str>, mut notes: Vec<str>) {
@@ -256,16 +256,16 @@ pub fn Raids.release(part: Raids) needs { wgpu.Gpu } {}
 /// ```
 pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
     let nothing = content.names.buildings.Buildings.default()
-    let buildings: view content.names.buildings.Buildings = if basis.names.buildings is .Some(own) { own } else { nothing }
+    let buildings: view content.names.buildings.Buildings = if map.cards.there_in(basis.names.buildings) is .Some(own) { own } else { nothing }
     let registry: view content.gui.native.resources.Registry = basis.interface.registry
     let catalog = content.raids.read(layers, basis.names.names, basis.names.equipment, buildings)?
-    for name in glyphs_of(catalog, buildings, { own => registry.sprite(own) is .Some(_) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name).to_vec()) }
-    let _ = wanted.sprites.insert(std.bytes.of_str(RAID_FRAME).to_vec())
+    for name in glyphs_of(catalog, buildings, { own => registry.sprite(own) is .Some(_) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) }
+    let _ = wanted.sprites.insert(std.bytes.of_str(RAID_FRAME))
     let names: Vec<str> = [UNKNOWN_OPERATIVE.clone()]
     // The part tells why one of these cannot be read. Without it there are no icons that name a sprite of it.
     let operations = try content.military.intelligence.read(layers, basis.names.names)
     if operations is .Ok(read) { read.operations.for_each { _, own => names.push(own.map_icon.clone()) } }
     let phases = try content.military.intelligence.read_operation_phases(layers, basis.names.names)
     if phases is .Ok(read) { read.definitions.for_each { _, own => names.push(own.map_sprite().clone()) } }
-    for name in names { if registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name).to_vec()) } }
+    for name in names { if registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
 }

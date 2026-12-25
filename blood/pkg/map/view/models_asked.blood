@@ -58,22 +58,19 @@ pub fn ModelsAsked.read(move asked: ModelsAsked, load: map.world.LoadGiven, give
 priv fn ModelsRead.fetch(mut read: ModelsRead, load: map.world.LoadGiven, given: MapGiven, opening: map.ground.Opening, entities: Vec<map.units.EntityId>, move shard: map.units.Shard, kind: FigureKind) -> Option<map.units.Fetched> needs { map.world.Loading } {
     if entities.is_empty() { return .None }
     let parts: view map.world.Parts = given.world.parts
-    let made = try map.units.fetch(load, parts.figures[0], move shard, entities, kind.label(), mut read.uploads)
-    match move made {
-        .Ok(own) => {
-            // The view makes them once more when it receives them, and finds all of them there.
-            keep_library(parts.relief[0], opening, own.library, own.art, kind)
-            .Some(own)
-        }
-        .Err(content.Failure { why, .. }) => {
+    let made = map.units.fetch(load, parts.figures[0], move shard, entities, kind.label(), mut read.uploads) catch {
+        content.Failure { why, .. } => {
             read.give_up(entities, why)
-            .None
+            return .None
         }
-        .Err(wgpu.CardFault { why, .. }) => {
+        wgpu.CardFault { why, .. } => {
             read.give_up(entities, why)
-            .None
+            return .None
         }
     }
+    // The view makes them once more when it receives them, and finds all of them there.
+    keep_library(parts.relief[0], opening, made.library, made.art, kind)
+    .Some(made)
 }
 priv fn ModelsRead.give_up(mut read: ModelsRead, entities: Vec<map.units.EntityId>, why: str) {
     for entity in entities { read.given_up.push(entity) }

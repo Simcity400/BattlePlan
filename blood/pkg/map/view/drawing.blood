@@ -199,6 +199,8 @@ priv fn Drawing.ribbons(drawing: Drawing, mode: map.aircraft.BandMode, turn: map
 
 /// The pictures and corners of all kinds of figures, by the numbers that `FiguresShown.list` gave them.
 priv fn Drawing.arts(drawing: Drawing) -> [view map.models.Art; 7] from { drawing } {
-    let (own, world): (view FiguresShown, map.world.World) = (drawing.figures, drawing.world)
-    [own.art(world, .Table), own.art(world, .Sprawl), own.art(world, .Buildings), own.art(world, .Units), own.art(world, .Bridges), own.art(world, .Aircraft), own.art(world, .Trains)]
+    [
+        drawing.figures.art(drawing.world, .Table), drawing.figures.art(drawing.world, .Sprawl), drawing.figures.art(drawing.world, .Buildings), drawing.figures.art(drawing.world, .Units)
+        drawing.figures.art(drawing.world, .Bridges), drawing.figures.art(drawing.world, .Aircraft), drawing.figures.art(drawing.world, .Trains)
+    ]
 }

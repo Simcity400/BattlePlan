@@ -49,7 +49,7 @@ test "of names that are in each other's way the more important one is shown" {
     assert rooms_of(mut crowd, [crowding(up, .None, 1, 1), crowding(under, .None, 1, 2)]) == [true, false]
 }
 
-priv fn strait_rule(provinces: [u32], icon: Result<Option<content.map.adjacency_rules.IconPlacement>, str>) -> content.map.adjacency_rules.AdjacencyRule {
+priv fn strait_rule(provinces: [u32], move icon: Result<Option<content.map.adjacency_rules.IconPlacement>, str>) -> content.map.adjacency_rules.AdjacencyRule {
     content.map.adjacency_rules.AdjacencyRule { name: "made", identity: b"made", permissions: [0u8, 0u8, 0u8, 0u8], required_provinces: provinces.to_vec(), is_disabled: [], disabled_reason: .Ok([]), is_enemy: [], is_friend: [], is_neutral: [], unsupported: .None, icon }
 }
 

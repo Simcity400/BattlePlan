@@ -58,7 +58,8 @@ fn Desk.tag(desk: Desk, raw: u32) -> str fails { content.Refused } {
     if raw == 0 {
         let whole = try desk.frame().check_complete(.ReservedCountryNaming)
         let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = if whole is .Ok(_) { desk.all<record.tables.domains.presentation.ReservedCountryNamingRow>()? } else { [] }
-        return std.text.from_utf8_slice(told(try record.derive.names.only_reserved(whole, rows))?.tag) catch { std.Malformed { .. } => fail refused("reserved country tag is not UTF-8") }
+        let reserved = told(try record.derive.names.only_reserved(whole, rows))?
+        return std.text.from_utf8_slice(reserved.tag) catch { std.Malformed { .. } => fail refused("reserved country tag is not UTF-8") }
     }
     let country = desk.row<record.tables.domains.world.CountryRow>(raw.to_u64(), "Countries country $raw is absent")?
     std.text.from_utf8_slice(country.tag) catch { std.Malformed { .. } => fail refused("Countries country $raw tag is not UTF-8") }
@@ -86,7 +87,8 @@ priv fn carrier_inputs(base: record.tables.domains.air.AirBaseRow) -> record.tab
 }
 priv fn Desk.host_name(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> str fails { content.Refused } {
     if base.state is .Some(state) { return desk.state_name(desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "air-base state is unavailable")?, "air-base state content name absent")? }
-    let name = present(carrier_inputs(base)?.host_name, "air base ${base.id} host name was unreadable when recorded")?
+    let inputs = carrier_inputs(base)?
+    let name: Vec<u8> = present(inputs.host_name.clone(), "air base ${base.id} host name was unreadable when recorded")?
     desk.stored(name, "carrier host retained name")?
 }
 
@@ -142,7 +144,8 @@ priv fn Desk.base_reached(desk: Desk, id: u64) -> (record.tables.domains.air.Air
 }
 /// All planes of the base together. Each country's text goes into `countries`; the first country whose planes nobody can count spoils the sum.
 priv fn Desk.count_countries(desk: Desk, base: record.tables.domains.air.AirBaseRow, host: Host, tier: u8, mut countries: Vec<str>, mut out: map.base.Tooltip) -> i32 fails { content.Refused } {
-    let present_ones = present(carrier_inputs(base)?.registered_countries, "air base ${base.id} registered countries were unreadable when recorded")?
+    let inputs = carrier_inputs(base)?
+    let present_ones = present(inputs.registered_countries.clone(), "air base ${base.id} registered countries were unreadable when recorded")?
     let total = 0i32
     let unknown: Option<str> = .None
     for one in present_ones {
@@ -257,7 +260,7 @@ priv const TRAINS: u32 = 0x800
 /// What a wing's mission is called: nothing where it has several or none that the game names.
 priv fn Desk.mission_text(desk: Desk, mask: u32) -> str fails { content.Refused } {
     let name = ""
-    for at in 0..MISSIONS.len() { if mask == 1u32 << at { name = desk.say("AIRWING_MISSION_TYPE_${MISSIONS[at]}", [])? } }
+    for at in 0..MISSIONS.len() { if mask == 1u32 << at.to_u32() { name = desk.say("AIRWING_MISSION_TYPE_${MISSIONS[at]}", [])? } }
     desk.say("AIRWING_MISSION_WING_STATUS_MISSION", [("MIS", .Text(name))])?
 }
 /// How many wings of one name do one thing.
@@ -309,7 +312,8 @@ fn registered_inputs(row: record.tables.domains.air.AirBaseRegistrationRow) -> r
 }
 /// The pools of a country's planes, which share out its wings one behind the other.
 fn pools_of(row: record.tables.domains.air.AirBaseRegistrationRow) -> Vec<record.tables.domains.air.CarrierAirPool> fails { content.Refused } {
-    let pools = present(registered_inputs(row)?.pools, "carrier registration ${row.base}:${row.slot} pool inventory was unreadable when recorded")?
+    let inputs = registered_inputs(row)?
+    let pools = present(inputs.pools.clone(), "carrier registration ${row.base}:${row.slot} pool inventory was unreadable when recorded")?
     let end: u64 = 0
     for pool in pools {
         if pool.wing_start.to_u64() != end { fail refused("carrier pool ranges do not partition the registered wings in order") }
@@ -342,7 +346,8 @@ priv fn Desk.rocket_header(desk: Desk, base: record.tables.domains.air.AirBaseRo
 priv fn Desk.rocket_stock(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> (i32, Vec<(u32, record.tables.domains.air.AirBaseRegistrationRow)>) fails { content.Refused } {
     let unread = "rocket-site dense country order unavailable"
     let read = told(try base.carrier.require("AirBases.carrier"))?.to_owned()
-    let order = present(present(read, unread)?.registered_countries, unread)?
+    let inputs = present(read, unread)?
+    let order = present(inputs.registered_countries.clone(), unread)?
     let total = 0i32
     let out: Vec<(u32, record.tables.domains.air.AirBaseRegistrationRow)> = []
     for one in order {

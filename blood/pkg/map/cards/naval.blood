@@ -201,7 +201,8 @@ fn Desk.raw_country(desk: Desk, slot: u32, absent: str) -> u32 fails { content.R
 }
 priv fn Desk.pride_name(desk: Desk, country: record.tables.domains.presentation.CountryCounterInputRow, force: u64) -> str fails { content.Refused } {
     let read = told(try country.pride_name.require("CountryCounterInputs.pride_name"))?.to_owned()
-    let name = desk.stored(present(read, "CountryCounterInputs.pride_name for ship ${country.pride_of_the_fleet} was unreadable when recorded")?, "pride ship retained name")?
+    let bytes: Vec<u8> = present(read, "CountryCounterInputs.pride_name for ship ${country.pride_of_the_fleet} was unreadable when recorded")?
+    let name = desk.stored(bytes, "pride ship retained name")?
     let navy = desk.force_name(force)?
     desk.say("SPECIFIC_NAVY_CONTAINS_PRIDE_OF_FLEET", [("NAVY_NAME", .Text(navy)), ("NAME", .Text(name))])?
 }
@@ -356,7 +357,7 @@ priv fn Desk.fleet_details(desk: Desk, members: [Flotilla], mut out: map.base.To
             }
         }
         if member.visibility >= KINDS_SEEN {
-            let why = match roster { .Err(refusal) => .Some(refusal.why.clone()), .Ok(own) => why_of(try desk.add_kinds(member, own, mut kinds, mut models)) }
+            let why: Option<str> = match roster { .Err(refusal) => .Some(refusal.why.clone()), .Ok(own) => why_of(try desk.add_kinds(member, own, mut kinds, mut models)) }
             if kinds_unknown is .None { kinds_unknown = why }
         }
     }
@@ -420,7 +421,7 @@ priv fn Desk.add_kinds(desk: Desk, member: Flotilla, roster: Roster, mut kinds: 
         let name = ""
         if index != 0 { name = answered(present(units.name(index.to_u32()), "ship ${model.ship} sub-unit index $index has no name")?)? }
         mine.push(ShipKind { index, name, hull: map.reads.counters.Hull { model: (first_model + mine.len()).to_u32(), strength: roster.ships[at].strength }, bounds: [1, 0] })
-        models.push(model.clone())
+        models.push(model.to_owned())
     }
     let limits = lent(desk.cards.naval_counts)?
     for own in move mine {

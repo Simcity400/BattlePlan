@@ -48,7 +48,7 @@ fn bare(text: str) -> str {
     let (first, last) = (0u64, bytes.len())
     while first < last && is_blank(bytes[first]) { first += 1 }
     while last > first && is_blank(bytes[last - 1]) { last -= 1 }
-    text[first..last].to_owned()
+    text[first..last].clone()
 }
 priv fn is_blank(byte: u8) -> bool { byte == 10 || byte == 9 || byte == 13 || byte == 32 }
 priv fn Desk.attrition_total(desk: Desk, id: u64) -> str fails { content.Refused } { desk.drawable(desk.say("ATTRITION_TOTAL", [("TOT", .Fixed5(desk.status(id)?.attrition_value))])?)? }
@@ -134,7 +134,7 @@ priv fn Desk.terrain_wear(desk: Desk, province: u32, upkeep: i64) -> (Vec<u8>, i
     let value = 0i64
     if loss is .Some(raw) {
         let registry = told(try record.derive.modifiers.Registry.read(desk.frame()))?
-        value = told(try registry.effective(told(try registry.named("attrition"))?, raw))?
+        value = effective_of(registry, "attrition", .Some(raw))?
     }
     (name.clone(), upkeep.wrapping_add(value), ordinal.to_u32())
 }
@@ -224,11 +224,9 @@ priv fn Desk.source_lines(desk: Desk, id: u64, key: u32, depth: i32) -> str fail
     let tree = told(try map.base.sight.panel_tree(desk.frame(), 0, identity, key))?
     let row = desk.definition_of(key, "attrition modifier $key definition unavailable")?
     let nodes = [game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: node.name.clone() } for node in tree]
-    let text = try script.texts.breakdown(nodes, depth, "", "", { node => desk.source_line(row, node)? })
-    match move text {
-        .Ok(own) => own
-        .Err(content.Refused { why }) => fail content.Refused { why }
-        .Err(record.Invalid { why }) => fail refused(why)
+    script.texts.breakdown<content.Refused>(nodes, depth, "", "", { node => desk.source_line(row, node)? }) catch {
+        record.Invalid { why } => fail refused(why)
+        content.Refused { why } => fail refused(why)
     }
 }
 fn Desk.definition_of(desk: Desk, key: u32, absent: str) -> record.tables.domains.politics.ModifierDefinitionRow fails { content.Refused } { desk.row<record.tables.domains.politics.ModifierDefinitionRow>(key.to_u64(), absent)? }

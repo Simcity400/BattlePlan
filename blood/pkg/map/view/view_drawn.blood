@@ -20,7 +20,7 @@ fn View.begin(mut view_: View, given: MapGiven, card: wgpu.Card) needs { ViewWor
     view_.frames.casting.clear()
     view_.frames.actors.clear()
     for at in 0..sight.copies.len() {
-        let block = if sight.copies[at] == 0.0f32 { .Some(first) } else { frame_constants(FrameGiven { camera: sight.camera.moved(-sight.copies[at]), ..frame }) }
+        let block: Option<[f32; 104]> = if sight.copies[at] == 0.0f32 { .Some(first) } else { frame_constants(FrameGiven { camera: sight.camera.moved(-sight.copies[at]), ..frame }) }
         let .Some(own) = block else { fail wgpu.CardFault { why: "Map shader scene: 1 refused frame: wrapped camera has no finite inverse", lost: false } }
         let place = view_.constants.add_floats(own)
         if at == 0 { view_.constants.frames = place }

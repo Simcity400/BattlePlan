@@ -181,7 +181,7 @@ priv fn voice_of(frame: record.derive.Frame, division: u64, ours: u32) -> str fa
     let references = frame.loose_column(.CountryAppearance, "original_tag_reference") catch { _ => fail record.Invalid { why: "selection voice-over: CountryAppearance is not recorded at this hour" } }
     let originals = frame.loose_column(.CountryAppearance, "original_tag") catch { _ => fail record.Invalid { why: "selection voice-over: CountryAppearance is not recorded at this hour" } }
     let .Some(look) = references.find(slots.keys()[country].low) else { fail record.Invalid { why: "selection voice-over: the viewing country has no CountryAppearance row" } }
-    let .Value(.Some(reference)) = references.recorded(look) else { fail record.Invalid { why: "selection voice-over: the dynamic country's original tag is not recorded" } }
+    let .Value(.Some(reference)) = references.recorded(look)? else { fail record.Invalid { why: "selection voice-over: the dynamic country's original tag is not recorded" } }
     let original: record.rows.Recorded<Option<Vec<u8>>> = originals.nested(look) catch { _ => .NotRecorded }
     if reference > 0 && original is .Value(.Some(tag)) { return spoken(tag)? }
     spoken(tags.bytes(country))?
@@ -194,7 +194,7 @@ priv fn spoken(tag: [u8]) -> str fails { record.Invalid } {
 /// From which slot on countries began in the game.
 priv fn tag_boundary(frame: record.derive.Frame) -> Option<i64> {
     let boundaries = frame.loose_column(.ReservedCountryNaming, "dynamic_tag_boundary") catch { _ => return .None }
-    if boundaries.len() == 0 { .None } else { boundaries.optional(0) }
+    if boundaries.len() == 0 { .None } else { boundaries.optional(0) catch { _ => .None } }
 }
 priv fn holds_unit(members: [u8], unit: u64) -> bool {
     for at in 0..members.len() / 8 { if std.bytes.load_u64_le(members, 8 * at) == unit { return true } }
@@ -240,7 +240,7 @@ priv const INVALID_SOUND: str = "order_invalid_effect"
 
 /// The selected wings by their places in AirWings.
 @derive(Copy)
-priv struct Ordered { areas: record.derive.Column, groups: record.derive.Column }
+priv struct Ordered { areas: record.derive.LooseColumn, groups: record.derive.LooseColumn }
 priv fn Ordered.of(frame: record.derive.Frame) -> Ordered from { frame } fails { record.Invalid } {
     let areas = frame.loose_column(.AirWings, "mission_region") catch { record.Invalid { why } => fail record.Invalid { why: "air orders: $why" } }
     let groups = frame.loose_column(.AirWings, "attached_orders_group") catch { record.Invalid { why } => fail record.Invalid { why: "air orders: $why" } }
@@ -256,7 +256,7 @@ priv fn Ordered.places(ordered: Ordered, wings: [u64]) -> Vec<u64> fails { recor
 }
 /// Whether a wing is given to an army.
 priv fn Ordered.is_attached(ordered: Ordered, at: u64) -> bool fails { record.Invalid } {
-    let .Some(group) = ordered.groups.optional(at) else { fail record.Invalid { why: "air orders: wing ${ordered.groups.keys()[at].low}'s attached orders group is unavailable" } }
+    let .Some(group) = ordered.groups.optional(at)? else { fail record.Invalid { why: "air orders: wing ${ordered.groups.keys()[at].low}'s attached orders group is unavailable" } }
     group != 0
 }
 
@@ -292,7 +292,13 @@ pub fn AirOrder.to_region(frame: record.derive.Frame, wings: [u64], area: u32, r
         return answer
     }
     if remove {
-        for at in places { if ordered.areas.optional(at) == .Some(area.to_i64()) { answer.sounds.push(ACCEPTED_SOUND.clone()) } }
+        for at in places {
+            let told = try ordered.areas.optional(at)
+            match told {
+                .Ok(held) => if held == .Some(area.to_i64()) { answer.sounds.push(ACCEPTED_SOUND.clone()) }
+                .Err(refused) => answer.refused.push(refused.why.clone())
+            }
+        }
         return answer
     }
     let told = checks()

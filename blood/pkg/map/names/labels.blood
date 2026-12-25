@@ -213,7 +213,7 @@ priv fn Labels.read_states(mut out: Labels, hour: map.hour.Hour, states: Option<
             out.room.state_tags.push(0)
             out.room.star_of.push(0)
         }
-        let slot = if owner == 0 { .Some(0u32) } else { viewer.slot(owner) }
+        let slot: Option<u32> = if owner == 0 { .Some(0) } else { viewer.slot(owner) }
         out.room.state_tags[state] = if slot is .Some(own) { out.tag_of_slot(hour, own, countries, appearance, viewer)? } else { out.refused_tag("the owner link $owner of state $state resolves to no country") }
         let holder = (controllers.value(row.to_u64()) ?? 0).to_u32()
         let .Some(held_by) = viewer.slot(holder) else { continue }
