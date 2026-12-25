@@ -1,0 +1,39 @@
+/// Single columns of the recorded tables, read as their rows would read them but without the rest of the row. Rows whose
+/// other columns nobody wants are read this way when there are many of them.
+namespace derived.kit
+
+/// A column of numbers with the step in which its table keeps them.
+pub struct NumberColumn { at: u64, step: Option<record.rows.Step> }
+
+pub fn number_column(table: record.tables.Table, name: str) -> NumberColumn { NumberColumn { at: column(table, name), step: table.columns()[column(table, name)].step } }
+
+/// How a row refuses a cell that it has no way to leave out.
+pub const UNTOLD: str = "uncatalogued absent row field"
+
+/// The number of a row, or nothing for one that is missing. A cell that isn't recorded refuses the row in the row's words.
+pub fn NumberColumn.maybe(own: NumberColumn, rows: record.columnar.table.Table, slot: u64) -> Option<i64> fails { record.Invalid } {
+    match rows.value(slot, own.at) {
+        .Number(held) => .Some(if own.step is .Some(step) { step.value(held)? } else { held })
+        .Missing => .None
+        _ => fail record.Invalid { why: UNTOLD.clone() }
+    }
+}
+
+/// The same for a column in which no number may be missing.
+pub fn NumberColumn.of(own: NumberColumn, rows: record.columnar.table.Table, slot: u64) -> i64 fails { record.Invalid } {
+    if own.maybe(rows, slot)? is .Some(held) { held } else { fail record.Invalid { why: UNTOLD.clone() } }
+}
+
+/// The value in a cell of a column that keeps lists or other things as bytes.
+pub fn nested_cell<T: record.rows.Value>(rows: record.columnar.table.Table, slot: u64, column: u64) -> T from {} fails { record.Invalid } {
+    match rows.value(slot, column) {
+        .List(stored) => {
+            if stored.len() == 0 && record.rows.Value.is_restored<T>() { return record.rows.Value.lacking<T>()? }
+            let at: u64 = 0
+            let value: T = record.rows.Value.take(stored, mut at)?
+            record.codec.finish(stored, at)?
+            value
+        }
+        _ => record.rows.Value.lacking<T>()?
+    }
+}

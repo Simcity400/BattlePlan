@@ -136,6 +136,9 @@ all: every window shows something else        40  3,438    3,856    4,791    395
 visual_mods = """
 Only with visual mods Interface.read also looks at the fonts for the texts over the map (check_fonts), so that windows and pictures come from
 the same files: 20 to 42 ms with all threads, once an opening. The Rust app pays more where a font is broken: it loads all of the icons twice."""
+second_review = """
+After the repairs of the second review, 25 December, four rounds on a full computer: no row changed but by noise. open 81 ms against 119 and flags
+80 against 93 (middle of three rounds; both wait for files), drag 14 to 129 times as fast, still 2.4 to 6.2 times."""
 reuse = """
 retained upload and Painted's quads: Batch.begin, window and done keep a window by its key and version, and Painter.fill does nothing for a
 picture like the last. moved_windows: Painter.move_along writes the matrix and the cut of each sprite. Prepared packets by window: the

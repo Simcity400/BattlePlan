@@ -6,9 +6,10 @@
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
 COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
 
-WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
+WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows. ONLY in the environment names the letters of a run, for one with more hours.
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -70,7 +71,7 @@ def run(command, rust, program, *arguments):
     right, bytes_of = questions(rust) if command not in ALONE else {}, Path(program).read_bytes()
     assert bytes_of.count(MARK) == 1, f"the text stands {bytes_of.count(MARK)} times in {program}"
     missed = 0
-    for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command]:
+    for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command and letter(place) in os.environ.get("ONLY", letter(place))]:
         sign = letter(place) if wanted else "@"
         copy = Path(f"wrong-{ord(sign)}.exe")
         copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))

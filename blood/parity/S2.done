@@ -1,58 +1,66 @@
 Unit S2: pkg/script/texts, the game's texts filled in, and the names and rules that only texts need
-commit       e00b621025, on blood/S2: blood/S1 (4523adcd7f) and t3/rewrite-repo-in-blood-1 (5775ea907d) are merged; only this file came after it
+commit       7ec599e4e0, on blood/S2: blood/S1 (5db1674240), blood/for-merged (4563080d76) and t3/rewrite-repo-in-blood-1 (a61bb3884d) are merged;
+             after it only the list of wrong values in compare.py and the record were changed
 reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py after S1's, built on
              Boat; it calls the app's own functions for every answer
-compiler     v0.0.19; the patched one accepts the same folders and passes the same tests. The compared programs were built from an empty store (FRESH=1)
+compiler     v0.0.19; the patched one accepts the same folders and passes the same tests. The compared program was built with --final, from an empty store
 
-COMPARED on Boat under Wine 9, word for word, or the reason why there is no text
-at ebcf9e1625
-    campaign: 10 hours, 805266 things asked, 25086 rules with made-up numbers, 2194654 texts told, 119879 refused with a reason, 0 differ
-    uk: 10 hours, 826362 things asked, 25085 rules with made-up numbers, 2305907 texts told, 119029 refused with a reason, 0 differ
-    modded: 8 hours, 728163 things asked, 28621 rules with made-up numbers, 1946635 texts told, 173966 refused with a reason, 0 differ
+COMPARED on Boat under Wine 9, word for word, or the reason why there is no text. All at 7ec599e4e0, one program
+Everything that may be kept from hour to hour is kept (group `k`, the cases called -kept), as an open campaign works:
+    campaign: 10 hours, 805266 things asked, 2194654 texts told, 119879 refused with a reason, 0 differ
+    uk: 10 hours, 826362 things asked, 2305907 texts told, 119029 refused with a reason, 0 differ
+    modded: 10 hours, 913846 things asked, 2456176 texts told, 217187 refused with a reason, 0 differ
     campaign-german: 10 hours, 830817 things asked, 25088 rules with made-up numbers, 2093937 texts told, 278595 refused with a reason, 0 differ
-    vanilla: 4 hours, 327499 things asked, 25085 rules with made-up numbers, 852865 texts told, 61504 refused with a reason, 0 differ
-    open8: 1 hours, 82932 things asked, 25086 rules with made-up numbers, 224238 texts told, 15149 refused with a reason, 0 differ
+    vanilla: 10 hours, 832606 things asked, 25085 rules with made-up numbers, 2224558 texts told, 152713 refused with a reason, 0 differ
     texts about what the hour has, campaign: 10 hours, 27548 things asked, 30510 texts told, 32946 refused with a reason, 0 differ
-    texts about what the hour has, uk: 2 hours, 5904 things asked, 6968 texts told, 6512 refused with a reason, 0 differ
-at e00b621025, which gives a function another name, tells a faction's name without a world and lends parts of the
-content that were copied
+    texts about what the hour has, uk: 6 hours, 17366 things asked, 20223 texts told, 19525 refused with a reason, 0 differ
+Each hour and each part of it begins anew:
+    campaign: 2 hours, 156530 things asked, 25086 rules with made-up numbers, 406664 texts told, 24362 refused with a reason, 0 differ
+    uk: 2 hours, 163318 things asked, 25085 rules with made-up numbers, 452766 texts told, 23573 refused with a reason, 0 differ
+    modded: 2 hours, 183896 things asked, 28621 rules with made-up numbers, 500750 texts told, 43364 refused with a reason, 0 differ
+    modded-french: 2 hours, 199524 things asked, 25462 rules with made-up numbers, 518933 texts told, 68591 refused with a reason, 0 differ
     fixture8: 1 hours, 82460 things asked, 25085 rules with made-up numbers, 218907 texts told, 15316 refused with a reason, 0 differ
     fixture6: 1 hours, 82374 things asked, 25085 rules with made-up numbers, 218597 texts told, 15527 refused with a reason, 0 differ
-    modded-french: 2 hours, 199524 things asked, 25462 rules with made-up numbers, 518933 texts told, 68591 refused with a reason, 0 differ
-    vanilla, two more hours: 169622 things asked, 25085 rules with made-up numbers, 463597 texts told, 30320 refused with a reason, 0 differ
-    modded, the last two hours: 185683 things asked, 28621 rules with made-up numbers, 509541 texts told, 43221 refused with a reason, 0 differ
-    uk: 1 hours, 84133 things asked, 25085 rules with made-up numbers, 237519 texts told, 11738 refused with a reason, 0 differ
-    campaign: 1 hours, 80547 things asked, 25086 rules with made-up numbers, 220027 texts told, 12159 refused with a reason, 0 differ
+    open8: 1 hours, 82932 things asked, 25086 rules with made-up numbers, 224238 texts told, 15149 refused with a reason, 0 differ
     python blood/apps/parity/S2/compare.py run --rust OUT/reference.exe --blood OUT/parity_s2.exe --work DIR
-A "thing" is one text of the language, one name or one block of conditions at one hour, asked in up to nine ways. All hours of modded were equal
-before at 0d2ebb5293 too (913846 things). uk in Russian is not compared: the Rust side did not answer within ten minutes an hour under Wine.
+A "thing" is one text of the language, one name or one block of conditions at one hour, asked in up to nine ways. Two runs had to be made again: the
+one of campaign-german was first asked without the texts about what the hour has, so its 27548 answers of that kind counted as missing; and the two
+hours each of campaign, uk and modded that begin anew were ended by the machine after 70 s, all three at once, when its memory was out (exit 137).
+uk in Russian is not compared: the Rust side did not finish one hour within half an hour under Wine.
 
 THE UNITS WHOSE FOLDERS WERE CHANGED
-At ebcf9e1625. R7's own comparison with this tree: 145 answers of long8 and 145 of uk8, 0 differ. S1's own: two hours each of campaign (209652 blocks),
-uk (208894) and modded (329866), 0 differ.
+S1's own comparison at 7ec599e4e0, two hours each: campaign 209652 blocks, uk 208894, modded 329866, 0 differ.
+R7's own comparison was last run at ebcf9e1625 (145 answers of long8 and 145 of uk8, 0 differ); since then only comments of its folder were changed.
 
-COST: S2.toml. Fifteen rows on campaign, ours takes 0.002 to 0.65 of Rust's thread time. The first pass over every text: 0.75 s with the reading,
-Rust 2.05 s. Memory at its highest over all texts of an hour: ours 417 MB, Rust 927 MB. uk is not timed: three times the ten minutes
-of a command were over before both sides had run, because reading its mods is slow under Wine.
+COST: S2.toml. Fifteen rows on campaign (hour 60776323 of long8, at e00b621025), ours takes 0.002 to 0.65 of Rust's thread time, and the same fifteen on
+uk8 late in 1943, 0.002 to 0.78. Under ten times: the needs of templates (0.65 and 0.78) and the order of designs (0.50 and 0.60), where Rust does little
+more than a few searches too; the lead has said that this is enough. Memory at its highest over all texts of an hour: ours 417 MB, Rust 927 MB.
 
-FOUND BY THE COMPARISON AND REPAIRED (the last ones)
-Twelve flags of civil war countries had a made-up original country (a number below 1 was taken for a reference); the kinds of units were remembered
-by the number of their word alone, which another start of the game gives to another word; several rows of the cost table were above Rust's.
+AFTER THE REVIEW
+Names.read and Names.after read no file any more: the files of the balances of power are read with the content. A text inside the description of a
+trigger is asked about the battle that the trigger is asked about, whoever made the texts. The comparison has the mode that keeps everything, from the
+reviewer's patch. The command for the wrong values runs again. Left for later with the reasons: notes/later/S2.md.
 
 A WRONG VALUE IN THE CODE IS FOUND
-38 in one program, each switched on alone, none on: 0 differ. Found in every folder (S2.toml) and in every file: 0 to 2, 4, 6 to 12, 14, 16 to 26, 28 to 37.
-Missed: 5, a short way that changes no answer. Missed and not tried on the last state: 3, 13, 15, 27.
+39 in one program, each switched on alone, none on: 0 differ. Tried again at 7ec599e4e0, one or two of each folder: 7, 8, 24, 25, 26, 28, 29, 32, 35, 36, 37,
+all found. And at three hours far apart with everything kept: a country keeps its name when others rule it,
+14 countries. Two earlier tries of that kind were missed and are gone from the list: one left out a part of the key that another part repeats, the
+other is one of the three that only a test shows.
+Broken in the code and found by the tests, because no recording shows them: a word's number taken without the word, balances of power kept although the
+hour has other modifiers, a text without the battle of its trigger. The other wrong values ran on several states up to ebcf9e1625: found but 5, a short
+way that changes no answer, and 3, 13, 15 and 27, whose files each have another one that is found.
 
 TESTS
-pkg/script/texts and pkg/record/derive at e00b621025: 104 of 104, plain, PATCHED=1, BLOOD_RT_SCRUB=1 and --guard. All of pkg/script, pkg/content/texts,
-pkg/content/military, pkg/record/derive and pkg/record/rows at ebcf9e1625: 234 of 234 in the same ways and with BLOOD_CPU=generic.
-check: no refusal, patched too. lint at ebcf9e1625: 14 warnings, none about a wrong value (notes/later/S2.md).
+pkg/script and pkg/record/derive at 7ec599e4e0: 178 of 178 with PATCHED=1, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic. Plain, pkg/script/texts with
+pkg/record/derive: 113 of 114 at 9697edb185, and the last one, whose made-up game lacked a word, in the 3 of 3 of its folder at 7ec599e4e0.
+check: no refusal, patched too. lint of the changed folders at 7ec599e4e0: 12 warnings, 10 of them in the comparison's own program; the 2 in script/texts stand in notes/later/S2.md
 No `catch_unwind` in the Rust part but the join of its thread for deep texts, which has no counterpart: texts are filled in by a list of frames.
 
 NOT REACHED BY ANY CASE
-Raid wings with names (every recording has only refusals; tested). Battles' words (the M units bring them). A price of a policy other than 100 percent
-(tested). `Texts.effects_described` is a stub that refuses with Rust's own words for a missing describer: S3 fills it (branch blood/S2-effects,
-which no compiler has seen).
+Raid wings with names (every recording has only refusals; tested). Battles' words (the M units bring them; a text inside a battle's trigger is tested).
+A price of a policy other than 100 percent (tested). Balances of power at an hour with other modifiers than the one before (tested).
+`Texts.effects_described` refuses with Rust's own words for a missing describer; S3's branch fills it. The Rust side of this comparison has no
+describer either, so the two words GetActiveRangeActivationEffect and GetActiveRangeDeactivationEffect are only equal in being refused.
 The Rust side reads scripted triggers whole, as in S1 (its allowed fault 18).
 
 LEFT OUT ON PURPOSE

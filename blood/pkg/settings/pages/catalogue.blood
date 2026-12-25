@@ -1,0 +1,478 @@
+/// The views a widget can have, what their options mean on a page, and how a widget is changed.
+namespace settings.pages
+
+@derive(Eq)
+pub struct ViewEntry {
+    pub view: ViewRef
+    pub title: str
+    pub category: str
+    pub least_rows: u16
+    pub size: Size
+    pub options: Vec<settings.widgets.OptionEntry>
+    pub times: Vec<TimeKind>
+    /// The option that sums hours up. While it is offered, the campaign and a range can be chosen too.
+    pub totals: Option<str>
+    pub is_map: bool
+}
+@derive(Eq)
+pub struct DefaultPage { pub id: PageId, pub label: str, pub placements: Vec<Placement> }
+@derive(Eq)
+pub struct Catalogue { pub views: Vec<ViewEntry>, pub presets: Vec<PresetEntry>, pub pages: Vec<DefaultPage>, pub widgets: settings.widgets.WidgetDefaults }
+pub fn Catalogue.new() -> Catalogue { Catalogue { views: [], presets: [], pages: [], widgets: settings.widgets.WidgetDefaults {} } }
+
+fn no_widget_type(kind: str) -> settings.machine.Undone { settings.machine.refused(not_installed(kind)) }
+pub fn not_installed(kind: str) -> str { "Widget type “$kind” is not installed. Its saved settings are retained." }
+fn unknown_preset(id: PresetId) -> str { "Widget preset “${id.text}” is not available." }
+pub fn retired(label: str) -> str { "This widget was saved showing $label, which is no longer offered. Its saved settings are retained." }
+
+fn offers(times: [TimeKind], kind: TimeKind) -> bool { times.any({ one => one == kind }) }
+/// The mode a view gets in place of one that it doesn't offer.
+pub fn kept_time(time: TimeMode, times: [TimeKind]) -> TimeMode {
+    if offers(times, time.kind()) { return time }
+    if time is .Range(hours) && offers(times, .Pin) { return .Pin(hours.to) }
+    if offers(times, .Follow) { .Follow } else { .Campaign }
+}
+
+/// Which options are offered, in their order: some only while an earlier one holds a certain value.
+pub fn ViewEntry.offered(entry: ViewEntry, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Vec<bool> {
+    let shown: Vec<bool> = []
+    let values: Vec<settings.widgets.OptionValue> = []
+    for option in entry.options {
+        let is_shown = true
+        if option.when is .Some(when) {
+            is_shown = false
+            for i in 0..values.len() {
+                if entry.options[i].name != when.option { continue }
+                is_shown = when.holds(values[i])
+                break
+            }
+        }
+        let value = option.kind.default_value()
+        if is_shown && options.get_view(option.name) is .Some(held) && option.kind.holds(held) { value = held.to_owned() }
+        shown.push(is_shown)
+        values.push(move value)
+    }
+    shown
+}
+fn ViewEntry.option(entry: ViewEntry, name: str) -> Option<view settings.widgets.OptionEntry> from { entry } {
+    let at = entry.options.find_index({ option => option.name == name })
+    if at is .Some(i) { .Some(entry.options[i]) } else { .None }
+}
+pub fn ViewEntry.times_for(entry: ViewEntry, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Vec<TimeKind> {
+    let sums = false
+    if entry.totals is .Some(name) {
+        let shown = entry.offered(options)
+        for i in 0..shown.len() { if shown[i] && entry.options[i].name == name { sums = true } }
+    }
+    if !sums { return entry.times.clone() }
+    let order: [TimeKind; 4] = [.Follow, .Campaign, .Pin, .Range]
+    [kind for kind in order if offers(entry.times, kind) || kind is .Campaign | .Range]
+}
+/// The option by which countries are chosen.
+pub fn ViewEntry.countries_option(entry: ViewEntry) -> Option<view str> from { entry } {
+    let at = entry.options.find_index({ option => option.kind is .Countries })
+    if at is .Some(i) { .Some(entry.options[i].name) } else { .None }
+}
+priv fn ViewEntry.names_followed(entry: ViewEntry) -> bool { entry.options.any({ option => option.name == FOLLOW_OPTION && option.kind is .Country }) }
+
+fn Catalogue.at(catalogue: Catalogue, view: ViewRef) -> Option<u64> { catalogue.views.find_index({ entry => entry.view == view }) }
+pub fn Catalogue.entry(catalogue: Catalogue, wanted: ViewRef) -> Option<view ViewEntry> from { catalogue } { if catalogue.at(wanted) is .Some(at) { .Some(catalogue.views[at]) } else { .None } }
+pub fn Catalogue.preset(catalogue: Catalogue, id: PresetId) -> Option<view PresetEntry> from { catalogue } {
+    let at = catalogue.presets.find_index({ preset => preset.id == id })
+    if at is .Some(i) { .Some(catalogue.presets[i]) } else { .None }
+}
+
+fn whole_width(w: Share) -> Share { if w.is_zero() { Share.WHOLE } else { std.num.min(w, Share.WHOLE) } }
+pub fn Catalogue.default_cell(catalogue: Catalogue, view: ViewRef) -> Option<Cell> {
+    let size = catalogue.views[catalogue.at(view)?].size
+    .Some(Cell { x: Share.ZERO, y: 0, w: whole_width(size.w), h: std.num.max(size.h, 1) })
+}
+/// A new widget. Options that follow a default of the settings aren't set.
+pub fn Catalogue.placement(catalogue: Catalogue, view: ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+    let at = catalogue.at(view)?
+    let place = if cell is .Some(own) { own } else { catalogue.default_cell(view)? }
+    let entry = catalogue.views[at]
+    let options = std.BTreeMap.new<str, settings.widgets.OptionValue>()
+    for option in entry.options { if option.follows().is_none() { options.insert(option.name.clone(), option.kind.default_value()) } }
+    .Some(Placement {
+        id, view: view.clone(), options, aside: std.BTreeMap.new(), cell: place, title: .None, preset: .None, zoom: 100, countries: .Follow,
+        time: if entry.times.len() > 0 && entry.times[0] is .Campaign { .Campaign } else { .Follow }
+        reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: [],
+    })
+}
+fn Catalogue.preset_placement(catalogue: Catalogue, id: PresetId, placement: PlacementId) -> Option<Placement> { if catalogue.preset(id) is .Some(preset) { catalogue.place_preset(preset, placement) } else { .None } }
+/// Nothing when the view is gone or an option of the preset doesn't fit it any more.
+fn Catalogue.place_preset(catalogue: Catalogue, preset: PresetEntry, id: PlacementId) -> Option<Placement> {
+    let at = catalogue.at(preset.view)?
+    let set = preset.options.entries_cloned()
+    for item in set {
+        let .Some(option) = catalogue.views[at].option(item.0) else { return .None }
+        if !option.kind.holds(item.1) { return .None }
+    }
+    let placement = catalogue.placement(preset.view, id, .None)?
+    for item in set { placement.options.insert(item.0.clone(), item.1.clone()) }
+    placement.preset = .Some(preset.id.clone())
+    if preset.recorded { placement.title = .Some(preset.title.clone()) }
+    .Some(placement)
+}
+/// What a widget is after all its settings were put back.
+pub fn Catalogue.reset_target(catalogue: Catalogue, current: Placement) -> Option<Placement> {
+    let target = catalogue.placement(current.view, current.id, .Some(current.cell))?
+    target.reads = current.reads
+    target.root = current.root.clone()
+    for name in target.options.keys_cloned() { if !current.options.contains(name) { let _ = target.options.remove(name) } }
+    // What was put aside stays only when it holds nothing but defaults of other views.
+    let all_default = true
+    current.aside.for_each { name, value =>
+        let is_default = catalogue.views.any({ entry => entry.view.kind == current.view.kind && entry.options.any({ option => option.name == name && option.follows().is_none() && option.kind.default_value() == value }) })
+        if !is_default { all_default = false }
+    }
+    if all_default { target.aside = current.aside.clone() }
+    .Some(target)
+}
+
+fn Catalogue.default_page(catalogue: Catalogue, page: PageId) -> Option<u64> { catalogue.pages.find_index({ default => default.id == page }) }
+/// The widgets that a page comes with.
+pub fn Catalogue.defaults(catalogue: Catalogue, page: PageId) -> Vec<Placement> {
+    let .Some(at) = catalogue.default_page(page) else { return [] }
+    let fitting = [catalogue.fitted(placement) for placement in catalogue.pages[at].placements]
+    compact(fitting)
+}
+/// The pages of somebody who has changed nothing.
+pub fn Catalogue.document(catalogue: Catalogue) -> PagesDocument {
+    let pages = [blank_page(default.id, catalogue.defaults(default.id)) for default in catalogue.pages]
+    if pages.is_empty() { pages.push(blank_page(PageId { text: "page-1" }, [])) }
+    let shown = pages[0].id.clone()
+    PagesDocument { pages, shown, defaults_version: DEFAULTS_VERSION }
+}
+/// Why a widget can't be drawn as it was saved.
+pub fn Catalogue.unavailable(catalogue: Catalogue, placement: Placement) -> Option<str> { if catalogue.entry(placement.view) is .Some(entry) { entry.unavailable(placement) } else { .Some(not_installed(placement.view.kind)) } }
+fn ViewEntry.unavailable(entry: ViewEntry, placement: Placement) -> Option<str> {
+    if placement.countries.group().is_some() && entry.countries_option().is_none() { return .Some(GROUP_UNAVAILABLE) }
+    if !offers(entry.times_for(placement.options), placement.time.kind()) { return .Some(UNSUPPORTED_TIME) }
+    for option in entry.options { if placement.options.get_view(option.name) is .Some(value) && !option.kind.holds(value) { return .Some(retired(option.label)) } }
+    .None
+}
+/// Whether the change chooses one thing out of a list, so that the list can close.
+fn Catalogue.is_single_choice(catalogue: Catalogue, placement: Placement, change: Change) -> bool {
+    let .Some(entry) = catalogue.entry(placement.view) else { return false }
+    let .Option(name, value) = change else { return false }
+    let .Some(option) = entry.option(name) else { return false }
+    match value {
+        .Country(tag) => tag.is_some() && option.single_country
+        .Row(key) => key.is_some() && option.kind is .Row { .. }
+        _ => false
+    }
+}
+
+/// The country a widget is about.
+@derive(Eq)
+pub enum BoundCountry { Unset, Every, Following(str), Pinned(str), Gone(str) }
+pub fn BoundCountry.tag(bound: BoundCountry) -> Option<view str> from { bound } {
+    match bound {
+        .Following(tag) => .Some(tag)
+        .Pinned(tag) => .Some(tag)
+        .Unset => .None
+        .Every => .None
+        .Gone(_) => .None
+    }
+}
+@derive(Eq)
+pub struct ResolvedCountry { pub option: str, pub bound: BoundCountry }
+priv fn following(header: settings.campaigns.Followed, player: Option<str>) -> BoundCountry {
+    match header {
+        .Country(pick) => .Following(pick.tag.clone())
+        .Gone(pick) => .Gone(pick.tag.clone())
+        .Player => if player is .Some(tag) { .Following(tag.clone()) } else { .Unset }
+    }
+}
+/// Who says which country an option names: nobody, because there is no such option at the moment, the widget itself, or the header.
+@derive(Eq)
+enum Names { Nobody, Own(BoundCountry), Header }
+fn Names.bound(names: Names, header: settings.campaigns.Followed, player: Option<str>) -> Option<BoundCountry> {
+    match names {
+        .Nobody => .None
+        .Own(bound) => .Some(bound.clone())
+        .Header => .Some(following(header, player))
+    }
+}
+/// What such an option holds then.
+fn Names.value(names: Names, header: settings.campaigns.Followed, player: Option<str>) -> Option<settings.widgets.OptionValue> {
+    let bound = names.bound(header, player)?
+    .Some(.Country(if bound.tag() is .Some(tag) { .Some(tag.to_owned()) } else { .None }))
+}
+fn Catalogue.country_names(catalogue: Catalogue, placement: Placement) -> Names { if catalogue.entry(placement.view) is .Some(entry) { entry.country_names(placement) } else { .Nobody } }
+fn ViewEntry.country_names(entry: ViewEntry, placement: Placement) -> Names {
+    let found = entry.options.find_index({ option => option.name == COUNTRY_OPTION && option.kind is .Country })
+    let .Some(at) = found else { return .Nobody }
+    if entry.options[at].when.is_some() && !entry.offered(placement.options)[at] { return .Nobody }
+    if placement.options.get_view(COUNTRY_OPTION) is .Some(value) {
+        if value is .Country(tag) && tag is .Some(own) { return .Own(.Pinned(own.clone())) }
+        if value is .NoCountry { return .Own(.Every) }
+    }
+    .Header
+}
+/// Who names the country that is picked out among the others. `options` are those of the widget with the defaults it follows.
+fn ViewEntry.follow_names(entry: ViewEntry, placement: Placement, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Names {
+    if !entry.names_followed() { return .Nobody }
+    if options.get_view(FOLLOW_OPTION) is .Some(value) {
+        if value is .Country(tag) && tag is .Some(own) { return .Own(.Pinned(own.clone())) }
+        if value is .NoCountry { return .Own(.Unset) }
+    }
+    if is_ranked(entry, placement) { .Header } else { .Own(.Unset) }
+}
+/// The country that a widget shows, unless its view has none to choose at the moment.
+pub fn Catalogue.resolve_country(catalogue: Catalogue, placement: Placement, header: settings.campaigns.Followed, player: Option<str>) -> Option<ResolvedCountry> { .Some(ResolvedCountry { option: COUNTRY_OPTION, bound: catalogue.country_names(placement).bound(header, player)? }) }
+/// What an option holds that follows the settings, or its own default.
+pub fn Catalogue.followed_default(catalogue: Catalogue, option: settings.widgets.OptionEntry) -> settings.widgets.OptionValue {
+    if option.follows() is .Some(key) && catalogue.widgets.get(key) is .Some(token) && key.value(option, token) is .Some(value) { return value }
+    option.kind.default_value()
+}
+/// Whether a widget has its own mind about an option that follows the settings.
+pub fn Catalogue.is_overridden(placement: Placement, option: settings.widgets.OptionEntry) -> bool { option.follows().is_some() && placement.options.contains(option.name) }
+/// The options with those that follow the settings filled in.
+pub fn Catalogue.resolved(catalogue: Catalogue, placement: Placement) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    if catalogue.entry(placement.view) is .Some(entry) { catalogue.resolved_in(entry, placement) } else { placement.options.clone() }
+}
+fn Catalogue.resolved_in(catalogue: Catalogue, entry: ViewEntry, placement: Placement) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let options = placement.options.clone()
+    for option in entry.options { if option.follows().is_some() && !options.contains(option.name) { options.insert(option.name.clone(), catalogue.followed_default(option)) } }
+    options
+}
+/// Whether the widget ranks countries by itself, so that the one in the header can be picked out.
+priv fn is_ranked(entry: ViewEntry, placement: Placement) -> bool {
+    if entry.countries_option() is .Some(name) && placement.options.get_view(name) is .Some(value) && value is .Countries(chosen) && !chosen.is_empty() { return false }
+    let group = placement.countries.group()
+    group.is_none() || group is .Some(.Top(_))
+}
+/// Every country and the one in the header both change with it.
+fn follows_header(country: Names, follow: Names) -> bool { country is .Header || (country is .Own(bound) && bound is .Every) || follow is .Header }
+/// Names the two countries among the options.
+fn name_countries(mut options: std.BTreeMap<str, settings.widgets.OptionValue>, country: Names, follow: Names, header: settings.campaigns.Followed, player: Option<str>) {
+    if country.value(header, player) is .Some(value) { options.insert(COUNTRY_OPTION.clone(), value) }
+    if follow.value(header, player) is .Some(value) { options.insert(FOLLOW_OPTION.clone(), value) }
+}
+/// The options as a dataset gets them: every country named.
+pub fn Catalogue.effective_options(catalogue: Catalogue, placement: Placement, header: settings.campaigns.Followed, player: Option<str>) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let .Some(entry) = catalogue.entry(placement.view) else { return placement.options.clone() }
+    let options = catalogue.resolved_in(entry, placement)
+    let follow = entry.follow_names(placement, options)
+    name_countries(mut options, entry.country_names(placement), follow, header, player)
+    options
+}
+
+pub fn Catalogue.least_rows(catalogue: Catalogue, view: ViewRef) -> u16 { if catalogue.entry(view) is .Some(entry) { std.num.max(entry.least_rows, 1) } else { NO_VIEW_ROWS } }
+/// The least height of a widget whose view is gone.
+const NO_VIEW_ROWS: u16 = 1
+/// Inside the page, and as high as the view needs at least.
+fn Catalogue.fitted(catalogue: Catalogue, placement: Placement) -> Placement {
+    let next = placement.clone()
+    next.cell.w = whole_width(next.cell.w)
+    next.cell.h = std.num.max(next.cell.h, catalogue.least_rows(placement.view))
+    next.cell.x = std.num.min(next.cell.x, Share.WHOLE.minus(next.cell.w))
+    next
+}
+
+/// What can be changed about a widget.
+@derive(Eq, game.json.Serde)
+pub enum Change {
+    View(ViewRef)
+    Option(str, settings.widgets.OptionValue)
+    Countries(Countries)
+    Time(TimeMode)
+    Title(Option<str>)
+    Zoom(u16)
+    Reads(Reads)
+    Table(settings.widgets.TableChoices)
+    Folded(Vec<str>)
+    Stack(Vec<Stacked>)
+    /// Everything but the place and the size.
+    Settings(Placement)
+    /// The option follows the settings again.
+    UseDefault(str)
+}
+pub fn Catalogue.changed(catalogue: Catalogue, placement: Placement, change: Change) -> Placement fails { settings.machine.Undone } {
+    let next = catalogue.one_change(placement, change)?
+    next.check()?
+    next
+}
+priv fn Catalogue.entry_of(catalogue: Catalogue, placement: Placement) -> u64 fails { settings.machine.Undone } { catalogue.at(placement.view) ?? fail no_widget_type(placement.view.kind) }
+
+priv fn Catalogue.with_view(catalogue: Catalogue, placement: Placement, view: ViewRef) -> Placement fails { settings.machine.Undone } {
+    let at = catalogue.at(view) ?? fail no_widget_type(view.kind)
+    let entry = catalogue.views[at]
+    let next = placement.clone()
+    next.options = std.BTreeMap.new()
+    next.aside = std.BTreeMap.new()
+    let names = std.BTreeSet.new<str>()
+    for name in placement.options.keys_cloned() { let _ = names.insert(name.clone()) }
+    for name in placement.aside.keys_cloned() { let _ = names.insert(name.clone()) }
+    for name in names.to_vec_cloned() {
+        // What the new view can show is shown, the first of the rest is put aside.
+        let held: Vec<(bool, settings.widgets.OptionValue)> = []
+        if placement.options.get_view(name) is .Some(value) { held.push((true, value.to_owned())) }
+        if placement.aside.get_view(name) is .Some(value) { held.push((false, value.to_owned())) }
+        let shown: Option<u64> = .None
+        if entry.option(name) is .Some(option) { for i in 0..held.len() { if shown.is_none() && option.kind.holds(held[i].1) { shown = .Some(i) } } }
+        for i in 0..held.len() {
+            if shown == .Some(i) { continue }
+            next.aside.insert(name.clone(), held[i].1.clone())
+            break
+        }
+        if shown is .Some(i) { next.options.insert(name.clone(), held[i].1.clone()) }
+    }
+    for option in entry.options { if option.follows().is_none() && !next.options.contains(option.name) { next.options.insert(option.name.clone(), option.kind.default_value()) } }
+    next.time = kept_time(next.time, entry.times_for(next.options))
+    next.view = view.clone()
+    next.stack = []
+    catalogue.fitted(next)
+}
+priv fn Catalogue.with_option(catalogue: Catalogue, placement: Placement, name: str, to: settings.widgets.OptionValue) -> Placement fails { settings.machine.Undone } {
+    let entry = catalogue.views[catalogue.entry_of(placement)?]
+    let .Some(option) = entry.option(name) else { fail settings.machine.refused(UNOFFERED) }
+    if !option.kind.holds(to) { fail settings.machine.refused(UNOFFERED) }
+    if placement.view.kind == "template-comparison" && name == "templates" && to is .Rows(keys) && keys.len() > value.body.TEMPLATE_COMPARISON_LIMIT {
+        let before: u64 = 0
+        if placement.options.get_view(name) is .Some(held) && held is .Rows(previous) { before = previous.len() }
+        if before < keys.len() { fail settings.machine.refused("Remove a template before adding another. You can compare up to six.") }
+    }
+    let next = placement.clone()
+    if option.follows().is_some() && to == catalogue.followed_default(option) { let _ = next.options.remove(name) } else { next.options.insert(name.clone(), to.clone()) }
+    next.time = kept_time(next.time, entry.times_for(next.options))
+    next
+}
+priv fn Catalogue.with_stack(catalogue: Catalogue, placement: Placement, stack: Vec<Stacked>) -> Placement fails { settings.machine.Undone } {
+    let next = placement.clone()
+    next.stack = []
+    if stack.is_empty() { return next }
+    for part in stack { if catalogue.at(ViewRef { kind: placement.view.kind.clone(), view: part.view.clone() }).is_none() { fail settings.machine.refused(STACK_VIEWS) } }
+    if stack[0].view != next.view.view { next = catalogue.with_view(next, ViewRef { kind: placement.view.kind.clone(), view: stack[0].view.clone() })? }
+    if stack.len() > 1 { next.stack = stack.clone() }
+    next
+}
+priv fn Catalogue.with_settings(catalogue: Catalogue, placement: Placement, wanted: Placement) -> Placement fails { settings.machine.Undone } {
+    let next = placement.clone()
+    if wanted.view != next.view { next = catalogue.with_view(next, wanted.view)? }
+    let followed: Vec<str> = []
+    if catalogue.entry(next.view) is .Some(entry) {
+        for option in entry.options { if option.follows().is_some() && !wanted.options.contains(option.name) { followed.push(option.name.clone()) } }
+    }
+    next.preset = wanted.preset.clone()
+    let changes: Vec<Change> = []
+    for item in wanted.options.entries_cloned() { changes.push(.Option(item.0.clone(), item.1.clone())) }
+    for name in followed { changes.push(.UseDefault(name.clone())) }
+    changes.push(.Countries(wanted.countries.clone()))
+    changes.push(.Time(wanted.time))
+    changes.push(.Title(wanted.title.clone()))
+    changes.push(.Zoom(wanted.zoom))
+    changes.push(.Reads(wanted.reads))
+    changes.push(.Table(wanted.table.clone()))
+    changes.push(.Folded(wanted.folded.clone()))
+    changes.push(.Stack(wanted.stack.clone()))
+    for change in changes { next = catalogue.one_change(next, change)? }
+    next.aside = wanted.aside.clone()
+    next
+}
+priv fn Catalogue.one_change(catalogue: Catalogue, placement: Placement, change: Change) -> Placement fails { settings.machine.Undone } {
+    let next = placement.clone()
+    match change {
+        .View(view) => return catalogue.with_view(placement, view)?
+        .Option(name, value) => return catalogue.with_option(placement, name, value)?
+        .Stack(stack) => return catalogue.with_stack(placement, stack)?
+        .Settings(wanted) => return catalogue.with_settings(placement, wanted)?
+        .UseDefault(name) => {
+            let entry = catalogue.views[catalogue.entry_of(placement)?]
+            if entry.option(name).is_none() { fail settings.machine.refused(UNOFFERED) }
+            let _ = next.options.remove(name)
+            next.time = kept_time(next.time, entry.times_for(next.options))
+        }
+        .Countries(countries) => next.countries = countries.clone()
+        .Time(time) => {
+            if catalogue.entry(placement.view) is .Some(entry) && !offers(entry.times_for(placement.options), time.kind()) { fail settings.machine.refused(UNSUPPORTED_TIME) }
+            next.time = time
+        }
+        .Title(title) => {
+            next.title = .None
+            if title is .Some(asked) {
+                let own = game.text.trim(asked).to_owned()
+                if !own.is_empty() && own != catalogue.built_in_title(placement) { next.title = .Some(own) }
+            }
+        }
+        .Zoom(zoom) => next.zoom = zoom
+        .Reads(reads) => next.reads = reads
+        .Table(table) => {
+            if !table.widths_fit() { fail settings.machine.refused(settings.widgets.COLUMN_WIDTH) }
+            next.table = table.clone()
+        }
+        .Folded(folded) => next.folded = folded.clone()
+    }
+    next
+}
+
+/// The names in the trail that a widget begins at.
+priv fn root_name(placement: Placement) -> Option<str> {
+    let names = ["${step[widget.core.NAME_MARK.len()..]}" for step in placement.root if step.starts_with(widget.core.NAME_MARK)]
+    if names.is_empty() { .None } else { .Some(std.text.join(names, widget.core.PATH_STEP)) }
+}
+fn Catalogue.built_in_label(catalogue: Catalogue, page: PageId) -> view str from { catalogue } {
+    let .Some(at) = catalogue.default_page(page) else { return "New Page" }
+    catalogue.pages[at].label
+}
+pub fn Catalogue.page_label(catalogue: Catalogue, page: Page) -> view str from { catalogue, page } { if page.label is .Some(label) { label } else { catalogue.built_in_label(page.id) } }
+/// A label of the user's own, if it is one.
+fn Catalogue.own_label(catalogue: Catalogue, page: PageId, label: str) -> Option<str> {
+    let own = game.text.trim(label).to_owned()
+    if own.is_empty() || own == catalogue.built_in_label(page) { .None } else { .Some(own) }
+}
+priv fn Catalogue.preset_title(catalogue: Catalogue, placement: Placement) -> Option<str> {
+    let .Some(id) = placement.preset else { return .None }
+    let .Some(preset) = catalogue.preset(id) else { return .None }
+    if preset.recorded || !preset.matches(placement) { .None } else { .Some(preset.title.clone()) }
+}
+/// What a widget is called while nobody has named it.
+pub fn Catalogue.built_in_title(catalogue: Catalogue, placement: Placement) -> str {
+    let base = catalogue.preset_title(placement) ?? (if catalogue.entry(placement.view) is .Some(entry) { entry.title.clone() } else { placement.view.kind.clone() })
+    under_root(placement, move base)
+}
+priv fn under_root(placement: Placement, move base: str) -> str {
+    if root_name(placement) is .Some(name) { "$base${widget.core.PATH_STEP}$name" } else { base }
+}
+/// A title that says more than the view does.
+/// Both titles, that of the widget and the one that says more, where the view is at hand.
+fn Catalogue.titles_in(catalogue: Catalogue, entry: ViewEntry, placement: Placement) -> (str, Option<str>) {
+    if placement.title is .Some(title) { return (title.clone(), .Some(title.clone())) }
+    let preset = catalogue.preset_title(placement)
+    let says_more = preset.is_some() || root_name(placement).is_some()
+    let title = under_root(placement, move preset ?? entry.title.clone())
+    if says_more { (title.clone(), .Some(title)) } else { (title, .None) }
+}
+pub fn Catalogue.named_title(catalogue: Catalogue, placement: Placement) -> Option<str> {
+    if placement.title is .Some(title) { return .Some(title.clone()) }
+    if root_name(placement).is_some() || catalogue.preset_title(placement).is_some() { .Some(catalogue.built_in_title(placement)) } else { .None }
+}
+pub fn Catalogue.title(catalogue: Catalogue, placement: Placement) -> str { placement.title.clone() ?? catalogue.built_in_title(placement) }
+
+/// A widget that has its own mind about a default of the settings. `option` is the one, unless it is the table.
+@derive(Eq)
+pub struct Overriding { pub page: PageId, pub layout: LayoutId, pub placement: PlacementId, pub option: Option<str> }
+fn Catalogue.overriding_in(catalogue: Catalogue, placements: [Placement], page: PageId, layout: LayoutId, key: settings.widgets.Key, mut out: Vec<Overriding>) {
+    for placement in placements {
+        let own: Option<str> = .None
+        if catalogue.entry(placement.view) is .Some(entry) {
+            for option in entry.options { if own.is_none() && option.follows() == .Some(key) && placement.options.contains(option.name) { own = .Some(option.name.clone()) } }
+        }
+        if own.is_some() || settings.widgets.table_overrides(key, placement.table) { out.push(Overriding { page: page.clone(), layout, placement: placement.id, option: own }) }
+    }
+}
+pub fn Catalogue.overriding(catalogue: Catalogue, document: PagesDocument, key: settings.widgets.Key) -> Vec<Overriding> {
+    let out: Vec<Overriding> = []
+    for page in document.pages { for layout in page.layouts { catalogue.overriding_in(layout.placements, page.id, layout.id, key, mut out) } }
+    out
+}
+/// The same widgets without a mind of their own about a default.
+fn Catalogue.drop_overrides(catalogue: Catalogue, mut placements: Vec<Placement>, key: settings.widgets.Key) {
+    for placement in mut placements {
+        if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { if option.follows() == .Some(key) { let _ = placement.options.remove(option.name) } } }
+        settings.widgets.drop_from_table(key, mut placement.table)
+    }
+}
