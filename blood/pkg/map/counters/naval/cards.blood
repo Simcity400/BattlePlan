@@ -677,13 +677,17 @@ pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads
     for own in registers { for id in own.1 { handles.push(id) } }
     missions.gather(given.frame, handles)?
     missions.begin_ways(given, mut ways)?
-    let still = card_still(given)?
+    // Only strike forces have to pass straits.
+    if !missions.facts.forces.any({ own => own.mission == STRIKERS }) { return missions.add_up(given, area, registers, .Err(record.Invalid { why: "no strike force works here" }), mut ways)? }
     let content_ = move_content(given.world) catch { refused => fail withheld_rows(refused) }
-    // `Moves` keeps what it is given, so it gets one of its own.
+    // `Moves` keeps what it is given, so it gets one of its own. The hour is read once for all strike forces.
     let scripts = script.triggers.Given { battle: .None, ..given.scripts }
-    // Only strike forces have to pass straits. The hour is read once for all of them.
-    let has_strikers = missions.facts.forces.any({ own => own.mission == STRIKERS })
-    let moves: Result<map.reads.moves.Moves, record.Invalid> = if has_strikers { try map.reads.moves.Moves.read(given.frame, given.links, scripts, content_) } else { .Err(record.Invalid { why: "no strike force works here" }) }
+    let moves = try map.reads.moves.Moves.read(given.frame, given.links, scripts, content_)
+    missions.add_up(given, area, registers, moves, mut ways)?
+}
+/// What the registered forces give together: `registers` has those of our country first, then those of each enemy.
+priv fn CardMissions.add_up(mut missions: CardMissions, given: CardGiven, area: u32, registers: Vec<(u32, Vec<u64>)>, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } {
+    let still = card_still(given)?
     let (patrol, friends, raiding, strikes): (i64, i64, i64, i64) = (0, 0, 0, 0)
     for at in 0..registers.len() { for id in registers[at].1 {
         let place = missions.facts.place(id)?
