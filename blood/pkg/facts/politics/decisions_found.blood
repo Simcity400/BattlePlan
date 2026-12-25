@@ -101,9 +101,9 @@ const UNSUPPORTED: str = "The decision's native lifecycle state is unsupported"
 pub const STATE_UNREAD: str = "Not known: the event feed of these hours could not be read"
 const OPENED_BEFORE: str = "The occurrence opened before its first recorded event"
 
-/// How a decision stood after something happened to it. `unread`: the state that the event itself names, where the feed's history would say
-/// how it is meant and something damaged hides that. `state` says then that nothing was recorded.
-priv struct Stood { state: game.model.decisions.Lifecycle, unread: Option<i32> }
+/// How a decision stood after something happened to it. `or_else`: what else that can have been, where the feed's history would tell and something
+/// damaged hides it; `state` says then that nothing was recorded. `.NotApplicable` among them: it still stood as it had before.
+priv struct Stood { state: game.model.decisions.Lifecycle, or_else: Vec<game.model.decisions.Lifecycle> }
 /// A decision to which something may still happen. `unread`: 1 it began before the recorder saw it, 2 the hours since are dark, for `why`.
 /// `is_unclear`: `status` might be another one if everything could be read.
 priv struct Running {
@@ -271,7 +271,7 @@ priv fn DecisionSweep.take(mut sweep: DecisionSweep, tables: facts.kit.Tables, e
         own
     }
     let state = lifecycle_of(tables, edge, pack)
-    sweep.apply(place, edge, Stood { state, unread: if is_hidden && edge.actor.1 is .Some(_) { edge.lifecycle } else { .None } })
+    sweep.apply(place, edge, Stood { state, or_else: if is_hidden && edge.actor.1 is .Some(_) { meanings(edge.lifecycle) } else { [] } })
 }
 priv fn DecisionSweep.begin(mut sweep: DecisionSweep, tables: facts.kit.Tables, edge: DecisionEdge) -> u32 {
     let events: view facts.kit.TableAt = tables.at(facts.kit.FEED_EVENTS)
@@ -377,12 +377,44 @@ priv const REFUSED: u8 = 14
 priv fn end_of(kind: i64) -> Option<game.model.decisions.EndKind> {
     if kind == COMPLETED { .Some(.Completed) } else if kind == CANCELLED { .Some(.Cancelled) } else if kind == TIMED_OUT { .Some(.TimedOut) } else if kind == REMOVED { .Some(.Removed) } else { .None }
 }
-/// What the state that an event names can mean: it is one of the missions that run for a time, or one of those aimed at somebody.
-priv fn meanings(state: i32) -> [game.model.decisions.Lifecycle; 2] { [meaning(game.model.decisions.TIMED, state), meaning(game.model.decisions.TARGETED, state)] }
+/// What an event can have changed when only the event itself can be read: nothing, if it belongs to no mission, or the state that it names, which is
+/// one of the missions that run for a time or one of those aimed at somebody.
+priv fn meanings(named: Option<i32>) -> Vec<game.model.decisions.Lifecycle> {
+    let all: Vec<game.model.decisions.Lifecycle> = [.NotApplicable { reason: game.model.decisions.DECISION_NO_MISSION_LIFECYCLE }]
+    if named is .Some(state) { for list in [game.model.decisions.TIMED, game.model.decisions.TARGETED] { all.push(meaning(list, state)) } }
+    all
+}
 priv fn meaning(list: u8, state: i32) -> game.model.decisions.Lifecycle {
     game.model.decisions.resolve_lifecycle_change(game.model.decisions.LifecycleEvidence {
         container: .Some(list), valid_operation: true, expects_lifecycle: true, event_instance: .None, script_instance: .Some(0), event_lifecycle: .Some(state), script_lifecycle: .Some(state), observed_hour: 0
     })
+}
+/// The last state that something said of it, and before that, if there is one, that of its end. The first is what counts; the others are what else
+/// it can have been.
+priv fn Running.may_stand(running: Running) -> Vec<game.model.decisions.Lifecycle> {
+    let all: Vec<game.model.decisions.Lifecycle> = []
+    let is_open = true
+    if running.end_lifecycle is .Some(end) {
+        all.push(end.state.clone())
+        is_open = false
+        for one in end.or_else { if one.is_applicable() { all.push(one.clone()) } else { is_open = true } }
+    }
+    if is_open && running.latest_lifecycle is .Some(latest) {
+        all.push(latest.state.clone())
+        for one in latest.or_else { all.push(one.clone()) }
+    }
+    all
+}
+/// What stands after an event that may have changed nothing: also everything that stood before it.
+priv fn Stood.after(move stood: Stood, before: Option<Stood>) -> Stood {
+    let Stood { state, or_else } = move stood
+    let may_rest = or_else.any({ one => !one.is_applicable() })
+    let all: Vec<game.model.decisions.Lifecycle> = [one.clone() for one in or_else if one.is_applicable()]
+    if may_rest && before is .Some(own) {
+        for one in own.or_else { if !all.contains(one) { all.push(one.clone()) } }
+        if !all.contains(own.state) { all.push(own.state.clone()) }
+    }
+    Stood { state, or_else: all }
 }
 priv fn Running.status_with(running: Running, state: Option<game.model.decisions.Lifecycle>) -> game.model.decisions.CardStatus {
     game.model.decisions.resolve_card_status(running.end, running.has_timer, running.has_active_edge, running.has_selected_edge, state)
@@ -409,12 +441,11 @@ priv fn DecisionSweep.apply(mut sweep: DecisionSweep, place: u32, edge: Decision
         sweep.running[at].timer = .Some(days)
         sweep.running[at].timer_from = edge.hour
     }
-    if told is .Some(_) { sweep.running[at].latest_lifecycle = told.clone() }
-    let now: Option<Stood> = if sweep.running[at].is_mismatched { .Some(Stood { state: .NotRecorded { reason: game.model.decisions.DECISION_INSTANCE_MISMATCH }, unread: .None }) } else if sweep.running[at].end_lifecycle is .Some(own) { .Some(own.clone()) } else { sweep.running[at].latest_lifecycle.clone() }
-    let (state, unread): (Option<game.model.decisions.Lifecycle>, Option<i32>) = if now is .Some(own) { (.Some(own.state.clone()), own.unread) } else { (.None, .None) }
-    let status = sweep.running[at].status_with(state)
+    if told is .Some(own) { sweep.running[at].latest_lifecycle = .Some(own.clone().after(sweep.running[at].latest_lifecycle)) }
+    let states: Vec<game.model.decisions.Lifecycle> = if sweep.running[at].is_mismatched { [.NotRecorded { reason: game.model.decisions.DECISION_INSTANCE_MISMATCH }] } else { sweep.running[at].may_stand() }
+    let status = sweep.running[at].status_with(if states.is_empty() { .None } else { .Some(states[0].clone()) })
     let is_unclear = false
-    if unread is .Some(named) { for one in meanings(named) { if sweep.running[at].status_with(.Some(one.clone())) != status { is_unclear = true } } }
+    for one in states { if sweep.running[at].status_with(.Some(one.clone())) != status { is_unclear = true } }
     sweep.running[at].status = .Some(status)
     sweep.running[at].is_unclear = is_unclear
     let reading = game.model.decisions.CostReading { chargeable: edge.kind == SELECTED || edge.kind == TIMEOUT_EFFECT, partial_read: sweep.partial_reads.contains(edge.read), political: edge.political, command: edge.command }
@@ -429,8 +460,7 @@ priv fn DecisionSweep.apply(mut sweep: DecisionSweep, place: u32, edge: Decision
 /// The same as `step_status`, unless what cannot be read could say something else.
 priv fn DecisionSweep.step_said(mut sweep: DecisionSweep, stood: Stood, word: str) -> FoundText {
     let said = sweep.step_status(stood.state, word)
-    let .Some(named) = stood.unread else { return said }
-    for one in meanings(named) { if sweep.step_status(one, word) != said { return sweep.unknown(STATE_UNREAD) } }
+    for one in stood.or_else { if sweep.step_status(one, word) != said { return sweep.unknown(STATE_UNREAD) } }
     said
 }
 /// What a step says of the decision: its state, or, where that says nothing, the step itself.

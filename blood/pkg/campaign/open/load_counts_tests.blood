@@ -1,0 +1,273 @@
+/// The rules by which the ten other counts go on over a load without a break (`load_hour.blood`; those of spending stand in
+/// `load_hour_tests.blood`), one by one, on a made-up load in which nothing is missing but for one thing. In the Rust app they are the functions
+/// `.._matches` and `Readings::verified` of `recorder-forms/src/rewind.rs`.
+namespace campaign.open
+
+/// The hour of the save. The first run goes from four hours before it to three hours after.
+priv const SAVE: i32 = 1_130
+/// When the game's factories were read last before the save.
+priv const FACTORIES: i64 = 1_120
+/// A cell for which the game had no value.
+priv const NONE: i64 = std.i64.MIN
+/// One dataset of each count, with the letter by which the test calls it.
+priv const ASKED: [(str, str); 10] = [
+    ("A", "air.losses"), ("B", "air.bombing"), ("P", "production.spending"), ("L", "production.lines"), ("R", "naval.refit-history"), ("M", "production.spending-months")
+    ("C", "production.construction"), ("E", "production.losses"), ("N", "naval.losses"), ("F", "land.leader-career")
+]
+
+/// A row in three hours: before that of the save, in it as the first run has it, and in it as the new run has it. A cell that is not named is 0,
+/// empty or without a value.
+priv struct MadeRow { key: record.file.Key, there: [bool; 3], cells: Vec<(str, [i64; 3])> }
+priv struct MadeTable { table: facts.kit.Table, rows: Vec<MadeRow>, hidden: [bool; 3] }
+/// `losses`: hour, amount, family and cause of each loss in the air in the hour of the save. `hears`: the new run says that its logs are whole.
+priv struct MadeLoad { tables: Vec<MadeTable>, losses: Vec<[i64; 4]>, is_bombed: bool, hears: bool }
+/// What is another one than in a load after which nothing is missing. Rows by their place in the made-up table.
+priv enum Change { Cell(facts.kit.Table, u64, str, [i64; 3]), There(facts.kit.Table, u64, [bool; 3]), Hidden(facts.kit.Table, u64), Losses(Vec<[i64; 4]>), Bombed, Hears }
+
+priv fn lasting(low: u64, cells: Vec<(str, [i64; 3])>) -> MadeRow { MadeRow { key: record.file.Key { high: 0, low }, there: [true, true, true], cells: cells.clone() } }
+/// One that the new run does not have, because it begins to count.
+priv fn dropped(low: u64, cells: Vec<(str, [i64; 3])>) -> MadeRow { MadeRow { there: [true, true, false], ..lasting(low, cells) } }
+/// One that is nowhere until a change puts it there.
+priv fn nowhere(low: u64) -> MadeRow { MadeRow { there: [false, false, false], ..lasting(low, []) } }
+priv fn made(table: facts.kit.Table, rows: Vec<MadeRow>) -> MadeTable { MadeTable { table: table.clone(), rows: rows.clone(), hidden: [false, false, false] } }
+/// The key of a naval loss: whose slot, which country, and what kind.
+priv fn sunk_key(slot: u64, country: u64, kind: u64) -> record.file.Key { record.file.Key { high: slot >> 16, low: ((slot & 0xffff) << 48) | (country << 16) | kind } }
+
+priv fn unbroken() -> MadeLoad {
+    let hour = SAVE.to_i64()
+    let (began, run_row) = ([900i64, 900, hour], WHOLE_RUN << 32)
+    let heard: Vec<(str, [i64; 3])> = [("observation_since", began)]
+    let counted: Vec<(str, [i64; 3])> = [("total", [3, 3, 0]), ("counted_from", began), ("known", [1, 1, 1])]
+    MadeLoad {
+        tables: [
+            made(facts.kit.CLOCK, [lasting(0, [("hour", [hour - 1, hour, hour]), ("debug_current_ref_id", [10, 20, 30]), ("production_sample", [FACTORIES, FACTORIES, hour]), ("construction_sample", [FACTORIES, FACTORIES, hour])])])
+            // When the values were read is no value: the hour before the save may have another one.
+            made(facts.kit.PRODUCED_VALUES, [lasting(run_row, [("since", began), ("as_of", [FACTORIES - 1, FACTORIES, hour])]), dropped(5 << 32, [("units", [7, 7, 0])])])
+            made(facts.kit.PRODUCTION_COVERAGE, [lasting(WHOLE_RUN << 8, heard.clone()), lasting((WHOLE_RUN << 8) | 1, heard)])
+            made(facts.kit.PRODUCTION_TOTALS, [lasting(9, [("units", [40, 40, 0]), ("spent", [3, 3, 0])])])
+            made(facts.kit.PRODUCTION_LINE_OUTPUT, [lasting(11, [("since_hour", began), ("units", [4, 4, 0]), ("exact", [1, 1, 1]), ("spent_raw", [8, 8, 0])])])
+            made(facts.kit.ROCKET_PRODUCTION_OUTPUT, [lasting(12, [("since_hour", began), ("units", [1, 1, 0]), ("spent_raw", [6, 6, 0]), ("exact", [1, 1, 1]), ("units_exact", [1, 1, 1])])])
+            made(facts.kit.PRODUCTION_LINES, [lasting(11, [("variant", [1, 2, 2])])])
+            made(facts.kit.PRODUCTION_LINE_CONVERSIONS, [lasting(13, [("state", [6, 6, 0])])])
+            made(facts.kit.NAVAL_REFIT_PROGRESS, [lasting(14, [("progress_raw", [1, 2, 2])])])
+            made(facts.kit.NAVAL_REFIT_SHIPS, [lasting(15, [("line", [1, 2, 2])])])
+            made(facts.kit.DOCKYARD_REPAIR_RATES, [lasting(16, [("rate", [1, 2, 2])])])
+            made(facts.kit.CONSTRUCTION_LINE_OUTPUT, [lasting(17, [("since_hour", began), ("exact", [1, 1, 1]), ("construction_raw", [9, 9, 0]), ("repair_raw", [2, 2, 0])])])
+            made(facts.kit.CONSTRUCTION_SPEND, [lasting(18, [("total", [9, 9, 0]), ("unknown", [1, 1, 0])])])
+            made(facts.kit.NAVAL_LOSS_TOTALS, [
+                MadeRow { key: sunk_key(WHOLE_RUN, WHOLE_RUN, 0), ..lasting(0, counted.clone()) }, MadeRow { key: sunk_key(WHOLE_RUN, WHOLE_RUN, 1), ..lasting(0, counted) }
+                MadeRow { key: sunk_key(5, 7, 0), ..dropped(0, [("total", [3, 3, 1])]) }
+            ])
+            made(facts.kit.SUNK_SHIPS, [lasting(19, [("entries", [1, 2, 2])])])
+            made(facts.kit.SUNK_CONVOYS, [lasting(20, [("ordinal", [1, 2, 2])])])
+            made(facts.kit.EQUIPMENT_LOSS_COVERAGE, [lasting((WHOLE_RUN << 32) | WHOLE_RUN, [("drain", [0, 0, 1]), ("drain_state", [0, 0, 1])])])
+            made(facts.kit.EQUIPMENT_LOSS_TOTALS, [lasting(21, [("total", [5, 5, 0])])])
+            made(facts.kit.EQUIPMENT_DESTRUCTION, [nowhere(22)])
+            made(facts.kit.SHIP_LOSSES, [nowhere(23)])
+            made(facts.kit.LEND_LEASE_EQUIPMENT, [lasting(24, [("amount_raw", [1, 2, 2])])])
+            made(facts.kit.LEADER_BATTLE_TOTALS, [dropped(25, [("fought", [4, 4, 0])])])
+            made(facts.kit.LAND_COMBAT_DETAILS, [lasting(26, [("province", [1, 2, 2])])])
+            made(facts.kit.NAVAL_COMBAT_DETAILS, [lasting(27, [("day", [1, 2, 2])])])
+            made(facts.kit.BOMBING_TOTALS, [dropped(28, [("dealt", [4, 4, 0])])])
+            // What the losses of the hour add to the totals is told by the history too, so the totals may move.
+            made(facts.kit.AIR_LOSS_TOTALS, [dropped(29, [("dealt_known", [4, 5, 0])])])
+            // Country 3 over region 300 on day 2.
+            made(facts.kit.AIR_NAVAL_PATROL_HISTORIES, [MadeRow { key: record.file.Key { high: (3 << 8) | (300 >> 24), low: (300u64 << 40) | 2 }, ..lasting(0, [("our_fighters_lost_raw", [10, 17, 17]), ("scenario_channels", [10, 17, 17]), ("menu", [10, 17, 17])]) }])
+        ]
+        losses: [[hour, 5, 0, 3], [hour, 2, 0, 3], [hour, 7, 8, 2]], is_bombed: false, hears: false
+    }
+}
+priv fn MadeLoad.with(mut load: MadeLoad, change: Change) {
+    match change {
+        .Cell(table, row, name, numbers) => {
+            let at = load.place(table)
+            let cells: Vec<(str, [i64; 3])> = [cell.clone() for cell in load.tables[at].rows[row].cells if cell.0 != name]
+            cells.push((name.clone(), numbers))
+            load.tables[at].rows[row].cells = move cells
+        }
+        .There(table, row, there) => { let at = load.place(table); load.tables[at].rows[row].there = there }
+        .Hidden(table, when) => { let at = load.place(table); load.tables[at].hidden[when] = true }
+        .Losses(losses) => load.losses = losses.clone()
+        .Bombed => load.is_bombed = true
+        .Hears => load.hears = true
+    }
+}
+priv fn MadeLoad.place(load: MadeLoad, table: facts.kit.Table) -> u64 {
+    let place = load.tables.find_index({ held => held.table.id == table.id }) ?? load.tables.len()
+    assert place < load.tables.len()
+    place
+}
+
+/// The bytes of a cell. A list of channels holds the number only where the losses of `unbroken` belong: family 0 is the first channel of the menu
+/// and family 8 its eighth, because channel 3 stands apart; cause 2 of family 8, channel 10, is the first of the scenario's.
+priv fn bytes_of(table: facts.kit.Table, name: str, number: i64) -> Vec<u8> {
+    if name == "drain" { return if number == 0 { [] } else { std.bytes.of_str("equipment destruction first/branch interval is partial") } }
+    let out = std.bytes.Bytes.new()
+    if table.id == facts.kit.AIR_NAVAL_PATROL_HISTORIES.id && name == "menu" {
+        let channels: [i64; 80] = [0; 80]
+        channels[0] = number
+        channels[7] = number
+        let told: Option<[i64; 80]> = .Some(channels)
+        record.rows.Value.put(told, mut out) catch { _ => assert false }
+    } else if table.id == facts.kit.AIR_NAVAL_PATROL_HISTORIES.id && name == "scenario_channels" {
+        let channels: [i64; 7] = [0; 7]
+        channels[0] = number
+        let told: Option<[i64; 7]> = .Some(channels)
+        record.rows.Value.put(told, mut out) catch { _ => assert false }
+    } else { return [number.to_u8()] }
+    out.view_of().to_vec()
+}
+priv fn name_of(table: facts.kit.Table, field: facts.kit.Field, cells: [(str, [i64; 3])]) -> Option<u64> { cells.find_index({ cell => table.field(cell.0) == field }) }
+
+priv fn write_load(path: str, load: MadeLoad) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let logs = [facts.kit.AIR_LOSS_EVENTS, facts.kit.BUILDING_BOMBING_DAMAGE]
+    for (run, first, last) in [(0u32, SAVE - 4, SAVE + 3), (1, SAVE, SAVE + 2)] {
+        let is_new = run == 1
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if is_new {
+            start.join = .Some(record.file.Parent { run: 0, hour: SAVE, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(SAVE)
+        }
+        let at = writer.begin_run(run, start)?
+        let (late, dark) = (writer.runs[at].words.number("event ledger first/branch/recovery interval is partial"), writer.runs[at].words.number("not read"))
+        for held in load.tables { let _ = declared(mut writer, at, held.table, held.table.every_field())? }
+        for log in logs {
+            let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Value(field.column), field.kind(), 0) for field in log.every_field()]
+            let _ = writer.declare(at, record.write.table_of(.Recorded(log.id), .Log, columns))?
+        }
+        for hour in first..last + 1 {
+            let when: u64 = if is_new { 2 } else if hour < SAVE { 0 } else { 1 }
+            for table in 0..load.tables.len() {
+                let held: view MadeTable = load.tables[table]
+                writer.runs[at].states[table].stand(if held.hidden[when] { .Unavailable { reason: dark } } else { .Complete })
+                for made in held.rows {
+                    if !made.there[when] {
+                        if writer.runs[at].states[table].row_of(made.key)? is .Some(gone) && writer.runs[at].states[table].is_alive(gone) { writer.runs[at].states[table].died(gone)? }
+                        continue
+                    }
+                    let row = writer.runs[at].states[table].born(made.key)?
+                    for field in held.table.every_field() {
+                        let number: i64 = if name_of(held.table, field, made.cells) is .Some(own) { made.cells[own].1[when] } else if field.letter == 'o' { NONE } else { 0 }
+                        if field.is_number() {
+                            writer.runs[at].states[table].set(row, field.column, if number == NONE { .Missing(record.file.NO_REASON.to_u32()) } else { .Number(number) })?
+                        } else {
+                            let name: str = if name_of(held.table, field, made.cells) is .Some(own) { made.cells[own].0.clone() } else { "" }
+                            let bytes = bytes_of(held.table, name, number)
+                            writer.runs[at].states[table].set(row, field.column, .Bytes(bytes))?
+                        }
+                    }
+                }
+            }
+            for log in 0..logs.len() { writer.runs[at].logs[log].stand(if is_new && !load.hears { .Unavailable { reason: late } } else { .Complete }) }
+            if !is_new && hour == SAVE {
+                let ordinal: u64 = 0
+                for loss in load.losses {
+                    // Hour, country, region, cause, family, by whom, how many, against whom, day.
+                    let cells: Vec<record.write.Cell> = [.Number(loss[0]), .Number(3), .Number(300), .Number(loss[3]), .Number(loss[2]), .Number(0), .Number(loss[1]), .Missing(record.file.NO_REASON.to_u32()), .Number(2)]
+                    let _ = writer.runs[at].logs[0].born(hour, record.file.Key { high: 0, low: ordinal }, cells)?
+                    ordinal += 1
+                }
+            }
+            // What was bombed in any other hour does not matter.
+            if !is_new && (hour == SAVE - 1 || (hour == SAVE && load.is_bombed)) {
+                let cells: Vec<record.write.Cell> = [.Number(1) for _ in facts.kit.BUILDING_BOMBING_DAMAGE.every_field()]
+                let _ = writer.runs[at].logs[1].born(hour, record.file.Key { high: 0, low: hour.to_u64() }, cells)?
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+/// The letters of the counts that do not go on over a load.
+priv fn doubted(path: str, load: MadeLoad) -> str needs { record.write.Writing } fails { NotOpened } {
+    let written = try write_load(path, load)
+    if written is .Err(why) { return "not written: ${why.text()}" }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail NotOpened.File(why) }
+    let opened = Campaign.of(move on, mut unpacker)?
+    defer opened.close()
+    let .Some(line) = opened.lines.find_index({ held => held.stretches.len() == 2 }) else { return "no load" }
+    let .Some(join) = join_into(opened.lines[line], 1) else { return "no join" }
+    if join.hour != SAVE || join.rereads { return "another join" }
+    let letters: str = ""
+    for (letter, dataset) in ASKED { if !opened.goes_on(dataset, join) { letters.push(letter) } }
+    letters
+}
+
+priv fn cell(table: facts.kit.Table, row: u64, name: str, numbers: [i64; 3]) -> Change { .Cell(table.clone(), row, name.clone(), numbers) }
+priv fn there(table: facts.kit.Table, row: u64, is_there: [bool; 3]) -> Change { .There(table.clone(), row, is_there) }
+priv fn hides(table: facts.kit.Table, when: u64) -> Change { .Hidden(table.clone(), when) }
+/// What rests on the output of factories, and on the ships lost.
+priv const MADE_COUNTS: str = "PLRME"
+priv const SUNK_COUNTS: str = "EN"
+
+/// Everything that a rule of the Rust app asks, with the counts that it stops.
+priv fn changes() -> Vec<(Change, str)> {
+    let hour = SAVE.to_i64()
+    let (values, heard, totals, output, rockets) = (facts.kit.PRODUCED_VALUES, facts.kit.PRODUCTION_COVERAGE, facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    let (built, spend, sunk, lost, clock) = (facts.kit.CONSTRUCTION_LINE_OUTPUT, facts.kit.CONSTRUCTION_SPEND, facts.kit.NAVAL_LOSS_TOTALS, facts.kit.EQUIPMENT_LOSS_COVERAGE, facts.kit.CLOCK)
+    let all: Vec<(Change, str)> = [
+        // Read in the hour of the save itself: then the clock is not asked.
+        (cell(values, 0, "as_of", [hour - 1, hour, hour]), ""), (cell(values, 0, "as_of", [0, FACTORIES - 1, hour]), MADE_COUNTS), (cell(values, 0, "as_of", [0, hour + 1, hour]), MADE_COUNTS), (cell(values, 0, "as_of", [0, NONE, hour]), MADE_COUNTS)
+        (cell(values, 0, "as_of", [0, FACTORIES, hour - 1]), MADE_COUNTS), (cell(values, 0, "since", [900, 900, hour - 1]), MADE_COUNTS), (cell(values, 1, "units", [7, 8, 0]), MADE_COUNTS), (there(values, 1, [false, true, false]), MADE_COUNTS)
+        (cell(clock, 0, "hour", [hour - 1, hour + 9, hour]), "PLRMCE"), (cell(clock, 0, "hour", [hour - 1, hour, hour + 9]), "PLRMCE"), (cell(clock, 0, "hour", [hour, hour, hour]), "C")
+        (cell(clock, 0, "production_sample", [0, FACTORIES - 1, hour]), MADE_COUNTS), (cell(clock, 0, "production_sample", [0, FACTORIES, hour - 1]), MADE_COUNTS), (cell(clock, 0, "production_sample", [0, FACTORIES, NONE]), MADE_COUNTS)
+        (cell(output, 0, "units", [3, 4, 0]), MADE_COUNTS), (cell(heard, 0, "spending_reason", [1, 2, 0]), MADE_COUNTS), (cell(totals, 0, "units", [39, 40, 0]), MADE_COUNTS), (cell(rockets, 0, "ticks", [1, 2, 0]), MADE_COUNTS)
+        (cell(heard, 0, "observation_since", [FACTORIES + 1, FACTORIES + 1, hour]), MADE_COUNTS), (cell(heard, 0, "observation_since", [FACTORIES, FACTORIES, hour]), ""), (cell(heard, 0, "observation_since", [900, 900, hour - 1]), MADE_COUNTS)
+        (cell(heard, 1, "observation_since", [900, 900, NONE]), MADE_COUNTS), (cell(heard, 1, "observation_since", [NONE, NONE, hour]), MADE_COUNTS), (there(heard, 1, [false, false, false]), MADE_COUNTS)
+        (cell(heard, 0, "units_unknown_from", [5, 5, NONE]), MADE_COUNTS), (cell(heard, 1, "units_unknown_from", [NONE, NONE, 5]), MADE_COUNTS), (cell(heard, 1, "spending_unknown_from", [5, 5, NONE]), MADE_COUNTS), (cell(heard, 0, "spending_unknown_from", [NONE, NONE, 5]), MADE_COUNTS)
+        (cell(output, 0, "since_hour", [900, 900, hour - 1]), MADE_COUNTS), (cell(output, 0, "units", [4, 4, 1]), MADE_COUNTS), (cell(output, 0, "exact", [1, 1, 0]), MADE_COUNTS), (cell(output, 0, "spent_raw", [8, 8, 1]), MADE_COUNTS), (cell(output, 0, "spent_raw", [8, 8, NONE]), MADE_COUNTS)
+        (cell(totals, 0, "units", [40, 40, 1]), MADE_COUNTS), (cell(totals, 0, "spent", [3, 3, 1]), MADE_COUNTS)
+        (cell(rockets, 0, "since_hour", [900, 900, hour - 1]), MADE_COUNTS), (cell(rockets, 0, "units", [1, 1, 1]), MADE_COUNTS), (cell(rockets, 0, "spent_raw", [6, 6, 1]), MADE_COUNTS), (cell(rockets, 0, "exact", [1, 1, 0]), MADE_COUNTS), (cell(rockets, 0, "units_exact", [1, 1, 0]), MADE_COUNTS)
+        (hides(values, 0), MADE_COUNTS), (hides(heard, 1), MADE_COUNTS), (hides(totals, 2), MADE_COUNTS), (hides(output, 2), MADE_COUNTS), (hides(rockets, 0), MADE_COUNTS)
+        (cell(facts.kit.PRODUCTION_LINE_CONVERSIONS, 0, "state", [5, 6, 0]), "LR"), (cell(facts.kit.PRODUCTION_LINES, 0, "variant", [1, 2, 3]), "LR"), (there(facts.kit.PRODUCTION_LINES, 0, [true, true, false]), "LR")
+        (cell(facts.kit.NAVAL_REFIT_PROGRESS, 0, "progress_raw", [1, 2, 3]), "R"), (cell(facts.kit.NAVAL_REFIT_SHIPS, 0, "line", [1, 2, 3]), "R"), (cell(facts.kit.DOCKYARD_REPAIR_RATES, 0, "rate", [1, 2, 3]), "M")
+        (cell(clock, 0, "construction_sample", [hour - 1, hour, hour]), ""), (cell(clock, 0, "construction_sample", [FACTORIES - 1, FACTORIES, hour]), "C"), (cell(clock, 0, "construction_sample", [FACTORIES, FACTORIES, hour - 1]), "C")
+        (cell(clock, 0, "construction_sample", [hour + 1, hour + 1, hour]), "C"), (cell(clock, 0, "construction_sample", [FACTORIES, NONE, hour]), "C")
+        (cell(built, 0, "repair_raw", [1, 2, 0]), "C"), (cell(spend, 0, "total", [8, 9, 0]), "C"), (cell(built, 0, "since_hour", [900, 900, hour - 1]), "C"), (cell(built, 0, "exact", [1, 1, 0]), "C")
+        (cell(spend, 0, "total", [9, 9, 1]), "C"), (cell(spend, 0, "unknown", [1, 1, 1]), "C"), (hides(spend, 1), "C"), (hides(built, 2), "C")
+        (cell(sunk, 0, "total", [2, 3, 0]), SUNK_COUNTS), (cell(facts.kit.SUNK_SHIPS, 0, "entries", [1, 2, 3]), SUNK_COUNTS), (cell(facts.kit.SUNK_CONVOYS, 0, "ordinal", [1, 2, 3]), SUNK_COUNTS)
+        (cell(sunk, 0, "counted_from", [hour + 1, hour + 1, hour]), SUNK_COUNTS), (cell(sunk, 0, "counted_from", [hour, hour, hour]), ""), (cell(sunk, 1, "counted_from", [900, 900, hour - 1]), SUNK_COUNTS), (cell(sunk, 1, "known", [0, 0, 1]), SUNK_COUNTS)
+        (cell(sunk, 0, "known", [1, 1, 0]), SUNK_COUNTS), (cell(sunk, 0, "lost_from", [5, 5, NONE]), SUNK_COUNTS), (cell(sunk, 1, "lost_from", [NONE, NONE, 5]), SUNK_COUNTS), (there(sunk, 1, [false, false, true]), SUNK_COUNTS), (there(sunk, 2, [true, true, true]), SUNK_COUNTS)
+        (hides(sunk, 2), SUNK_COUNTS), (hides(facts.kit.SUNK_SHIPS, 1), SUNK_COUNTS)
+        (cell(lost, 0, "drain_state", [0, 1, 1]), "E"), (cell(lost, 0, "drain_state", [0, 0, 0]), "E"), (cell(lost, 0, "drain", [0, 1, 1]), "E"), (cell(lost, 0, "drain", [0, 0, 0]), "E"), (cell(lost, 0, "withheld_from", [NONE, 5, NONE]), "E"), (cell(lost, 0, "withheld_from", [NONE, NONE, 5]), "E")
+        (there(facts.kit.EQUIPMENT_DESTRUCTION, 0, [false, true, false]), "E"), (there(facts.kit.SHIP_LOSSES, 0, [false, true, false]), "E"), (there(facts.kit.SHIP_LOSSES, 0, [true, false, true]), "")
+        (cell(facts.kit.EQUIPMENT_LOSS_TOTALS, 0, "total", [4, 5, 0]), "E"), (cell(facts.kit.LEND_LEASE_EQUIPMENT, 0, "amount_raw", [1, 2, 3]), "E"), (hides(facts.kit.EQUIPMENT_LOSS_TOTALS, 2), "E")
+        (cell(facts.kit.LEADER_BATTLE_TOTALS, 0, "fought", [3, 4, 0]), "F"), (there(facts.kit.LEADER_BATTLE_TOTALS, 0, [true, true, true]), "F"), (cell(facts.kit.LAND_COMBAT_DETAILS, 0, "province", [1, 2, 3]), "F"), (cell(facts.kit.NAVAL_COMBAT_DETAILS, 0, "day", [1, 2, 3]), "F")
+        (cell(facts.kit.BOMBING_TOTALS, 0, "dealt", [3, 4, 0]), "B"), (there(facts.kit.BOMBING_TOTALS, 0, [true, true, true]), "B"), (.Bombed, "B"), (.Hears, "AB")
+        (there(facts.kit.AIR_LOSS_TOTALS, 0, [true, true, true]), "A"), (hides(facts.kit.AIR_LOSS_TOTALS, 1), "A"), (hides(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0), "A")
+        (cell(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0, "our_fighters_lost_raw", [10, 17, 18]), "A"), (cell(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0, "our_fighters_lost_raw", [9, 17, 17]), "A"), (cell(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0, "menu", [9, 17, 17]), "A")
+        (cell(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0, "scenario_channels", [9, 17, 17]), "A"), (there(facts.kit.AIR_NAVAL_PATROL_HISTORIES, 0, [false, true, true]), "A")
+        (.Losses([[hour - 1, 7, 0, 3], [hour, 7, 8, 2]]), "A"), (.Losses([[hour, 7, 0, 3], [hour, 7, 8, 2], [hour, 0, 0, 3]]), "A"), (.Losses([[hour, 6, 0, 3], [hour, 7, 8, 2]]), "A"), (.Losses([[hour, 7, 0, 3], [hour, 7, 8, 2]]), "")
+        // Without a loss in the hour the totals have to stand still.
+        (.Losses([]), "A")
+    ]
+    for name in ["linked", "ticks", "repair_ticks", "construction_raw", "repair_raw", "bank_raw", "instant_raw", "carry_raw"] { all.push((cell(built, 0, name, [2, 2, 1]), "C")) }
+    all
+}
+
+test "each of the ten other counts goes on over a load without a break, and stops at every rule of its own and of no other" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        assert doubted("unbroken", unbroken())? == ""
+        let quiet = unbroken()
+        quiet.with(.Losses([]))
+        quiet.with(cell(facts.kit.AIR_LOSS_TOTALS, 0, "dealt_known", [5, 5, 0]))
+        assert doubted("quiet", quiet)? == ""
+        let wrong: Vec<str> = []
+        let at: u64 = 0
+        for (change, expected) in changes() {
+            let load = unbroken()
+            load.with(change)
+            let told = doubted("load$at", load)?
+            if told != expected { wrong.push("change $at stops $told and not $expected") }
+            at += 1
+        }
+        assert std.text.join(wrong, "; ") == ""
+    }
+}
