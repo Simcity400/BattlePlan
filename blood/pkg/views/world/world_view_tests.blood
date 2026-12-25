@@ -25,6 +25,12 @@ test "factions stand by their number, and what has none comes last" {
     assert faction_order("faction#12") == 12 && faction_order("faction#3") < faction_order("faction#12")
     assert faction_order("faction") > 1_000_000 && faction_order("faction#x") == faction_order("faction")
 }
+test "the table of scores asks who is in which faction" {
+    let options = views.shared.Options.of(WorldView.ScoreTable.sheet(), std.BTreeMap.new())?
+    let (world, tenures, asks) = (views.shared.World.nobody(), facts.shared.Tenures.none(""), views.shared.Asks.nothing())
+    WorldView.ScoreTable.ask(options, views.shared.Known { hour: 5, world, tenures, room: views.shared.Room { across: 400 } }, mut asks)
+    assert asks.questions.rows[FACTIONS_ASK].dataset == .Factions && asks.questions.rows[1].dataset == .GameScoreMultipliers
+}
 test "what several countries have together is only said when it is something" {
     assert shared_sum([]) is .None && shared_sum([whole_figure(0), lost_figure("gone")]) is .None
     assert shared_sum([whole_figure(1), whole_figure(2)]) == .Some(whole_figure(3))

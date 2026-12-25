@@ -65,16 +65,12 @@ priv const NO_MEMBERS: str = "Faction membership was not read beside the game sc
 /// In which faction a country is. `order`: the faction's number, by which groups stand.
 @derive(Eq)
 enum Membership { Member { word: str, order: i64, name: value.Value<value.Text>, flag: Option<value.Art> }, Independent, Unknown(str) }
-/// The places of the texts and pictures of `wars.factions` (F9) and whether the view asks it: `ask_at` 2, as soon as F9's dataset is one of all.
-priv const ASKS_FACTIONS: bool = false
-priv const MEMBER_FACTION: u64 = 2
-priv const MEMBER_FACTION_NAME: u64 = 3
-priv const MEMBER_FLAG: u64 = 1
+/// Which rows of the view are those of `wars.factions`.
+priv const FACTIONS_ASK: u64 = 2
 /// The faction of each of these slots.
 priv fn memberships(on: views.shared.Ground, slots: [u32], mut work: views.shared.Work) -> Vec<Membership> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    if !ASKS_FACTIONS { return [.Unknown(NO_MEMBERS.clone()) for _ in slots] }
     let (rows, places): (Vec<u32>, Vec<Option<u64>>) = ([], [])
-    match work.answer_or_why(2) {
+    match work.answer_or_why(FACTIONS_ASK) {
         .Err(why) => return [.Unknown(why.why.clone()) for _ in slots]
         .Ok(answer) => {
             for slot in slots {
@@ -83,13 +79,13 @@ priv fn memberships(on: views.shared.Ground, slots: [u32], mut work: views.share
             }
         }
     }
-    let names = views.shared.Work.names(on, mut work, 2, rows)?
+    let names = views.shared.Work.names(on, mut work, FACTIONS_ASK, rows)?
     let out: Vec<Membership> = []
     for place in places {
         let .Some(at) = place else { out.push(.Independent); continue }
-        let word: str = if names.texts[MEMBER_FACTION][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { "" }
+        let word: str = if names.texts[facts.wars.FACTIONS_FACTION][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { "" }
         if word.is_empty() { out.push(.Independent); continue }
-        out.push(.Member { order: faction_order(word), name: views.shared.text_at(names, MEMBER_FACTION_NAME, at, NO_MEMBERS), flag: names.arts[MEMBER_FLAG][at].clone(), word })
+        out.push(.Member { order: faction_order(word), name: views.shared.text_at(names, facts.wars.FACTIONS_FACTION_NAME, at, NO_MEMBERS), flag: names.arts[facts.wars.FACTIONS_LEADER_FLAG][at].clone(), word })
     }
     out
 }
