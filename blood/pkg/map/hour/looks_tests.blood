@@ -17,14 +17,14 @@ priv fn begin(mut writer: record.write.Writer, run: u32, first: i32) -> u64 fail
     begun
 }
 
-/// Six divisions over the hours up to `to`. The last one comes and goes, and the first is there until `gone`.
-priv fn write_hours(mut writer: record.write.Writer, run: u64, from: i32, to: i32, gone: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+/// Six divisions over the hours up to `to`. The last one comes and goes until the hour `still`, in which the first one goes for good.
+priv fn write_hours(mut writer: record.write.Writer, run: u64, from: i32, to: i32, still: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
     let cells = record.rows.Cells.new()
     for hour in from..to {
         for id in 1..7u64 {
-            if id == 1 && hour > gone { continue }
+            if id == 1 && hour > still { continue }
             let place = writer.runs[run].states[0].born(record.file.Key { high: 0, low: id })?
-            if (id == 6 && hour % 10 > 6) || (id == 1 && hour == gone) {
+            if (id == 6 && hour % 10 > 6 && hour < still) || (id == 1 && hour == still) {
                 writer.runs[run].states[0].died(place)?
                 continue
             }
@@ -178,7 +178,7 @@ test "a chapter whose keys could not be read begins anew once they can" {
         let writer = record.write.Writer.create(std.sys.Fs.open("w", .ReadWriteCreate)?, record.write.CloseRules { hourly: short, daily: short, rare: short })?
         defer writer.close()
         let run = begin(mut writer, 0, BEGAN)?
-        write_hours(mut writer, run, BEGAN, BEGAN + 150, BEGAN + 20)?
+        write_hours(mut writer, run, BEGAN, BEGAN + 150, BEGAN + 60)?
         writer.commit()?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
@@ -195,10 +195,12 @@ test "a chapter whose keys could not be read begins anew once they can" {
         history.cut_weight = 1_000
         assert history.take(history.follow(on)) && history.rows.tables[0].is_refused(0)
         let before = history.chapters[history.chapters.len() - 1].id
-        write_hours(mut writer, run, BEGAN + 150, BEGAN + 200, BEGAN + 20)?
+        write_hours(mut writer, run, BEGAN + 150, BEGAN + 200, BEGAN + 60)?
         writer.commit()?
         grow_to(mut on, mut unpacker)?
-        assert history.take(history.follow(on)) && history.unheld.is_empty() && !history.rows.tables[0].is_refused(0)
+        let news = history.follow(on)
+        assert news.chapters[0].before is .Some(_) && news.rows[0].listed[0] is .Some(rows) && rows.len() == 5
+        assert history.take(news) && history.unheld.is_empty() && !history.rows.tables[0].is_refused(0)
         // Whoever holds more columns of that chapter has them by the old numbers.
         assert !history.chapters.any({ chapter => chapter.id == before })
         let shown = HourColumns.of(history, wanted)

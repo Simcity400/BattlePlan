@@ -34,7 +34,8 @@ fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { reco
         for start in whole.chapter_starts() { if start.run == looks.run { for hour in [start.hour - 1, start.hour] { if hour >= looks.first { hours.push(hour) } } } }
         for _ in 0..count { hours.push(looks.first + random.below((looks.through - looks.first).to_u64() + 1).to_i32()) }
         hours.sort()
-        for history in [whole, late] { check_run(on, run, history, wanted, looks, hours, mut met, mut out)? }
+        check_run(on, run, whole, wanted, looks, hours, mut met, mut out)?
+        check_run(on, run, late, wanted, looks, hours, mut met, mut out)?
     }
     out.push_str("${on.runs.len()} runs, ${whole.chapter_starts().len()} chapters, ${met.cells} cells of looks, ${met.wrong} wrong, ${met.refused} refused, ${whole.unheld.len() + late.unheld.len()} unheld\n")
     if met.wrong > 0 || met.cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
