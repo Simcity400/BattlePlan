@@ -112,8 +112,8 @@ priv fn world_of(mut f: Facts, file: [u8], mut at: u64) fails { record.Invalid, 
     let read: u64 = 0
     let contents: Vec<record.tables.domains.weather.TemperatureContentRow> = record.rows.take_rows(1, bytes, mut read)?
     let .Value(facts) = contents[0].content else { fail record.Invalid { why: "no content" } }
-    let content = record.tables.domains.weather.temperature.Content.of(facts)
-    f.say("content", content.facts())
+    let content = record.tables.domains.weather.temperature.content_of(facts)
+    f.say("content", record.tables.domains.weather.temperature.facts_of(content))
     let plan: Result<record.tables.domains.weather.temperature.Plan, str> = .Ok(record.tables.domains.weather.temperature.Plan.new(content))
     let plain = record.tables.domains.weather.temperature.Memo.new()
     let holding = record.tables.domains.weather.temperature.Memo.holding()

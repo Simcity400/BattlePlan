@@ -1,0 +1,19 @@
+100 PeaceOutcomes complete
+100 PeaceConferenceSpans complete
+103 PeaceOutcomes complete
+  + 6700000000 observation=1 conference=- before_hour=102 change=0 group=0 state=11 from_slot=2 from_id=2 to_slot=1 to_id=1 victory_points=15
+  + 6700000001 observation=1 conference=- before_hour=102 change=1 group=0 state=4294967295 from_slot=2 from_id=2 to_slot=1 to_id=1 victory_points=-
+  + 6700000002 observation=1 conference=- before_hour=102 change=1 group=0 state=4294967295 from_slot=3 from_id=3 to_slot=1 to_id=1 victory_points=-
+  + 6700000003 observation=1 conference=- before_hour=102 change=2 group=0 state=4294967295 from_slot=2 from_id=2 to_slot=2 to_id=2 victory_points=-
+  + 6700000004 observation=1 conference=- before_hour=102 change=3 group=0 state=12 from_slot=2 from_id=2 to_slot=3 to_id=3 victory_points=3
+  + 6700000005 observation=1 conference=- before_hour=102 change=0 group=1 state=21 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=4
+  + 6700000006 observation=1 conference=- before_hour=102 change=2 group=1 state=4294967295 from_slot=6 from_id=6 to_slot=6 to_id=6 victory_points=-
+104 PeaceOutcomes complete
+  - 6700000000
+  - 6700000001
+  - 6700000002
+  - 6700000003
+  - 6700000004
+  - 6700000005
+  - 6700000006
+104 saved 366 084df12cbdd8df82
