@@ -162,8 +162,19 @@ priv fn check_reading(spec: ChartSpec, gaps: [DarkSpan], key: value.RowKey, hour
     if span_at(gaps, hour) is .Some(_) && !figure.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside a recording gap", key) }
     if pair_at(spec.partly, hour) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
 }
-priv fn check_step_spans(existing: [DarkSpan], prev: i32, end_open: Option<i32>, added: [DarkSpan], what: str) -> Vec<DarkSpan> fails { ChartRefused } {
-    let tail: Vec<DarkSpan> = []
+priv fn in_step_spans(existing: [DarkSpan], end_open: Option<i32>, added: [DarkSpan], hour: i32) -> bool {
+    if span_at(existing, hour) is .Some(i) {
+        if i + 1 == existing.len() { if end_open is .Some(end) { return hour <= end } }
+        return true
+    }
+    span_at(added, hour) is .Some(_)
+}
+priv fn check_reading_step(spec: ChartSpec, existing: [DarkSpan], gap_end: Option<i32>, added: [DarkSpan], key: value.RowKey, hour: i32, figure: value.Value<value.number.Fixed>) fails { ChartRefused } {
+    if spec.format is .Share && !is_a_share(figure) { fail refused_at("series ${quoted(key)} has a reading at hour $hour that a share cannot show: a share lies between zero and one", key) }
+    if in_step_spans(existing, gap_end, added, hour) && !figure.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside a recording gap", key) }
+    if pair_at(spec.partly, hour) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour $hour, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
+}
+priv fn check_step_spans(existing: [DarkSpan], prev: i32, end_open: Option<i32>, added: [DarkSpan], what: str) fails { ChartRefused } {
     let prev_last: Option<Option<i32>> = .None
     if !existing.is_empty() {
         let own = existing[existing.len() - 1]
@@ -171,10 +182,8 @@ priv fn check_step_spans(existing: [DarkSpan], prev: i32, end_open: Option<i32>,
             if own.last is .Some(_) { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
             if end < own.first { fail ChartRefused { why: "a recording gap starting at hour ${own.first} ends before it, at hour $end" } }
             if end < prev { fail ChartRefused { why: "a step changes hour ${end.saturating_add(1)}, which the chart already showed through hour $prev; a step only adds later hours, so the chart is projected anew" } }
-            tail.push(DarkSpan { last: .Some(end), ..own.clone() })
             prev_last = .Some(.Some(end))
         } else {
-            if own.last is .None { tail.push(own.clone()) } else if own.last is .Some(last) { if last > prev { tail.push(own.clone()) } }
             prev_last = .Some(own.last)
         }
     } else if end_open is .Some(_) { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
@@ -186,9 +195,7 @@ priv fn check_step_spans(existing: [DarkSpan], prev: i32, end_open: Option<i32>,
             if !is_after { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
         }
         prev_last = .Some(span.last)
-        tail.push(span.clone())
     }
-    tail
 }
 priv fn check_step_window(series: value.series.Series, prev: i32, new_covered: u64, key: value.RowKey, window: DraftWindow) -> u64 fails { ChartRefused } {
     if window.first <= prev { fail ChartRefused { why: "a step changes hour ${window.first}, which the chart already showed through hour $prev; a step only adds later hours, so the chart is projected anew" } }
@@ -270,8 +277,8 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     let prev = c.hour()
     if step.hour < prev { fail series_refused(value.series.Error.Backwards { hour: step.hour }) }
     if c.spec.months is .Some(_) && !step.markers.is_empty() { fail ChartRefused { why: "month bars carry no markers" } }
-    let gap_tail = check_step_spans(c.gaps, prev, step.gap_end, step.gaps, "gaps")?
-    let _ = check_step_spans(c.marker_gaps, prev, step.marker_gap_end, step.marker_gaps, "marker_gaps")?
+    check_step_spans(c.gaps, prev, step.gap_end, step.gaps, "gaps")?
+    check_step_spans(c.marker_gaps, prev, step.marker_gap_end, step.marker_gaps, "marker_gaps")?
 
     let new_covered = (step.hour.to_i64() - c.origin().to_i64() + 1).to_u64()
     let base_lines = c.lines.len()
@@ -311,7 +318,7 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
         let floor = if own.0 >= base_lines { new_floors[own.0 - base_lines] } else { 0 }
         for i in order {
             check_step_hour(c.series, own.1, prev, step.hour, floor, own.2[i])?
-            check_reading(c.spec, gap_tail, own.1, own.2[i].0, own.2[i].1)?
+            check_reading_step(c.spec, c.gaps, step.gap_end, step.gaps, own.1, own.2[i].0, own.2[i].1)?
         }
         orders.push(order)
     }

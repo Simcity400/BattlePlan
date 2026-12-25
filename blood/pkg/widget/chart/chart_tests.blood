@@ -581,3 +581,50 @@ test "ChartSpec.moved names another view and stays through steps" {
     let .Ok(()) = try c.go_on(ChartStep { hour: START + 6, readings: [(value.RowKey.of("GER"), [(START + 6, known(20))])] }) else { assert false; return }
     assert c.moved() == .Some("ships-produced")
 }
+test "reordering lines across a year boundary keeps each country's December bar under its own line" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let dec = game.time.month_index(START) + 11
+        let (dec_first, dec_last) = (game.time.month_first_hour(dec), game.time.month_last_hour(dec))
+        let jan_first = dec_last + 1
+        let same = draw.marks.Rgba { bits: 0xff11_2233 }
+        let line_a = DraftLine { line: ChartLine { key: value.RowKey.of("A"), name: words("Alpha"), paint: .Recorded(same) }, readings: [(dec_first, known(10))] }
+        let line_b = DraftLine { line: ChartLine { key: value.RowKey.of("B"), name: words("Beta"), paint: .Recorded(same) }, readings: [(dec_first, known(90))] }
+        let spec = ChartSpec { months: .Some(Months { yearly: true }), steps: true, ..a_spec(.Stacked) }
+        let .Ok(stepped) = try TimeChart.of(ChartDraft { origin: dec_first, hour: dec_last, spec: spec.clone(), lines: [line_a.clone(), line_b.clone()] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let l1 = laid(chart_given(stepped.clone(), 1), ChartState {}, 900.0, .None, kit)
+        let .Ok(()) = try stepped.go_on(ChartStep { hour: jan_first, order: .Some([value.RowKey.of("B"), value.RowKey.of("A")]) }) else { assert false; return }
+        let kept_given = chart_given(stepped, 2)
+        let kept_l = laid(kept_given, ChartState {}, 900.0, .Some(move l1), kit)
+        let .Ok(fresh) = try TimeChart.of(ChartDraft { origin: dec_first, hour: jan_first, spec, lines: [line_b, line_a] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let fresh_given = chart_given(fresh, 2)
+        let fresh_l = laid(fresh_given, ChartState {}, 900.0, .None, kit)
+        let .Some(km) = kept_l.months else { assert false; return }
+        let .Some(fm) = fresh_l.months else { assert false; return }
+        assert km.bars == fm.bars
+        let .Some(kt) = chart_card(kept_given, kept_l, .Hour(dec_last), .None, .None) else { assert false; return }
+        let .Some(ft) = chart_card(fresh_given, fresh_l, .Hour(dec_last), .None, .None) else { assert false; return }
+        assert kt == ft
+        assert kt.rows.any({ row => row.label == "Alpha" && row.tip == .Figure("10") })
+        assert kt.rows.any({ row => row.label == "Beta" && row.tip == .Figure("90") })
+        // Reordering also invalidates KeptEnds cached by numeric line index.
+        let .Ok(lines_c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 20, spec: a_spec(.Lines), lines: [a_line("A", 0, [(START, known(10))]), a_line("B", 1, [(START, known(90))])] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        let ends_kept = KeptEnds { covered: lines_c.covered() }
+        assert data_extent(lines_c, [0], .Lines, (0.0, 15.0), 0, mut ends_kept) == .Some((10.0, 10.0))
+        let .Ok(()) = try lines_c.go_on(ChartStep { hour: START + 21, order: .Some([value.RowKey.of("B"), value.RowKey.of("A")]) }) else { assert false; return }
+        let ends_next = handed_on(move ends_kept, lines_c.covered())
+        assert data_extent(lines_c, [0], .Lines, (0.0, 15.0), 0, mut ends_next) == .Some((90.0, 90.0))
+    }
+}
+test "a chart step refuses a reading inside an earlier known gap and accepts a valid retry" {
+    provide { sys.maths.C } {
+        let g1 = DarkSpan { first: START + 10, last: .Some(START + 13), kind: .Gap, reason: value.Reason.of("off1") }
+        let g2 = DarkSpan { first: START + 16, last: .Some(START + 17), kind: .Gap, reason: value.Reason.of("off2") }
+        let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 10, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(1))])], gaps: [g1.clone(), g2.clone()] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        assert (try c.go_on(ChartStep { hour: START + 14, readings: [(value.RowKey.of("GER"), [(START + 12, known(5))])] })) is .Err(_)
+        assert c.hour() == START + 10
+        let .Ok(()) = try c.go_on(ChartStep { hour: START + 14, readings: [(value.RowKey.of("GER"), [(START + 14, known(5))])] }) else { assert false; return }
+        let .Ok(fresh) = try TimeChart.of(ChartDraft { origin: START, hour: START + 14, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(1)), (START + 14, known(5))])], gaps: [g1, g2] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+        assert_same_chart(c, fresh, [START, START + 9, START + 10, START + 12, START + 13, START + 14])
+    }
+}

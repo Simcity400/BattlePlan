@@ -47,7 +47,6 @@ pub struct Layout {
     priv lead_data: LeadLine
     priv tree_data: Tree
     priv list: widget.core.ListState
-    priv said: widget.core.BodyLaid
 }
 priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
     last.body == room.rect && last.list.is_drawn_as(room.list) && last.next == next_fraction(given) && last.lead_data == given.now.lead && last.tree_data == given.now.tree
@@ -67,7 +66,8 @@ pub fn lay_upgrades(given: Given, room: widget.core.BodyGiven, move before: Opti
     if before is .Some(last) {
         if is_resting(last, given, room) {
             last.stamp = given.stamp
-            return (widget.core.BodyLaid { is_same: true, hour: .Some(given.now.hour), ..last.said.clone() }, last)
+            let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: last })), natural: .Some(widget.core.Natural {}), is_same: true, hour: .Some(given.now.hour) }
+            return (laid, last)
         }
     }
     let st = cx.styles.upgrades
@@ -105,13 +105,11 @@ pub fn lay_upgrades(given: Given, room: widget.core.BodyGiven, move before: Opti
         }
     }
     let tops = [own.top for own in stops]
-    let l = Layout { stamp: given.stamp, body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None, lead_data: now.lead.clone(), tree_data: now.tree.clone(), list: room.list.clone(), said: widget.core.BodyLaid { natural: .Some(widget.core.Natural {}) } }
+    let l = Layout { stamp: given.stamp, body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None, lead_data: now.lead.clone(), tree_data: now.tree.clone(), list: room.list.clone() }
     l.scroll = widget.core.Rows.track(Rows { laid: l }).held(room.list.scroll.at())
     l.lit = room.list.pointed(Rows { laid: l })
     l.focus = if room.list.keyboard && room.list.focused { room.list.focus } else { .None }
-    let said = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), natural: .Some(widget.core.Natural {}), hour: .Some(now.hour) }
-    l.said = said.clone()
-    (said, l)
+    (widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), natural: .Some(widget.core.Natural {}), hour: .Some(now.hour) }, l)
 }
 /// The words as far as there is room, cut off at a letter.
 priv fn cut_line(words: str, font: draw.style.TypeRole, room: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if words.is_empty() || room <= 0.0 { cx.shape("", font, .Some(0.0)) } else { cx.shape(words, font, .Some(room)) } }
