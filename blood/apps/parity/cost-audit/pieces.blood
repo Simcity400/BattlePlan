@@ -61,9 +61,8 @@ pub layer ReadyAtlas: draw.icons.Atlas {
 pub fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
 pub fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
 
-/// Builds a 40-row ranking table with 8 columns (country name, ideology text, 6 numeric columns with bars).
-/// `variant`: 0 = base, 1 = 1 of 20 figures changed, 2 = all figures changed.
-pub fn make_table_40(hour: i32, step: u64, mode: u64) -> widget.table.Model {
+/// Builds a 40-row ranking table with 8 columns (country name, ideology text, 6 numeric columns with bars) from per-cell deltas.
+priv fn make_table_40_from_deltas(hour: i32, deltas: [i64]) -> widget.table.Model {
     let b = widget.table.Builder.new(hour)
     let c_name = b.names("name", "Country")
     b.pin(c_name)
@@ -87,22 +86,43 @@ pub fn make_table_40(hour: i32, step: u64, mode: u64) -> widget.table.Model {
         line.put(c_name, move who)
         line.put(c_note, widget.table.Words { text: plain_words(ideologies[i % 4]) })
         let base = (40 - i).to_i64() * 100
-        let change_all = mode == 2
-        let d0: i64 = if change_all || (mode == 1 && (i * 6 + 0 + step) % 20 == 0) { (step % 17 + 1).to_i64() } else { 0 }
-        let d1: i64 = if change_all || (mode == 1 && (i * 6 + 1 + step) % 20 == 0) { (step % 37 + 1).to_i64() * 100 } else { 0 }
-        let d2: i64 = if change_all || (mode == 1 && (i * 6 + 2 + step) % 20 == 0) { (step % 9 + 1).to_i64() } else { 0 }
-        let d3: i64 = if change_all || (mode == 1 && (i * 6 + 3 + step) % 20 == 0) { (step % 53 + 1).to_i64() * 10 } else { 0 }
-        let d4: i64 = if change_all || (mode == 1 && (i * 6 + 4 + step) % 20 == 0) { (step % 23 + 1).to_i64() } else { 0 }
-        let d5: i64 = if change_all || (mode == 1 && (i * 6 + 5 + step) % 20 == 0) { (step % 7 + 1).to_i64() } else { 0 }
-        line.amount(c_f0, whole_figure(base + d0))
-        line.amount(c_f1, whole_figure(base * 500 + d1))
-        line.amount(c_f2, whole_figure(base / 2 + d2))
-        line.amount(c_f3, whole_figure(base * 120 + d3))
-        line.amount(c_f4, whole_figure(base * 3 + d4))
-        line.amount(c_f5, whole_figure(base / 4 + d5))
+        let off = i * 6
+        line.amount(c_f0, whole_figure(base + deltas[off + 0]))
+        line.amount(c_f1, whole_figure(base * 500 + deltas[off + 1]))
+        line.amount(c_f2, whole_figure(base / 2 + deltas[off + 2]))
+        line.amount(c_f3, whole_figure(base * 120 + deltas[off + 3]))
+        line.amount(c_f4, whole_figure(base * 3 + deltas[off + 4]))
+        line.amount(c_f5, whole_figure(base / 4 + deltas[off + 5]))
         b.push(move line)
     }
     b.build() catch { _ => widget.table.Model.empty() }
+}
+
+/// Advances cumulative deltas for one hour: mode 0 = unchanged, mode 1 = exact 12 of 240 figures (1/20), mode 2 = all 240 figures.
+priv fn step_table_deltas(mut deltas: Vec<i64>, step: u64, mode: u64) {
+    if mode == 0 { return }
+    if mode == 1 {
+        for k in 0u64..12 {
+            let idx = (step * 12 + k) % 240
+            let col = idx % 6
+            let scale: i64 = if col == 1 { 100 } else if col == 3 { 10 } else { 1 }
+            deltas[idx] += ((step + k) % 17 + 1).to_i64() * scale
+        }
+        return
+    }
+    for idx in 0u64..240 {
+        let col = idx % 6
+        let scale: i64 = if col == 1 { 100 } else if col == 3 { 10 } else { 1 }
+        deltas[idx] += ((step + idx) % 17 + 1).to_i64() * scale
+    }
+}
+
+/// Builds a 40-row ranking table with 8 columns (country name, ideology text, 6 numeric columns with bars).
+/// `mode`: 0 = base, 1 = 12 of 240 figures shifted from base, 2 = all 240 figures shifted.
+pub fn make_table_40(hour: i32, step: u64, mode: u64) -> widget.table.Model {
+    let deltas: Vec<i64> = Vec.filled(240, 0)
+    step_table_deltas(mut deltas, step, mode)
+    make_table_40_from_deltas(hour, deltas)
 }
 
 pub fn make_table_given(width: f32, height: f32) -> widget.core.WidgetGiven {
@@ -179,6 +199,15 @@ pub fn bench_text(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph
 
 /// Piece 2: laying out a table of 40 rows (both real fonts and Ruled), plus ui.form 40 rows.
 pub fn bench_table_40(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    // Verify exact 12/240 (1/20) consecutive cell diff for mode 1 before timing.
+    let check_deltas: Vec<i64> = Vec.filled(240, 0)
+    let m0 = make_table_40_from_deltas(BEGIN, check_deltas)
+    step_table_deltas(mut check_deltas, 0, 1)
+    let m1 = make_table_40_from_deltas(BEGIN + 1, check_deltas)
+    let diff_count: u64 = 0
+    if widget.table.Changes.between(m0, m1) is .Some(ch) { for col in ch.cells { diff_count += col.len() } }
+    assert diff_count == 12
+
     let design = draw.style.Design.built_in()
     let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
     let styles = tokens.styles(design)
@@ -188,86 +217,149 @@ pub fn bench_table_40(clock: Clock) needs { sys.process.Native, std.sys.Stdio, g
     defer glyph.Text.close(move text)
     let pill = draw.text.PillLook.of(tokens)
 
-    // Pre-build models outside timed loops so we measure widget layout+draw, matching W2.toml!
-    let models_few: Vec<widget.table.Model> = [make_table_40(BEGIN + i.to_i32(), i, 1) for i in 0u64..16]
-    let models_all: Vec<widget.table.Model> = [make_table_40(BEGIN + i.to_i32(), i, 2) for i in 0u64..16]
-    let model_base = make_table_40(BEGIN, 0, 0)
-
     provide { draw.text.Plain.Glyphs(text, glyph.INTER), ReadyAtlas, value.missing.Met.Nowhere } {
-        measure(clock, "2a table-40 first build (real fonts)", 2) { _ =>
-            let t = widget.table.Table.new()
-            let g = make_table_given(900.0, 500.0)
-            t.show(widget.table.Source { model: model_base.clone() })
-            t.tell(mut g)
-            let _ = t.build(g, SOFT, cx, design)
-            t.widget.kept.sheet.mark_count()
-        }
+        measure_prepared(clock, "2a table-40 first build (real fonts)", 4,
+            { many =>
+                let zeros: Vec<i64> = Vec.filled(240, 0)
+                let batch: Vec<widget.table.Model> = [make_table_40_from_deltas(BEGIN, zeros) for _ in 0..many]
+                let trash: Vec<widget.table.Table> = Vec.with_capacity(many)
+                (batch, trash)
+            },
+            { mut st, i =>
+                let m = std.mem.replace(mut st.0[i], widget.table.Model.empty())
+                let t = widget.table.Table.new()
+                let g = make_table_given(900.0, 500.0)
+                t.show(widget.table.Source { model: move m })
+                t.tell(mut g)
+                let _ = t.build(g, SOFT, cx, design)
+                let n = t.widget.kept.sheet.mark_count()
+                st.1.push(move t)
+                n
+            }
+        )
+
+        let deltas_few: Vec<i64> = Vec.filled(240, 0)
+        let step_few: u64 = 0
+        let hour_few: i32 = BEGIN
         let t_few = widget.table.Table.new()
         let g_few = make_table_given(900.0, 500.0)
-        t_few.show(widget.table.Source { model: model_base.clone() })
+        t_few.show(widget.table.Source { model: make_table_40_from_deltas(hour_few, deltas_few) })
         t_few.tell(mut g_few)
         let _ = t_few.build(g_few, SOFT, cx, design)
-        measure(clock, "2b table-40 hour 1/20 changed (real fonts)", 4) { turn =>
-            let m = models_few[turn % models_few.len()].clone()
-            let hour = BEGIN + turn.to_i32() + 1
-            m.hour = hour
-            t_few.show(widget.table.Source { model: move m })
-            t_few.tell(mut g_few)
-            let gone = t_few.build(g_few, SOFT, cx, design)
-            let n = t_few.widget.kept.sheet.mark_count()
-            let _ = move gone
-            n
-        }
+        measure_prepared(clock, "2b table-40 hour 1/20 changed (real fonts)", 32,
+            { many =>
+                let batch: Vec<widget.table.Model> = Vec.with_capacity(many)
+                for _ in 0..many {
+                    step_table_deltas(mut deltas_few, step_few, 1)
+                    step_few += 1
+                    hour_few += 1
+                    batch.push(make_table_40_from_deltas(hour_few, deltas_few))
+                }
+                let trash: Vec<widget.table.Source> = Vec.with_capacity(many)
+                (batch, trash)
+            },
+            { mut st, i =>
+                let m = std.mem.replace(mut st.0[i], widget.table.Model.empty())
+                t_few.show(widget.table.Source { model: move m })
+                t_few.tell(mut g_few)
+                let gone = t_few.build(g_few, SOFT, cx, design)
+                let n = t_few.widget.kept.sheet.mark_count()
+                st.1.push(move gone)
+                n
+            }
+        )
+
+        let zeros_same: Vec<i64> = Vec.filled(240, 0)
+        let hour_same: i32 = BEGIN
         let t_same = widget.table.Table.new()
         let g_same = make_table_given(900.0, 500.0)
-        t_same.show(widget.table.Source { model: model_base.clone() })
+        t_same.show(widget.table.Source { model: make_table_40_from_deltas(hour_same, zeros_same) })
         t_same.tell(mut g_same)
         let _ = t_same.build(g_same, SOFT, cx, design)
-        measure(clock, "2c table-40 hour unchanged (real fonts)", 8) { turn =>
-            let m = model_base.clone()
-            let hour = BEGIN + turn.to_i32() + 1
-            m.hour = hour
-            t_same.show(widget.table.Source { model: move m })
-            t_same.tell(mut g_same)
-            let gone = t_same.build(g_same, SOFT, cx, design)
-            let n = t_same.widget.kept.sheet.mark_count()
-            let _ = move gone
-            n
-        }
+        measure_prepared(clock, "2c table-40 hour unchanged (real fonts)", 128,
+            { many =>
+                let batch: Vec<widget.table.Model> = Vec.with_capacity(many)
+                for _ in 0..many {
+                    hour_same += 1
+                    batch.push(make_table_40_from_deltas(hour_same, zeros_same))
+                }
+                let trash: Vec<widget.table.Source> = Vec.with_capacity(many)
+                (batch, trash)
+            },
+            { mut st, i =>
+                let m = std.mem.replace(mut st.0[i], widget.table.Model.empty())
+                t_same.show(widget.table.Source { model: move m })
+                t_same.tell(mut g_same)
+                let gone = t_same.build(g_same, SOFT, cx, design)
+                let n = t_same.widget.kept.sheet.mark_count()
+                st.1.push(move gone)
+                n
+            }
+        )
+
+        let deltas_far: Vec<i64> = Vec.filled(240, 0)
+        let step_far: u64 = 0
+        let hour_far: i32 = BEGIN
         let t_far = widget.table.Table.new()
         let g_far = make_table_given(900.0, 500.0)
-        t_far.show(widget.table.Source { model: model_base.clone() })
+        t_far.show(widget.table.Source { model: make_table_40_from_deltas(hour_far, deltas_far) })
         t_far.tell(mut g_far)
         let _ = t_far.build(g_far, SOFT, cx, design)
-        measure(clock, "2d table-40 far jump all changed (real fonts)", 2) { turn =>
-            let m = models_all[turn % models_all.len()].clone()
-            let hour = BEGIN + turn.to_i32() * 100 + 1
-            m.hour = hour
-            t_far.show(widget.table.Source { model: move m })
-            t_far.tell(mut g_far)
-            let gone = t_far.build(g_far, SOFT, cx, design)
-            let n = t_far.widget.kept.sheet.mark_count()
-            let _ = move gone
-            n
-        }
+        measure_prepared(clock, "2d table-40 far jump all changed (real fonts)", 16,
+            { many =>
+                let batch: Vec<widget.table.Model> = Vec.with_capacity(many)
+                for _ in 0..many {
+                    step_table_deltas(mut deltas_far, step_far, 2)
+                    step_far += 1
+                    hour_far += 100
+                    batch.push(make_table_40_from_deltas(hour_far, deltas_far))
+                }
+                let trash: Vec<widget.table.Source> = Vec.with_capacity(many)
+                (batch, trash)
+            },
+            { mut st, i =>
+                let m = std.mem.replace(mut st.0[i], widget.table.Model.empty())
+                t_far.show(widget.table.Source { model: move m })
+                t_far.tell(mut g_far)
+                let gone = t_far.build(g_far, SOFT, cx, design)
+                let n = t_far.widget.kept.sheet.mark_count()
+                st.1.push(move gone)
+                n
+            }
+        )
     }
     // Same table with Ruled measure for direct comparison against W2.toml / frame.toml!
     provide { Ruled, ReadyAtlas, value.missing.Met.Nowhere } {
+        let deltas_r: Vec<i64> = Vec.filled(240, 0)
+        let step_r: u64 = 0
+        let hour_r: i32 = BEGIN
         let t_few_r = widget.table.Table.new()
         let g_few_r = make_table_given(900.0, 500.0)
-        t_few_r.show(widget.table.Source { model: model_base.clone() })
+        t_few_r.show(widget.table.Source { model: make_table_40_from_deltas(hour_r, deltas_r) })
         t_few_r.tell(mut g_few_r)
         let _ = t_few_r.build(g_few_r, SOFT, cx, design)
-        measure(clock, "2e table-40 hour 1/20 changed (Ruled)", 4) { turn =>
-            let m = models_few[turn % models_few.len()].clone()
-            m.hour = BEGIN + turn.to_i32() + 1
-            t_few_r.show(widget.table.Source { model: move m })
-            t_few_r.tell(mut g_few_r)
-            let gone = t_few_r.build(g_few_r, SOFT, cx, design)
-            let n = t_few_r.widget.kept.sheet.mark_count()
-            let _ = move gone
-            n
-        }
+        measure_prepared(clock, "2e table-40 hour 1/20 changed (Ruled)", 32,
+            { many =>
+                let batch: Vec<widget.table.Model> = Vec.with_capacity(many)
+                for _ in 0..many {
+                    step_table_deltas(mut deltas_r, step_r, 1)
+                    step_r += 1
+                    hour_r += 1
+                    batch.push(make_table_40_from_deltas(hour_r, deltas_r))
+                }
+                let trash: Vec<widget.table.Source> = Vec.with_capacity(many)
+                (batch, trash)
+            },
+            { mut st, i =>
+                let m = std.mem.replace(mut st.0[i], widget.table.Model.empty())
+                t_few_r.show(widget.table.Source { model: move m })
+                t_few_r.tell(mut g_few_r)
+                let gone = t_few_r.build(g_few_r, SOFT, cx, design)
+                let n = t_few_r.widget.kept.sheet.mark_count()
+                st.1.push(move gone)
+                n
+            }
+        )
     }
     // ui.form 40 rows (matching X2 cost layout-40)
     provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.text.Measure.Pilled(pill) } {

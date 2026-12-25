@@ -76,4 +76,36 @@ pub fn measure(clock: Clock, name: str, min_iters: u64, work: (u64) -> u64) need
     let _ = try std.sys.Stdio.write_out("$name\t${mid.round().to_u64()} $unit (${least.round().to_u64()}..${most.round().to_u64()})\t${us_x10 / 10}.${us_x10 % 10} us\t${allocs_x10 / 10}.${allocs_x10 % 10} allocs\t${pct_x100 / 100}.${fmt2(pct_x100 % 100)}%\t(N=$many)\n")
 }
 
+/// Measures `work(mut batch, i)` for `i in 0..many` across 5 rounds while constructing `batch` via `prepare(many)` and
+/// dropping it outside the timed and allocation-counted region, so cloning inputs and freeing prior models are excluded.
+pub fn measure_prepared<B>(clock: Clock, name: str, many: u64, prepare: (u64) -> B, work: (mut B, u64) -> u64) needs { sys.process.Native, std.sys.Stdio } {
+    let sink: u64 = 0
+    {
+        let batch = prepare(many)
+        for i in 0..many { sink = sink.wrapping_add(work(mut batch, i)) }
+    }
+    let rounds: Vec<f64> = []
+    let total_allocs: u64 = 0
+    for _ in 0u64..5 {
+        let batch = prepare(many)
+        let a0 = std.perf.heap_allocs()
+        let from = now_units(clock)
+        for i in 0..many { sink = sink.wrapping_add(work(mut batch, i)) }
+        let took = now_units(clock).saturating_sub(from)
+        total_allocs += std.perf.heap_allocs().saturating_sub(a0)
+        rounds.push(took.to_f64() / many.to_f64())
+    }
+    let allocs_x10 = total_allocs * 10 / (5 * many)
+    rounds.sort_by { a, b => game.number.total_cmp(a, b) }
+    let least = rounds[0]
+    let mid = rounds[2]
+    let most = rounds[4]
+    let ns = mid * clock.ns_per_cycle
+    let us_x10 = (ns / 100.0).round().to_u64()
+    let pct_x100 = (ns * 10000.0 / BUDGET_NS).round().to_u64()
+    let _ = std.u64.black_box(sink)
+    let unit = if clock.has_cycles { "cyc" } else { "ns" }
+    let _ = try std.sys.Stdio.write_out("$name\t${mid.round().to_u64()} $unit (${least.round().to_u64()}..${most.round().to_u64()})\t${us_x10 / 10}.${us_x10 % 10} us\t${allocs_x10 / 10}.${allocs_x10 % 10} allocs\t${pct_x100 / 100}.${fmt2(pct_x100 % 100)}%\t(N=$many)\n")
+}
+
 priv fn fmt2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
