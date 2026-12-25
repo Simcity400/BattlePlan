@@ -154,8 +154,8 @@ priv fn census(state: u64) -> (Vec<u64>, bool) needs { engine.memory.Game } {
     (pointers, true)
 }
 
-/// Reads of a few bytes, one behind the other. About every second object is another one in the next turn, read in the same way, and what is read behind it
-/// is the same as ever. From the third turn on one read in between fails each time.
+/// Reads of a few bytes, one behind the other. About every second object is another one in the next turn, one of the reads has another length each time, and
+/// what is read behind them is the same as ever. From the third turn on one read in between fails each time.
 priv fn short_reads(pointers: [u64], turn: u64, mut log: collector.raw.Log, mut said: Said) needs { engine.memory.Memory } {
     let (id, capital, states) = (engine.country.Country.ID.offset, engine.country.Country.CAPITAL.offset, engine.country.Country.CONTROLLED_STATES.offset)
     for nth in 0u64..60 {
@@ -164,7 +164,8 @@ priv fn short_reads(pointers: [u64], turn: u64, mut log: collector.raw.Log, mut 
         let other = if draw % 2 == 0 { pointers[(draw >> 8) % pointers.len()] } else { same }
         if turn > 1 { assert log.take(other + 0x7000_0000, 72, SHORT) is .None }
         if log.read<u32>(other + capital, SHORT) is .Some(word) { said.word(other + capital, word.to_u64(), 4) }
-        if log.take(other + states + 8, 3, SHORT) is .Some(at) { said.note(other + states + 8, log.bytes()[at..at + 3]) }
+        let some = 1 + (draw >> 4) % 4
+        if log.take(other + states + 8, some, SHORT) is .Some(at) { said.note(other + states + 8, log.bytes()[at..at + some]) }
         if log.read<u8>(same + id, SHORT) is .Some(word) { said.word(same + id, word.to_u64(), 1) }
         if log.read<u16>(other + id, SHORT) is .Some(word) { said.word(other + id, word.to_u64(), 2) }
         if log.read<u64>(same + states, SHORT) is .Some(word) { said.word(same + states, word, 8) }
@@ -248,15 +249,17 @@ priv fn push_walk(state: u64, turn: u64, mut log: collector.raw.Log, mut text: s
     log.prepare()
     provide { engine.memory.Memory.Kept(log) } {
         let sum: Vec<u8> = []
-        let strange: u64 = 0
+        let (strange, beyond): (u64, u64) = (0, 0)
         let eight: [u8; 8] = [0; 8]
         for (address, length) in said.asked {
             let bytes = Vec.zeroed_u8(length)
             assert engine.memory.Memory.copy(address, mut bytes)
             sum.push_bytes(bytes)
             if engine.memory.Memory.copy(address + 0x7000_0000, mut eight) || engine.memory.Memory.copy(address ^ 0x4000_0000, mut eight) { strange += 1 }
+            // One byte beyond what was read: only another read can hold that.
+            if engine.memory.Memory.copy(address + 1, mut bytes) { beyond += 1 }
         }
         let (again, _) = census(state)
-        text.push("kept ${hex(std.hash.crc32(sum))} strange $strange census ${again == pointers}\n")
+        text.push("kept ${hex(std.hash.crc32(sum))} strange $strange beyond $beyond census ${again == pointers}\n")
     }
 }
