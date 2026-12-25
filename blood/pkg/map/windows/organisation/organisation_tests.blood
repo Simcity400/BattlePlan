@@ -191,13 +191,6 @@ const MADE: str = "
 	containerWindowType = { name = industrial_organisation_detail_bonus_item size = { width = 60 height = 10 } iconType = { name = line spriteType = GFX_plain } }
 	containerWindowType = { name = industrial_organisation_history_item size = { width = 60 height = 20 } iconType = { name = equipment_icon spriteType = GFX_plain } buttonType = { name = upgrade_variant_button quadTextureSprite = GFX_button position = { x = 30 y = 0 } } }"
 
-/// Tells the names of bonuses, in the place of `script.effects.Telling`.
-struct Named {}
-impl Effects for Named {
-    fn bonuses(mut _own: Self, mut _x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [.Ok("${one.name}=${one.value}") for one in bonuses] }
-    fn modifiers(mut _own: Self, mut _x: script.texts.Expander, _modifiers: content.script.modifiers.Modifiers, _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [] }
-    fn trait_modifiers(mut _own: Self, mut _x: script.texts.Expander, _of: content.military.mio_traits.TraitName, _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [] }
-}
 fn said_at(own: map.windows.host.Composition, path: str) -> Option<Result<str, str>> {
     for said in own.texts { if said.path == path { return .Some(said.value.clone()) } }
     .None
@@ -210,9 +203,9 @@ test "the history shows designs and products with their pictures, and says where
         let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Ok(FundsRule { base: 100.0, level_factor: 10.0, level_power: 2.0 }) }
         let frame = made_frame()?
         let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
-        let (window, named) = (OrganisationWindow.new(), Named {})
+        let window = OrganisationWindow.new()
         let view_ = map.windows.host.WindowView { sub_view: .Some("history") }
-        assert window.show(given, 17, view_, mut named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        assert window.show(given, 17, view_, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
         let first: u64 = 0
         {
             let .Some(own) = window.form.composition() else { assert false }
@@ -224,8 +217,8 @@ test "the history shows designs and products with their pictures, and says where
             assert own.placeholders.len() == 2 && std.slice.any(own.placeholders, { one => one.path == "production:1/equipment_icon" })
             assert std.slice.any(own.regions, { one => one.press == .Some(map.windows.host.Press { act: .Show("traits") }) })
         }
-        assert window.show(given, 17, view_, mut named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .Same
-        assert window.show(given, 17, view_, mut named) { _, _ => .Err(("GFX_gun", "not there")) }? == .New
+        assert window.show(given, 17, view_, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .Same
+        assert window.show(given, 17, view_, .Named) { _, _ => .Err(("GFX_gun", "not there")) }? == .New
         let .Some(own) = window.form.composition() else { assert false }
         assert own.version != first && own.placeholders.len() == 4
     }
@@ -239,9 +232,9 @@ test "of a long history only the rows that can be seen are told" {
         let frame = made_frame()?
         frame.put(record.derive.Held.of_rows([made_history(100, 5, .Value(.None)), made_history(101, 1, .Value(.None)), made_history(102, 9, .Value(.None)), made_history(103, 2, .Value(.None))], .Complete, .None)?)
         let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
-        let (window, named) = (OrganisationWindow.new(), Named {})
+        let window = OrganisationWindow.new()
         // The list is 40 pixels high, a row 20.
-        assert window.show(given, 17, map.windows.host.WindowView { sub_view: .Some("history") }, mut named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        assert window.show(given, 17, map.windows.host.WindowView { sub_view: .Some("history") }, .Named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
         let .Some(own) = window.form.composition() else { assert false }
         assert said_at(own, "production:0") is .Some(_) && said_at(own, "production:1") is .Some(_) && said_at(own, "production:2") is .None && said_at(own, "production:3") is .None
     }
@@ -254,9 +247,9 @@ test "without the game's scripts there are neither traits nor policies to show" 
         let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no defines") }
         let frame = made_frame()?
         let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
-        let (window, named) = (OrganisationWindow.new(), Named {})
+        let window = OrganisationWindow.new()
         for (tab, what) in [("traits", "trait tree"), ("policy", "policies")] {
-            let shown = try window.show(given, 17, map.windows.host.WindowView { sub_view: .Some(tab.clone()) }, mut named) { _, _ => .Ok(.None) }
+            let shown = try window.show(given, 17, map.windows.host.WindowView { sub_view: .Some(tab.clone()) }, .Named) { _, _ => .Ok(.None) }
             assert shown is .Err(why) && why.why() == "The $what of military industrial organisation 'krupp' cannot be shown: the organisation scripts could not be read (no scripts)."
         }
     }

@@ -1,90 +1,126 @@
 /// The words of the organisation's window, and which pictures it takes.
 namespace map.windows.organisation
 
-/// Tells what bonuses and modifiers do: a line for each, or why it can't be said. In the app that is `script.effects.Telling` (S3), whose functions
-/// have the same arguments: `organisation_bonuses`, `organisation_modifiers` and `trait_modifiers`.
-pub trait Effects {
-    fn bonuses(mut own: Self, mut x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
-    fn modifiers(mut own: Self, mut x: script.texts.Expander, modifiers: content.script.modifiers.Modifiers, graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
-    fn trait_modifiers(mut own: Self, mut x: script.texts.Expander, of: content.military.mio_traits.TraitName, graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
+/// Tells what bonuses and modifiers do: a line for each, or why it can't be said. No trait and no generic function: a build refuses several of this folder's when they are made for a type that holds
+/// lent things, as `script.effects.Telling` does, and no check says so.
+@derive(Copy)
+pub enum Effects {
+    Told(script.effects.Telling)
+    /// The hour's texts can't be told, and so nothing of an effect either.
+    Mute(view str)
+    /// Only their names and values, for whoever has no scripts, as a test.
+    Named
+}
+fn Effects.bonuses(own: Effects, mut voice: script.effects.Describer, mut x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    match own {
+        .Told(telling) => telling.organisation_bonuses(mut voice, mut x, bonuses, graph)
+        .Mute(why) => [.Err(why.to_owned())]
+        .Named => [.Ok("${one.name}=${one.value}") for one in bonuses]
+    }
+}
+fn Effects.modifiers(own: Effects, mut voice: script.effects.Describer, mut x: script.texts.Expander, modifiers: content.script.modifiers.Modifiers, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    match own {
+        .Told(telling) => telling.organisation_modifiers(mut voice, mut x, modifiers, graph)
+        .Mute(why) => [.Err(why.to_owned())]
+        .Named => []
+    }
+}
+fn Effects.trait_modifiers(own: Effects, mut voice: script.effects.Describer, mut x: script.texts.Expander, of: content.military.mio_traits.TraitName, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    match own {
+        .Told(telling) => telling.trait_modifiers(mut voice, mut x, of, graph)
+        .Mute(why) => [.Err(why.to_owned())]
+        .Named => []
+    }
 }
 
-/// Texts as they read for one organisation. A key that can't be resolved is shown itself, and `failures` says why.
+/// Texts as they read for one organisation. A key that can't be resolved is shown itself, and `Voice.failures` says why.
+///
+/// Nothing in here changes, and what does change lies in a `Voice`, which borrows nothing. A build refuses functions that take these views `mut`: they reach so many types that the compiler stops
+/// looking, and counts every text that was asked for as a part of them.
 struct Words {
     texts: Result<script.texts.Texts, view str>
+    effects: Effects
     localisation: view content.texts.localisation.Localisation
-    x: script.texts.Expander
     graph: script.triggers.EventScopes
     organisation: u64
     name: Result<str, str>
     /// What messages call it where its name can't be told. It is shown then, unless the files keep it back.
     fallback: str
     is_withheld: bool
-    failures: Vec<str>
 }
-fn Words.of(given: OrganisationGiven, own: Reading, move x: script.texts.Expander) -> Words from { given } {
-    let expander = x
+/// What changes while texts are made: the room that they are made in, what telling of effects lacked, and which texts are shown unresolved.
+struct Voice { x: script.texts.Expander, effects: script.effects.Describer, failures: Vec<str> }
+/// What the organisation is called, or why nobody knows, and whom its texts are about.
+fn called(given: OrganisationGiven, own: Reading, mut voice: Voice) -> (Result<str, str>, script.triggers.EventScopes) {
     let (name, graph): (Result<str, str>, script.triggers.EventScopes) = (.Err(""), script.triggers.EventScopes.organisation(own.row.organisation, .None))
     match given.texts {
         .Err(why) => { name = .Err("scripted text is unavailable ($why)") }
-        .Ok(texts) => match (try texts.organisation_template(mut expander, own.row.organisation)) {
+        .Ok(texts) => match (try texts.organisation_template(mut voice.x, own.row.organisation)) {
             .Err(lost) => { name = .Err(lost.why.clone()) }
             .Ok(pair) => {
                 graph = pair.1.clone()
-                name = plain(try texts.expand_in(mut expander, pair.0, graph))
+                name = plain(try texts.expand_in(mut voice.x, pair.0, graph))
             }
         }
     }
+    (name, graph)
+}
+/// `name`: what `called` says. It may not take a `Voice` itself: a build counts what it lends as lent by that too.
+fn Words.of(given: OrganisationGiven, own: Reading, effects: Effects, move name: (Result<str, str>, script.triggers.EventScopes)) -> Words from { given, effects } {
     let fallback = if own.custom_name.is_empty() { own.script_key() } else { own.custom_name.clone() }
     let is_withheld = own.custom_name.is_empty() && given.given.texts.withheld(fallback) is .Some(_)
-    Words { texts: given.texts, localisation: given.given.texts, x: expander, graph, organisation: own.row.organisation, name, fallback, is_withheld, failures: [] }
+    let (told, graph) = move name
+    Words { texts: given.texts, effects, localisation: given.given.texts, graph, organisation: own.row.organisation, name: told, fallback, is_withheld }
 }
 priv fn plain(move told: Result<str, content.Refused>) -> Result<str, str> { match move told { .Ok(text) => .Ok(text), .Err(lost) => .Err(lost.why) } }
 
-priv fn Words.fail_for(mut words: Words, shown: str, why: str) {
+priv fn Voice.fail_for(mut voice: Voice, shown: str, why: str) {
     let line = "Text '$shown' is shown unresolved: $why."
-    if !words.failures.contains(line) { words.failures.push(line) }
+    if !voice.failures.contains(line) { voice.failures.push(line) }
 }
-priv fn Words.expand(mut words: Words, raw: str) -> Result<str, str> {
-    let x = std.mem.replace(mut words.x, script.texts.Expander.new())
-    let told: Result<str, str> = match words.texts {
-        .Ok(texts) => plain(try texts.expand_in(mut x, raw, words.graph))
+priv fn Words.expand(words: Words, mut voice: Voice, raw: str) -> Result<str, str> {
+    match words.texts {
+        .Ok(texts) => plain(try texts.expand_in(mut voice.x, raw, words.graph))
         .Err(why) => .Err("scripted text is unavailable ($why)")
     }
-    words.x = x
-    told
 }
 priv const NO_TEXT: str = "the recorded mod stack has no localisation for it"
+/// What bonuses do, a line for each, or why it can't be said.
+fn Words.bonuses(words: Words, mut voice: Voice, bonuses: [content.military.mio_traits.Bonus]) -> Vec<Result<str, str>> { words.effects.bonuses(mut voice.effects, mut voice.x, bonuses, words.graph) }
+/// The same of modifiers of an organisation.
+fn Words.modifiers(words: Words, mut voice: Voice, modifiers: content.script.modifiers.Modifiers) -> Vec<Result<str, str>> { words.effects.modifiers(mut voice.effects, mut voice.x, modifiers, words.graph) }
+/// The same of what a trait changes for its country and its designs.
+fn Words.trait_modifiers(words: Words, mut voice: Voice, of: content.military.mio_traits.TraitName) -> Vec<Result<str, str>> { words.effects.trait_modifiers(mut voice.effects, mut voice.x, of, words.graph) }
 /// The text as the files have it.
 priv fn Words.raw(words: Words, key: str) -> Option<str> { if words.localisation.get(key) is .Some(own) { .Some(own.to_owned()) } else { .None } }
 /// The text of a key.
-fn Words.get(mut words: Words, key: str) -> str {
+fn Words.get(words: Words, mut voice: Voice, key: str) -> str {
     let told: Result<str, str> = .Err(NO_TEXT.clone())
     if words.raw(key) is .Some(raw) {
         let is_withheld = words.localisation.withheld(key) is .Some(_) || raw.contains("$$") && words.localisation.reaches_withheld(key)
-        told = if is_withheld { .Ok(content.texts.localisation.WITHHELD_TEXT.clone()) } else { words.expand(raw) }
+        told = if is_withheld { .Ok(content.texts.localisation.WITHHELD_TEXT.clone()) } else { words.expand(mut voice, raw) }
     }
     match move told {
         .Ok(text) => {
             if !text.is_empty() { return text }
-            words.fail_for(key, "its localisation is empty")
+            voice.fail_for(key, "its localisation is empty")
         }
-        .Err(why) => words.fail_for(key, why)
+        .Err(why) => voice.fail_for(key, why)
     }
     key.clone()
 }
 /// The same with values in the places that the text has for them.
-fn Words.fill(mut words: Words, key: str, values: [(str, str)]) -> str {
+fn Words.fill(words: Words, mut voice: Voice, key: str, values: [(str, str)]) -> str {
     let .Some(raw) = words.raw(key) else {
-        words.fail_for(key, NO_TEXT)
+        voice.fail_for(key, NO_TEXT)
         return "$key ${std.text.join([own.1.clone() for own in values], " ")}"
     }
     let filled = filled_in(raw, values)
-    let told = words.expand(filled)
+    let told = words.expand(mut voice, filled)
     match move told {
         .Ok(text) => text
         .Err(why) => {
-            words.fail_for(key, why)
+            voice.fail_for(key, why)
             filled
         }
     }
@@ -108,24 +144,24 @@ fn filled_in(raw: str, values: [(str, str)]) -> str {
     out.push(raw[at..])
     out
 }
-fn Words.organisation_name(mut words: Words) -> str {
+fn Words.organisation_name(words: Words, mut voice: Voice) -> str {
     let name = words.name.clone()
     match move name {
         .Ok(text) => {
             if !text.is_empty() { return text }
-            words.fail_for(words.fallback.clone(), "the organisation's name resolves to empty text")
+            voice.fail_for(words.fallback.clone(), "the organisation's name resolves to empty text")
         }
-        .Err(why) => words.fail_for(words.fallback.clone(), why)
+        .Err(why) => voice.fail_for(words.fallback.clone(), why)
     }
     if words.is_withheld { content.texts.localisation.WITHHELD_TEXT.clone() } else { words.fallback.clone() }
 }
 /// An hour as the game writes it. Empty where that can't be told.
-fn Words.date(mut words: Words, hour: i32) -> str {
+fn Words.date(words: Words, mut voice: Voice, hour: i32) -> str {
     let told: Result<str, str> = match words.texts { .Ok(texts) => plain(try texts.date_text(hour)), .Err(why) => .Err("scripted text is unavailable ($why)") }
     match move told {
         .Ok(text) => game.text.trim(text).to_owned()
         .Err(why) => {
-            words.fail_for("DATE", why)
+            voice.fail_for("DATE", why)
             ""
         }
     }
@@ -165,35 +201,35 @@ fn shown_lines(move lines: Vec<Result<str, str>>, mut missing: Vec<str>) -> Vec<
     }
     out
 }
-fn Words.trait_name(mut words: Words, own: content.military.mio_traits.TraitName, organisation: str, owner: Option<str>) -> str {
+fn Words.trait_name(words: Words, mut voice: Voice, own: content.military.mio_traits.TraitName, organisation: str, owner: Option<str>) -> str {
     let names = own.name_candidates(organisation, own.token, owner)
-    if names.is_empty() { return words.get(own.token) }
-    for at in 0..names.len() - 1 { if words.localisation.defines(names[at]) { return words.get(names[at]) } }
-    words.get(names[names.len() - 1])
+    if names.is_empty() { return words.get(mut voice, own.token) }
+    for at in 0..names.len() - 1 { if words.localisation.defines(names[at]) { return words.get(mut voice, names[at]) } }
+    words.get(mut voice, names[names.len() - 1])
 }
-fn Words.policy_name(mut words: Words, token: str, policy: Option<view content.military.industrial_organisations.policies.Policy>) -> str {
+fn Words.policy_name(words: Words, mut voice: Voice, token: str, policy: Option<view content.military.industrial_organisations.policies.Policy>) -> str {
     if policy is .Some(own) && !own.name.is_empty() {
         let key = std.text.from_utf8_lossy(own.name)
-        if words.localisation.get(key) is .Some(_) { return words.get(key) }
+        if words.localisation.get(key) is .Some(_) { return words.get(mut voice, key) }
     }
-    words.get(token)
+    words.get(mut voice, token)
 }
-fn Words.policy_lines<E: Effects>(mut words: Words, mut effects: E, policy: content.military.industrial_organisations.policies.Policy, mut missing: Vec<str>) -> Vec<str> {
+fn Words.policy_lines(words: Words, mut voice: Voice, policy: content.military.industrial_organisations.policies.Policy, mut missing: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for (group, bonuses) in policy.groups {
-        out.push(words.get(std.text.from_utf8_lossy(group)))
-        let shown_1 = shown_lines(effects.bonuses(mut words.x, bonuses, words.graph), mut missing)
+        out.push(words.get(mut voice, std.text.from_utf8_lossy(group)))
+        let shown_1 = shown_lines(words.bonuses(mut voice, bonuses), mut missing)
         for line in shown_1 { out.push(line.clone()) }
     }
-    let shown_2 = shown_lines(effects.modifiers(mut words.x, policy.organisation_modifiers, words.graph), mut missing)
+    let shown_2 = shown_lines(words.modifiers(mut voice, policy.organisation_modifiers), mut missing)
     for line in shown_2 { out.push(line.clone()) }
     out
 }
-fn Words.equipment(mut words: Words, types: Vec<Vec<u8>>) -> str { std.text.join([words.get(std.text.from_utf8_lossy(name)) for name in types], ", ") }
-fn Words.points(mut words: Words, value: str) -> str { game.text.trim_end(words.fill("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", [("VALUE", value.clone())])).to_owned() }
-fn Words.modifier(mut words: Words, key: str, value: str) -> str {
-    let name = words.get(key)
-    words.fill("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIER_ITEM", [("NAME", name), ("VALUE", value.clone())])
+fn Words.equipment(words: Words, mut voice: Voice, types: Vec<Vec<u8>>) -> str { std.text.join([words.get(mut voice, std.text.from_utf8_lossy(name)) for name in types], ", ") }
+fn Words.points(words: Words, mut voice: Voice, value: str) -> str { game.text.trim_end(words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", [("VALUE", value.clone())])).to_owned() }
+fn Words.modifier(words: Words, mut voice: Voice, key: str, value: str) -> str {
+    let name = words.get(mut voice, key)
+    words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_MIO_MODIFIER_ITEM", [("NAME", name), ("VALUE", value.clone())])
 }
 
 // Pictures

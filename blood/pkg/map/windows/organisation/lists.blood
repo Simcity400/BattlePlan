@@ -9,11 +9,11 @@ priv const POLICY_ITEM: str = "policy_item"
 
 // Its history
 
-fn OrganisationWindow.write_history(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
+fn OrganisationWindow.write_history(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, words: Words, mut voice: Voice, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
     match (try History.of(given.frame, own.row.organisation)) {
         .Ok(history) => {
-            window.write_designs(given, DESIGNED, "history", "Designed equipment", history.designed, mut words, icon_of)
-            window.write_designs(given, PRODUCED, "production", "Produced equipment", history.produced, mut words, icon_of)
+            window.write_designs(given, DESIGNED, "history", "Designed equipment", history.designed, words, mut voice, icon_of)
+            window.write_designs(given, PRODUCED, "production", "Produced equipment", history.produced, words, mut voice, icon_of)
         }
         .Err(lost) => {
             window.no_designs(given, DESIGNED, "history", "Designed equipment", lost.why)
@@ -38,7 +38,7 @@ priv fn OrganisationWindow.no_designs(mut window: OrganisationWindow, given: Org
 /// A row of the history as it is shown.
 priv struct Shown { at: u64, place: [i32; 2], name: str, archetype: str, fact: str, missing: Option<str>, icon: Option<map.windows.host.Icon>, lost: Option<(str, str)> }
 
-priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: OrganisationGiven, path: str, prefix: str, label: str, rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>, mut words: Words, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
+priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: OrganisationGiven, path: str, prefix: str, label: str, rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>, words: Words, mut voice: Voice, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(size) = window.row_size(given, HISTORY_ITEM) else { return }
     let holder = window.holder_of(path)
     if rows.is_empty() { return window.form.say(path, label, .Ok("None")) }
@@ -47,12 +47,12 @@ priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: 
     for (at, place) in seen {
         let row = rows[at]
         let design = Design.of(given.frame, row.variant)
-        let (name, archetype, missing) = design_words(design, mut words)
+        let (name, archetype, missing) = design_words(design, words, mut voice)
         // Only designs have a date; a product says how many were built.
         let fact = if row.design_hour is .Value(.Some(hour)) {
-            let date = words.date(hour)
-            words.fill("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_DESIGN_DATE", [("DATE", date)])
-        } else { words.fill("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_UNITS_PRODUCED", [("NUMBER", "${row.units}")]) }
+            let date = words.date(mut voice, hour)
+            words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_DESIGN_DATE", [("DATE", date)])
+        } else { words.fill(mut voice, "INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_UNITS_PRODUCED", [("NUMBER", "${row.units}")]) }
         let picture = picture_of(given.given, design, icon_of)
         let (icon, lost): (Option<map.windows.host.Icon>, Option<(str, str)>) = match move picture { .Ok(own) => (own, .None), .Err(own) => (.None, .Some(own)) }
         shown.push(Shown { at, place, name, archetype, fact, missing, icon, lost })
@@ -78,11 +78,11 @@ priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: 
     }
 }
 /// Its name, that of its kind, and why it has no name.
-priv fn design_words(design: Design, mut words: Words) -> (str, str, Option<str>) {
+priv fn design_words(design: Design, words: Words, mut voice: Voice) -> (str, str, Option<str>) {
     let key = design.equipment.text() ?? ""
-    let archetype = if key.is_empty() { "" } else { words.get(key) }
+    let archetype = if key.is_empty() { "" } else { words.get(mut voice, key) }
     match design.name {
-        .Ok(name) => (if name == key { words.get(name) } else { name.clone() }, archetype, .None)
+        .Ok(name) => (if name == key { words.get(mut voice, name) } else { name.clone() }, archetype, .None)
         .Err(why) => ("", archetype, .Some(why.clone()))
     }
 }
@@ -113,10 +113,10 @@ priv fn OrganisationWindow.icon_place(window: OrganisationWindow, row: u64, name
 /// A policy as its row shows it.
 priv struct Offered { place: [i32; 2], at: u64, is_attached: bool, is_spelled: bool, name: str, cost: Option<str>, icon: Result<str, (str, str)>, hover: map.windows.host.Hover }
 
-fn OrganisationWindow.write_policies<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
-    let name = words.organisation_name()
+fn OrganisationWindow.write_policies(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, words: Words, mut voice: Voice) needs { sys.maths.C, sys.maths.C64 } {
+    let name = words.organisation_name(mut voice)
     window.form.text(given.given, "title/title", name)
-    window.form.text(given.given, "title/instruction", words.get("INDUSTRIAL_ORG_POLICY_BUTTON"))
+    window.form.text(given.given, "title/instruction", words.get(mut voice, "INDUSTRIAL_ORG_POLICY_BUTTON"))
     window.form.lay(given.given)
     window.form.say("title/title", "Organisation", name_told(own, name))
     let .Some(size) = window.row_size(given, POLICY_ITEM) else { return }
@@ -130,7 +130,7 @@ fn OrganisationWindow.write_policies<E: Effects>(mut window: OrganisationWindow,
     let seen = window.form.list(given.given, POLICIES, .Each(sizes))
     let offered: Vec<Offered> = []
     for (at, place) in seen {
-        let one = window.tell_policy(given, details, entries[at], at, prices, undecided, mut words, mut effects)
+        let one = window.tell_policy(given, details, entries[at], at, prices, undecided, words, mut voice)
         one.place = place
         if one.icon is .Err(lost) && holder is .Some(around) && window.form.kit.element_of(given.given, POLICY_ITEM, "icon") is .Some(element) {
             // It is hidden, so its file says where it would be, as large as the row has room for.
@@ -220,7 +220,7 @@ priv fn Prices.price(prices: Prices, token: str) -> i32 fails { content.Refused 
 }
 
 /// Says what there is to say of a policy, and works out its row.
-priv fn OrganisationWindow.tell_policy<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, details: Details, entry: Spelled, at: u64, prices: Prices, undecided: Vec<(str, str)>, mut words: Words, mut effects: E) -> Offered {
+priv fn OrganisationWindow.tell_policy(mut window: OrganisationWindow, given: OrganisationGiven, details: Details, entry: Spelled, at: u64, prices: Prices, undecided: Vec<(str, str)>, words: Words, mut voice: Voice) -> Offered {
     let is_attached = details.policy is .Some(attached) && attached == entry
     let .Some(token) = entry.text() else {
         let why = entry.missing("allowed policy") ?? ""
@@ -229,7 +229,7 @@ priv fn OrganisationWindow.tell_policy<E: Effects>(mut window: OrganisationWindo
         return Offered { place: [0, 0], at, is_attached, is_spelled: false, name: "", cost: .Some(""), icon: .Ok(""), hover: unknown(why) }
     }
     let policy = given.files.policy(token)
-    let name = words.policy_name(token, policy)
+    let name = words.policy_name(mut voice, token, policy)
     let missing: Vec<str> = []
     // What is taken already, and what costs nothing, has no price in the game.
     let cost: Option<str> = .None
@@ -248,6 +248,6 @@ priv fn OrganisationWindow.tell_policy<E: Effects>(mut window: OrganisationWindo
         missing.push(lost.why.clone())
         window.form.say("policy:$at/cost", "$name cost", .Err(lost.why.clone()))
     }
-    let lines: Vec<str> = if policy is .Some(own) { words.policy_lines(mut effects, own, mut missing) } else { [] }
+    let lines: Vec<str> = if policy is .Some(own) { words.policy_lines(mut voice, own, mut missing) } else { [] }
     Offered { place: [0, 0], at, is_attached, is_spelled: true, name: name.clone(), cost, icon: policy_icon(given.given, token, policy), hover: map.windows.host.Hover { title: name, body: joined(lines), detail: .Some(token), missing } }
 }

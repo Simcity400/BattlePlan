@@ -39,11 +39,12 @@ struct Editing {
     is_sure: [bool; 3]
     rules: Result<CostRules, str>
 }
-/// `recorded`: the template's own layout. Only at an hour whose tables are whole.
-fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base.TemplateLayout, designer: facts.land.Designer, edit: Edit, view_: map.windows.host.WindowView) -> Editing from { given, around, recorded } needs { facts.kit.Content } {
+/// `recorded`: the template's own layout; `listed`: what `offered` says while a choice is open. Only at an hour whose tables are whole.
+/// It may not take the designer itself: a build counts what this lends as lent by every parameter, and nobody could reckon with the designer beside it.
+fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base.TemplateLayout, move listed: Result<Vec<Listed>, str>, edit: Edit, view_: map.windows.host.WindowView) -> Editing from { given, around, recorded } needs { facts.kit.Content } {
     let editing = Editing {
         given, around, recorded, excluded: excluded_now(edit, around.template), limits: limits_of(around, recorded, view_.is_draft)
-        listed: if edit.open is .Some(_) { offered(given, around, designer, view_.unlocked_only) } else { .Ok([]) }, is_sure: [false, false, false], rules: cost_rules()
+        listed, is_sure: [false, false, false], rules: cost_rules()
     }
     if editing.content_totals(recorded) is .Some(totals) && around.template.settings is .Ok(settings) {
         editing.is_sure = [totals[MANPOWER] == settings.total_manpower.to_i64(), totals[TRAINING] == settings.training_time.to_i64(), totals[COMMAND_POWER] == settings.command_power_cost]
@@ -52,7 +53,7 @@ fn Editing.of(given: DivisionGiven, around: Around, recorded: record.tables.base
 }
 /// The designs that the template forbids with the changes.
 fn excluded_now(edit: Edit, template: Template) -> Vec<u64> { if edit.excluded is .Some(own) { own.clone() } else { template.excluded.clone() } }
-priv fn offered(given: DivisionGiven, around: Around, designer: facts.land.Designer, unlocked_only: bool) -> Result<Vec<Listed>, str> {
+fn offered(given: DivisionGiven, around: Around, designer: facts.land.Designer, unlocked_only: bool) -> Result<Vec<Listed>, str> {
     let support = designer.support_category()?
     let listed = listing(around.units, around.template.locals_of, support, unlocked_only, { token => designer.word(given.hour.tables, token) })?
     // Without that every unit counts as one that can be equipped.

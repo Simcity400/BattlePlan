@@ -81,35 +81,39 @@ pub struct OrganisationGiven {
     pub hour: i32
 }
 
-pub struct OrganisationWindow { pub form: map.windows.host.Form, x: script.texts.Expander }
-pub fn OrganisationWindow.new() -> OrganisationWindow { OrganisationWindow { form: map.windows.host.Form.new(), x: script.texts.Expander.new() } }
+/// `voice` has what the files or tables lacked for telling effects: take it after each `show`, read it, and show once more.
+pub struct OrganisationWindow { pub form: map.windows.host.Form, pub voice: script.effects.Describer, x: script.texts.Expander }
+pub fn OrganisationWindow.new() -> OrganisationWindow { OrganisationWindow { form: map.windows.host.Form.new(), voice: script.effects.Describer.new(), x: script.texts.Expander.new() } }
 /// Writes a tab. `effects` tells what bonuses do. `icon_of` gives the picture of a design in the history by its row and the name of its equipment: none
 /// if no candidate is there, or what was looked for and why it failed. It is asked only for rows that can be seen, and reads nothing.
 ///
 ///     let tab = Tab.of(view_.sub_view)?
 ///     let (frame, held) = record.derive.read_frame(on, kept, tab.reads(), at)
-///     window.show(OrganisationGiven { given, files, frame, texts: .Ok(texts), hour }, 17, view_, mut effects) { design, equipment => pictures.of(design, equipment) }?
+///     window.show(OrganisationGiven { given, files, frame, texts: .Ok(texts), hour }, 17, view_, .Told(telling)) { design, equipment => pictures.of(design, equipment) }?
 ///
 /// Only when the hour leaves `held`, or the tab, a list or the scale is another. Budget: under 1 ms for the largest tree, 0.1 ms when a few rows are
 /// others. None of it measured.
-pub fn OrganisationWindow.show<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, organisation: u64, view_: map.windows.host.WindowView, mut effects: E, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+pub fn OrganisationWindow.show(mut window: OrganisationWindow, given: OrganisationGiven, organisation: u64, view_: map.windows.host.WindowView, effects: Effects, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     let tab = Tab.of(view_.sub_view)?
     let own = Reading.of(given.frame, organisation, given.hour)?
     window.form.begin(given.given, tab.window(), view_)
     for line in own.warnings { window.form.warn(line) }
     window.want_all(given, tab, own)
-    let words = Words.of(given, own, std.mem.replace(mut window.x, script.texts.Expander.new()))
-    if tab == .Policy { window.write_policies(given, own, mut words, mut effects) } else {
-        window.write_detail(given, tab, own, mut words, mut effects)
-        window.write_funds(given, own, mut words)
-        window.write_bonuses(given, own, mut words, mut effects)
-        if tab == .Traits { window.write_tree(given, own, mut words, mut effects) } else { window.write_history(given, own, mut words, icon_of) }
+    let voice = Voice { x: std.mem.replace(mut window.x, script.texts.Expander.new()), effects: std.mem.replace(mut window.voice, script.effects.Describer.new()), failures: [] }
+    let name = called(given, own, mut voice)
+    let words = Words.of(given, own, effects, move name)
+    if tab == .Policy { window.write_policies(given, own, words, mut voice) } else {
+        window.write_detail(given, tab, own, words, mut voice)
+        window.write_funds(given, own, words, mut voice)
+        window.write_bonuses(given, own, words, mut voice)
+        if tab == .Traits { window.write_tree(given, own, words, mut voice) } else { window.write_history(given, own, words, mut voice, icon_of) }
     }
     window.form.closes("close_button")
-    window.form.tell(map.windows.host.Told { title: .Some(words.organisation_name()), read_hour: .Some(given.hour) })
-    let failures: Vec<str> = std.mem.replace(mut words.failures, [])
+    window.form.tell(map.windows.host.Told { title: .Some(words.organisation_name(mut voice)), read_hour: .Some(given.hour) })
+    let Voice { x, effects: lacking, failures } = move voice
     for line in failures { window.form.warn(line) }
-    window.x = std.mem.replace(mut words.x, script.texts.Expander.new())
+    window.x = move x
+    window.voice = move lacking
     window.form.finish(given.given)?
 }
 /// The tab can't be shown.

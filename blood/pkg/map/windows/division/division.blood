@@ -115,9 +115,9 @@ priv fn recorded_layout(around: Around) -> Option<view record.tables.base.Templa
 /// battalions, if that was asked for.
 priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
     if has_definitions() && around.gap is .None && recorded_layout(around) is .Some(recorded) {
-        let editing = Editing.of(given, around, recorded, designer, edit, view_)
-        let raised = write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
-        return raised
+        let listed: Result<Vec<Listed>, str> = if edit.open is .Some(_) { offered(given, around, designer, view_.unlocked_only) } else { .Ok([]) }
+        let editing = Editing.of(given, around, recorded, move listed, edit, view_)
+        return write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
     }
     write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .None, raised_by)
 }
