@@ -125,7 +125,7 @@ priv fn build_of(path: str) -> str needs { All } fails { Broken } {
             on.close()
             match held {
                 .Ok(campaign) => campaign.identity.game_version.clone()
-                .Err(refused) => fail Broken { why: "$refused" }
+                .Err(refused) => fail Broken { why: refused.text() }
             }
         }
     }

@@ -292,7 +292,10 @@ priv fn still_drawn(of: Still, turn: map.view.ViewTurn, parts: map.world.Parts, 
 fn every_mode(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
     for at in 0..17u64 {
         let stock: map.modes.Stock = std.arena.Ordinal.of(at)
-        let options = map.layers.run.MapOptions { mode: .Stock(stock), report: true, sound: true, ..of.options.clone() }
+        let options = of.options.to_owned()
+        options.mode = .Stock(stock)
+        options.report = true
+        options.sound = true
         let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
         let own = map.view.OwnReads.of(options, marked, 1)
         turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground: everywhere_in(of.bench.basis), world: of.world, own: .Some(own) }, mut slot)?
