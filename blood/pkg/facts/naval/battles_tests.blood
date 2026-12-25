@@ -100,6 +100,54 @@ test "hours in which the battles were not whole are dark, and a battle is still 
     let _ = found.links.put(0, 0, changes, mut answer)
     assert word_at(answer, 2) == "10:10" && answer.figures[LINKS_OPEN_LIVE].units == [13]
 }
+
+test "a run whose first hour was not whole tells its battles from the next one on" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let blind = battle_tables(reads, 1, 10)
+    blind[0] = blind[0].clone()
+    blind[0].stand = .InPart
+    go_through(mut sweep, [(10, blind), (11, battle_tables(reads, 1, 10))], 20)
+    let found = sweep.found()
+    assert found.first.is_empty() && [(dark.first, dark.last) for dark in found.dark] == [(10i32, 10i32)] && [sight.hour for sight in found.live] == [11i32]
+    assert found.links.rows.len() == 1 && found.links.rows[0].lead_tag is .Some(_) && found.details.rows.len() == 1
+}
+
+test "a result knows the combats that were written down as its sources before it came" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let (early, late) = (battle_tables(reads, 2, 10), battle_tables(reads, 3, 10))
+    // The source an hour before the result, and nobody who says which battle it was: so the result has a row of its own.
+    early[9] = late[9].clone()
+    late[7] = there_if(late[7], false)
+    go_through(mut sweep, [(12, early), (14, late)], 20)
+    let found = sweep.found()
+    let details: view BattleDetails = found.details
+    assert details.rows.len() == 2 && details.rows[1].shown.is_result && details.log.chosen.any({ chosen => chosen.column == DETAILS_COMBAT.to_u32() && chosen.value == 88 && chosen.row == 1 })
+}
+
+test "of two results of one battle the last by number counts, also when only the first one moves" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    // Both name the same battle: 300 says that the attacker won, 301 that the defender did. Then 300 is told anew.
+    let seen = table_of(reads, facts.kit.NAVAL_RESULT_OBSERVATIONS, .Complete, [made_row(300, [(SEEN_COMBAT, cell(88)), (SEEN_BEGAN, cell(10))]), made_row(301, [(SEEN_COMBAT, cell(88)), (SEEN_BEGAN, cell(10))])])
+    let (both, moved) = (battle_tables(reads, 3, 10), battle_tables(reads, 3, 10))
+    both[6] = table_of(reads, facts.kit.NAVAL_RESULTS, .Complete, [result_row(300, 14, 1), result_row(301, 15, 2)])
+    moved[6] = table_of(reads, facts.kit.NAVAL_RESULTS, .Complete, [result_row(300, 14, 3), result_row(301, 15, 2)])
+    both[7] = seen.clone()
+    moved[7] = seen.clone()
+    // The rows of both are in the tables from the first hour on, and none of them there yet.
+    let before = battle_tables(reads, 1, 10)
+    before[6] = there_if(both[6], false)
+    before[7] = there_if(seen, false)
+    go_through(mut sweep, [(10, before), (15, both), (17, moved)], 20)
+    let found = sweep.found()
+    let log = battles_log(found, BattleSpan { run: 0, first: 10, last: 20 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && status_of(log.changes[log.changes.len() - 1].status.to_u64()) == .DefenderWon
+    let links: view BattleLinks = found.links
+    assert links.rows.len() == 1 && links.changes[links.changes.len() - 1].end == .Some(15)
+}
+priv fn result_row(result: u64, hour: i64, winner: i64) -> MadeRow { made_row(result, [(RESULT_PROVINCE, cell(5521)), (RESULT_HOUR, cell(hour)), (RESULT_WINNER, cell(winner))]) }
 const LINKS_DECIMALS: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 test "the row of a link has the hours, the leader, the result and where it came from" {

@@ -105,7 +105,8 @@ fn LinkWatch.end(mut watch: LinkWatch, through: i32, mut links: BattleLinks) {
 
 fn LinkWatch.hour(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut links: BattleLinks) {
     let is_placed_anew = at.is_anew || [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS].any({ table => stirred(past, table) })
-    if at.is_first || stirred(past, facts.kit.TAG_HOLDERS) || stirred(past, facts.kit.TAG_NAMES) { watch.holding = [facts.kit.Holding.at(past.tables)] }
+    // In hours in which nobody can tell the battles the holders move unseen, and the run may begin with such hours.
+    if at.is_anew || stirred(past, facts.kit.TAG_HOLDERS) || stirred(past, facts.kit.TAG_NAMES) { watch.holding = [facts.kit.Holding.at(past.tables)] }
     let is_moved = is_placed_anew || at.all_results || !at.moved.is_empty() || !at.results.is_empty() || stirred(past, facts.kit.NAVAL_RESULT_SOURCES)
         || [facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS].any({ table => past.moves(table).stood })
     let combats: view facts.kit.TableAt = past.at(facts.kit.NAVAL_COMBATS)
@@ -121,12 +122,12 @@ fn LinkWatch.hour(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, 
     }
     watch.had_combats = combats.complete()
 }
-/// The combats that results came from, each source once.
+/// The combats that results came from, each source once. As in the Rust app those that are written down in an hour in which the battles or the
+/// sources are not whole are not taken later.
 priv fn LinkWatch.take_sources(mut watch: LinkWatch, past: facts.sweep.Past, at: BattleHour, mut touched: Vec<u32>) {
     let table: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
     if !table.complete() { return }
-    let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_RESULT_SOURCES)
-    for row in if at.is_anew || moves.stood { table.rows() } else { moves.touched.clone() } {
+    for row in past.moves(facts.kit.NAVAL_RESULT_SOURCES).touched {
         if !watch.seen_sources.insert(table.key(row).low) { continue }
         let (written, result, combat, created) = (table.small_number(SOURCE_HOUR, row), table.number(SOURCE_RESULT, row), handle_in(table, SOURCE_COMBAT, row), table.small_number(SOURCE_CREATED, row))
         let (.Some(last), .Some(of), .Some(own), .Some(first)) = (written, result, combat, created) else { continue }
@@ -231,6 +232,7 @@ priv fn LinkWatch.end_battles(mut watch: LinkWatch, combats: facts.kit.TableAt, 
 priv fn LinkWatch.take_results(mut watch: LinkWatch, tables: facts.kit.Tables, at: BattleHour, is_placed_anew: bool, mut touched: Vec<u32>) {
     let results: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULTS)
     let seen: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
+    let heard: Vec<u32> = []
     for row in if is_placed_anew { results.rows() } else { at.result_rows(results) } {
         let result = results.key(row).low
         let .Some(result_hour) = results.small_number(RESULT_HOUR, row) else { continue }
@@ -259,6 +261,28 @@ priv fn LinkWatch.take_results(mut watch: LinkWatch, tables: facts.kit.Tables, a
             }
             watch.name_lead(own)
         }
+        touched.push(place)
+        heard.push(place)
+    }
+    for result in at.results { if watch.results.get_cloned(result) is .Some(place) { heard.push(place) } }
+    heard.sort()
+    heard.dedup()
+    for place in heard { watch.end_by_last(results, place, mut touched) }
+}
+/// Where more than one result belongs to a battle the last one by number that is listed says when it ended: the Rust app goes through all of them, in
+/// their order, in every hour.
+priv fn LinkWatch.end_by_last(mut watch: LinkWatch, results: facts.kit.TableAt, place: u32, mut touched: Vec<u32>) {
+    let own = place.to_u64()
+    if watch.battles[own].results.len() < 2 { return }
+    let last: Option<(u64, i32)> = .None
+    for result in watch.battles[own].results {
+        let .Some(row) = results.find(0, result) else { continue }
+        let .Some(hour) = results.small_number(RESULT_HOUR, row) else { continue }
+        if last is .Some(held) && held.0 > result { continue }
+        last = .Some((result, hour))
+    }
+    if last is .Some(end) {
+        watch.battles[own].now.end = .Some(end.1)
         touched.push(place)
     }
 }

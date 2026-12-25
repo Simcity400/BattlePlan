@@ -144,13 +144,13 @@ priv const DETAIL_TABLES: [facts.kit.Table; 11] = [
     facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.NAVAL_COMBAT_SHIPS, facts.kit.VARIANT_STATS, facts.kit.NAVAL_RESULT_OBSERVATIONS, facts.kit.NAVAL_RESULT_COUNTRIES
     facts.kit.NAVAL_RESULT_SOURCES, facts.kit.NAVAL_COMBAT_DETAILS, facts.kit.TASK_FORCES, facts.kit.FLEETS, facts.kit.SUNK_SHIPS
 ]
-fn DetailWatch.hour(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, mut details: BattleDetails) {
+fn DetailWatch.hour(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, mut details: BattleDetails) {
     let is_all = at.is_anew || stirred(past, facts.kit.COUNTRY_LINKS) || DETAIL_TABLES.any({ table => past.moves(table).stood })
     let moved = watch.moved_battles(past, at)
     let touched: Vec<u32> = []
     for live in at.lives { watch.follow(past.tables, at.hour, live, is_all, moved, mut details, mut touched) }
     watch.end_battles(at, mut details, mut touched)
-    watch.take_results(past, at, is_all, mut details, mut touched)
+    watch.take_results(past, at, origins, is_all, mut details, mut touched)
     watch.name_ships(past, at.hour, is_all, mut details, mut touched)
     touched.sort()
     touched.dedup()
@@ -300,7 +300,7 @@ priv fn DetailWatch.end_battles(mut watch: DetailWatch, at: BattleHour, mut deta
     for (combat, _) in watch.active { if !at.lives.any({ live => live.combat == combat }) { let _ = watch.crews.remove(combat) } }
     watch.active = [(live.combat, live.first_hour) for live in at.lives]
 }
-priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
+priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
     let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
     let seen: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
     let sources: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
@@ -309,15 +309,6 @@ priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past,
     moved.sort_u64()
     moved.dedup()
     if !is_all && moved.is_empty() { return }
-    // The combats that each result came from.
-    let from: Vec<(u64, FoundSource)> = []
-    if sources.complete() {
-        for row in sources.rows() {
-            let (.Some(result), .Some(combat)) = (sources.number(SOURCE_RESULT, row), sources.number(SOURCE_COMBAT, row)) else { continue }
-            let created = sources.small_number(SOURCE_CREATED, row) ?? at.hour
-            if is_all || holds_number(moved, result.to_u64()) { from.push((result.to_u64(), FoundSource { combat: combat.to_u64(), first: created, last: created })) }
-        }
-    }
     let rows: Vec<u32> = if is_all { results.rows() } else { [] }
     if !is_all { for result in moved { if results.find(0, result) is .Some(row) { rows.push(row) } } }
     for row in rows {
@@ -340,11 +331,12 @@ priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past,
         if province is .Some(_) { watch.battles[own].now.province = province }
         if is_port_strike(results, row) { watch.battles[own].now.port_strike = true }
         watch.battles[own].now.status = status
-        for source in from {
-            if source.0 != result { continue }
-            add_number(mut watch.battles[own].combats, source.1.combat)
-            watch.note_combat(source.1.combat, place)
-            watch.battles[own].add_hours(source.1.combat, source.1.first, result_hour)
+        // The combats that it came from, whenever that was written down.
+        let from: Vec<Origin> = if sources.complete() { origins.of.get_cloned(result) ?? [] } else { [] }
+        for origin in from {
+            add_number(mut watch.battles[own].combats, origin.combat)
+            watch.note_combat(origin.combat, place)
+            watch.battles[own].add_hours(origin.combat, origin.created ?? at.hour, result_hour)
         }
         if observed is .Some(there) {
             let (sunk, ships, convoys, convoys_sunk) = (pair_in(seen, SEEN_SUNK, there), pair_in(seen, SEEN_SHIPS, there), pair_in(seen, SEEN_CONVOYS, there), pair_in(seen, SEEN_CONVOYS_SUNK, there))

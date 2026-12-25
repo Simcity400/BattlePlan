@@ -73,7 +73,7 @@ fn refits_table(options: views.shared.Options, on: views.shared.Ground, mut work
     for own in rows {
         if own.1 is .Some(_) { continue }
         lines += 1
-        total = if total is .Some(sum) && exact_at(answer, facts.naval.REFITS_DOCKYARDS, own.0.to_u64()) is .Some(count) { .Some(sum + count) } else { .None }
+        total = if total is .Some(sum) && exact_at(answer, facts.naval.REFITS_DOCKYARDS, own.0.to_u64()) is .Some(count) { (try sum.checked_add(count)).ok() } else { .None }
     }
     if lines == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Refits" }) } else if total is .Some(sum) { table.spec.title = .Some(value.format.counted(sum, "dockyard", "dockyards")) }
     let ic: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, unit: .Some("IC") })
