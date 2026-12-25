@@ -42,7 +42,7 @@ pub fn Art.bring(mut art: Art, mut library: Library, layers: content.layers.Laye
     let laid: Vec<Laying> = [Laying { vertices: [], skin: [], shapes: [] } for _ in 0u64..4]
     let laid_out: Vec<bool> = Vec.filled(counts.shapes.to_u64(), false)
     for model in models {
-        if art.has_model(model) { continue }
+        if model < library.first.models || art.has_model(model) { continue }
         art.held[model.to_u64()] = true
         for body in library.model(model).bodies { for piece in body.pieces {
             let paint = library.paint_at(piece.paint)
@@ -134,7 +134,6 @@ priv fn Art.bring_shapes(mut art: Art, mut library: Library, card: wgpu.Card, mu
     art.buffers.push(uploads.buffer(card, "$label corners", corners, wgpu.BufferUsage.INDEX)?)
     for (number, place) in places {
         art.shapes[number.to_u64()] = .Some(CardShape { corners: last, ..place })
-        if number < library.first.shapes { continue }
         let at = (number - library.first.shapes).to_u64()
         library.shapes[at].vertices = []
         library.shapes[at].skin = []

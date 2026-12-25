@@ -93,7 +93,7 @@ priv fn Crowd.bent(mut crowd: Crowd, library: Library, at: u64) -> Bent needs { 
     let known = std.slice.find_index(crowd.still, { one => one.model == own.model && one.is_frozen == is_frozen })
     if known is .Some(place) { return .Still(place.to_u32()) }
     let pose = Pose {}
-    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, more: NO_MOVEMENTS, samples: [], frozen: is_frozen })
+    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, loan: NO_LOAN, samples: [], frozen: is_frozen })
     crowd.still.push(StillPose { model: own.model, is_frozen, pose })
     .Still((crowd.still.len() - 1).to_u32())
 }

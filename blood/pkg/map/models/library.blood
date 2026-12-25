@@ -89,9 +89,12 @@ pub struct Library {
     shape_places: Map<ShapeKey, u32> = Map.new()
     /// Entities that could not be read, and why.
     pub failed: std.BTreeMap<str, str> = std.BTreeMap.new()
-    /// For a shard where its own lists begin among the numbers of the library that it was cut from, and that library as it was then.
+    /// For a shard where its own lists begin among the numbers of the library that it was cut from, the names and numbers of that library as
+    /// it was then, with its models that are the recording's own, and what of its movements the shard has read again.
     first: Counts = Counts {}
     whole: Vec<Library> = []
+    recorded: Set<u32> = Set.new()
+    loan: Loan = Loan {}
 }
 
 /// The files that a library is read from.
@@ -231,7 +234,7 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     let seen: Set<str> = Set.new()
     let wanted: Vec<str> = []
     for name in names {
-        let is_there = if library.place(name) is .Some(at) { !shelf.is_recorded || library.model(at).is_recorded } else { false }
+        let is_there = if library.place(name) is .Some(at) { !shelf.is_recorded || library.reads_recorded(at) } else { false }
         if !is_there && seen.insert(name.clone()) { wanted.push(name.clone()) }
     }
     let first = library.models.len()
@@ -341,7 +344,7 @@ priv fn Library.read(mut library: Library, layers: content.layers.Layers, models
         }
     }
     let batch = Batch { is_recorded, movements: Map.new(), movement_refusals: std.BTreeMap.new(), attachment_refusals: std.BTreeMap.new(), unjointed: std.BTreeSet.new(), is_visual: false }
-    let new = [path.clone() for path in movements if library.known_movement(role_path(is_recorded, path)) is .None]
+    let new = [path.clone() for path in movements if library.wants_movement(role_path(is_recorded, path))]
     let moved = std.tasks.par_map(new) { path => try read_movement(layers, path) }
     let turn = new.len()
     while turn > 0 {
@@ -550,11 +553,7 @@ priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From
 /// Hangs entities on the part `number`. One that cannot be read costs only itself.
 priv fn Library.attach(mut library: Library, mut batch: Batch, from_: From, name: str, number: u64, links: Vec<(str, str, str)>, depth: u64, mut made: Making, above: Vec<str>) needs { map.world.Loading } {
     let pose = Pose {}
-    if library.whole.is_empty() {
-        pose.make(Moment { rig: made.rig, movements: library.movements, more: NO_MOVEMENTS, samples: [], frozen: true })
-    } else {
-        pose.make(Moment { rig: made.rig, movements: library.whole[0].movements, more: library.movements, samples: [], frozen: true })
-    }
+    pose.make(Moment { rig: made.rig, movements: library.movements, loan: library.loan, samples: [], frozen: true })
     let line = above.clone()
     line.push(name.clone())
     for (joint, child, handle) in links {
@@ -642,7 +641,11 @@ priv fn Library.clip(mut library: Library, state: content.map.mesh.descriptors.E
 priv fn Library.movement(mut library: Library, mut batch: Batch, from_: From, path: str) -> Option<u32> needs { map.world.Loading } {
     if from_.layers.supplied_by_visual_mod(std.bytes.of_str(path)) { batch.is_visual = true }
     let key = role_path(batch.is_recorded, path)
-    if library.known_movement(key) is .Some(known) { return known }
+    let place: Option<u32> = .None
+    if library.known_movement(key) is .Some(known) {
+        if !library.wants_movement(key) { return known }
+        place = known
+    }
     let made: Option<content.map.mesh.animation.Animation> = .None
     if move batch.movements.remove(path) is .Some(read) {
         match move read {
@@ -660,11 +663,17 @@ priv fn Library.movement(mut library: Library, mut batch: Batch, from_: From, pa
             }
         }
     }
-    let place: Option<u32> = .None
-    if move made is .Some(own) {
-        place = .Some(library.counts().movements)
-        library.movements.push(Movement.of(move own))
+    let .Some(own) = move made else {
+        if place is .None { let _ = library.movement_places.insert(key, .None) }
+        return .None
     }
+    if place is .Some(at) {
+        library.loan.numbers.push(at)
+        library.loan.movements.push(Movement.of(move own))
+        return place
+    }
+    place = .Some(library.counts().movements)
+    library.movements.push(Movement.of(move own))
     let _ = library.movement_places.insert(key, place)
     place
 }

@@ -480,7 +480,7 @@ priv fn Player.event_place(mut player: Player, rig: Rig, movements: Vec<Movement
     let binding = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()]
     let local = IDENTITY
     player.begin_pose(rig, movements)
-    let moment = Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }
+    let moment = Moment { rig, movements, loan: NO_LOAN, samples: player.samples }
     if binding is .Some(own) { local = if player.played(node, at) is .Some(_) { player.pose.reach(moment, at, own)? } else { node.place(own, .None)? } }
     // The entity itself stands where the figure does, whatever it plays.
     if at == 0 { return multiply(multiply(IDENTITY, scaling(node.entity_scale)), local) }
@@ -493,23 +493,23 @@ fn Player.finish(mut player: Player, number: u32) { player.kept = [kept for kept
 
 priv fn Player.begin_pose(mut player: Player, rig: Rig, movements: Vec<Movement>) {
     if player.is_begun { return }
-    player.pose.begin(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples })
+    player.pose.begin(Moment { rig, movements, loan: NO_LOAN, samples: player.samples })
     player.is_begun = true
 }
 /// Works out where a part of it stands now.
 pub fn Player.stand(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.stand(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }, node, false)
+    player.pose.stand(Moment { rig, movements, loan: NO_LOAN, samples: player.samples }, node, false)
 }
 /// Works out the joints of a part of it as they are now.
 pub fn Player.bend_part(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.bend(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }, node)
+    player.pose.bend(Moment { rig, movements, loan: NO_LOAN, samples: player.samples }, node)
 }
 /// Works out all of it.
 pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.make(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples })
+    player.pose.make(Moment { rig, movements, loan: NO_LOAN, samples: player.samples })
 }
 
 /// What happens on it that has no place, each with how often, sorted.
