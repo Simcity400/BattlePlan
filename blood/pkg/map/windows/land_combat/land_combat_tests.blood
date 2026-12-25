@@ -1,0 +1,143 @@
+/// The rules of the window of a battle on land on plain numbers and on rows made by hand. Every expected number is worked out by hand from the app's rules.
+namespace map.windows.land_combat
+
+test "piercing over armour picks a step, and what the game's division does not take is told" {
+    let steps: [i64; 3] = [100_000, 75_000, 50_000]
+    // 10 against 10, 8 against 10, 1 against 10: below every step counts as the first one, as in the game.
+    assert pierce_bucket(steps, 1_000_000, 1_000_000) == .Some(0) && pierce_bucket(steps, 1_000_000, 800_000) == .Some(1) && pierce_bucket(steps, 1_000_000, 100_000) == .Some(0)
+    assert pierce_bucket(steps, 0, 0) == .Some(0)
+    assert guarded(3, 2) == .Some(150_000) && guarded(1, 0) is .None && guarded(std.i64.MAX, 7) == .Some(EXCEPTIONAL) && guarded_or(1, 0, 5) == .Some(5)
+    assert is_exceptional(std.i64.MIN) && is_exceptional(std.i64.MIN + 1) && is_exceptional(std.i64.MAX) && !is_exceptional(std.i64.MAX - 1) && !is_exceptional(0)
+}
+
+test "a division has the share of the fuel that it needs" {
+    // It needs half of a capacity of 20, and has 4.
+    assert fuel_ratio(400_000, 2_000_000, 50_000) == 40_000
+    assert fuel_ratio(5_000_000, 2_000_000, 50_000) == 100_000 && fuel_ratio(0, 0, 50_000) == 100_000
+}
+
+test "chances share the weights that are not below nothing, and one that is unknown leaves only the sure ones" {
+    assert chances_of([.Some(100_000), .Some(300_000), .Some(0)]) == [.Some(25_000), .Some(75_000), .Some(0)]
+    assert chances_of([.Some(100_000), .None, .Some(0)]) == [.None, .None, .Some(0)]
+    assert chances_of([.Some(-50_000), .Some(50_000)]) == [.Some(-100_000), .Some(100_000)]
+}
+
+test "the game's other sort puts things in order, however many there are" (seed: u64) {
+    let count = seed % 300
+    let values: Vec<u64> = []
+    let state = seed | 1
+    for _ in 0..count {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        // Few different values, so that many are equal.
+        values.push((state >> 40) % 23)
+    }
+    let order = unstable_order(count, { a, b => values[a] < values[b] })
+    assert order.len() == count
+    for at in 1..std.num.max(count, 1) { assert values[order[at - 1]] <= values[order[at]] }
+    let seen = order.clone()
+    seen.sort()
+    assert seen == [at for at in 0..count]
+}
+test "up to 32 things that are equal stay as they were" {
+    let order = unstable_order(6, { a, b => a % 2 > b % 2 })
+    assert order == [1, 3, 5, 0, 2, 4]
+}
+
+test "reasons of single tactics are told once with how many there are" {
+    let reasons: [str; 4] = ["tactic ambush's name: no text", "tactic assault's name: no text", "tactic assault: no row", "the title: no text"]
+    assert by_reason(reasons) == ["name: no text (in 2 tactic(s))", "no row (in 1 tactic(s))", "the title: no text"]
+    // A name with a blank is none.
+    assert by_reason(["tactic two words: gone"]) == ["tactic two words: gone"]
+}
+
+priv fn side(committed: Vec<u64>) -> record.tables.domains.land.LandCombatSideDetails {
+    let own: record.tables.domains.land.LandCombatSideDetails = record.rows.Value.zero()
+    own.committed = committed
+    own
+}
+priv fn details(attackers: Vec<u64>, defenders: Vec<u64>) -> record.tables.domains.land.LandCombatDetailsRow {
+    record.tables.domains.land.LandCombatDetailsRow {
+        combat: 5, province: 40, phase: 0, width_factor: 10_000, attacker_bonus: 0, defender_bonus: 0, stored_terrain_valid: 0, stored_terrain_name: [], sides: [side(attackers), side(defenders)]
+        tactic_inputs: record.rows.Value.zero(), border_war: .NotRecorded, side_inputs: .NotRecorded
+    }
+}
+priv fn fighter(side: u8, ordinal: u32, division: u64, role: u8, province: u32) -> record.tables.domains.land.LandCombatDivisionRow {
+    record.tables.domains.land.LandCombatDivisionRow {
+        combat: 5, side, ordinal, role, province, division, commander: 0, scales_0: 100_000, scales_1: 100_000, scales_2: 100_000, scales_3: 100_000, context: record.rows.Value.zero(), width_terms: [], direction_group: 0, exile: .None, categories: 0
+        reinforcement_speed: .None, own: .None
+    }
+}
+priv fn battle(rows: Vec<record.tables.domains.land.LandCombatDivisionRow>, all: Vec<record.tables.domains.land.LandCombatDetailsRow>) -> Battle {
+    let values: Vec<Option<record.tables.domains.land.LandCombatMemberValues>> = [.None for _ in rows]
+    let order = ordered(rows)
+    Battle { id: 5, combats: [], details: all, sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members { rows, values }, order }
+}
+
+test "divisions are found by side and number, and their role tells where they stand when nobody recorded the lists" {
+    let rows = [fighter(1, 0, 30, 1, 40), fighter(0, 2, 11, 1, 40), fighter(0, 1, 12, 2, 40), fighter(0, 0, 13, 1, 40), fighter(0, 3, 14, 0, 40)]
+    let own = battle(rows, [])
+    assert own.member(0, 12) == .Some(2) && own.member(1, 30) == .Some(0) && own.member(1, 12) is .None
+    // By their place in the battle, not by their number.
+    assert own.lists(0) == [[13, 11], [12]] && own.lists(1) == [[30], []]
+    let listed = battle([fighter(0, 0, 11, 1, 40)], [details([11, 12], [30])])
+    assert listed.lists(0) == [[11, 12], []] && listed.lists(1) == [[30], []]
+    // Of two rows of one division the last counts.
+    let twice = battle([fighter(0, 0, 11, 1, 40), fighter(0, 1, 11, 2, 40)], [])
+    assert twice.member(0, 11) == .Some(1) && twice.order.len() == 1
+}
+
+test "attackers from one province or of one group come from one direction" {
+    let frame = record.derive.Frame.empty(0)
+    let rows = [fighter(0, 0, 11, 1, 41), fighter(0, 1, 12, 1, 42), fighter(0, 2, 13, 1, 41)]
+    assert battle(rows, [details([11, 12, 13], [])]).directions(frame)? == 2
+    let grouped = [fighter(0, 0, 11, 1, 41), fighter(0, 1, 12, 1, 42)]
+    grouped[0].direction_group = 1
+    grouped[1].direction_group = 1
+    assert battle(grouped, [details([11, 12], [])]).directions(frame)? == 1
+    // One that stands on the field needs the row of its march.
+    let near = try battle([fighter(0, 0, 11, 1, 40)], [details([11], [])]).directions(frame)
+    assert near is .Err(refusal) && refusal.why.starts_with("attacker committed division 11 stands in the combat province")
+}
+
+test "the width of a battle grows with each further direction" {
+    // 80 and a tenth more, then twice 40 for three directions.
+    assert total_width(details([], []), [8_000_000, 4_000_000], 3) == 16_800_000 && total_width(details([], []), [8_000_000, 4_000_000], 0) == 8_800_000
+    let row = fighter(0, 0, 11, 1, 40)
+    // Without a template it takes none.
+    assert division_width(row) == .Some(0)
+    row.context.template = 9
+    row.width_terms = [record.tables.domains.land.LandDivisionWidthTerm { subunit: 1, count: 9, width: 200_000 }, record.tables.domains.land.LandDivisionWidthTerm { subunit: 2, count: 1, width: 300_000 }]
+    assert division_width(row) == .Some(2_100_000)
+}
+
+priv fn picture(size: u32, role: u32, name: str) -> record.tables.domains.land.CombatCommanderPortraitEntry { record.tables.domains.land.CombatCommanderPortraitEntry { role, size, is_set: 1, kind: 0, text: std.bytes.of_str(name) } }
+test "a commander shows the portrait of his role, or the first that he has" {
+    let own: record.tables.domains.land.CombatCommanderPresentation = record.rows.Value.zero()
+    assert portrait_of(own, 1)?.name == "GFX_leader_unknown"
+    own.fallback_text[0] = std.bytes.of_str("gfx\\leaders//SPR/one.dds")
+    let file = portrait_of(own, 1)?
+    assert file.name == "combat_portrait:gfx/leaders/SPR/one.dds" && file.is_file
+    own.fallback_text[0] = std.bytes.of_str("../one.dds")
+    assert (try portrait_of(own, 1)) is .Err(_)
+    own.character_state = 2
+    own.portraits = [picture(0, 2, "GFX_large"), picture(1, 4, "GFX_spy"), picture(1, 2, "GFX_admiral")]
+    assert portrait_of(own, 2)?.name == "GFX_admiral" && portrait_of(own, 3)?.name == "GFX_spy" && portrait_of(own, 0)?.name == "GFX_admiral"
+}
+
+test "a tactic of the files is known by its number and its name, and what it does is told in the colours of whoever uses it" {
+    let rules = TacticRules { is_active: true, for_attacker: true, trigger: [], base: [], phase: -1, display_phase: -1, effects: TacticEffects { attacker: 5_000, defender: -5_000, ..TacticEffects.default() }, countered_by: [], only_for: .None, picture: .Ok("combat_tactic:one") }
+    let book = TacticBook { phases: [], tactics: [Tactic { id: 1, token: std.bytes.of_str("one"), rules: .Ok(rules) }], unsettled: .None }
+    assert book.effects(1, "one")?.attacker == 5_000 && book.named("one")? == 1 && book.named("two")? == 0 && book.picture(1, "one")? == "combat_tactic:one"
+    let other = try book.effects(1, "two")
+    assert other is .Err(refusal) && refusal.why == "recorded tactic id 1 is two, but the content's tactic 1 is one"
+    let past = try book.effects(2, "two")
+    assert past is .Err(refusal) && refusal.why == "recorded tactic two's id 2 is past the content's 1 combat tactics"
+    assert tactic_file("combat_tactic:one") == .Some("gfx/interface/landcombat/tactics/one.dds") && tactic_file("GFX_one") is .None
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("one", "One"), ("HEADER", r#"$KEY$:"#), ("TACTICS_DAMAGE_ATTACKER", "Attacker"), ("TACTICS_DAMAGE_DEFENDER", "Defender"), ("TACTICS_VALUE_POSITIVE", "good"), ("TACTICS_VALUE_NEGATIVE", "bad"), ("TACTIC_CURRENTLY_COUNTERED", " undone")
+    ])?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    // Less damage by the defender is good for the attacker, and bad for the defender.
+    assert tactic_lines(words, "one", .Some(book.effects(1, "one")?), true)? == "One:Attacker good\nDefender good\n" && tactic_lines(words, "one", .Some(book.effects(1, "one")?), false)? == "One:Attacker bad\nDefender bad\n"
+    assert tactic_lines(words, "one", .None, true)? == "One: undone"
+}

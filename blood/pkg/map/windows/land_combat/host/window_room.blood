@@ -82,7 +82,7 @@ struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
 
 pub fn WindowRoom.new() -> WindowRoom {
     WindowRoom {
-        frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()) }
+        frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()) }
         flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new()
     }
 }
@@ -147,6 +147,7 @@ priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven) needs { conten
     if !room.known_in.holds(hour) {
         room.known.definitions = map.windows.land_combat.texts.Definitions.read(room.frame)
         room.known_in = room.span_of(MODIFIER_TABLES)
+        room.known.has_medals = false
         room.settle(given.world)
     }
     if !room.flags_in.holds(hour) {
@@ -157,6 +158,17 @@ priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven) needs { conten
         room.flags_in = room.span_of(FLAG_TABLES)
     }
     room.tag = own_tag(room.frame, given.viewer.ours)
+}
+/// Reads the medals, unless they were read with these modifiers: which names in them are modifiers only the recording tells.
+priv fn WindowRoom.read_medals(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
+    if room.known.has_medals { return }
+    let basis = world.basis()
+    let definitions: view map.windows.land_combat.texts.Definitions = room.known.definitions
+    let read = try content.military.unit_medals.Medals.load(basis.layers(), basis.names.names, { name =>
+        match (try definitions.index(std.text.from_utf8_lossy(name))) { .Ok(found) => .Some(found is .Some(_)), .Err(_) => .None }
+    })
+    room.known.medals = (move read).map_err({ move failure => failure.why })
+    room.known.has_medals = true
 }
 /// Reads the commanders again when the recording has other modifiers than the files were read with.
 priv fn WindowRoom.settle(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
@@ -308,7 +320,7 @@ priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, 
     let basis = given.world.basis()
     Desk {
         at: given.moment.at, world: given.world, frame: room.frame, links: room.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
-        words: map.windows.land_combat.texts.Wording.of(basis.texts, sprites.art), flags: room.flags, definitions: room.known.definitions, asked, commanders: room.known.commanders, tag: room.tag
+        words: map.windows.land_combat.texts.Wording.of(basis.texts, sprites.art), flags: room.flags, definitions: room.known.definitions, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
         scripts: if has_scripts { .Some(room.scripts.texts(given, given.world.basis())) } else { .None }, program: given.program
     }
 }
@@ -354,24 +366,25 @@ priv fn ScriptRoom.texts(own: ScriptRoom, given: WindowGiven, basis: map.world.B
 /// room.card(given, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
 /// ```
 pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, reads, false, false, { desk, mut _ => write(desk) })
+    room.written(given, reads, false, false, false, { desk, mut _ => write(desk) })
 }
 /// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
 pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, map.windows.land_combat.card_reads(), nato, true, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
+    room.written(given, map.windows.land_combat.card_reads(), nato, true, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
 }
 /// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
 pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    room.written(given, map.windows.land_combat.division_reads(), false, false, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
+    room.written(given, map.windows.land_combat.division_reads(), false, false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
 }
 /// A card stands for its own hour: battles and divisions tell how long something takes.
-priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], nato: bool, has_scripts: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], nato: bool, has_scripts: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<record.derive.Reads> = []
     join(mut asked, DESK_READS)
     join(mut asked, reads)
     let _ = room.fill(given, asked)
     room.know(given)
     if has_scripts { room.scripts.tune(given) }
+    if wants_medals { room.read_medals(given.world) }
     let ask = WindowAsk { selection: .Land(0), country: .Recorded, fog: true, playing: false, nato, strict: false, details: false, air: AirMenu.new(), settings: 0, opened: 0 }
     let speech = std.mem.replace(mut room.speech, Speech.new())
     let tip = map.base.Tooltip.default()

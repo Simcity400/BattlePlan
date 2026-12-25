@@ -1,0 +1,458 @@
+/// The commanders of a battle: portraits, traits and the pictures of tactics, on land, at sea and in the result of a battle at sea (Rust: `presentation`, and the binding half of `commander_tooltips`).
+namespace map.windows.land_combat
+
+/// Stands before the path of a portrait that no sprite of the interface shows.
+const PORTRAIT_PICTURE: str = "combat_portrait:"
+/// How many traits stand side by side before they cover one another.
+const LAND_TRAITS: i32 = 8
+const SEA_TRAITS: i32 = 5
+const RESULT_TRAITS: i32 = 6
+/// The kind of the trait that tells of an exiled government.
+priv const EXILE_TRAIT: u32 = 6
+
+// Portraits
+
+/// The name of the picture that the interface has for a commander; `is_file` when only a file stands behind it.
+struct Portrait { name: str, is_file: bool }
+priv fn portrait_name(bytes: [u8]) -> str fails { content.Refused } {
+    let name = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail content.Refused { why: "non-UTF8 portrait identity" } }
+    if name.is_empty() { fail content.Refused { why: "empty portrait identity" } }
+    name
+}
+priv fn portrait_file(bytes: [u8]) -> Portrait fails { content.Refused } {
+    let path = portrait_name(bytes)?.replace("\\", "/")
+    let parts = path.split("/")
+    if path.starts_with("/") || path.contains(":") || parts.any({ part => part == ".." }) { fail content.Refused { why: "portrait path outside relative game content" } }
+    let kept: Vec<str> = [part.clone() for part in parts if !part.is_empty()]
+    Portrait { name: "$PORTRAIT_PICTURE${std.text.join(kept, "/")}", is_file: true }
+}
+priv fn declared_portrait(name: str) -> Portrait { Portrait { name: name.clone(), is_file: false } }
+/// The small picture of a character for his role, or for any.
+priv fn portrait_entry(own: record.tables.domains.land.CombatCommanderPresentation, category: i32) -> Option<u64> {
+    let role: u32 = match category { 2 => 2, 3 => 4, _ => 1 }
+    if own.portraits.find_index({ entry => entry.size == 1 && entry.role == role }) is .Some(at) { return .Some(at) }
+    let best: Option<u64> = .None
+    for at in 0..own.portraits.len() {
+        if own.portraits[at].size != 1 { continue }
+        if best is .Some(held) && own.portraits[held].role <= own.portraits[at].role { continue }
+        best = .Some(at)
+    }
+    best
+}
+fn portrait_of(own: record.tables.domains.land.CombatCommanderPresentation, category: i32) -> Portrait fails { content.Refused } {
+    if own.character_state == 2 {
+        let found = portrait_entry(own, category)
+        let .Some(at) = found else { fail content.Refused { why: "generated character portrait selection is unverified" } }
+        if own.portraits[at].is_set == 0 { fail content.Refused { why: "generated character portrait selection is unverified" } }
+        return match own.portraits[at].kind {
+            0 => declared_portrait(portrait_name(own.portraits[at].text)?)
+            1 => portrait_file(own.portraits[at].text)?
+            _ => fail content.Refused { why: "unsupported character portrait kind" }
+        }
+    }
+    if !own.fallback_text[0].is_empty() { return portrait_file(own.fallback_text[0])? }
+    if !own.fallback_text[1].is_empty() { fail content.Refused { why: "country graphics-tag portrait suffix selection is unverified" } }
+    if !own.fallback_text[2].is_empty() { return declared_portrait(portrait_name(own.fallback_text[2])?) }
+    declared_portrait("GFX_leader_unknown")
+}
+/// Shows the portrait of a commander in an element.
+fn bind_portrait(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, path: str, own: record.tables.domains.land.CombatCommanderPresentation, category: i32) {
+    match (try portrait_of(own, category)) {
+        .Err(refusal) => out.bind(path, .Sprite(.Err(content.Refused { why: "Combat portrait $path is hidden: ${refusal.why}" })))
+        .Ok(portrait) => {
+            if desk.has_sprite(portrait.name) { out.bind(path, .Sprite(.Ok(portrait.name.clone()))) } else if portrait.is_file { out.bind(path, .Sprite(.Err(content.Refused { why: "Combat portrait $path is hidden: texture ${portrait.name} cannot be drawn" }))) } else {
+                out.refuse("Combat portrait $path: the content does not declare sprite ${portrait.name}, so the game's sprite setter keeps the widget's previous image; the viewer shows the window's own sprite")
+            }
+        }
+    }
+}
+
+// The grid of traits
+
+/// The flag of the exiled government that a commander serves, for his trait of an exile.
+priv fn exile_flag(desk: map.windows.land_combat.host.Desk, commander: u64) -> str fails { content.Refused } {
+    let row = unit_leader(desk.frame, commander) catch { content.Refused { why } => fail content.Refused { why: "UnitLeaders unavailable: $why" } }
+    let .Some(leader) = row else { fail content.Refused { why: "UnitLeaders lacks commander $commander" } }
+    let country = leader.exile_country.require("UnitLeaders.exile_country") catch { record.Invalid { why } => fail content.Refused { why } }
+    desk.flags.key(country.to_owned().to_u32())?
+}
+fn unit_leader(frame: record.derive.Frame, commander: u64) -> Option<record.tables.domains.intelligence.UnitLeaderRow> fails { content.Refused } { told(try frame.find_available<record.tables.domains.intelligence.UnitLeaderRow>(commander))? }
+/// Whether a trait stands in the grid.
+priv fn is_listed(own: record.tables.domains.land.LandCombatCommanderTrait) -> bool { own.kind != 0 && own.relevant != 0 }
+
+/// Fills the grid of a commander's traits. `shown` is how many stand side by side before they cover one another.
+fn bind_traits(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, path: str, traits: [record.tables.domains.land.LandCombatCommanderTrait], commander: u64, shown: i32) {
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    let missing: std.BTreeMap<(str, str), u64> = std.BTreeMap.new()
+    for own in traits {
+        if !is_listed(own) { continue }
+        let values = map.windows.land_combat.host.Values.new()
+        if own.kind == EXILE_TRAIT {
+            match (try exile_flag(desk, commander)) {
+                .Ok(flag) => out.bind_in(mut values, "exile_flag", .Flag(.Ok(flag.clone())))
+                .Err(refusal) => {
+                    values.hide("exile_flag")
+                    values.hide("exile_flag_frame")
+                    out.refuse("Combat exile trait omitted: ${refusal.why}")
+                }
+            }
+            entries.push(map.windows.land_combat.host.Entry { template: .Some("unit_leader_exile_trait_entry"), values })
+            continue
+        }
+        let name = "GFX_trait_${std.text.from_utf8_lossy(own.token)}"
+        if desk.has_sprite(name) { values.set_sprite("Background", name) } else {
+            count_pair(mut missing, name, trait_gap(desk, own.token))
+            if desk.has_sprite(UNKNOWN_TRAIT) { values.set_sprite("Background", UNKNOWN_TRAIT) } else { count_pair(mut missing, UNKNOWN_TRAIT, NOT_DECLARED) }
+        }
+        entries.push(map.windows.land_combat.host.Entry { values })
+    }
+    for (what, count) in missing.entries_cloned() { out.warnings.push("Combat traits $path: $count trait entries name sprite ${what.0}, ${what.1}.") }
+    out.values.put(path, map.windows.land_combat.host.Widget { entry_template: .Some("unit_leader_trait_entry"), entries, trait_row: .Some(shown) })
+}
+priv const UNKNOWN_TRAIT: str = "GFX_trait_unknown"
+priv const NOT_DECLARED: str = "which the content does not declare"
+fn count_pair(mut counts: std.BTreeMap<(str, str), u64>, what: str, why: str) {
+    let before = counts.get_cloned((what.clone(), why.clone())) ?? 0
+    counts.insert((what.clone(), why.clone()), before + 1)
+}
+priv fn trait_gap(desk: map.windows.land_combat.host.Desk, token: [u8]) -> str {
+    let commanders = desk.commanders() catch { content.Refused { why } => return "which is not loaded: $why" }
+    let traits: view content.names.unit_leader.Traits = commanders.leaders.traits
+    if traits.contains(token) { return NOT_DECLARED.clone() }
+    if traits.unsupported.is_empty() { "which is not loaded: no leader_traits entry of the content names the trait" } else { "which is not loaded: the trait is not among the proven trait names, and ${std.text.join(traits.unsupported, "; ")}" }
+}
+
+// Tactics
+
+/// Whether the tactic of one side is undone by that of the other.
+fn is_countered(own: record.tables.domains.land.LandCombatSideDetails, other: record.tables.domains.land.LandCombatSideDetails) -> bool { own.tactic_kind != 0 && other.tactic_kind != 0 && own.tactic_counter_id == other.tactic_id.to_u32() }
+/// The pictures of both tactics.
+priv fn Land.bind_tactics(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let sides: view [record.tables.domains.land.LandCombatSideDetails; 2] = battle.details[0].sides
+    for side in 0u64..2 {
+        let own: view record.tables.domains.land.LandCombatSideDetails = sides[side]
+        let path = "${side_name(side)}_tactic"
+        if own.tactic_kind == 2 {
+            let picture = try land.tactic_picture(path, own.tactic_id, own.tactic_token)
+            out.bind(path, .Sprite(picture))
+        } else if own.tactic_kind == 1 {
+            // The game asks for the picture of a tactic without a name.
+            if land.words().art is .Some(art) && art.find(TACTIC_PICTURE) is .Some(_) {
+                let picture: Result<str, content.Refused> = if land.desk.has_sprite(TACTIC_PICTURE) { .Ok(TACTIC_PICTURE.clone()) } else { .Err(content.Refused { why: "Combat tactic picture $path is hidden: the content's null-tactic picture cannot be drawn" }) }
+                out.bind(path, .Sprite(picture))
+            } else {
+                out.values.change(path, { mut widget =>
+                    widget.hidden = false
+                    widget.retain_sprite = true
+                })
+            }
+        }
+        let is_undone = is_countered(own, sides[other_side(side)])
+        out.values.change("${side_name(side)}_countered_tactic_overlay", { mut widget => widget.hidden = !is_undone })
+    }
+}
+priv fn Land.tactic_picture(land: Land, path: str, id: i32, token: [u8]) -> str fails { content.Refused } {
+    let name = land.part.tactics.picture(id, token) catch { content.Refused { why } => fail content.Refused { why: "Combat tactic picture $path is hidden: $why" } }
+    if !land.desk.has_sprite(name) { fail content.Refused { why: "Combat tactic picture $path is hidden: the content lacks sprite $name for tactic ${std.text.from_utf8_lossy(token)}" } }
+    name
+}
+
+// One step of each window
+
+/// Portraits, traits and tactics of a battle on land (Rust: `presentation::bind`).
+fn Land.bind_presentation(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    if battle.details.is_empty() {
+        out.warnings.push("Land combat ${battle.id}: no LandCombatDetails row, so the commander portraits, traits and tactic pictures are omitted.")
+        return
+    }
+    for side in 0u64..2 {
+        let own: view record.tables.domains.land.LandCombatSideDetails = battle.details[0].sides[side]
+        if own.commander != 0 { bind_portrait(mut out, land.desk, "${side_name(side)}_leader", own.presentation, own.commander_category) }
+        bind_traits(mut out, land.desk, "${side_name(side)}_traits_grid", own.traits, own.commander, LAND_TRAITS)
+    }
+    land.bind_tactics(mut out, battle)
+}
+/// The admirals of a battle at sea. None: the hour has no details of it.
+fn bind_admirals(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64, detail: Option<view record.tables.domains.land.NavalCombatDetailsRow>) {
+    let .Some(battle) = detail else {
+        out.warnings.push("Naval combat $id: no NavalCombatDetails row, so the commander portraits and traits are omitted.")
+        return
+    }
+    for side in 0u64..2 {
+        let (own, prefix): (view record.tables.domains.land.NavalCombatSideDetails, str) = (battle.sides[side], side_name(side))
+        let .Some(commander) = lent(own.commander_inputs) else {
+            if own.commander != 0 { out.warnings.push("Naval combat $id $prefix commander ${own.commander}: its commander inputs are not recorded, so the portrait and traits are omitted.") }
+            continue
+        }
+        if commander.commander != 0 { bind_portrait(mut out, desk, "header_container/leader_$prefix", commander.presentation, commander.category) }
+        bind_traits(mut out, desk, "header_container/traits_grid_$prefix", commander.traits, commander.commander, SEA_TRAITS)
+    }
+}
+/// The admirals of the result of such a battle, and those of their headquarters.
+fn bind_result_admirals(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64, detail: Option<view record.tables.domains.land.NavalCombatResultDetailsRow>) {
+    let .Some(result) = detail else {
+        out.warnings.push("Naval result $id: no NavalCombatResultDetails row, so the commander portraits and traits are omitted.")
+        return
+    }
+    for side in 0u64..2 {
+        let (own, prefix): (view record.tables.domains.land.NavalResultSideDetails, str) = (result.sides[side], side_name(side))
+        let (admiral, chief) = (lent(own.commander_context), lent(own.hq_commander_context))
+        if admiral is .None && own.leader != 0 { out.warnings.push("Naval result $id $prefix commander ${own.leader}: its commander context is not recorded, so the portrait and traits are omitted.") }
+        if chief is .None && own.hq_leader != 0 { out.warnings.push("Naval result $id $prefix HQ commander ${own.hq_leader}: its commander context is not recorded, so the HQ portrait is omitted.") }
+        if admiral is .Some(commander) && commander.commander != 0 {
+            bind_portrait(mut out, desk, "${prefix}_leader/leader_portrait", commander.presentation, commander.category)
+            bind_traits(mut out, desk, "${prefix}_leader/traits_grid", commander.traits, commander.commander, RESULT_TRAITS)
+        }
+        if chief is .Some(commander) && commander.commander != 0 {
+            show(mut out.values, "${prefix}_hq_leader")
+            bind_portrait(mut out, desk, "${prefix}_hq_leader/hq_leader_portrait", commander.presentation, commander.category)
+        }
+    }
+}
+
+// Hovers
+
+/// A commander as the hovers of his traits need him.
+priv struct Assigned {
+    country: u32
+    commander: u64
+    /// Whether he commands now something that a trait for whoever leads an army does nothing for.
+    commands: bool
+    /// Traits that end, or why nobody knows them.
+    timed: Result<Vec<record.tables.domains.land.LandCombatCommanderTimedTrait>, str>
+}
+/// Writes the hovers of the traits in a grid that `bind_traits` has filled (Rust: `assigned`).
+priv fn bind_trait_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, path: str, traits: [record.tables.domains.land.LandCombatCommanderTrait], own: Assigned) {
+    let count: u64 = 0
+    let templates: Vec<str> = []
+    if out.values.get(path) is .Some(grid) {
+        count = grid.entries.len()
+        for entry in grid.entries { templates.push(if lent(entry.template) is .Some(name) { name.to_owned() } else if lent(grid.entry_template) is .Some(name) { name.to_owned() } else { "<unbound>" }) }
+    } else {
+        out.warnings.push("Combat trait hover $path: the trait grid is not bound; its hovers are omitted.")
+        return
+    }
+    let notes = map.windows.land_combat.texts.TraitNotes.default()
+    let (absent, undescribed): (std.BTreeMap<str, u64>, std.BTreeMap<str, u64>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    let ask = trait_ask(desk, own)
+    let shown: u64 = 0
+    for held in traits {
+        if !is_listed(held) { continue }
+        let at = shown
+        shown += 1
+        if at >= count { continue }
+        let label = std.text.from_utf8_lossy(held.token)
+        let (text, later): (Option<str>, Option<str>) = (.None, .None)
+        match (try trait_hover(desk, ask, own, held, mut notes)) {
+            .Ok(found) => {
+                text = .Some(found.0.clone())
+                match found.1 {
+                    .Ok(own_text) => { later = .Some(own_text.clone()) }
+                    .Err(why) => map.windows.land_combat.texts.tally(mut undescribed, "trait $label: $why")
+                }
+            }
+            // The reason of an empty one stands in the notes.
+            .Err(refusal) => if !refusal.why.is_empty() { map.windows.land_combat.texts.tally(mut absent, "trait $label: ${refusal.why}") }
+        }
+        if held.kind != EXILE_TRAIT {
+            out.values.change(path, { mut grid => grid.entries[at].values.set_hover("Background", text, later) })
+            continue
+        }
+        let paths = template_paths(desk.world.basis().interface, templates[at])
+        if paths.is_empty() {
+            map.windows.land_combat.texts.tally(mut absent, "trait $label: exile entry template ${templates[at]} is not in the combat interface files")
+            out.values.change(path, { mut grid => grid.entries[at].values.refuse_all_hovers() })
+        } else { out.values.change(path, { mut grid => for name in paths { grid.entries[at].values.set_hover(name, text, later) } }) }
+    }
+    if count != shown { out.warnings.push("Combat trait hover $path: the grid has $count entries for $shown shown traits; the unmatched ones have no hover.") }
+    let map.windows.land_combat.texts.TraitNotes { refused: lost, dropped, ignored, advisor } = move notes
+    for (what, times) in lost.entries_cloned() { out.warnings.push("Combat trait hover $path: $what ($times shown).") }
+    for (what, times) in dropped.entries_cloned() { out.warnings.push("Combat trait hover $path: $what; the hover omits it as well ($times shown).") }
+    for (what, times) in ignored.entries_cloned() { out.warnings.push("Combat trait hover $path: $what; the game's reader ignores it, and so does the hover ($times shown).") }
+    for (what, times) in advisor.entries_cloned() { out.warnings.push("Combat trait hover $path: the advisor unlock line of $what is omitted ($times shown).") }
+    for (what, times) in absent.entries_cloned() { for _ in 0..times { out.refuse("Combat trait hover $path: the hover of $what is omitted") } }
+    for (what, times) in undescribed.entries_cloned() { for _ in 0..times { out.refuse("Combat trait hover $path: the description of $what is omitted; its name and values still show") } }
+}
+/// The window itself, as an empty path, and every element in it. Nothing for a window that the files do not have.
+priv fn template_paths(interface: map.gui.files.Interface, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if interface.guis().template(name) is .Some(window) {
+        out.push("")
+        gather_paths(window, "", mut out)
+    }
+    out
+}
+priv fn gather_paths(window: content.gui.native.Element, around: str, mut out: Vec<str>) {
+    for child in window.nested() {
+        let path: str = if around.is_empty() { child.name() } else { "$around/${child.name()}" }
+        out.push(path.clone())
+        gather_paths(child, path, mut out)
+    }
+}
+/// What all traits of a commander have in common.
+priv fn trait_ask(desk: map.windows.land_combat.host.Desk, own: Assigned) -> map.windows.land_combat.texts.TraitAsk {
+    let features: Option<record.tables.domains.presentation.SimulationFeatureRow> = (try desk.frame.single<record.tables.domains.presentation.SimulationFeatureRow>()).ok() ?? .None
+    let leader = (try unit_leader(desk.frame, own.commander)).ok() ?? .None
+    let skill: Option<i32> = if leader is .Some(row) && row.skill_status != 0 { .Some(row.skill_level) } else { .None }
+    map.windows.land_combat.texts.TraitAsk {
+        token: "", tag: commander_tag(desk.frame, own.country), viewing_tag: desk.viewing_tag(), commands: own.commands, advisors: if features is .Some(row) { .Some(row.dlc_mask & 0x80 != 0) } else { .None }, skill
+        roles: (try advisor_roles(desk.frame, leader)).map_err({ move refusal => refusal.why })
+    }
+}
+priv fn commander_tag(frame: record.derive.Frame, country: u32) -> Result<str, str> {
+    let found: Option<record.tables.domains.world.CountryRow> = (try frame.find_available<record.tables.domains.world.CountryRow>(country.to_u64())).ok() ?? .None
+    let .Some(row) = found else { return .Err("the commander's country has no Countries row") }
+    match (try std.text.from_utf8_slice(row.tag)) { .Ok(tag) => .Ok(tag), .Err(_) => .Err("the commander's country tag is not UTF-8") }
+}
+/// The traits of a commander's roles as an advisor, by role.
+priv fn advisor_roles(frame: record.derive.Frame, leader: Option<record.tables.domains.intelligence.UnitLeaderRow>) -> Vec<record.tables.domains.intelligence.CharacterRoleTraitRow> fails { content.Refused } {
+    let .Some(row) = leader else { fail content.Refused { why: "the leader's UnitLeaders row is unavailable" } }
+    if row.character_type == 0 && row.character_id == 0 { fail content.Refused { why: "the leader's character reference is null, which the advisor-role search dereferences" } }
+    told(try frame.check_complete(.Characters))?
+    if frame.spot(.Characters, number_key(row.character_id.to_u64())) is .None { fail content.Refused { why: "the leader's character ${row.character_id} has no Characters row, so character lookup is unresolved" } }
+    let first = row.character_id.to_u64() << 40 | record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR.to_u64() << 32
+    told(try frame.between<record.tables.domains.intelligence.CharacterRoleTraitRow>(number_key(first), number_key(first | 0xffff_ffff)))?
+}
+/// The text of a trait, and its description or why it has none.
+priv fn trait_hover(
+    desk: map.windows.land_combat.host.Desk, ask: map.windows.land_combat.texts.TraitAsk, own: Assigned, held: record.tables.domains.land.LandCombatCommanderTrait, mut notes: map.windows.land_combat.texts.TraitNotes
+) -> (str, Result<str, str>) fails { content.Refused } {
+    if own.timed is .Err(why) { fail content.Refused { why: why.clone() } }
+    if held.kind == EXILE_TRAIT && desk.words.texts.get("HEADER") is .None { fail content.Refused { why: "native exile tooltip key HEADER is not defined in the content localisation" } }
+    let token = std.text.from_utf8_slice(held.token) catch { std.Malformed { .. } => fail content.Refused { why: "recorded trait token ${std.text.from_utf8_lossy(held.token)} is not UTF-8" } }
+    let asked = map.windows.land_combat.texts.TraitAsk { token: token.clone(), tag: ask.tag.clone(), viewing_tag: ask.viewing_tag.clone(), commands: ask.commands, advisors: ask.advisors, skill: ask.skill, roles: ask.roles.clone() }
+    let text = map.windows.land_combat.texts.trait_text(desk.words, desk.commanders()?, asked, desk.definitions, mut notes)?
+    (text, (try trait_later(desk, ask.tag, own, held, token)).map_err({ move refusal => refusal.why }))
+}
+priv fn trait_later(desk: map.windows.land_combat.host.Desk, tag: Result<str, str>, own: Assigned, held: record.tables.domains.land.LandCombatCommanderTrait, token: str) -> str fails { content.Refused } {
+    let text = map.windows.land_combat.texts.trait_description(desk.words, token, tag)?
+    if own.timed is .Ok(timed) {
+        let at = timed.find_index({ row => row.token_id == held.token_id && row.definition_ordinal == held.definition_ordinal })
+        if at is .Some(found) && timed[found].remaining_days >= 0 { text = "$text\n${desk.words.say("TRAIT_WILL_EXPIRE", [("DAYS", .Int32(timed[found].remaining_days))])?}" }
+    }
+    text
+}
+
+/// The hovers over both commanders of a battle on land and over their traits (Rust: `commander_tooltips::bind`).
+fn Land.bind_commander_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let (id, desk) = (battle.id, land.desk)
+    if battle.details.is_empty() {
+        out.warnings.push("Land combat $id: no LandCombatDetails row, so the commander portrait and trait hovers are omitted.")
+        out.values.refuse_hovers(LEADER_FRAMES)
+        return
+    }
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    for side in 0u64..2 {
+        let (prefix, frame_path) = (side_name(side), LEADER_FRAMES[side])
+        let own: view record.tables.domains.land.LandCombatSideDetails = detail.sides[side]
+        if own.commander == 0 {
+            out.values.refuse_hovers([frame_path])
+            continue
+        }
+        let glow = "${prefix}_leader_initiative_overlay_glow"
+        let has_initiative = out.values.get(glow) is .Some(widget) && !widget.hidden
+        let (text, later): (Option<str>, Option<str>) = (.None, .None)
+        match (try land.portrait_hover(detail, side, has_initiative)) {
+            .Ok(found) => { text = map.windows.land_combat.texts.trimmed(found) }
+            .Err(refusal) => out.warnings.push("Land combat $id $prefix commander portrait hover is omitted: ${refusal.why}.")
+        }
+        if text is .Some(_) {
+            match (try land.commander_story(detail, side)) {
+                .Ok(found) => { later = .Some(found.clone()) }
+                .Err(refusal) => out.refuse("Land combat $id $prefix commander portrait hover's delayed description is omitted: ${refusal.why}")
+            }
+        }
+        out.values.set_hover(frame_path, text, later)
+        if has_initiative { out.values.set_hover(glow, text, later) }
+        let timed: Result<Vec<record.tables.domains.land.LandCombatCommanderTimedTrait>, str> = .Err("LandCombatDetails.side_inputs (timed traits) not recorded: LandCombatDetails.side_inputs not recorded")
+        if side_inputs(detail, side) is .Some(inputs) { timed = .Ok(inputs.timed_traits.clone()) }
+        bind_trait_hovers(mut out, desk, "${prefix}_traits_grid", own.traits, Assigned { country: own.commander_country, commander: own.commander, commands: false, timed })
+    }
+}
+priv const LEADER_FRAMES: [str; 2] = ["land_battle_leader_frame", "land_battle_leader_frame2"]
+/// What newer recordings tell of a side besides.
+fn side_inputs(detail: record.tables.domains.land.LandCombatDetailsRow, side: u64) -> Option<view record.tables.domains.land.LandCombatSideInputs> from { detail } { match detail.side_inputs { .Value(sides) => .Some(sides[side]), .NotRecorded => .None } }
+const NO_SIDE_INPUTS: str = "LandCombatDetails.side_inputs not recorded"
+priv fn Land.portrait_hover(land: Land, detail: record.tables.domains.land.LandCombatDetailsRow, side: u64, has_initiative: bool) -> str fails { content.Refused } {
+    let own: view record.tables.domains.land.LandCombatSideDetails = detail.sides[side]
+    let ask = map.windows.land_combat.texts.PortraitAsk { name: own.commander_name_token.clone(), category: own.commander_category, skill: own.commander_skill, tag: land.desk.viewing_tag(), has_initiative }
+    let is_ours = try land.is_viewers(own.commander_country)
+    if is_ours is .Ok(false) { return map.windows.land_combat.texts.portrait_text(land.words(), ask)? }
+    let learning = try learning_of(detail, side)
+    match is_ours {
+        .Ok(_) => match learning { .Ok(rows) => ask.learning = rows.clone(), .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
+        .Err(refusal) => {
+            let is_empty = learning is .Ok(rows) && rows.is_empty()
+            if !is_empty { fail content.Refused { why: "whether the commander is the viewing country's, whose commander alone shows the learning-trait progress, is unknown: ${refusal.why}" } }
+        }
+    }
+    map.windows.land_combat.texts.portrait_text(land.words(), ask)?
+}
+priv fn learning_of(detail: record.tables.domains.land.LandCombatDetailsRow, side: u64) -> Vec<map.windows.land_combat.texts.LearningTrait> fails { content.Refused } {
+    let .Some(inputs) = side_inputs(detail, side) else { fail content.Refused { why: "the viewing country's commander shows its learning-trait progress (learning rows), which this recording does not record: $NO_SIDE_INPUTS" } }
+    let .Some(rows) = lent(inputs.learning_traits) else {
+        fail content.Refused { why: "the viewing country's commander shows its learning-trait progress above the live LEADER_TRAITS_XP_SHOW, which could not be read at capture" }
+    }
+    [map.windows.land_combat.texts.LearningTrait { token: row.token.clone(), progress: row.progress } for row in rows.view_of()]
+}
+priv fn Land.commander_story(land: Land, detail: record.tables.domains.land.LandCombatDetailsRow, side: u64) -> str fails { content.Refused } {
+    let .Some(inputs) = side_inputs(detail, side) else { fail content.Refused { why: "the commander's description token is not recorded in this recording: $NO_SIDE_INPUTS" } }
+    land.words().token(inputs.description_token, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's description: $why" } }
+}
+/// Whether a country is the one that looks.
+fn Land.is_viewers(land: Land, country: u32) -> bool fails { content.Refused } { country_slot(land.desk, country)? == .Some(land.desk.viewer.ours) }
+/// The slot of a country, none for the number 0 (Rust: `country_slot`).
+fn country_slot(desk: map.windows.land_combat.host.Desk, country: u32) -> Option<u32> fails { content.Refused } {
+    if country == 0 { return .None }
+    if desk.links.slot(country) is .Some(slot) { return .Some(slot) }
+    let .Some(held) = desk.frame.table(.CountryLinks) else { fail content.Refused { why: "the country links table is unavailable this hour (${record.derive.NOT_SELECTED}), so country $country is unresolved" } }
+    let why = match held.stand {
+        .Complete => "country $country has no country links row"
+        .Truncated { missing } => "the country links table is truncated this hour ($missing rows not reached) and holds no row for country $country"
+        .Unavailable { reason } => "the country links table is unavailable this hour ($reason), so country $country is unresolved"
+        .NotRecorded { capture } => "the country links table is not recorded in a ${capture_name(capture)} recording, so country $country is unresolved"
+    }
+    fail content.Refused { why }
+}
+
+/// The hovers over the traits of an admiral, in the grid at `path`.
+fn bind_admiral_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, path: str, commander: record.tables.domains.land.NavalCommanderInputs) {
+    if commander.commander == 0 { return }
+    let timed: Result<Vec<record.tables.domains.land.LandCombatCommanderTimedTrait>, str> = match commander.timed_traits { .Value(rows) => .Ok(rows.clone()), .NotRecorded => .Err("NavalCommanderInputs.timed_traits not recorded") }
+    bind_trait_hovers(mut out, desk, path, commander.traits, Assigned { country: commander.country, commander: commander.commander, commands: true, timed })
+}
+priv const NAVAL_SKILLS: [(content.names.unit_leader.skills.Component, str); 4] = [(.Attack, "attack"), (.Defense, "defense"), (.Maneuvering, "maneuvering"), (.Coordination, "coordination")]
+/// The hovers over the four skills of an admiral (Rust: `naval_skills`).
+fn bind_admiral_skills(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, prefix: str, commander: record.tables.domains.land.NavalCommanderInputs) {
+    for at in 0u64..4 {
+        let (component, stat) = NAVAL_SKILLS[at]
+        let text: Option<str> = .None
+        match (try admiral_skill(mut out, desk, prefix, commander, at + 1, component, stat)) {
+            .Ok(found) => { text = .Some(found.clone()) }
+            .Err(refusal) => out.refuse("Naval commander skill $prefix/$stat hover is omitted: ${refusal.why}")
+        }
+        for kind in ["icon", "text"] { out.values.set_hover("$prefix/leader_stat_${stat}_$kind", text, .None) }
+    }
+}
+/// `source` is the number of the skill among those of the commander, 0 being his level.
+priv fn admiral_skill(
+    mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, prefix: str, commander: record.tables.domains.land.NavalCommanderInputs, source: u64
+    component: content.names.unit_leader.skills.Component, stat: str
+) -> str fails { content.Refused } {
+    let (level, selected) = (commander.skills[source], commander.skill_definitions[source])
+    if selected.present == 0 { fail content.Refused { why: "the selected component skill definition is null" } }
+    if selected.valid == 0 { return map.windows.land_combat.texts.skill_text(desk.words, level, .None, desk.definitions)? }
+    let skills = desk.commanders()?.levels()
+    desk.definitions.check_conditions(skills.component_conditions())?
+    let .Some(authored) = skills.component_modifiers(component, selected.level, selected.category)? else { fail content.Refused { why: "the content has no $stat skill definition at level ${selected.level} in category ${selected.category}" } }
+    if authored.unheld.cause() is .Some(reason) { fail content.Refused { why: "the $stat skill modifier: $reason" } }
+    let (block, dropped) = map.windows.land_combat.texts.Block.build(desk.definitions, authored)?
+    for name in dropped { out.refuse("Naval commander skill $prefix/$stat: content modifier $name has no recorded definition; the native reader drops it") }
+    // The recording has the values that count, the files only which modifiers there are.
+    let values: Vec<(u32, i64)> = [(own.id, own.value) for own in commander.modifiers if own.source.to_u64() == source]
+    block.values = map.windows.land_combat.texts.Block.of_values(values).values
+    let tooltips: Vec<u64> = [at for at in 0..commander.tooltips.len() if commander.tooltips[at].source.to_u64() == source]
+    tooltips.sort_by { a, b => commander.tooltips[a].bucket.cmp(commander.tooltips[b].bucket) }
+    block.custom_tooltips = [commander.tooltips[at].text.clone() for at in tooltips]
+    map.windows.land_combat.texts.skill_text(desk.words, level, .Some(block), desk.definitions)?
+}

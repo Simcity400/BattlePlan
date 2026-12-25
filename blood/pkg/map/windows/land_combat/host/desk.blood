@@ -20,6 +20,7 @@ pub struct Desk {
     pub definitions: view map.windows.land_combat.texts.Definitions
     pub asked: view WindowAsk
     commanders: view Result<map.windows.land_combat.texts.Commanders, str>
+    medals: view Result<content.military.unit_medals.Medals, str>
     /// The tag of the country that looks, or why it has none: `own_tag`.
     tag: view Result<str, str>
     /// None unless `wants_scripts` says that the window needs them.
@@ -38,6 +39,9 @@ pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk 
 struct Known {
     definitions: map.windows.land_combat.texts.Definitions
     commanders: Result<map.windows.land_combat.texts.Commanders, str>
+    /// The medals of divisions, read when the first card of one asks.
+    medals: Result<content.military.unit_medals.Medals, str>
+    has_medals: bool = false
 }
 
 /// The columns that every window needs besides its own: names and flags of countries, modifiers.
@@ -54,6 +58,8 @@ pub const DESK_READS: [record.derive.Reads; 8] = [
 
 /// Traits and levels, settled with the recording's modifiers.
 pub fn Desk.commanders(desk: Desk) -> view map.windows.land_combat.texts.Commanders from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.commanders)? }
+/// The medals of divisions, for the card of one. Refused everywhere else.
+pub fn Desk.medals(desk: Desk) -> view content.military.unit_medals.Medals from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.medals)? }
 /// The game's texts with scripts in them, for the country that looks. Refused in a window that did not ask for them.
 pub fn Desk.texts(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
     let .Some(own) = desk.scripts else { fail content.Refused { why: "the scripts' world of the hour was not read for this window" } }
@@ -92,6 +98,12 @@ pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
         _ => if art.sheet(id) is .Some(sheet) { .Some(sheet.frame_size()) } else { .None }
     }
 }
+
+/// The picture that the game gives a design of planes, for the sprite of a widget: a sprite's name, or `air_texture:` and the path of a file. None: it has none.
+///
+/// The choice rests on the pools of pictures that countries, factions and continents have, and on technologies. That rule is written in `campaign.content` for the names of designs, which the map cannot ask yet: until
+/// somebody hands it in, this refuses with the app's words for artwork that is not there.
+pub fn Desk.design_picture(desk: Desk, variant: record.tables.domains.economy.VariantDefinitionRow, key: str) -> Option<str> fails { content.Refused } { fail content.Refused { why: "air combat equipment artwork was not prepared" } }
 
 /// The name of a province as the game calls a battle there: its own, that of its town, of its state, of its region.
 pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refused } {

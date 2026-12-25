@@ -1,0 +1,362 @@
+/// What the card of a division gets below M18's text: its strengths and where they come from, its career (career.blood), its experience, and the template that it changes to (Rust: `division_panel`).
+namespace map.windows.land_combat
+
+/// The texts of a part, and what of it could not be told.
+struct Told { text: str, missing: Vec<str> }
+
+fn Land.division_card(land: Land, division: u64) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    for (name, told_) in [("division stats", try land.panel_text(division)), ("division career", try land.career_text(division))] {
+        match told_ {
+            .Ok(own) => {
+                out.line(true, 2, name, .Ok(own.text.clone()))
+                for why in own.missing { out.refuse(name, why) }
+            }
+            .Err(refusal) => out.refuse(name, refusal.why)
+        }
+    }
+    let experience: Result<str, str> = (try land.experience_text(division)).map_err({ move refusal => refusal.why })
+    out.line(true, 2, "division experience", experience)
+    let change: Result<str, str> = (try land.change_text(division)).map_err({ move refusal => refusal.why })
+    out.line(true, 2, "division conversion", change)
+    out
+}
+
+/// A row of a table that has to be whole.
+fn Land.whole_row<T: record.rows.Row + record.derive.Tabled>(land: Land, number: u64, absent: str) -> T from {} fails { content.Refused } {
+    let found: Option<T> = told(try land.frame().find_by<T>(number))?
+    let .Some(own) = move found else { fail content.Refused { why: absent.clone() } }
+    own
+}
+
+// Experience and template
+
+@overflow(wrap)
+priv fn Land.experience_text(land: Land, division: u64) -> str fails { content.Refused } {
+    let status: record.tables.domains.land.DivisionStatusRow = land.whole_row(division, "division status unavailable")?
+    let inputs: record.tables.domains.land.DivisionLandInputsRow = land.whole_row(division, "division manpower unavailable")?
+    let men: i32 = 0
+    for own in inputs.manpower { men += own.amount }
+    let .Some(amount) = status.normalized_experience(men) else { fail content.Refused { why: "division experience unavailable" } }
+    let progress = read_of(land.rules()?.experience)?.progress(amount)
+    let words = land.words()
+    let level = words.say("UNIT_LEVEL_${progress.level}", [])?
+    let bonus = content.texts.localisation.format_scripted_variable(progress.combat_bonus, .Some(std.bytes.of_str("+%0")))
+    words.say("EXP_TOOLTIP_ARMY", [("NUMBER", .Int32(progress.level + 1)), ("LEVEL", .Text(level)), ("COMBAT", .Text(bonus)), ("EXP", .Fixed5(progress.next_level_fraction))])?
+}
+/// The template that a division has and the one that it becomes, while it changes. Else nothing.
+priv fn Land.change_text(land: Land, division: u64) -> str fails { content.Refused } {
+    let status: record.tables.domains.land.DivisionStatusRow = land.whole_row(division, "division status unavailable")?
+    let pending = status.pending_template.require("DivisionStatus.pending_template") catch { record.Invalid { why } => fail content.Refused { why } }
+    let .Some(old) = pending.to_owned() else { fail content.Refused { why: "division pending template unavailable" } }
+    if old == 0 { return "" }
+    let unit: record.tables.domains.land.DivisionRow = land.whole_row(division, "division unavailable")?
+    let before = land.template_name(old)?
+    let after = land.template_name(unit.template)?
+    land.words().say("DIVISION_IN_TEMPLATE_TRANSFER", [("OLD", .Text(before)), ("NEW", .Text(after))])?
+}
+
+// Strengths
+
+/// The numbers of the game for two stats that the panel does not keep with the others.
+priv const MAXIMUM_SPEED: u64 = 0x3e
+priv const ANTI_AIR_DEFENCE: u64 = 0x30
+priv const FUEL_USE: u64 = 0x10
+/// Behind so many of the panel's stats the one of anti-air stands.
+priv const BEFORE_ANTI_AIR: u64 = 11
+
+/// What decides the movement of divisions at the hour, or why nobody knows it.
+@derive(Copy)
+priv struct KnownHour { own: Option<view record.derive.movement.HourTerms>, why: view str }
+priv fn KnownHour.terms(hour: KnownHour) -> view record.derive.movement.HourTerms from { hour } fails { content.Refused } {
+    let .Some(own) = hour.own else { fail content.Refused { why: hour.why.to_owned() } }
+    own
+}
+/// All strengths of a division, its width, fuel, speed and attrition, and below them what changes them.
+priv fn Land.panel_text(land: Land, division: u64) -> Told fails { content.Refused } {
+    let terms = land.terms() catch { content.Refused { why } => return land.panel_with(division, KnownHour { own: .None, why })? }
+    land.panel_with(division, KnownHour { own: .Some(terms), why: "" })?
+}
+priv fn Land.panel_with(land: Land, division: u64, hour: KnownHour) -> Told fails { content.Refused } {
+    let words = land.words()
+    let status: record.tables.domains.land.DivisionStatusRow = land.whole_row(division, "deployed division panel status unavailable")?
+    let out = Told { text: "", missing: [] }
+    let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = (try land.frame().find_by<record.tables.domains.land.DivisionPanelStatsRow>(division)).ok() ?? .None
+    let stats: [Option<i64>; 22] = if panel is .Some(row) { row.panel_stats() } else { [.None; 22] }
+    for at in 0..BEFORE_ANTI_AIR { land.stored_line(mut out, record.tables.domains.land.DivisionPanelStatsRow.PANEL_STAT_SELECTORS[at], stats[at]) }
+    let of_movement: Option<record.tables.base.DivisionMovementStats> = if status.movement_stats is .Value(own) { own } else { .None }
+    land.stored_line(mut out, ANTI_AIR_DEFENCE, if of_movement is .Some(own) { .Some(own.air_defense) } else { .None })
+    for at in BEFORE_ANTI_AIR..22 { land.stored_line(mut out, record.tables.domains.land.DivisionPanelStatsRow.PANEL_STAT_SELECTORS[at], stats[at]) }
+    let unit: record.tables.domains.land.DivisionRow = land.whole_row(division, "deployed division unavailable")?
+    match (try width_line(words, hour, unit)) {
+        .Ok(line) => { out.text = "${out.text}$line\n" }
+        .Err(refusal) => out.missing.push(refusal.why.clone())
+    }
+    if of_movement is .Some(own) { out.text = "${out.text}${land.stat_line(FUEL_USE, own.fuel_rate, "fuel stat metadata unavailable")?}" } else { out.missing.push("deployed division fuel consumption cache unavailable") }
+    match (try land.speed_line(hour, unit)) {
+        .Ok(line) => { out.text = "${out.text}\n$line" }
+        .Err(refusal) => out.missing.push(refusal.why.clone())
+    }
+    match (try land.attrition_line(hour, unit, status)) {
+        .Ok(line) => { out.text = "${out.text}\n$line" }
+        .Err(refusal) => out.missing.push("fresh deployed attrition: ${refusal.why}")
+    }
+    match (try land.source_text(status)) {
+        .Ok(own) => {
+            for why in own.missing { out.missing.push(why.clone()) }
+            out.text = "${out.text}\n${own.text}"
+        }
+        .Err(refusal) => out.missing.push("deployed stat modifier sources: ${refusal.why}")
+    }
+    out
+}
+priv fn Land.terms(land: Land) -> record.derive.movement.HourTerms from { land } fails { content.Refused } {
+    let names: view record.derive.modifiers.ModifierNames = land.part.modifier_names
+    told(try record.derive.movement.HourTerms.read(land.desk.frame, names))?
+}
+/// The key of a stat's name, by the game's number for the stat.
+priv fn Land.stat_label(land: Land, stat: u64, absent: str) -> str fails { content.Refused } {
+    let known = content.script.equipment_stats.stat_metadata(land.desk.world.basis().mount.words)?
+    if stat >= known.len() { fail content.Refused { why: absent.clone() } }
+    known[stat].1.clone()
+}
+/// The name of a stat and its value, as "Breakthrough: 12.3".
+priv fn Land.stat_line(land: Land, stat: u64, value: i64, absent: str) -> str fails { content.Refused } {
+    let label = land.stat_label(stat, absent)?
+    let name = land.words().say(label, [])?
+    "$name: ${land.words().say("${label}_VALUE", [("VALUE", .Fixed5(value))])?}"
+}
+/// One of the strengths that the recording keeps. The greatest speed has a line of its own.
+priv fn Land.stored_line(land: Land, mut out: Told, stat: u64, value: Option<i64>) {
+    if stat == MAXIMUM_SPEED { return }
+    let absent = "deployed division stat selector $stat has no executable metadata"
+    let label = land.stat_label(stat, absent) catch { content.Refused { why } => {
+        out.missing.push(if why == absent { why } else { "deployed division stat selector $stat: $why" })
+        return
+    } }
+    let .Some(own) = value else {
+        out.missing.push("deployed division $label cache unavailable")
+        return
+    }
+    match (try land.stat_line(stat, own, absent)) {
+        .Ok(line) => { out.text = "${out.text}$line\n" }
+        .Err(refusal) => out.missing.push(refusal.why.clone())
+    }
+}
+priv fn width_line(words: map.windows.land_combat.texts.Wording, hour: KnownHour, unit: record.tables.domains.land.DivisionRow) -> str fails { content.Refused } {
+    let width = told(try hour.terms()?.panel_width(unit))?
+    "${words.say("COMBAT_WIDTH", [])?}: ${game.values.fixed5.fixed5_to_string(width, 2)}"
+}
+priv fn Land.speed_line(land: Land, hour: KnownHour, unit: record.tables.domains.land.DivisionRow) -> str fails { content.Refused } {
+    let timing = land.timing() catch { content.Refused { .. } => fail content.Refused { why: "deployed speed content unavailable" } }
+    let movement: record.tables.domains.land.DivisionMovementRow = land.whole_row(unit.id, "deployed movement unavailable")?
+    let left: Result<i64, record.Invalid> = (try land.speed_in_battle(movement)).map_err({ move refusal => record.Invalid { why: refusal.why } })
+    let units = land.desk.commanders()?.unit_kinds()?
+    let speed = told(try hour.terms()?.panel_speed(unit, movement, timing.ground(units), timing.rules, left))?
+    land.stat_line(MAXIMUM_SPEED, speed, "stat metadata unavailable")?
+}
+priv fn Land.timing(land: Land) -> view map.base.sight.MovementContent from { land } fails { content.Refused } {
+    let rules = land.desk.world.unit_rules() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    rules.timing() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+}
+/// What part of its speed the battle leaves a division that fights (Rust: `combat_speed`).
+@overflow(wrap)
+priv fn Land.speed_in_battle(land: Land, movement: record.tables.domains.land.DivisionMovementRow) -> i64 fails { content.Refused } {
+    if movement.combat_count == 0 { return game.number.SCALE }
+    let withdraws = movement.withdrawal.require("DivisionMovement.withdrawal") catch { record.Invalid { why } => fail content.Refused { why } }
+    if withdraws.to_owned() is .Some(own) && own != 0 { return game.number.SCALE }
+    let held = movement.combat_references.require("DivisionMovement.combat_references") catch { record.Invalid { why } => fail content.Refused { why } }
+    let .Some(references) = lent(held) else { fail content.Refused { why: "deployed speed combat references unavailable" } }
+    for own in references.entries {
+        let members: record.tables.domains.land.LandCombatRow = land.whole_row(own.combat, "deployed speed referenced combat membership unavailable")?
+        if !members.attackers.contains(movement.division) && !members.defenders.contains(movement.division) { continue }
+        told(try land.frame().check_complete(.LandCombatDetails))?
+        told(try land.frame().check_complete(.LandCombatSides))?
+        let battle = told(try Battle.read(land.frame(), own.combat))?
+        if battle.details.is_empty() { fail content.Refused { why: "deployed speed referenced combat unavailable" } }
+        // Only asked whether it is still this hour's.
+        let _ = land.organisation_effects(battle)?
+        let value: i64 = if own.kind == 0 { land.rules()?.combat_speed } else { 0 }
+        let sides: view [record.tables.domains.land.LandCombatSideDetails; 2] = battle.details[0].sides
+        for side in 0u64..2 {
+            if sides[side].tactic_kind != 2 || is_countered(sides[side], sides[other_side(side)]) { continue }
+            value += land.part.tactics.effects(sides[side].tactic_id, sides[side].tactic_token)?.movement
+        }
+        return value
+    }
+    0
+}
+
+// Attrition
+
+priv fn Land.attrition_line(land: Land, hour: KnownHour, unit: record.tables.domains.land.DivisionRow, status: record.tables.domains.land.DivisionStatusRow) -> str fails { content.Refused } {
+    let total = land.attrition(hour, unit, status)?
+    land.words().say("ATTRITION_TOTAL", [("TOT", .Fixed5(total))])?
+}
+/// How fast a division loses men and equipment where it is or is going (Rust: `attrition::fresh`).
+@overflow(wrap)
+priv fn Land.attrition(land: Land, hour: KnownHour, unit: record.tables.domains.land.DivisionRow, status: record.tables.domains.land.DivisionStatusRow) -> i64 fails { content.Refused } {
+    let (frame, links) = (land.frame(), land.desk.links)
+    let movement: record.tables.domains.land.DivisionMovementRow = land.whole_row(unit.id, "fresh attrition movement unavailable")?
+    let has_way = movement.path_total.to_i32() > 0
+    let province = unit.province
+    if has_way && !movement.path.is_empty() && movement.path[0] != 0 { province = movement.path[0] } else if has_way && province == 0 { fail content.Refused { why: "fresh attrition first route province unavailable" } }
+    if province == 0 { return 0 }
+    let cards = land.desk.world.cards() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let limits = read_of(cards.attrition)?
+    let refused_sources = told(try frame.complete<record.tables.domains.land.DivisionPanelSourceRow>())?
+    for row in refused_sources { if row.kind == 6 && row.owner == unit.id { fail content.Refused { why: std.text.from_utf8_lossy(row.reason) } } }
+    let registry = told(try record.derive.modifiers.Registry.read(frame))?
+    let owner = if unit.expeditionary_owner.to_i32() > 0 { unit.expeditionary_owner } else { unit.roster_owner }
+    let identity = told(try map.base.sight.country_identity(frame, owner))?
+    let total = status.attrition_threshold
+    let marches = has_way && movement.strategic_redeployment == 0
+    if marches {
+        let kind = land.ground_kind(province)?
+        if kind > 0 {
+            let at = (kind - 1).to_u64()
+            if at >= limits.terrains.len() { fail content.Refused { why: "attrition selected terrain outside recorded content" } }
+            let base = total + effect_of(registry, game.values.modifier_keys.ATTRITION, limits.terrains[at].1 ?? 0)?
+            total = map.base.sight.with_equipment(base, [(1, told(try map.base.sight.held_bonus(frame, unit.id, kind.to_u32()))?)])
+        }
+    }
+    let here: record.tables.domains.world.ProvinceRow = land.whole_row(province.to_u64(), "attrition province unavailable")?
+    let state = here.state
+    if state != 0 { total += land.state_attrition(state, unit)? }
+    let supply = told(try hour.terms()?.attrition_supply(unit, movement, limits.supply_threshold, land.timing()?.ground(land.desk.commanders()?.unit_kinds()?)))?
+    total += supply ?? 0
+    if marches && told(try map.base.sight.is_at_war(frame, links, unit.logical_owner))? {
+        if state != 0 { total += told(try map.base.sight.panel_state(frame, state, unit.logical_owner, game.values.modifier_keys.ATTRITION))? }
+        total += land.weather_attrition(registry, province, identity, status)?
+    }
+    if status.exercising != 0 && !has_way { total += limits.training }
+    if state != 0 && land.is_contested(state)? {
+        let power = told(try map.base.sight.border_power(cards.border, frame, unit.logical_owner, links, state))?
+        total += map.windows.land_combat.texts.times(map.base.sight.enemy_ratio(power), limits.border_factor)
+    }
+    map.windows.land_combat.texts.times(total, std.num.max(game.number.SCALE + told(try map.base.sight.panel_modifier(frame, registry, 0, identity, game.values.modifier_keys.ATTRITION))?, 0))
+}
+/// The number of the kind of ground of a province, 0 for none.
+priv fn Land.ground_kind(land: Land, province: u32) -> i32 fails { content.Refused } {
+    let timing = land.timing() catch { content.Refused { .. } => fail content.Refused { why: "attrition terrain content unavailable" } }
+    let .Some(ground) = timing.map.terrain(province) else { fail content.Refused { why: "attrition selected terrain unavailable" } }
+    ground.index
+}
+priv fn Land.state_attrition(land: Land, state: u32, unit: record.tables.domains.land.DivisionRow) -> i64 fails { content.Refused } {
+    let row: record.tables.domains.world.StateRow = land.whole_row(state.to_u64(), "attrition state controller unavailable")?
+    let (frame, links) = (land.frame(), land.desk.links)
+    let shared = told(try record.derive.visibility.Shared.read(frame, links))?
+    let relations = try record.derive.visibility.Relations.read(frame, links)
+    told(try map.base.sight.state_attrition(frame, links, shared, relations, state, unit.roster_owner, row.controller))?
+}
+/// Whether two countries fight about the border in a state.
+priv fn Land.is_contested(land: Land, state: u32) -> bool fails { content.Refused } {
+    let row: record.tables.domains.politics.StateFlagRow = land.whole_row(state.to_u64(), "attrition border-war state flag unavailable")?
+    let active = row.border_conflict_active.require("StateFlags.border_conflict_active") catch { record.Invalid { why } => fail content.Refused { why } }
+    active.to_owned() != 0
+}
+/// What the weather of a province costs a division that marches at war.
+@overflow(wrap)
+priv fn Land.weather_attrition(land: Land, registry: record.derive.modifiers.Registry, province: u32, identity: u64, status: record.tables.domains.land.DivisionStatusRow) -> i64 fails { content.Refused } {
+    let frame = land.frame()
+    let found: Option<record.tables.domains.weather.WeatherProvinceRow> = told(try frame.find_by(province.to_u64()))?
+    let .Some(row) = found else { return 0 }
+    let held = row.modifiers.require("WeatherProvinces.modifiers") catch { record.Invalid { why } => fail content.Refused { why } }
+    let .Some(modifiers) = lent(held) else { fail content.Refused { why: "attrition weather modifiers refused" } }
+    let total = effective_in(registry, modifiers, game.values.modifier_keys.ATTRITION)?
+    for (key, factor_key) in [(game.values.modifier_keys.HEAT_ATTRITION, game.values.modifier_keys.HEAT_ATTRITION_FACTOR), (game.values.modifier_keys.WINTER_ATTRITION, game.values.modifier_keys.WINTER_ATTRITION_FACTOR)] {
+        let raw = effective_in(registry, modifiers, key)?
+        if raw == 0 { continue }
+        let known = status.weather_factor.require("DivisionStatus.weather_factor") catch { record.Invalid { why } => fail content.Refused { why } }
+        let .Some(factor) = known.to_owned() else { fail content.Refused { why: "attrition acclimatization factor refused" } }
+        let felt = map.windows.land_combat.texts.times(raw, factor)
+        if felt <= 0 { continue }
+        let .Some(selected) = status.known_panel_source() else { fail content.Refused { why: "attrition selected commander source unavailable" } }
+        if selected[1] == std.u64.MAX { fail content.Refused { why: "attrition selected commander identity unavailable" } }
+        let led: i64 = if selected[2] == 0 { 0 } else { told(try map.base.sight.panel_modifier(frame, registry, selected[1].to_u8(), selected[2], factor_key))? }
+        let scale = game.number.SCALE + told(try map.base.sight.panel_modifier(frame, registry, 0, identity, factor_key))? + led
+        total += std.num.max(map.windows.land_combat.texts.times(felt, scale), 0)
+    }
+    total
+}
+priv fn effective_in(registry: record.derive.modifiers.Registry, modifiers: record.tables.domains.weather.ProvinceWeatherModifiers, key: u32) -> i64 fails { content.Refused } {
+    effect_of(registry, key, modifiers.get(key) ?? 0)?
+}
+/// What a value of a modifier counts for in the game of the recording.
+priv fn effect_of(registry: record.derive.modifiers.Registry, key: u32, raw: i64) -> i64 fails { content.Refused } {
+    let known = registry.indexed(key) catch { record.Invalid { why } => fail content.Refused { why } }
+    told(try registry.effective(known, raw))?
+}
+
+// Where the strengths come from
+
+/// Modifiers that count for a division though their kind is another.
+priv const ALSO_TOLD: [u32; 10] = [
+    game.values.modifier_keys.ATTRITION, game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR, game.values.modifier_keys.HEAT_ATTRITION_FACTOR, game.values.modifier_keys.WINTER_ATTRITION_FACTOR
+    game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR, game.values.modifier_keys.COMBAT_WIDTH_FACTOR
+]
+/// The bit of modifiers of divisions among the kinds of a definition.
+priv const FOR_DIVISIONS: u32 = 2
+
+/// The modifiers of the division's country and of its commander, each with the tree of what they are made of.
+priv fn Land.source_text(land: Land, status: record.tables.domains.land.DivisionStatusRow) -> Told fails { content.Refused } {
+    land.desk.definitions.check()?
+    let registry = told(try record.derive.modifiers.Registry.read(land.frame()))?
+    told(try land.frame().check_complete(.DivisionPanelSources))?
+    let .Some(selected) = status.known_panel_source() else { fail content.Refused { why: "selected commander source identity unavailable" } }
+    let out = Told { text: "", missing: [] }
+    if selected[1] == std.u64.MAX { out.missing.push("deployed selected commander identity unavailable") }
+    land.source_of(mut out, registry, 0, selected[0])
+    if selected[2] != 0 { land.source_of(mut out, registry, selected[1].to_u8(), selected[2]) }
+    out
+}
+priv fn Land.source_of(land: Land, mut out: Told, registry: record.derive.modifiers.Registry, kind: u8, owner: u64) {
+    match (try land.source_lines(mut out.missing, registry, kind, owner)) {
+        .Ok(lines) => { out.text = "${out.text}$lines" }
+        .Err(refusal) => out.missing.push("deployed modifier source $kind/$owner: ${refusal.why}")
+    }
+}
+priv fn Land.source_lines(land: Land, mut missing: Vec<str>, registry: record.derive.modifiers.Registry, kind: u8, owner: u64) -> str fails { content.Refused } {
+    let first = record.file.Key { high: kind.to_u64() << 32 | owner >> 32, low: owner << 32 }
+    let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = told(try land.frame().between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))?
+    if rows.is_empty() { fail content.Refused { why: "shared modifier source $kind/$owner is absent" } }
+    let keys: std.BTreeSet<u32> = std.BTreeSet.new()
+    // Each node says how many follow that belong to it: all have to be there.
+    let expected: u64 = 1
+    for at in 0..rows.len() {
+        let .Some(node) = lent(rows[at].node) else { fail content.Refused { why: std.text.from_utf8_lossy(rows[at].reason) } }
+        if rows[at].ordinal.to_u64() != at || expected == 0 { fail content.Refused { why: "shared modifier source preorder is incomplete" } }
+        expected = expected - 1 + node.children.to_u64()
+        for value in node.values { let _ = keys.insert(value.key) }
+    }
+    if expected != 0 { fail content.Refused { why: "shared modifier source preorder is incomplete" } }
+    let text = ""
+    for key in keys.to_vec_cloned() {
+        match (try land.source_part(registry, rows, key)) {
+            .Ok(lines) => { text = "$text$lines" }
+            .Err(refusal) => missing.push("deployed modifier source $kind/$owner/$key: ${refusal.why}")
+        }
+    }
+    text
+}
+priv fn raw_in(node: game.values.modifier_breakdown.SourceNode, key: u32) -> i64 {
+    let at = node.values.view_of().partition_point({ value => value.key < key })
+    if at < node.values.len() && node.values[at].key == key { node.values[at].raw } else { 0 }
+}
+/// One modifier: its line, and below it what it is made of.
+priv fn Land.source_part(land: Land, registry: record.derive.modifiers.Registry, rows: [record.tables.domains.land.DivisionPanelSourceRow], key: u32) -> str fails { content.Refused } {
+    let definition = land.desk.definitions.row(key) catch { content.Refused { .. } => fail content.Refused { why: "division source modifier $key has no definition" } }
+    if definition.category_mask & FOR_DIVISIONS == 0 && ALSO_TOLD.find_index({ own => own == key }) is .None { return "" }
+    let tree: Vec<game.values.modifier_breakdown.Node> = Vec.with_capacity(rows.len())
+    let whole: i64 = 0
+    for at in 0..rows.len() {
+        let .Some(node) = lent(rows[at].node) else { continue }
+        let raw = raw_in(node, key)
+        if at == 0 { whole = raw }
+        tree.push(game.values.modifier_breakdown.Node { children: node.children, value: effect_of(registry, key, raw)?, name: node.name.clone() })
+    }
+    let heading = map.windows.land_combat.texts.Block.of_values([(key, whole)]).describe(land.desk.definitions, land.words(), map.windows.land_combat.texts.Describing {})?
+    let body = map.windows.naval_combat.breakdown(land.words(), tree, definition, game.number.SCALE, "  ", .Some(land.part.labels))?
+    if heading.is_empty() { "$body\n" } else { "$heading\n$body\n" }
+}

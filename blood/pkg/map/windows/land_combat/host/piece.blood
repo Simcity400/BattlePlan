@@ -19,8 +19,11 @@ struct Template {
 @derive(Copy, Eq)
 struct Scrolls { sideways: bool, upright: bool, text: bool }
 
-fn Template.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Template fails { map.gui.files.Unmade } {
+fn Template.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Template fails { map.gui.files.Unmade } { Template.changed(given, name, [])? }
+/// `container`: one that takes the place of the window's own, or none.
+fn Template.changed(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, container: [content.gui.native.Container]) -> Template fails { map.gui.files.Unmade } {
     let window = map.gui.files.Window.new(given, name)?
+    for own in container { window.elements[0].fields = .Container(Box.new(own.clone())) }
     let count = window.len()
     let paths: Vec<str> = Vec.with_capacity(count)
     let ends: Vec<u32> = Vec.with_capacity(count)
@@ -73,7 +76,11 @@ fn lacks_art(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -
 /// What the work of a picture has at hand. `missing` has the windows that the files do not have, each with the reason.
 @derive(Copy)
 struct Kit { now: Presented, templates: [Template], missing: [(str, str)] }
-fn Kit.template(kit: Kit, name: str) -> Option<u64> { kit.templates.find_index({ own => own.name == name }) }
+/// The window that a row is made of, among those that are ready.
+fn Kit.template_of(kit: Kit, all: Lent, row: RowAt) -> Option<u64> {
+    for at in 0..kit.templates.len() { if kit.templates[at].name == all.template(row) { return .Some(at) } }
+    .None
+}
 /// Which values and which art a picture shows. Equal ones need not be looked at again.
 fn Kit.stamp(kit: Kit) -> (u64, u64, u64) { (kit.now.version, kit.now.art_stamp, kit.now.flag_stamp) }
 fn Kit.laying(kit: Kit) -> map.gui.files.LayFor { map.gui.files.LayFor { regions: true, stamp: kit.now.art_stamp, flag_stamp: .Some(kit.now.flag_stamp) } }

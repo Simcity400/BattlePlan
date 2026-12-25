@@ -1,0 +1,377 @@
+/// What the window of a battle on land says of its two sides: ground, flags, commanders, planes, what helps a side, widths and how it goes (Rust: `details::land`, `land_details`, `hq`).
+namespace map.windows.land_combat
+
+/// Writes everything that the rows of the battle tell besides its roster (Rust: `details::land` and `land_details::bind`).
+fn Land.bind_details(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) fails { content.Refused } {
+    let id = battle.id
+    let read_rules = try land.rules()
+    if read_rules is .Err(refusal) { out.warnings.push("Land combat defines are unavailable (${refusal.why}); derived division icons and the initiative glow are omitted.") }
+    let rules: Option<view LandRules> = if read_rules is .Ok(own) { .Some(own) } else { .None }
+    let names: Vec<(u64, Result<str, content.Refused>)> = Vec.with_capacity(battle.order.len())
+    for member in battle.order { names.push((member, try land.division_name(battle, member))) }
+    unnamed_warnings(battle, names, mut out)
+    land.bind_ground(mut out, battle)
+    let has_details = battle.details.len() > 0
+    if !has_details && battle.members.rows.is_empty() && battle.is_border_war is .None { return }
+    out.warnings.retain({ line => !line.starts_with(NOT_BOUND) })
+    let kit = EntryKit { land, battle, exiles: Exiles { frame: land.frame(), links: land.desk.links }, rules, names }
+    let undecided = Undecided { lines: std.BTreeMap.new() }
+    let cuts = Cuts { counts: std.BTreeMap.new() }
+    let features: Option<record.tables.domains.presentation.SimulationFeatureRow> = (try land.frame().single<record.tables.domains.presentation.SimulationFeatureRow>()).ok() ?? .None
+    let additions: Option<u32> = if features is .Some(own) { .Some(own.dlc_mask) } else { .None }
+    for side in 0u64..2 {
+        kit.bind_side(mut out, side, mut undecided, mut cuts)?
+        if has_details { land.bind_commander(mut out, battle, side)? }
+        land.bind_helps(mut out, battle, side, additions)
+    }
+    if has_details && battle.combats.len() > 0 && rules is .Some(own) { land.bind_initiative(mut out, battle, own.recon_skill_impact) }
+    for (what, units) in undecided.lines.entries_cloned() { out.warnings.push("Land combat $id: ${units.len()} committed division ${what.0}(s) omitted because ${what.1}; divisions [${std.text.join(["$unit" for unit in units], ", ")}].") }
+    for (cause, count) in cuts.counts.entries_cloned() { out.warnings.push("Land division icons: $count committed entries of combat $id end early: ${cause.1}.") }
+    if !has_details {
+        out.warnings.push("LandCombatDetails unavailable: recorded LandCombatDivisions names, HP/org bars, commitment roles and defence/breakthrough remain bound independently, as do LandCombatModifiers icons. Side attack bonuses, selected commanders, tactics, CAS, maximum width and heading remain unknown; division commanders do not substitute for selected-side commanders.")
+    }
+}
+
+// The ground and the flags
+
+priv const SNOW: u64 = record.derive.column_at(.WeatherProvinces, "snow")
+priv fn Land.bind_ground(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let id = battle.id
+    out.bind("terrain_picture", .Sprite((try land.terrain_picture(battle)).map_err({ move refusal => content.Refused { why: "Land combat $id terrain picture is hidden: ${refusal.why}." } })))
+    for side in 0u64..2 {
+        let flag: Result<str, content.Refused> = if battle.details.len() > 0 { try land.desk.flags.key(battle.details[0].sides[side].commander_country) } else {
+            .Err(content.Refused { why: "LandCombatDetails has no row for the combat (${absence(land.frame(), .LandCombatDetails)}), so the side country the game selects (the commander's, else the first primary country, else the province controller) is unknown" })
+        }
+        out.bind("${side_name(side)}_flag", .Flag(move flag.map_err({ move refusal => content.Refused { why: "Land combat $id ${side_name(side)} flag is hidden: ${refusal.why}." } })))
+    }
+}
+priv fn Land.terrain_picture(land: Land, battle: Battle) -> str fails { content.Refused } {
+    let place: Option<u32> = if battle.details.len() > 0 { .Some(battle.details[0].province) } else if battle.combats.len() > 0 { .Some(battle.combats[0].province) } else { .None }
+    let .Some(province) = place else { fail content.Refused { why: "neither LandCombatDetails nor LandCombats records the combat's province" } }
+    let .Some(kind) = land.part.terrain.combat_terrain.get_view(province) else { fail content.Refused { why: "province $province has no terrain category in the content" } }
+    let .Some(weather) = land.frame().spot(.WeatherProvinces, number_key(province.to_u64())) else {
+        fail content.Refused { why: "WeatherProvinces has no row for province $province (${absence(land.frame(), .WeatherProvinces)}), so its snow and the summer or `_winter` picture are unknown" }
+    }
+    let name = "GFX_terrain_$kind${if weather.number(SNOW) > 0 { "_winter" } else { "" }}"
+    if !land.desk.has_sprite(name) { fail content.Refused { why: "the content lacks sprite $name" } }
+    name
+}
+
+// Commanders and planes
+
+priv fn Land.bind_commander(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64) fails { content.Refused } {
+    let (id, prefix, words) = (battle.id, side_name(side), land.words())
+    let own: view record.tables.domains.land.LandCombatSideDetails = battle.details[0].sides[side]
+    let name = if own.commander == 0 { try words.say("UNIT_LEADER_NO_LEADER", []) } else { try words.token(own.commander_name_token, []) }
+    out.bind("${prefix}_leader_name", .Text(move name.map_err({ move refusal => content.Refused { why: "Land combat $id $prefix commander name is hidden: ${refusal.why}." } })))
+    if own.commander != 0 {
+        let skill = try words.say("UNIT_LEADER_SKILL", [("SKILL", .Int32(own.commander_skill))])
+        out.bind("${prefix}_leader_skill", .Text(move skill.map_err({ move refusal => content.Refused { why: "Land combat $id $prefix commander skill is hidden: ${refusal.why}." } })))
+    } else {
+        out.bind("${prefix}_leader_skill", .Text(.Ok("")))
+        let picture: Result<str, content.Refused> = if land.desk.has_sprite(NO_LEADER) { .Ok(NO_LEADER.clone()) } else { .Err(content.Refused { why: "Land combat $id $prefix commander portrait is hidden: the content lacks sprite $NO_LEADER." }) }
+        out.bind("${prefix}_leader", .Sprite(picture))
+    }
+    match (try land.army_hq(own)) {
+        .Ok(unit) => if unit != 0 { show(mut out.values, "${prefix}_leader_army_hq_icon") }
+        .Err(refusal) => out.withhold(["${prefix}_leader_army_hq_icon"], "Land combat $id $prefix HQ badge is hidden: ${refusal.why}.")
+    }
+    if !battle.has_planes() { return }
+    show(mut out.values, "${prefix}_air_icon")
+    show(mut out.values, "${prefix}_air_count")
+    out.values.set_text("${prefix}_air_count", "${planes_of(own)}")
+}
+priv const NO_LEADER: str = "GFX_no_combat_leader"
+fn show(mut values: map.windows.land_combat.host.Values, path: str) { values.change(path, { mut own => own.hidden = false }) }
+fn Battle.has_planes(battle: Battle) -> bool { !battle.details[0].sides[0].air_counts.is_empty() || !battle.details[0].sides[1].air_counts.is_empty() }
+@overflow(wrap)
+fn planes_of(own: record.tables.domains.land.LandCombatSideDetails) -> i32 {
+    let sum: i32 = 0
+    for count in own.air_counts { sum += count }
+    sum
+}
+
+/// The addition to the game that brought headquarters of armies.
+priv const FORMATIONS: u32 = 1u32 << 17
+/// The division that has the headquarters of the commander's army and fights in the battle, or 0 (Rust: `hq::unit`).
+fn Land.army_hq(land: Land, side: record.tables.domains.land.LandCombatSideDetails) -> u64 fails { content.Refused } {
+    if side.commander == 0 || side.commander_category.to_u32() >= 2 { return 0 }
+    let frame = land.frame()
+    let .Some(held) = frame.table(.SimulationFeatures) else { fail content.Refused { why: "the SimulationFeatures table is unavailable (${record.derive.NOT_SELECTED})" } }
+    match held.stand {
+        .Complete => ()
+        .Truncated { .. } => fail content.Refused { why: "the SimulationFeatures table is truncated" }
+        .Unavailable { reason } => fail content.Refused { why: "the SimulationFeatures table is unavailable ($reason)" }
+        .NotRecorded { capture } => fail content.Refused { why: "the SimulationFeatures table is unavailable (not recorded in a ${capture_name(capture)} recording)" }
+    }
+    let rows: Vec<record.tables.domains.presentation.SimulationFeatureRow> = told(try frame.complete())?
+    if rows.len() != 1 { fail content.Refused { why: "the SimulationFeatures table holds ${rows.len()} rows instead of one" } }
+    let formation = side.commander_formation
+    if rows[0].dlc_mask & FORMATIONS == 0 || formation == 0 { return 0 }
+    let found: Option<record.tables.domains.land.OrdersGroupRow> = told(try frame.find_available(formation))?
+    let .Some(group) = found else { fail content.Refused { why: lacks_formation(frame, formation) } }
+    if group.leader != 0 && group.hq_provider != 0 && side.committed.contains(group.hq_provider) { group.hq_provider } else { 0 }
+}
+priv fn lacks_formation(frame: record.derive.Frame, formation: u64) -> str {
+    let .Some(held) = frame.table(.OrdersGroups) else { return "the OrdersGroups table holding the commander's formation $formation is unavailable (${record.derive.NOT_SELECTED})" }
+    match held.stand {
+        .Complete => "the OrdersGroups table has no row for the commander's formation $formation"
+        .Truncated { missing } => "the truncated OrdersGroups table ($missing rows not reached) lacks the commander's formation $formation"
+        .Unavailable { reason } => "the OrdersGroups table holding the commander's formation $formation is unavailable ($reason)"
+        .NotRecorded { capture } => "the OrdersGroups table holding the commander's formation $formation is unavailable (not recorded in a ${capture_name(capture)} recording)"
+    }
+}
+
+/// Lets the picture of the commander glow whose side has the initiative.
+@overflow(wrap)
+priv fn initiative_side(skills: [i32; 2], reconnaissance: [i64; 2], impact: i32) -> Option<u64> {
+    let scores = skills
+    if reconnaissance[0] > reconnaissance[1] { scores[0] += impact } else if reconnaissance[0] < reconnaissance[1] { scores[1] += impact }
+    if scores[0] > scores[1] { .Some(0) } else if scores[0] < scores[1] { .Some(1) } else { .None }
+}
+priv fn Battle.best_reconnaissance(battle: Battle, side: u64, roster: [u64]) -> Option<i64> {
+    let best: i64 = 0
+    for unit in roster {
+        let .Some(member) = battle.member(side, unit) else { return .None }
+        let .Some(own) = battle.values(member) else { return .None }
+        best = std.num.max(best, own.reconnaissance)
+    }
+    .Some(best)
+}
+priv fn Land.bind_initiative(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, impact: i32) {
+    let (.Some(attacker), .Some(defender)) = (battle.best_reconnaissance(0, battle.combats[0].attackers), battle.best_reconnaissance(1, battle.combats[0].defenders)) else {
+        out.warnings.push("Land initiative glow: a participant's LandCombatDivisions row or its reconnaissance is missing; neither glow is drawn rather than guessed.")
+        return
+    }
+    let sides: view [record.tables.domains.land.LandCombatSideDetails; 2] = battle.details[0].sides
+    if initiative_side([sides[0].commander_skill, sides[1].commander_skill], [attacker, defender], impact) is .Some(side) { show(mut out.values, "${side_name(side)}_leader_initiative_overlay_glow") }
+}
+
+// What helps a side
+
+/// The pictures of what helps a side, in the order of the window, each with the bit of the battle's marker that shows it. The bit 0: several directions, which only the attacker has.
+priv const HELPS: [(u32, u32); 9] = [(0x8000, 2), (0x4000, 1), (0x200, 0), (0x800, 3), (0x1000, 4), (0x20, 5), (0, 6), (0x4_0000, 7), (0x80_0000, 9)]
+priv const BORDER_WAR: u32 = 8
+/// The texts of these pictures by their number: the name, and what comes later.
+priv const HELP_TEXTS: [(str, str); 10] = [
+    ("BM_FORT_MODIFIER", "BM_FORT_MODIFIER_DESC"), ("BM_ENEMY_AIR_SUPERIORITY", "BM_ENEMY_AIR_SUPERIORITY_DESC"), ("BM_AIR_SUPPORT", "BM_AIR_SUPPORT_DESC"), ("BM_SHORE_BOMBARD", "BM_SHORE_BOMBARD_DESC")
+    ("BM_RAILWAY_GUN_BOMBARD", "BM_RAILWAY_GUN_BOMBARD_DESC"), ("BM_STACKING", "BM_STACKING_DESC"), ("BM_MULTIPLE_DIRECTIONS", "BM_MULTIPLE_DIRECTIONS_DESC"), ("BM_DECRYPTION", "BM_DECRYPTION_DESC"), ("", "")
+    ("BM_ACTIVE_CODE_CRACKING_BONUSES", "BM_ACTIVE_CODE_CRACKING_BONUSES_DESC")
+]
+/// The addition to the game that brought railway guns.
+priv const RAILWAY_GUNS: u32 = 1u32 << 7
+
+priv fn Land.bind_helps(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64, additions: Option<u32>) {
+    let (id, prefix) = (battle.id, side_name(side))
+    if battle.sides.is_empty() {
+        out.refuse("Land combat $id $prefix global modifier icons are omitted: its LandCombatSides row is missing.")
+        return
+    }
+    let kinds: Vec<u32> = []
+    if battle.sides[0].indicator != 0 { kinds.push(BORDER_WAR) }
+    for (mask, kind) in HELPS {
+        if mask != 0 {
+            if battle.sides[0].flags[side] & mask != 0 { kinds.push(kind) }
+        } else if side == 0 && land.comes_from_several(mut out, battle) { kinds.push(kind) }
+    }
+    let path = "${prefix}_window/modifier_icons_container/list"
+    icon_list(mut out.values, path, "global_modifier_icon_entry", kinds)
+    if kinds.contains(0) && additions is .None { out.refuse("Land combat $id $prefix fort modifier: the SimulationFeatures row is unavailable, so its delayed hover text is omitted.") }
+    let texts: Vec<(Option<str>, Option<str>)> = Vec.with_capacity(kinds.len())
+    for kind in kinds {
+        let (text, later): (Option<str>, Option<str>) = (.None, .None)
+        match (try land.help_text(battle, side, kind)) {
+            .Ok(own) => { text = own.clone() }
+            .Err(refusal) => out.refuse("Land combat $id $prefix modifier frame $kind hover is omitted: ${refusal.why}.")
+        }
+        match (try land.help_details(kind, additions)) {
+            .Ok(own) => { later = own.clone() }
+            .Err(refusal) => out.refuse("Land combat $id $prefix modifier frame $kind delayed hover text is omitted: ${refusal.why}.")
+        }
+        texts.push((text, later))
+    }
+    out.values.change(path, { mut own => for at in 0..texts.len() { own.entries[at].values.set_hover("modifier_icon", texts[at].0, texts[at].1) } })
+}
+/// Whether the attackers come from more than one province. Where nobody can say, no.
+priv fn Land.comes_from_several(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) -> bool {
+    let .Some(is_border_war) = battle.is_border_war else {
+        out.warnings.push("Land combat ${battle.id} multiple-direction icon: no LandCombatModifiers row records whether this is a border war, so the combatant class and its direction test are undecided; the icon is omitted.")
+        return false
+    }
+    if battle.combats.is_empty() {
+        out.warnings.push("Land combat ${battle.id} multiple-direction icon: the LandCombats roster is missing; the icon is omitted rather than guessed.")
+        return false
+    }
+    if is_border_war { return false }
+    let first: Option<u32> = .None
+    for unit in battle.combats[0].attackers {
+        let from_: Option<u32> = if battle.member(0, unit) is .Some(member) { direction_of(land.frame(), battle.row(member), battle.combats[0].province) } else { .None }
+        let .Some(province) = from_ else {
+            out.warnings.push("Land attacker multiple-direction icon: an attacker's LandCombatDivisions location or DivisionMovement source is missing; the icon is omitted rather than guessed.")
+            return false
+        }
+        if first is .Some(seen) { if seen != province { return true } } else { first = .Some(province) }
+    }
+    false
+}
+/// The province that a division attacks from (Rust: `direction_key`). None: nobody recorded it.
+fn direction_of(frame: record.derive.Frame, row: record.tables.domains.land.LandCombatDivisionRow, province: u32) -> Option<u32> {
+    if row.province != province { return .Some(row.province) }
+    let .Some(source) = march_source(frame, row.division) else { return .None }
+    .Some(if source == 0 { row.province } else { source })
+}
+priv fn Land.help_text(land: Land, battle: Battle, side: u64, kind: u32) -> Option<str> fails { content.Refused } {
+    let words = land.words()
+    if kind != BORDER_WAR { return .Some(words.header(words.say(HELP_TEXTS[kind.to_u64()].0, [])?)?) }
+    let .Some(values) = battle.border_values[side] else { fail content.Refused { why: "the side's border-war factors are not recorded" } }
+    let text = if values[0] != 0 { words.say("BORDER_CONFLICT_MODIFIER", [("VAL", .Fixed5(values[0]))])? } else { "" }
+    for (value, key) in [(values[2], "BORDER_CONFLICT_TERRAIN_FACTOR"), (values[1], "BORDER_CONFLICT_DIG_IN_FACTOR")] {
+        if value == game.number.SCALE { continue }
+        let entry = words.say("BORDER_CONFLICT_FACTOR_ENTRY", [("VAL", .Fixed5(value))])?
+        let coloured = "\u{11}${if value < game.number.SCALE { "R" } else { "H" }}$entry\u{11}!"
+        text = "${map.base.with_newlines(text, 1)}${words.say(key, [("VAL", .Text(coloured))])?}"
+    }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+priv fn Land.help_details(land: Land, kind: u32, additions: Option<u32>) -> Option<str> fails { content.Refused } {
+    if kind == BORDER_WAR { return .None }
+    if kind != 0 { return .Some(land.words().say(HELP_TEXTS[kind.to_u64()].1, [])?) }
+    let .Some(mask) = additions else { return .None }
+    .Some(land.words().say(if mask & RAILWAY_GUNS != 0 { "BM_FORT_MODIFIER_DESC_WITH_RAILWAY_GUN" } else { "BM_FORT_MODIFIER_DESC" }, [])?)
+}
+
+// Widths, the planes' damage and how it goes (Rust: `land_details`)
+
+/// How much of the width a division takes. None: the game asks something of it that nobody recorded.
+@overflow(wrap)
+fn division_width(row: record.tables.domains.land.LandCombatDivisionRow) -> Option<i64> {
+    if row.context.template == 0 { return .Some(0) }
+    let base: i64 = 0
+    for term in row.width_terms { base += term.count.to_i64() * game.number.SCALE * term.width / game.number.SCALE }
+    let (.Some(country), .Some(leader)) = (map.reads.combat.modifier(row.context, 1, false), map.reads.combat.modifier(row.context, 1, true)) else { return .None }
+    .Some(base * (game.number.SCALE + country + leader) / game.number.SCALE)
+}
+/// How many directions the attackers come from, those of one group counted once.
+fn Battle.directions(battle: Battle, frame: record.derive.Frame) -> u64 fails { content.Refused } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let seen: Vec<u32> = []
+    let is_grouped = false
+    for unit in detail.sides[0].committed {
+        let .Some(member) = battle.member(0, unit) else { fail content.Refused { why: "attacker committed division $unit has no LandCombatDivisions row" } }
+        let row = battle.row(member)
+        if row.direction_group > 0 && is_grouped { continue }
+        let .Some(source) = direction_of(frame, row, detail.province) else {
+            fail content.Refused { why: "attacker committed division $unit stands in the combat province and has no DivisionMovement row for the source its direction takes" }
+        }
+        if seen.contains(source) { continue }
+        if row.direction_group > 0 { is_grouped = true }
+        seen.push(source)
+    }
+    seen.len()
+}
+/// The width of a battle on this ground from so many directions.
+@overflow(wrap)
+fn total_width(detail: record.tables.domains.land.LandCombatDetailsRow, widths: [i64; 2], directions: u64) -> i64 {
+    let extra: i64 = if directions > 1 { directions.to_i64() - 1 } else { 0 }
+    (detail.width_factor + game.number.SCALE) * widths[0] / game.number.SCALE + extra * game.number.SCALE * widths[1] / game.number.SCALE
+}
+@overflow(wrap)
+priv fn border_width(detail: record.tables.domains.land.LandCombatDetailsRow) -> i64 fails { content.Refused } {
+    let held = detail.border_war.require("LandCombatDetails.border_war") catch { record.Invalid { why } => fail content.Refused { why } }
+    let .Some(own) = held else { fail content.Refused { why: "LandCombatDetails.border_war is absent for the border combat" } }
+    let base = own.combat_width.require("LandBorderWarInputs.combat_width") catch { record.Invalid { why } => fail content.Refused { why } }
+    (detail.width_factor + game.number.SCALE) * base.to_owned() / game.number.SCALE
+}
+priv fn Land.battle_width(land: Land, battle: Battle) -> i64 fails { content.Refused } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let .Some(is_border_war) = battle.is_border_war else { fail content.Refused { why: "LandCombatModifiers lacks the combat class, so its native width getter is unknown" } }
+    if is_border_war { return border_width(detail)? }
+    let terrain: view map.base.TerrainContent = land.part.terrain
+    let widths: Option<[i64; 2]> = if terrain.combat_terrain.get_view(detail.province) is .Some(kind) { terrain.combat_widths(kind) } else { .None }
+    let .Some(own) = widths else { fail content.Refused { why: "province ${detail.province} has no terrain category in the content" } }
+    let directions = battle.directions(land.frame()) catch { content.Refused { why } => {
+        if own[1] == 0 { return total_width(detail, own, 0) }
+        fail content.Refused { why: "attack direction count is unknown ($why)" }
+    } }
+    total_width(detail, own, directions)
+}
+@overflow(wrap)
+priv fn Battle.army_width(battle: Battle, side: u64) -> i64 fails { content.Refused } {
+    let sum: i64 = 0
+    for unit in battle.details[0].sides[side].committed {
+        let .Some(member) = battle.member(side, unit) else { fail content.Refused { why: "committed division $unit has no LandCombatDivisions row" } }
+        let row = battle.row(member)
+        let .Some(width) = division_width(row) else { fail content.Refused { why: "division $unit's width modifier names eligibility callback kind ${row.context.eligibility_callback}, which the viewer does not support" } }
+        sum += width
+    }
+    sum
+}
+/// Which of five pictures tells how a battle goes, and where it stands on the bar.
+@overflow(wrap)
+priv fn heading_of(scores: [i64; 2], progress: i64, bar: f32, icon: f32) -> (u32, f32) {
+    let picture: u32 = 2
+    if scores[0] > map.windows.land_combat.texts.times(scores[1], 200_000) { picture = 0 } else if scores[0] > map.windows.land_combat.texts.times(scores[1], 120_000) { picture = 1 } else if scores[1] > map.windows.land_combat.texts.times(scores[0], 200_000) { picture = 4 } else if scores[1] > map.windows.land_combat.texts.times(scores[0], 120_000) { picture = 3 }
+    // The arrow of the side that wins ends where the bar does.
+    let shift: f32 = if picture < 2 { icon } else if picture == 2 { (icon / 2.0f32).trunc() } else { 0.0f32 }
+    (picture, (bar.to_i64() * progress * 100_000 / 10_000_000_000).to_f32() - shift)
+}
+/// The widths, what the planes did, and the arrow over the bar. Nothing without the battle's details.
+fn Land.bind_widths(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    if battle.details.is_empty() { return }
+    let id = battle.id
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    for side in 0u64..2 {
+        let prefix = side_name(side)
+        let width: Result<str, content.Refused> = match (try battle.army_width(side)) { .Ok(own) => .Ok("${own / game.number.SCALE}"), .Err(refusal) => .Err(content.Refused { why: "Land combat $id $prefix army width is hidden: ${refusal.why}." }) }
+        out.bind("${prefix}_army_width", .Text(width))
+        if !battle.has_planes() {
+            out.values.hide("${prefix}_air_text")
+            continue
+        }
+        let enemy: view record.tables.domains.land.LandCombatSideDetails = detail.sides[other_side(side)]
+        let line = try land.words().say("LAND_COMBAT_CAS_INFO", [("LOST", .Int32(enemy.air_kills.to_i32())), ("STR", .Fixed5(enemy.damage[0])), ("ORG", .Fixed5(enemy.damage[1]))])
+        out.bind("${prefix}_air_text", .Text(move line.map_err({ move refusal => content.Refused { why: "Land combat $id $prefix CAS line is hidden: ${refusal.why}." } })))
+    }
+    if battle.combats.is_empty() {
+        out.withhold(["combat_width", "combat_heading"], "Land combat $id: its LandCombats roster is missing, so the total width and the heading are hidden.")
+        return
+    }
+    let total: Result<str, content.Refused> = match (try land.battle_width(battle)) { .Ok(own) => .Ok("${own / game.number.SCALE}"), .Err(refusal) => .Err(content.Refused { why: "Land combat $id total width is hidden: ${refusal.why}." }) }
+    out.bind("combat_width", .Text(total))
+    if land.bind_heading(mut out, battle) {
+        out.warnings.push("Derived land values: committed widths apply recorded country/contextual-leader modifiers; ordinary combat total width takes terrain and attack directions, while border total width applies the recorded configured base; CAS damage and kills belong to the opposing side; heading uses the native early damage estimate or 24-loss mean and all participants.")
+    }
+}
+/// False when nobody knows how it goes.
+priv fn Land.bind_heading(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) -> bool {
+    let id = battle.id
+    let defines = land.part.scores() catch { content.Refused { why } => {
+        out.withhold(["combat_heading"], "Land combat $id heading is hidden: $why.")
+        return false
+    } }
+    let scores = battle.scores(land.frame(), defines) catch { gap => {
+        out.withhold(["combat_heading"], "Land combat $id heading is hidden: the survival estimate is unknown because ${gap.reason()}.")
+        return false
+    } }
+    let share = (try map.reads.combat.progress_of(land.frame(), id)).ok() ?? .None
+    let .Some(.Ok(progress)) = share else {
+        out.withhold(["combat_heading"], "Land combat $id heading is hidden: no recorded progress for the combat.")
+        return false
+    }
+    for name in [PROGRESS_BAR, HEADING] {
+        if land.desk.sprite_size(name) is .None {
+            out.withhold(["combat_heading"], "Land combat heading is hidden: the content lacks sprite $name.")
+            return true
+        }
+    }
+    let (bar, icon) = (land.desk.sprite_size(PROGRESS_BAR) ?? [0.0f32, 0.0f32], land.desk.sprite_size(HEADING) ?? [0.0f32, 0.0f32])
+    let (picture, at) = heading_of(scores, progress, bar[0], icon[0])
+    out.values.change("combat_heading", { mut own =>
+        own.hidden = false
+        own.frame = .Some(picture)
+        own.offset = [at, 0.0f32]
+    })
+    true
+}
+priv const PROGRESS_BAR: str = "GFX_landcombat_progress"
+priv const HEADING: str = "GFX_land_battle_heading_indicator_strip"

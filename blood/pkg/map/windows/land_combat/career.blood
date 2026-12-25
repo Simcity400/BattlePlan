@@ -1,0 +1,121 @@
+/// The career of a division for its card: what it lost and learned, its battles, and its medals with what they give (Rust: `division_tooltips::history`).
+namespace map.windows.land_combat
+
+fn Land.career_text(land: Land, division: u64) -> Told fails { content.Refused } {
+    let (frame, words) = (land.frame(), land.words())
+    if frame.table(.DivisionHistory) is .None { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
+    if frame.table(.DivisionHistory) is .Some(held) && held.stand is .NotRecorded { .. } { fail content.Refused { why: "DivisionHistory not recorded in this recording" } }
+    let rows: Vec<record.tables.domains.land.DivisionHistoryRow> = told(try frame.between(career_key(division, 0), career_key(division, 0x3_ffff_ffff)))?
+    if rows.is_empty() || rows[0].list != record.tables.domains.land.DivisionHistoryRow.SUMMARY { fail content.Refused { why: "division history summary unavailable" } }
+    if rows[0].available == 0 { fail content.Refused { why: std.text.from_utf8_lossy(rows[0].reason) } }
+    let out = Told { text: "", missing: [] }
+    let status: Option<record.tables.domains.land.DivisionStatusRow> = (try frame.find_by<record.tables.domains.land.DivisionStatusRow>(division)).ok() ?? .None
+    let (lost, learned): (Option<i64>, Option<i64>) = (.None, .None)
+    if lent(status) is .Some(own) {
+        if own.casualties_taken() is .Some(count) { lost = .Some(count.to_i64() * game.number.SCALE) }
+        learned = own.known_officer_experience()
+    }
+    for (value, key) in [(lost, "HISTORY_KILL_COUNT_TEXT"), (learned, "HISTORY_EXPERIENCE_COUNT_TEXT")] {
+        if value is .Some(own) { out.text = "${out.text}${words.say(key, [("VALUE", .Fixed5(own))])?}\n" } else { out.missing.push("division career $key operand unavailable") }
+    }
+    out.text = "${out.text}${words.say("NUM_OF_MEDALS_UI", [("VALUE", .Int32(rows[0].amount))])?}\n"
+    land.events(mut out, rows)?
+    land.awards(mut out, rows, division)?
+    out
+}
+
+/// The key of an entry: the division above 34 bits, then the list and the place in it.
+priv fn career_key(division: u64, place: u64) -> record.file.Key { record.file.Key { high: division >> 30, low: division << 34 | place } }
+
+// What it did
+
+priv fn Land.events(land: Land, mut out: Told, rows: [record.tables.domains.land.DivisionHistoryRow]) fails { content.Refused } {
+    let is_first = true
+    for row in rows {
+        if row.list != record.tables.domains.land.DivisionHistoryRow.CAREER { continue }
+        if is_first { out.text = "${out.text}${land.words().say("HISTORY_ENTRY_LABEL", [])?}\n" }
+        is_first = false
+        match (try land.event_text(row)) {
+            .Ok(text) => { out.text = "${out.text}${script.texts.units.event_date(row.hour)}: $text\n" }
+            .Err(refusal) => out.missing.push(refusal.why.clone())
+        }
+    }
+}
+priv fn Land.event_text(land: Land, row: record.tables.domains.land.DivisionHistoryRow) -> str fails { content.Refused } {
+    let words = land.words()
+    if lent(row.sunk_ship) is .Some(ship) { return land.part.labels.text(words.texts, ship.ship_name, "division history sunk-ship name")? }
+    let subject = land.part.labels.text(words.texts, row.name, "division history subject")?
+    let country = if row.target_country == 0 { "" } else { land.foe_name(row.target_country)? }
+    let places: Vec<str> = []
+    for province in row.provinces { places.push(land.desk.province_name(province)?) }
+    let where_ = script.texts.units.province_list(places, words.texts)?
+    let key = script.texts.units.event_key(row)?
+    words.token(key, script.texts.units.event_arguments(row, subject, country, where_, script.texts.units.event_date(row.hour)))?
+}
+priv fn Land.foe_name(land: Land, country: u32) -> str fails { content.Refused } {
+    told(try land.frame().check_complete(.CountryLinks))?
+    let .Some(slot) = land.desk.links.slot(country) else { fail content.Refused { why: "division history target country link unavailable" } }
+    let countries: Vec<record.tables.domains.world.CountryRow> = told(try land.frame().complete())?
+    for row in countries { if row.canonical_slot == slot { return land.words().token(row.tag, [])? } }
+    fail content.Refused { why: "division history target country unavailable" }
+}
+
+// Its medals
+
+@overflow(wrap)
+priv fn Land.awards(land: Land, mut out: Told, rows: [record.tables.domains.land.DivisionHistoryRow], division: u64) fails { content.Refused } {
+    // How often each medal came already: each further one gives half of the one before.
+    let counts: std.BTreeMap<i32, i64> = std.BTreeMap.new()
+    let is_first = true
+    for row in rows {
+        if row.list != record.tables.domains.land.DivisionHistoryRow.AWARDS { continue }
+        if is_first { out.text = "${out.text}${land.words().say("INSTANCED_MEDALS", [])?}\n" }
+        is_first = false
+        if row.medal_enabled == 0 { continue }
+        let name = land.medal_name(row) catch { content.Refused { why } => {
+            out.missing.push(why)
+            continue
+        } }
+        out.text = "${out.text}${script.texts.units.event_date(row.hour)}: $name\n"
+        let ordinal = row.medal_definition ?? -1
+        let count = counts.get_cloned(ordinal) ?? 0
+        counts.insert(ordinal, count + 1)
+        match (try land.medal_lines(mut out.missing, row, division, count)) {
+            .Ok(lines) => { out.text = "${out.text}$lines" }
+            .Err(refusal) => out.missing.push(refusal.why.clone())
+        }
+    }
+}
+/// The recorded word of a medal, which is the key of its name.
+priv fn Land.medal_token(land: Land, row: record.tables.domains.land.DivisionHistoryRow, unknown: str, absent: str) -> Vec<u8> fails { content.Refused } {
+    let .Some(token) = row.medal_token else { fail content.Refused { why: unknown.clone() } }
+    let found: record.tables.domains.politics.LexicalTokenRow = land.whole_row(token.to_u32().to_u64(), absent)?
+    found.literal.clone()
+}
+priv fn Land.medal_name(land: Land, row: record.tables.domains.land.DivisionHistoryRow) -> str fails { content.Refused } {
+    let key = land.medal_token(row, "division history medal identity unavailable", "division history medal lexical token unavailable")?
+    land.words().token(key, [])?
+}
+/// What a medal gives the division and its commander. `before`: how many of the same it had already.
+@overflow(wrap)
+priv fn Land.medal_lines(land: Land, mut missing: Vec<str>, row: record.tables.domains.land.DivisionHistoryRow, division: u64, before: i64) -> str fails { content.Refused } {
+    let divisor = game.number.power(200_000, before * game.number.SCALE)
+    let share = game.number.fraction(game.number.SCALE, divisor) catch { game.number.Trapped {} => fail content.Refused { why: map.windows.land_combat.texts.DIVISION_STOPS.clone() } }
+    let scale = map.windows.land_combat.texts.times(share, row.multiplier)
+    let (words, definitions) = (land.words(), land.desk.definitions)
+    definitions.check()?
+    let token = land.medal_token(row, "awarded medal token unavailable", "awarded medal lexical identity unavailable")?
+    let .Some(ordinal) = row.medal_definition else { fail content.Refused { why: "awarded medal definition unavailable" } }
+    let medal = land.desk.medals()?.get(ordinal, token)?
+    for why in medal.refusals { missing.push(why.clone()) }
+    let text = ""
+    for (is_leader, heading, own_scale) in [(false, "UNIT_MODIFIER_MEDALS", scale), (true, "COMMANDER_MODIFIER_MEDALS", game.number.SCALE)] {
+        let (block, dropped) = map.windows.land_combat.texts.Block.build(definitions, if is_leader { medal.leader } else { medal.unit })?
+        for name in dropped { missing.push("medal modifier $name has no recorded definition") }
+        let lines = block.describe(definitions, words, map.windows.land_combat.texts.Describing { scale: own_scale, mask: 2 })?
+        if !lines.is_empty() { text = "$text${words.say(heading, [])?}\n$lines\n" }
+    }
+    // What the files do besides when it is given is told by the effects of scripts, which this window does not ask yet.
+    if !medal.on_grant.is_empty() || medal.officer_xp is .Some(_) { missing.push("medal ${std.text.from_utf8_lossy(token)}: its effects when it is granted to division $division are not told yet") }
+    text
+}

@@ -558,19 +558,13 @@ priv fn CombatWindow.send_scrolls(mut own: CombatWindow) {
 }
 
 /// What a window shows. Only a battle on land has lists of divisions.
-priv fn Bindings.lent(bindings: Bindings, selection: map.reads.combat.Selection) -> Lent from { bindings } {
-    let all = Lent { ships: bindings.naval_entries, ..Lent.of(bindings.values) }
-    if selection is .Land(_) { all.divisions = bindings.entries }
-    all
-}
+priv fn Bindings.lent(bindings: Bindings, selection: map.reads.combat.Selection) -> Lent from { bindings } { Lent { own: bindings.values, battle: .Some(bindings), has_divisions: selection is .Land(_) } }
 /// The lists of divisions in the window of a battle on land, in the order of `Bindings.entries`.
 const DIVISION_LISTS: [str; 4] = ["attacker_window/committed_window/list", "defender_window/committed_window/list", "attacker_window/reserves_window/list", "defender_window/reserves_window/list"]
 /// The window of the files that a row of such a list is.
 fn division_row(side: u64) -> view str from {} { if side == 0 { "division_combat_attacker_entry" } else if side == 1 { "division_combat_defender_entry" } else { "reserve_combat_entry" } }
-const NAVAL_ROW: str = "navalcombat_ship_entry"
 priv const TACTICS_LIST: str = "tactics_list_view"
 const TACTICS_GRID: str = "tactics_list_container/tactics_list_gridbox"
-const TACTICS_ROW: str = "tactics_list_entry"
 
 /// Puts the window where it belongs now that its size is known, and notes what lies where on it. `is_drawable` is false when it could be laid out but not painted.
 priv fn CombatWindow.settle_window(mut own: CombatWindow, now: WindowPicture, is_drawable: bool) {
@@ -614,7 +608,7 @@ priv fn CombatWindow.present_popup(mut own: CombatWindow, now: WindowPicture, gi
     let corner = whole(place)
     own.popup[0].place_at(corner)
     let tactics: view TacticsMenu = own.filled[0].bindings.tactics
-    let is_changed = own.popup[0].present_rows(given, Lent { tactics: tactics.entries, ..Lent.of(tactics.values) }, mut walk)
+    let is_changed = own.popup[0].present_rows(given, Lent { own: tactics.values, menu: .Some(tactics) }, mut walk)
     if own.popup[0].is_waiting { return false }
     own.popup[0].lines.for_each { line, count => map.gui.sprites.count_note(mut own.drawn.refused, line, count) }
     if !own.popup[0].is_drawn { return true }

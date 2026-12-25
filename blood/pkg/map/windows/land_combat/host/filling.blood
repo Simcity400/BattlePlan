@@ -13,64 +13,84 @@ struct Fitting { layout: NavalLayout, size: [i32; 2], is_escaping: bool }
 enum RowAt { Entry(u64, u64), Given(u64, u64), Division(u64, u64), Ship(u64), Tactic(u64) }
 struct GroupAt { path: str, rows: Vec<RowAt> }
 
-/// Everything that a window shows, lent for one picture.
+/// Everything that a window shows, lent for one picture. A row of a window is one with nothing but its values.
 @derive(Copy)
 struct Lent {
     own: view Values
-    groups: [Group]
-    /// The lists of a battle on land, or none of them.
-    divisions: [Vec<DivisionEntry>]
-    ships: [NavalEntry]
-    tactics: [Values]
+    /// What the caller hands in besides.
+    groups: Option<[Group]> = .None
+    /// The ships of a battle, and its lists of divisions where it has them.
+    battle: Option<view Bindings> = .None
+    has_divisions: bool = false
+    menu: Option<view TacticsMenu> = .None
 }
-/// A window that has no rows but those of its widgets, as each row is.
-fn Lent.of(own: Values) -> Lent from { own } { Lent { own, groups: [], divisions: [], ships: [], tactics: [] } }
+fn Lent.of(own: Values) -> Lent from { own } { Lent { own } }
 fn Lent.values(all: Lent, at: RowAt) -> view Values from { all } {
-    match at {
-        .Entry(widget, index) => all.own.widgets[widget].entries[index].values
-        .Given(group, index) => all.groups[group].rows[index].values
-        .Division(side, index) => all.divisions[side][index].values
-        .Ship(index) => all.ships[index].values
-        .Tactic(index) => all.tactics[index]
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return given_row(groups, first, second).lent() }
+    if at is .Tactic(_) && all.menu is .Some(menu) { return menu.row(second) }
+    if all.battle is .Some(bindings) {
+        if at is .Division(_, _) { return bindings.division(first, second).lent() }
+        if at is .Ship(_) { return bindings.ship(second).lent() }
     }
+    all.own.widget_at(first).entry_at(second).lent()
 }
+/// The list that a row stands in, where there are several, and its place there.
+priv fn RowAt.places(at: RowAt) -> (u64, u64) { match at { .Entry(first, second) | .Given(first, second) | .Division(first, second) => (first, second), .Ship(second) | .Tactic(second) => (0, second) } }
+// Each lends one step: the compiler refuses to lend through two lists at once.
+priv fn Values.widget_at(values: Values, at: u64) -> view Widget from { values } { values.widgets[at] }
+priv fn Widget.entry_at(widget: Widget, at: u64) -> view Entry from { widget } { widget.entries[at] }
+priv fn Entry.lent(entry: Entry) -> view Values from { entry } { entry.values }
+priv fn given_row(groups: [Group], group: u64, at: u64) -> view Row from { groups } { groups[group].row_at(at) }
+priv fn Group.row_at(group: Group, at: u64) -> view Row from { group } { group.rows[at] }
+priv fn Row.lent(row: Row) -> view Values from { row } { row.values }
+priv fn Row.name(row: Row) -> view str from { row } { row.template }
+priv fn TacticsMenu.row(menu: TacticsMenu, at: u64) -> view Values from { menu } { menu.entries[at] }
+priv fn Bindings.division(bindings: Bindings, side: u64, at: u64) -> view DivisionEntry from { bindings } {
+    let list: view Vec<DivisionEntry> = bindings.entries[side]
+    list[at]
+}
+priv fn DivisionEntry.lent(entry: DivisionEntry) -> view Values from { entry } { entry.values }
+priv fn Bindings.ship(bindings: Bindings, at: u64) -> view NavalEntry from { bindings } { bindings.naval_entries[at] }
+priv fn NavalEntry.lent(entry: NavalEntry) -> view Values from { entry } { entry.values }
 /// The window of the files that a row is.
 fn Lent.template(all: Lent, at: RowAt) -> view str from { all } {
-    match at {
-        .Entry(widget, index) => lent(all.own.widgets[widget].entries[index].template) ?? lent(all.own.widgets[widget].entry_template) ?? ""
-        .Given(group, index) => all.groups[group].rows[index].template
-        .Division(side, _) => division_row(side)
-        .Ship(_) => NAVAL_ROW
-        .Tactic(_) => TACTICS_ROW
-    }
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return given_row(groups, first, second).name() }
+    if at is .Division(_, _) { return division_row(first) }
+    if at is .Ship(_) { return "navalcombat_ship_entry" }
+    if at is .Tactic(_) { return "tactics_list_entry" }
+    if all.own.widget_at(first).entry_at(second).template_view() is .Some(own) { return own }
+    all.own.widget_at(first).template_view() ?? ""
 }
+priv fn Entry.template_view(entry: Entry) -> Option<view str> from { entry } { match entry.template { .Some(own) => .Some(own), .None => .None } }
+priv fn Widget.template_view(widget: Widget) -> Option<view str> from { widget } { match widget.entry_template { .Some(own) => .Some(own), .None => .None } }
 /// Names a row from hour to hour, so that its clocks go on.
 fn Lent.key(all: Lent, at: RowAt) -> u64 {
-    match at {
-        .Entry(_, index) => index
-        .Given(group, index) => all.groups[group].rows[index].key
-        .Division(side, index) => all.divisions[side][index].unit
-        .Ship(index) => index
-        .Tactic(index) => index
-    }
+    let (first, second) = at.places()
+    if at is .Given(_, _) && all.groups is .Some(groups) { return groups[first].rows[second].key }
+    if at is .Division(_, _) && all.battle is .Some(bindings) { return bindings.entries[first][second].unit }
+    second
 }
 priv fn Lent.naval(all: Lent, at: RowAt) -> Option<NavalPlace> {
-    let .Ship(index) = at else { return .None }
-    let own: view NavalEntry = all.ships[index]
+    let (.Ship(index), .Some(bindings)) = (at, all.battle) else { return .None }
+    let own: view NavalEntry = bindings.naval_entries[index]
     .Some(NavalPlace { layout: own.layout, offset: own.offset, size: own.size })
 }
 /// The rows of all grids and lists: first those that the window's code fills, then those that widgets have (Rust: `repeated`).
 fn Lent.rows(all: Lent) -> Vec<GroupAt> {
     let out: Vec<GroupAt> = []
-    for group in 0..all.groups.len() { out.push(GroupAt { path: all.groups[group].path.clone(), rows: Vec.from_fn(all.groups[group].rows.len()) { index => RowAt.Given(group, index) } }) }
-    for side in 0..all.divisions.len() { out.push(GroupAt { path: DIVISION_LISTS[side].clone(), rows: Vec.from_fn(all.divisions[side].len()) { index => RowAt.Division(side, index) } }) }
-    for index in 0..all.ships.len() {
-        let grid: view str = all.ships[index].grid
-        let at = out.find_index({ group => group.path == grid }) ?? out.len()
-        if at == out.len() { out.push(GroupAt { path: grid.to_owned(), rows: [] }) }
-        out[at].rows.push(.Ship(index))
+    if all.groups is .Some(groups) { for group in 0..groups.len() { out.push(GroupAt { path: groups[group].path.clone(), rows: Vec.from_fn(groups[group].rows.len()) { index => RowAt.Given(group, index) } }) } }
+    if all.battle is .Some(bindings) {
+        if all.has_divisions { for side in 0u64..4 { out.push(GroupAt { path: DIVISION_LISTS[side].clone(), rows: Vec.from_fn(bindings.entries[side].len()) { index => RowAt.Division(side, index) } }) } }
+        for index in 0..bindings.naval_entries.len() {
+            let grid: view str = bindings.naval_entries[index].grid
+            let at = out.find_index({ group => group.path == grid }) ?? out.len()
+            if at == out.len() { out.push(GroupAt { path: grid.to_owned(), rows: [] }) }
+            out[at].rows.push(.Ship(index))
+        }
     }
-    if all.tactics.len() > 0 { out.push(GroupAt { path: TACTICS_GRID.clone(), rows: Vec.from_fn(all.tactics.len()) { index => RowAt.Tactic(index) } }) }
+    if all.menu is .Some(menu) { out.push(GroupAt { path: TACTICS_GRID.clone(), rows: Vec.from_fn(menu.entries.len()) { index => RowAt.Tactic(index) } }) }
     for at in all.own.order {
         let widget = at.to_u64()
         if all.own.widgets[widget].entry_template is .None { continue }
@@ -207,8 +227,8 @@ priv fn Piece.place_rows(mut piece: Piece, kit: Kit, all: Lent, path: str, group
             piece.tell_path(grid.path, "mixed grid placements: expected ${first.name()}, found ${placement.name()}; entry withheld")
             continue
         }
-        let .Some(template) = kit.template(all.template(row)) else {
-            piece.tell_path(path, kit.why_missing(all.template(row)))
+        let .Some(template) = kit.template_of(all, row) else {
+            piece.tell_path(path, kit.why_missing(all.template(row).to_owned()))
             continue
         }
         let .Some(own) = piece.row_for(kit, template, grid.known, all.key(row), path, mut use_, mut walk) else { continue }
