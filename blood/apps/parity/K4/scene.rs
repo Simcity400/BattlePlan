@@ -33,11 +33,72 @@ pub fn begin(base: usize, seed: u64) {
     w.global(0x34f_fc00, 800);
     let mut initial = Pages::default();
     for (at, bytes) in w.pages.stretches() { initial.put(at, &bytes, |_| ()) }
+    more(&mut w);
+    for (at, bytes) in w.pages.stretches() { initial.put(at, &bytes, |_| ()) }
     let rooms = (0..24).map(|_| w.room(0x2000)).collect();
     let lines = w.asked.iter().map(|line| { let mut words = line.split(' '); (words.next().unwrap().to_owned(), words.filter_map(|word| word.parse().ok()).collect()) }).collect();
     let gone = w.gone.iter().copied().collect();
     let play = Play { w, initial, gone, reads: vec![], text: String::new(), rooms, asked: HashMap::new(), settled: vec![], now: 0, lines, is_changing: seed % 3 != 0, refuses: seed % 4 != 0, asked_for: 0 };
     PLAY.set(Some(play));
+}
+
+/// What a loss of aircraft and a battle need beside E11's game: what a country has lost over a region today, a wing whose kind is known, and combats with two sides.
+fn more(w: &mut World) {
+    use engine_native::{cland_combat, cland_combatant, cnaval_combat, cnaval_combatant, cstrategic_air, cstrategic_region, csub_unit_definition};
+    use engine_native_parts::{cair_wing_layout, cair_wing_pool, cland_border_war_combat, cland_border_war_combatant, cloop_history_layout as history_at, loop_history_record_fields as record_at, loop_history_window as window_at};
+    let regions = 5;
+    for _ in 0..3 {
+        let air = w.object(cstrategic_air::SIZE as u64, cstrategic_air::VTABLE_RVA.0);
+        let owner = w.number_of_country();
+        w.put_32(air + cstrategic_air::COUNTRY as u64, owner);
+        let table = w.room(regions * 8);
+        w.list(air + cstrategic_air::HISTORY_TABLE as u64, table, regions);
+        for region in 0..regions {
+            if w.one_in(10) { w.put_64(table + region * 8, 0); continue }
+            let (history, window, record) = (w.object(0x40, history_at::VTABLE_RVA.0), w.object(0x40, window_at::VTABLE_RVA.0), w.room(0x20));
+            let slot = w.below(30);
+            w.put_64(table + region * 8, history);
+            w.put_64(history + history_at::SELF_REFERENCE as u64, history);
+            w.put_32(history + history_at::FIELD_COUNT as u64, 89);
+            w.put_64(history + history_at::DAILY_WINDOW as u64, window);
+            let records = w.room(30 * 8);
+            w.list(window + window_at::RECORDS as u64, records, 30);
+            w.put_64(records + slot * 8, record);
+            w.put_32(window + window_at::CAPACITY as u64, 30);
+            w.put_32(window + window_at::CURRENT_SLOT as u64, slot as u32);
+            w.flag(window + window_at::WRAPPED as u64, 2);
+            w.put_64(window + window_at::RECORD_FIELDS as u64, record);
+            w.put_64(window + window_at::HISTORY as u64, history);
+            let values = w.room(89 * 8);
+            w.list(record + record_at::VALUES as u64, values, 89);
+            w.put_64(record + record_at::HISTORY as u64, history);
+        }
+        let area = w.object(0x60, cstrategic_region::VTABLE_RVA.0);
+        let region = w.below(regions) as u32;
+        w.put_32(area + cstrategic_region::ID as u64, region);
+        let kind = w.object(0x800, csub_unit_definition::VTABLE_RVA.0);
+        let bit = [10, 11, 32, 12, 13, 15, 21, 17, 14, 20, 18, 16, 34, 35, 36, 40][w.below(16) as usize];
+        w.put_64(kind + engine_sites::after_strength(csub_unit_definition::AIR_FLAGS) as u64, 1 << bit);
+        let (wing, pool) = (w.object(0xa40, cair_wing_layout::VTABLE_RVA.0), w.object(0x48, cair_wing_pool::VTABLE_RVA.0));
+        w.put_64(wing + cair_wing_layout::POOL as u64, pool);
+        w.put_64(pool + cair_wing_pool::DEFINITION as u64, kind);
+        w.asked.push(format!("sky {air} {wing} {area}"));
+    }
+    for _ in 0..4 {
+        let which = w.below(3) as usize;
+        let (combat, side, at) = [(cland_combat::VTABLE_RVA, cland_combatant::VTABLE_RVA, cland_combatant::COMBAT), (cland_border_war_combat::VTABLE_RVA, cland_border_war_combatant::VTABLE_RVA, cland_combatant::COMBAT),
+            (cnaval_combat::VTABLE_RVA, cnaval_combatant::VTABLE_RVA, cnaval_combatant::COMBAT)][which];
+        let combat = w.object(0x40, combat.0);
+        if which < 2 { w.class(combat + cland_combat::BODY as u64, [cland_combat::BODY_VTABLE_RVA, cland_border_war_combat::BODY_VTABLE_RVA][which].0) }
+        let (handle, attacker, defender) = if which < 2 { (cland_combat::HANDLE, cland_combat::ATTACKER, cland_combat::DEFENDER) } else { (cnaval_combat::HANDLE, cnaval_combat::ATTACKER, cnaval_combat::DEFENDER) };
+        w.some_64(combat + handle as u64);
+        for place in [attacker, defender] {
+            let one = w.object(0x40, side.0);
+            w.put_64(one + at as u64, combat);
+            w.put_64(combat + place as u64, one);
+            w.asked.push(format!("battle {} {one}", which / 2));
+        }
+    }
 }
 
 impl Play {

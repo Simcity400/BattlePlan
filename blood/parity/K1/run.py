@@ -63,6 +63,10 @@ pub fn set_stock_before("""),
     FORTS.touch(mut call, fort)
     call.report([row_at(fort).to_u64(), call.arguments[1], call.caller, 0, 0, 0])
 """),
+    ("""    call.row = row_at(call.arguments[0])
+    let is_seen""", """    let fort = call.arguments[0]
+    FORTS.touch(mut call, fort)
+    let is_seen"""),
     ("""    notice.call.row = row_at(notice.register(.Rbx))
     let row = notice.call.row.to_u64()
 """, """    let fort = notice.register(.Rbx)
@@ -76,7 +80,7 @@ pub fn set_stock_before("""),
 """),
 ]
 READER = [
-    ("priv const STOCK_MARKS: u32 = 0\npriv const FORT_MARKS: u32 = 1\n", ""),
+    ("/// The tables with marks, by their lines in the test's hooks.def.\npriv const STOCK_MARKS: u32 = 0\npriv const FORT_MARKS: u32 = 1\n", ""),
     ("    forts: Vec<Row>\n}\n", """    forts: Vec<Row>
     /// The look of the last frame that was staged.
     looked: u32

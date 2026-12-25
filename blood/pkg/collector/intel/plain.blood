@@ -110,6 +110,15 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         let result = times.timed(.Autonomy) { mut _within => withheld.reading(.Autonomy, { => try engine.politics.CurrentAutonomyStatus.walk(game, mut rows, mut names) }) }
         reads.autonomy = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move names })
     }
+    tables.walk_agencies(given, mut reads, mut times, mut withheld)
+    tables.walk_operations(given, mut reads, mut times, mut withheld)
+    tables.reads = move reads
+    tables.times = move times
+    tables.withheld = move withheld
+}
+/// Two functions and not a part of `walk`: with all of it in one the compiler refuses the build (UseUninit at the buffers), though `check` accepts it.
+priv fn PlainTables.walk_agencies(mut tables: PlainTables, given: Given, mut reads: PlainReads, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let game = given.at.game
     if given.is_due(.IntelligenceAgencies) || given.is_due(.AgencyUpgradeLevels) {
         let rows: Vec<engine.intel.IntelligenceAgencyRow> = []
         let names: Vec<u8> = []
@@ -139,10 +148,16 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         let result = times.timed(.Cryptology) { mut _within => withheld.reading(.Cryptology, { => try engine.intel.Cryptology.walk(game, mut rows) }) }
         reads.cryptology = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
+}
+priv fn PlainTables.walk_operations(mut tables: PlainTables, given: Given, mut reads: PlainReads, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let game = given.at.game
     if given.is_due(.AgencyOperationBuffers) {
-        // A function of its own: with the key among what the closure changes the compiler refuses the build.
-        let read = times.timed(.AgencyOperationBuffers) { mut _within => withheld.reading(.AgencyOperationBuffers, { => read_buffers(game, mut tables.speed) }) }
-        reads.buffers = .Some(move read)
+        let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
+        let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
+        let speed = std.mem.replace(mut tables.speed, engine.intel.AgencyOperationBuffers.speed_key())
+        let outcome = times.timed(.AgencyOperationBuffers) { mut _within => withheld.reading(.AgencyOperationBuffers, { => walk_buffers(game, mut rows, mut entries, mut speed) }) }
+        tables.speed = move speed
+        reads.buffers = .Some(Read { outcome: move outcome, rows: move rows, parts: move entries })
     }
     if given.is_due(.Operations) {
         let rows: Vec<engine.equipment.OperationInstanceRow> = []
@@ -165,17 +180,10 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         let result = times.timed(.IncomingDiplomaticActions) { mut _within => withheld.reading(.IncomingDiplomaticActions, { => try engine.events.IncomingDiplomaticActionQueue.walk(game, mut rows) }) }
         reads.actions = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
-    tables.reads = move reads
-    tables.times = move times
-    tables.withheld = move withheld
 }
 
-priv fn read_buffers(game: u64, mut speed: engine.world.NamedKey) -> Read<engine.intel.AgencyOperationBuffersRow, engine.intel.AgencyOperationBuffersEntry> needs { collector.core.Reading } {
-    let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
-    let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
-    let result = try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed)
-    let outcome = engine.memory.Outcome.of(result, mut rows, 0)
-    Read { outcome, rows: move rows, parts: move entries }
+priv fn walk_buffers(game: u64, mut rows: Vec<engine.intel.AgencyOperationBuffersRow>, mut entries: Vec<engine.intel.AgencyOperationBuffersEntry>, mut speed: engine.world.NamedKey) -> engine.memory.Outcome needs { collector.core.Reading } {
+    engine.memory.Outcome.of(try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed), mut rows, 0)
 }
 priv fn read_capitulation(game: u64, mut rows: Vec<engine.country.CapitulationRow>, mut recipients: Vec<u32>, mut surrender: Vec<engine.intel.SurrenderInputs>, mut keys: engine.intel.ModifierKeys) needs { collector.core.Reading } fails { engine.memory.Refused } {
     engine.country.DiplomacyStatus.walk_capitulation(game, mut rows, mut recipients)?

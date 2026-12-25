@@ -130,6 +130,10 @@ test "planes at a base come by slot, nobody's too, and room without planes stays
 
 test "a base that is read alone has the row and the planes that the walk over all of them finds" {
     let made = room_game()
+    // One base is read by its short list, which names the countries that have planes there.
+    made.list(STATE_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, ROOM_LIST, 2)
+    made.zeros(ROOM_LIST, 16)
+    for i in 0..2u64 { made.u64(ROOM_LIST + i * 8, ROOMS[i]) }
     let all = bases_of(made)?
     let (_, walked) = registered(made, false)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {

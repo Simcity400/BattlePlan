@@ -22,6 +22,8 @@ void core_event(Event *event) {
 }
 uint64_t core_passed(uint32_t which) { return which < 17 ? passed[which] : 0; }
 uint32_t core_has_stopped(void) { return 0; }
+uint32_t core_reading_now(void) { return 0; }
+void core_wait_until_read(uint32_t closing) { (void)closing; }
 
 void k4_pass(uint32_t which, uint64_t value) { passed[which] = value; }
 uint64_t k4_take(Event *out, size_t room) {

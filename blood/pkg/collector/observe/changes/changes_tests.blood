@@ -64,6 +64,9 @@ test "a refusal costs the hour of its family, and no other" {
         let texts: Vec<u64> = []
         push_texts(both, mut texts)
         assert texts == [refused.fields[1]]
-        for text in texts { collector.memory.let_go(text) }
+        // What a strike says of one part it couldn't read is a kept text too. The other families have numbers there.
+        let part = loss([collector.observe.changes.strikes.PART_REFUSED | 2 << 8, refused.fields[1], 0, 0, 0, 0], 3)
+        push_texts([collector.core.Event { hook: std.arena.Ordinal.index<collector.timing.Hook>(.NuclearImpact).to_u32(), ..part }, part], mut texts)
+        assert texts == [refused.fields[1], refused.fields[1]]
     }
 }
