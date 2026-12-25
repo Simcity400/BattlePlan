@@ -264,15 +264,13 @@ priv fn licence_flows(answer: facts.kit.Answer, names: facts.kit.Names, rows: [L
         let .Some(to) = licensee else { continue }
         let .Some(from) = giver else {
             if !has_loose { continue }
-            let own = rows[place].amount.clone()
-            if loose.get_cloned(to) is .Some(held) {
-                let before = held.0.clone()
-                let sum = value.sum([held.0.clone(), own]) catch { std.Overflow {} => before }
-                loose.insert(to, (sum, held.1.clone()))
-            } else {
-                let why: str = if names.texts[1][place] is .Some(.Known(text)) { text.text().to_owned() } else { "Licensed Lines Matching No Licence" }
-                loose.insert(to, (own, why))
+            // It is added to nothing at first, so what is not known alone is at least a part of nothing, as in the Rust app.
+            let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+            let (before, why): (value.Value<value.number.Fixed>, str) = if loose.get_cloned(to) is .Some(held) { (held.0.clone(), held.1.clone()) } else {
+                (nothing, if names.texts[1][place] is .Some(.Known(text)) { text.text().to_owned() } else { "Licensed Lines Matching No Licence" })
             }
+            let sum = value.sum([before.clone(), rows[place].amount.clone()]) catch { std.Overflow {} => before }
+            loose.insert(to, (sum, why))
             continue
         }
         let design = answer.keys[row].low
