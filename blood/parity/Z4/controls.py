@@ -129,6 +129,8 @@ CONTROLS = {
         ("native/ledger.c", "    event->world = world;\n", "    event->world = 0;\n")]),
     "wants-the-beginning": ("kinds", "each of", "a hook whose function is known only by the one call of it stays out", [
         ("hook/hook.blood", "    if code[0] != 0xe8 || kind == .PushFrame { return .None }\n", "    if code[0] != 0xe8 || kind != .PushFrame { return .None }\n")]),
+    "never-rests": ("cores", "the crew that helped to read it rests", "the readers' crew stays as wide as beside the game while an hour is told", [
+        ("native/gate.c", "static void slow_down(void) {\n    core_readers_rest();\n", "static void slow_down(void) {\n    core_readers_beside(atomic_load(&game_runs_on));\n")]),
     "vouches-without-the-one": ("refused-alone", "the forts are read whole at each", "a table doesn't know that a hook of another family changes it", [
         ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(widenings))", "MARKS(fort_marks, forts)")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
