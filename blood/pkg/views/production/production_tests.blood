@@ -85,7 +85,7 @@ test "projects stand by what they took, and without a column for factories when 
     let larger = ListedProject { new: .Some(amount(5)), id: 2, ..project.clone() }
     let elsewhere = ListedProject { building: .Some("Port"), id: 3, ..project.clone() }
     let listed: Vec<ListedProject> = [project, larger, elsewhere]
-    let .Some(.Table(table)) = projects_detail(listed, "Bunker", false) else { panic "no list" }
+    let .Some(.Table(table)) = projects_detail(listed, "Bunker", false) else { assert false; return }
     assert [row.key.text.clone() for row in table.rows] == ["20-2", "20-1"] && table.columns.len() == 5 && table.rows[0].cells.len() == 5 && table.rows[0].cells[1] == .Amount(amount(5))
     assert projects_detail(listed, "Bunker", true) is .None
 }
