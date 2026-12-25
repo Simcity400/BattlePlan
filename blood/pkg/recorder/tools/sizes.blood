@@ -1,0 +1,57 @@
+/// `dev sizes`: what the bytes of a recording are spent on.
+namespace recorder.tools
+
+const SIZES_USAGE: str = "battleplan-cli dev sizes <campaign.battleplan> [--json]"
+
+fn sizes(args: [str]) needs { recorder.session.Helping } fails { publish.Failed } {
+    let (path, as_json): (Option<str>, bool) = (.None, false)
+    for arg in args { if arg == "--json" { as_json = true } else if path.is_none() { path = .Some(arg.clone()) } else { fail failed(SIZES_USAGE) } }
+    let .Some(own) = path else { fail failed(SIZES_USAGE) }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let container = record.file.Container.open(own, .Today) catch { refused => fail failed(refused.text()) }
+    let counted = try container.census(mut unpacker)
+    let hours: u64 = 0
+    for run in container.runs { if run.through >= run.first { hours += (run.through.to_i64() - run.first.to_i64() + 1).to_u64() } }
+    let runs = container.runs.len()
+    container.close()
+    match move counted {
+        .Ok(census) => {
+            let report = SizeReport.of(census, hours, runs)
+            if as_json { say(sys.json.text(report.json())) } else { say(report.text()) }
+        }
+        .Err(refused) => fail failed(refused.text())
+    }
+}
+
+/// What a table's bytes are, the largest table first.
+struct TableSize { name: str, bytes: u64, parts: record.file.PartBytes }
+struct SizeReport { hours: u64, runs: u64, length: u64, hidden: u64, parts: record.file.PartBytes, tables: Vec<TableSize> }
+
+fn SizeReport.of(census: record.file.Census, hours: u64, runs: u64) -> SizeReport {
+    let tables: Vec<TableSize> = []
+    for table in census.tables { tables.push(TableSize { name: table.name.clone(), bytes: table.parts.total(), parts: table.parts.clone() }) }
+    tables.sort_by { a, b => b.bytes.cmp(a.bytes).then(a.name.cmp(b.name)) }
+    SizeReport { hours, runs, length: census.length, hidden: census.hidden_bytes, parts: census.parts.clone(), tables }
+}
+priv fn per_hour(bytes: u64, hours: u64) -> f64 { if hours == 0 { 0.0 } else { bytes.to_f64() / hours.to_f64() } }
+priv fn parts_json(parts: record.file.PartBytes, always: Option<record.file.Part>) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = []
+    parts.each(always, { name, bytes => members.push((name.clone(), game.json.of_u64(bytes))) })
+    game.json.object(move members)
+}
+fn SizeReport.json(report: SizeReport) -> std.json.Value {
+    let tables: Vec<std.json.Value> = []
+    for table in report.tables { tables.push(game.json.object([("table", game.json.of_text(table.name)), ("bytes", game.json.of_u64(table.bytes)), ("bytes_per_hour", game.json.of_f64(per_hour(table.bytes, report.hours))), ("parts", parts_json(table.parts, .None))])) }
+    game.json.object([
+        ("hours", game.json.of_u64(report.hours)), ("runs", game.json.of_u64(report.runs)), ("file_bytes", game.json.of_u64(report.length)), ("file_bytes_per_hour", game.json.of_f64(per_hour(report.length, report.hours)))
+        ("counted_bytes", game.json.of_u64(report.parts.total())), ("recorder_hidden_bytes", game.json.of_u64(report.hidden)), ("parts", parts_json(report.parts, .Some(.Superseded))), ("tables", game.json.list(move tables))
+    ])
+}
+fn SizeReport.text(report: SizeReport) -> str {
+    let lines: Vec<str> = ["hours=${report.hours} runs=${report.runs} file_bytes=${report.length} bytes_per_hour=${game.text.fixed(per_hour(report.length, report.hours), 1)} recorder_hidden_bytes=${report.hidden}"]
+    report.parts.each(.Some(.Superseded), { name, bytes => lines.push("$name: $bytes") })
+    lines.push("table bytes bytes_per_hour")
+    for table in report.tables { lines.push("${table.name} ${table.bytes} ${game.text.fixed(per_hour(table.bytes, report.hours), 1)}") }
+    std.text.join(lines, "\n")
+}

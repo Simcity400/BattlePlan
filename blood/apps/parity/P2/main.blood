@@ -1,0 +1,57 @@
+/// `parity_p2 COMMAND FILE ...`: reads recordings in one pass, in ways that other readers can be asked to repeat.
+namespace parity_p2
+
+struct Failed { message: str }
+
+const USAGE: str = "digests FILE [WRONG]\n    the line of every column that `reference digests` prints, from traces
+traces FILE [WRONG]\n    each trace against the cells and changes that the decoder for one hour tells
+damaged FILE SEED ROUNDS\n    damaged sections to both: the same cells or the same refusal
+looks FILE worked|odd|held [RUN]\n    a digest of each of the map's looks at every hour, worked out or as the recording holds them
+treat FILE [DIE]\n    adds the looks to FILE, which must be a copy
+kept FILE SEED ROUNDS [WRONG]\n    columns that are kept against plain reads\ncuts FILE SEED COUNT\n    columns whose epochs are held in pieces against plain reads\nmade OUT SEED HOURS\n    writes a made-up recording of battles
+cost FILE\n    the time and memory of working the looks out, and of reading them
+weigh FILE\n    how epochs are written, and what it takes to walk them"
+
+/// 0 when all is equal, 1 when something differs or cannot be read, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native } { try { run(args, mut out)? } catch { Failed { message } => {
+        out.push_str("$message\n")
+        1u8
+    } } }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    if args[0] == "looks" && args.len() > 2 {
+        let only: Option<u32> = if args.len() > 3 { .Some(number_at(args, 3, 0)?.to_u32()) } else { .None }
+        return digest_looks(args[1], args[2], only, mut out)?
+    }
+    if args[0] == "kept" { return compare_kept(args[1], number_at(args, 2, 1)?, number_at(args, 3, 20)?, number_at(args, 4, 0)?, mut out)? }
+    if args[0] == "cuts" { return compare_cuts(args[1], number_at(args, 2, 1)?, number_at(args, 3, 40)?, mut out)? }
+    if args[0] == "opened" { return tell_opening(args[1], args.len() > 2, mut out)? }
+    if args[0] == "made" { return make_battles(args[1], number_at(args, 2, 1)?, number_at(args, 3, 500)?, mut out)? }
+    if args[0] == "cost" { return cost_of_looks(args[1], mut out)? }
+    if args[0] == "treat" { return treat_copy(args[1], number_at(args, 2, 4)?, mut out)? }
+    let (first, second) = (number_at(args, 2, if args[0] == "damaged" { 1 } else { 0 })?, number_at(args, 3, 1)?)
+    match args[0] {
+        "digests" => digest_columns(args[1], first, mut out) catch { refused => fail told(refused) }
+        "traces" => compare_traces(args[1], first, mut out) catch { refused => fail told(refused) }
+        "damaged" => compare_damaged(args[1], first, second, mut out) catch { refused => fail told(refused) }
+        "weigh" => weigh(args[1], mut out) catch { refused => fail told(refused) }
+        _ => fail Failed { message: USAGE.clone() }
+    }
+}
+
+fn told(refused: record.file.Refused) -> Failed { Failed { message: refused.text() } }
+
+priv fn number_at(args: Vec<str>, at: u64, missing: u64) -> u64 fails { Failed } {
+    if at >= args.len() { return missing }
+    std.num.parse_u64(args[at]) catch { _ => fail Failed { message: "${args[at]} is not a number" } }
+}

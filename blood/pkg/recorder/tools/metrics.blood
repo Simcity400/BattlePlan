@@ -1,0 +1,80 @@
+/// `dev metrics`: whether a stretch of hours was recorded whole.
+namespace recorder.tools
+
+const METRICS_USAGE: str = "battleplan-cli dev metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-cli dev <campaign.battleplan> <branch> <first-hour> <last-hour>"
+priv const NOT_RECORDED: str = "not recorded: the recording keeps no per-hour collector timings, pool sizes or dropped-frame counters"
+/// The format of the rows that this program reads and a recording has.
+const ROW_FORMAT: u64 = 1
+
+fn metrics(args: [str]) needs { recorder.session.Helping } fails { publish.Failed } {
+    if args.len() != 4 { fail failed(METRICS_USAGE) }
+    let (branch, first, last) = (number_in(args[1], METRICS_USAGE)?, hour_in(args[2], METRICS_USAGE)?, hour_in(args[3], METRICS_USAGE)?)
+    with_recording(args[0], { opened => try measure(opened, branch, first, last) })?
+}
+priv fn measure(opened: Opened, branch: u64, first: i32, last: i32) needs { recorder.session.Helping } fails { publish.Failed } {
+    check_stretch(opened.campaign, branch, first, last)?
+    let (hours, failures) = count_failures(opened, branch, first, last)?
+    let listed: Vec<(str, std.json.Value)> = []
+    failures.for_each { why, count => listed.push((why.clone(), game.json.of_u64(count))) }
+    let failed_tables = game.json.object(move listed)
+    say(sys.json.text(game.json.object([
+        ("reader_format", game.json.of_u64(ROW_FORMAT)), ("recorded_format", game.json.of_u64(ROW_FORMAT)), ("branch", game.json.of_u64(branch)), ("hours", game.json.of_u64(hours)), ("observed_first", game.json.of_i64(first.to_i64()))
+        ("observed_last", game.json.of_i64(last.to_i64())), ("callback", game.json.of_text(NOT_RECORDED)), ("pool_bytes_max", game.json.of_text(NOT_RECORDED)), ("dropped_frames", game.json.of_text(NOT_RECORDED)), ("failures", failed_tables.clone())
+    ])))
+    if !failures.is_empty() { fail failed("requested interval has recorded failures: ${sys.json.text(failed_tables)}") }
+}
+
+/// Refuses a stretch of which something is known to be missing.
+fn check_stretch(campaign: record.session.RecordedCampaign, branch: u64, first: i32, last: i32) fails { publish.Failed } {
+    if first > last { fail failed("metrics range must be nonempty and increasing") }
+    let .Some(at) = campaign.records.branches.find_index({ start => start.id == branch }) else { fail failed("metrics branch $branch is absent") }
+    if campaign.partial() is .Some(partial) {
+        if partial is .Partial { session, reason, failed_hour } { fail failed("metrics refuse a partial recording: Partial { session: $session, reason: ${game.text.quoted(reason)}, failed_hour: ${recorder.session.shown_hour(failed_hour)} }") }
+        fail failed("metrics refuse a partial recording")
+    }
+    if !campaign.records.notes.is_empty() { fail failed("metrics refuse recovered or damaged recording bytes") }
+    for gap in campaign.records.gaps { if gap.branch == branch && gap.first_hour <= last && gap.last_hour >= first { fail failed("metrics interval intersects a recorded gap: ${gap.reason}") } }
+    let session = campaign.records.branches[at].session
+    for control in campaign.records.controls { if control is .GapSummary { session: lost, reason, .. } && lost == session { fail failed("metrics refuse undated frame loss: $reason") } }
+}
+
+/// How many hours there are, and for how many of them each table was not read whole.
+priv fn count_failures(opened: Opened, branch: u64, first: i32, last: i32) -> (u64, std.BTreeMap<str, u64>) needs { recorder.session.Helping } fails { publish.Failed } {
+    let reads: Vec<record.derive.Reads> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
+        // A log has no rows of its own hour that could be missing here, and its standing is read like any other's.
+        if !table.is_derived() && !table.is_retired() { reads.push(record.derive.Reads { table, columns: "" }) }
+    }
+    let failures: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let next = first.to_i64()
+    let hours: u64 = 0
+    let gap: Option<i32> = .None
+    let spans = [span for span in opened.campaign.spans if span.branch == branch && span.first_hour <= last && span.last_hour >= first]
+    spans.sort_by { a, b => a.first_hour.cmp(b.first_hour) }
+    for span in spans {
+        opened.visit(span, first, last, reads, { frame =>
+            if frame.hour.to_i64() != next {
+                gap = .Some(frame.hour)
+                return false
+            }
+            next += 1
+            hours += 1
+            for read in reads { if failure_of(frame, read.table) is .Some(why) { count_in(mut failures, why, 1) } }
+            true
+        })
+        if gap is .Some(found) { fail failed("metrics expected hour $next, found $found") }
+    }
+    if next != last.to_i64() + 1 { fail failed("metrics missing requested hour $next") }
+    (hours, failures)
+}
+/// Why a table of an hour isn't whole, with how often it is read.
+priv fn failure_of(frame: record.derive.Frame, table: record.tables.Table) -> Option<str> {
+    let .Some(held) = frame.table(table) else { return .None }
+    let head = "${table.name()} (${table.cadence().text()})"
+    match held.stand {
+        .Complete | .NotRecorded { .. } => .None
+        .Truncated { missing } => .Some("$head: truncated: $missing rows missing")
+        .Unavailable { reason } => .Some("$head: unavailable: $reason")
+    }
+}

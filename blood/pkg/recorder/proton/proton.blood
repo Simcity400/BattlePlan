@@ -1,0 +1,248 @@
+/// The Windows recorder on Linux, started inside the Proton prefix in which the game runs: its window, `record ..` and `dev ..`.
+///
+/// Only the game for Windows is recorded this way. Whoever calls asks first whether the game is the native one
+/// (`content.layers.GameExecutable.find`), which has a recorder of its own. On Windows there is no prefix, and every call here says so.
+///
+/// `agent` stands above what this package may reach, so an answer is the plain envelope and a refusal has a code and a kind:
+///
+///     let reply = match (try recorder.proton.record("record status", [], setup)) {
+///         .Ok(envelope) => agent.Reply.from_envelope(envelope) ?? agent.Reply.failed(..)
+///         .Err(refused) => agent.Reply.failed(agent.Failure.new(refused.code, if refused.kind is .Usage { .Usage } else { .Unavailable }, refused.why))
+///     }
+namespace recorder.proton
+
+/// What starting the recorder takes from outside. Whoever calls names this and nothing in it, so it can grow.
+pub bundle System = { Callbacks, publish.games.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native }
+
+/// The recorder can't be reached: `recorder.unreachable`.
+pub const UNREACHABLE: str = "recorder.unreachable"
+/// There is no game or no prefix yet: `recorder.unconfigured`. For `record status` that is no failure but "notRunning".
+pub const UNCONFIGURED: str = "recorder.unconfigured"
+
+@derive(Copy, Eq)
+pub enum RefusedKind { Unavailable, Usage }
+
+/// Why nothing was started or nothing came back, with the code and the words that a reply has.
+@derive(Eq)
+pub struct Refused { pub code: str, pub kind: RefusedKind, pub why: str }
+pub fn Refused.is_unconfigured(refused: Refused) -> bool { refused.code == UNCONFIGURED }
+fn unavailable(why: str) -> Refused { Refused { code: UNREACHABLE.clone(), kind: .Unavailable, why: why.clone() } }
+fn unconfigured(why: str) -> Refused { Refused { code: UNCONFIGURED.clone(), kind: .Unavailable, why: why.clone() } }
+
+/// What the caller knows: the folders that the user chose in BattlePlan's settings, and where the program keeps its own things.
+pub struct Setup {
+    /// The game's folder, the player's folder of the game and the folder of the recordings, each only if the user chose one. Full paths.
+    pub game: Option<str>
+    pub user: Option<str>
+    pub recordings: Option<str>
+    /// Whose settings these are: the program's own folders, or those below `--data`. The old `content.json` and the usual folder of the
+    /// recordings are looked for there.
+    pub folders: sys.process.Folders
+    /// The program's own folders, whoever asks: the three Windows files are kept in its cache.
+    pub own: sys.process.Folders
+}
+/// Nothing chosen, for a program that `main` gave these folders.
+pub fn Setup.new(folders: sys.process.Folders) -> Setup { Setup { game: .None, user: .None, recordings: .None, folders: folders.clone(), own: folders.clone() } }
+
+/// One of the commands `record status`, `record start`, `record stop` and `record settings`, answered by the Windows recorder. `flags` as they
+/// stand on a command line, without `--confirm`, which nobody asks for any more; a full Linux path behind `--waiting` is turned.
+///
+///     record("record stop", ["--discard", "--timeout", "30"], setup)
+///
+/// Gives the envelope that came back, with every path in it as Linux writes it. Waits until the command is done: tenths of a second at the
+/// least, for a start or a stop up to its `--timeout`.
+pub fn record(command: str, flags: [str], setup: Setup) -> std.json.Value needs { System } fails { Refused } {
+    let launch = prepared(setup, .Commands, command.split(" "))?
+    launch.hand_over(setup)?
+    let names_session = false
+    for flag in flags {
+        // A session is told as `record status` shows it, or by the name of its campaign.
+        launch.args.push(if names_session && flag.starts_with("/") { windows_path(flag, "")? } else { flag.clone() })
+        names_session = flag == "--waiting"
+    }
+    answered(launch, command)?
+}
+/// Runs a command to its end and gives its answer.
+fn answered(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env, std.sys.Process, sys.files.Native } fails { Refused } {
+    let commands: Vec<std.sys.RawCommand> = Vec.new()
+    commands.push(launch.raw()?)
+    let run = std.sys.run_bytes_batch(commands, 1) catch { std.sys.IoError { kind, .. } => fail not_run(kind) }
+    if run[0].spawn is .Some(refused) { fail not_run(refused.kind) }
+    let status = run[0].status
+    let .Some(answer) = last_answer(run[0].stdout, command) else {
+        fail unavailable("Proton returned no recorder reply (${exit_words(status)}). ${game.text.trim(std.text.from_utf8_lossy(run[0].stderr))}")
+    }
+    trusted(move answer, status)?
+}
+priv fn not_run(kind: std.sys.IoKind) -> Refused needs { sys.files.Native } { unavailable("Cannot run Proton: ${words(kind)}") }
+/// A success counts only when the program ended well.
+priv fn trusted(move answer: std.json.Value, status: std.sys.Exit) -> std.json.Value fails { Refused } {
+    if game.json.bool_at(answer, "ok") == .Some(true) && !is_success(status) { fail unavailable("The Proton recorder exited unexpectedly (${exit_words(status)}).") }
+    answer
+}
+
+/// Everything up to the start: the prefix, the files, the command line.
+priv fn prepared(setup: Setup, program: Program, args: [str]) -> Launch needs { System } fails { Refused } {
+    let prefix = Prefix.find(setup)?
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail unavailable(words(kind)) }
+    let cache = setup.own.cache() catch { sys.process.NoFolder { why } => fail unavailable(why) }
+    let files = lay_out_files(game.text.join_path(game.text.parent_path(own) ?? "/", FILES_FOLDER), cache)?
+    prefix.launch(files, program, args)
+}
+
+/// One of the tools `record`, `detach`, `refresh` and `finalize`. `args` are what stands behind the tool on the command line, and `here` is the
+/// folder that relative paths begin in. Refused without `--out DIR`, and when a flag that takes a folder has none behind it.
+///
+///     dev("record", ["--out", "run1", "--once"], "/home/a/captures", setup)
+///
+/// What the tool prints goes to the console line by line as it comes; its last line, the envelope, is given back and not printed. Waits for
+/// as long as the tool runs, which for `record` is the whole recording.
+pub fn dev(tool: str, args: [str], here: str, setup: Setup) -> std.json.Value needs { System } fails { Refused } {
+    let told = tool_args(tool, args, here)?
+    let launch = prepared(setup, .Commands, told)?
+    let cache = std.sys.Env.var_strict(record.settings.CACHE_VARIABLE) catch { std.Malformed { .. } => fail Refused { code: "args.invalid", kind: .Usage, why: "Proton cannot represent the Linux path in ${record.settings.CACHE_VARIABLE}." } }
+    if cache is .Some(own) && !own.is_empty() { launch.set.push((record.settings.CACHE_VARIABLE.clone(), windows_path(own, here)?)) }
+    followed(launch, "dev $tool")?
+}
+/// The words of a tool's command line, with the folders in it as Windows writes them.
+fn tool_args(tool: str, args: [str], here: str) -> Vec<str> fails { Refused } {
+    let told: Vec<str> = ["dev", tool.clone()]
+    let has_output = false
+    // `finalize` begins with the session's folder.
+    let wants_folder = tool == "finalize"
+    for arg in args {
+        if wants_folder {
+            if arg.is_empty() || arg.starts_with("--") { fail without_folder(tool) }
+            told.push(windows_path(arg, here)?)
+            wants_folder = false
+            continue
+        }
+        if arg == "--out" { has_output = true }
+        wants_folder = arg == "--out" || arg == "--user-dir" || arg == "--cache-dir"
+        told.push(arg.clone())
+    }
+    if !has_output || wants_folder { fail without_folder(tool) }
+    told
+}
+priv fn without_folder(tool: str) -> Refused { Refused { code: "dev.outRequired", kind: .Usage, why: "Use dev $tool with --out DIR and a path for each folder." } }
+
+/// Runs a tool to its end, prints what it prints, and gives its answer.
+fn followed(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env, std.sys.Process, std.sys.Stdio, sys.files.Native } fails { Refused } {
+    let asked = launch.raw()?
+    // As in every program of Rust: whoever reads our lines may stop (`| head`), and the recording still goes on to its end.
+    std.sys.Process.ignore_sigpipe()
+    let child = std.sys.spawn_stdout_raw(asked, as_this_one()) catch { std.sys.IoError { kind, .. } => fail not_run(kind) }
+    let answer: Option<std.json.Value> = .None
+    let broken: Option<std.sys.IoKind> = .None
+    let came = std.bytes.Bytes.new()
+    loop {
+        let read = try child.read_some(mut came)
+        if read is .Err(refused) {
+            broken = .Some(refused.kind)
+            break
+        }
+        let is_over = read is .Ok(count) && count == 0
+        while next_line(mut came, is_over) is .Some(line) {
+            let said = answer_in(line, command)
+            if said is .Some(_) { answer = said } else { let _ = try std.sys.Stdio.write_out(line) }
+        }
+        if is_over { break }
+    }
+    let status = child.close() catch { std.sys.IoError { kind, .. } => fail unavailable(words(kind)) }
+    if broken is .Some(kind) { fail unavailable("Cannot read the Proton recorder reply: ${words(kind)}") }
+    let .Some(answer) = move answer else { fail unavailable("Proton exited without a recorder reply (${exit_words(status)}).") }
+    trusted(move answer, status)?
+}
+/// Takes the first line out of what has come, with its end. When nothing comes any more, the rest counts as one.
+priv fn next_line(mut came: std.bytes.Bytes, is_over: bool) -> Option<Vec<u8>> {
+    let end = std.bytes.find_byte(came, 0, came.len(), '\n')
+    let length = if end < came.len() { end + 1 } else if is_over { end } else { 0 }
+    if length == 0 { return .None }
+    let line = came.view_of()[..length].to_vec()
+    came.consume(length)
+    .Some(line)
+}
+/// A child on this program's console, which hears Ctrl+C as well.
+priv fn as_this_one() -> std.sys.SpawnOptions { std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true } }
+
+/// Shows the Windows recorder's own window and waits until it is closed: what `battleplan --recorder` does for the game under Proton.
+pub fn show_panel(setup: Setup) needs { System } fails { Refused } {
+    let launch = prepared(setup, .Panel, [])?
+    launch.hand_over(setup)?
+    let asked = launch.raw()?
+    let status = std.sys.run_raw_inherit(asked, as_this_one()) catch { std.sys.IoError { kind, .. } => fail unavailable("Cannot start BattlePlan Recorder: ${words(kind)}") }
+    if !is_success(status) { fail unavailable("BattlePlan Recorder exited unexpectedly (${exit_words(status)}).") }
+}
+
+pub shareable extern service Callbacks { @c_symbol("recorder_opens_panel") fn opens() -> std.ffi.CFn<fn(u64) -> u32> }
+
+/// Starts BattlePlan again with `--recorder`, as a program that outlives this one, and does not wait for it. `relaunch` is how this program is
+/// started again, which only the updater knows: from an AppImage it is the image and not the program inside.
+pub fn open_panel(move relaunch: std.sys.Command) needs { System } fails { Refused } {
+    let command = move relaunch
+    command.args.push("--recorder")
+    let (heard, teller) = sys.threads.line<Option<str>>(0)
+    if move sys.threads.alone(Callbacks.opens(), Opening { command: move command, teller }) is .Some(opening) {
+        let Opening { teller, .. } = move opening
+        let _ = teller.tell(.Some("the system gives no thread"))
+        teller.close()
+    }
+    let said = heard.next(.None)
+    heard.close()
+    if said is .Some(.Some(why)) { fail unavailable("Cannot open BattlePlan Recorder: $why") }
+}
+priv struct Opening { command: std.sys.Command, teller: sys.threads.Teller<Option<str>> }
+/// Starts the program and waits for its end, or it would stay behind as a dead entry in the system's list for as long as this one runs.
+@c_fn("recorder_opens_panel")
+pub fn opens(key: u64) -> u32 {
+    let Opening { command, teller } = std.hot.box_into_inner<Opening>(key)
+    provide { std.sys.SystemProcess, sys.files.Native } {
+        // In a group of its own: Ctrl+C in this program's console is not meant for it.
+        let started = try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
+        match move started {
+            .Ok(child) => {
+                let _ = teller.tell(.None)
+                teller.close()
+                let _ = try child.close_exit()
+            }
+            .Err(refused) => {
+                let _ = teller.tell(.Some(words(refused.kind)))
+                teller.close()
+            }
+        }
+    }
+    1
+}
+
+priv fn is_success(status: std.sys.Exit) -> bool { status == .Code { code: 0 } }
+/// The signals of Linux by number, from 1.
+priv const SIGNALS: [str; 31] = [
+    "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT",
+    "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS",
+]
+/// How a program ended, as Rust prints it. The library doesn't tell whether its memory was written to a file.
+priv fn exit_words(status: std.sys.Exit) -> str {
+    match status {
+        .Code { code } => "exit status: $code"
+        .Signal { number } => if number >= 1 && number.to_u64() <= SIGNALS.len() { "signal: $number (${SIGNALS[number.to_u64() - 1]})" } else { "signal: $number" }
+        .Unknown => "unknown status"
+    }
+}
+/// Why Linux refused something, as Rust prints it. The library keeps only a kind, and this is the way back to the number.
+fn words(kind: std.sys.IoKind) -> str needs { sys.files.Native } {
+    let code: i32 = match kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .NotEmpty => std.os.ENOTEMPTY
+        .Invalid => std.os.EINVAL
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return kind.message()
+    }
+    sys.files.system_words(code.to_u32())
+}

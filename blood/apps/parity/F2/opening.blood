@@ -1,0 +1,34 @@
+/// What a user waits for when a page with one of these datasets is opened for the first time: the findings of all runs, what every line
+/// takes from run to run, and the answer at the last hour. The Rust side is `reference logs --cost on`.
+namespace parity_f2
+
+priv const OPENED: [facts.all.Dataset; 4] = [facts.all.Dataset.PowerSpending { currency: facts.politics.Currency.Political }, facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions, facts.all.Dataset.Feed]
+
+/// The processor time of all threads together, and the memory above what the content's answers take.
+fn open_cost(path: str, rounds: u32, image: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
+        for dataset in OPENED {
+            let told: str = ""
+            let before = sys.process.memory()
+            for _ in 0..rounds {
+                let began = sys.process.process_ns()
+                ask_last(path, dataset)?
+                told.push(" ${(sys.process.process_ns() - began) / 1_000_000}")
+            }
+            say("${dataset.descriptor().name}:$told ms of processor time; ${sys.process.memory().peak_private.saturating_sub(before.private) / 1_000_000} MB at most so far")?
+        }
+    }
+}
+priv fn ask_last(path: str, dataset: facts.all.Dataset) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(path, [dataset], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let line = opened.lines.len() - 1
+    let hour = opened.lines[line].through()
+    let given = facts.all.Answers.nothing()
+    let is_log = dataset.descriptor().shape == .Log
+    let questions = if is_log { facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 256 } }] } } else { facts.all.Questions.of([dataset]) }
+    opened.answers(line, hour, questions, mut given) catch { why => fail Failed { message: why.text() } }
+}

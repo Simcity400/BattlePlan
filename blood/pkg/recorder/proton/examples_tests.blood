@@ -1,0 +1,53 @@
+/// How the commands, the window on Linux and the recorder in the prefix use this folder. Nothing of it runs: it stands here so that the
+/// compiler refuses a signature that can't be used as it is meant.
+namespace recorder.proton
+
+/// `battleplan-cli record ..`: without a game or a prefix nothing runs, and that is an answer.
+priv fn state_of(setup: Setup) -> str needs { System } {
+    match (try record("record status", [], setup)) {
+        .Ok(envelope) => game.json.text_at(envelope, "command") ?? ""
+        .Err(refused) => if refused.is_unconfigured() { "notRunning" } else { "${refused.code}: ${refused.why}" }
+    }
+}
+
+/// The comparison: the whole command line, without starting it.
+priv fn status_line(setup: Setup, files: str, cache: str) -> Launch needs { System } fails { Refused } {
+    let prefix = Prefix.find(setup)?
+    let laid = lay_out_files(files, cache)?
+    let launch = prefix.launch(laid, .Commands, ["record", "status"])
+    launch.hand_over(setup)?
+    launch
+}
+
+/// The recorder in the prefix: what it read there, with the folders from Linux over it.
+priv fn folders_in_use(store: record.settings.FolderStore, exit: record.settings.Exit) -> (str, bool) needs { std.sys.Env, std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    let given = from_linux()
+    let folders = store.read(exit)?.folders.clone()
+    let default = store.default_recordings.clone()
+    if given is .Some(linux) { linux.lay_over(mut folders, mut default) }
+    let may_update = given is .None
+    (folders.effective_recordings(default), may_update)
+}
+
+test "every call of the recorder under Proton compiles" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+            let own = sys.process.Folders.from_env()
+            let setup = Setup { recordings: .Some("/home/a/recordings"), ..Setup.new(own) }
+            assert state_of(setup) == "notRunning"
+            assert status_line(setup, "/opt/battleplan/$FILES_FOLDER", "/home/a/.cache/battleplan")?.args[0] == "runinprefix"
+            assert Prefix.read("/home/a/394360")?.data == "/home/a/394360"
+            let answer = dev("record", ["--out", "run1", "--once"], "/home/a", setup)?
+            assert game.json.bool_at(answer, "ok") == .Some(true)
+            show_panel(setup)?
+            open_panel(std.sys.command("/opt/battleplan/battleplan"))?
+            assert linux_path(windows_path("run1", "/home/a")?) == .Some("/home/a/run1")
+            let store = record.settings.FolderStore.of(own)?
+            let exit = record.settings.Exit.new()
+            let used = try folders_in_use(store, exit)
+            exit.close()
+            assert used is .Ok(_) && WINDOWS_FILES.len() == 3
+        }
+    }
+}

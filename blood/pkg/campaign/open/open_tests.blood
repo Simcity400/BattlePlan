@@ -75,7 +75,7 @@ priv fn into_the_next(began: i32, at: i32, rereads: bool, carried: bool) -> reco
 priv fn passages(held: record.hour.Line) -> str {
     let told: Vec<str> = []
     for way in WAYS {
-        let one: str = match passage(way, held, 1, directory(0, 0, 100)) {
+        let one: str = match passage(way, held, 1, directory(0, 0, 100), false) {
             .Anew { lost } => if lost { "lost" } else { "anew" }
             .Over(over) => {
                 assert over.whole && over.at.run == 0
@@ -108,7 +108,7 @@ test "hours that no run read are told as missed, whichever way a dataset is carr
 test "what a parent cannot hand over is lost for the runs after it as well" {
     // The parent began with the hour that the load asks for, so it lacks the one before.
     for way in [facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }] {
-        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200)) is .Anew { lost } && lost
+        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200), false) is .Anew { lost } && lost
     }
 }
 
@@ -144,7 +144,7 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         let line = opened.lines.len() - 1
         let hour = opened.lines[line].through()
         let given = facts.all.Answers.nothing()
-        opened.answers(line, hour, [losses, .ProductionLines], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         assert given.of[0].answer.missing is .Some(lacks) && lacks.why == "This was not available at this hour"
         assert given.of[1].answer.missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
         // What still holds is given again as it is, for the hour that is asked now.
@@ -156,29 +156,29 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         let before = opened.entries.len()
         opened.show([.ProductionLines, losses, .ProductionLines])?
         assert opened.entries.len() > before && opened.is_ready(.ProductionLines) && opened.is_ready(losses)
-        opened.answers(line, hour, [losses, .ProductionLines], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         assert given.of[1].answer.missing is .Some(told) && told.why == "Countries are not available at this hour"
         // Making ready what is ready adds nothing.
         let count = opened.entries.len()
         opened.prepare([losses, .ProductionLines])?
         assert opened.entries.len() == count
-        assert opened.keys(line, given.of[0])?.spelled.is_empty()
-        assert opened.names(line, given.of[0], [])?.held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+        assert opened.keys(line, mut given, 0, [])?.spelled.is_empty()
+        assert opened.names(line, mut given, 0, [])?.held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
         // Another question at the same place is never answered with what stood there, and has a version of its own, even when
         // both show nothing for the same reason.
-        opened.answers(line, hour, [.ProductionLines, losses], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([.ProductionLines, losses]), mut given)?
         assert given.of[0].answer.missing is .Some(lines) && lines.why == "Countries are not available at this hour" && given.of[0].dataset == .ProductionLines
         let other = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Attrition, stack: facts.land.Stack.Type }
         let version = given.of[1].answer.version
         opened.prepare([other])?
-        opened.answers(line, hour, [.ProductionLines, other], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([.ProductionLines, other]), mut given)?
         assert given.of[1].dataset == other && given.of[1].answer.version > version
         let second = given.of[1].answer.version
-        opened.answers(line, hour, [other], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([other]), mut given)?
         assert given.of.len() == 1 && given.of[0].dataset == other
         // The same question again changes nothing, and a place that is taken again does not begin to count anew.
         let same = given.of[0].answer.version
-        opened.answers(line, hour, [other, losses], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([other, losses]), mut given)?
         assert given.of[0].answer.version == same && given.of[1].answer.version > second
     }
 }
@@ -212,11 +212,11 @@ test "a count that could not be told in the hour of the join is taken from the l
         let opened = Campaign.open("made.battleplan", [], mut unpacker)?
         defer opened.close()
         let lines = facts.all.Dataset.ProductionLines
-        let before = lines.begins(0, false)
+        let before = lines.begins(3, 0, false, [])
         // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
         for parent in [with_tables(90, 60), directory(0, 0, 90)] {
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            assert opened.handed_on(lines, over, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
+            assert opened.handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
             let hours: Vec<i32> = [held.0.hour for held in leaving.read]
             assert hours == (if parent.tables.is_empty() { [90] } else { [90, 60] })
         }
@@ -226,7 +226,7 @@ test "a count that could not be told in the hour of the join is taken from the l
         made.joins[0] = record.hour.Join { hour: run.first + 1, parent: run.run, child: run.run, carried: true, rereads: false }
         opened.lines = [made.clone()]
         for lost in [false, true] {
-            opened.entries.push(lines.begins(0, lost))
+            opened.entries.push(lines.begins(3, 0, lost, []))
             opened.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, opened.entries.len() - 1)
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
             assert opened.entry_made(0, 1, lines, mut leaving)?.lost == lost
@@ -282,13 +282,13 @@ test "a page keeps what it shows while the recorder writes the recording anew, a
         defer opened.close()
         opened.prepare([.ProductionLines])?
         let given = facts.all.Answers.nothing()
-        opened.answers(0, 10_000, [.ProductionLines], mut given)?
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
         let version = given.of[0].answer.version
         let count = opened.entries.len()
         for other in [rewritten.view_of(), []] {
             write_over(other)?
             // The next question has to read the file, 9,000 hours into the run, and so has the next page.
-            assert (try opened.answers(0, 9_999, [.ProductionLines, .ProductionLines], mut given)) is .Err(NoAnswer.Rewritten(why)) && why.text().contains("open its newest revision")
+            assert (try opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, .ProductionLines]), mut given)) is .Err(NoAnswer.Rewritten(why)) && why.text().contains("open its newest revision")
             assert given.of.len() == 1 && given.of[0].answer.version == version && given.of[0].answer.at.hour == 10_000
             assert (try opened.show([.ProductionLines, LOSSES])) is .Err(why) && why.is_rewritten()
             assert opened.is_ready(.ProductionLines) && !opened.is_ready(LOSSES) && opened.entries.len() == count && opened.unsure.is_empty()
@@ -298,12 +298,12 @@ test "a page keeps what it shows while the recorder writes the recording anew, a
         defer next.close()
         next.show([.ProductionLines, LOSSES])?
         let fresh = facts.all.Answers.nothing()
-        next.answers(0, 9_999, [.ProductionLines, LOSSES], mut fresh)?
+        next.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut fresh)?
         assert fresh.of.len() == 2 && fresh.of[0].answer.held.holds(9_999)
         // And the first one goes on, once the file is as it was.
         write_over(file)?
         opened.show([.ProductionLines, LOSSES])?
-        opened.answers(0, 9_999, [.ProductionLines, LOSSES], mut given)?
+        opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
         assert given.of.len() == 2 && given.of[1].answer.at.hour == 9_999
     }
 }
@@ -329,18 +329,18 @@ test "what rests on a damaged table is told and looked at again, and the rest of
         opened.show([.ProductionLines, LOSSES])?
         assert opened.unsure == [facts.all.Dataset.ProductionLines, LOSSES] && !opened.is_ready(.ProductionLines)
         let given = facts.all.Answers.nothing()
-        opened.answers(0, 10_000, [.ProductionLines, LOSSES], mut given)?
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
         for one in given.of { assert one.answer.missing is .Some(_) && !one.answer.held.holds(10_000) }
         let places: Vec<Option<u64>> = [opened.entry(made.id, 1, dataset) for dataset in [facts.all.Dataset.ProductionLines, LOSSES]]
         write_over(file)?
         // The very next question reads the file again, also what the page keeps unpacked and could not read when it was shown.
-        opened.answers(0, 10_000, [.ProductionLines, LOSSES], mut given)?
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
         for one in given.of { assert one.answer.held.holds(10_000) }
         opened.show([.ProductionLines, LOSSES])?
         assert opened.unsure.is_empty() && opened.is_ready(.ProductionLines) && opened.is_ready(LOSSES)
         // Nothing that rested on the old entries can seem to hold.
         for at in 0..2u64 { assert opened.entry(made.id, 1, if at == 0 { .ProductionLines } else { LOSSES }) != places[at] }
-        opened.answers(0, 10_000, [.ProductionLines, LOSSES], mut given)?
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
         for one in given.of { assert one.answer.held.holds(10_000) }
         let count = opened.entries.len()
         opened.show([.ProductionLines, LOSSES])?
@@ -375,7 +375,7 @@ test "a count is taken over from the last hour in which its own table is whole, 
         let opened = opened_with(facts.kit.PRODUCTION_LINE_OUTPUT.field("units"), mut unpacker)?
         defer opened.close()
         let lines = facts.all.Dataset.ProductionLines
-        let nothing = lines.begins(0, false).brought
+        let nothing = lines.begins(3, 0, false, []).brought
         // The table is not there from hour 7,000 to 7,009, and the first hour of the new run is not whole either. In no hour of the run is any other that the lines need. The parent
         // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time. The third time only the earlier hour
         // can show that: the recorder itself has no table for the first one.
@@ -383,7 +383,7 @@ test "a count is taken over from the last hour in which its own table is whole, 
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            let brought = opened.handed_on(lines, over, opened.recording.runs[0].directory, nothing, mut leaving)?
+            let brought = opened.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
             let .Some(.Lines(totals)) = brought else { assert false; return }
             assert (totals.view().not_counted() ?? "nothing").starts_with(said)

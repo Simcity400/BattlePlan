@@ -1,0 +1,279 @@
+/// `dev derived`: whether what the app works out by itself is what the game had. A recording holds some values both ways: the game's own
+/// result, and what it is worked out from. This works out each of them for every hour and compares.
+namespace recorder.tools
+
+const DERIVED_USAGE: str = "battleplan-cli dev derived <campaign.battleplan> [--game-dir <directory>] [--user-dir <directory>] [--census]"
+
+/// How many differences each check tells of.
+const LISTED: u64 = 40
+
+struct DerivedOptions { path: str, game_dir: Option<str>, user_dir: Option<str>, census: bool }
+fn DerivedOptions.parse(args: [str]) -> DerivedOptions fails { publish.Failed } {
+    let path: Option<str> = .None
+    let options = DerivedOptions { path: "", game_dir: .None, user_dir: .None, census: false }
+    let arguments = Arguments.of(args)
+    while arguments.take() is .Some(arg) {
+        if arg == "--game-dir" { options.game_dir = .Some(arguments.value(DERIVED_USAGE)?) } else if arg == "--user-dir" { options.user_dir = .Some(arguments.value(DERIVED_USAGE)?) } else if arg == "--census" { options.census = true } else if arg.starts_with("--") || path.is_some() { fail failed(DERIVED_USAGE) } else { path = .Some(arg) }
+    }
+    let .Some(own) = path else { fail failed(DERIVED_USAGE) }
+    options.path = own
+    options
+}
+
+fn check_derivations(args: [str], folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let options = DerivedOptions.parse(args)?
+    with_recording(options.path, { opened => try check_opened(opened, options, folders) })?
+}
+
+/// What the checks take out of the game's files.
+struct DerivedContent {
+    defines: record.tables.base.day_night.Defines
+    clocks: std.BTreeMap<u32, record.tables.base.day_night.ProvinceClock>
+    temperature: Result<game.weather.temperature.Content, str>
+    /// What each kind of terrain takes from an attack.
+    terrains: Result<Vec<i64>, str>
+    movement: Result<MovementContent, str>
+    statics: Result<content.politics.static_modifiers.Descriptions, str>
+    words: content.script.Vocabulary
+    names: record.derive.modifiers.ModifierNames
+}
+
+/// The layers that all sessions were recorded with, and proven to be what the game had loaded.
+fn recorded_stack(sessions: [record.records.Session]) -> record.identity.Identity fails { publish.Failed } {
+    if sessions.is_empty() { fail failed("recording has no session") }
+    if sessions.any({ session => !session.identity.same_content(sessions[0].identity) }) { fail failed("sessions record different content stacks; check them separately") }
+    for session in sessions { if !(session.identity.verification is .Verified { .. }) { fail failed("session ${session.id}'s content is not verified; derivations need the recorded stack") } }
+    sessions[0].identity.clone()
+}
+
+priv fn DerivedContent.read(campaign: record.session.RecordedCampaign, options: DerivedOptions, folders: sys.process.Folders) -> DerivedContent needs { recorder.session.Helping } fails { publish.Failed } {
+    let identity = recorded_stack(campaign.records.sessions)?
+    let game_dir = if options.game_dir is .Some(own) { own.clone() } else { publish.games.game_folder()? }
+    let user_dir = user_folder_of(options.user_dir)?
+    let resolving = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir, cache_dir: recorder.session.cache_dir(folders)? }
+    let installed = exe.tables.Tables.from_game(game_dir) catch { refused => fail failed(recorder.session.words_for(recorder.session.path_in(game_dir, "hoi4.exe"), refused)) }
+    let mounted = try content.layers.resolve(derived.kit.identity_for_layers(identity), resolving)
+    match move mounted {
+        .Err(failure) => fail failed(failure.why)
+        .Ok(found) => {
+            let mount = move found
+            mount.words = content.script.Vocabulary.of(installed.tables)
+            let read = try DerivedContent.of(mount, installed.tables)
+            let _ = mount.close()
+            match move read {
+                .Ok(own) => move own
+                .Err(failure) => fail failed(failure.why)
+            }
+        }
+    }
+}
+priv fn DerivedContent.of(mount: content.layers.Mount, tables: exe.tables.Tables) -> DerivedContent needs { recorder.session.Helping } fails { content.Failure } {
+    mount.exact()?
+    let layers = mount.layers()
+    let own = content.defines.read(layers)?
+    let defines = record.tables.base.day_night.Defines {
+        gmt_offset: own.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: own.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?, north_pole_offset: own.fixed5("NGraphics", "NORTH_POLE_OFFSET")?, day_night_feather: own.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
+    }
+    let geometry = content.map.province_geometry.ProvinceGeometry.read(layers)?
+    let clocks = std.BTreeMap.new<u32, record.tables.base.day_night.ProvinceClock>()
+    geometry.centroids.for_each { id, centroid =>
+        clocks.insert(id,record.tables.base.day_night.ProvinceClock.new(centroid, [geometry.width, geometry.height], defines))
+    }
+    say("content: ${geometry.centroids.len()} provinces, map ${geometry.width}x${geometry.height}, defines Defines { gmt_offset: ${defines.gmt_offset}, south_pole_offset: ${defines.south_pole_offset}, north_pole_offset: ${defines.north_pole_offset}, day_night_feather: ${defines.day_night_feather} }")
+    // The names that the files give their things, which the readers of the weather and of the static modifiers ask for.
+    let named = try content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))
+    let temperature: Result<game.weather.temperature.Content, str> = .Err("")
+    let statics: Result<content.politics.static_modifiers.Descriptions, str> = .Err("")
+    match named {
+        .Ok(products) => {
+            temperature = or_why(try content.weather.temperature.read(layers, products.names))
+            statics = or_why(try content.politics.static_modifiers.Descriptions.read(layers, products.names))
+        }
+        .Err(failure) => {
+            temperature = .Err(failure.why.clone())
+            statics = .Err(failure.why.clone())
+        }
+    }
+    let terrains: Result<Vec<i64>, str> = match (try content.map.terrain.read_definitions(layers)) {
+        .Ok(found) => .Ok([category.common_adjuster.attack for category in found.categories])
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let movement = or_why(try MovementContent.read(layers, own))
+    let names: Option<Vec<str>> = if (try tables.keywords.get_view()) is .Ok(keywords) { .Some(keywords.modifier_names.clone()) } else { .None }
+    DerivedContent { defines, clocks, temperature, terrains, movement, statics, words: mount.words.clone(), names: record.derive.modifiers.ModifierNames { held: names } }
+}
+/// What was read, or in words why not.
+fn or_why<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why.clone()) } }
+
+/// How many values differ, and how many could not be compared.
+struct Shortfall { differing: u64, incomplete: u64 }
+
+/// The columns that the checks read beside those of the movement.
+priv const DERIVED_READS: [record.derive.Reads; 10] = [
+    record.derive.Reads { table: .WeatherProvinces, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "*" }
+    record.derive.Reads { table: .DivisionStatus, columns: "*" }
+    record.derive.Reads { table: .PowerBalanceModifierBreakdowns, columns: "*" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "*" }
+    record.derive.Reads { table: .NavalModifierTrees, columns: "*" }
+    record.derive.Reads { table: .NavalModifierTreeSamples, columns: "*" }
+]
+
+priv fn check_opened(opened: Opened, options: DerivedOptions, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    say("recording: format $ROW_FORMAT, ${opened.campaign.spans.len()} runs")
+    let own = DerivedContent.read(opened.campaign, options, folders)?
+    let reads = DERIVED_READS.to_vec()
+    for read in MOVEMENT_READS { reads.push(read.clone()) }
+    for read in record.derive.movement.READS { reads.push(read.clone()) }
+    let clocks = ClockCheck.new()
+    let temperatures = TemperatureCheck.new(own.temperature)
+    let attacks = AttackCheck.new()
+    let balances = BalanceCheck.new()
+    let naval = NavalCheck.new()
+    let speeds = SpeedCheck.new()
+    let census = RowCensus.new()
+    let hours: u64 = 0
+    for span in opened.campaign.spans {
+        opened.visit(span, span.first_hour, span.last_hour, reads, { frame =>
+            hours += 1
+            let weather = try frame.complete<record.tables.domains.weather.WeatherProvinceRow>()
+            clocks.observe(span.branch, frame, weather, own)
+            temperatures.observe(span.branch, frame.hour, weather)
+            let status = try frame.complete<record.tables.domains.land.DivisionStatusRow>()
+            attacks.observe(span.branch, frame.hour, status, own.terrains)
+            balances.observe(span.branch, frame, own)
+            naval.observe(frame)
+            speeds.observe(span.branch, frame, status, own)
+            true
+        })
+        if options.census { census.observe(opened, span) }
+    }
+    say("hours: $hours")
+    for line in clocks.lines() { say(line) }
+    for line in temperatures.lines(own.temperature) { say(line) }
+    for line in attacks.lines(own.terrains) { say(line) }
+    for line in balances.lines() { say(line) }
+    for line in naval.lines() { say(line) }
+    for line in speeds.lines(own.movement) { say(line) }
+    if options.census { for line in census.lines() { say(line) } }
+    let (differing, incomplete): (u64, u64) = (0, if hours == 0 { 1 } else { 0 })
+    for one in [clocks.shortfall(), temperatures.shortfall(), attacks.shortfall(), balances.shortfall(), naval.shortfall(), speeds.shortfall(own.movement)] {
+        differing += one.differing
+        incomplete += one.incomplete
+    }
+    if differing != 0 || incomplete != 0 { fail failed("derivation comparison failed: $differing mismatches; $incomplete incomplete comparisons") }
+}
+
+/// Counts one more, or `more`, of what `key` names.
+fn count_in(mut counts: std.BTreeMap<str, u64>, key: str, more: u64) {
+    let before = counts.get_cloned(key) ?? 0
+    counts.insert(key.clone(), before + more)
+}
+fn shown_number(value: Option<i64>) -> str { if value is .Some(held) { "Some($held)" } else { "None" } }
+
+// Day and night over the provinces.
+
+struct ClockCheck {
+    hours: u64 = 0
+    unavailable_hours: u64 = 0
+    /// Rows whose clock the recorder wrote down, and rows that the game had updated as the rule says.
+    rows: u64 = 0
+    recorded_updated: u64 = 0
+    updated_underivable: u64 = 0
+    not_recorded: u64 = 0
+    no_content: u64 = 0
+    updated: u64 = 0
+    hour_equal: u64 = 0
+    night_equal: u64 = 0
+    mismatches: u64 = 0
+    held_equal: u64 = 0
+    held_unproven: u64 = 0
+    listed: Vec<str>
+    /// The clocks that the province 0 has, which is none.
+    slot_zero: std.BTreeMap<(i32, i64), u64>
+    /// Rows of hours in which the weather may have stood still, by why.
+    held: std.BTreeMap<str, u64>
+}
+fn ClockCheck.new() -> ClockCheck { ClockCheck { listed: [], slot_zero: std.BTreeMap.new(), held: std.BTreeMap.new() } }
+
+/// Whether the game's weather was told to stand still: two flags, of which none may be set.
+priv fn suspension(frame: record.derive.Frame) -> Result<[u8; 2], str> {
+    let read = try frame.complete<record.tables.domains.presentation.SimulationFeatureRow>()
+    let .Ok(rows) = read else { return .Err("simulation features unavailable") }
+    if rows.is_empty() { return .Err("simulation features row absent") }
+    match rows[0].weather_suspend {
+        .Value(.Some(flags)) => .Ok(flags)
+        .Value(.None) => .Err("suspension read refused")
+        .NotRecorded => .Err("suspension not recorded")
+    }
+}
+priv fn DerivedContent.clock_at(own: DerivedContent, hour: Option<record.tables.base.day_night.HourOperands>, province: u32) -> Option<record.tables.base.day_night.Clock> {
+    let .Some(operands) = hour else { return .None }
+    if own.clocks.get_view(province) is .Some(clock) { .Some(clock.update(operands)) } else { .None }
+}
+fn shown_clock(clock: record.tables.base.day_night.Clock) -> str { "Clock { local_hour: ${clock.local_hour}, night_factor: ${clock.night_factor} }" }
+
+fn ClockCheck.observe(mut check: ClockCheck, branch: u64, frame: record.derive.Frame, weather: Result<Vec<record.tables.domains.weather.WeatherProvinceRow>, record.Invalid>, own: DerivedContent) {
+    check.hours += 1
+    let .Ok(rows) = weather else {
+        check.unavailable_hours += 1
+        return
+    }
+    let gates = suspension(frame)
+    let is_moving = if gates is .Ok(flags) { flags[0] == 0 && flags[1] == 0 } else { false }
+    let why_held = match gates { .Ok(flags) => "flags [${flags[0]}, ${flags[1]}]", .Err(why) => why.clone() }
+    let operands = (try record.tables.base.day_night.HourOperands.new(frame.hour, own.defines)).ok()
+    let held_rows: u64 = 0
+    for row in rows {
+        let state = (try row.clock().state(row.id)).ok() ?? .NotRecorded
+        if state is .NotRecorded {
+            check.not_recorded += 1
+            continue
+        }
+        let derived_clock = own.clock_at(operands, row.id)
+        let .Held(recorded) = state else {
+            check.recorded_updated += 1
+            if derived_clock.is_none() { check.updated_underivable += 1 }
+            continue
+        }
+        check.rows += 1
+        if row.id == 0 {
+            let pair = (recorded.local_hour, recorded.night_factor)
+            let before = check.slot_zero.get_cloned(pair) ?? 0
+            check.slot_zero.insert(pair, before + 1)
+            continue
+        }
+        if !is_moving {
+            if gates.is_err() { check.held_unproven += 1 }
+            held_rows += 1
+            if derived_clock == .Some(recorded) { check.held_equal += 1 }
+            continue
+        }
+        let .Some(worked_out) = derived_clock else {
+            check.no_content += 1
+            continue
+        }
+        check.updated += 1
+        if worked_out.local_hour == recorded.local_hour { check.hour_equal += 1 }
+        if worked_out.night_factor == recorded.night_factor { check.night_equal += 1 }
+        if worked_out == recorded { continue }
+        check.mismatches += 1
+        if check.listed.len() < LISTED { check.listed.push("branch $branch hour ${frame.hour} province ${row.id}: recorded ${shown_clock(recorded)}, derived ${shown_clock(worked_out)}") }
+    }
+    if held_rows > 0 { count_in(mut check.held, why_held, held_rows) }
+}
+fn ClockCheck.lines(check: ClockCheck) -> Vec<str> {
+    let lines: Vec<str> = [
+        "WeatherProvinces clocks: ${check.hours} hours (${check.unavailable_hours} without a complete table), ${check.rows} recorded clocks, ${check.recorded_updated} updated rows (${check.updated_underivable} not derivable on this content), ${check.not_recorded} not recorded"
+        "  updated rows (slot > 0, gates proved clear): ${check.updated}; local_hour equal ${check.hour_equal}, night_factor equal ${check.night_equal}, rows differing ${check.mismatches}; no content ${check.no_content}"
+    ]
+    check.slot_zero.for_each { pair, count => lines.push("  slot 0 holds (${pair.0}, ${pair.1}) in $count hours") }
+    check.held.for_each { why, count => lines.push("  rows in hours not proving the update ($why): $count") }
+    if !check.held.is_empty() { lines.push("    of which equal to an unconditional derivation: ${check.held_equal}") }
+    for line in check.listed { lines.push("  mismatch: $line") }
+    lines
+}
+fn ClockCheck.shortfall(check: ClockCheck) -> Shortfall { Shortfall { differing: check.mismatches, incomplete: check.unavailable_hours + check.not_recorded + check.updated_underivable + check.no_content + check.held_unproven } }

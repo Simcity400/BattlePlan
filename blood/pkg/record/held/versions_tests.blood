@@ -1,0 +1,70 @@
+namespace record.held
+
+@overflow(wrap)
+priv fn drawn(mut state: u64) -> u64 {
+    state = state * 0x5851_f42d_4c95_7f2d + 0x1405_7b7e_f767_814f
+    state >> 33
+}
+
+test "every version of a list comes back, and later ones take little" {
+    let state: u64 = 11
+    let trace = record.file.Trace.over(0, 400)
+    trace.opened(record.file.Plane.with_capacity(.Bytes, 0), 0)
+    let values: Vec<Vec<u8>> = []
+    let codes: Vec<u32> = []
+    let written: u64 = 0
+    let now: Vec<u8> = Vec.from_fn(2_000) { at => (at % 251).to_u8() }
+    for turn in 0..400u64 {
+        match drawn(mut state) % 5 {
+            // Some bytes in different places.
+            0 | 1 => for _ in 0..3 {
+                let place = drawn(mut state) % std.num.max(now.len(), 1)
+                let byte = drawn(mut state).to_u8()
+                if place < now.len() { now[place] = byte }
+            }
+            // One more at the end, one less at the front, or something in the middle.
+            2 => {
+                let byte = drawn(mut state).to_u8()
+                now.push(byte)
+            }
+            3 => { now = now.slice(std.num.min(2, now.len()), now.len()) }
+            _ => {
+                let longer = now.slice(0, now.len() / 2)
+                longer.push_bytes([9, 9, 9])
+                longer.push_bytes(now.view_of()[now.len() / 2..now.len()])
+                now = longer
+            }
+        }
+        // An empty list and a short one are values too.
+        let value: Vec<u8> = if turn % 50 == 49 { [] } else if turn % 50 == 48 { [7] } else { now.clone() }
+        trace.bytes(turn % 3, turn.to_i32() + 1, value)
+        codes.push(trace.changes()[turn].to_u32())
+        written += value.len()
+        values.push(value)
+    }
+    let held = Versions.of(trace)
+    let room: Vec<u8> = []
+    for at in 0..values.len() {
+        assert held.value(codes[at].to_u64(), mut room) == values[at]
+        assert held.is(codes[at].to_u64(), values[at])
+        // Another value is not taken for it.
+        let other = values[at].clone()
+        if !other.is_empty() {
+            other[other.len() / 2] = other[other.len() / 2] ^ 1
+            assert !held.is(codes[at].to_u64(), other)
+        }
+        other.push(1)
+        assert !held.is(codes[at].to_u64(), other)
+    }
+    assert 4 * held.memory() < written
+    // A book of every other code, last first, tells the same: some of the whole values are not among them.
+    let picked: Vec<u32> = [0]
+    for at in 0..values.len() { if at % 2 == 1 && !picked.contains(codes[values.len() - at]) { picked.push(codes[values.len() - at]) } }
+    let book = Book.of(trace, held, picked)
+    let differences: u64 = 0
+    for at in 0..picked.len() {
+        assert book.bytes(at, mut room).to_vec() == held.value(picked[at].to_u64(), mut room)
+        if !book.values.is_whole(at) { differences += 1 }
+    }
+    assert differences > 50 && differences < picked.len()
+}

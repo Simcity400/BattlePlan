@@ -1,0 +1,63 @@
+/// Walking over the hours of a recording, for the tools that look at all of them.
+namespace recorder.tools
+
+/// A recording that is open for a tool: closed again on every way out by `with_recording`.
+struct Opened { on: view record.file.Recording, kept: view record.hour.Kept, campaign: view record.session.RecordedCampaign }
+
+/// Opens a recording at its newest state, reads what it says of itself, and lends both to `work`.
+fn with_recording(path: str, work: (Opened) -> Result<(), publish.Failed>) needs { recorder.session.Helping } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail failed(refused.text()) }
+    on.hold_epochs()
+    let read = try record.session.RecordedCampaign.of(on, mut unpacker)
+    let done: Result<(), publish.Failed> = match read {
+        .Ok(campaign) => {
+            let kept = record.hour.Kept.nothing()
+            work(Opened { on, kept, campaign })
+        }
+        .Err(refused) => .Err(failed(refused.text()))
+    }
+    on.close()
+    done?
+}
+
+/// One hour of a span, with a note of when `noted` was read last. The span is seen from the line that ends in it, as the Rust app sees it.
+fn Opened.frame_at(opened: Opened, span: record.session.Span, hour: i32, reads: [record.derive.Reads], noted: record.tables.Table) -> record.derive.Frame needs { record.file.Reading, std.tasks.Tasks } {
+    let at = record.file.RunHour { run: span.run, hour }
+    let (frame, _) = record.derive.read_frame(opened.on, opened.kept, reads, at)
+    let .Some(run) = opened.on.run(span.run) else { return frame }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let floor = span.first_hour
+    let line = try record.hour.Histories.of(opened.on, mut unpacker).line(span.run.to_u64(), [])
+    if line is .Ok(own) { for stretch in own.stretches { if stretch.run == span.run { floor = stretch.read_from } } }
+    let marks: Option<record.hour.ReadMarks> = (try opened.on.read_marks(run, mut unpacker)).ok() ?? .None
+    record.derive.note_sampled(opened.on, opened.kept, mut frame, noted, at, marks, floor)
+    frame
+}
+
+/// How many hours are read at once. A column's section covers up to a year, so one hour at a time would unpack it again and again.
+priv const HOURS_AT_ONCE: i64 = 32
+
+/// Shows `see` every hour of a span from `first` to `last`, rising, with the wanted columns of these tables, until it answers false.
+fn Opened.visit(opened: Opened, span: record.session.Span, first: i32, last: i32, reads: [record.derive.Reads], see: (record.derive.Frame) -> bool) needs { record.file.Reading, std.tasks.Tasks } {
+    let tables = record.derive.gathered(reads)
+    let wishes = [table.wish() for table in tables]
+    let from = std.num.max(first, span.first_hour).to_i64()
+    let until = std.num.min(last, span.last_hour).to_i64()
+    while from <= until {
+        let to = std.num.min(from + HOURS_AT_ONCE - 1, until)
+        let at: Vec<record.file.RunHour> = []
+        for hour in from..to + 1 { at.push(record.file.RunHour { run: span.run, hour: hour.to_i32() }) }
+        let planes = record.hour.read(opened.on, opened.kept, wishes, at)
+        let frames: Vec<record.derive.Frame> = [record.derive.Frame.empty(own.hour) for own in at]
+        let next: u64 = 0
+        for one in move planes {
+            frames[next / tables.len()].put(record.derive.held_of(opened.on, opened.kept, tables[next % tables.len()], move one))
+            next += 1
+        }
+        for frame in frames { if !see(frame) { return } }
+        from = to + 1
+    }
+}

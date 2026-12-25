@@ -1,0 +1,125 @@
+/// `dev commands`: what players ordered on the branches of a recording.
+namespace recorder.tools
+
+priv const COMMANDS_USAGE: str = "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]"
+priv const METRIC: str = "player-issued synchronized gameplay orders per observed unpaused real minute"
+priv const ORIGIN_SCOPE: str = "APM counts player-issued gameplay orders during unpaused play. Paused orders are separate counts and paused time is excluded. AI-country orders and automatic maintenance are excluded. Autonomous execution of a battle plan adds no player orders. Exact APM requires complete provenance; confirmed_orders_per_minute remains available with ambiguous kinds listed separately. Missing capture coverage withholds both rates. Local camera and keyboard activity are not replicated."
+
+/// The recorder's records of a recording, and nothing of its hours.
+fn records_of(path: str) -> record.session.RecordedCampaign needs { recorder.session.Helping } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail failed(refused.text()) }
+    let read = try record.session.RecordedCampaign.of(on, mut unpacker)
+    on.close()
+    match move read {
+        .Ok(records) => move records
+        .Err(refused) => fail failed(refused.text())
+    }
+}
+
+fn player_commands(args: [str]) needs { recorder.session.Helping } fails { publish.Failed } {
+    let arguments = Arguments.of(args)
+    let path = arguments.value(COMMANDS_USAGE)?
+    let (wanted, shows_events): (Option<u64>, bool) = (.None, false)
+    while arguments.take() is .Some(option) {
+        match option {
+            "--events" => shows_events = true
+            "--branch" => wanted = .Some(number_in(arguments.value(COMMANDS_USAGE)?, COMMANDS_USAGE)?)
+            _ => fail failed(COMMANDS_USAGE)
+        }
+    }
+    let campaign = records_of(path)?
+    let branches: Vec<u64> = []
+    for start in campaign.records.branches { if wanted.is_none() || wanted == .Some(start.id) { branches.push(start.id) } }
+    if wanted.is_some() && branches.is_empty() { fail failed("command branch is absent") }
+    for branch in branches {
+        let index = record.spool.commands.index(campaign.records.sessions, campaign.records.controls, branch, { => () }) catch { record.Invalid { why } => fail failed(why) }
+        say(sys.json.text(game.json.object([("branch", game.json.of_u64(branch)), ("metric", game.json.of_text(METRIC)), ("analysis", analysis_json(index)), ("origin_scope", game.json.of_text(ORIGIN_SCOPE))])))
+        if shows_events { say_events(campaign.records.controls, branch)? }
+    }
+}
+/// The packets of a branch as they were recorded, a line each.
+priv fn say_events(controls: [record.records.Control], branch: u64) needs { recorder.session.Helping } fails { publish.Failed } {
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    for control in controls {
+        let .PlayerCommands { session, packet } = control else { continue }
+        if packet.head.branch != branch { continue }
+        let batch = packet.unpack(mut unpacker) catch { record.Invalid { why } => fail failed(why) }
+        say(sys.json.text(packet_json(session, packet.head, batch)))
+    }
+}
+
+priv fn number(value: u64) -> std.json.Value { game.json.of_u64(value) }
+priv fn signed(value: i32) -> std.json.Value { game.json.of_i64(value.to_i64()) }
+priv fn maybe_signed(value: Option<i32>) -> std.json.Value { if value is .Some(held) { signed(held) } else { .Null } }
+priv fn of_bytes(bytes: [u8]) -> std.json.Value { game.json.list([number(byte.to_u64()) for byte in bytes]) }
+
+fn category_name(category: record.records.Category) -> str {
+    match category {
+        .Other => "Other", .Army => "Army", .BattlePlans => "BattlePlans", .Navy => "Navy", .Air => "Air", .Production => "Production", .Construction => "Construction", .Research => "Research", .Politics => "Politics", .Diplomacy => "Diplomacy"
+        .Intelligence => "Intelligence", .Logistics => "Logistics", .Deployment => "Deployment", .Equipment => "Equipment", .Selection => "Selection", .Interface => "Interface", .Session => "Session", .Automatic => "Automatic", .System => "System"
+    }
+}
+priv fn actor_json(actor: record.records.Actor) -> std.json.Value {
+    game.json.object([
+        ("id", number(actor.id)), ("player", signed(actor.player)), ("country", number(actor.country.to_u64())), ("since_qpc", number(actor.since_qpc)), ("at_qpc", number(actor.at_qpc)), ("name", of_bytes(actor.name)), ("tag", of_bytes(actor.tag))
+    ])
+}
+fn packet_json(session: u64, head: record.records.PacketHead, batch: record.records.Batch) -> std.json.Value {
+    let kinds = [game.json.object([("id", number(kind.id.to_u64())), ("token", number(kind.token.to_u64())), ("name", game.json.of_text(kind.name)), ("category", game.json.of_text(category_name(kind.category)))]) for kind in batch.kinds]
+    let departures = [game.json.list([number(gone.actor), number(gone.qpc)]) for gone in batch.departures]
+    let events = [game.json.object([
+        ("qpc", number(event.qpc)), ("hour", signed(event.hour)), ("actor", number(event.actor)), ("player", signed(event.player)), ("kind", number(event.kind.to_u64())), ("command_country", if event.country is .Some(country) { number(country.to_u64()) } else { std.json.Value.Null })
+        ("origin", game.json.of_text(match event.origin { .Unresolved => "Unresolved", .PlayerOrder => "PlayerOrder", .AutonomousCountry => "AutonomousCountry" })), ("sequence", number(event.sequence.to_u64())), ("paused", game.json.of_bool(event.paused))
+    ]) for event in batch.events]
+    let coverage = [game.json.object([
+        ("from_qpc", number(span.from_qpc)), ("to_qpc", number(span.to_qpc)), ("complete", game.json.of_bool(span.complete)), ("hour", signed(span.hour)), ("paused", game.json.of_bool(span.paused)), ("speed", maybe_signed(span.speed))
+    ]) for span in batch.spans]
+    let actions = [game.json.object([
+        ("qpc", number(action.qpc)), ("control", game.json.of_text(if action.control == .Pause { "Pause" } else { "Speed" })), ("actor", number(action.actor)), ("player", signed(action.player)), ("kind", number(action.kind.to_u64()))
+    ]) for action in batch.clock]
+    game.json.object([
+        ("session", number(session)), ("branch", number(head.branch)), ("world", number(head.world)), ("capture", number(head.capture)), ("packet", number(head.ordinal)), ("lost", number(head.lost)), ("kinds", game.json.list(kinds))
+        ("actors", game.json.list([actor_json(actor) for actor in batch.actors])), ("departures", game.json.list(departures)), ("events", game.json.list(events)), ("coverage", game.json.list(coverage)), ("clock", game.json.list(actions))
+    ])
+}
+
+priv fn key_members(key: record.spool.commands.WorldKey) -> Vec<(str, std.json.Value)> { [("session", number(key.session)), ("capture", number(key.capture)), ("world", number(key.world))] }
+priv fn player_json(player: record.spool.commands.PlayerSummary) -> std.json.Value {
+    let categories: Vec<(str, std.json.Value)> = []
+    for held in player.categories { categories.push((category_name(held.category), number(held.count))) }
+    let kinds: Vec<(str, std.json.Value)> = []
+    for held in player.unresolved_kinds { kinds.push((held.name.clone(), number(held.count))) }
+    let members = key_members(player.key)
+    for member in [
+        ("actor", actor_json(player.actor)), ("commands", number(player.commands)), ("unresolved_commands", number(player.unresolved_commands)), ("unclassified_commands", number(player.unclassified_commands)), ("coverage_complete", game.json.of_bool(player.coverage_complete))
+        ("confirmed_orders", number(player.confirmed_orders)), ("paused_orders", recorder.session.of_count(player.paused_orders)), ("paused_unresolved_commands", number(player.paused_unresolved_commands)), ("categories", game.json.object(move categories))
+        ("unresolved_kinds", game.json.object(move kinds)), ("observed_minutes", recorder.session.of_seconds(player.observed_minutes)), ("confirmed_orders_per_minute", recorder.session.of_seconds(player.confirmed_orders_per_minute)), ("apm", recorder.session.of_seconds(player.apm))
+    ] { members.push((member.0.clone(), member.1.clone())) }
+    game.json.object(move members)
+}
+fn analysis_json(index: record.spool.commands.Index) -> std.json.Value {
+    let clock: Vec<std.json.Value> = []
+    for change in index.clock {
+        let members = key_members(change.key)
+        for member in [
+            ("hour", signed(change.hour)), ("seconds_into_session", game.json.of_f64(change.seconds_into_session)), ("change", game.json.of_text(change.change)), ("game_speed", maybe_signed(change.game_speed)), ("complete", game.json.of_bool(change.complete))
+            ("player_key", maybe_signed(change.player_key)), ("player", recorder.session.of_optional_text(change.player)), ("country", recorder.session.of_optional_text(change.country))
+        ] { members.push((member.0.clone(), member.1.clone())) }
+        clock.push(game.json.object(move members))
+    }
+    let joins: Vec<std.json.Value> = []
+    for command in index.hotjoin_commands {
+        let members = key_members(command.key)
+        for member in [
+            ("branch", number(command.branch)), ("hour", signed(command.hour)), ("qpc", number(command.qpc)), ("paused", game.json.of_bool(command.paused)), ("command", game.json.of_text(command.command)), ("player_key", signed(command.player_key)), ("sequence", number(command.sequence.to_u64()))
+        ] { members.push((member.0.clone(), member.1.clone())) }
+        joins.push(game.json.object(move members))
+    }
+    game.json.object([
+        ("recorded", game.json.of_bool(index.recorded)), ("lost_observations", number(index.lost_observations)), ("unattributed_commands", number(index.unattributed_commands)), ("players", game.json.list([player_json(player) for player in index.players]))
+        ("clock", game.json.list(move clock)), ("hotjoin_commands", game.json.list(move joins))
+    ])
+}
