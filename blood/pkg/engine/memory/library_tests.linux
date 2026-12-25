@@ -86,7 +86,7 @@ pub fn made_chain_count(list: u64) -> u64 { list + 16 }
 /// The words of a hash map at `map` and of the links between its nodes, each with its address. What a node holds is for the
 /// caller to write, from `HashedMap.PAYLOAD` on.
 pub fn made_hashed(map: u64, _apart: u64, nodes: [u64]) -> Vec<(u64, u64)> {
-    let words = [(made_hashed_count(map), nodes.len())]
+    let words: Vec<(u64, u64)> = [(made_hashed_count(map), nodes.len())]
     let before = map + 16
     for node in nodes {
         words.push((before, node))

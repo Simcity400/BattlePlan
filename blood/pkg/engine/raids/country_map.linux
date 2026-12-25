@@ -42,5 +42,6 @@ priv fn CountryMap.pairs(map: CountryMap, each: (u64, u64) -> () fails E) needs 
         engine.memory.LinkError.NullLink => return refused(ENDED)?
         engine.memory.LinkError.UnreadableNode => return refused(NO_NODE)?
         engine.memory.LinkError.ExcessNodes => return refused(TOO_LONG)?
+        _ => ?
     }
 }

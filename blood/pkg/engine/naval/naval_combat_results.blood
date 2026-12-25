@@ -226,6 +226,7 @@ priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], pla
         engine.memory.LinkError.NullLink => return refused("naval result province node unreadable")?
         engine.memory.LinkError.UnreadableNode => return refused("naval result province node unreadable")?
         engine.memory.LinkError.ExcessNodes => return refused("naval result province list longer than its size")?
+        _ => ?
     }
     if filed != rows.len() { return refused("naval result absent from its province bucket")? }
 }

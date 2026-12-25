@@ -215,6 +215,7 @@ priv fn nationality_at(values: engine.memory.List, index: u32) -> u32 needs { en
 
 /// The keys of the modifiers that make a mission stronger.
 priv const NETWORK_GAIN_KEYS: [u32; 2] = [0x212, 0x213]
+priv const COUNTER_INTELLIGENCE_KEY: u32 = game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE
 priv const CONTROL_TRADE_KEY: u32 = 0x20b
 priv const DIPLOMATIC_PRESSURE_KEY: u32 = 0x20c
 priv const PROPAGANDA_KEY: u32 = 0x20d
@@ -234,7 +235,7 @@ pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.Count
         keys = NETWORK_GAIN_KEYS
         key_count = 2
     }
-    else if variant == engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { keys[0] = game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE }
+    else if variant == engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { keys[0] = COUNTER_INTELLIGENCE_KEY }
     else if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE { keys[0] = root_out_number(mut root_out)? }
     else if variant == engine.equipment.OperativeAction.BOOST_IDEOLOGY { keys[0] = BOOST_IDEOLOGY_KEY }
     else if variant == engine.equipment.OperativeAction.CONTROL_TRADE { keys[0] = CONTROL_TRADE_KEY }
