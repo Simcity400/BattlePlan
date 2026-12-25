@@ -1,7 +1,7 @@
 """Makes the table of the speed gate with one command: the 59 rows of perf/operations.toml, for the Rust app and ours (Python 3.11+).
 
     python perf/gate.py --rust EXE --blood EXE --recording FILE --game DIR --user DIR --out DIR [--rows NAME ..] [--processes NAME ..]
-                        [--blood-recording FILE] [--runs 3] [--starts N] [--chip NAME] [--no-old] [--pictures] [--plan]
+                        [--blood-recording FILE] [--runs 3] [--starts N] [--chip NAME] [--eight-cores] [--no-old] [--pictures] [--plan]
                         [--free SNAPSHOT --free-game DIR --free-user DIR]
     python perf/gate.py --table --rust EXE --blood EXE --out DIR
 
@@ -14,7 +14,8 @@ What it does, all of the timing with `pace.together` and `judge`, and none by it
     said         before anything is timed, every input once in both apps, whose answers have to be equal (`gate.Said`: texts, values,
                  places, hour and camera). A row in which they aren't is not timed, for its runs would count for nothing
     four cores   `--runs` runs at different times, the last of them with the processor's cache emptied before each round. These judge
-    eight cores  one run, only told
+    eight cores  with --eight-cores one run and no other, only told: once, when all else is made, of the ten rows with rounds of their own
+                 that a user waits for longest by the baseline (lead, 25 December, 19:19)
     the chip     with --chip NAME one run more on the graphics card inside the processor, only told (WGPU_ADAPTER_NAME)
     free         with --free SNAPSHOT three runs of `chain --row --wall` on a machine of its own (alone.py), one with the cache
                  emptied, for the four with a goal in milliseconds. The app draws nothing there (`--without-card`). SNAPSHOT has
@@ -93,6 +94,8 @@ judged by a goal of their own and not by Rust's length."""
 FORGOTTEN = ("settings.json", "campaign-notes.json")
 """What the Rust app has written about its user when it ends: where the campaign stood, among other things."""
 PROOF_EVERY = 4
+LONGEST = 10
+"""Of so many rows the eight-core run is made."""
 OPENS_S, OUTSIDE = 15.0, 2.0
 """For `--plan`, both guessed: how long three programs take to start and to open the recording, one after the other, and how many times
 as long as its clock a round takes with what lies outside of it."""
@@ -260,13 +263,21 @@ def lines_of_run(options, row, purpose, at=0):
     return put_together(row, held) if "rounds_of" in row else held[0]
 
 
+def longest():
+    """The names of the rows that a user waits for longest, by the Rust app's baseline, of all that have rounds of their own: the same ones
+    whichever rows are asked for, so that a pass in parts makes them once."""
+    return {row["name"] for row in sorted((row for row in operations()[0] if "rounds_of" not in row), key=lambda row: -row["baseline_ms"])[:LONGEST]}
+
+
 def plan(options, rows):
     """The runs that the rows need, in the order in which they are made: each row's runs lie as far apart as the pass allows, because
     three runs in one hour tell of that hour alone. Those that are there already are left out."""
-    shared = {}
+    shared, purposes = {}, [("four", at) for at in range(options.runs - 1)] + [("chip", 0)] * bool(options.chip) + [("emptied", 0)]
+    if options.eight_cores:
+        names, purposes = longest(), [("eight", 0)]
+        rows = [row for row in rows if row["name"] in names]
     for row in with_rounds(rows):
         shared.setdefault(row["process"], []).append(row)
-    purposes = [("four", at) for at in range(options.runs - 1)] + [("eight", 0)] + [("chip", 0)] * bool(options.chip) + [("emptied", 0)]
     planned = [Planned(process, purpose, at, tuple(row["name"] for row in held if not is_whole(raw_of(options, row, purpose, at)))) for purpose, at in purposes for process, held in shared.items()]
     return [one for one in planned if one.rows]
 
@@ -596,7 +607,8 @@ def main(words=None):
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--starts", type=int, help="of the programs in each run; if left out, as many as the kind of run needs")
     parser.add_argument("--chip", help="part of the name of the graphics card inside the processor")
-    parser.add_argument("--free", metavar="SNAPSHOT", help="of a Boat machine with Python, Wine 9 and the game's folders")
+    parser.add_argument("--eight-cores", action="store_true", help=f"only the run on eight cores, of the {LONGEST} rows that a user waits for longest: once, when all else is made")
+    parser.add_argument("--free", metavar="SNAPSHOT",help="of a Boat machine with Python, Wine 9 and the game's folders")
     parser.add_argument("--free-game", help="the game's folder on that machine")
     parser.add_argument("--free-user", help="the Paradox user folder on that machine")
     parser.add_argument("--no-old", action="store_true")

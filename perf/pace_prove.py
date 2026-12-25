@@ -669,12 +669,18 @@ def prove_gate(check):
     with tempfile.TemporaryDirectory() as folder:
         for name in ("rust.exe", "blood.exe"):
             (Path(folder) / name).write_bytes(name.encode())
-        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, processes=None, runs=3, starts=None, chip=None, no_old=True, table=True)
+        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, processes=None, runs=3, starts=None, chip=None, eight_cores=False, no_old=True, table=True)
         rows = gate.rows_asked(options)
         check("lines of the table: the rows, and what stands beside nine of them", len(rows), 59 + 9, 0)
         planned = gate.plan(options, rows)
-        check("runs that a whole pass makes: three on four cores and one on eight for each of eleven processes", len(planned), 4 * 11, 0)
-        check("rows that are done in each kind of run: all but the nine that are judged on others' rounds", sum(len(one.rows) for one in planned), 4 * (len(rows) - 9), 0)
+        check("runs that a whole pass makes: three on four cores for each of eleven processes", len(planned), 3 * 11, 0)
+        check("rows that are done in each of the three: all but the nine that are judged on others' rounds", sum(len(one.rows) for one in planned), 3 * (len(rows) - 9), 0)
+        options.eight_cores = True
+        eight = gate.plan(options, rows)
+        check("the run on eight cores: the ten rows of the baseline that take longest, and no other run", float({name for one in eight for name in one.rows} == {
+            "recording_first_open", "map_load_cold", "map_drag_settle", "map_load_repeat", "map_storm_used_change", "export_preview_scrub_cold_p50", "dashboard_drag_settle", "map_seek_cold_p50", "map_storm_seek_far_p50", "dashboard_seek_cold_p50",
+        } and {one.purpose for one in eight} == {"eight"}), 1, 0)
+        options.eight_cores = False
         check("the runs of one process lie apart: how many of others lie between its first two", [one.process for one in planned].index(planned[0].process, 1) - 1, 11 - 1, 0)
         uneven, unlike = [], []
         for one in planned[:11]:
@@ -701,7 +707,12 @@ def prove_gate(check):
             raw = gate.raw_of(options, row, purpose, at % 2 if purpose == "four" else 0)
             raw.parent.mkdir(parents=True, exist_ok=True)
             raw.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-        check("a pass that goes on: runs of the row that are left, the one that was broken off", float([one.purpose for one in gate.plan(options, [row])] == ["eight"]), 1, 0)
+        check("a pass that goes on: runs of the row that are left when its three are there", len(gate.plan(options, [row])), 0, 0)
+        second = gate.raw_of(options, row, "four", 1)
+        whole = second.read_text(encoding="utf-8")
+        second.write_text(whole[:whole.rindex('{"ended"')], encoding="utf-8")
+        check("a pass that goes on: runs of the row that are left, the one that was broken off", float([(one.purpose, one.at) for one in gate.plan(options, [row])] == [("four", 1)]), 1, 0)
+        second.write_text(whole, encoding="utf-8")
         line = gate.lines(options, [row])[0]
         check("a row with three right runs: that it is met", float(line.verdict == "met"), 1, 0)
         check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
