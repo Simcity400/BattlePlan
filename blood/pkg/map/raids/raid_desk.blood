@@ -187,12 +187,7 @@ fn RaidDesk.name_out_of(own: RaidDesk, group: str, order: i32, ordered: bool) ->
 /// Why the game's memory gave no name, by the number that the recorder left.
 priv fn read_error(code: i64) -> str { if game.values.raids.operands.NameReadError.from_code(code) is .Some(error) { error.reason().clone() } else { "code $code" } }
 
-/// The unit that is to raid, in the words of the game. None when it has none.
-fn RaidNames.assigned(own: RaidNames, words: RaidDesk) -> Option<Result<str, str>> fails { content.Refused } {
-    let has_unit = own.value(game.values.raids.operands.NAME, game.values.raids.operands.ARMY_RESOLVED)? != 0 || own.value(game.values.raids.operands.NAME, game.values.raids.operands.WING_RESOLVED)? != 0
-    if !has_unit || own.value(game.values.raids.operands.NAME, game.values.raids.operands.UNIT_RAID_RESOLVED)? == 0 { return .None }
-    .Some(worded(try own.description(words)))
-}
+/// The unit that is to raid, in the words of the game.
 fn RaidNames.description(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } {
     let name = own.unit(words)?
     words.say("raid_inst_unit_desc", [("NAME", .Text(name))])?

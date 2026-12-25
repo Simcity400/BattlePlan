@@ -101,17 +101,17 @@ priv fn RaidAsk.told(ask: RaidAsk, room: map.cards.CardRoom, given: map.cards.Ca
     match ask {
         .Raid { id, reference_type, is_incoming } => own.raid_card(mut pen, id, reference_type, is_incoming)?
         .Intel(subject) => own.intel_card(mut pen, subject)?
-        .Offers(targets) => own.offers_told(mut pen, targets, true)
-        .Kind(target) => own.offers_told(mut pen, [target.clone()], false)
+        .Offers(targets) => own.offers_told(mut pen, targets)
+        .Kind(target) => own.offers_told(mut pen, [target.clone()])
     }
 }
 fn raids_of(world: map.world.World) -> view Raids from { world } fails { content.Refused } { world.raids() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// The card of offers, with how divisions walk at the hour, or why nobody knows.
-priv fn RaidDesk.offers_told(own: RaidDesk, mut pen: RaidPen, targets: [OfferTarget], is_icon: bool) -> map.base.Tooltip needs { std.tasks.Tasks } {
+priv fn RaidDesk.offers_told(own: RaidDesk, mut pen: RaidPen, targets: [OfferTarget]) -> map.base.Tooltip needs { std.tasks.Tasks } {
     let facts = LaunchHour.read(own.hour, own.ours, mut pen.e)
     let scripts = own.desk.triggers()
-    let moves = map.reads.moves.Moves.read(own.desk.frame(), own.desk.links(), scripts, own.hour.ways) catch { record.Invalid { why } => return own.offers_card(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets, is_icon) }
-    own.offers_card(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets, is_icon)
+    let moves = map.reads.moves.Moves.read(own.desk.frame(), own.desk.links(), scripts, own.hour.ways) catch { record.Invalid { why } => return own.offers_card(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets) }
+    own.offers_card(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets)
 }
 
 /// The list of targets below an offer that was clicked (the game's `raid_map_target_details_window`).
