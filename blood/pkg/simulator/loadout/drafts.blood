@@ -90,9 +90,21 @@ fn Drafts.meet(mut drafts: Drafts, own: Content) {
 ///     let cost = stats[content.script.equipment_stats.BUILD_COST_IC_STAT]
 pub fn Drafts.stats(mut drafts: Drafts, own: Content, nation: naval.setup.Nation, design: u64) -> [i64] from { drafts } fails { content.Refused } {
     if design >= nation.designs.len() { fail content.Refused { why: "a ship has no design" } }
+    let country = drafts.nation(own, nation)
+    drafts.stats_of(own, country, nation.designs[design])?
+}
+/// Finds a country once for all its designs: what it has is compared only here, and the technologies are hundreds. The number is for
+/// `stats_of`; it holds until `forget_unused` or until the drafts meet another content.
+///
+///     let country = drafts.nation(own, nation)
+///     for design in nation.designs { cost(drafts.stats_of(own, country, design)?) }
+pub fn Drafts.nation(mut drafts: Drafts, own: Content, nation: naval.setup.Nation) -> u64 {
     drafts.meet(own)
-    let country = drafts.country(own, nation)
-    let at = drafts.design(own, .Some(country), nation.designs[design])
+    drafts.country(own, nation)
+}
+/// What `stats` says of a design of this country.
+pub fn Drafts.stats_of(mut drafts: Drafts, own: Content, country: u64, design: naval.setup.Design) -> [i64] from { drafts } fails { content.Refused } {
+    let at = drafts.design(own, .Some(country), design)
     if !drafts.designs[at].why.is_empty() { fail content.Refused { why: drafts.designs[at].why.clone() } }
     drafts.designs[at].stats.view_of()
 }
@@ -256,9 +268,10 @@ priv fn darkness(defines: content.defines_values.Defines, conditions: naval.setu
             day_night_feather: defines.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
         }
         let clock = record.tables.base.day_night.ProvinceClock.at(place)
-        let midnight = record.tables.base.day_night.EPOCH.wrapping_add(hour).wrapping_sub(conditions.start_hour.to_i32())
+        let first = record.tables.base.day_night.EPOCH.to_i64() + hour.to_i64() - conditions.start_hour.to_i64()
         // A code can hold any hour; the game's clock ends with its 32 bits.
-        if midnight > std.i32.MAX - HOURS_A_YEAR { fail content.Failure.content("the hour of the battle is beyond the game's clock") }
+        if first > (std.i32.MAX - HOURS_A_YEAR).to_i64() { fail content.Failure.content("the hour of the battle is beyond the game's clock") }
+        let midnight = first.to_i32()
         let hours: Vec<i64> = Vec.with_capacity(HOURS_A_YEAR.to_u64())
         for more in 0i32..HOURS_A_YEAR {
             let now = record.tables.base.day_night.HourOperands.new(midnight + more, sun) catch { game.Refused { why } => fail content.Failure.content(why) }

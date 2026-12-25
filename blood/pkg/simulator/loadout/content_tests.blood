@@ -75,6 +75,32 @@ test "a design has a type, stats, a crew and parts that break" {
     }
 }
 
+test "parts that are lent give the stats of those that are owned" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        // Reliability goes over 100% and the top speed below 0; the design team adds to stat 38 and multiplies stat 3.
+        let bonuses: Vec<Vec<(u64, i64)>> = [[(1u64, 50_000i64), (65, 90_000)], [(21, -200_000)]]
+        let team: Vec<(u64, i64)> = [(38u64, -5_000i64), (3, 10_000)]
+        let place = own.placed("zz_battle_hull_1")?
+        let hull: view content.names.equipment.Equipment = own.library.equipment.equipment[place]
+        let lent = content.names.equipment.design.LentParts { equipment: hull, bonuses: bonuses.clone(), organisation: team.clone(), upgrades: [], modules: [] }
+        let owned = content.names.equipment.design.DesignParts { equipment: hull.to_owned(), stat_count: 78, bonuses, organisation: team, upgrades: [], modules: [], plane: false, modular_plane: .None, committed: true }
+        for module in ["zz_long_gun", "zz_long_gun", "zz_boilers"] {
+            if own.library.equipment.module_stats(module) is .Some(group) {
+                let one: view content.names.equipment.design.StatGroup = group
+                lent.modules.push(one)
+                owned.modules.push(group.to_owned())
+            }
+        }
+        assert lent.compose(own.words)?.to_vec() == content.names.equipment.design.StatComponents.compose(own.words, owned)?.stats && lent.modules.len() == 3
+        assert lent.compose(own.words)?[65] == SCALE && lent.compose(own.words)?[38] == -5_000
+    }
+}
+
 test "technologies, doctrines and spirits add up" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?

@@ -79,7 +79,7 @@ test "what was worked out before changes nothing" {
                 7 => { nation.forces[0].admiral = .Some(naval.setup.Commander { rests: 4, ..marsk() }) }
                 8 => { setup.conditions.terrain = "ocean" }
                 9 => { setup.conditions.sunset = 12 }
-                10 => { setup.edits.push(.Setting(naval.setup.Setting { section: "NNavy", key: "COMBAT_MINIMUM_TIME", values: [700_000] })) }
+                10 => { setup.edits.push(.Setting(naval.setup.Setting { section: "NMilitary", key: "COMBAT_MINIMUM_TIME", values: [700_000] })) }
                 11 => { setup.conditions.weather = .HeavyRain }
                 12 => { nation.designs[0].hull = "ZZ_Battle_Hull_1" }
                 13 => { nation.designs[1].name = "Wren" }
@@ -105,6 +105,8 @@ test "what was worked out before changes nothing" {
         assert assemble(own, setups[0], mut used)? == assemble(own, setups[0], mut Drafts.new())?
         let stats = used.stats(own, setups[0].sides[0].nations[0], 0)?.to_vec()
         assert stats[3] == 6_000_000 && stats[1] == 20_000_000 && (try used.stats(own, setups[0].sides[0].nations[0], 9)) is .Err(_)
+        let country = used.nation(own, setups[0].sides[0].nations[0])
+        assert used.stats_of(own, country, anvil())?.to_vec() == stats && used.countries.len() == 1
         // Drafts of other files are of no use: here a gun is worth more.
         let other = sample_mount(folder.join("other")?, [("common/units/equipment/modules/zz_later.txt", "equipment_modules = { zz_long_gun = { category = zz_heavy_guns add_stats = { hg_attack = 80 } } }")])?
         defer close_sample(move other)
@@ -179,13 +181,14 @@ test "support ships help, and planes share the decks" {
         assert force.ships[5].squad == 0 && force.ships[8].squad == 2 && force.ships[5].admiral is .None
         // Two decks with 20 places each: 60 planes are half as many again as there is room for.
         let wings: [simulator.battle.Wing] = battle.wings.sides[0]
-        assert [wing.planes for wing in wings] == [30i32, 30] && [wing.carrier for wing in wings] == [.Some(6u64), .Some(7)] && wings[0].stance == 3 && wings[0].crowding < SCALE && wings[0].crowding == wings[1].crowding
-        assert wings[0].strike_attack == 130_000 && wings[0].strike_targeting == 110_000 && wings[0].ace_kinds.len() == 1 && wings[0].ace_kinds[0].1.targeting == 154_000
+        assert [wing.planes for wing in wings] == [30i32, 30] && [wing.carrier for wing in wings] == [.Some(6u64), .Some(7)] && wings[0].stance == 3 && wings[0].crowding == 75_000 && wings[1].crowding == 75_000
+        // An ace adds two fifths to the aim.
+        assert wings[0].strike_attack == 130_000 && wings[0].strike_targeting == 110_000 && wings[0].ace_kinds.len() == 1 && wings[0].ace_kinds[0].1.targeting == 44_000
         let hangars: [simulator.battle.Hangar] = battle.operation.waters[0].stations[2].hangars
         assert hangars.len() == 2 && hangars[1].ship == 1 && hangars[1].fill == 150_000 && hangars[1].surface_detection == 1_100_000 && battle.operation.waters[0].planes.is_empty()
         // Told which ship they are on, they crowd only her.
         setup.sides[0].nations[0].planes[0].aboard = .Some("Roost 2")
         let chosen = assemble(own, setup, mut drafts)?
-        assert chosen.wings.sides[0].len() == 1 && chosen.wings.sides[0][0].carrier == .Some(7) && chosen.wings.sides[0][0].planes == 60 && chosen.wings.sides[0][0].crowding < wings[0].crowding
+        assert chosen.wings.sides[0].len() == 1 && chosen.wings.sides[0][0].carrier == .Some(7) && chosen.wings.sides[0][0].planes == 60 && chosen.wings.sides[0][0].crowding == 0
     }
 }
