@@ -331,24 +331,24 @@ priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut
     let open: Vec<u32> = if std.mem.replace(mut seen.air_access, .None) is .Some(held) { held } else { [] }
     open.clear()
     let wanted = (record.tables.domains.politics.RelationLinkRow.ATTACHE | record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS).to_i64()
-    let .Some(coded) = cells.coded() else { return false }
-    fill(mut fold.marks, coded.book.len(), 0u8)
-    let any = false
-    for code in 0..coded.book.len() { if coded.book.state(code) == .Value && coded.book.number(code) & wanted != 0 {
-        fold.marks[code] = coded.book.number(code).to_u8()
-        any = true
-    } }
-    if any {
-        for row in 0..std.num.min(links.count, coded.codes.len()) {
-            let bits = fold.marks[coded.codes[row].to_u64()]
-            if bits == 0 || !links.holds(row) { continue }
-            let key = links.key(row).low
-            let holder = viewer.slot_or_none((key >> 32).to_u32())
-            if bits & record.tables.domains.politics.RelationLinkRow.ATTACHE != 0 {
-                if holder == NO_SLOT { return false }
-                if key.to_u32() == viewer.ours { fold.attaches.push(holder) }
+    if cells.coded() is .Some(coded) {
+        fill(mut fold.marks, coded.book.len(), 0u8)
+        let any = false
+        for code in 0..coded.book.len() { if coded.book.state(code) == .Value && coded.book.number(code) & wanted != 0 {
+            fold.marks[code] = coded.book.number(code).to_u8()
+            any = true
+        } }
+        if any {
+            for row in 0..std.num.min(links.count, coded.codes.len()) {
+                let bits = fold.marks[coded.codes[row].to_u64()]
+                if bits != 0 && links.holds(row) && !fold.take_link(links.key(row).low, bits, viewer, mut open) { return false }
             }
-            if bits & record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS != 0 && holder == viewer.ours { open.push(key.to_u32()) }
+        }
+    } else {
+        // An hour that was read straight from the file has its cells as they are.
+        for row in 0..links.count {
+            let bits = ((cells.value(row) ?? 0) & wanted).to_u8()
+            if bits != 0 && links.holds(row) && !fold.take_link(links.key(row).low, bits, viewer, mut open) { return false }
         }
     }
     open.sort()
@@ -357,6 +357,17 @@ priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut
         fold.attaches_version += 1
         fold.attaches_before = fold.attaches.clone()
     }
+    true
+}
+
+/// One country's hold on another. No when nobody knows who holds it.
+priv fn Fold.take_link(mut fold: Fold, key: u64, bits: u8, viewer: Viewer, mut open: Vec<u32>) -> bool {
+    let holder = viewer.slot_or_none((key >> 32).to_u32())
+    if bits & record.tables.domains.politics.RelationLinkRow.ATTACHE != 0 {
+        if holder == NO_SLOT { return false }
+        if key.to_u32() == viewer.ours { fold.attaches.push(holder) }
+    }
+    if bits & record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS != 0 && holder == viewer.ours { open.push(key.to_u32()) }
     true
 }
 

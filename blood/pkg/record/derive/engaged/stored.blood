@@ -1,0 +1,217 @@
+/// The marks of a run as the recording holds them: a finding of ours beside the runs that have ended, or the table that the Rust app's recorder
+/// writes hour by hour. A run that has neither, or one that this build cannot read, is worked out anew (`following.blood`).
+namespace record.derive.engaged
+
+/// The finding's name, and the version of the rules here and of the bytes. It goes up when either would tell something else.
+pub const FOUND: str = "finding.map-engaged"
+pub const FOUND_VERSION: u32 = 1
+
+/// About how long one hour takes to work out, in nanoseconds. It decides only which findings go when there is no room for all.
+priv const NANOSECONDS_AN_HOUR: u64 = 300_000
+
+/// The table for `record.write.Writer.add_found` and `treat`. Only the marks of a whole run that has ended count.
+pub fn RunMarks.found(marks: RunMarks) -> record.write.FoundTable fails { record.Invalid } {
+    let bytes = marks.bytes()
+    let cell = record.file.Plane.with_capacity(.Bytes, 1)
+    let hours = std.num.max(marks.last.to_i64() - marks.first.to_i64() + 1, 0).to_u64()
+    cell.put_bytes(0, bytes) catch { _ => fail record.Invalid { why: "the marks of a run take more than 4 GiB" } }
+    record.write.FoundTable { run: marks.run, name: FOUND.clone(), version: FOUND_VERSION, keys: [record.file.Key { high: 0, low: 0 }], columns: [move cell], born: .None, worth: hours * NANOSECONDS_AN_HOUR / std.num.max(bytes.len(), 1) }
+}
+
+/// The marks of a run from hour `from_` on, out of the recording. They may begin before it, and end before the run does when the recorder could
+/// not go on. None when the recording has none for that hour.
+pub fn marks_in_file(on: record.file.Recording, run: record.file.RunDirectory, from_: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
+    if from_ < run.first || from_ > run.through { return .None }
+    if run.finished && form_of(on, run, FOUND, FOUND_VERSION) is .Some(form) && found_marks(on, run, form) is .Some(marks) { return .Some(marks) }
+    if form_of(on, run, NAME, VERSION) is .Some(form) { hourly_marks(on, run, form, from_) } else { .None }
+}
+
+/// The run's table of that name and version, by the number of its form.
+priv fn form_of(on: record.file.Recording, run: record.file.RunDirectory, name: str, version: u32) -> Option<u16> {
+    let at = on.container.root.forms.find_index({ form => form.derived && form.name == name })?
+    if on.container.root.forms[at].version != version || at > std.u16.MAX.to_u64() || run.table(.Form(at.to_u16())) is .None { return .None }
+    .Some(at.to_u16())
+}
+
+priv fn found_marks(on: record.file.Recording, run: record.file.RunDirectory, form: u16) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
+    let read = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Form(form), fields: [.Value(0)], rows: .All }], [record.file.RunHour { run: run.run, hour: run.through }])
+    let planes: view record.hour.Planes = read[0]
+    if planes.standing != .Complete || planes.columns.len() != 1 || planes.len() != 1 || planes.columns[0].kind != .Bytes || planes.columns[0].state(0) != .Value { return .None }
+    (try RunMarks.of_bytes(planes.columns[0].bytes(0), run)).ok()
+}
+
+/// The table of the Rust app: a row for each side, picture, the player and whether something is borrowed, with one number. The rows of an hour
+/// say all of it (`MarksAtHour.read`), so here each row becomes the changes of what it stands for. One cell that makes no sense refuses all.
+priv fn hourly_marks(on: record.file.Recording, run: record.file.RunDirectory, form: u16, from_: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
+    let kept = record.hour.Kept.nothing()
+    let read = record.hour.steps(on, kept, [record.hour.Wish { table: .Form(form), fields: [.Value(0)], rows: .All }], run.run, from_, run.through)
+    let steps: view record.hour.Steps = read[0]
+    if steps.start.standing != .Complete || steps.columns.len() != 1 || steps.start.columns[0].kind != .Number { return .None }
+    let last = steps.through
+    for standing in steps.standings { if standing.from > from_ && standing.standing != .Complete { last = std.num.min(last, standing.from - 1) } }
+    let keys = on.keys_of(kept, run.table(.Form(form))?) catch { _ => return .None }
+    let marks = MarksWriter.new(run.run, from_)
+    marks.last = .Some(last)
+    let seen: std.BTreeSet<(u64, u64)> = std.BTreeSet.new()
+    // The changes of a row: those of its life, then those of its number, by hour.
+    let order: Vec<(u32, i32, bool, u64)> = Vec.with_capacity(steps.alive.steps.len() + steps.columns[0].steps.len())
+    for at in 0..steps.alive.steps.len() { order.push((steps.alive.steps[at].place, steps.alive.steps[at].hour, false, at)) }
+    for at in 0..steps.columns[0].steps.len() { order.push((steps.columns[0].steps[at].place, steps.columns[0].steps[at].hour, true, at)) }
+    order.sort()
+    let (next, player, borrowed): (u64, Vec<(i32, i32)>, Vec<(i32, i32)>) = (0, [], [])
+    for place in 0..keys.len() {
+        let track = track_of(keys[place])?
+        if !seen.insert((keys[place].high, keys[place].low)) { return .None }
+        let (alive, value) = (steps.start.alive.state(place) == .Value, number_at(steps.start.columns[0], place))
+        let shown: i32 = GONE
+        if alive {
+            shown = track.checked(value?)?
+            track.note(keys[place].low, from_, shown, mut marks, mut player, mut borrowed)
+        }
+        while next < order.len() && order[next].0.to_u64() == place {
+            let hour = order[next].1
+            while next < order.len() && order[next].0.to_u64() == place && order[next].1 == hour {
+                let (_, _, is_number, at) = order[next]
+                if is_number { value = if steps.columns[0].steps[at].state == .Value { .Some(steps.columns[0].steps[at].number) } else { .None } } else { alive = steps.alive.steps[at].state == .Value }
+                next += 1
+            }
+            if hour > last { continue }
+            let now: i32 = if alive { track.checked(value?)? } else { GONE }
+            if now != shown { track.note(keys[place].low, hour, now, mut marks, mut player, mut borrowed) }
+            shown = now
+        }
+    }
+    marks.players = spans_from(from_, player, { number => if number == GONE { NOBODY } else { number.to_u32() } })
+    marks.borrowed = spans_from(from_, borrowed, { number => number != GONE && number != 0 })
+    .Some(marks.done())
+}
+
+priv fn number_at(plane: record.file.Plane, place: u64) -> Option<i64> { if plane.state(place) == .Value { .Some(plane.numbers[place]) } else { .None } }
+
+/// The changes, with one at the first hour.
+priv fn spans_from<T: std.Copy + std.Eq>(first: i32, changes: [(i32, i32)], told: i32 -> T) -> Vec<(i32, T)> {
+    let out: Vec<(i32, T)> = []
+    if changes.is_empty() || changes[0].0 > first { out.push((first, told(GONE))) }
+    for change in changes { out.push((change.0, told(change.1))) }
+    out
+}
+
+/// What a row of the app's table tells of.
+@derive(Copy, Eq)
+priv enum RowOf { Side(u64), Icon(u64), Player, Borrowed }
+
+priv fn track_of(key: record.file.Key) -> Option<RowOf> {
+    let kind = key.high >> 8 & 0xff
+    match key.high >> 56 {
+        0 => if kind > 1 { .None } else { .Some(.Side(2 * kind + (key.high & 1))) }
+        1 => if kind > 1 { .None } else { .Some(.Icon(4 + kind)) }
+        2 => .Some(.Player)
+        3 => .Some(.Borrowed)
+        _ => .None
+    }
+}
+
+/// The number as the marks keep it, unless it cannot be one.
+priv fn RowOf.checked(row: RowOf, number: i64) -> Option<i32> {
+    let is_one = match row {
+        .Side(_) => number >= 0 && number <= 255 && Engaged.of_code(number.to_u8()) is .Some(_)
+        .Icon(_) => KeptIcon.of_number(number) is .Some(_)
+        // The highest slot stands for nobody.
+        .Player | .Borrowed => number >= 0
+    }
+    if is_one && number <= std.i32.MAX.to_i64() { .Some(number.to_i32()) } else { .None }
+}
+
+priv fn RowOf.note(row: RowOf, battle: u64, hour: i32, number: i32, mut marks: MarksWriter, mut player: Vec<(i32, i32)>, mut borrowed: Vec<(i32, i32)>) {
+    match row {
+        .Side(track) | .Icon(track) => marks.changes[track].push((battle, hour, number))
+        .Player => player.push((hour, number))
+        .Borrowed => borrowed.push((hour, number))
+    }
+}
+
+/// The hours, and of each track the battles with their changes, every number as the way from the one before.
+fn RunMarks.bytes(marks: RunMarks) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_zigzag(mut out, marks.first.to_i64())
+    record.codec.push_zigzag(mut out, marks.last.to_i64())
+    for track in marks.tracks {
+        record.codec.push_varint_u64(mut out, track.battles.len())
+        let battle: u64 = 0
+        for at in 0..track.battles.len() {
+            let (from_, to) = (track.first[at].to_u64(), track.first[at + 1].to_u64())
+            record.codec.push_varint_u64(mut out, track.battles[at] - battle)
+            record.codec.push_varint_u64(mut out, to - from_)
+            battle = track.battles[at]
+            let hour = marks.first
+            for change in from_..to {
+                record.codec.push_varint_u64(mut out, (track.hours[change].to_i64() - hour.to_i64()).to_u64())
+                record.codec.push_zigzag(mut out, track.numbers[change].to_i64())
+                hour = track.hours[change]
+            }
+        }
+    }
+    record.codec.push_varint_u64(mut out, marks.players.len())
+    for player in marks.players {
+        record.codec.push_varint_u64(mut out, (player.0.to_i64() - marks.first.to_i64()).to_u64())
+        record.codec.push_varint_u64(mut out, player.1.to_u64())
+    }
+    record.codec.push_varint_u64(mut out, marks.borrowed.len())
+    for one in marks.borrowed {
+        record.codec.push_varint_u64(mut out, (one.0.to_i64() - marks.first.to_i64()).to_u64())
+        out.push_byte(if one.1 { 1 } else { 0 })
+    }
+    out
+}
+
+priv const WHAT: str = "the marks of a run's battles"
+@cold
+priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
+
+/// The marks from such bytes, for exactly the hours of `run`. Everything that a lookup rests on is looked at here.
+pub fn RunMarks.of_bytes(bytes: [u8], run: record.file.RunDirectory) -> RunMarks fails { record.file.Refused } {
+    let c = record.file.Cursor.over(bytes)
+    if c.zigzag()? != run.first.to_i64() || c.zigzag()? != run.through.to_i64() { fail wrong("are of other hours") }
+    let marks = RunMarks { run: run.run, first: run.first, last: run.through, tracks: [], players: [], borrowed: [] }
+    for number in 0..TRACKS {
+        let track = MarkTrack { battles: [], first: [], hours: [], numbers: [] }
+        let row: RowOf = if number < 4 { .Side(number) } else { .Icon(number) }
+        let battle: u64 = 0
+        for at in 0..c.count()? {
+            let step = c.varint()?
+            if (at > 0 && step == 0) || step > std.u64.MAX - battle { fail wrong("name a battle twice") }
+            battle += step
+            track.battles.push(battle)
+            track.first.push(track.hours.len().to_u32())
+            let count = c.count()?
+            if count == 0 { fail wrong("name a battle without a change") }
+            let hour = run.first
+            for change in 0..count {
+                hour = hour_on(hour, c.varint()?, change == 0, run.through)?
+                let value = c.zigzag()?
+                if value != GONE.to_i64() && row.checked(value) is .None { fail wrong("hold a number that is no mark") }
+                track.hours.push(hour)
+                track.numbers.push(value.to_i32())
+            }
+        }
+        track.first.push(track.hours.len().to_u32())
+        marks.tracks.push(track)
+    }
+    for at in 0..c.count()? {
+        let hour = hour_on(run.first, c.varint()?, true, run.through)?
+        if at > 0 && hour <= marks.players[at - 1].0 { fail wrong("go back in their hours") }
+        marks.players.push((hour, c.count32()?))
+    }
+    for at in 0..c.count()? {
+        let hour = hour_on(run.first, c.varint()?, true, run.through)?
+        if at > 0 && hour <= marks.borrowed[at - 1].0 { fail wrong("go back in their hours") }
+        marks.borrowed.push((hour, c.flag()?))
+    }
+    c.finish(WHAT)?
+    marks
+}
+/// The hour `step` hours on, which only for the first may be none.
+priv fn hour_on(hour: i32, step: u64, may_stay: bool, through: i32) -> i32 fails { record.file.Refused } {
+    if (step == 0 && !may_stay) || step > (through.to_i64() - hour.to_i64()).to_u64() { fail wrong("hold a change out of its hours") }
+    (hour.to_i64() + step.to_i64()).to_i32()
+}

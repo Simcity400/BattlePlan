@@ -18,7 +18,7 @@ pub fn ClientView.read(frame: record.derive.Frame, links: record.derive.Links) -
     .Some(ClientView { slot: if raw == 0 { .Some(0) } else { links.slot(raw) }, raw })
 }
 /// The person who recorded, as the game saw him during the hour: still with the country of the hour before.
-priv fn Looker.of_client(view_: Option<ClientView>, last: Option<ClientView>, before: Option<Snapshot>, now: Snapshot, continuity: Continuity) -> Looker {
+priv fn Looker.of_client(view_: Option<ClientView>, last: Option<ClientView>, before: Option<view Snapshot>, now: Snapshot, continuity: Continuity) -> Looker {
     let .Some(client) = view_ else { return Looker.of_slot(.None) }
     if continuity != .Next { return Looker { slot: client.slot, raw: .Some(client.raw), other_slot: .None, other_raw: .None } }
     if last is .Some(earlier) && before is .Some(countries) {
@@ -52,7 +52,7 @@ pub fn Looker.sample(looker: Looker, kind: CombatKind, recording: bool, witness:
 pub struct Track { pub land: History, pub naval: History }
 pub fn Track.new() -> Track { Track { land: History.new(), naval: History.new() } }
 pub fn Track.history(track: Track, kind: CombatKind) -> view History from { track } { if kind == .Land { track.land } else { track.naval } }
-pub fn Track.advance(mut track: Track, looker: Looker, recording: bool, witness: Option<Witness>, move land: HourSides, move naval: HourSides, before: Option<Snapshot>, now: Snapshot, continuity: Continuity) {
+pub fn Track.advance(mut track: Track, looker: Looker, recording: bool, witness: Option<Witness>, move land: HourSides, move naval: HourSides, before: Option<view Snapshot>, now: Snapshot, continuity: Continuity) {
     track.land.advance(looker.sample(.Land, recording, witness), move land, before, now, continuity)
     track.naval.advance(looker.sample(.Naval, recording, witness), move naval, before, now, continuity)
 }
@@ -65,16 +65,15 @@ pub fn continuity_of(last: Option<(i32, bool)>, hour: i32, load: Option<i32>, re
     if before.1 && before.0 != std.i32.MAX && before.0 + 1 == hour { .Next } else { .Gap }
 }
 
-/// What one hour gives to the fold.
-pub struct FoldHour { pub land: HourSides, pub naval: HourSides, pub countries: Snapshot, pub witness: Option<Witness>, pub client: Option<ClientView> }
+/// What one hour gives to the fold besides its countries.
+priv struct FoldHour { land: HourSides, naval: HourSides, witness: Option<Witness>, client: Option<ClientView> }
 /// Refused when the hour can't be followed. Needs `READS`.
-pub fn FoldHour.read(frame: record.derive.Frame) -> FoldHour fails { record.Invalid } {
+priv fn FoldHour.read(frame: record.derive.Frame, links: record.derive.Links) -> FoldHour fails { record.Invalid } {
     let land = land_sides(frame)?
     let naval = naval_sides(frame)?
-    let countries = Snapshot.read(frame)?
     let witness = Witness.read(frame)?
-    let client = ClientView.read(frame, countries.links)?
-    FoldHour { land, naval, countries, witness, client }
+    let client = ClientView.read(frame, links)?
+    FoldHour { land, naval, witness, client }
 }
 
 /// The fold for the person who recorded, over one run.
@@ -83,8 +82,8 @@ pub struct EngagedFold {
     land_icons: IconFold
     naval_icons: IconFold
     last: Option<(i32, bool)>
-    /// The countries of the last hour that could be followed, right before this one.
-    countries: Option<Snapshot>
+    /// The countries of the last hour that could be followed, right before this one. One, or none.
+    countries: Vec<Snapshot>
     client: Option<ClientView>
     player: Option<u32>
     inherits: bool
@@ -92,28 +91,33 @@ pub struct EngagedFold {
 }
 /// `joined`: the run goes on from another, so what battles had before it began is not known here.
 pub fn EngagedFold.new(joined: bool) -> EngagedFold {
-    EngagedFold { track: Track.new(), land_icons: IconFold.new(), naval_icons: IconFold.new(), last: .None, countries: .None, client: .None, player: .None, inherits: joined, borrowed: false }
+    EngagedFold { track: Track.new(), land_icons: IconFold.new(), naval_icons: IconFold.new(), last: .None, countries: [], client: .None, player: .None, inherits: joined, borrowed: false }
 }
 /// Goes on by an hour in which none of the tables changed, after two hours that already agreed.
 pub fn EngagedFold.advance_steady(mut fold: EngagedFold, hour: i32) { fold.last = .Some((hour, true)) }
 
 /// Goes on by one hour, with its frame when it could be read. `load`: the run began here from a saved game. Refused, with nothing
 /// changed, only when the frame was read without `READS`.
-pub fn EngagedFold.advance(mut fold: EngagedFold, hour: i32, frame: Option<view record.derive.Frame>, load: bool, restart: bool) fails { record.Invalid } {
+pub fn EngagedFold.advance(mut fold: EngagedFold, hour: i32, frame: Option<view record.derive.Frame>, load: bool, restart: bool) fails { record.Invalid } { fold.advance_with(hour, frame, load, restart, false)? }
+
+/// The same for whoever knows whether the countries are as they were in the hour before (`same_countries`): then they are not read again.
+fn EngagedFold.advance_with(mut fold: EngagedFold, hour: i32, frame: Option<view record.derive.Frame>, load: bool, restart: bool, same_countries: bool) fails { record.Invalid } {
     if frame is .Some(held) { held.check_reads(NEEDS)? }
     let first = fold.last.is_none()
     let continuity = continuity_of(fold.last, hour, if load { .Some(hour) } else { .None }, restart)
-    let whole = if frame is .Some(held) { fold.follow(hour, held, continuity) } else { fold.forget(hour) }
+    let whole = if frame is .Some(held) { fold.follow(hour, held, continuity, same_countries) } else { fold.forget(hour) }
     let settled = continuity == .Load || !(fold.track.land.carries_unavailable() || fold.track.naval.carries_unavailable())
     let started = fold.inherits
     fold.borrowed = if first { started && !whole } else { started }
     fold.inherits = started && !(settled && whole)
 }
+/// Whether the last hour could be read.
+fn EngagedFold.is_followed(fold: EngagedFold) -> bool { if fold.last is .Some(last) { last.1 } else { false } }
 /// Nothing is known of an hour.
 priv fn EngagedFold.forget(mut fold: EngagedFold, hour: i32) -> bool {
     fold.track = Track.new()
     fold.last = .Some((hour, false))
-    fold.countries = .None
+    fold.countries = []
     fold.client = .None
     fold.player = .None
     let _ = fold.land_icons.lose()
@@ -121,19 +125,22 @@ priv fn EngagedFold.forget(mut fold: EngagedFold, hour: i32) -> bool {
     false
 }
 /// Whether every battle of the hour has its picture.
-priv fn EngagedFold.follow(mut fold: EngagedFold, hour: i32, frame: record.derive.Frame, continuity: Continuity) -> bool {
-    let read = try FoldHour.read(frame)
+priv fn EngagedFold.follow(mut fold: EngagedFold, hour: i32, frame: record.derive.Frame, continuity: Continuity, same_countries: bool) -> bool {
+    let (earlier, own): (Vec<Snapshot>, Vec<Snapshot>) = (std.mem.replace(mut fold.countries, []), [])
+    if earlier.is_empty() || !same_countries || earlier[0].zero.reverse_stale_at(hour) { match move (try Snapshot.read(frame)) { .Ok(read) => own.push(read), .Err(_) => return fold.forget(hour) } }
+    let before: Option<view Snapshot> = earlier.get_view(0)
+    let countries: view Snapshot = if own.is_empty() { earlier[0] } else { own[0] }
+    let read = try FoldHour.read(frame, countries.links)
     if read.is_err() { return fold.forget(hour) }
     let .Ok(now) = move read else { return false }
-    let FoldHour { land, naval, countries, witness, client } = move now
-    let before: Option<Snapshot> = std.mem.replace(mut fold.countries, .None)
+    let FoldHour { land, naval, witness, client } = move now
     let looker = Looker.of_client(client, fold.client, before, countries, continuity)
     fold.track.advance(looker, true, witness, move land, move naval, before, countries, continuity)
     fold.last = .Some((hour, true))
     fold.client = client
     fold.player = .None
     if client is .Some(seen) && seen.raw != 0 { fold.player = seen.slot }
-    fold.countries = .Some(move countries)
+    fold.countries = if own.is_empty() { move earlier } else { move own }
     let marks = try recorded_marks(frame)
     let land_hour = try icon_hour(.Land, frame, { combat => fold.track.land.combat(combat) })
     let naval_hour = try icon_hour(.Naval, frame, { combat => naval_mark(fold.track.naval, marks, combat) })

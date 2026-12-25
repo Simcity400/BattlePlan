@@ -61,11 +61,8 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
     let table = wanted.table
     let stand = stand_of(table, planes.standing, planes.at.hour)
     if !stand.has_rows() { return Held.without(table, stand) }
-    let .Some(run) = on.run(planes.at.run) else { return Held.without(table, stand) }
-    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return Held.without(table, stand) }
+    let keys = table_keys(on, kept, wanted, planes.at.run) catch { record.Invalid { why } => return Held.without(table, .Unavailable { reason: why }) }
     let described = table.columns()
-    if other_kind(table, described, directory, wanted.mask) is .Some(why) { return Held.without(table, .Unavailable { reason: why }) }
-    let keys = on.keys_of(kept, directory) catch { refused => return Held.without(table, .Unavailable { reason: record.hour.Damage { epoch: .None, why: .Some(refused) }.told_of(table.name(), planes.at.hour) }) }
     let places: Vec<u32> = Vec.with_capacity(keys.len())
     let sorted = true
     for row in 0..std.num.min(planes.len(), keys.len()) {
@@ -75,6 +72,43 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
     }
     let record.hour.Planes { columns, .. } = move planes
     held_from(table, move stand, described, wanted.mask, keys, move places, sorted, move columns)
+}
+
+/// The keys of all rows that a run ever has in a table, by the number of the row. Refused when nobody can tell its rows.
+fn table_keys(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let table = wanted.table
+    let .Some(held) = on.run(run) else { return [] }
+    let .Some(directory) = held.directory.table(.Recorded(table.id())) else { return [] }
+    if other_kind(table, table.columns(), directory, wanted.mask) is .Some(why) { fail record.Invalid { why } }
+    on.keys_of(kept, directory) catch { refused => fail record.Invalid { why: record.hour.Damage { epoch: .None, why: .Some(refused) }.told_of(table.name(), held.directory.first) } }
+}
+
+/// `held_of` for whoever goes from hour to hour and has the answer of `table_keys` at hand. The cells are copied.
+fn held_at(wanted: Wanted, keys: [record.file.Key], refused: Option<str>, planes: record.hour.Planes) -> Held {
+    let table = wanted.table
+    let stand = stand_of(table, planes.standing, planes.at.hour)
+    if !stand.has_rows() { return Held.without(table, stand) }
+    if refused is .Some(why) { return Held.without(table, .Unavailable { reason: why.clone() }) }
+    let shown: Vec<(record.file.Key, u32)> = Vec.with_capacity(planes.len())
+    let sorted = true
+    for place in 0..planes.len() {
+        let row = planes.row(place).to_u64()
+        if !planes.shows(place) || row >= keys.len() { continue }
+        if !shown.is_empty() && keys[row] < shown[shown.len() - 1].0 { sorted = false }
+        shown.push((keys[row], place.to_u32()))
+    }
+    if !sorted { shown.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) } }
+    let columns: Vec<record.file.Plane> = []
+    let next: u64 = 0
+    for column in 0..table.columns().len() {
+        if wanted.mask >> column & 1 == 0 || next >= planes.columns.len() {
+            columns.push(record.file.Plane.with_capacity(.Number, 0))
+            continue
+        }
+        columns.push(planes.columns[next].clone())
+        next += 1
+    }
+    Held.of_planes(table, stand, [one.0 for one in shown], [one.1 for one in shown], wanted.mask, move columns)
 }
 
 /// Why the rows of a table can't be told: one of the columns that `mask` wants was recorded in another kind than this build knows.

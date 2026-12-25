@@ -15,7 +15,7 @@ pub struct LayerGiven {
     priv options: view MapOptions
     priv battles: Option<view map.reads.BattleMarks>
     priv kept_straits: Option<view map.reads.moves.StraitVerdicts>
-    priv asked_scripts: Option<script.triggers.Given>
+    priv asked_scripts: Option<HourScripts>
     priv asked_campaign: Option<script.triggers.Given>
     priv eye: Heights
     priv in_view: Ground
@@ -24,6 +24,9 @@ pub struct LayerGiven {
     /// The results of the waves before.
     earlier: view Layers
 }
+
+/// The scripts' world of an hour, and the run that the hour belongs to: runs overlap, so the hour alone could name another state of the world.
+pub struct HourScripts { pub run: u32, pub given: script.triggers.Given }
 
 /// What a layer has asked for besides rows. Its threads may ask side by side.
 struct Used {
@@ -128,7 +131,10 @@ pub fn LayerGiven.straits(given: LayerGiven) -> Option<view map.reads.moves.Stra
 /// none says that it waits, and is built anew when the world arrives. It never gets the world of another hour.
 pub fn LayerGiven.scripts(given: LayerGiven) -> Option<script.triggers.Given> from { given } {
     given.used.runs()
-    if given.asked_scripts is .Some(own) && given.hour.hour() == .Some(own.world.hour()) { .Some(own) } else { .None }
+    let .Some(own) = given.asked_scripts else { return .None }
+    // Runs overlap, so the hour alone could name another state of the world.
+    let at = record.file.RunHour { run: own.run, hour: own.given.world.hour() }
+    if given.hour.hour() == .Some(at.hour) && given.hour.unnoted() == .Some(at) { .Some(own.given) } else { .None }
 }
 
 /// Whether the conditions of a picture of equipment hold, or why nobody can say. Most hang on the campaign alone, such as its DLCs, and are
@@ -207,7 +213,7 @@ pub struct Scene {
     pub marks: Option<view map.reads.BattleMarks> = .None
     pub straits: Option<view map.reads.moves.StraitVerdicts> = .None
     /// The scripts' world of exactly this run and hour. `scripts_version` is another number for every world.
-    pub scripts: Option<script.triggers.Given> = .None
+    pub scripts: Option<HourScripts> = .None
     pub scripts_version: u64 = 0
     /// The same facts with a world that has read nothing (`script.triggers.World.of_held(0, [])`): made once for the campaign.
     pub campaign: Option<script.triggers.Given> = .None

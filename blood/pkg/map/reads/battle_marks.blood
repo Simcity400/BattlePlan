@@ -1,197 +1,92 @@
 /// The marks of a recording's battles over all its hours: who was told of a battle, and which picture it kept. They follow from what came
-/// before, so they are worked out once for a whole run (`record.derive.engaged`) and looked up here.
+/// before, so they are read from the recording or worked out once for each run (`record.derive.engaged`), and looked up here.
+///
+/// ```blood
+/// while marks.next(on, shown_run) is .Some(run) {                             // the shown run first
+///     let news = marks.follow(on, run, { => std.perf.now_ns() < until })      // beside the pictures
+///     marks.take(move news)                                                   // between two of them
+/// }
+/// ```
+/// What came is told at once: a long run need not be worked out to its end first. After a save the same loop reads the hours that came.
 namespace map.reads
 
-/// For each run that was worked out. A run that is not here has no marks yet, or none can be had.
+/// For each run that was begun. A run that is not here has no marks yet.
 pub struct BattleMarks {
-    runs: Vec<RunMarks>
-    /// Goes up with every run that comes. Layers that looked in vain are built anew then.
+    runs: Vec<MarkedRun>
+    /// Goes up with all that comes. Layers that looked in vain are built anew then.
     pub version: u64
 }
 
-pub struct RunMarks {
-    pub run: u32
-    pub first: i32
-    pub last: i32
-    /// Sides 0 and 1 of land battles, then of battles at sea, then the pictures of both.
-    tracks: Vec<Track>
-    /// The slot of the country that the person who recorded played, or `NO_SLOT`, from each hour on.
-    players: Vec<(i32, u32)>
-    /// Hours from which on what is told rests, or no longer rests, on something from before the run.
-    borrowed: Vec<(i32, bool)>
+priv struct MarkedRun {
+    run: u32
+    /// Piece by piece, one after the other without a gap from the run's first hour on.
+    pieces: Vec<record.derive.engaged.RunMarks>
+    /// Where the work on it stands, unless the recording has told all so far.
+    fold: Option<record.derive.engaged.MarksFold>
+}
+/// The last hour that is known.
+priv fn MarkedRun.reached(own: MarkedRun) -> Option<i32> { if own.pieces.is_empty() { .None } else { .Some(own.pieces[own.pieces.len() - 1].last) } }
+
+/// What one step has found out of a run.
+pub struct MarksNews {
+    run: u32
+    piece: record.derive.engaged.RunMarks
+    fold: Option<record.derive.engaged.MarksFold>
 }
 
-/// What a number of each battle was from hour to hour.
-priv struct Track {
-    /// The battles, rising, and where the changes of each begin. One more place than there are battles.
-    battles: Vec<u64>
-    first: Vec<u32>
-    /// From which hour on the number holds, rising for each battle.
-    hours: Vec<i32>
-    numbers: Vec<i32>
-}
-
-/// The battle is not there, or has no picture.
-priv const GONE: i32 = std.i32.MIN
-priv const TRACKS: u64 = 6
+/// Marks that somebody has at hand.
+pub fn MarksNews.of(move piece: record.derive.engaged.RunMarks) -> MarksNews { MarksNews { run: piece.run, piece, fold: .None } }
 
 pub fn BattleMarks.none() -> BattleMarks { BattleMarks { runs: [], version: 0 } }
 
-/// Takes in what was worked out of a run, in place of what was there of it.
-pub fn BattleMarks.take(mut marks: BattleMarks, move run: RunMarks) {
+priv fn BattleMarks.known(marks: BattleMarks, run: u32) -> Option<view MarkedRun> from { marks } { marks.runs.get_view(marks.runs.find_index({ held => held.run == run }) ?? marks.runs.len()) }
+
+/// The run that is to be followed next, by its place in the recording: `first_run` before all others. None: every run is known to its end.
+pub fn BattleMarks.next(marks: BattleMarks, on: record.file.Recording, first_run: u32) -> Option<u64> {
+    let next: Option<u64> = .None
+    for at in 0..on.runs.len() {
+        let run: view record.file.RunDirectory = on.runs[at].directory
+        if marks.known(run.run) is .Some(held) && held.reached() is .Some(last) && last >= run.through { continue }
+        if run.run == first_run { return .Some(at) }
+        if next is .None { next = .Some(at) }
+    }
+    next
+}
+
+/// Goes on with the run at place `at`: all of it at once where the recording holds the marks, else for as long as `goes_on` says yes, which is
+/// asked every thousand hours or so. Nothing here changes meanwhile. It belongs on a thread of its own.
+pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, at: u64, goes_on: () -> bool) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } {
+    let run: view record.file.RunDirectory = on.runs[at].directory
+    let from_ = run.first
+    let fold: Option<record.derive.engaged.MarksFold> = .None
+    if marks.known(run.run) is .Some(held) {
+        if held.reached() is .Some(last) { from_ = last.saturating_add(1) }
+        fold = held.fold.clone()
+    }
+    if fold is .None && record.derive.engaged.marks_in_file(on, run, from_) is .Some(piece) { return MarksNews { run: run.run, piece, fold: .None } }
+    let own = fold ?? record.derive.engaged.MarksFold.of_run(run)
+    let piece = own.follow(on, run.through, from_, goes_on)
+    MarksNews { run: run.run, piece, fold: .Some(own) }
+}
+
+/// Takes in what a step found. From its first hour on it stands in place of what was known.
+pub fn BattleMarks.take(mut marks: BattleMarks, move news: MarksNews) {
+    let MarksNews { run, piece, fold } = move news
+    let at = marks.runs.find_index({ held => held.run == run }) ?? marks.runs.len()
+    if at == marks.runs.len() { marks.runs.push(MarkedRun { run, pieces: [], fold: .None }) }
+    marks.runs[at].fold = move fold
+    if piece.last < piece.first { return }
+    let pieces = std.mem.replace(mut marks.runs[at].pieces, [])
+    pieces.retain { held => held.last < piece.first }
+    pieces.push(move piece)
+    marks.runs[at].pieces = move pieces
     marks.version = std.num.max(marks.version + 1, first_version())
-    if marks.runs.find_index({ held => held.run == run.run }) is .Some(at) { marks.runs[at] = move run } else { marks.runs.push(move run) }
 }
 
-/// The run's marks, when they tell of this hour what `viewer` was told: only the person who recorded is followed.
-fn BattleMarks.of(marks: BattleMarks, run: u32, hour: i32, viewer: u32) -> Option<view RunMarks> from { marks } {
-    let .Some(at) = marks.runs.find_index({ held => held.run == run }) else { return .None }
-    let held: view RunMarks = marks.runs[at]
-    if hour < held.first || hour > held.last || last_before(held.borrowed, hour) is .Some(true) || last_before(held.players, hour) != .Some(viewer) { return .None }
-    .Some(held)
-}
-
-/// The value that holds at an hour.
-priv fn last_before<T: std.Copy>(changes: [(i32, T)], hour: i32) -> Option<T> {
-    let at = std.slice.partition_point(changes, { change => change.0 <= hour })
-    if at == 0 { .None } else { .Some(changes[at - 1].1) }
-}
-
-/// The next hour at which another country was played, or what is told rests on something else.
-fn RunMarks.track_ends(marks: RunMarks, hour: i32) -> (i32, i32) {
-    let (from_, until) = span_of(marks.players, hour)
-    let (other_from, other_until) = span_of(marks.borrowed, hour)
-    (std.num.max(marks.first, std.num.max(from_, other_from)), std.num.min(marks.last, std.num.min(until, other_until)))
-}
-
-/// The hours around `hour` in which no change lies.
-priv fn span_of<T: std.Copy>(changes: [(i32, T)], hour: i32) -> (i32, i32) {
-    let at = std.slice.partition_point(changes, { change => change.0 <= hour })
-    (if at == 0 { std.i32.MIN } else { changes[at - 1].0 }, if at == changes.len() { std.i32.MAX } else { changes[at].0 - 1 })
-}
-
-/// The number of a battle at an hour, and the hours for which it holds.
-priv fn Track.at(track: Track, battle: u64, hour: i32) -> (i32, i32, i32) {
-    let place = track.battles.view_of().partition_point({ held => held < battle })
-    if place == track.battles.len() || track.battles[place] != battle { return (GONE, std.i32.MIN, std.i32.MAX) }
-    let (low, high) = (track.first[place].to_u64(), track.first[place + 1].to_u64())
-    let end = high
-    while low < high {
-        let middle = (low + high) / 2
-        if track.hours[middle] <= hour { low = middle + 1 } else { high = middle }
-    }
-    let until = if low == end { std.i32.MAX } else { track.hours[low] - 1 }
-    if low == track.first[place].to_u64() { (GONE, std.i32.MIN, until) } else { (track.numbers[low - 1], track.hours[low - 1], until) }
-}
-
-/// Both sides of a battle together, and the hours for which that holds. A side that was never told of is not known.
-fn RunMarks.engaged(marks: RunMarks, kind: record.derive.engaged.CombatKind, battle: u64, hour: i32) -> (record.derive.engaged.Engaged, i32, i32) {
-    let base: u64 = if kind == .Land { 0 } else { 2 }
-    let (one, other) = (marks.tracks[base].at(battle, hour), marks.tracks[base + 1].at(battle, hour))
-    (engaged_of(one.0).either(engaged_of(other.0)), std.num.max(one.1, other.1), std.num.min(one.2, other.2))
-}
-
-priv fn engaged_of(number: i32) -> record.derive.engaged.Engaged { if number < 0 { .Unknown } else { record.derive.engaged.Engaged.of_code(number.to_u8()) ?? .Unknown } }
-
-/// The picture that a battle kept, or none.
-fn RunMarks.icon(marks: RunMarks, kind: record.derive.engaged.CombatKind, battle: u64, hour: i32) -> (Option<record.derive.engaged.KeptIcon>, i32, i32) {
-    let held = marks.tracks[if kind == .Land { 4u64 } else { 5 }].at(battle, hour)
-    (if held.0 == GONE { .None } else { record.derive.engaged.KeptIcon.of_number(held.0.to_i64()) }, held.1, held.2)
-}
-
-/// Writes the marks of a run down, hour by hour.
-pub struct MarksWriter {
-    run: u32
-    first: i32
-    last: Option<i32>
-    /// What is noted, and for each track what every battle had last.
-    changes: Vec<Vec<(u64, i32, i32)>>
-    shown: Vec<Vec<(u64, i32)>>
-    players: Vec<(i32, u32)>
-    borrowed: Vec<(i32, bool)>
-}
-
-pub fn MarksWriter.new(run: u32, first: i32) -> MarksWriter { MarksWriter { run, first, last: .None, changes: [[] for _ in 0..TRACKS], shown: [[] for _ in 0..TRACKS], players: [], borrowed: [] } }
-
-/// Takes the marks of the next hour.
-pub fn MarksWriter.note(mut writer: MarksWriter, hour: i32, marks: record.derive.engaged.MarksAtHour) {
-    let now: Vec<Vec<(u64, i32)>> = [[] for _ in 0..TRACKS]
-    for side in marks.land { now[side.key.side.to_u64()].push((side.key.combat, side.engaged.code().to_i32())) }
-    for side in marks.naval { now[2 + side.key.side.to_u64()].push((side.key.combat, side.engaged.code().to_i32())) }
-    for icon in marks.land_icons { if icon.kept is .Some(kept) { now[4].push((icon.combat, kept.number().to_i32())) } }
-    for icon in marks.naval_icons { if icon.kept is .Some(kept) { now[5].push((icon.combat, kept.number().to_i32())) } }
-    for track in 0..TRACKS {
-        now[track].sort()
-        note_track(mut writer.changes[track], writer.shown[track], now[track], hour)
-    }
-    writer.shown = move now
-    let player = marks.player ?? NO_SLOT
-    if writer.players.is_empty() || writer.players[writer.players.len() - 1].1 != player { writer.players.push((hour, player)) }
-    if writer.borrowed.is_empty() || writer.borrowed[writer.borrowed.len() - 1].1 != marks.borrowed { writer.borrowed.push((hour, marks.borrowed)) }
-    writer.last = .Some(hour)
-}
-
-/// Nothing of the hour is another than of the one before.
-pub fn MarksWriter.note_steady(mut writer: MarksWriter, hour: i32) { writer.last = .Some(hour) }
-
-/// Both lists rise by battle.
-priv fn note_track(mut changes: Vec<(u64, i32, i32)>, before: [(u64, i32)], now: [(u64, i32)], hour: i32) {
-    let (old, next): (u64, u64) = (0, 0)
-    while old < before.len() || next < now.len() {
-        if next == now.len() || (old < before.len() && before[old].0 < now[next].0) {
-            changes.push((before[old].0, hour, GONE))
-            old += 1
-            continue
-        }
-        let same = old < before.len() && before[old].0 == now[next].0
-        if !same || before[old].1 != now[next].1 { changes.push((now[next].0, hour, now[next].1)) }
-        if same { old += 1 }
-        next += 1
-    }
-}
-
-pub fn MarksWriter.done(move writer: MarksWriter) -> RunMarks {
-    let MarksWriter { run, first, last, changes, players, borrowed, .. } = move writer
-    let marks = RunMarks { run, first, last: last ?? first - 1, tracks: [], players, borrowed }
-    for noted in move changes {
-        noted.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
-        let track = Track { battles: [], first: [], hours: Vec.with_capacity(noted.len()), numbers: Vec.with_capacity(noted.len()) }
-        for one in noted {
-            if track.battles.is_empty() || track.battles[track.battles.len() - 1] != one.0 {
-                track.first.push(track.hours.len().to_u32())
-                track.battles.push(one.0)
-            }
-            track.hours.push(one.1)
-            track.numbers.push(one.2)
-        }
-        track.first.push(track.hours.len().to_u32())
-        marks.tracks.push(track)
-    }
-    marks
-}
-
-/// Works the marks of a run out, from its first hour to `through`. `joined`: the run goes on from another; `loaded`: it began in its first
-/// hour from a saved game. It goes through every hour with a battle in it and belongs on a thread of its own. `goes_on` is asked before each hour.
-pub fn marks_of_run(on: record.file.Recording, run: u32, first: i32, through: i32, joined: bool, loaded: bool, goes_on: () -> bool) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
-    let writer = MarksWriter.new(run, first)
-    let fold = record.derive.engaged.EngagedFold.new(joined)
-    let kept = record.hour.Kept.nothing()
-    let (steady, holds): (u8, record.hour.Held) = (0, record.hour.Held.EVER)
-    for hour in first..through + 1 {
-        if !goes_on() { return .None }
-        // What was read says for which hours it holds, so an hour like the one before need not be read.
-        if hour > first && steady >= 2 && holds.holds(hour) {
-            fold.advance_steady(hour)
-            writer.note_steady(hour)
-            continue
-        }
-        let same = hour > first && holds.holds(hour)
-        let (frame, held) = record.derive.read_frame(on, kept, record.derive.engaged.READS, record.file.RunHour { run, hour })
-        holds = held
-        steady = if same { steady + 1 } else { 0 }
-        // The frame has all columns that the fold names, so it cannot be refused.
-        let _ = try fold.advance(hour, .Some(frame), loaded && hour == first, false)
-        writer.note(hour, record.derive.engaged.MarksAtHour.of(fold))
-    }
-    .Some(writer.done())
+/// The run's marks around an hour, when they tell of this hour what `viewer` was told: only the person who recorded is followed.
+fn BattleMarks.of(marks: BattleMarks, run: u32, hour: i32, viewer: u32) -> Option<view record.derive.engaged.RunMarks> from { marks } {
+    let .Some(held) = marks.known(run) else { return .None }
+    let at = held.pieces.view_of().partition_point({ piece => piece.last < hour })
+    let .Some(piece) = held.pieces.get_view(at) else { return .None }
+    if piece.tell(hour, viewer) { .Some(piece) } else { .None }
 }

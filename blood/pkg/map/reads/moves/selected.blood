@@ -383,7 +383,7 @@ impl content.units.unit_path.selected.CommonMoveWorld for Moves {
         if combat.kind > 2 { return refused("selected combat duration check for authenticated kind ${combat.kind} is unsupported")? }
         if combat.kind < 2 {
             moves.check_kind(combat)?
-            return moves.content.combat_minimum_time <= moves.land_battle(combat.combat, "selected unit references a missing ordinary land combat")?.duration
+            return setting(moves.content.combat_minimum_time)? <= moves.land_battle(combat.combat, "selected unit references a missing ordinary land combat")?.duration
         }
         let stand: record.derive.Stand = if moves.frame.table(.NavalCombatDetails) is .Some(table) { table.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
         if stand is .Unavailable { reason } { return refused("selected NavalCombatDetails unavailable: $reason")? }
