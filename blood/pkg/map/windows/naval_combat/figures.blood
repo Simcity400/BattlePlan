@@ -144,8 +144,9 @@ fn Sea.positioning(sea: Sea, battle: Battle) -> [Option<Terms>; 2] {
     for row in battle.ships { bases.push(row.weapon_context.air_base) }
     let decks = sea.decks(bases)
     let known: Option<view Decks> = if decks is .Some(own) { .Some(own) } else { .None }
+    // The side is a number of the recording, so it is compared and never taken for a place.
     let slots: [i32; 2] = [0, 0]
-    for row in battle.ships { if stands_in_group(row) && is_present(row) { slots[row.side.to_u64()] = slots[row.side.to_u64()].wrapping_add(1) } }
+    for side in 0u64..2 { for row in battle.ships { if row.side.to_u64() == side && stands_in_group(row) && is_present(row) { slots[side] = slots[side].wrapping_add(1) } } }
     let detection = [sea.surface_detection(battle, 0, known), sea.surface_detection(battle, 1, known)]
     let air = [sea.air_weight(battle, 0, known), sea.air_weight(battle, 1, known)]
     let out: [Option<Terms>; 2] = [.None, .None]

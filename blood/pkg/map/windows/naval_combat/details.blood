@@ -52,7 +52,9 @@ priv fn fill_boxes(mut out: map.windows.land_combat.host.Bindings, desk: map.win
     out.naval_entries.clear()
     let without_planes = sea.fill_planes(mut out, id)?
     for group in groups {
-        if ambiguous.contains((group.key.side, group.key.column)) || (group.key.column == .Carrier && without_planes[group.key.side.to_u64()]) { continue }
+        // The side is a number of the recording: one that no battle has must not become a place.
+        let side = group.key.side.to_u64()
+        if ambiguous.contains((group.key.side, group.key.column)) || (group.key.column == .Carrier && side < 2 && without_planes[side]) { continue }
         sea.ship_entry(mut out, group, ships, bars)
     }
 }

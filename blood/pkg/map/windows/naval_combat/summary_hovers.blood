@@ -124,7 +124,7 @@ priv fn Sea.screening_text(sea: Sea, battle: Battle, side: u64, rear: bool, cove
     if !rear && (own.screening.country_bonus_applied || (own.screening.capital == 0 && !battle.detail.sides[side].summary.countries.is_empty() && own.census.eligible_submarines == 0)) {
         let _ = trees.side(battle.detail, side, game.values.modifier_keys.SCREENING_WITHOUT_SCREENS, "", mut correction)?
     }
-    let bonus: Result<view content.script.modifiers.Modifiers, str> = match move (try lent(sea.part.screening[if rear { 1 } else { 0 }])) { .Ok(block) => .Ok(block), .Err(refusal) => .Err(refusal.why) }
+    let bonus: Result<view content.script.modifiers.Modifiers, str> = match sea.part.screening[if rear { 1 } else { 0 }] { .Ok(block) => .Ok(block), .Err(why) => .Err(why.clone()) }
     let definitions: Result<view map.windows.land_combat.texts.Definitions, str> = if sea.desk.definitions.gap() is .Some(why) { .Err(why) } else { .Ok(sea.desk.definitions) }
     screening_description(sea.words(), rear, own.census, own.screening, sea.defines("matching naval combat defines are unavailable")?, correction, bonus, definitions)?
 }

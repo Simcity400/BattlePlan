@@ -221,7 +221,8 @@ pub fn Seas.prefix(seas: Seas, words: map.windows.land_combat.texts.Wording, ter
         if block.values.is_empty() && !adjusts(adjuster) { continue }
         any_class = true
         let key = utf8(class, "naval ship class ${std.text.from_utf8_lossy(class)} has a non-UTF-8 name")?
-        let heading = words.checked(words.of_country(tag, key)?)?
+        // `Wording.of_country` would put the key before what cannot be drawn. The app does not here.
+        let heading = words.checked(map.base.country_localised(words.texts, tag, key)?)?
         text.push(effects_text(words, heading, block, adjuster, definitions)?)
     }
     if !common.values.is_empty() || adjusts(category.common_adjuster) { text.push(effects_text(words, words.say(if any_class { "OTHER_SHIPS" } else { "ALL_SHIPS" }, [])?, common, category.common_adjuster, definitions)?) }

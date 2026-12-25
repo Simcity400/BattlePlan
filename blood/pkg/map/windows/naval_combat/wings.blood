@@ -238,7 +238,7 @@ priv fn Sea.base_name(sea: Sea, base: u64) -> str fails { content.Refused } {
         if !sea.is_whole(.States) { fail refused("States is incomplete for the naval air-base name") }
         let state: Option<record.tables.domains.world.StateRow> = sea.row(id.to_u64())?
         let .Some(place) = state else { fail content.Refused { why: "naval air base state $id has no States row" } }
-        return sea.state_name(place, "naval air base state $id has no content definition")?
+        return sea.state_name(place, "naval air base state $id has no content definition", false)?
     }
     if own.host == 0 { return "" }
     let .Some(name) = sea.name_in_battle(own.host)? else { fail content.Refused { why: "naval air-base host ship ${own.host} has no recorded combat name" } }
@@ -258,6 +258,7 @@ priv fn Sea.name_in_battle(sea: Sea, ship: u64) -> Option<Vec<u8>> fails { conte
 /// The short names of the kinds of a plane's wings, each once.
 priv fn Sea.wing_kinds(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane) -> str fails { content.Refused } {
     if plane.wings[1].len() != plane.wing_types.len() { fail refused("plane wing handles and type indices differ in length") }
+    let units = sea.units()?
     let names: Vec<str> = []
     for at in 0..plane.wing_types.len() {
         let (handle, index) = (plane.wings[1][at], plane.wing_types[at])
@@ -267,7 +268,7 @@ priv fn Sea.wing_kinds(sea: Sea, plane: record.tables.domains.land.NavalCombatPl
         let country: Option<record.tables.domains.world.CountryRow> = if sea.desk.links.slot(selector) is .Some(slot) { sea.country_at(slot)? } else { .None }
         let .Some(own) = country else { fail content.Refused { why: "plane wing $handle country $selector has no Countries row" } }
         let tag = utf8(own.tag, "plane wing $handle country tag is not UTF-8")?
-        let .Some(kind) = sea.unit_kind(index)? else { fail content.Refused { why: "plane wing $handle subunit index $index is absent" } }
+        let .Some(kind) = unit_kind(units, index)? else { fail content.Refused { why: "plane wing $handle subunit index $index is absent" } }
         let short = map.base.wing_short_name(sea.words().texts, tag, kind)?
         if !names.contains(short) { names.push(short) }
     }

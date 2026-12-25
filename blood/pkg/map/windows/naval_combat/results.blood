@@ -251,7 +251,8 @@ priv fn ResultTeller.fill_side(teller: ResultTeller, mut out: map.windows.land_c
     for group in ship_groups(side.ships, false) { teller.surviving_ships(mut out, side.ships, group, label, mut survivors) }
     for group in left { teller.surviving_planes(mut out, side.planes, group, at, mut survivors) }
     let grid = "$root/survivors/survivors_grid"
-    let entries = in_order(survivors, teller.columns_of(grid))
+    let columns = teller.columns_of(grid)
+    let entries = in_order(move survivors, columns)
     out.values.put(grid, map.windows.land_combat.host.Widget { entry_template: .Some("naval_combat_results_${label}_survivor_entry"), entries })
     let (losses, convoys): (Vec<map.windows.land_combat.host.Entry>, Vec<map.windows.land_combat.host.Entry>) = ([], [])
     for group in ship_groups(side.ships, true) {
@@ -437,7 +438,8 @@ priv fn ResultTeller.ship_name(teller: ResultTeller, ship: record.tables.domains
 /// What kind of ship a group of lost ones is.
 priv fn ResultTeller.loss_kind(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
     if ship.subunit_index == 0 || ship.is_convoy != 0 { return teller.stored(ship.type_name, "retained ship loss type")? }
-    let .Some(kind) = teller.sea.unit_kind(ship.subunit_index.to_u32())? else { fail content.Refused { why: "result sub-unit ${ship.subunit_index} is absent from stacked content" } }
+    let units = teller.sea.units()?
+    let .Some(kind) = unit_kind(units, ship.subunit_index.to_u32())? else { fail content.Refused { why: "result sub-unit ${ship.subunit_index} is absent from stacked content" } }
     let words = teller.sea.words()
     words.checked(map.base.country_localised(words.texts, teller.tag, kind)?)?
 }

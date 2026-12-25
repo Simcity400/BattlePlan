@@ -3,10 +3,10 @@ namespace map.windows.naval_combat
 
 priv fn few_texts() -> content.texts.localisation.Localisation fails { content.Failure } {
     content.texts.localisation.Localisation.from_pairs("english", [
-        ("SHIP_AND_TYPE", "$SHIP$ ($TYPE$)"), ("NAVAL_COMBAT_SHIP_TOOLTIP", "$FLAG$ $NAME$: $STATUS$ "), ("SHIP_SUNK_BY", "sunk by $NAME$"), ("NAVAL_COMBAT_HOURS_TO_ARRIVE", "in $NUM$ hours")
-        ("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY", "$NUM$ $MOD$ "), ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER", "$NUM$/$TOT$ $MOD$ from $FROM$, $DEAD$ lost, $WINGS_STRIKING$ of $TOTAL_WINGS$")
-        ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER_EXTERNAL", "$NUM$ $MOD$ since $HOUR$"), ("NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS", "$NUM$ $TYPE$ "), ("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_ENTRY", "hit $NAVY$ ")
-        ("CARRIER_EFFICIENCY_ORG", "$VAL$"), ("CARRIER_EFFICIENCY_WEATHER", "weather $VAL$"), ("CARRIER_EFFICIENCY_NIGHT", "night $VAL$"), ("STAT_ADJUSTER_BASE", "province $VALUE$"), ("damage_dealt_by_type", "$TYPE$ ")
+        ("SHIP_AND_TYPE", r#"$SHIP$ ($TYPE$)"#), ("NAVAL_COMBAT_SHIP_TOOLTIP", r#"$FLAG$ $NAME$: $STATUS$ "#), ("SHIP_SUNK_BY", r#"sunk by $NAME$"#), ("NAVAL_COMBAT_HOURS_TO_ARRIVE", r#"in $NUM$ hours"#)
+        ("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY", r#"$NUM$ $MOD$ "#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER", r#"$NUM$/$TOT$ $MOD$ from $FROM$, $DEAD$ lost, $WINGS_STRIKING$ of $TOTAL_WINGS$"#)
+        ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER_EXTERNAL", r#"$NUM$ $MOD$ since $HOUR$"#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS", r#"$NUM$ $TYPE$ "#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_ENTRY", r#"hit $NAVY$ "#)
+        ("CARRIER_EFFICIENCY_ORG", r#"$VAL$"#), ("CARRIER_EFFICIENCY_WEATHER", r#"weather $VAL$"#), ("CARRIER_EFFICIENCY_NIGHT", r#"night $VAL$"#), ("STAT_ADJUSTER_BASE", r#"province $VALUE$"#), ("damage_dealt_by_type", r#"$TYPE$ "#)
     ])?
 }
 priv fn some_ship() -> Member {
@@ -70,7 +70,7 @@ test "planes are told by flight, with equal kills added up" {
     let header = "24/30 Bombers from HMS Ark Royal, 6 lost, 2 of 3"
     let kills = "NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS_HEADER7 EQUIPMENT_SMALL_FIGHTER 1 EQUIPMENT_NAVAL_BOMBER "
     let hit = "NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGEDhit Bismarck NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_LAST_HIT"
-    assert group_hover(words, [flight], "", 110, 50_000)? == "\n\n$header$kills$hit\nlow\n"
+    assert group_hover(words, [flight.clone()], "", 110, 50_000)? == "\n\n$header$kills$hit\nlow\n"
     let far = Flight { from_outside: true, kills: [], hits: [], organisation: "", ..flight }
     assert group_hover(words, [far], "first\n", 110, 100_000)? == "first\n\n30 Bombers since 10"
     assert wings_striking(0, 100_000) == 0 && wings_striking(5, 1) == 1 && wings_striking(5, 100_000) == 5
@@ -81,7 +81,8 @@ test "what lets planes off a carrier" {
     let words = map.windows.land_combat.texts.Wording.bare(texts)
     let sortie = Sortie { crowding: 100_000, weather: -20_000, province_night: .Some(-50_000), country_night: 10_000, darkness: 1 }
     assert sortie.weather_factor() == 80_000 && sortie.night_factor() == 60_000
-    assert Sortie { darkness: 0, ..sortie }.night_factor() == 50_000
+    let by_day = Sortie { darkness: 0, ..sortie }
+    assert by_day.night_factor() == 50_000
     assert efficiency_prefix(words, sortie, 100_000, 50_000, "x")? == ""
     let text = efficiency_prefix(words, sortie, 24_000, 50_000, "  Admiral\n")?
     let night = "night \u{11}Rx60%\u{11}!\n    province \u{11}R-50%\u{11}!\n    MODIFIER_CARRIER_NIGHT_TRAFFIC: \u{11}G10%\u{11}!\n"
@@ -174,6 +175,30 @@ test "an addition to the game that is off gives nothing" {
     assert modifier(context, 5) == .Some(100_000)
     context.sources[1].weights = [2, 1]
     assert modifier(context, 5) == .Some(0)
+}
+
+test "what screens give stands in the blocks of the files, and each gap is told" {
+    let block = content.script.modifiers.Modifiers.default()
+    // Of two values with one name the last counts.
+    for (name, value) in [("sortie_efficiency", 10_000i64), ("sub_retreat_speed", 3_000), ("sortie_efficiency", 20_000)] { block.values.push(content.script.modifiers.Modifier { key: name.clone(), name: name.clone(), text: "", value }) }
+    let screening: [Result<content.script.modifiers.Modifiers, str>; 2] = [.Ok(block), .Err("no block")]
+    let files: [Option<(str, str)>; 2] = [.None, .Some(("made.txt", "line 3"))]
+    let notes: Vec<str> = []
+    assert sortie_values(screening, files, .None, ["a note"], mut notes) == [.Some(20_000), .Some(0), .None, .None]
+    let gap = "in made.txt: line 3; carrier air positioning that needs it is unavailable."
+    assert notes == [
+        "Static modifiers content: a note; the values follow the game's reading.", "Static modifier capital_screening_bonus.sortie_efficiency $gap"
+        "Static modifier capital_screening_bonus.fighter_sortie_efficiency $gap", "Static modifiers: 2 of 4 screening sortie values refused."
+    ]
+    let key = game.values.modifier_keys.SUB_RETREAT_SPEED
+    let names = record.derive.modifiers.ModifierNames { held: .Some([if number == key { "SUB_RETREAT_SPEED" } else { "" } for number in 0..key + 1]) }
+    assert escape_value(screening[0], files[0], .None, "screening_bonus", key, names) == .Ok(3_000)
+    assert escape_value(screening[1], files[1], .None, "capital_screening_bonus", key, names) == .Err("capital_screening_bonus.sub_retreat_speed in made.txt: line 3")
+    assert escape_value(screening[0], files[0], .Some("no folder"), "screening_bonus", key, names) == .Err("no folder")
+    // A number that the program has no name for.
+    assert escape_value(screening[0], files[0], .None, "screening_bonus", key + 1, names) == .Err(NO_NAMES)
+    let whole: Vec<str> = []
+    assert sortie_values(screening, files, .Some("no folder"), ["a note"], mut whole) == [.None, .None, .None, .None] && whole.len() == 1
 }
 
 test "screens cover so many" {

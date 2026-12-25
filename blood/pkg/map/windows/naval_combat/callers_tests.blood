@@ -57,6 +57,8 @@ priv fn text_calls(words: map.windows.land_combat.texts.Wording, definitions: ma
     "$ships$planes$flag$gun$torpedo$screens$position$sky$badge$tree${dropped.len()}"
 }
 
+priv fn name_calls(desk: map.windows.land_combat.host.Desk, design: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } { VariantNames.of(desk).name(design)? }
+
 priv fn recorded_damage(own: record.tables.domains.land.NavalCombatSideDetails, enemy: record.tables.domains.land.NavalCombatSideDetails) -> Dealt { Dealt.of_sides(own, enemy, { token => .Ok("kind $token") }) }
 
 priv fn entry_calls<P: map.gui.files.Pictures>(mut instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, holder: map.gui.files.Holder, mut walk: map.gui.files.Walk) -> u64 fails { map.gui.files.Refusals } {

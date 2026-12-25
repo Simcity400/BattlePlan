@@ -124,7 +124,8 @@ fn Sea.decks(sea: Sea, bases: [u64]) -> Option<Decks> {
         if base == 0 { return .None }
         let sum = 0i32
         for wing in own.wings {
-            let count = (try planes.optional(planes.find(wing)?)).ok()?
+            let place = planes.find(wing)?
+            let count = (try planes.optional(place)).ok()?
             sum = sum.wrapping_add((count ?? 0).to_i32())
         }
         counts.insert(base, sum)

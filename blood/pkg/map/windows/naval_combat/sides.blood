@@ -89,11 +89,8 @@ pub fn weapon_description(words: map.windows.land_combat.texts.Wording, dealt: D
     }
     if !(weapon is .LightGuns | .HeavyGuns) { return text }
     let .Some(own) = defines else { fail refused(NO_PIERCING) }
-    let piercing: view content.tables.naval_combat_defines.Piercing = match own.piercing {
-        .Ok(numbers) => numbers
-        .Err(why) => fail content.Refused { why: "$NO_PIERCING: $why" }
-    }
-    with_piercing(words, text, piercing)?
+    if own.piercing is .Err(why) { fail content.Refused { why: "$NO_PIERCING: $why" } }
+    with_piercing(words, text, lent(own.piercing)?)?
 }
 priv const NO_PIERCING: str = "the matching NNavy piercing defines are unavailable"
 /// Adds how much damage a shell does by how well it goes through armour.

@@ -104,7 +104,7 @@ priv fn condition(value: i64, most: i64) -> i64 fails { content.Refused } {
 priv fn Sea.evacuated_to(sea: Sea, id: u32) -> str fails { content.Refused } {
     let row: Option<record.tables.domains.world.StateRow> = sea.row(id.to_u64())?
     let .Some(state) = row else { fail content.Refused { why: "evacuation state $id has no States row" } }
-    let name = sea.state_name(state, "evacuation state $id has no content definition")?
+    let name = sea.state_name(state, "evacuation state $id has no content definition", true)?
     let .Some(owner) = sea.slot(state.owner)? else { fail content.Refused { why: "evacuation state $id has null country owner" } }
     let country = CountryNames.of(sea).name(owner, "")?
     sea.words().say("CARRUER_PLANES_EVAC_STATUS_STATE", [("STATE", .Text(sea.words().checked(name)?)), ("COUNTRY", .Text(sea.words().checked(country)?))])?
