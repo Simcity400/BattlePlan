@@ -97,7 +97,7 @@ fn places_in(holders: facts.kit.TableAt) -> Vec<FoundPlace> {
 }
 
 /// For both datasets, and for the sweep.
-const MONTH_READS: [facts.kit.Field; 8] = [DESIGN_FLAGS, TOTAL_SPENT, TOTAL_REASON, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON, REPAIR_RATE]
+const MONTH_READS: [facts.kit.Field; 9] = [DESIGN_FLAGS, TOTAL_SPENT, TOTAL_REASON, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON, REPAIR_RATE, REPAIR_SPLIT]
 pub fn months_reads() -> Vec<facts.kit.Field> {
     let fields = with_holders(MONTH_READS)
     fields.push(facts.kit.CAMPAIGN_START)
