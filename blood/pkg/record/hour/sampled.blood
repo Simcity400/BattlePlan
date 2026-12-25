@@ -60,7 +60,7 @@ pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.f
     let wide = table.columns.len() > 1
     let marks = ReadMarks { tables: [] }
     for block in table.log_blocks {
-        let rows = on.container.log_rows(table, block, mut unpacker)?
+        let rows = on.container.log_rows(table, block, mut unpacker) catch { why => fail if why.is_damage() { record.file.damaged("$READS, the log block of hours ${block.first} to ${block.last}:", why.text()) } else { why.clone() } }
         for at in 0..rows.born.len() {
             if rows.keys[at].high != 0 || rows.keys[at].low > std.u16.MAX.to_u64() { fail marks_refused("name a table out of range") }
             let (read, whole) = (flag_of(rows, 0, at)?, wide && flag_of(rows, 1, at)?)
