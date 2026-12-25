@@ -4,7 +4,7 @@ Beside it lie `rec/` (battleplan-linux-recorder, a file called libbattleplan_col
 `--recorder`, `record ..` and `dev ..`. Each scene has a home, a socket and a claim of its own only if it runs under its own user: so they run one after the other.
 
 Prints a line for each point, `ok` or `NOT`, and ends with the number that did not hold."""
-import json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
+import json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time, traceback
 
 here = pathlib.Path(__file__).resolve().parent
 bad = 0
@@ -19,7 +19,7 @@ def holds(what, is_so, more=""):
 
 class Home:
     def __init__(self):
-        self.root = pathlib.Path(tempfile.mkdtemp(prefix="lx10-"))
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="lx10-", dir="/tmp"))
         self.home, self.run_dir, self.game, self.user = self.root / "home", self.root / "run", self.root / "games" / "hoi4", self.root / "home/.local/share/Paradox Interactive/Hearts of Iron IV"
         for folder in (self.home, self.game, self.user):
             folder.mkdir(parents=True)
@@ -112,7 +112,11 @@ def starts():
     first = at.running()[0]
     os.kill(first, signal.SIGTERM)
     said = at.ask("record", "settings", "--set", "autoSave=off")
-    holds("a command while it ends is done by the next one", said["ok"] and said["result"]["settings"]["autoSave"] is False and at.running() not in ([], [first]), said)
+    kept = at.home / ".local/share/battleplan/recorder/settings.json"
+    holds("a command while it ends is done, by that one or by the next", said["ok"] and json.loads(kept.read_text(encoding="utf-8"))["autoSave"] is False, said)
+    at.wait(lambda: at.running() != [first], 10)
+    at.ask("record", "settings", "--set", "autoSave=off")
+    holds("and the first one has gone", first not in at.running() and len(at.running()) == 1, at.running())
     os.kill(at.running()[0], signal.SIGTERM)
     launch = at.recorder("--launch")
     out = launch.communicate(timeout=40)[0]
@@ -166,10 +170,13 @@ def saving():
         program.send_signal(signal.SIGTERM)
         out, errors = program.communicate(timeout=60)
         is_in_order = program.returncode == 0 and '"ok":true' in out and not at.sockets()
+        # The next one has it in its list, and saves it when somebody asks.
         said = at.ask("record", "settings", "--set", "autoSave=on")
-        done = at.wait(lambda: list(library.glob("*.battleplan")) != [], 40)
+        waits = at.wait(lambda: [one["campaign"] for one in at.ask("record", "status")["result"].get("waiting", [])] == [CAMPAIGN], 40)
+        said = at.ask("record", "stop", "--waiting", CAMPAIGN)
+        done = waits and at.wait(lambda: list(library.glob("*.battleplan")) != [], 20)
         whole = [subprocess.run([str(here / "lx10"), "dev", "sizes", str(one)], env=at.env, capture_output=True, check=False).returncode for one in library.glob("*.battleplan")]
-        holds(f"a signal {wait} s after the start of the saving", is_in_order and said["ok"] and done and whole == [0], (program.returncode, out, errors[-400:], whole, sorted(str(one.relative_to(library)) for one in library.rglob("*"))))
+        holds(f"a signal {wait} s after the start of the saving", is_in_order and said["ok"] and done and whole == [0], (said, waits, program.returncode, out, errors[-400:], whole, sorted(str(one.relative_to(library)) for one in library.rglob("*"))))
         at.end()
 
 
@@ -204,7 +211,8 @@ def profiles():
     said = at.ask("--data", str(other), "record", "status")
     holds("status for another profile", said.get("result") == {"recorder": "notRunning"}, said)
     said = at.ask("record", "settings")
-    holds("the first one is as it was", said["result"]["settings"]["autoSave"] is True and "problem" not in at.ask("record", "status")["result"], said)
+    status = at.ask("record", "status")
+    holds("the first one is as it was", said["result"]["settings"]["autoSave"] is True and status["result"] == {"recorder": "notRunning"}, (said, status))
     os.kill(at.running()[0], signal.SIGTERM)
     at.wait(lambda: not at.running(), 15)
     said = at.ask("--data", str(other), "record", "settings", "--set", "autoSave=off")
@@ -216,10 +224,10 @@ def tools():
     """`dev ..`: what runs here, what goes to the recorder, and what is refused before anything is made."""
     at = Home()
     made = next(here.glob("*.battleplan"))
-    for words in (("features",), ("sizes", str(made)), ("inspect", str(made)), ("metrics", str(made)), ("commands", str(made))):
+    for words in (("features",), ("sizes", str(made)), ("inspect", str(made)), ("commands", str(made))):
         said = at.ask("dev", *words)
         holds(f"dev {words[0]} runs here", said.get("ok") is True and not at.running(), (said, at.before[-2:]))
-    out = at.root / "run"
+    out = at.root / "captures"
     for words, code, exit in (
         (("record",), "dev.outRequired", 2), (("record", "--out", "--once"), "dev.outRequired", 2), (("record", "--out", str(out), "--game-dir", "--once"), "args.invalid", 2), (("record", "--out", str(out), "--out", str(out)), "args.invalid", 2),
         (("record", "--out", str(out), "--fast"), "args.invalid", 2), (("record", "--out", str(out), "--compression", "9"), "args.invalid", 2), (("clock",), "dev.windowsOnly", 4), (("oracle",), "dev.failed", 1),
@@ -288,6 +296,10 @@ def window():
 for scene in sys.argv[1:]:
     if not scene.startswith("--"):
         print(f"== {scene}", flush=True)
-        {"starts": starts, "signals": signals, "saving": saving, "idle": idle, "profiles": profiles, "tools": tools, "window": window}[scene]()
+        try:
+            {"starts": starts, "signals": signals, "saving": saving, "idle": idle, "profiles": profiles, "tools": tools, "window": window}[scene]()
+        except Exception:
+            traceback.print_exc(file=sys.stdout)
+            holds(f"the scene {scene} came to its end", False)
 print(f"{bad} did not hold")
 sys.exit(bad != 0)

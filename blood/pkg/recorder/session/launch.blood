@@ -181,6 +181,7 @@ priv fn check_build(folder: str) needs { Looking } fails { Unlaunched } {
     if !publish.games.is_native_game(folder) { fail .Refused { why: "No native hoi4 executable in $folder" } }
     let program = path_in(folder, "hoi4")
     let file = std.sys.Fs.read(program) catch { refused => fail .Refused { why: "$program: ${words_for(program, refused)}" } }
+    if !exe.elf.is_elf(file) { fail .Withheld { why: "$program is not a native Linux ELF executable" } }
     let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, 0) catch { withheld => fail .Withheld { why: "$withheld" } }
     check_places(located) catch { refused => fail .Withheld { why: refused.why.clone() } }
 }
