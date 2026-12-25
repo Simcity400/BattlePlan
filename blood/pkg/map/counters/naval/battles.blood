@@ -373,10 +373,10 @@ priv fn SeaBattles.read_bar(mut out: SeaBattles, hour: map.hour.Hour, engagement
 
 /// The ships of all battles in the order of their rows. `census` is what the choice of the picture looks at, `ranks` the place of each in its
 /// group: side by side.
-priv struct Members { census: Vec<record.derive.engaged.CensusMember>, ranks: Vec<u32> }
+struct Members { census: Vec<record.derive.engaged.CensusMember>, ranks: Vec<u32> }
 
 /// None when not all were recorded.
-priv fn Members.read(hour: map.hour.Hour, mut rows: Vec<u32>) -> Members fails { map.hour.Withheld } {
+fn Members.read(hour: map.hour.Hour, mut rows: Vec<u32>) -> Members fails { map.hour.Withheld } {
     let members = Members { census: [], ranks: [] }
     let .Some(table) = complete(hour, .NavalCombatShips)? else { return members }
     let (ships, sources, groups, places) = (table.numbers(FIGHTER_SHIP)?, table.numbers(FIGHTER_SOURCE)?, table.numbers(FIGHTER_GROUP)?, table.numbers(FIGHTER_PLACE)?)
