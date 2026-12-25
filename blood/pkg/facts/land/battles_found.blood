@@ -398,7 +398,8 @@ impl facts.sweep.Sweep for BattleSweep {
 
 priv fn BattleSweep.side(mut sweep: BattleSweep, slots: SideSlots) -> BattleSide {
     let text: u32 = if slots.slots.is_empty() { 0 } else { sweep.texts.keep_text(std.text.join(["$slot" for slot in slots.slots], ",")) }
-    BattleSide { slots: text, partly: slots.partly, men: .None, men_so_far: true, work: .None, divisions: 0, counted: COUNT_UNREAD }
+    // Where nobody is known it says nothing that somebody is missing, so it is no change either.
+    BattleSide { slots: text, partly: slots.partly && text != 0, men: .None, men_so_far: true, work: .None, divisions: 0, counted: COUNT_UNREAD }
 }
 /// A side that is not read keeps those who were read before.
 fn BattleSide.after(side: BattleSide, before: BattleSide) -> BattleSide { if side.slots == 0 && before.slots != 0 { BattleSide { slots: before.slots, partly: before.partly, ..side } } else { side } }
@@ -411,7 +412,7 @@ priv fn BattleSweep.follow_log(mut sweep: BattleSweep, past: facts.sweep.Past) {
     for key in now.results_gone { if sweep.results.get_cloned(key) is .Some(row) { sweep.found.battles[row.to_u64()].there_until = past.hour - 1; let _ = sweep.results.remove(key) } }
 
     let places = [facts.kit.PROVINCES, facts.kit.PROVINCE_NAMES, facts.kit.STATES, facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS].any({ table => past.moved(table) || past.moves(table).stood })
-    let all = anew || past.moved(facts.kit.COUNTRY_LINKS) || past.moved(facts.kit.VARIANT_STATS)
+    let all = anew || [facts.kit.COUNTRY_LINKS, facts.kit.VARIANT_STATS].any({ table => past.moved(table) || past.moves(table).stood })
     let touched: Set<u64> = Set.new()
     for table in [facts.kit.LAND_BATTLES, facts.kit.LAND_COMBATS, facts.kit.LAND_COMBAT_SIDES, facts.kit.LAND_COMBAT_PROGRESS] {
         if past.moves(table).stood { all = true }

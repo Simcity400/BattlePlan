@@ -431,14 +431,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
         .Decisions => decisions_descriptor()
         .EventChoices => event_choices_descriptor()
         .PowerSpending { currency } => power_spending_descriptor(currency)
-        .EquipmentLossesMonths { ledger, stack } => {
-            let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
-            Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
-                Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
-                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "name", kind: .Text }
-                Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
-            ] }
-        }
+        .EquipmentLossesMonths { ledger, stack } => equipment_losses_descriptor(ledger, stack)
         .Leaders { force } => leaders_descriptor(force)
         .DecoratedDivisions => decorated_descriptor()
         .Templates { count } => templates_descriptor(count)
@@ -544,6 +537,7 @@ pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.
             if own.columns[column].key == "defense" { facts.intelligence.agency_defense_label() } else { own.columns[column].label.clone() }
         }
         .AirMissions | .AirStatistics => air_world_column_label(dataset, column) ?? dataset.descriptor().columns[column].label.clone()
+        .Leaders { force } => leaders_column_label(force, column)
         _ => dataset.descriptor().columns[column].label.clone()
     }
 }

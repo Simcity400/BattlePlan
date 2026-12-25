@@ -69,6 +69,29 @@ test "a division that is destroyed keeps its last figures, and why it is gone, o
     }
 }
 
+test "a division that stood on the map when a run was left and is not there in the next one is told as gone, over any number of loads" {
+    let before = divisions_in([DivisionScene { hour: 1000, killed: 300_000 }])
+    let after = divisions_in([DivisionScene { hour: 1010, there: false }])
+    assert before.last.is_empty() && after.last.is_empty()
+    let found = [run_seen(0, before), run_seen(1, after), run_seen(2, after)]
+    let later = standing_when(DivisionScene { hour: 1010, there: false })
+    let missed = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 1000, first: 1010, handed: 1000 }), from: 1010, ..leaving(1000, false) }
+    let entry = DivisionEntry.first().handed_on(standing_when(DivisionScene { hour: 1000, killed: 300_000 }), missed, before)
+    let next = entry.handed_on(later, facts.kit.Handover { at: record.file.RunHour { run: 1, hour: 1010 }, ..leaving(1010, true) }, after)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for run in 1..3u32 {
+            let when = record.file.RunHour { run, hour: 1010 }
+            let desk = facts.shared.Desk.of(later, SEEN_DESK, when)
+            let told = division_choices(later, desk, when, found, after, if run == 1 { entry } else { next }, .All)
+            assert told.keys == [division_row(TANKS)] && known_figure(told, SEEN_SERVING, 0) == .Some(0) && known_figure(told, SEEN_LAST, 0) == .Some(1000) && known_figure(told, SEEN_KILLS, 0) == .Some(3)
+            assert division_choice_slot(told, 0) == .Some(5)
+            let names = division_choices_names(later, desk, found, told, [0u32])
+            assert names.texts[3][0] is .Some(.Absent { reason, .. }) && reason.text() == GONE_FOR_NO_REASON
+            assert names.texts[2][0] is .Some(.Known(template)) && template.text() == "Panzer"
+        }
+    }
+}
+
 test "a division that was only not seen for a while stands on the map again" {
     let found = divisions_in([DivisionScene { hour: 1000 }, DivisionScene { hour: 1005, holders_read: false }, DivisionScene { hour: 1010 }])
     // What was known when it went dark is kept, for the hours in which nobody can say.

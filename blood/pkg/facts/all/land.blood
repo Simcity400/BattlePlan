@@ -13,6 +13,7 @@ fn leaders_descriptor(force: facts.land.Force) -> Descriptor {
         name: "land.leaders", version: 2, choices: "force=${if force == .Army { "army" } else { "navy" }}", title: "Commanders by country", needs_content: true
         key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition, or that commands a formation (the game shows no hidden commander at the head of an army)"
         missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition and that commands no formation, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known"
+        params: [Param { name: "force", choices: ["army", "navy"], default: "army", meaning: "Whether the table holds the army's generals and field marshals or the navy's admirals" }]
         columns: [
             Column { key: "parent", label: "parent", kind: .Text, meaning: "Empty on a commander's row; on a trait row, the key of the commander holding the trait; __skill on a skill-sprite row" }
             Column { key: "name", label: "Commander", kind: .Text, meaning: "The commander's name, the trait's name, or the skill column key on a skill-sprite row, from the recording's own localisation; the key with the reason when the recording names neither" }
@@ -29,6 +30,15 @@ fn leaders_descriptor(force: facts.land.Force) -> Descriptor {
             Column { key: "trait-date", label: "Trait Date", kind: .Figure, meaning: "On a trait row, the hour the trait was gained, or the first hour it was seen held, from the recorded trait dates; empty when the recording dates it nowhere" }
             Column { key: "trait-gain", label: "Trait Gained", kind: .Figure, meaning: "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere" }
         ]
+    }
+}
+/// The descriptor names the skills of an army; two of an admiral's are called otherwise.
+fn leaders_column_label(force: facts.land.Force, column: u64) -> str {
+    let own = leaders_descriptor(force)
+    match own.columns[column].key {
+        "third" => facts.land.skill_label(3, force == .Navy)
+        "fourth" => facts.land.skill_label(4, force == .Navy)
+        _ => own.columns[column].label.clone()
     }
 }
 
@@ -79,6 +89,7 @@ fn templates_descriptor(count: facts.shared.ArmyCount) -> Descriptor {
     for own in facts.land.DESIGNER_STATS { columns.push(Column { key: own.key.clone(), label: own.label.clone(), kind: .Figure, decimals: 5, meaning: if own.key == "production-cost" { COST_MEANING.clone() } else { DESIGNER_MEANING.clone() } }) }
     Descriptor {
         name: "land.templates", version: 5, choices: "count=${if count == .Owner { "owner" } else { "host" }}", title: "Division templates", needs_content: true, columns
+        params: [Param { name: "count", choices: ["owner", "host"], default: "owner", meaning: "Whether expeditionary divisions count for the country that owns them or the one hosting them" }]
         key: "The template's recorded id; one row for every division template whose owner a slot holds"
         missing: "A reading the recording does not hold is not recorded with its reason, never zero: fielded divisions while the division counts are not complete or some division's country has no recorded link, composition, width, priority, roster order and obsolete mark while the template's composition or settings were not read, and designer stats while SubunitDesigns or the designs, rosters and DLC mask they combine with are not complete or a sub-unit's stat block cannot be resolved. A template whose owner has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DivisionTemplates or CountryLinks is not complete or who holds each tag is not known"
     }
@@ -197,13 +208,31 @@ fn men_lost_totals_descriptor(split: facts.land.LossSplit) -> Descriptor {
         name: "land.losses-month-totals", version: 10, choices: "stack=${if split == .Source { "source" } else { "army-group" }}", title: "Army manpower losses of each month the recording has seen", needs_content: true
         key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month the log holds nothing for, for each slot held in it"
         missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a loss count not recorded makes its part's month not recorded with its reason; a combat log row with no recorded date makes every month of its country the log holds not recorded, and its current month is listed so; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a slot held at an hour whose log holds nothing for that hour's month has one row with an empty part for it: zero, so far while the month runs, when the log was read without a break from the month's first day, or from the campaign's first hour (Campaign.start, or NGame.START_DATE in a recording made before that was recorded or whose start the collector refused), and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason"
-        columns: [
-            Column { key: "slot", label: "Slot", kind: .Figure, meaning: "The holder's slot (the slot of world.countries' TAG#slot rows)" }
-            Column { key: "month", label: "Month", kind: .Figure, meaning: "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar" }
-            Column { key: "part", label: "Part", kind: .Text, meaning: "The stack part: ground, air or navy by source; t:<equipment type> or unclassified by equipment type; g<handle>, independent or unresolved by army group; empty on a row that only says whether the whole month is recorded" }
-            Column { key: "name", label: "Name", kind: .Text, meaning: "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry" }
-            Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" }
+        params: [Param { name: "stack", choices: ["source", "army-group"], default: "source", meaning: "Whether a month's losses are split by source (ground, air, navy) or by the army group each army belonged to at the hour the month's figure was read" }]
+        columns: loss_month_columns(Column { key: "amount", label: "Manpower Lost", kind: .Figure, unit: "Casualties", meaning: "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it); on a row with an empty part, zero for a month the log held nothing for at its last hour, or so far while the month runs, or not recorded when that cannot be vouched for" })
+    }
+}
+/// The columns of both datasets with the losses of whole months.
+priv fn loss_month_columns(amount: Column) -> Vec<Column> {
+    [
+        Column { key: "slot", label: "Slot", kind: .Figure, meaning: "The holder's slot (the slot of world.countries' TAG#slot rows)" }
+        Column { key: "month", label: "Month", kind: .Figure, meaning: "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar" }
+        Column { key: "part", label: "Part", kind: .Text, meaning: "The stack part: ground, air or navy by source; t:<equipment type> or unclassified by equipment type; g<handle>, independent or unresolved by army group; empty on a row that only says whether the whole month is recorded" }
+        Column { key: "name", label: "Name", kind: .Text, meaning: "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry" }
+        amount.clone()
+    ]
+}
+fn equipment_losses_descriptor(ledger: facts.land.Ledger, stack: facts.land.Stack) -> Descriptor {
+    let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
+    Descriptor {
+        name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", title: "Army equipment ledgers of each month the recording has seen", needs_content: true
+        key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month its armies' combat logs have held in the branch, and stack part; s<slot>/m<month>/ (an empty part) for a month with nothing in the ledger, a month the log holds nothing for, for each slot held in it, or a month that could not be read"
+        missing: "The hour is refused while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogMonths is not complete, and for the own ledgers while CombatLogEquipment, CombatLogDropped or SliceReads is not, for the enemy ledger while CombatLogEnemyEquipment is not; a month is not recorded, with its reason, while its country's equipment was not read yet, was written after the country's latest read, or its rows were not kept, or while a kept amount was not recorded; a design whose equipment type the recording does not resolve is counted as unclassified; a month keeps the figure the log held at its last hour, or at the last hour the log held it when its last hour was not read in full, after the game drops the month; a month the log holds no ledger entry of for a slot held then is zero, so far while the month runs, when the log was read without a break from the month's first day and NGame.COMBAT_LOG_MAX_MONTHS keeps a month past its end, otherwise not recorded with its reason, and not recorded once the month ends with its last hour unread; months before the branch began, and months the log held only in a gap, are not listed; the game writes only a combat a player's country fights in into the combat logs, so a slot that is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's at an hour the month was read, or at an hour Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, has its empty month not recorded and its figures at least what the log held, with that reason"
+        params: [
+            Param { name: "ledger", choices: ["combat", "attrition", "recovered", "enemy"], default: "combat", meaning: "The combat log ledger: equipment lost in combat, lost to attrition (its three channels added), recovered, or the enemy's equipment losses the armies dealt" }
+            Param { name: "stack", choices: ["type", "army-group"], default: "type", meaning: "Whether a month's equipment is split by equipment type or by the army group each army belonged to at the hour the month's figure was read" }
         ]
+        columns: loss_month_columns(Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5, meaning: "Equipment the part counts in the month in the chosen ledger across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full, at the recorded five decimals; the month in progress reads at the hour; on a row with an empty part, zero for a month the log held with nothing in the ledger or held nothing for at its last hour (so far while the month runs), or not recorded when the month could not be read" })
     }
 }
 
