@@ -305,7 +305,10 @@ priv fn invalid<T>(move answer: Result<T, content.Refused>) -> Result<T, record.
 impl record.derive.attack.AttackContext for AttackGround {
     fn terrain(of: AttackGround, province: u32) -> Result<record.derive.attack.TerrainAttack, record.Invalid> { invalid(try of.ground_of(province)) }
     fn crossing(of: AttackGround, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { invalid(try of.crossing_of(from_, to)) }
-    fn area(of: AttackGround, province: u32) -> Result<Option<u32>, record.Invalid> { if (try ways_of(of.desk.given.world)) is .Ok(ways) { .Ok(ways.areas.get_cloned(province)) } else { .Ok(.None) } }
+    fn area(of: AttackGround, province: u32) -> Result<Option<u32>, record.Invalid> {
+        let ways = ways_of(of.desk.given.world) catch { _ => return .Ok(.None) }
+        .Ok(ways.areas.get_cloned(province))
+    }
     fn land_fort(of: AttackGround, building_type: u32) -> Result<i32, record.Invalid> { invalid(try of.fort_of(building_type)) }
     fn night_factor(of: AttackGround, province: u32) -> Result<i64, record.Invalid> { invalid(try of.night_of(province)) }
     fn at_war(of: AttackGround, receiver: u32, target: u32) -> Result<bool, record.Invalid> { try of.fights(receiver, target) }

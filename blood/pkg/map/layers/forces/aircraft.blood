@@ -13,15 +13,9 @@ pub struct Aircraft {
 
 pub fn Aircraft.nothing() -> Aircraft { Aircraft { flights: map.aircraft.Flights {}, choices: map.units.Choices.new(), rooms: map.aircraft.FlightRooms.new() } }
 
-/// What `Flights.read` asks besides the models of the planes. The Rust app reads these tables whole.
-priv const FLIGHT_TABLES: [record.tables.Table; 24] = [
-    .AirWings, .WingEquipment, .AirRegionalMissions, .AirNavalPatrolCombats, .AirNavalPatrolHistories, .NavalRegionalMines, .NavalBases, .Ships, .TaskForces, .TaskForceMapMotion, .ProvinceUnitOrder, .Provinces
-    .Countries, .CountryLinks, .WarRelations, .AirCountryRelations, .VolunteerHosts, .SimulationFeatures, .VariantDefinitions, .LocalPlayer, .AirReferenceWitnesses, .AirBases, .CountryAppearance, .LexicalTokens
-]
-
 /// Adds the columns that `build` reads.
 fn Aircraft.wants(mut wanted: map.hour.Wanted) {
-    for table in FLIGHT_TABLES { wanted.rows(table) }
+    wanted.add_reads(map.aircraft.FLIGHT_READS)
     wanted.add_reads(map.units.PLANE_CHOICE_READS)
 }
 
@@ -42,7 +36,7 @@ pub fn Aircraft.build(mut out: Aircraft, given: map.layers.run.LayerGiven) needs
     // Without the figures of units a wing still flies as far as its model needs none of their rules.
     let read = try given.world.figures()
     let figures: Option<view map.units.Figures> = if read is .Ok(own) { .Some(own) } else { .None }
-    out.flights.read(given.hour, viewer, aircraft, figures, basis, { province, kind => basis.stacks.at(province, kind) }, { province => map.layers.infrastructure.impact_place(basis, province) }, mut out.choices, { _, items => given.holds(items) }, mut out.rooms)?
+    out.flights.read(given.hour, viewer, aircraft, figures, given.world, { province, kind => basis.stacks.at(province, kind) }, { province => map.layers.infrastructure.impact_place(basis, province) }, mut out.choices, { _, items => given.holds(items) }, mut out.rooms)?
 }
 
 priv fn has_no_wing(hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {

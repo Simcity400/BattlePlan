@@ -30,12 +30,20 @@ fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails {
     let terms = desk.terms()?
     told(try map.base.sight.arrival(terms, timing_of(desk.given.world)?, lent(desk.cards.units)?, division, ours))?
 }
+/// The same where a timing without them is only not told.
+priv fn Desk.known_terms(desk: Desk) -> Option<record.derive.movement.HourTerms> from { desk } {
+    let read = desk.terms() catch { _ => return .None }
+    .Some(read)
+}
+priv fn known_timing(world: map.world.World) -> Option<map.base.sight.MovementContent> from { world } {
+    let read = timing_of(world) catch { _ => return .None }
+    .Some(read)
+}
 /// The timing of each of some divisions. A division without a way costs nothing.
 fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
     let unknown = Timing { next: .None, kind: .None }
     let out: Vec<Timing> = []
-    let terms = try desk.terms()
-    let ways = try timing_of(desk.given.world)
+    let (terms, ways) = (desk.known_terms(), known_timing(desk.given.world))
     for division in divisions {
         let found = try desk.maybe<record.tables.domains.land.DivisionMovementRow>(division)
         let stands = try desk.maybe<record.tables.domains.land.DivisionRow>(division)
@@ -43,10 +51,10 @@ fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
             out.push(unknown)
             continue
         }
-        let own: Option<view content.map.movement.MovementMap> = if ways is .Ok(content_) { .Some(content_.map) } else { .None }
+        let own: Option<view content.map.movement.MovementMap> = if ways is .Some(content_) { .Some(content_.map) } else { .None }
         let place = map.reads.routes.UnitRoute.division(movement).place(row.province, own, { id => desk.has_stack_place(id) })
         let next: Option<i64> = .None
-        if good_in(terms) is .Some(hour) && ways is .Ok(content_) && good_in(desk.cards.units) is .Some(units) {
+        if terms is .Some(hour) && ways is .Some(content_) && good_in(desk.cards.units) is .Some(units) {
             if (try map.base.sight.arrival_hours(hour, content_, units, division)) is .Ok((soon, _)) { next = .Some(soon) }
         }
         out.push(Timing { next, kind: if place.is_resolved { .Some(place.kind) } else { .None } })

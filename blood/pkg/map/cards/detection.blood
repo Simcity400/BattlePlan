@@ -249,7 +249,8 @@ fn pool_place(given: RowsGiven, registry: record.derive.air.AirRegistry, base: u
 fn first_site(given: RowsGiven, state: u32, kind: i32) -> Option<u32> fails { content.Refused } {
     if kind < 0 || kind.to_u64() >= map.base.SITE_KINDS.len() { return .None }
     let still = given.world.counters() catch { map.hour.Withheld { why } => fail refused(why) }
-    let .Some(found) = still.sites.first_province(state, map.base.SITE_KINDS[kind.to_u64()]) else { return .None }
+    let wanted = map.base.SITE_KINDS[kind.to_u64()]
+    let .Some(found) = still.sites.first_province(state, wanted) else { return .None }
     .Some(present(found, map.base.SITE_UNDECIDED)?)
 }
 

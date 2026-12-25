@@ -224,7 +224,7 @@ priv fn Desk.source_lines(desk: Desk, id: u64, key: u32, depth: i32) -> str fail
     let tree = told(try map.base.sight.panel_tree(desk.frame(), 0, identity, key))?
     let row = desk.definition_of(key, "attrition modifier $key definition unavailable")?
     let nodes = [game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: node.name.clone() } for node in tree]
-    script.texts.breakdown<content.Refused>(nodes, depth, "", "", { node => desk.source_line(row, node)? }) catch {
+    script.texts.breakdown(nodes, depth, "", "", { node => desk.source_line(row, node)? }) catch {
         record.Invalid { why } => fail refused(why)
         content.Refused { why } => fail refused(why)
     }

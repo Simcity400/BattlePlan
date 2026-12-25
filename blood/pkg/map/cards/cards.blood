@@ -55,6 +55,10 @@ pub struct Cards {
 }
 priv fn worded<T>(move read: Result<T, content.Failure>) -> Result<T, str> { read.map_err({ move failure => failure.why }) }
 
+priv fn ranges_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.weather.TemperatureRanges needs { content.Reading } fails { content.Failure } {
+    content.weather.temperature_ranges(layers, { inner, wanted => content.politics.static_modifiers.read_identifiers(inner, names, wanted)? })?
+}
+
 pub fn Cards.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Cards.read(given.basis, mut notes) }
 fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { content.Reading } {
     let (layers, defines, names) = (basis.layers(), basis.rules, basis.names.names)
@@ -71,7 +75,7 @@ fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { cont
     let unread = unread_of(units)
     if unread is .None { unread = unread_of(count_limits) }
     if unread is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") } else if good_in(units) is .Some(own) { for note in own.warnings() { notes.push(note.clone()) } }
-    let ranges = worded(try content.weather.temperature_ranges(layers, { inner, wanted => content.politics.static_modifiers.read_identifiers(inner, names, wanted)? }))
+    let ranges = worded(try ranges_of(layers, names))
     if good_in(ranges) is .Some(own) { for note in own.notes { notes.push(note.clone()) } }
     let resources = worded(try resource_content(layers, defines, mut notes))
     if resources is .Err(why) { notes.push("The resources map mode's province hover is not built: $why.") }

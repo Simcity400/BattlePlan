@@ -52,7 +52,7 @@ fn supply_share(numerator: i64, denominator: i64) -> i64 fails { content.Refused
 priv const PLACES_TOLD: u64 = 6
 priv const LEAST_TOLD: i64 = 5_000
 
-priv fn Desk.consumer(desk: Desk, label: str, value: i64, blanks: str) -> str fails { content.Refused } { "$blanks${desk.say("CONSUMER_SUPPLY_TOOLTIP", [("LABEL", .Text(label)), ("VAL", .Fixed5(round_two(value)))])?}\n" }
+priv fn Desk.consumer(desk: Desk, label: str, value: i64, blanks: str) -> str fails { content.Refused } { "$blanks${desk.say("CONSUMER_SUPPLY_TOOLTIP", [("LABEL", .Text(label.clone())), ("VAL", .Fixed5(round_two(value)))])?}\n" }
 priv fn Desk.consumer_of(desk: Desk, key: str, value: i64) -> str fails { content.Refused } { desk.consumer(desk.say(key, [])?, value, "  ")? }
 
 /// Everything of the supply of some units, below what the card has already.

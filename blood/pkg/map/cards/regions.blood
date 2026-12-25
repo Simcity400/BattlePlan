@@ -238,7 +238,7 @@ fn building_text(given: RowsGiven, viewer: u32, area: u32, row: record.tables.do
     for at in 0..3u64 {
         if modifiers[at] <= 0 { continue }
         let (count, key, name) = lines[at]
-        let told_line = say(given.texts(), key, [("PERCENT", .Fixed5(modifiers[at])), ("VALUE", .Fixed5(row.base_target.wrapping_mul(modifiers[at]) / ONE)), (name, .Int32(count))])?
+        let told_line = say(given.texts(), key, [("PERCENT", .Fixed5(modifiers[at])), ("VALUE", .Fixed5(row.base_target.wrapping_mul(modifiers[at]) / ONE)), (name.to_owned(), .Int32(count))])?
         text = map.base.with_newlines("$text$told_line", 1)
     }
     text

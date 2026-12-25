@@ -13,8 +13,9 @@ fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope
 
 /// What a country calls a field of research; 0: no country's word counts. Nothing: the game has no such field.
 fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
-    let .Some(name) = telling.project_catalog()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
-    let key = name.to_owned()
+    let .Some(found) = telling.project_catalog()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
+    let name = found.to_owned()
+    let key = name.clone()
     if country.to_i32() > 0 {
         let slot = telling.linked_slot(mut w, country, "scientist country")?
         key = telling.tagged_key(mut w, slot, name)?

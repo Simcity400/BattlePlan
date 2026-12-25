@@ -282,7 +282,7 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
         }
         own.advance(before, now, speeds)
         if !own.waiting.is_empty() { is_moving = true }
-        for text in own.rising { if speeds[text.style.place()] > 0.0f32 { is_moving = true } }
+        if own.rising.any({ text => speeds[text.style.place()] > 0.0f32 }) { is_moving = true }
     }
     texts.is_moving = is_moving
     texts.provinces.retain { own => !own.waiting.is_empty() || !own.rising.is_empty() }

@@ -107,29 +107,28 @@ priv const WHITE: wgpu.Color = wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 priv const FULL_LIGHT: wgpu.Color = wgpu.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
 
 priv fn Drawing.shadows(drawing: Drawing, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
-    let (targets, key, parts): (view Targets, GroundKey, view map.world.Parts) = (drawing.targets, drawing.key.ground, drawing.world.parts)
-    let passes: view PassSet = drawing.passes
+    let key = drawing.key.ground
     if key.lights_up {
-        let lit = encoder.render("shadow buffer (clear value)", [wgpu.ColorAttachment { view: targets.picture(.Unshadowed).view_, load: .Clear, clear: FULL_LIGHT }], .None)
+        let lit = encoder.render("shadow buffer (clear value)", [wgpu.ColorAttachment { view: drawing.targets.picture(.Unshadowed).view_, load: .Clear, clear: FULL_LIGHT }], .None)
         lit.end()
     }
     if key.cast is .Draw | .Clear {
-        let depth: Option<wgpu.DepthAttachment> = if targets.has(.LightDepth) { .Some(wgpu.DepthAttachment { view: targets.picture(.LightDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }) } else { .None }
-        let pass = encoder.render("shadow depth map", [wgpu.ColorAttachment { view: targets.picture(.Light).view_, load: .Clear, clear: WHITE }], depth)
+        let depth: Option<wgpu.DepthAttachment> = if drawing.targets.has(.LightDepth) { .Some(wgpu.DepthAttachment { view: drawing.targets.picture(.LightDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }) } else { .None }
+        let pass = encoder.render("shadow depth map", [wgpu.ColorAttachment { view: drawing.targets.picture(.Light).view_, load: .Clear, clear: WHITE }], depth)
         if key.cast == .Draw {
             drawing.figures.models.draw(drawing.figures.cast_list, drawing.arts(), drawing.constants, mut pass)
-            if key.trees { passes.trees[0].draw_casting(parts.trees[0], mut pass) }
-            for ribbons in passes.bands { for copy in 0u32..key.copies { ribbons.draw(.Shadow, copy, drawing.constants, mut pass) } }
+            if key.trees { drawing.passes.trees[0].draw_casting(drawing.world.parts.trees[0], mut pass) }
+            for ribbons in drawing.passes.bands { for copy in 0u32..key.copies { ribbons.draw(.Shadow, copy, drawing.constants, mut pass) } }
         }
         pass.end()
     }
     if !key.receives { return }
-    let depth = wgpu.DepthAttachment { view: targets.picture(.ShadowDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }) }
-    let pass = encoder.render("shadow buffer", [wgpu.ColorAttachment { view: targets.picture(.Shadow).view_, load: .Clear, clear: FULL_LIGHT }], .Some(depth))
-    if key.trees { passes.trees[0].draw_shadowed(parts.trees[0], drawing.constants, mut pass) }
-    if drawing.has_ground() { passes.ground[0].draw_shadowed(parts.ground[0], drawing.constants, mut pass) }
+    let depth = wgpu.DepthAttachment { view: drawing.targets.picture(.ShadowDepth).view_, depth: .Some(wgpu.DepthOps { load: .Clear }) }
+    let pass = encoder.render("shadow buffer", [wgpu.ColorAttachment { view: drawing.targets.picture(.Shadow).view_, load: .Clear, clear: FULL_LIGHT }], .Some(depth))
+    if key.trees { drawing.passes.trees[0].draw_shadowed(drawing.world.parts.trees[0], drawing.constants, mut pass) }
+    if drawing.has_ground() { drawing.passes.ground[0].draw_shadowed(drawing.world.parts.ground[0], drawing.constants, mut pass) }
     pass.end()
-    if key.blurs && !passes.finish.is_empty() && !parts.finish.is_empty() { passes.finish[0].blur_shadows(parts.finish[0], targets, mut encoder) }
+    if key.blurs && !drawing.passes.finish.is_empty() && !drawing.world.parts.finish.is_empty() { drawing.passes.finish[0].blur_shadows(drawing.world.parts.finish[0], drawing.targets, mut encoder) }
 }
 
 priv fn Drawing.has_ground(drawing: Drawing) -> bool { !drawing.world.parts.ground.is_empty() && !drawing.passes.ground.is_empty() }
@@ -165,26 +164,25 @@ priv fn Drawing.ground(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu
 
 /// Everything behind the ground.
 priv fn Drawing.over(drawing: Drawing, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
-    let (key, parts, passes): (OverKey, view map.world.Parts, view PassSet) = (drawing.key.over, drawing.world.parts, drawing.passes)
-    let (constants, figures): (view map.base.Constants, view FiguresShown) = (drawing.constants, drawing.figures)
+    let key = drawing.key.over
     drawing.ribbons(.Main, .Main, mut pass)
-    for kind in 0..3 { if key.signs[kind] { passes.signs[kind][0].draw(constants, mut pass) } }
+    for kind in 0..3 { if key.signs[kind] { drawing.passes.signs[kind][0].draw(drawing.constants, mut pass) } }
     let arts = drawing.arts()
     for camera in 0u32..key.cameras {
-        if key.arrows { passes.moving[0].draw(camera, constants, mut pass) }
-        figures.models.draw(figures.solid_lists[camera.to_u64()], arts, constants, mut pass)
+        if key.arrows { drawing.passes.moving[0].draw(camera, drawing.constants, mut pass) }
+        drawing.figures.models.draw(drawing.figures.solid_lists[camera.to_u64()], arts, drawing.constants, mut pass)
     }
-    if key.person { figures.models.draw(figures.person.solid_list, arts, constants, mut pass) }
+    if key.person { drawing.figures.models.draw(drawing.figures.person.solid_list, arts, drawing.constants, mut pass) }
     for camera in 0u32..key.cameras {
-        figures.models.draw(figures.clear_lists[camera.to_u64()], arts, constants, mut pass)
-        if key.texts { let _ = passes.texts[0].draw(camera, constants, mut pass) }
-        if key.smoke { passes.weather[0].draw_particles(parts.weather[0], constants, camera, mut pass) }
+        drawing.figures.models.draw(drawing.figures.clear_lists[camera.to_u64()], arts, drawing.constants, mut pass)
+        if key.texts { let _ = drawing.passes.texts[0].draw(camera, drawing.constants, mut pass) }
+        if key.smoke { drawing.passes.weather[0].draw_particles(drawing.world.parts.weather[0], drawing.constants, camera, mut pass) }
     }
-    if key.person { figures.models.draw(figures.person.clear_list, arts, constants, mut pass) }
+    if key.person { drawing.figures.models.draw(drawing.figures.person.clear_list, arts, drawing.constants, mut pass) }
     drawing.ribbons(.Seethrough, .Seethrough, mut pass)
     drawing.ribbons(.Late, .Late, mut pass)
-    if key.names { passes.names[0].draw(constants, mut pass) }
-    if key.sky && drawing.has_ground() { passes.ground[0].draw_sky(parts.ground[0], constants, mut pass) }
+    if key.names { drawing.passes.names[0].draw(drawing.constants, mut pass) }
+    if key.sky && drawing.has_ground() { drawing.passes.ground[0].draw_sky(drawing.world.parts.ground[0], drawing.constants, mut pass) }
 }
 
 /// The ribbons of a turn with the words beside them.

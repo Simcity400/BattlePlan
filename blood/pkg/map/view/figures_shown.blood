@@ -237,18 +237,17 @@ fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot
 
 /// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
 fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
-    let parts: view map.world.Parts = world.parts
     own.take_units(world, slot, step, raids, mut taken)
     let trains = taken.is_new(slot, .Trains)
     if step.is_due(trains) { own.trains.take(if slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }, step.goes_on) }
     let buildings = taken.is_new(slot, .Buildings)
     if step.is_due(buildings) {
         if slot.out(.Buildings) is .Some(out) {
-            if !parts.buildings.is_empty() { own.buildings.take(parts.buildings[0], out.buildings[0].hour, step.goes_on) }
-            if !parts.sprawl.is_empty() { own.sprawl.take(parts.sprawl[0], .Some(out.buildings[0].hour), step.goes_on) }
+            if !world.parts.buildings.is_empty() { own.buildings.take(world.parts.buildings[0], out.buildings[0].hour, step.goes_on) }
+            if !world.parts.sprawl.is_empty() { own.sprawl.take(world.parts.sprawl[0], .Some(out.buildings[0].hour), step.goes_on) }
         } else {
             own.buildings.withdraw()
-            if !parts.sprawl.is_empty() { own.sprawl.take(parts.sprawl[0], .None, step.goes_on) }
+            if !world.parts.sprawl.is_empty() { own.sprawl.take(world.parts.sprawl[0], .None, step.goes_on) }
         }
     }
     let flights = taken.is_new(slot, .Aircraft)
@@ -258,11 +257,11 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
         own.wanted.clear()
         hour.entities(mut own.wanted)
         // Near the ground a view asks for all planes at once, so that a drag finds them.
-        if slot.out(.Aircraft) is .Some(_) && !parts.aircraft.is_empty() { for entity in parts.aircraft[0].fleet().view_of() { own.wanted.push(entity) } }
+        if slot.out(.Aircraft) is .Some(_) && !world.parts.aircraft.is_empty() { for entity in world.parts.aircraft[0].fleet().view_of() { own.wanted.push(entity) } }
         own.miss(1)
     }
-    if parts.weather.is_empty() { return }
-    if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(parts.weather[0])) }
+    if world.parts.weather.is_empty() { return }
+    if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(world.parts.weather[0])) }
     let weather = taken.is_new(slot, .Weather)
     if step.is_due(weather) { own.weather[0].take(world.parts.weather[0], if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }, !step.goes_on) }
 }
@@ -493,19 +492,18 @@ priv const UNIT_TILE: f32 = 128.0f32
 
 priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
     let (now, times, graphics) = (turn.now, turn.times, turn.shows.graphics)
-    let parts: view map.world.Parts = turn.world.parts
-    if parts.aircraft.is_empty() { return }
+    if turn.world.parts.aircraft.is_empty() { return }
     let hour: view map.aircraft.Flights = if turn.slot.out(.Aircraft) is .Some(out) { out.aircraft[0].flights } else { own.no_flights }
     let is_on = graphics.aircraft() && turn.shows.near_objects
     if is_on {
         let _ = own.flights.crowd.recover(own.plane_stock.library, turn.world.basis().layers())
-        own.flights.advance(hour, parts.aircraft[0], own.plane_stock, now.views[0], now.size, now.places, times.ambient, graphics, turn.world.basis().heights())
+        own.flights.advance(hour, turn.world.parts.aircraft[0], own.plane_stock, now.views[0], now.size, now.places, times.ambient, graphics, turn.world.basis().heights())
     }
     own.is_on[FigureKind.Aircraft.place()] = is_on
     own.impacts.clear()
     own.flights.explosions(hour, own.plane_stock, times.ambient, mut own.impacts)
     // Each comes down once, also where nobody sees it.
-    if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !parts.table.is_empty() { own.table.strikes.explode(turn.world.parts.table[0], own.impacts, turn.times.ambient) }
+    if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !turn.world.parts.table.is_empty() { own.table.strikes.explode(turn.world.parts.table[0], own.impacts, turn.times.ambient) }
 }
 
 // ---- Smoke, rain and lamps.
@@ -513,7 +511,6 @@ priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) ne
 /// Lets the weather go on, with what hangs on figures. `lights` holds the lamps of the picture behind it.
 fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.LinesView, hears: bool) needs { sys.maths.C } {
     let (now, times, graphics) = (turn.now, turn.times, turn.shows.graphics)
-    let parts: view map.world.Parts = turn.world.parts
     own.lights.clear()
     own.finished.clear()
     own.sounds.clear()
@@ -526,12 +523,12 @@ fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.
         own.ends[at] = events.len()
     }
     if times.ambient > 0.0f32 && own.person.is_there() { own.happenings[own.person.kind().place()].gather(own.person.crowd, FIGURE_KINDS.to_u32(), false, mut events) }
-    if parts.weather.is_empty() || own.weather.is_empty() || !turn.shows.has_particles {
+    if turn.world.parts.weather.is_empty() || own.weather.is_empty() || !turn.shows.has_particles {
         own.events = events
         own.drop_smoke(lines)
         return
     }
-    own.weather[0].advance(parts.weather[0], now.camera, now.size, times.ambient, graphics.weather, events, mut own.lights, mut own.finished)
+    own.weather[0].advance(turn.world.parts.weather[0], now.camera, now.size, times.ambient, graphics.weather, events, mut own.lights, mut own.finished)
     own.events = events
     own.finish_smoke()
     if hears { own.weather[0].sounds_at(turn.world.parts.weather[0], turn.now.camera, turn.times.ambient, mut own.sounds) }

@@ -149,7 +149,7 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     }
     if rows.orders.len() > order.len() { tally.add("order not reached from its group's recorded roots", rows.orders.len() - order.len()) }
     drawing.meet_lines(order, mut made)
-    let readiness = Readiness.new(hour, arrows.execution, transport_of(given))
+    let readiness = Readiness { hour, rules: arrows.execution, transport: transport_of(given), frames: [], has_planes: false, known: std.BTreeMap.new() }
     let gaps = Gaps { sum: 0, count: 0 }
     for place in order { drawing.put(place, made, mut readiness, mut gaps, mut out, mut tally) }
     if gaps.count > 0 { out.report.gap_mean = (gaps.sum / gaps.count).to_u32() }
@@ -322,7 +322,8 @@ priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.Arm
     let hour = own.given.hour
     if shared.invasions.is_empty() {
         // Of the members of a group only the first one is asked for.
-        shared.invasions.push((try map.reads.frame_of_rows(hour, INVASION_READS, { table, key => table != .OrdersGroupMembers || (key.low & 0xffff_ffff) == 0 })).map_err({ move refusal => refusal.why }))
+        let read = (try map.reads.frame_of_rows(hour, INVASION_READS, { table, key => table != .OrdersGroupMembers || (key.low & 0xffff_ffff) == 0 })).map_err({ move refusal => refusal.why })
+        shared.invasions.push(move read)
     }
     let near: view record.derive.Frame = map.cards.lent(shared.invasions[0])?
     let theatre = map.cards.present(map.cards.told(try near.find_by<record.tables.domains.land.LandTheatreRow>(group.theatre))?, "invasion theatre ${record.derive.hex(group.theatre)} is not recorded")?
@@ -532,7 +533,7 @@ priv fn Drawing.put_label(own: Drawing, at: u32, order: record.tables.domains.la
             if count == 0 && !has_group { return .Err("order display group kind unavailable") }
             if (count > 0 || naming.army_group) && !has_name { return .Err("order display group name unavailable") }
         }
-        (try naming.drawn(wording, drawn.points.len(), own.arrows.orders.text_points_limit, { => transports.clone() })).map_err({ move refusal => refusal.why })
+        (try naming.drawn(wording, drawn.points.len(), own.arrows.orders.text_points_limit, transports)).map_err({ move refusal => refusal.why })
     }
     // The text that was to tell of the transports is refused with the reason of their count.
     if transports is .Err(why) && placed is .Err(refusal) && refusal.why == why { out.report.transports_omitted += 1 }
@@ -587,7 +588,7 @@ priv fn Drawing.put_section(own: Drawing, plan: record.tables.domains.land.ArmyO
             if count == 0 && !has_group { return .Err("army-group child kind row unavailable") }
             if (count > 0 || naming.army_group) && !has_name { return .Err("army-group child name row unavailable") }
         }
-        (try naming.drawn(wording, 0, 0, { => transports.clone() })).map_err({ move refusal => refusal.why })
+        (try naming.drawn(wording, 0, 0, transports)).map_err({ move refusal => refusal.why })
     }
     match placed {
         .Ok(.Some(label)) => {

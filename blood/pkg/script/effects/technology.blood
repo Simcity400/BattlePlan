@@ -536,8 +536,7 @@ fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.pars
 fn unlocked_tokens(list: content.parser.Item) -> Vec<[u8]> from { list } {
     if list.value.scalar() is .Some(own) { return [own] }
     let tokens: Vec<[u8]> = []
-    let entries = children(list) ?? []
-    for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } }
+    if children(list) is .Some(entries) { for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } } }
     tokens
 }
 priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes) fails { content.Refused } {

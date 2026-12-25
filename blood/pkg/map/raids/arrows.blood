@@ -24,9 +24,8 @@ fn RaidIcons.put_arrows(mut out: RaidIcons, given: map.layers.run.LayerGiven, ra
         if read is .Err(refusal) { out.no_arrows = refusal.why.clone() }
         return
     }
-    let rules: Result<view content.raids.RaidGraphicsDefines, str> = match arrows.raids { .Ok(held) => .Ok(held), .Err(why) => .Err(why.clone()) }
-    let .Ok(defines) = rules else {
-        if rules is .Err(why) { out.no_arrows = "the raid arrow defines cannot be read: $why" }
+    let .Ok(defines) = arrows.raids else {
+        if arrows.raids is .Err(why) { out.no_arrows = "the raid arrow defines cannot be read: $why" }
         return
     }
     if fault.arrows != 0 {

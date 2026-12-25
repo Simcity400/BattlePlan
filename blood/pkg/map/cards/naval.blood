@@ -493,7 +493,7 @@ priv fn Desk.repair_policy(desk: Desk, mode: i32) -> str fails { content.Refused
     if desk.texts().get(key) is .None { fail refused("Naval repair policy label $key is unavailable") }
     "${desk.say(key, [])?}\n"
 }
-priv fn Desk.switch_line(desk: Desk, key: str, name: str, on: bool) -> str fails { content.Refused } { desk.say(key, [(name, .Text(desk.say(if on { "ENABLED" } else { "DISABLED" }, [])?))])? }
+priv fn Desk.switch_line(desk: Desk, key: str, name: str, on: bool) -> str fails { content.Refused } { desk.say(key, [(name.clone(), .Text(desk.say(if on { "ENABLED" } else { "DISABLED" }, [])?))])? }
 priv fn Desk.wished_line(desk: Desk, row: record.tables.domains.naval.NavalTaskForceCompositionRow) -> str fails { content.Refused } {
     let class = answered(present(lent(desk.cards.units)?.name(row.sub_unit.to_u32()), "Naval class definition unavailable")?)?
     "Intended ${desk.say(class, [])?}: ${row.amount} (role preference ${row.role})\n"

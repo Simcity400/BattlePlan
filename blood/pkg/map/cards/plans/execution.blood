@@ -52,7 +52,6 @@ struct Readiness {
     has_planes: bool
     known: std.BTreeMap<OrderPlace, Result<bool, str>>
 }
-fn Readiness.new(hour: map.hour.Hour, rules: map.view.ribbons.ExecutionDefines, move transport: Option<map.reads.air.AirTransportContent>) -> Readiness from { hour, rules, transport } { Readiness { hour, rules, transport, frames: [], has_planes: false, known: std.BTreeMap.new() } }
 /// Of the divisions, the longest tables, only those that invasions and paradrops take along are made.
 priv fn Readiness.gather(mut own: Readiness, rows: PlanRows, for_planes: bool) {
     if !own.frames.is_empty() && (own.has_planes || !for_planes) { return }

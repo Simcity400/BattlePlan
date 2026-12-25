@@ -69,7 +69,7 @@ pub struct CounterRules { pub base: i64, pub operative_base: i64, pub stacking: 
 fn IntelRules.read(defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
     let offset = defines.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
     if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.INTEL_MAP_MODE_MAP_ICON_OFFSET does not hold two numbers") }
-    let (thresholds, colors) = match (try activity_of(defines)) { .Ok(own) => (Result<Vec<i64>, str>.Ok(own.0), own.1), .Err(failure) => (Result<Vec<i64>, str>.Err(failure.why.clone()), []) }
+    let (thresholds, colors): (Result<Vec<i64>, str>, Vec<[f32; 4]>) = match (try activity_of(defines)) { .Ok(own) => (Result<Vec<i64>, str>.Ok(own.0), own.1), .Err(failure) => (Result<Vec<i64>, str>.Err(failure.why.clone()), []) }
     IntelRules {
         cutoff: defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: defines.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
         priorities: OperationPriorities {

@@ -540,7 +540,7 @@ priv fn Telling.has_dependent_tooltip(telling: Telling, mut w: Work, body: [cont
         if class == CONDITIONAL {
             for branch in entry.branches {
                 let other = telling.inside_or_refused(mut w, body[branch])
-                if telling.has_dependent_tooltip(mut w, other.items(body[branch]))? { return true }
+                if telling.has_dependent_tooltip(mut w, other.items(body[branch]) ?? [])? { return true }
             }
         } else if class == WEIGHTED_CHOICES {
             for member in content.script.effect_keys.random_list_members(words, item)? {

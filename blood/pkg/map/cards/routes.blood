@@ -198,7 +198,8 @@ priv fn RouteTeller.contracts(mut teller: RouteTeller, line: map.units.TradeLine
         let less = (try teller.reduction(client.convoys_required, client.convoys_base, client.other, way)).map_err({ move refusal => refusal.why })
         contracts.push(Contract { assigned: client.convoys_assigned, required: client.convoys_required, factors: client_factors(client), reduction: less })
     }
-    market_text(teller.desk.texts(), bought, country, contracts, mut teller.withheld)?
+    let desk = teller.desk
+    market_text(desk.texts(), bought, country, contracts, mut teller.withheld)?
 }
 /// How a route goes and between which states: contracts with the same go together.
 priv fn RouteTeller.ends_of(teller: RouteTeller, key: map.units.RouteKey) -> Option<(u8, u32, u32)> fails { content.Refused } {

@@ -34,15 +34,16 @@ priv fn Desk.sign_of(desk: Desk, is_gun: bool, id: u64, wars: Hostility, rails: 
     let row: Option<record.tables.domains.land.DivisionRow> = told(try desk.frame().find_available(id))?
     let owner: Option<u32> = if row is .Some(own) { .Some(own.logical_owner) } else { .None }
     let attacks: Option<bool> = if movement.path_total.to_i32() <= 0 && movement.combat_count.to_i32() > 0 { desk.attacks(movement, owner) } else { .None }
-    let shipped = if movement.naval_transfer != 0 { desk.ships_fight(id)? } else { .None }
+    let shipped: Option<bool> = if movement.naval_transfer != 0 { desk.ships_fight(id)? } else { .None }
     map.reads.counters.division_action(map.reads.counters.Moving.of(movement), attacks, shipped, rails, { => wars.is_enemys(movement.path, movement.path_total, owner) }) catch { gap => fail refused(gap.reason()) }
 }
 
 /// Whether ways end in an enemy's land.
 struct Hostility { desk: Desk, owners: Result<record.derive.wars.Owners, record.Invalid> }
 priv fn Hostility.is_enemys(wars: Hostility, path: [u32], total: u32, owner: Option<u32>) -> Result<bool, map.reads.counters.ActionGap> {
-    let (land, sides): (view Hostility, view Hostility) = (wars, wars)
-    try map.reads.counters.is_destination_enemy(path, total, owner, { province => land.controller(province) }, { controller, own => sides.fights(controller, own) })
+    // Only one of the two questions may be asked by a function that holds the wars, so the first is answered before.
+    let controller: Option<u32> = if total.to_i32() > 0 && !path.is_empty() { wars.controller(path[path.len() - 1]) } else { .None }
+    try map.reads.counters.is_destination_enemy(path, total, owner, { _ => controller }, { whose, own => wars.fights(whose, own) })
 }
 priv fn Hostility.controller(wars: Hostility, province: u32) -> Option<u32> {
     let row: Result<Option<record.tables.domains.world.ProvinceRow>, record.Invalid> = try wars.desk.frame().find_available(province.to_u64())

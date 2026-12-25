@@ -59,11 +59,10 @@ fn Naming.text(own: Naming, wording: Wording) -> str fails { content.Refused } {
     }
 }
 /// The text as it is drawn. A long arrow over the sea or through the air also tells of its transports.
-fn Naming.drawn(own: Naming, wording: Wording, points: u64, limit: i32, transports: () -> Result<i32, str>) -> str fails { content.Refused } {
+fn Naming.drawn(own: Naming, wording: Wording, points: u64, limit: i32, transports: Result<i32, str>) -> str fails { content.Refused } {
     let text = own.text(wording)?
     if wording == .Full && points.to_i64() > limit.to_i64() && own.plan is .Some(_) && (own.order_type == TYPE_INVASION || own.order_type == TYPE_PARADROP) {
-        let count = transports()
-        let planes = map.cards.answered(count)?
+        let planes = map.cards.lent(transports)?.to_owned()
         text = "$text${said(own.texts, if own.order_type == TYPE_INVASION { "MAP_ARROWS_INVASION_TRANSPORTS_COUNT" } else { "MAP_ARROWS_PARADROP_TRANSPORTS_COUNT" }, [("TR", .Int32(planes))])?}"
     }
     for piece in content.texts.localisation.pieces(text) {

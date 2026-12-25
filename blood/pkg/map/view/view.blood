@@ -412,8 +412,7 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
 
 /// Hands the texts of the hour on. What comes down with them burns on the table's figures.
 priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times) {
-    let parts: view map.world.Parts = given.world.parts
-    if parts.letters.is_empty() || parts.sprites.is_empty() { return }
+    if given.world.parts.letters.is_empty() || given.world.parts.sprites.is_empty() { return }
     let moment = try map.hour.Moment.of(source.line, turn.hour)
     let at = if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour: turn.hour } }
     let basis = given.world.basis()
@@ -423,7 +422,7 @@ priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: 
     if view_.slot.out(.MapText) is .Some(out) {
         let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped: !step.goes_on }, { province => sight.shows(basis, province) }, mut impacts)
     } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, !step.goes_on, refused.why) }
-    if !parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(given.world.parts.table[0], impacts, times.ambient) }
+    if !given.world.parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(given.world.parts.table[0], impacts, times.ambient) }
     view_.passed.impacts = impacts
 }
 

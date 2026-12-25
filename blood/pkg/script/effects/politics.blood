@@ -147,7 +147,7 @@ fn Telling.release_generals(telling: Telling, mut w: Work, item: content.parser.
     telling.localised(mut w, "EFFECT_RELEASE_GENERALS", [("COUNTRY_NAME_DEF", .Text(name))], scopes, false)?
 }
 fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item) ?? []
+    let .Some(fields) = children(item) else { return "" }
     let cost: i32 = if scalar_field(fields, "cost") is .Some(value) { integer(value) } else { 0 }
     let focuses: Vec<[u8]> = []
     for at in 0..fields.len() {
@@ -156,7 +156,7 @@ fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, 
             focuses.push(one)
             continue
         }
-        let inner = children(fields[at]) ?? []
+        let .Some(inner) = children(fields[at]) else { continue }
         for place in 0..inner.len() { if inner[place].value.scalar() is .Some(one) { focuses.push(one) } }
     }
     if focuses.is_empty() { return "" }

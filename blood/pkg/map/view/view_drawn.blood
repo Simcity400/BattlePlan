@@ -536,23 +536,23 @@ priv fn View.note_due(mut view_: View, given: MapGiven, now: PictureNow, key: Ov
 
 /// Whether something of the ground, of its light or of what glides moves in every picture.
 priv fn View.moves_at_once(view_: View, world: map.world.World, now: PictureNow, key: OverKey) -> bool {
-    let (passes, graphics, fog): (view PassSet, content.settings.map_display.MapGraphics, bool) = (view_.passes, now.shows.graphics, now.shows.fog)
+    let (graphics, fog) = (now.shows.graphics, now.shows.fog)
     if now.light_moves || view_.texts.moves() || view_.glides.are_running() { return true }
     if view_.names_fade is .Some(fade) && key.names && fade != map.names.NamesFade.settled(view_.camera) { return true }
-    for own in passes.snow { if own.is_changing() { return true } }
-    let pulses = !passes.fills.is_empty() && passes.fills[0].pulses()
+    for own in view_.passes.snow { if own.is_changing() { return true } }
+    let pulses = !view_.passes.fills.is_empty() && view_.passes.fills[0].pulses()
     let motion = map.base.Motion.Still
-    if !passes.ground.is_empty() {
-        let own = passes.ground[0].motion(fog, pulses)
+    if !view_.passes.ground.is_empty() {
+        let own = view_.passes.ground[0].motion(fog, pulses)
         motion = own.land
         if graphics.water { motion = motion.or(own.water).or(own.sea_bed) }
         if graphics.sky { motion = motion.or(own.sky) }
         if now.receives { motion = motion.or(own.shadowed) }
     }
-    if graphics.trees { for own in passes.trees { for one in own.motion(fog, pulses) { motion = motion.or(one) } } }
-    for one in passes.lines.motion(fog) { motion = motion.or(one) }
-    if key.ribbons { motion = motion.or(passes.bands[0].motion()) }
-    for kind in 0..3 { if key.signs[kind] { motion = motion.or(passes.signs[kind][0].motion()) } }
+    if graphics.trees { for own in view_.passes.trees { for one in own.motion(fog, pulses) { motion = motion.or(one) } } }
+    for one in view_.passes.lines.motion(fog) { motion = motion.or(one) }
+    if key.ribbons { motion = motion.or(view_.passes.bands[0].motion()) }
+    for kind in 0..3 { if key.signs[kind] { motion = motion.or(view_.passes.signs[kind][0].motion()) } }
     if key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving) { return true }
     motion.or(view_.figures.models.motion(fog)) != .Still
 }

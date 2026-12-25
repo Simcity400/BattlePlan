@@ -125,7 +125,7 @@ pub fn RaidMemory.follow(mut memory: RaidMemory, on: record.file.Recording, kept
     let ways = rules.moves()?
     let basis = world.basis()
     let nothing = content.names.buildings.Buildings.default()
-    let buildings: view content.names.buildings.Buildings = if basis.names.buildings is .Some(own) { own } else { nothing }
+    let buildings = buildings_of(basis, nothing)
     let code = script.triggers.Code.new(.Caller)
     let asking = Asking { raids, buildings, ways, basis, facts, code }
     let has_grown = false
