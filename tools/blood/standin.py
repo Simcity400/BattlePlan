@@ -3,6 +3,7 @@ answers what battleplan-cli asks it; a console that starts it (this file is then
 
 A request and an answer are each four bytes of length, the lowest first, and so many bytes of JSON (app-agent/src/channel.rs).
 """
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,13 @@ class Socket:
     """The pipe as a socket, everywhere but on Windows."""
 
     def __init__(self, name):
-        self.listening = socket.socket(socket.AF_UNIX)
+        self.name, self.listening = name, socket.socket(socket.AF_UNIX)
         self.listening.bind(name)
         self.listening.listen()
+
+    def visit(self):
+        with socket.socket(socket.AF_UNIX) as one:
+            one.connect(self.name)
 
     def taken(self, last):
         stream, _ = self.listening.accept()
@@ -56,6 +61,9 @@ class Pipe:
             raise OSError(f"{self.name} could not be made")
         return handle
 
+    def visit(self):
+        open(self.name, "r+b", buffering=0).close()
+
     def taken(self, last):
         self.kernel.ConnectNamedPipe(self.ready, None)
         handle, self.ready = self.ready, None if last else self.made()
@@ -82,6 +90,8 @@ class Recorder:
     """Answers `times` requests with the results of `answers`, by their command or "*", or refuses with {"refused": ERROR}, drops one
     more, and is gone."""
 
+    over = False
+
     def __init__(self, name, version, answers, times):
         self.pipe, self.version, self.answers = (Pipe if os.name == "nt" else Socket)(name), version, answers
         self.asked = []
@@ -91,6 +101,8 @@ class Recorder:
     def serve(self, times):
         for left in reversed(range(times + 1)):
             stream, close = self.pipe.taken(not left)
+            if self.over:
+                return close()
             if left:
                 request = json.loads(whole(stream, struct.unpack("<I", whole(stream, 4))[0]))
                 self.asked.append(request)
@@ -103,7 +115,33 @@ class Recorder:
             close()
 
     def close(self):
-        self.pipe.close()
+        """Windows closes no pipe that a thread still waits at, it waits with it. So somebody comes who says nothing, and the thread
+        goes. One that doesn't go within five seconds keeps its pipe until the runner ends."""
+        self.over = True
+        for _ in range(50):
+            if not self.thread.is_alive():
+                return self.pipe.close()
+            with contextlib.suppress(OSError):
+                self.pipe.visit()
+            self.thread.join(0.1)
+
+
+def end(process):
+    """Ends a program without a word and with the status 1. os.kill can't do that on Windows, where 1 is Ctrl+Break to it."""
+    if os.name != "nt":
+        return os.kill(process, 9)
+    import ctypes
+
+    kernel, may_end = ctypes.WinDLL("kernel32", use_last_error=True), 1
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.TerminateProcess.argtypes, kernel.CloseHandle.argtypes = [ctypes.c_void_p, ctypes.c_uint32], [ctypes.c_void_p]
+    handle = kernel.OpenProcess(may_end, False, process)
+    if not handle:
+        raise OSError(f"the program {process} can't be ended: {ctypes.FormatError(ctypes.get_last_error())}")
+    ended = kernel.TerminateProcess(handle, 1)
+    kernel.CloseHandle(handle)
+    if not ended:
+        raise OSError(f"the program {process} did not end")
 
 
 def windows_that_answer(process):

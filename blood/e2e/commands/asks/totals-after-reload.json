@@ -1,8 +1,11 @@
 {
- "about": "After a reload every total is exact only where the recording proves it, and says \"at least\" where it does not, each measurement for itself",
+ "about": "After a reload every total is exact only where the recording proves it, and says \"at least\" where it does not, each measurement for itself. The damaged file is read first: the Rust program keeps its answers by what the file says it is, which damage doesn't change",
  "from": ["agent_cli.rs reloaded_totals_need_evidence_for_each_measurement"],
  "recordings": {"totals1": "reload-totals-1", "totals2": "reload-totals-2", "totals3": "reload-totals-3", "totals4": "reload-totals-4", "totals5": "reload-totals-5", "totals6": "reload-totals-6", "totals7": "reload-totals-7", "damaged": "reload-totals-damaged"},
  "steps": [
+  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "fails *", "'SunkConvoys could not be read' in out"],
+  {"copy": ["$(totals1)", "$(damaged)"]},
+  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "[row[7] for row in it.readings[0].rows if row[0] == 'ZZA#7'] == [2]"],
   {"for": "case", "in": [{"at": 1, "matched": true, "carried": false, "extra": 0, "sample": null}, {"at": 2, "matched": false, "carried": false, "extra": 0, "sample": null}, {"at": 3, "matched": true, "carried": true, "extra": 0, "sample": null}, {"at": 4, "matched": true, "carried": false, "extra": 1, "sample": null}, {"at": 5, "matched": true, "carried": true, "extra": 0, "sample": 8}, {"at": 6, "matched": true, "carried": true, "extra": 0, "sample": 9}, {"at": 7, "matched": true, "carried": true, "extra": 1, "sample": 8}], "do": [
     {"check": [
       "path = run + '/totals' + str(case.at) + '.battleplan'",
@@ -32,9 +35,6 @@
     [["data", "read", "$(path)", "wars.scoreboard", "--branch", "1", "--limit", "0", "--hour", "14"], "row = [row for row in it.readings[0].rows if row[0] == 'ZZA#7'][0]", "(row[9] == 10) if proved else (row[9].atLeast == 10)"],
     [["data", "read", "$(path)", "production.produced-models", "--branch", "1", "--limit", "0", "--hour", "14"],
       "row = [row for row in it.readings[0].rows if row[0] == 'M/ZZA#7/d:17179869254'][0]",
-      "sum([int(each.split(':')[1]) for each in row[11].split(';')]) == 10"]]},
-  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "fails *", "'SunkConvoys could not be read' in out"],
-  {"copy": ["$(totals1)", "$(damaged)"]},
-  [["data", "read", "$(damaged)", "production.losses", "--branch", "1", "--limit", "0", "--hour", "14"], "[row[7] for row in it.readings[0].rows if row[0] == 'ZZA#7'] == [2]"]
+      "sum([int(each.split(':')[1]) for each in row[11].split(';')]) == 10"]]}
  ]
 }

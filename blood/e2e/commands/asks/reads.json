@@ -6,7 +6,7 @@
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "0"], "reply.schemaVersion == 3 and reply.command == 'data read'", "whole = it", "rows = it.readings[0].rows", "len(rows) > 1", "built = [column.key for column in it.columns].index('military.built') + 2", "zedland = [row for row in rows if row[0].startswith('ZZA')][0]", "zedland[1] == 'Zedland'", "zedland[built] == 6"],
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "1"], "it.readings[0].rows == rows[:1]", "after = it.next"],
   {"for": "moment", "in": "$(list(range(1, len(rows))))", "do": [[["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "1", "--after", "$(after)"], "it.readings[0].rows == [rows[moment]]", "after = it.next"]]},
-  {"check": ["after is None", "place = [moment for moment in range(len(whole.columns)) if all(str(row[moment + 2]).lstrip('-').replace('.', '', 1).isdigit() for row in rows)][0]"]},
+  {"check": ["after is None", "place = [moment for moment in range(len(whole.columns)) if all(isinstance(row[moment + 2], (int, float)) and not isinstance(row[moment + 2], bool) for row in rows)][0]"]},
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--limit", "0", "--sort", "$(whole.columns[place].key)", "--desc"], "[row[place + 2] for row in it.readings[0].rows] == sorted((row[place + 2] for row in rows), reverse=True)", "len(it.readings[0].rows) == len(rows)"],
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--keys", "$(rows[0][0]),nowhere"], "it.readings[0].rows == rows[:1]", "it.unmatchedKeys == ['nowhere']"],
   [["data", "read", "$(campaign)", "world.factories", "--hour", "30", "--keys", "$(rows[0][0]),$(rows[0][0])"], "'unmatchedKeys' not in it"],

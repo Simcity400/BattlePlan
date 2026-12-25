@@ -1,7 +1,7 @@
 {
  "about": "A recording of a development build is refused by that name wherever it is opened, and nothing is written beside it",
  "from": ["export_job.rs an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup"],
- "session": "old",
+ "session": "default",
  "steps": [
   {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}], "beta": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 8]}]}},
   {"write": "$(run)/old/old.battleplan", "hex": "4834434f4c554d4e13000000"},

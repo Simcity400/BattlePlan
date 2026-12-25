@@ -50,8 +50,7 @@ class Tree:
         return subprocess.run(["git", "-C", str(self.root), *words], capture_output=True, encoding="utf-8", check=True).stdout
 
     def text(self, path):
-        file = self.root / path
-        return file.read_text(encoding="utf-8") if file.is_file() else self.git("show", f"HEAD:{path}")
+        return asks.committed(path, self.root)
 
     def rust(self):
         folder = self.root / TESTS

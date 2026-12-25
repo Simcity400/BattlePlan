@@ -76,6 +76,8 @@ class Reader:
             return None
         kind = "dict" if isinstance(shape, dict) else "list" if isinstance(shape, list) else VALUE
         if kind == "dict" and name in shape:
+            if isinstance(whole, ast.Attribute) and name in OWN["dict"]:
+                self.strays.append(f"{ast.unparse(whole)}: this is what every dict has, the field is written [{name!r}]")
             return shape[name]
         if name not in OWN[kind]:
             self.strays.append(f"{ast.unparse(whole)}: there is no {name}" + (f", only {', '.join(shape)}" if kind == "dict" else f" in a {kind}"))

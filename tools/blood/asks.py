@@ -28,6 +28,7 @@ recordings by their names (each is a fresh copy in `run`), and
     one(LIST, FIELD=VALUE)  the first element with that field     has(LIST, FIELD=VALUE)  whether there is one
     exists(PATH)  text(PATH)  raw(PATH)  modified(PATH)  read_json(PATH)  listing(FOLDER)  below(FOLDER)  size_of(PICTURE)  native(PATH)
     same_path(A, B)  found(PATTERN, TEXT)  parsed(TEXT)  printed(VALUE)  compact(VALUE)      JSON from a text, indented, on one line
+    committed(PATH)         the text of a file of the repository, also where its folder is not checked out
 
 A field that is named like something every Python dict or the language has, `class`, `items`, `values`, is written it["values"].
 
@@ -142,7 +143,6 @@ MINUTES = 15
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 SPREAD = re.compile(r"\$\*\((.+)\)")
-PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
 GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid", "notes"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
            "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "console": {"so"}, "sweep": {"every", "as", "so"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
@@ -197,6 +197,33 @@ def one(elements, **wanted):
     return found[0]
 
 
+def places(text):
+    """Every $( ) of a text as (START, END, EXPRESSION), however deep its brackets go. One in a string of the expression closes nothing."""
+    found, at = [], 0
+    while (start := text.find("$(", at)) >= 0:
+        depth, quote, at = 1, None, start + 2
+        while depth:
+            if at >= len(text):
+                raise Wrong(f"`{text}` has a $( that nothing closes")
+            letter = text[at]
+            if quote:
+                at += letter == "\\"
+                quote = None if letter == quote else quote
+            elif letter in "'\"":
+                quote = letter
+            else:
+                depth += {"(": 1, ")": -1}.get(letter, 0)
+            at += 1
+        found.append((start, at, text[start + 2:at - 1]))
+    return found
+
+
+def committed(path, root=ROOT):
+    """The text of a file of the repository, out of Git where its folder is not checked out."""
+    file = Path(root) / path
+    return file.read_text(encoding="utf-8") if file.is_file() else subprocess.run(["git", "-C", str(root), "show", f"HEAD:{path}"], capture_output=True, encoding="utf-8", check=True).stdout
+
+
 def size_of(path):
     head = Path(path).read_bytes()[:24]
     if head[:8] != b"\x89PNG\r\n\x1a\n":
@@ -204,7 +231,7 @@ def size_of(path):
     return list(struct.unpack(">II", head[16:24]))
 
 
-FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of,
+FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of, "committed": committed,
              "exists": lambda path: Path(path).exists(), "text": lambda path: Path(path).read_text(encoding="utf-8"),
              "raw": lambda path: Path(path).read_bytes(), "modified": lambda path: Path(path).stat().st_mtime_ns, "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
              "parsed": lambda said: fields(json.loads(said)), "printed": lambda value: json.dumps(value, indent=2, ensure_ascii=False),
@@ -433,8 +460,13 @@ def faults(script, schema):
             named(at, [asked["for"]] if "for" in asked else [])
             named(at, {*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [asked.get("as", "")] if "sweep" in asked else [])
         for said in texts({part: value for part, value in asked.items() if part not in ("so", "check", "do")} if isinstance(asked, dict) else asked[:1]):
-            for place in [whole] if (whole := SPREAD.fullmatch(said)) else PLACE.finditer(said):
-                readable(at, place[1])
+            try:
+                expressions = [whole[1]] if (whole := SPREAD.fullmatch(said)) else [expression for *_, expression in places(said)]
+            except Wrong as trouble:
+                found.append(f"{at}: {trouble}")
+                continue
+            for expression in expressions:
+                readable(at, expression)
         if isinstance(asked, list):
             if not asked or not isinstance(asked[0], list):
                 return found.append(f"{at}: a command is a list of words and then what has to be true of its answer")
@@ -531,7 +563,10 @@ class Table:
         self.script, self.program, self.folder = script, program, folder
         self.place, self.freezing, self.recorder = place, freezing, None
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
-        self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
+        # Each data folder keeps what was worked out for itself, as in the Rust tests. In one place for all of them a table could be
+        # answered from what another profile saw, with another game or mod.
+        apart = {part: value for part, value in environment.items() if part not in ("BATTLEPLAN_CACHE", "BATTLEPLAN_FORM_CACHE")}
+        self.environment = {**apart, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
@@ -565,9 +600,12 @@ class Table:
             return [each for part in given for each in (self.value(SPREAD.fullmatch(part)[1]) if isinstance(part, str) and SPREAD.fullmatch(part) else [self.filled(part)])]
         if not isinstance(given, str):
             return given
-        if (whole := PLACE.fullmatch(given)) is not None:
-            return self.value(whole[1])
-        return PLACE.sub(lambda place: str(self.value(place[1])), given)
+        there, out, at = places(given), "", 0
+        if there and there[0][:2] == (0, len(given)):
+            return self.value(there[0][2])
+        for start, end, expression in there:
+            out, at = out + given[at:start] + str(self.value(expression)), end
+        return out + given[at:]
 
     def words(self, given):
         filled = [str(word) for word in self.filled(given)]
@@ -761,8 +799,9 @@ class Table:
                     raise
 
     def do_crash(self, step):
-        pid = int(self.filled(step["crash"]))
-        os.kill(pid, 1 if os.name == "nt" else 9)
+        import standin
+
+        standin.end(int(self.filled(step["crash"])))
 
     def do_serve(self, step):
         self.servers[step["serve"]] = Server(self.command(["mcp", *self.filled(step.get("words", []))]), self.shim())
@@ -866,12 +905,12 @@ class Table:
         script.write_text(json.dumps([{"scratch": str(self.folder)}, *steps] if "profile" not in step else steps), encoding="utf-8")
         elsewhere = self.folder / "elsewhere"
         elsewhere.mkdir(exist_ok=True)
-        if "end" not in asked:
-            last.unlink(missing_ok=True)
+        for old in [*(self.folder / f"{each}.json" for each in taken), *([] if "end" in asked else [last])]:
+            old.unlink(missing_ok=True)
         config, local = asked.get("profile", [str(elsewhere)] * 2)
         apart = {"APPDATA": config, "XDG_CONFIG_HOME": config, "LOCALAPPDATA": local, "XDG_DATA_HOME": local, "XDG_CACHE_HOME": local}
         window = step.get("window", False)
-        environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if value is not None and part != "BATTLEPLAN_FORM_CACHE" and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
+        environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if value is not None and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
         words = [str(self.program), *([] if window else ["--headless"]), *([] if window or "profile" in step and "end" not in step else ["--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
                  "--script", str(script), "--size", step.get("size", "1280x800"), *(["--scale", POINTS] if step.get("points") else []), *map(str, asked.get("with", []))]
         child = subprocess.Popen(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -938,9 +977,9 @@ class Table:
         if step.get("ends", 0) is not None and (child.returncode == 0) != (step.get("ends", 0) == 0):
             raise Wrong(f"the run ended with {child.returncode}, not {step.get('ends', 0)}: {beside[-2000:]}")
         for snapshot, path in [*((each, self.folder / f"{each}.json") for each in taken), (name, last)]:
-            if path.is_file():
-                with contextlib.suppress(json.JSONDecodeError, UnicodeDecodeError):
-                    self.names[snapshot] = fields(json.loads(path.read_text(encoding="utf-8")))
+            self.names[snapshot] = None
+            with contextlib.suppress(FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+                self.names[snapshot] = fields(json.loads(path.read_text(encoding="utf-8")))
         said = "\n".join(line for line in beside.splitlines() if line.startswith("battleplan: ") and line not in STAGES)
         measured = next((line for line in reversed(out.splitlines()) if line.startswith("{")), "{}")
         self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=child.returncode, out=out, err=beside, said=said, report=fields(json.loads(measured)).steps or Fields())

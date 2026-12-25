@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -85,7 +87,7 @@ class Fields(unittest.TestCase):
     """Fields that are never there are found without a run."""
 
     ANSWER = {"$defs": {"Time": {"type": "object", "properties": {"hour": {"type": "integer"}, "date": {"type": ["string", "null"]}}}},
-              "result": {"type": "object", "properties": {"open": {"type": "boolean"}, "rows": {"type": "array", "items": {"$ref": "#/$defs/Time"}}, "at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "free": {}}}}
+              "result": {"type": "object", "properties": {"open": {"type": "boolean"}, "rows": {"type": "array", "items": {"$ref": "#/$defs/Time"}}, "at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "free": {}, "keys": {"type": "integer"}}}}
 
     def strays(self, *lines, **names):
         reader = asks.shapes.Reader()
@@ -97,8 +99,8 @@ class Fields(unittest.TestCase):
         return found
 
     def test_what_a_reply_has_is_followed_and_what_it_never_has_is_named(self):
-        self.assertEqual(self.strays("it.rows[0].hour == 3 and it.at.date is None and it.free.anything.at_all", "[row.hour for row in it.rows if row.date]", "it.rows[-1]['hour']", "it.get('open')"), [])
-        for wrong in ("it.row is None", "it.at.hours == 1", "it.rows[0].hours", "[row.day for row in it.rows]", "it['shut']", "it.open.wide", "one(it.rows, hour=1).minute"):
+        self.assertEqual(self.strays("it.rows[0].hour == 3 and it.at.date is None and it.free.anything.at_all", "[row.hour for row in it.rows if row.date]", "it.rows[-1]['hour']", "it.get('open')", "it['keys'] == 1"), [])
+        for wrong in ("it.row is None", "it.at.hours == 1", "it.rows[0].hours", "[row.day for row in it.rows]", "it['shut']", "it.open.wide", "one(it.rows, hour=1).minute", "it.keys == 1"):
             self.assertEqual(len(self.strays(wrong)), 1, wrong)
 
     def test_a_kept_value_keeps_its_fields_and_a_functions_own_names_are_left_alone(self):
@@ -126,6 +128,22 @@ class Runs(unittest.TestCase):
             for wrong in ("rows[0].name == 'b'", "rows[7]", "nobody"):
                 with self.assertRaises(asks.Wrong):
                     table.true([wrong], "x")
+
+    def test_a_place_ends_at_its_own_bracket_however_deep_it_goes(self):
+        self.assertEqual([expression for *_, expression in asks.places("a $(f(g(h(1)))) b $('(' + x)")], ["f(g(h(1)))", "'(' + x"])
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            table.true(["far = 3"], "x")
+            self.assertEqual(table.filled(["$(max(max(max(far, 1), 2), 3))", "to $(')' + str(far)) and on"]), [3, "to )3 and on"])
+        self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [[["app", "click", "$(len('a')"]]]}, SCHEMA)), 1)
+
+    def test_a_run_is_judged_by_what_it_wrote_and_not_by_the_one_before(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table, ended, last = self.table(folder), unittest.mock.Mock(returncode=0), Path(folder) / "end.json"
+            last.write_text('{"a": 1}', encoding="utf-8")
+            table.ended_run(ended, {"so": ["it.a == 1"]}, "end", [], last, b"", b"")
+            last.unlink()
+            table.ended_run(ended, {"so": ["it is None and end is None"]}, "end", [], last, b"", b"")
 
     def test_a_refusal_needs_its_code_and_the_exit_status_of_its_class(self):
         answer = lambda status, code: (status, asks.fields({"ok": False, "command": "app click", "error": {"code": code, "class": "usage"}}), "{}", "")
@@ -215,6 +233,18 @@ class Around(unittest.TestCase):
         recorder.pipe, recorder.version, recorder.answers, recorder.asked = Asked(), 3, {"record stop": {"refused": {"code": "recorder.notRecording"}}}, []
         recorder.serve(1)
         self.assertEqual(json.loads(recorder.pipe.said[4:]), {"schemaVersion": 3, "command": "record stop", "ok": False, "error": {"code": "recorder.notRecording"}})
+
+
+    def test_a_recorder_that_nobody_asked_can_be_closed_and_a_program_is_ended(self):
+        import standin
+
+        with tempfile.TemporaryDirectory() as folder:
+            recorder = standin.Recorder(rf"\\.\pipe\battleplan-asks-test-{os.getpid()}" if os.name == "nt" else f"{folder}/recorder", 3, {}, 2)
+            recorder.close()
+            self.assertFalse(recorder.thread.is_alive())
+        with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as child:
+            standin.end(child.pid)
+            self.assertEqual(child.wait(10), 1 if os.name == "nt" else -9)
 
 
 class Shown(unittest.TestCase):

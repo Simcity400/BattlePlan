@@ -13,7 +13,6 @@
     "sorted(row.cells[kind] for row in it.occurrences if 'event' in str(row.cells[kind])) == ['Air ace event', 'Country event']"],
   {"delete": "$(stack)/game"},
   [["data", "read", "$(stack)/modded.battleplan", "world.countries", "--hour", "0"],
-    "names = {row[0]: row[1] for row in it.readings[0].rows}",
-    "names['ZZA#7'] == 'Zedland' and names['ZZB#8'] == 'Bexmark'"]
+    "{row[0]: row[1] for row in it.readings[0].rows} == names"]
  ]
 }
