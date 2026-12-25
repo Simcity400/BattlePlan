@@ -37,7 +37,7 @@ fn models(bench: Bench, says: bool, poses: bool, mut out: Vec<str>) needs { All 
         let notes: Vec<str> = []
         library.add(shelf, names.view_of()[start..end], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
         // The first lot and every second one behind it come once more as models do while the film runs, and have to be told alike by the numbers
-        // that they have in one go, as Rust's are. How they stand is asked of the shards and of the one go in turn.
+        // that they have in one go, as Rust's are. How they stand is asked of the shards, and of every second one in one go too.
         if start / 40 % 2 == 0 {
             let grown = in_shards(bench, shelf, names.view_of()[start..end], mut out)?
             for slot in 0..library.models.len() {
@@ -54,7 +54,16 @@ fn models(bench: Bench, says: bool, poses: bool, mut out: Vec<str>) needs { All 
                     for line in at_once { out.push(line.clone()) }
                     if at_once != by_shards { out.push("shards tell ${library.models[slot].name} otherwise: ${std.text.join([line.clone() for line in by_shards if !at_once.contains(line)], " / ")}") }
                 }
-                if poses { if slot % 2 == 0 { pose(grown, own.to_u32(), slot.to_u32(), mut out) } else { pose(library, slot.to_u32(), slot.to_u32(), mut out) } }
+                if poses {
+                    let by_shards: Vec<str> = []
+                    pose(grown, own.to_u32(), slot.to_u32(), mut by_shards)
+                    for line in by_shards { out.push(line.clone()) }
+                    if slot % 2 == 1 {
+                        let at_once: Vec<str> = []
+                        pose(library, slot.to_u32(), slot.to_u32(), mut at_once)
+                        if at_once != by_shards { out.push("shards make ${library.models[slot].name} stand otherwise") }
+                    }
+                }
             }
         } else {
             for slot in 0..library.models.len() {
