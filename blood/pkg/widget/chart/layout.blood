@@ -347,8 +347,8 @@ pub fn ChartLayout.place_of_line(l: ChartLayout, line: u64) -> Option<u64> { l.l
 priv fn date_ticks_of(c: TimeChart, window: (f32, f32), width: f32, is_sliding: bool, chip: Option<widget.core.AxisChip>, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, mut memory: widget.core.DateMemory, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
     let font = cx.styles.time_chart.tick_font
     let axis = widget.core.DateAxis { from: c.origin().saturating_add(window.0.floor().to_i32()), to: c.origin().saturating_add(window.1.ceil().to_i32()), width, finest: .Day, chip }
-    // The dates of the same axis are those of the last layout.
-    let .Some(ticks) = memory.ticks(axis, is_sliding, cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
+    // The dates of the same axis are those of the last layout, if it had any: bars of months and the upper of two plots have none.
+    let .Some(ticks) = memory.ticks(axis, is_sliding, last.len(), cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
     shaped_ticks(move ticks, font, move last, cx)
 }
 /// The words of dates, shaped: those that stood at the same hour in the last layout are taken from there.

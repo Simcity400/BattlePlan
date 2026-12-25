@@ -1,6 +1,6 @@
 /// A widget that is kept through many turns against one that is made from nothing after each of them: hours that come, hours that are
-/// dragged and zoomed, lines that are hidden, a pointer, another size. Whether it is built again is left to it, as in the app, so a stamp that forgets
-/// something is found here, also where the Rust app forgets the same.
+/// dragged and zoomed, lines that are hidden, a pointer, another size, the same chart in another form. Whether it is built again is left to
+/// it, as in the app, so a stamp that forgets something is found here, also where the Rust app forgets the same.
 namespace parity.w4
 
 priv struct Dice { state: u64 }
@@ -33,11 +33,7 @@ priv fn a_tale(mut d: Dice) -> Tale {
     let hours = [60i32, 700i32, 3000i32, 9000i32][d.below(4)] + d.below(500).to_i32()
     let is_lines = form is .Lines
     let t = Tale { form, steps: d.one_in(3), log: is_lines && d.one_in(4), area: is_lines && d.one_in(4), labels: !d.one_in(4), legend: d.one_in(3), ruled: d.one_in(3), months: .None, hour: hours, lines: [], gaps: [], window: .None, hidden: [], markers: [], every: [1u64, 3u64, 24u64, 200u64][d.below(4)], most: [6u64, 900u64, 60_000u64][d.below(3)] }
-    if form is .Stacked && d.one_in(3) {
-        t.months = .Some(widget.chart.Months { folds: d.one_in(2), yearly: d.one_in(2) })
-        t.steps = true
-        t.labels = false
-    }
+    if form is .Stacked && d.one_in(3) { t.months = .Some(widget.chart.Months { folds: d.one_in(2), yearly: d.one_in(2) }) }
     let from: i32 = 0
     if t.months is .None && d.one_in(5) && hours > 400 {
         let shift = 2 + d.below(3).to_u32()
@@ -64,6 +60,19 @@ priv fn a_tale(mut d: Dice) -> Tale {
     if t.months is .None { for _ in 0..d.below(4) { t.markers.push(d.below(hours.to_u64()).to_i32()) } }
     t
 }
+/// The same lines and hours in another form, as the options of a view change it. Bars of months have no markers and no summaries.
+priv fn change_form(mut t: Tale, mut d: Dice) {
+    let was = (t.form is .Lines, t.form is .Share, t.months is .Some(_))
+    let next = d.below(4)
+    if next == 3 && (!t.markers.is_empty() || t.window is .Some(_)) { next = 1 }
+    // Another one than before, so that no turn is lost.
+    if next == (if was.2 { 3u64 } else if was.0 { 0u64 } else if was.1 { 2u64 } else { 1u64 }) { next = if was.1 { 1 } else { 2 } }
+    t.form = match next { 0 => .Lines, 2 => .Share, _ => .Stacked }
+    t.months = if next == 3 { .Some(widget.chart.Months { folds: d.one_in(2), yearly: d.one_in(2) }) } else { .None }
+    t.log = next == 0 && d.one_in(4)
+    t.area = next == 0 && d.one_in(4)
+}
+priv fn form_words(t: Tale) -> str { "${if t.form is .Lines { "lines" } else if t.form is .Stacked { "stacked" } else { "share" }}${if t.steps { " steps" } else { "" }}${if t.log { " log" } else { "" }}${if t.area { " area" } else { "" }}${if t.months is .Some(_) { " months" } else { "" }}${if t.window is .Some(_) { " window" } else { "" }}" }
 priv fn add_readings(mut t: Tale, mut d: Dice, hour: i32) {
     if is_in_gap(t, hour) { return }
     for i in 0..t.lines.len() {
@@ -85,7 +94,8 @@ priv fn go_on(mut t: Tale, mut d: Dice) {
     add_readings(mut t, mut d, hour)
 }
 priv fn told(t: Tale) -> widget.chart.TimeChart {
-    let spec = widget.chart.ChartSpec { form: t.form, measure: "Losses", format: .Integer, steps: t.steps, log: t.log, area: t.area, end_labels: t.labels, legend: t.legend, ruled: t.ruled, months: t.months, hidden: t.hidden.clone() }
+    let is_monthly = t.months is .Some(_)
+    let spec = widget.chart.ChartSpec { form: t.form, measure: "Losses", format: .Integer, steps: t.steps || is_monthly, log: t.log, area: t.area, end_labels: t.labels && !is_monthly, legend: t.legend, ruled: t.ruled, months: t.months, hidden: t.hidden.clone() }
     let lines: Vec<widget.chart.DraftLine> = []
     for i in 0..t.lines.len() {
         let readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(BEGIN + own.0, if own.1 < 0 { value.not_recorded(value.Reason.of("lost")) } else { whole_figure(own.1) }) for own in t.lines[i]]
@@ -149,10 +159,10 @@ priv fn check_turn(mut s: Shown, family: Family, turn: str, mut tally: Tally, mu
     if out.len() < SAID { out.push(said) }
 }
 priv const TURNS: u64 = 30
-/// Half as high, or half as wide, or a little of either.
+/// Another height, or a little wider or narrower. The last two have room for two plots above each other.
 priv fn resize(mut s: Shown, mut d: Dice) {
     s.given.width = (s.given.width + [-40.0f32, 0.0f32, 0.0f32, 40.0f32][d.below(4)]).max(240.0)
-    s.given.height = [160.0f32, 260.0f32, 420.0f32, 520.0f32][d.below(4)]
+    s.given.height = [160.0f32, 260.0f32, 420.0f32, 520.0f32, 700.0f32, 900.0f32][d.below(6)]
 }
 priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let cx = a_look(looks, 0)
@@ -160,11 +170,10 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
     for seed in first..first + count {
         let d = Dice.of(seed)
         let t = a_tale(mut d)
-        let s = empty_shown([420.0f32, 900.0f32, 1600.0f32][d.below(3)], [260.0f32, 520.0f32][d.below(2)], .Charts)
-        let form = "${if t.form is .Lines { "lines" } else if t.form is .Stacked { "stacked" } else { "share" }}${if t.steps { " steps" } else { "" }}${if t.log { " log" } else { "" }}${if t.area { " area" } else { "" }}${if t.months is .Some(_) { " months" } else { "" }}${if t.window is .Some(_) { " window" } else { "" }}"
+        let s = empty_shown([420.0f32, 900.0f32, 1600.0f32][d.below(3)], [260.0f32, 520.0f32, 900.0f32][d.below(3)], .Charts)
         let (a, z) = (0i32, t.hour)
         for turn in 0..TURNS {
-            let what = d.below(10)
+            let what = d.below(12)
             let word: str = "an hour more"
             if turn == 0 || what <= 3 { for _ in 0..(if what == 3 { 1 + d.below(40) } else { 1 }) { go_on(mut t, mut d) } } else if what <= 6 {
                 let span = std.num.max(z - a, 1)
@@ -192,6 +201,9 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
             } else if what == 9 {
                 word = "another size"
                 resize(mut s, mut d)
+            } else if what >= 10 {
+                word = "another form"
+                change_form(mut t, mut d)
             } else {
                 word = "the pointer"
                 let hour = d.below(t.hour.to_u64() + 1).to_i32()
@@ -200,13 +212,13 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
                 s.chart.state.at = if is_there { .Some(draw.marks.Point { x: 200.0, y: 100.0 }) } else { .None }
                 s.chart.state.over = if is_there { .Some(.Plot) } else { .None }
             }
-            if turn == 0 || what <= 3 || what == 7 {
+            if turn == 0 || what <= 3 || what == 7 || what >= 10 {
                 s.chart.given = .Some(widget.chart.ChartGiven { now: told(t), stamp: draw.marks.Stamp { bits: turn + 1 } })
                 s.hour = BEGIN + t.hour
             }
             let said: str = ""
             for gap in t.gaps { said.push(" [${gap.0} ${gap.1 ?? -1} ${gap.2}]") }
-            check_turn(mut s, .Charts, "chart $seed ($form), hour ${t.hour}$said, turn $turn, $word", mut tally, mut out, cx, design)
+            check_turn(mut s, .Charts, "chart $seed (${form_words(t)}), hour ${t.hour}$said, turn $turn, $word", mut tally, mut out, cx, design)
         }
     }
     out.push("charts: ${tally.widgets} widgets, ${tally.turns} turns, ${tally.wrong} differ\n")

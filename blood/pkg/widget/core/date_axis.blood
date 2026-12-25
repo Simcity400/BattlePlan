@@ -170,7 +170,7 @@ pub fn hidden_by(chip: i32, tick: DateTick) -> bool { tick.year is .Some(_) && !
 
 /// What an axis keeps of its dates from one picture to the next: how wide the words of each step are, which step was chosen for so
 /// many hours on so many pixels, and the words of the dates that were seen. It is for one look and one font.
-pub struct DateMemory { priv look: u64 = 0, priv steps: Vec<DateStep> = [], priv widest: Vec<(f32, f32)> = [], priv chosen: Vec<(ChosenFor, DateStep)> = [], priv words: Map<WordsOf, (str, f32)> = Map.new(), priv last: Option<(DateAxis, bool)> = .None }
+pub struct DateMemory { priv look: u64 = 0, priv steps: Vec<DateStep> = [], priv widest: Vec<(f32, f32)> = [], priv chosen: Vec<(ChosenFor, DateStep)> = [], priv words: Map<WordsOf, (str, f32)> = Map.new(), priv last: Option<(DateAxis, bool, u64)> = .None }
 @derive(Copy, Eq)
 priv struct ChosenFor { width: f32, hours: i32, finest: DateUnit, short: bool }
 @derive(Copy, Eq, Hash)
@@ -183,13 +183,14 @@ priv fn DateMemory.of(st: draw.style.DateAxisStyle, look: u64) -> DateMemory {
     let widest: Vec<(f32, f32)> = Vec.filled(steps.len(), (std.f32.NAN, std.f32.NAN))
     DateMemory { look, steps, widest }
 }
-/// The dates of an axis at rest or, with `sliding`, of one that moves; nothing when it is the axis of the last call, whose dates
-/// they are again. `look`: `Cx.look`.
-pub fn DateMemory.ticks(mut memory: DateMemory, axis: DateAxis, sliding: bool, look: u64, st: draw.style.DateAxisStyle, measure: str -> f32) -> Option<Vec<DateTick>> {
+/// The dates of an axis at rest or, with `sliding`, of one that moves; nothing when they are those of the last call and the caller
+/// still has them. `held`: how many it has. Whoever showed no dates for a while has none, and gets them all again. `look`: `Cx.look`.
+pub fn DateMemory.ticks(mut memory: DateMemory, axis: DateAxis, sliding: bool, held: u64, look: u64, st: draw.style.DateAxisStyle, measure: str -> f32) -> Option<Vec<DateTick>> {
     if memory.steps.is_empty() || memory.look != look { memory = DateMemory.of(st, look) }
-    if memory.last == .Some((axis, sliding)) { return .None }
-    memory.last = .Some((axis, sliding))
-    .Some(if sliding { sliding_in(mut memory, axis, st, { words => measure(words) }) } else { resting_in(mut memory, axis, st, { words => measure(words) }) })
+    if memory.last == .Some((axis, sliding, held)) { return .None }
+    let ticks = if sliding { sliding_in(mut memory, axis, st, { words => measure(words) }) } else { resting_in(mut memory, axis, st, { words => measure(words) }) }
+    memory.last = .Some((axis, sliding, ticks.len()))
+    .Some(ticks)
 }
 /// How wide the words of a step can be.
 priv fn DateMemory.room(mut memory: DateMemory, at: u64, short: bool, measure: str -> f32) -> f32 {

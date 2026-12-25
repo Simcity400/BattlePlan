@@ -197,11 +197,14 @@ test "the dates of an axis that is dragged are measured once" {
         let axis = DateAxis { from, to: from + 9000, width: 800.0, finest: .Day, chip }
         let measured: u64 = 0
         let is_sliding = i % 2 == 0
-        let .Some(ticks) = memory.ticks(axis, is_sliding, 1, st, { words => measured += 1; words.len().to_f32() * 6.0 }) else { assert false; return }
+        let .Some(ticks) = memory.ticks(axis, is_sliding, 0, 1, st, { words => measured += 1; words.len().to_f32() * 6.0 }) else { assert false; return }
         counts.push(measured)
         assert ticks == (if is_sliding { sliding_ticks(axis, st, { words => words.len().to_f32() * 6.0 }) } else { date_ticks(axis, st, { words => words.len().to_f32() * 6.0 }) })
-        // The same axis has the same dates.
-        assert memory.ticks(axis, is_sliding, 1, st, { _ => 0.0 }) is .None
+        // The same axis has the same dates, and whoever has none of them any more gets them again.
+        let count = ticks.len()
+        assert count > 0 && memory.ticks(axis, is_sliding, count, 1, st, { _ => 0.0 }) is .None
+        assert memory.ticks(axis, is_sliding, 0, 1, st, { words => words.len().to_f32() * 6.0 }) == .Some(ticks)
+        assert memory.ticks(axis, is_sliding, count, 1, st, { _ => 0.0 }) is .None
     }
     let later: u64 = 0
     for i in 6..counts.len() { later += counts[i] }
@@ -209,7 +212,7 @@ test "the dates of an axis that is dragged are measured once" {
     // Another font is measured anew.
     let anew: u64 = 0
     let axis = DateAxis { from: 60_764_710, to: 60_773_710, width: 800.0, finest: .Day }
-    assert memory.ticks(axis, false, 2, st, { words => anew += 1; words.len().to_f32() * 7.0 }) is .Some(_) && anew > 10
+    assert memory.ticks(axis, false, 0, 2, st, { words => anew += 1; words.len().to_f32() * 7.0 }) is .Some(_) && anew > 10
 }
 test "a first word ends before what is loose, and a word that says nothing is one" {
     assert first_end("Alpha Beta") == 5 && first_end("Alpha - Beta") == 5 && first_end("1st Army") == 3 && first_end("Alpha") == 5 && first_end("- Alpha") == 7

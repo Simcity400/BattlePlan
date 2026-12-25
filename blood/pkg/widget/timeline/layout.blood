@@ -220,12 +220,12 @@ priv fn date_chip(s: Scene, rooms: value.date.SlotWidths) -> Option<widget.core.
     .Some(widget.core.DateChip.place(date, x, geo.axis.with_x(geo.plot.0, geo.plot.1), s.cx))
 }
 priv fn dates_of(s: Scene, is_sliding: bool, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, mut memory: widget.core.DateMemory) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
-    if s.grain is .None { memory = widget.core.DateMemory.new(); return [] }
+    if s.grain is .None { return [] }
     let cx = s.cx
     let geo = s.plan.geo
     let font = cx.styles.timeline.tick_font
     let axis = widget.core.DateAxis { from: s.window.start, to: s.window.end, width: geo.plot.1 - geo.plot.0, finest: .Day, short: geo.is_compact }
-    let .Some(ticks) = memory.ticks(axis, is_sliding, cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
+    let .Some(ticks) = memory.ticks(axis, is_sliding, last.len(), cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
     widget.chart.shaped_ticks(move ticks, font, move last, cx)
 }
 priv fn axis_marks(s: Scene, dates: [(widget.core.DateTick, Option<draw.text.Line>)], chip: Option<widget.core.DateChip>) -> Vec<LaneMark> {
