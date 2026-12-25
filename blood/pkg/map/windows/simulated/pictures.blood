@@ -115,12 +115,8 @@ fn Pictures.texels_of_countries(pictures: Pictures) -> Vec<(str, content.image.R
 }
 /// The flags that the window's texts name, for `Host.window_art`. None before the first `arrive`, and as long as no country has a flag. Costs nothing.
 pub fn Pictures.flags(pictures: Pictures) -> Option<view map.windows.host.NamedFlags> from { pictures } { if pictures.named.is_empty() { .None } else { .Some(pictures.named[pictures.named.len() - 1]) } }
-/// Gives everything back, before the host is closed or gets other files.
+/// Gives the flags of the texts back and forgets the rest, before the host is closed. Portraits and flags are the host's own by now and go with it: another window may show an equal picture.
 pub fn Pictures.release(mut pictures: Pictures, mut host: map.windows.host.Host) needs { wgpu.Gpu } {
     for own in pictures.named { own.release(mut host) }
-    // The host lends itself to other windows too, whose pictures stay.
-    let others: Vec<map.windows.host.Still> = []
-    for one in host.stills { if !std.slice.any(pictures.held, { own => own.1 == .Some(one.still) }) { others.push(one.still) } }
-    host.keep_only(others)
     pictures = Pictures.new()
 }

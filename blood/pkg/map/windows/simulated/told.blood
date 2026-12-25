@@ -402,7 +402,9 @@ priv fn state_of(standing: Option<naval.setup.Standing>) -> u32 {
 }
 /// A ship in this hour, as its text wants it.
 fn Told.member(told: Told, at: u64) -> map.windows.naval_combat.Member fails { content.Refused } {
-    let (watch, own, foes) = (told.watch(), told.own(), told.foes())
+    let watch = told.watch()
+    let own = told.own()
+    let foes = told.foes()
     if at >= watch.ships.len() || at >= own.roll.ships.len() { fail content.Refused { why: "a ship outside the roll" } }
     let sight: view naval.setup.Sighting = watch.ships[at]
     let vessel: view naval.setup.Vessel = own.roll.ships[at]
@@ -419,7 +421,8 @@ fn Told.member(told: Told, at: u64) -> map.windows.naval_combat.Member fails { c
 /// How far a ship has got away, and what makes it faster. A convoy goes by what counts for the whole side.
 @overflow(wrap)
 priv fn Told.escape(told: Told, at: u64, sight: naval.setup.Sighting) -> str fails { content.Refused } {
-    let (own, watch) = (told.own(), told.watch())
+    let own = told.own()
+    let watch = told.watch()
     let class = told.class_of(at)
     let role: naval.setup.Role = if class is .Some(which) { own.classes[which].role } else { .Convoy }
     let factors: Vec<str> = match role {
@@ -443,7 +446,8 @@ priv fn Told.escape(told: Told, at: u64, sight: naval.setup.Sighting) -> str fai
 /// The hover of the planes that share a row of the window.
 fn Told.wings(told: Told, line: u64) -> map.windows.land_combat.texts.HoverTexts { plain(try told.planes(line)) }
 priv fn Told.planes(told: Told, line: u64) -> str fails { content.Refused } {
-    let (roll, watch) = (told.own().roll, told.watch())
+    let roll: view naval.setup.Roll = told.own().roll
+    let watch = told.watch()
     let flights: Vec<map.windows.naval_combat.Flight> = []
     // The first flight of a carrier tells for all why they get off so well.
     let prefix: Option<str> = .None
@@ -479,7 +483,8 @@ priv fn Told.sortie(told: Told, lead: naval.setup.Aloft) -> map.windows.naval_co
 priv fn Told.sorties(told: Told, ship: Option<u64>, is_fighter: bool) -> str fails { content.Refused } {
     let .Some(from) = ship else { return "" }
     let .Some(class) = told.class_of(from) else { return "" }
-    let (own, watch) = (told.own(), told.watch())
+    let own = told.own()
+    let watch = told.watch()
     let text = ""
     let count: u64 = if is_fighter { 2 } else { 1 }
     for at in 0..count {
@@ -492,7 +497,9 @@ priv fn Told.sorties(told: Told, ship: Option<u64>, is_fighter: bool) -> str fai
 /// Wings that fly together, by their numbers. The first one says for which country and from where.
 @overflow(wrap)
 priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windows.naval_combat.Flight fails { content.Refused } {
-    let (roll, foes, watch) = (told.own().roll, told.foes(), told.watch())
+    let roll: view naval.setup.Roll = told.own().roll
+    let foes = told.foes()
+    let watch = told.watch()
     let kite: view naval.setup.Kite = roll.squadrons[wings[0]]
     let tag = told.tag_of(kite.nation)
     let (initial, current, lost): (i32, i32, i32) = (0, 0, 0)
