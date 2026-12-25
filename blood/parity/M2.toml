@@ -62,3 +62,10 @@ approved = true
 agreed = "the lead, 2026-12-25, 13:34"
 reason = """
 A jump to an hour whose map texts are refused keeps the nuclear strikes that the recording has there. The Rust app wipes them together with the texts."""
+
+[[allowed]]
+part = "nuclear strikes while the campaign plays"
+approved = false
+reason = """
+Each strike burns once, from its hour on. As far as its source tells, the Rust app lights all strikes of the run anew at every hour that is played, because it
+composes the layer again whenever a log has rows (notes/bugs-found.md)."""
