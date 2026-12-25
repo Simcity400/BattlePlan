@@ -1,0 +1,105 @@
+/// The menus that designers open, on windows that were made up. Their texts are never drawn, because letters need a compiled shader.
+namespace map.windows.equipment
+
+/// Two columns, of which two lines can be seen at once.
+priv const MENUS: str = "
+	containerWindowType = { name = Chooser size = { width = 200 height = 100 } clipping = no
+		iconType = { name = back spriteType = GFX_plain }
+		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 30 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
+	}
+	containerWindowType = { name = Chosen size = { width = 20 height = 15 } buttonType = { name = pick quadTextureSprite = GFX_button } }
+	containerWindowType = { name = Icons size = { width = 200 height = 100 } clipping = no
+		containerWindowType = { name = niche_icon_selector size = { width = 100 height = 60 } clipping = no
+			containerWindowType = { name = grid_container size = { width = 100 height = 60 } clipping = no
+				gridboxType = { name = buttons_grid size = { width = 80 height = 15 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 4 add_horizontal = yes }
+			}
+		}
+	}
+	containerWindowType = { name = equipment_designer_niche_icon_entry size = { width = 20 height = 15 }
+		buttonType = { name = icon quadTextureSprite = GFX_button }
+		iconType = { name = selection spriteType = GFX_plain }
+	}"
+
+/// Where the places of a window lead, in their order. An entry has several places, which all lead to the same.
+priv fn leads(form: map.windows.host.Form) -> Vec<str> {
+    let out: Vec<str> = []
+    if form.composition() is .Some(own) { for place in own.regions { if place.press is .Some(press) && !out.contains(press.act.text()) { out.push(press.act.text()) } } }
+    out
+}
+priv fn numbered(count: u64) -> Vec<Choice> { [Choice { name: "Choice $at", does: .Press(.Show("$at")) } for at in 0..count] }
+
+test "a menu shows a page of its entries, and the wheel moves it a line" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MENUS)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let (form, portraits) = (map.windows.host.Form.new(), Portraits.new())
+        let asked: Vec<u64> = []
+        form.begin(given, "Chooser", map.windows.host.WindowView {})
+        show_choices(mut form, given, "grid", "Chosen", numbered(5), mut portraits) { at, mut _row => asked.push(at) }
+        assert form.finish(given)? == .New && leads(form) == ["0", "1", "2", "3"] && asked == [0, 1, 2, 3]
+        let list = ""
+        if form.composition() is .Some(own) { for place in own.regions { if place.scroll is .Some(wheel) {
+            assert wheel.at == 0.0 && wheel.range == 1.0 && wheel.page == 2.0 && place.lets_through
+            list = wheel.list.clone()
+        } } }
+        assert !list.is_empty()
+        form.begin(given, "Chooser", map.windows.host.WindowView { scroll: [(list, 9.0)] })
+        show_choices(mut form, given, "grid", "Chosen", numbered(5), mut portraits) { _, mut _row => () }
+        assert form.finish(given)? == .New && leads(form) == ["2", "3", "4"]
+        // Few enough: nothing to scroll. None at all, or no such grid: nothing to choose.
+        form.begin(given, "Chooser", map.windows.host.WindowView {})
+        show_choices(mut form, given, "grid", "Chosen", [Choice { name: "Forest", does: .Tell(["Attack: -10%", "Defence: 5%"]) }], mut portraits) { _, mut _row => () }
+        assert form.finish(given)? == .New && leads(form).is_empty()
+        let told = false
+        if form.composition() is .Some(own) { for place in own.regions {
+            assert place.scroll is .None
+            if place.hover is .Some(hover) { told = hover.title == "Forest" && hover.body == .Some("Attack: -10%\nDefence: 5%") && place.label == .Some("Forest") }
+        } }
+        assert told
+        form.begin(given, "Chooser", map.windows.host.WindowView {})
+        show_choices(mut form, given, "nowhere", "Chosen", numbered(5), mut portraits) { _, mut _row => () }
+        show_choices(mut form, given, "grid", "Chosen", [], mut portraits) { _, mut _row => () }
+        assert form.finish(given)? == .New && leads(form).is_empty()
+    }
+}
+test "an entry with a model waits for its picture, and asks for it once" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MENUS)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let (form, portraits) = (map.windows.host.Form.new(), Portraits.new())
+        let choices = [Choice { name: "Tank 1", does: .Press(.Show("tank")), model: .Some("GER_tank_entity") }]
+        for _ in 0..2 {
+            form.begin(given, "Chooser", map.windows.host.WindowView {})
+            show_choices(mut form, given, "grid", "Chosen", choices, mut portraits) { _, mut _row => () }
+            assert form.finish(given)? == .Waits
+        }
+        let ask = PortraitAsk { model: "GER_tank_entity", side: SMALL }
+        assert portraits.take_wanted() == [ask.clone()] && portraits.of(ask.model, SMALL) is .None && portraits.take_wanted().is_empty()
+        // The large picture of the same model is another one.
+        assert portraits.of(ask.model, LARGE) is .None && portraits.take_wanted() == [PortraitAsk { model: "GER_tank_entity", side: LARGE }]
+        portraits.held.push((ask, .Err("no mesh")))
+        assert portraits.of("GER_tank_entity", SMALL) == .Some(.Err("no mesh")) && portraits.stills().is_empty()
+        form.begin(given, "Chooser", map.windows.host.WindowView {})
+        show_choices(mut form, given, "grid", "Chosen", choices, mut portraits) { _, mut _row => () }
+        assert form.finish(given)? == .New && leads(form) == ["tank"]
+        portraits.forget()
+        assert portraits.of("GER_tank_entity", SMALL) is .None
+    }
+}
+test "the icons of a role are the frames of its button, and only a known one can be changed" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MENUS)?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = map.windows.host.Form.new()
+        form.begin(given, "Icons", map.windows.host.WindowView {})
+        let niches = Niches { sprite: "GFX_button", frames: 3, selected: .Some(2) }
+        niches.show(mut form, given) { frame => Edit { niche: .Some(frame), ..Edit.default() }.text() }
+        assert form.finish(given)? == .New && leads(form) == ["{\"niche\":1}", "{\"niche\":2}", "{\"niche\":3}"]
+        let unknown = Niches { selected: .None, ..niches.clone() }
+        let absent = Niches.of(form, given, "nowhere", .Some(1))
+        assert niches.can_open() && !unknown.can_open() && !absent.can_open()
+    }
+}
