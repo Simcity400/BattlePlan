@@ -92,6 +92,8 @@ fn Container.open_at_place(path: str, place: RevisionPlace) -> Container needs {
         let is_held = place.length >= HEADER_BYTES + FOOTER_BYTES && ((try holds_revision(container.fd, place.length, place.digest)).ok() ?? false)
         if !is_held { fail .Superseded { revision: place.number } }
         container.turn_to(find_root(container.fd, place.length)?)?
+        // The recorder may have laid the file anew since, and then an older root was found.
+        if container.revision() != place { fail .Superseded { revision: place.number } }
         // Whoever asks for a newer one is to be told of what lies behind.
         container.newest = (container.revision(), container.damaged_roots)
     }
