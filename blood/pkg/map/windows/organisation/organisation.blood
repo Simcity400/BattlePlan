@@ -55,13 +55,19 @@ fn Organisations.policy(files: Organisations, token: str) -> Option<view content
     let found = try all.policy(token)
     match found { .Ok(own) => .Some(own), .Err(_) => .None }
 }
-/// The tree of traits, or why there is none.
-fn Organisations.tree(files: Organisations, token: Result<str, str>) -> content.military.mio_traits.Tree from { files } fails { content.Refused } {
-    let name = match token { .Ok(own) => own.clone(), .Err(why) => fail refused("the organisation's script key cannot be named ($why)") }
-    let .Some(all) = files.catalog() else { fail refused("the organisation scripts could not be read (${match files.traits { .Ok(_) => "", .Err(why) => why.clone() }})") }
-    let found = all.tree(name) catch { lost => fail refused("its trait tree could not be read (${lost.why})") }
-    if found is .Some(own) { content.military.mio_traits.Tree { available: own.available, visible: own.visible, equipment_types: own.equipment_types, research_categories: own.research_categories, background: own.background, icon: own.icon, tree_header_texts: own.tree_header_texts, initial: own.initial, traits: own.traits } } else { fail refused("'$name' is not defined in the recorded mod stack's organisation scripts") }
+/// The tree of traits. None: `no_tree` says why.
+fn Organisations.tree(files: Organisations, token: Result<str, str>) -> Option<content.military.mio_traits.Tree> from { files } {
+    let .Ok(name) = token else { return .None }
+    let .Some(all) = files.catalog() else { return .None }
+    all.tree(name) catch { _ => return .None }
 }
+fn Organisations.no_tree(files: Organisations, token: Result<str, str>) -> str {
+    let name = match token { .Ok(own) => own.clone(), .Err(why) => return "the organisation's script key cannot be named ($why)" }
+    let .Some(all) = files.catalog() else { return "the organisation scripts could not be read (${files.no_catalog()})" }
+    if (try all.tree(name)) is .Err(lost) { return "its trait tree could not be read (${lost.why})" }
+    "'$name' is not defined in the recorded mod stack's organisation scripts"
+}
+fn Organisations.no_catalog(files: Organisations) -> str { match files.traits { .Ok(_) => "", .Err(why) => why.clone() } }
 
 /// All views: copy it freely.
 @derive(Copy)
@@ -101,9 +107,9 @@ pub fn OrganisationWindow.show<E: Effects>(mut window: OrganisationWindow, given
     window.form.closes("close_button")
     window.form.tell(map.windows.host.Told { title: .Some(words.organisation_name()), read_hour: .Some(given.hour) })
     for line in own.warnings { window.form.warn(line) }
-    for line in words.failures { window.form.warn(line) }
-    let Words { x, .. } = move words
-    window.x = x
+    let failures: Vec<str> = std.mem.replace(mut words.failures, [])
+    for line in failures { window.form.warn(line) }
+    window.x = std.mem.replace(mut words.x, script.texts.Expander.new())
     window.form.finish(given.given)?
 }
 /// The tab can't be shown.
@@ -117,8 +123,8 @@ fn OrganisationWindow.refuse_tab(mut window: OrganisationWindow, own: Reading, t
 /// Asks for all windows and pictures of the tab at once, so that nothing is waited for twice, and refuses it if the files lack a window or a place
 /// without which it says too little.
 priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: OrganisationGiven, tab: Tab, own: Reading) {
-    let tree = try given.files.tree(own.token)
-    if tab == .Traits && tree is .Err(lost) { return window.refuse_tab(own, tab, lost.why) }
+    let tree = given.files.tree(own.token)
+    if tab == .Traits && tree is .None { return window.refuse_tab(own, tab, given.files.no_tree(own.token)) }
     if tab == .Policy && given.files.policies() is .None { return window.refuse_tab(own, tab, "the organisation scripts could not be read (${given.files.no_policies()})") }
     if tab == .Policy {
         window.need(given, "policy_item", "")
@@ -127,7 +133,7 @@ priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: Organ
         for name in ["progressbar_widget", "industrial_organisation_detail_separator", "industrial_organisation_detail_modifier_item", "industrial_organisation_detail_bonus_item"] { window.form.want_window(given.given, name) }
         window.need(given, "progressbar_widget", "")
         window.need(given, DETAIL_WINDOW, BONUSES)
-        if emblem_of(own, if tree is .Ok(all) { all.icon_name() } else { .None }, { name => is_declared(given.given, name) }) is .Ok(name) { window.form.kit.want_sprite(given.given, name) }
+        if emblem_of(own, if tree is .Some(all) { all.icon_name() } else { .None }, { name => is_declared(given.given, name) }) is .Ok(name) { window.form.kit.want_sprite(given.given, name) }
     }
     if own.details is .Ok(details) {
         let tokens: Vec<Spelled> = if tab == .Policy { details.allowed.clone() } else { [] }
@@ -139,7 +145,7 @@ priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: Organ
         window.need(given, DETAIL_WINDOW, DESIGNED)
         window.need(given, DETAIL_WINDOW, PRODUCED)
     }
-    if tab == .Traits && tree is .Ok(all) {
+    if tab == .Traits && tree is .Some(all) {
         window.need(given, DETAIL_WINDOW, TREE)
         for name in [TREE_WINDOW, TRAIT_ENTRY] { window.need(given, name, "") }
         for name in [HEADER_WINDOW, PIECE_WINDOW] { window.form.want_window(given.given, name) }

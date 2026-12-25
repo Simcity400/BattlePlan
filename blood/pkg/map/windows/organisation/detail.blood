@@ -26,7 +26,7 @@ fn OrganisationWindow.write_detail<E: Effects>(mut window: OrganisationWindow, g
     window.form.text(pictures, "industrial_org_name", name)
     window.form.frame("tabs/traits_tab", if tab == .Traits { 2 } else { 1 })
     window.form.frame("tabs/history_tab", if tab == .History { 2 } else { 1 })
-    let tree_icon: Option<str> = if (try given.files.tree(own.token)) is .Ok(tree) && tree.icon is .Some(icon) { .Some(icon.to_owned()) } else { .None }
+    let tree_icon: Option<str> = if given.files.tree(own.token) is .Some(tree) && tree.icon is .Some(icon) { .Some(icon.to_owned()) } else { .None }
     let emblem = ready_one(pictures, emblem_of(own, tree_icon, { sprite => is_declared(pictures, sprite) }))
     if emblem is .Ok(sprite) {
         window.form.sprite(pictures, EMBLEM, sprite)
@@ -102,13 +102,13 @@ priv fn OrganisationWindow.write_details<E: Effects>(mut window: OrganisationWin
         }
     }
 
-    let tree = try given.files.tree(own.token)
+    let tree = given.files.tree(own.token)
     for one in details.queued {
         told.queued.push(match one {
             .Unspelled { .. } => .Err(one.missing("queued trait") ?? "")
             .Text(token) => {
-                let place: Option<u64> = if tree is .Ok(all) { std.slice.find_index(all.traits, { known => has_word(known.token, token) }) } else { .None }
-                if place is .Some(at) && tree is .Ok(all) { .Ok(words.trait_name(all.traits[at], own.script_key(), own.owner_tag)) } else { .Ok(words.get(token)) }
+                let place: Option<u64> = if tree is .Some(all) { std.slice.find_index(all.traits, { known => has_word(known.token, token) }) } else { .None }
+                if place is .Some(at) && tree is .Some(all) { .Ok(words.trait_name(all.traits[at], own.script_key(), own.owner_tag)) } else { .Ok(words.get(token)) }
             }
         })
     }
@@ -210,19 +210,21 @@ priv fn lost_line(move why: str) -> Line { Line { kind: .Modifier, text: "", mis
 /// The list of all that it changes.
 fn OrganisationWindow.write_bonuses<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
     let lines = bonus_lines(given, own, mut words, mut effects)
-    let sizes: Vec<[i32; 2]> = []
+    let (sizes, names): (Vec<[i32; 2]>, Vec<[str; 3]>) = ([], [])
     for line in lines {
-        let .Some(size) = window.row_size(given, line.kind.names()[0]) else { return }
+        let own = line.kind.names()
+        let .Some(size) = window.row_size(given, own[0]) else { return }
         sizes.push(size)
+        names.push(own)
     }
     let _ = window.holder_of(BONUSES)
     let seen = window.form.list(given.given, BONUSES, .Each(sizes))
-    for (at, _) in window.form.placed_rows() { window.form.say("bonus:$at", lines[at].kind.names()[2], if lines[at].missing is .Some(why) { .Err(why.clone()) } else { .Ok(lines[at].text.clone()) }) }
-    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "bonus:${one.0}", of: .Window(lines[one.0].kind.names()[0]), place: .At(one.1) } for one in seen]
+    for (at, _) in window.form.placed_rows() { window.form.say("bonus:$at", names[at][2], if lines[at].missing is .Some(why) { .Err(why.clone()) } else { .Ok(lines[at].text.clone()) }) }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "bonus:${one.0}", of: .Window(names[one.0][0].clone()), place: .At(one.1) } for one in seen]
     window.form.rows(given.given, BONUSES, asks) { at, mut row =>
-        let line: view Line = lines[seen[at].0]
-        row.text(given.given, line.kind.names()[1], line.text)
-        if line.missing is .Some(why) { row.hover("", unknown(why)) }
+        let (text, missing) = (lines[seen[at].0].text.clone(), lines[seen[at].0].missing.clone())
+        row.text(given.given, names[seen[at].0][1], text)
+        if missing is .Some(why) { row.hover("", unknown(why)) }
     }
 }
 priv fn bonus_lines<E: Effects>(given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) -> Vec<Line> {
@@ -237,8 +239,7 @@ priv fn bonus_lines<E: Effects>(given: OrganisationGiven, own: Reading, mut word
     if row.state_size_cost_factor_raw != 0 { out.push(shown_line(.Modifier, words.modifier("MODIFIER_MIO_FUNDS_SIZE_UP_REQUIREMENT", signed_percent(row.state_size_cost_factor_raw)))) }
     if row.state_task_capacity != 0 { out.push(shown_line(.Modifier, words.modifier("MODIFIER_MIO_TASK_CAPACITY", "${row.state_task_capacity}"))) }
 
-    let read = try given.files.tree(own.token)
-    if read is .Ok(tree) && tree.initial is .Some(first) {
+    if given.files.tree(own.token) is .Some(tree) && tree.initial is .Some(first) {
         out.push(shown_line(.Separator, words.get("INDUSTRIAL_ORG_DETAIL_INITIAL_TRAIT_BONUSES")))
         let name = words.trait_name(first, own.script_key(), own.owner_tag)
         out.push(shown_line(.Modifier, words.fill("INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", name)])))
@@ -266,7 +267,7 @@ priv fn bonus_lines<E: Effects>(given: OrganisationGiven, own: Reading, mut word
     out
 }
 priv fn sums_of(files: Organisations, own: Reading, details: Details) -> Vec<(Target, Vec<content.military.mio_traits.Bonus>)> fails { content.Refused } {
-    let tree = files.tree(own.token)?
+    let .Some(tree) = files.tree(own.token) else { fail refused(files.no_tree(own.token)) }
     let policy: Option<view content.military.industrial_organisations.policies.Policy> = .None
     if details.policy is .Some(spelled) {
         let .Some(token) = spelled.text() else { fail refused(spelled.missing("attached policy") ?? "") }

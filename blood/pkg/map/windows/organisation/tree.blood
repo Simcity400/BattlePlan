@@ -55,7 +55,7 @@ priv struct Axis { key: str, at: f32, range: f32, step: f32, page: f32 }
 priv struct TreeView { axes: [Option<Axis>; 2], shift: [i32; 2], offset: [i32; 2], traits_at: [i32; 2] }
 
 fn OrganisationWindow.write_tree<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
-    let tree = given.files.tree(own.token) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
+    let .Some(tree) = given.files.tree(own.token) else { return window.refuse_tab(own, .Traits, given.files.no_tree(own.token)) }
     let hidden: Vec<(u64, str)> = []
     let traits = standing_traits(given.files, own, tree, words, mut hidden) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
     let entry = size_of_entry(given.given)

@@ -199,7 +199,7 @@ priv fn Prices.of(given: OrganisationGiven, own: Reading, details: Details) -> P
     Prices { roster, change, names }
 }
 priv fn price_change(given: OrganisationGiven, own: Reading, details: Details, roster: Result<record.tables.domains.economy.IndustrialOrganisationPoliciesRow, str>) -> script.texts.organisations.PolicyCost fails { content.Refused } {
-    let .Some(traits) = given.files.catalog() else { fail refused(match given.files.traits { .Ok(_) => "", .Err(why) => why.clone() }) }
+    let .Some(traits) = given.files.catalog() else { fail refused(given.files.no_catalog()) }
     let .Some(policies) = given.files.policies() else { fail refused(given.files.no_policies()) }
     let row = match roster { .Ok(row) => row.clone(), .Err(why) => fail refused(why.clone()) }
     match given.texts {

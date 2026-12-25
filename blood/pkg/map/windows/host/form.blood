@@ -276,14 +276,23 @@ pub fn Form.change(mut form: Form, path: str, change: (mut map.gui.files.Control
     let at = form.state_at(spot)
     change(mut form.states[at].1)
 }
+/// Puts an element somewhere else in what is around it.
+@overflow(wrap)
 pub fn Form.move_to(mut form: Form, path: str, at: [i32; 2]) {
     let .Some(spot) = form.spot_of(path) else { return }
-    if form.kit.windows[form.template.to_u64()].element(spot).container() is .Some(_) {
+    let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+    let is_container = element.container() is .Some(_)
+    // Pictures, buttons and texts know only how far they are from where their file has them.
+    let file: Option<[i32; 2]> = .None
+    if element.icon() is .Some(own) { file = .Some([content.parser.truncate_f32(own.position[0]), content.parser.truncate_f32(own.position[1])]) }
+    if element.button() is .Some(own) { file = .Some(own.position) }
+    if element.text_box() is .Some(own) { file = .Some(own.position) }
+    if is_container {
         form.write(spot, .Place(at), "")
         return
     }
     let own = form.state_at(spot)
-    form.states[own].1.position = .Some(at)
+    if file is .Some(from) { form.states[own].1.offset = .Some([at[0] - from[0], at[1] - from[1]]) } else { form.states[own].1.position = .Some(at) }
 }
 /// What lies in it keeps the room it had.
 pub fn Form.resize(mut form: Form, _given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, size: [i32; 2]) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Size(size), "") } }

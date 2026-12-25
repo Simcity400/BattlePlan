@@ -86,8 +86,10 @@ fn made_trait(token: str) -> content.military.mio_traits.TraitName {
     own
 }
 fn bonus(name: str, value: i64) -> content.military.mio_traits.Bonus { content.military.mio_traits.Bonus { name: name.clone(), value } }
-fn tree_of(traits: [content.military.mio_traits.TraitName], initial: Option<view content.military.mio_traits.TraitName>) -> content.military.mio_traits.Tree from { traits, initial } {
-    content.military.mio_traits.Tree { available: [], visible: [], equipment_types: [], research_categories: [], background: .None, icon: .None, tree_header_texts: [], initial, traits }
+/// What a tree of these tests has none of.
+struct Bare { items: Vec<content.parser.Item>, names: Vec<Vec<u8>>, headers: Vec<content.military.mio_traits.TreeHeaderText> }
+fn Bare.tree(bare: Bare, traits: Vec<content.military.mio_traits.TraitName>, initial: Option<view content.military.mio_traits.TraitName>) -> content.military.mio_traits.Tree from { bare, traits, initial } {
+    content.military.mio_traits.Tree { available: bare.items, visible: bare.items, equipment_types: bare.names, research_categories: bare.names, background: .None, icon: .None, tree_header_texts: bare.headers, initial, traits }
 }
 
 test "bonuses of the first trait, the unlocked ones and nothing else are added up for each kind of equipment" {
@@ -96,8 +98,10 @@ test "bonuses of the first trait, the unlocked ones and nothing else are added u
     open.bonuses = [bonus("speed", 7), bonus("range", -1)]
     open.equipment_types = [b"Tank", b"tank", b"Gun"]
     closed.bonuses = [bonus("speed", 100)]
-    let (traits, details) = ([open, closed], Details { row: made_details(), policy: .None, unlocked: [.Text("steel")], queued: [], allowed: [] })
-    let summed = summed_bonuses(details, tree_of(traits, .Some(first)), .None)
+    let bare = Bare { items: [], names: [], headers: [] }
+    let traits: Vec<content.military.mio_traits.TraitName> = [open, closed]
+    let details = Details { row: made_details(), policy: .None, unlocked: [.Text("steel")], queued: [], allowed: [] }
+    let summed = summed_bonuses(details, bare.tree(traits, .Some(first)), .None)
     assert summed.len() == 2 && summed[0].0 == .Organisation && summed[0].1 == [bonus("speed", 5)] && summed[1].0 == .Equipment([b"gun", b"tank"]) && summed[1].1 == [bonus("speed", 7), bonus("range", -1)]
 }
 
@@ -106,17 +110,19 @@ test "lines run down from a trait to those behind it, and across between those t
     two.parents = [content.military.mio_traits.ParentGroup { traits: ["ONE", "nowhere"], required: 1 }]
     two.mutually_exclusive = ["three"]
     three.mutually_exclusive = ["two"]
-    let traits = [one, two, three]
+    let bare = Bare { items: [], names: [], headers: [] }
+    let traits: Vec<content.military.mio_traits.TraitName> = [one, two, three]
     let places: Vec<(u64, [i32; 2])> = [(0u64, [0, 0]), (1, [0, 112]), (2, [88, 112])]
-    let lines = lines_of(tree_of(traits, .None), places, { token => has_word(token, "one") })
+    let lines = lines_of(bare.tree(traits, .None), places, { token => has_word(token, "one") })
     // From 86 to 126 in pieces of 14, two above the middle and two below it; then from 68 to 90, and a mark in the middle.
     let down: Vec<[i32; 2]> = [own.1 for own in lines if own.0 == DOWN]
     assert down == [[35, 86], [35, 100], [35, 106], [35, 120]] && lines.len() == 7
     let across: Vec<[i32; 2]> = [own.1 for own in lines if own.0 == EXCLUSIVE]
     assert across == [[68, 162], [82, 162]] && lines[6] == (EXCLUSIVE_MARK, [71, 154])
-    let lit = lines_of(tree_of(traits, .None), places, { _ => true })
+    let lit = lines_of(bare.tree(traits, .None), places, { _ => true })
     assert std.slice.any(lit, { own => own.0 == DOWN + 1 }) && !std.slice.any(lit, { own => own.0 == DOWN })
-    assert has_lines(tree_of(traits, .None)) && !has_lines(tree_of([made_trait("one")], .None))
+    let alone: Vec<content.military.mio_traits.TraitName> = [made_trait("one")]
+    assert has_lines(bare.tree(traits, .None)) && !has_lines(bare.tree(alone, .None))
 }
 
 test "marks below a trait say what it changes" {
