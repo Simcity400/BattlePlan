@@ -1,14 +1,80 @@
 KEY	KIND	NATIVE	FROM
 0x1b74a0	function	0x20add20	engine-sites/linux.rs MODIFIER_FLAGS_GETTER
+0x259452	return	0x1c6389f	engine-sites/linux CONSOLE_CP
+0x2865c2	return	0x1c6ae8e	engine-sites/linux CONSOLE_PP
+0x2e77bb	return	0xf20a91	engine-sites/linux FOCUS_REFUNDED
+0x2f387a	return	0xf21285	engine-sites/linux FOCUS_SPENT
 0x3271ae	return	0xc63891	engine-events/building_damage_sites.rs Cause::Scripted, BUILDING_DAMAGE_RETURNS[6]
+0x3618b2	return	0xb89469	engine-sites/linux CP_EFFECT
+0x363c39	return	0xb802e5	engine-sites/linux PP_EFFECT
+0x3645f7	return	0xb81a8d	engine-sites/linux SCALED_EFFECT
+0x6bfa05	return	0xa3e42a	engine-sites/linux REDUCE_AUTONOMY
+0x6c1a43	return	0xa3c920	engine-sites/linux PROMOTE_AUTONOMY
+0x71b405	return	0xd4c9ed	engine-sites/linux GROUND_CREW_RELEASE
+0x71b9a9	return	0xd4cf4e	file, the ground crew asks 0xd4c680 for command power
 0x721c8d	inside	0xd897aa	file, one byte in front of mov esi, 0x92: engine.intel reads the number two bytes behind the place
 0x721cc3	inside	0xd897c4	file, one byte in front of mov esi, 0x94, as for 0x721c8d
 0x721d68	inside	0xd89876	file, one byte in front of mov esi, 0x93, as for 0x721c8d
 0x721da3	inside	0xd625d1	file, the reading of the total core weight, 0x1308 of the country
+0x7320f8	return	0xd5ba6f	file, the activation of an ability asks 0x1af0450 for the cost
+0x732467	return	0xd5bf91	engine-sites/linux ABILITY_ALLOCATION
+0x76fe2e	return	0xedcf6d	engine-sites/linux DECISION
+0x771077	return	0xede502	engine-sites/linux TIMEOUT
+0x77dcd6	return	0xee844d	engine-sites/linux TARGETED
 0xa2bb51	return	0xdc7a1c	engine-events/building_damage_sites.rs Cause::Weekly, BUILDING_DAMAGE_RETURNS[5]
+0xb02d86	return	0xaf2221	engine-sites/linux SCRIPTED_DIPLOMACY
+0xb03bc0	function	0xaf3920	file, slot 0x158 of 25CScriptedDiplomaticAction, on Windows 0x150
+0xbfb8ce	return	0xf38564	file, politics.daily runs the election's on action
+0xbfb952	return	0xf3859f	file, politics.daily asks 0xf38a80 for the day's costs
+0xbfb99c	return	0xf385e8	engine-sites/linux DAILY_PP_RESULT
+0xbfbc23	return	0xf386eb	engine-sites/linux TIMED_ACTIVITY
+0xbfcf03	return	0xf39222	file, the day's costs ask slot 0x98 of a relation
+0xc71212	return	0x14553b7	file, a leader's allocator gets command power, called at 0x8cd700
+0xc76066	return	0x14571e3	engine-sites/linux ASSIGN_LEADER
+0xc78d1f	return	0x145704d	file, a leader's allocator gives command power back before it asks again
+0xc78d51	return	0x1457074	engine-sites/linux REASSIGN_LEADER
+0xd89162	return	0xad65f1	file, 16CAttacheRelation asks 0xd4c680 for command power
+0xe22d67	return	0xf8eb96	engine-sites/linux MIO_POLICY
+0xed4fb9	return	0xfeebdc	engine-sites/linux DAILY_PP_MIO_RESEARCH
+0xed4fd2	return	0xfeebf2	engine-sites/linux DAILY_PP_MIO_PRODUCTION
+0xfe8302	return	0x1b33753	engine-sites/linux AIR_SPEND
 0x10002cb	return	0x1b1b78a	engine-events/building_damage_sites.rs Cause::AirMission, BUILDING_DAMAGE_RETURNS[1]
+0x100b8a5	return	0x1b0b004	file, an air mission gives command power back before it asks again
+0x100b9ac	return	0x1b0b0f7	engine-sites/linux AIR_ALLOCATION
+0x1052da5	return	0xefab59	engine-sites/linux IDEA
+0x106fe4c	return	0x102caf4	engine-sites/linux RAID_ALLOCATION
+0x1072856	return	0x102d5ae	file, a raid that is over gives command power back
+0x107286d	return	0x102d5c5	engine-sites/linux RAID_SPEND
+0x1172d61	return	0x8cc811	engine-sites/linux ADVISOR_REMOVED
+0x1189be3	return	0xa6ea7f	engine-sites/linux DIPLOMACY
+0x1189c13	return	0xa6eaa4	engine-sites/linux DIPLOMACY_NO_DEFICIT
+0x118d050	return	0xa86638	engine-sites/linux JUSTIFY_WAR
+0x118ee10	return	0xa9fea2	engine-sites/linux JOIN_ALLY
+0x11c6cea	return	0xa97fcf	engine-sites/linux CALL_ALLY
+0x11da88c	return	0x1cf4de3	engine-sites/linux HIRE_PP
+0x11da8e3	return	0x1cf4e2e	engine-sites/linux HIRE_CP
+0x11dac38	return	0x1cf422a	engine-sites/linux ADVISOR_ROLE
+0x11e0141	return	0x1cffd25	engine-sites/linux RECRUITMENT_SPENT
+0x11e37dc	return	0x1cf7ad9	engine-sites/linux REPLACE_PP
+0x11e3835	return	0x1cf7b20	engine-sites/linux REPLACE_CP
+0x11e69a7	return	0x1d0f711	engine-sites/linux TACTIC
+0x11e747f	return	0x1d10127	engine-sites/linux SCORCH
+0x11e9981	return	0x1d11018	engine-sites/linux OFFICER
+0x11e9b5f	return	0x1d11595	engine-sites/linux CAPTAIN
+0x13338a7	return	0x8dff78	file, an advisor asks 0xd4c680 for command power without a message
+0x133447e	return	0x8df9fd	file, an advisor gives command power back before he asks again
+0x13344a6	return	0x8dfa24	engine-sites/linux ADVISOR_ALLOCATED
+0x13eb50f	return	0x22653ea	engine-sites/linux PRIDE
+0x13fd15c	return	0x2552dc3	engine-sites/linux PROMOTION_SPENT
 0x1490d90	function	0x1cdab80	file, called at 0xd897fc with the collaboration status and the country against which it counts
+0x14e3569	return	0x1484a81	engine-sites/linux MEDAL
+0x18d36f2	return	0x2343646	engine-sites/linux TRAIT
+0x18db48b	return	0x233e439	engine-sites/linux ARMY_LEADER
 0x1a0f0db	return	0x1accbb0	engine-events/building_damage_sites.rs Cause::AirNaval, BUILDING_DAMAGE_RETURNS[0]
+0x1ab9bc1	return	0x22dc769	engine-sites/linux SPYMASTER
+0x1b365dc	return	0xa6eeb1	file, 20CNavalBlockadeAction pays with a jump, so it comes back to where slot 0x1e0 was called
+0x1c36ca8	return	0xa0bfa0	engine-sites/linux ATTACH_SCIENTIST
+0x1f6b6e0	return	0x27a1844	engine-sites/linux RECRUIT_SCIENTIST
 0x29ddc90	data	0x37d2d20	engine-sites/linux.rs WAR_NAME_PREFIX
 0x29ec188	data	0x3706f04	engine-sites/linux.rs PEACE_TAKE_NAVY_LABEL
 0x29f5b58	data	0x398320f	engine-sites/linux.rs OCEAN_KEY
@@ -59,6 +125,7 @@ KEY	KIND	NATIVE	FROM
 0x33e31c8	data	0x45a8810	file, the value of the define NMarket IC_TO_CIC_FACTOR, whose object is made at 0x5cb51f
 0x33e3350	data	0x45a8830	file, the value of the define NMarket LOW_PRICE_LEVEL_FACTOR, whose object is made at 0x5cb6b5
 0x33e3460	data	0x45a8840	file, the value of the define NMarket HIGH_PRICE_LEVEL_FACTOR, whose object is made at 0x5cb77e
+0x33e3ab8	data	0x45a7380	file, define NAVAL_BLOCKADE_DAILY_COST, made at 0x5bba55
 0x33e4400	data	0x45a7f30	recorder-linux/native/game/politics/stability.rs MAX_STABILITY
 0x33e4480	data	0x45a7f40	recorder-linux/native/game/politics/stability.rs MIN_STABILITY
 0x33e4528	data	0x45a7f50	recorder-linux/native/game/politics/stability.rs MAX_SUPPORT

@@ -444,6 +444,7 @@ events.EventScope	0x90	0x90	engine-events/src/cevent_scope.rs:18
 events.EventScope	0x98	0x98	engine-events/src/cevent_scope.rs:18
 events.EventScope	0xa0	0xa0	engine-events/src/cevent_scope.rs:19
 events.EventScope	0xa8	0xa8	engine-events/src/cevent_scope.rs:12
+events.EventWindowSites	0x30	0x3d0	hoi4:0x28b5e93
 events.EventWindowSites	0x60	0x60	recorder-linux/src/native/game/feed/dispatch/presentation.rs:11
 events.EventWindowSites	0x68	0x68	recorder-linux/src/native/game/feed/dispatch/presentation.rs:12
 events.EventWindowSites	0x70	0x70	recorder-linux/src/native/game/feed/dispatch/presentation.rs:13
@@ -455,6 +456,8 @@ events.IncomingDiplomaticAction	0x10	0x10	recorder-linux/src/native/game/intel/v
 events.IncomingDiplomaticAction	0x18	0x18	recorder-linux/src/native/game/intel/visibility.rs:264
 events.IncomingDiplomaticActionQueue	0x8	0x8	recorder-linux/src/native/game/intel/visibility.rs:257
 events.IncomingDiplomaticActionQueue	0x20	0x20	recorder-linux/src/native/game/intel/visibility.rs:254
+events.MAIN_LOSER_AT	0x34	0x2c	recorder-linux/src/native/game/feed/war.rs:9
+events.MAIN_WINNER_AT	0x38	0x30	recorder-linux/src/native/game/feed/war.rs:10
 events.NationalFocus	0x18	0x18	engine-focus/src/cnational_focus.rs:2
 events.NationalFocusTree	0x8	0x8	engine-focus/src/cnational_focus_tree.rs:2
 events.OVERRIDE_GFX_AT	0x30	0x30	recorder-linux/src/native/game/politics/balance.rs:169
