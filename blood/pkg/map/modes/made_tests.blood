@@ -20,18 +20,18 @@ fn bits(value: f32) -> Cell { .Number(value.to_bits().to_i64()) }
 /// The hour 1,200 with these tables. A table that is wanted and not made has no rows.
 fn made_hour(wanted: map.hour.Wanted, made: [MadeTable]) -> (map.hour.HourColumns, map.hour.History) {
     let history = map.hour.History.nothing()
-    history.rows = map.hour.MapRows.named(wanted)
-    let all: Vec<map.hour.RowsNews> = []
-    for at in 0..wanted.tables.len() {
-        let news = map.hour.RowsNews { keys: [], runs: [], read: 0 }
-        let added: Map<record.file.Key, u32> = Map.new()
-        let held = made.find_index({ one => record.file.TableId.Recorded(one.table.id()) == wanted.tables[at].table })
-        let keys: Vec<record.file.Key> = if held is .Some(place) { [one.0 for one in made[place].rows] } else { [] }
-        news.add(history.rows.tables[at], 1, [], .Ok(keys), mut added)
-        all.push(news)
-    }
-    history.rows.take(all)
     let columns = map.hour.HourColumns.of(history, wanted)
+    // The view has looked the rows up for itself.
+    for at in 0..columns.tables.len() {
+        let news = map.hour.RowsNews.nothing()
+        let added: Map<record.file.Key, u32> = Map.new()
+        let held = made.find_index({ one => record.file.TableId.Recorded(one.table.id()) == columns.tables[at].table })
+        let keys: Vec<record.file.Key> = if held is .Some(place) { [one.0 for one in made[place].rows] } else { [] }
+        news.add(columns.tables[at].own_rows, 1, [], .Ok(keys), mut added)
+        columns.tables[at].own_rows.take(news, [])
+        columns.tables[at].is_own = true
+        columns.tables[at].has_rows = true
+    }
     columns.begin(map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
     for at in 0..columns.tables.len() {
         let id = columns.tables[at].table

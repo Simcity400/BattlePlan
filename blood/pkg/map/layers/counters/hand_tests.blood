@@ -50,36 +50,36 @@ fn HandHour.done(mut hand: HandHour) fails { record.file.Refused } {
     history.rows = map.hour.MapRows.named(wanted)
     let news: Vec<map.hour.RowsNews> = []
     for at in 0..hand.tables.len() {
-        let one = map.hour.RowsNews { keys: [], runs: [], read: 0 }
+        let one = map.hour.RowsNews.nothing()
         let added: Map<record.file.Key, u32> = Map.new()
         one.add(history.rows.tables[at], 1, [], .Ok(hand.tables[at].keys.clone()), mut added)
+        one.add_chapter(history.rows.tables[at], 1, .None)
         news.push(one)
     }
-    history.rows.take(news)
-    let origin = map.hour.Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
-    let lanes: Vec<Vec<map.hour.Era>> = []
+    history.rows.take(news, [map.hour.ChapterFrom.New(0)])
+    let lanes: Vec<Vec<record.held.Era>> = []
     let tables: Vec<map.hour.RunTable> = []
     for table in hand.tables {
-        let alive = map.hour.Traced.new(.Number, 100, 200)
-        for _ in 0..table.keys.len() { alive.start.push(alive.coder.number(1)) }
-        for _ in 0..2 { lanes.push(alive.eras(origin, 1)) }
+        let count = table.keys.len()
+        let there = record.file.Plane.with_capacity(.Number, count)
+        for row in 0..count { there.put_number(row, 1) }
+        for _ in 0..2 { lanes.push(standing_still(there)) }
         for column in table.columns {
-            let traced = map.hour.Traced.new(if column.holds_bytes { .Bytes } else { .Number }, 100, 200)
-            for row in 0..table.keys.len() {
-                let code: u32 = if column.holds_bytes {
-                    if column.values[row] is .Some(value) { traced.coder.bytes(row, value)? } else { traced.coder.empty(.Unrecorded, 0) }
-                } else { if column.numbers[row] is .Some(number) { traced.coder.number(number) } else { traced.coder.empty(.Unrecorded, 0) } }
-                traced.start.push(code)
+            let cells = record.file.Plane.with_capacity(if column.holds_bytes { .Bytes } else { .Number }, count)
+            for row in 0..count {
+                if column.holds_bytes {
+                    if column.values[row] is .Some(value) { cells.put_bytes(row, value)? } else { cells.push_unrecorded() }
+                } else { if column.numbers[row] is .Some(number) { cells.put_number(row, number) } else { cells.push_unrecorded() } }
             }
-            lanes.push(traced.eras(origin, 1))
+            lanes.push(standing_still(cells))
         }
         let standing: record.hour.Standing = if table.missing > 0 { .Truncated { missing: table.missing } } else { .Complete }
         tables.push(map.hour.RunTable { source: .Held, stands: [record.hour.StandingFrom { from: std.i32.MIN, standing }], truncatable: false })
     }
-    let good: Vec<u64> = Vec.filled(lanes.len(), 0u64)
-    let run = map.hour.RunHistory { run: 1, first: 100, through: 200, place: .None, lanes, marks: [], tables, rules: [], notes: .Ok(.None) }
-    run.mark(good)
-    history.runs.push(run)
+    history.runs.push(map.hour.RunHistory { run: 1, first: 100, through: 200, place: .None, is_planned: true, chapters: (0, 1), lacking: Vec.filled(lanes.len(), false), tables, rules: [], notes: .Ok(.None) })
+    let chapter = map.hour.Chapter { run: 0, first: 100, through: 200, id: 1, lanes, marks: [] }
+    chapter.mark()
+    history.chapters.push(chapter)
     let lane: u64 = 0
     for table in hand.tables { for _ in 0..table.columns.len() + 2 {
         history.lanes[lane].rows = table.keys.len()
@@ -92,6 +92,15 @@ fn HandHour.done(mut hand: HandHour) fails { record.file.Refused } {
     history.at(chosen, mut shown)
     hand.history = history
     hand.shown = shown
+}
+
+/// These cells in every hour of the run.
+priv fn standing_still(cells: record.file.Plane) -> Vec<record.held.Era> {
+    let trace = record.file.Trace.over(100, 200)
+    trace.opened(cells, 100)
+    let origin = record.held.Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
+    let press = record.held.Press.new()
+    press.eras(trace, origin, 1)
 }
 
 fn HandHour.look(hand: HandHour) -> map.hour.Hour from { hand } { hand.shown.look(hand.history) }
