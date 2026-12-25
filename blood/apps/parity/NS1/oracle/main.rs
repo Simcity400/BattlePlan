@@ -40,7 +40,7 @@ const USAGE: &str = "navy COMMAND, with --game DIR --user DIR --cache DIR [--rec
   hunt   --setups FILE --out FILE  [--seeds 0..3] [--whole HOUR|end|all]: the hunt after every hour
   rounds --setups FILE --out DIR   [--battles 4096]: every report between the rounds, DIR/NAME.json, one a line; --whole yes: DIR/NAME.report too
   time   --setups FILE --out FILE  [--battles 20] [--rounds 5] [--what fight|pool|search]
-  powers --out FILE                [--count 200000] [--seed 1]: BASE EXPONENT POWER and VALUE ROOT
+  powers --out FILE                [--count 200000] [--seed 1]: `power BASE EXPONENT RESULT` and `root VALUE RESULT`; --like pkg/game/vectors/fixed5.tsv: that file anew
 
   --only A,B and --part 2/8 take some of the setups; --slip N puts wrong value N in (a program built with the feature game-naval/bent).";
 
@@ -87,7 +87,12 @@ fn run(asked: &Asked) -> Result<(), String> {
     }
     match asked.words[0].as_str() {
         "world" => return world::write(&PathBuf::from(asked.words.get(1).ok_or("world takes a folder")?)),
-        "powers" => return asked.write(&powers(asked.number("count", 200_000)?, asked.number("seed", 1)?)),
+        "powers" => {
+            return asked.write(&match asked.get("like") {
+                Some(path) => amounts(&std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?)?,
+                None => powers(asked.number("count", 200_000)?, asked.number("seed", 1)?),
+            });
+        }
         "profile" => return profile(asked),
         "setups" | "plan" | "hours" | "hunt" | "rounds" | "time" => {}
         other => return Err(format!("{other} is no command\n{USAGE}")),
@@ -222,6 +227,19 @@ fn rounds(asked: &Asked, opened: &Opened, setups: &[(String, Setup)]) -> Result<
         }
     }
     Ok(())
+}
+
+/// The pairs of pkg/game/vectors/fixed5.tsv once more: a, b, `fraction(a, b)`, `power(a % 3_000_000, b % 1_000_000)`, `square_root(a)`, tabs between.
+fn amounts(like: &str) -> Result<String, String> {
+    use game_base::fixed5::{fraction, power, square_root};
+    let mut out = String::new();
+    for line in like.lines() {
+        let mut cells = line.split('\t').map(str::parse::<i64>);
+        let (Some(Ok(a)), Some(Ok(b))) = (cells.next(), cells.next()) else { return Err(format!("no two numbers stand in {line}")) };
+        let shown = fraction(a, b).map_or_else(|_| "-".to_owned(), |held| held.to_string());
+        writeln!(out, "{a}\t{b}\t{shown}\t{}\t{}", power(a % 3_000_000, b % 1_000_000), square_root(a)).expect("writing to a String cannot fail");
+    }
+    Ok(out)
 }
 
 fn powers(count: usize, seed: u32) -> String {

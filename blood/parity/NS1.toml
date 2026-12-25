@@ -1,0 +1,29 @@
+unit = "NS1"
+what = "the reference of the Naval Simulator (pull request #2060 at 5cab099c3a): a Rust program that writes down what the pull request's own functions work out. No Blood code belongs to it"
+rust = "blood/apps/parity/NS1/oracle: `navy`, laid into a checkout of the pinned commit by lay.py; the branch blood/NS-reference holds it laid in"
+run = "blood/parity/NS1/run.py, whose head says each step; the formats stand at the head of tell.rs, hours.rs and hunt.rs"
+places = "programs in reference/programs/navy-5cab099c3a, inputs in captures/navy: game, users/NAME, recordings/NAME.battleplan, setups/WHAT.LAB.jsonl"
+
+[[case]]
+name = "twice"
+kind = "trace"
+compares = "`navy` against itself: every plan by its digest, every battle and every hunt after every hour by the number of rolls and two hashes, for every set of setups"
+
+[[case]]
+name = "wrong"
+kind = "trace"
+compares = "`navy` against the same program with one wrong value in the engine, twelve times over: is there a set in which it shows, in how many battles, and from which hour"
+
+[wrong]
+1 = "a ship's armour takes the bonuses of the admiral who commands the battle, not those of its own"
+2 = "a target is chosen with `drawn < reached` for `drawn <= reached`"
+3 = "of several targets with the same largest weight the last is the favourite, not the first"
+4 = "a shot that can't be critical rolls for it all the same"
+5 = "the planes that take off are cut to a whole number, not rounded"
+6 = "the defender's round comes before the attacker's"
+7 = "weather is counted under the battle's admiral alone, not also under the ship's own"
+8 = "a wing still strikes in the hour in which it leaves"
+9 = "a torpedo gets past the screens also when its roll equals the screening"
+10 = "a raider with full efficiency rolls for its efficiency"
+11 = "an admiral rises a level when the experience equals the cost"
+12 = "strike forces are asked in the order of the list, not the nearest first"
