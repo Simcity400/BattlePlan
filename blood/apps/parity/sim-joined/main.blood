@@ -1,0 +1,182 @@
+/// What `simulator` answers where `navy` (blood/apps/parity/NS1/oracle) tells what the pull request's own functions answer: the same words, the same
+/// files, the same lines.
+namespace parity_simulator
+
+const USAGE: str = "answers|plan|hours|hunt|rounds|time|histories --game DIR --user DIR --cache DIR [--recording FILE] --setups FILE --out NAME, or powers --like FILE, clocks --like FILE
+  answers  OUT.plans (digests), OUT.hours and OUT.hunt; [--seeds 0..3] [--part 2/8] [--only A,B]
+  plan     OUT/NAME.plan, everything that is handed to the engine
+  hours    [--whole HOUR|end|all]; hunt likewise
+  rounds   OUT/NAME.json, every report between the rounds, one a line [--battles 4096]
+  time     [--battles 20] [--rounds 3] thread time of the battles alone
+  powers, clocks, codes   read what navy or the setups' file say and count what is answered otherwise"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let result = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, sys.process.Native } { try run(std.os.args()) }
+    if result is .Err(failed) {
+        std.sys.Stdio.eprintln("simulator: ${failed.why}")
+        return 1
+    }
+    0
+}
+
+fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.process.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let asked = Asked.read(words)?
+    if asked.words.is_empty() { fail Failed { why: USAGE.clone() } }
+    let command = asked.words[0].clone()
+    match command {
+        "powers" => { return powers(asked)? }
+        "clocks" => { return clocks(asked)? }
+        "codes" => { return codes(asked)? }
+        _ => {}
+    }
+    with_content(asked, { own, layers =>
+        match command {
+            "answers" => {
+                let out = asked.needs("out")?
+                let cases = asked.setups()?
+                save("$out.plans", digests(own, cases))?
+                save("$out.hours", battles(asked, own, cases, false)?)?
+                save("$out.hunt", battles(asked, own, cases, true)?)?
+            }
+            "plan" => plans(asked, own)?
+            "hours" => asked.write(battles(asked, own, asked.setups()?, false)?)?
+            "hunt" => asked.write(battles(asked, own, asked.setups()?, true)?)?
+            "rounds" => rounds(asked, own)?
+            "time" => times(asked, own)?
+            "histories" => histories(asked, own, layers)?
+            _ => fail Failed { why: "$command is no command\n$USAGE" }
+        }
+    })?
+}
+
+/// One battle ready to be told, or why there is none.
+fn assembled(own: simulator.loadout.Content, setup: naval.setup.Setup, mut drafts: simulator.loadout.Drafts) -> simulator.loadout.Assembled fails { Failed } {
+    simulator.loadout.assemble(own, setup, mut drafts) catch { failure => fail Failed { why: failure.why.clone() } }
+}
+fn told_plan(own: simulator.loadout.Content, setup: naval.setup.Setup, mut drafts: simulator.loadout.Drafts) -> str {
+    let battle = assembled(own, setup, mut drafts) catch { failed => return "refused ${failed.why}\n" }
+    let explained = simulator.loadout.explain(own, setup, battle, mut drafts) catch { failure => return "refused ${failure.why}\n" }
+    plan_text(battle, explained)
+}
+/// `NAME LINES DIGEST`. All setups share one place for what was worked out before, as a search does.
+fn digests(own: simulator.loadout.Content, cases: [Case]) -> str {
+    let out = ""
+    let drafts = simulator.loadout.Drafts.new()
+    for case in cases {
+        let text = told_plan(own, case.setup, mut drafts)
+        out.push("${case.name} ${count_of(text)} ${hex(digest(text))}\n")
+    }
+    out
+}
+fn plans(asked: Asked, own: simulator.loadout.Content) needs { std.sys.Fs } fails { Failed } {
+    let folder = asked.needs("out")?
+    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    let drafts = simulator.loadout.Drafts.new()
+    for case in asked.setups()? { save("$folder/${case.name}.plan", told_plan(own, case.setup, mut drafts))? }
+}
+
+fn whole_of(asked: Asked) -> simulator.battle.Whole fails { Failed } {
+    let .Some(held) = asked.get("whole") else { return .Nothing }
+    match held { "end" => .End, "all" => .Everything, _ => .Hour(whole(held)?.to_i32()) }
+}
+fn battles(asked: Asked, own: simulator.loadout.Content, cases: [Case], hunting: bool) -> str fails { Failed } {
+    let usual = asked.seeds()?
+    let shown = whole_of(asked)?
+    let out = ""
+    let drafts = simulator.loadout.Drafts.new()
+    let room = simulator.battle.Room.new()
+    for case in cases {
+        let battle = assembled(own, case.setup, mut drafts) catch { failed =>
+            out.push("refused ${case.name} ${failed.why}\n")
+            continue
+        }
+        let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)
+        let seeds = if case.seeds is .Some(named) { named.clone() } else { usual.clone() }
+        for seed in seeds {
+            if hunting { trial.tell_hunt(battle.operation, case.name, seed, shown, mut out) }
+            else { trial.tell_battle(battle.operation, mut room, case.name, seed, shown, mut out) catch { unfought => out.push(" stops: ${unfought.why}\n") } }
+        }
+    }
+    out
+}
+
+/// Every report between the rounds, as JSON, one a line.
+fn rounds(asked: Asked, own: simulator.loadout.Content) needs { content.Reading } fails { Failed } {
+    let folder = asked.needs("out")?
+    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    let most = asked.number("battles", simulator.fights.MOST_BATTLES.to_u64())?.to_u32()
+    let workers = simulator.fights.Workers.new()
+    let stop = std.sync.Atomic.new(false)
+    for case in asked.setups()? {
+        let told = ""
+        simulator.fights.simulate(own, case.setup, most, workers, stop, { move report =>
+            told.push(game.json.to_text(report))
+            told.push("\n")
+        }) catch {
+            content.Failure { why, .. } => told.push("refused $why\n")
+            simulator.battle.Unfought { why } => told.push("refused stops: $why\n")
+        }
+        save("$folder/${case.name}.json", told)?
+    }
+}
+
+/// `fight NAME ROUND MS_PER_BATTLE WALL_MS_PER_BATTLE HOURS_PER_BATTLE HOURS_HUNTED SHIPS` and before it `made NAME MS_ASSEMBLE MS_TRIAL`, as `navy time`.
+fn times(asked: Asked, own: simulator.loadout.Content) needs { std.sys.Fs, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let (count, rounds) = (asked.number("battles", 20)?.to_u32(), asked.number("rounds", 3)?)
+    let out = ""
+    let room = simulator.battle.Room.new()
+    for case in asked.setups()? {
+        let from = sys.process.thread_ns()
+        for _ in 0u64..19 {
+            let fresh = simulator.loadout.Drafts.new()
+            let _ = assembled(own, case.setup, mut fresh)?
+        }
+        let drafts = simulator.loadout.Drafts.new()
+        let battle = assembled(own, case.setup, mut drafts)?
+        let between = sys.process.thread_ns()
+        for _ in 0u64..19 { let _ = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings) }
+        let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)
+        out.push("made ${case.name} ${milliseconds(between - from, 20)} ${milliseconds(sys.process.thread_ns() - between, 20)}\n")
+        let _ = trial.fight(mut room, 0) catch { unfought => fail Failed { why: unfought.why.clone() } }
+        let ships = battle.operation.plan.sides[0].ships.len() + battle.operation.plan.sides[1].ships.len()
+        for round in 0..rounds {
+            let (began, thread) = (std.sys.Clock.now(), sys.process.thread_ns())
+            let (hours, hunted): (i64, i64) = (0, 0)
+            for seed in 0..count {
+                let outcome = trial.fight(mut room, seed) catch { unfought => fail Failed { why: unfought.why.clone() } }
+                hours += outcome.hours.to_i64()
+                if outcome.contact.engagement is .Some(met) { hunted += met.hours.to_i64() }
+            }
+            let (used, wall) = (sys.process.thread_ns() - thread, std.sys.Clock.now() - began)
+            out.push("fight ${case.name} $round ${milliseconds(used, count.to_u64())} ${milliseconds(wall, count.to_u64())} ${hours / count.to_i64()} ${hunted / count.to_i64()} $ships\n")
+        }
+    }
+    asked.write(out)?
+}
+/// A share of a time, in milliseconds with four places.
+fn milliseconds(ns: u64, share: u64) -> str {
+    let tenths = ns / std.num.max(share, 1) / 100
+    let rest = "${10_000 + tenths % 10_000}"
+    "${tenths / 10_000}.${rest[1..]}"
+}
+
+/// `navy powers` once more: `power BASE EXPONENT RESULT` and `root VALUE RESULT`.
+fn powers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let path = asked.needs("like")?
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" }, std.Malformed { .. } => fail Failed { why: "$path is no text" } }
+    let (count, wrong): (u64, u64) = (0, 0)
+    for line in text.lines() {
+        let cells = line.split(" ")
+        if cells.len() < 3 { continue }
+        let numbers: Vec<i64> = []
+        for at in 1..cells.len() { numbers.push(std.text.parse_i64(cells[at]) catch { _ => fail Failed { why: "no number in $line" } }) }
+        let own = if cells[0] == "root" { game.number.square_root(numbers[0]) } else { game.number.power(numbers[0], numbers[1]) }
+        count += 1
+        if own != numbers[numbers.len() - 1] {
+            wrong += 1
+            if wrong <= 5 { std.sys.Stdio.eprintln("$line, ours $own") }
+        }
+    }
+    std.sys.Stdio.println("$count powers and roots, $wrong differ")
+    if wrong > 0 || count == 0 { fail Failed { why: "powers differ" } }
+}

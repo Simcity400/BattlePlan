@@ -1,4 +1,4 @@
-/// A battle told hour by hour for the comparison with the pull request's program, line for line as `navy hours --inner no` and `navy hunt`
+/// A battle told hour by hour for the comparison with the pull request's program, line for line as `navy hours` and `navy hunt`
 /// tell it (blood/apps/parity/NS1/oracle: hours.rs, hunt.rs, tell.rs). Nothing else calls this.
 namespace simulator.battle
 
@@ -9,25 +9,33 @@ priv fn Whole.hour(whole: Whole, hour: i32) -> bool { whole == .Everything || wh
 priv fn Whole.end(whole: Whole) -> bool { whole == .Everything || whole == .End }
 
 /// Whole numbers in a fixed order: their hash, and if wanted a line for each with its name.
-priv struct Row { hash: u64, whole: bool, place: str, text: str }
-priv fn Row.new(whole: bool) -> Row { Row { hash: 0xcbf2_9ce4_8422_2325, whole, place: "", text: "" } }
+struct Row { hash: u64, whole: bool, place: str, text: str }
+fn Row.new(whole: bool) -> Row { Row { hash: 0xcbf2_9ce4_8422_2325, whole, place: "", text: "" } }
 @overflow(wrap)
 priv fn Row.mix(mut row: Row, value: i64) {
     let held = (row.hash ^ value.to_u64()) * 0x0000_0100_0000_01b3
     row.hash = held ^ (held >> 32)
 }
-priv fn Row.at(mut row: Row, move place: str) { if row.whole { row.place = place } }
-priv fn Row.put(mut row: Row, name: str, value: i64) {
+fn Row.at(mut row: Row, move place: str) { if row.whole { row.place = place } }
+fn Row.put(mut row: Row, name: str, value: i64) {
     row.mix(value)
     if row.whole { row.text.push("  ${row.place}$name $value\n") }
 }
-priv fn Row.all(mut row: Row, name: str, values: [i64]) {
+fn Row.all(mut row: Row, name: str, values: [i64]) {
     if row.whole { row.text.push("  ${row.place}$name") }
     for value in values {
         row.mix(value)
         if row.whole { row.text.push(" $value") }
     }
     if row.whole { row.text.push("\n") }
+}
+/// All 88 are told; the text leaves out those that are 0.
+fn Row.factors(mut row: Row, name: str, held: Factors) {
+    for factor in Factor.ALL {
+        let value = held.of(factor)
+        row.mix(value)
+        if row.whole && value != 0 { row.text.push("  ${row.place}$name.${factor.name()} $value\n") }
+    }
 }
 /// A list with its length first.
 priv fn Row.list(mut row: Row, name: str, values: [i64]) {
@@ -184,7 +192,7 @@ priv fn tell_side(trial: Trial, battle: Battle, side: u64, mut row: Row) {
     }
     tell_planes(trial, battle, side, mut row)
 }
-priv fn tell_hour(trial: Trial, battle: Battle, whole: Whole, mut out: str) {
+priv fn tell_hour(trial: Trial, operation: Operation, battle: Battle, inner: Inner, whole: Whole, mut out: str) {
     let row = Row.new(whole.hour(battle.hours))
     row.put("rolls", battle.dice.count().to_i64())
     row.put("hours", battle.hours.to_i64())
@@ -193,8 +201,16 @@ priv fn tell_hour(trial: Trial, battle: Battle, whole: Whole, mut out: str) {
     tell_side(trial, battle, 1, mut row)
     out.push(" ${battle.hours} ${battle.dice.count()} ")
     push_hash(mut out, row.hash)
-    out.push(" -\n")
+    let kept = Row.new(whole.hour(battle.hours))
+    tell_inner(trial, operation, battle, inner, mut kept)
+    out.push(" ")
+    push_hash(mut out, kept.hash)
+    out.push("\n")
     out.push(row.text)
+    if kept.whole {
+        out.push("  -- inner\n")
+        out.push(kept.text)
+    }
 }
 priv fn push_hash(mut out: str, hash: u64) {
     let digits = "0123456789abcdef"
@@ -211,15 +227,22 @@ priv fn digest(text: str) -> u64 {
     hash
 }
 
-/// `battle NAME SEED`, a line for the moment before the first hour and after each, and ` end FOUGHT HOURS WINNER DIGEST`.
-pub fn Trial.tell_battle(trial: Trial, mut room: Room, name: str, seed: u32, whole: Whole, mut out: str) fails { Unfought } {
+/// `battle NAME SEED`, a line for the moment before the first hour and after each, and ` end FOUGHT HOURS WINNER DIGEST`. `operation` is
+/// what the trial was made of: it holds the bonuses that the engine leaves out.
+pub fn Trial.tell_battle(trial: Trial, operation: Operation, mut room: Room, name: str, seed: u32, whole: Whole, mut out: str) fails { Unfought } {
     out.push("battle $name $seed\n")
     if trial.brings_together(mut room, seed, true) {
-        tell_hour(trial, room.battle, whole, mut out)
+        let inner = Inner.new()
+        inner.surveys(trial, operation, room.battle)
+        tell_hour(trial, operation, room.battle, inner, whole, mut out)
         let more = true
         while more {
-            more = hour(trial, mut room.battle)?
-            tell_hour(trial, room.battle, whole, mut out)
+            dawns(trial, mut room.battle)
+            inner.surveys(trial, operation, room.battle)
+            clashes(trial, mut room.battle)?
+            inner.clashed(trial, operation, room.battle)
+            more = ends(trial, mut room.battle)
+            tell_hour(trial, operation, room.battle, inner, whole, mut out)
         }
     }
     let outcome = trial.fight(mut room, seed)?
@@ -392,9 +415,10 @@ priv fn tell_chases(trial: Trial, search: Search, contact: Contact, dice: Dice, 
     out.push(row.text)
 }
 /// `hunt NAME SEED`, a line for every hour until the sides meet and for those in which others are called, and ` contact ROLLS DIGEST`.
-/// Nothing for a battle without a hunt. `weather_detection` is that of the operation, which the trial itself does not keep.
-pub fn Trial.tell_hunt(trial: Trial, mut room: Room, name: str, seed: u32, weather_detection: i64, whole: Whole, mut out: str) {
+/// Nothing for a battle without a hunt.
+pub fn Trial.tell_hunt(trial: Trial, operation: Operation, name: str, seed: u32, whole: Whole, mut out: str) {
     let .Hunting(limit) = trial.opening else { return }
+    let weather_detection = operation.weather_detection
     out.push("hunt $name $seed\n")
     let search = Search.new()
     let contact = Contact.default()

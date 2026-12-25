@@ -6,16 +6,29 @@ namespace simulator.battle
 const LONGEST_BATTLE: i32 = 24 * 60
 
 /// One hour. Answers whether the battle goes on.
-@overflow(wrap)
 fn hour(trial: Trial, mut battle: Battle) -> bool fails { Unfought } {
+    dawns(trial, mut battle)
+    clashes(trial, mut battle)?
+    ends(trial, mut battle)
+}
+/// Who comes, who turns away by order, and how both sides stand before the first shot of the hour.
+fn dawns(trial: Trial, mut battle: Battle) {
     if battle.hours > 0 { joins(trial, mut battle) }
     obeys(trial, mut battle)
-    let (hours, darkness, attacker) = (battle.hours, battle.darkness_now(trial), battle.attacker)
+    let (hours, darkness) = (battle.hours, battle.darkness_now(trial))
     battle.sky.look(trial, hours, darkness)
     survey(trial, mut battle)
+}
+/// The attacker's round, the other's, and what all have learned from it.
+fn clashes(trial: Trial, mut battle: Battle) fails { Unfought } {
+    let attacker = battle.attacker
     round(trial, mut battle, attacker)?
     round(trial, mut battle, 1 - attacker)?
     learns(trial, mut battle)
+}
+/// What the hour has cost at sea, and whether there is another.
+@overflow(wrap)
+fn ends(trial: Trial, mut battle: Battle) -> bool {
     passes(trial, mut battle)
     battle.hours += 1
     if battle.hours < LONGEST_BATTLE && stands(trial, battle, 0) && stands(trial, battle, 1) { return true }
@@ -289,7 +302,7 @@ fn wears(trial: Trial, mut battle: Battle, who: u64) -> bool {
 }
 
 /// Whether a side still has somebody who fights, or who may yet come.
-priv fn stands(trial: Trial, battle: Battle, side: u64) -> bool {
+fn stands(trial: Trial, battle: Battle, side: u64) -> bool {
     for who in trial.first[side]..trial.first[side + 1] {
         if battle.members[who].strength <= 0 { continue }
         if battle.members[who].phase.fighting() { return true }

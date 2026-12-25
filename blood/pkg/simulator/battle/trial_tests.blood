@@ -81,20 +81,15 @@ priv fn fights_checked(trial: Trial, mut room: Room, seed: u32) -> bool fails { 
     let tries = Dice.new(seed.wrapping_add(1_000))
     let more = true
     while more {
-        if room.battle.hours > 0 { joins(trial, mut room.battle) }
-        obeys(trial, mut room.battle)
-        let (hours, darkness, attacker) = (room.battle.hours, room.battle.darkness_now(trial), room.battle.attacker)
-        room.battle.sky.look(trial, hours, darkness)
-        survey(trial, mut room.battle)
+        dawns(trial, mut room.battle)
+        let attacker = room.battle.attacker
         if !is_kept_right(trial, room.battle) || !targets_agree(trial, room.battle, mut tries) { return false }
         round(trial, mut room.battle, attacker)?
         if !targets_agree(trial, room.battle, mut tries) { return false }
         round(trial, mut room.battle, 1 - attacker)?
         if !targets_agree(trial, room.battle, mut tries) { return false }
         learns(trial, mut room.battle)
-        passes(trial, mut room.battle)
-        room.battle.hours += 1
-        more = room.battle.hours < LONGEST_BATTLE && stands(trial, room.battle, 0) && stands(trial, room.battle, 1)
+        more = ends(trial, mut room.battle)
     }
     true
 }
@@ -174,19 +169,21 @@ priv fn count_lines(text: str, start: str) -> u64 {
 }
 test "a battle is told hour by hour with the rolls that went before" {
     let room = Room.new()
-    let trial = sample_trial(1, .InBattle(.Some(1)))?
+    let operation = sample_operation(1, .InBattle(.Some(1)))
+    let trial = Trial.new(sample_rules()?, operation, sample_wings(1))
     let hours = trial.fight(mut room, 5)?.hours
     let (told, again, whole) = ("", "", "")
-    trial.tell_battle(mut room, "sample", 5, .Nothing, mut told)?
-    trial.tell_battle(mut room, "sample", 5, .Nothing, mut again)?
-    trial.tell_battle(mut room, "sample", 5, .Everything, mut whole)?
+    trial.tell_battle(operation, mut room, "sample", 5, .Nothing, mut told)?
+    trial.tell_battle(operation, mut room, "sample", 5, .Nothing, mut again)?
+    trial.tell_battle(operation, mut room, "sample", 5, .Everything, mut whole)?
     // The first line, one before the first hour and one after each, the end.
     assert told == again && told.lines().len() == hours.to_u64() + 3 && told.starts_with("battle sample 5\n 0 ")
     assert count_lines(told, " end 1 $hours ") == 1 && count_lines(whole, "  0 ship 0 strength ") == hours.to_u64() + 1 && count_lines(whole, "    rescued ") == 24
     let hunted = ""
-    trial.tell_hunt(mut room, "sample", 5, 0, .End, mut hunted)
+    trial.tell_hunt(operation, "sample", 5, .End, mut hunted)
     assert hunted.is_empty()
-    sample_trial(1, .Hunting(48))?.tell_hunt(mut room, "sample", 5, 0, .End, mut hunted)
+    let hunt = sample_operation(1, .Hunting(48))
+    Trial.new(sample_rules()?, hunt, sample_wings(1)).tell_hunt(hunt, "sample", 5, .End, mut hunted)
     assert hunted.starts_with("hunt sample 5\n 1 ") && count_lines(hunted, " contact ") == 1 && count_lines(hunted, "contact") == 1
 }
 

@@ -1,0 +1,505 @@
+/// Everything that `assemble` and `explain` answer, under the names and in the order of the pull request's `Assembled`. Parts and what admirals
+/// give stand with each ship there and once for each build here, so they are told ship by ship.
+namespace parity_simulator
+
+fn plan_text(battle: simulator.loadout.Assembled, told: simulator.loadout.Explained) -> str {
+    let out = Told.new()
+    out.begins("plan")
+    out.begins("rules")
+    rules(mut out, battle.rules)
+    out.ends()
+    operation(mut out, battle.operation)
+    out.begins("wings")
+    out.begins("sides 2")
+    for side in 0u64..2 {
+        out.begins("$side ${battle.wings.sides[side].len()}")
+        for at in 0..battle.wings.sides[side].len() { wing(mut out, at, battle.wings.sides[side][at]) }
+        out.ends()
+    }
+    out.ends()
+    out.ends()
+    berths(mut out, battle)
+    out.begins("classes 2")
+    for side in 0u64..2 {
+        out.begins("$side ${battle.classes[side].len()}")
+        for at in 0..battle.classes[side].len() { class(mut out, at, battle.classes[side][at], told.classes[side][at]) }
+        out.ends()
+    }
+    out.ends()
+    out.begins("command 2")
+    for side in 0u64..2 { sources(mut out, "$side", told.command[side]) }
+    out.ends()
+    out.begins("leaders 2")
+    for side in 0u64..2 {
+        out.begins("$side ${told.leaders[side].len()}")
+        for at in 0..told.leaders[side].len() { sources(mut out, "$at", told.leaders[side][at]) }
+        out.ends()
+    }
+    out.ends()
+    out.begins("settings ${told.settings.len()}")
+    for at in 0..told.settings.len() {
+        out.begins("$at")
+        out.words("0", told.settings[at].section)
+        out.words("1", told.settings[at].key)
+        out.numbers("2", told.settings[at].values)
+        out.ends()
+    }
+    out.ends()
+    out.list("problems", battle.problems)
+    out.set("unknown", battle.unknown)
+    out.ends()
+    out.text
+}
+
+fn operation(mut out: Told, held: simulator.battle.Operation) {
+    out.begins("operation")
+    out.begins("plan")
+    out.begins("sides 2")
+    for side in 0u64..2 { force(mut out, side, held.plan.sides[side]) }
+    out.ends()
+    out.numbers("darkness", held.plan.darkness)
+    out.number("start_hour", held.plan.start_hour.to_i64())
+    out.factors("night", held.plan.night)
+    out.factors("screening_bonus", held.plan.screening_bonus)
+    out.factors("rear_screening_bonus", held.plan.rear_screening_bonus)
+    out.begins("weather_changes ${held.plan.weather_changes.len()}")
+    for at in 0..held.plan.weather_changes.len() {
+        out.begins("$at")
+        out.number("0", held.plan.weather_changes[at].0.to_i64())
+        out.factors("1", held.plan.weather_changes[at].1)
+        out.ends()
+    }
+    out.ends()
+    out.maybe("first_strike", hours(held.plan.first_strike))
+    out.begins("crews")
+    out.begins("raw 2")
+    for at in 0u64..2 { out.factors("$at", held.plan.crews.raw[at]) }
+    out.ends()
+    out.begins("veteran 2")
+    for at in 0u64..2 { out.factors("$at", held.plan.crews.veteran[at]) }
+    out.ends()
+    out.ends()
+    out.ends()
+    out.begins("waters 2")
+    for side in 0u64..2 { waters(mut out, side, held.waters[side]) }
+    out.ends()
+    out.begins("region")
+    out.number("weather_detection", held.weather_detection)
+    out.numbers("darkness", held.plan.darkness)
+    out.number("start_hour", held.plan.start_hour.to_i64())
+    out.ends()
+    match held.opening {
+        .InBattle(attacker) => {
+            out.begins("opening InBattle")
+            out.maybe("0", places(attacker))
+            out.ends()
+        }
+        .Hunting(limit) => { out.line("opening Hunting $limit") }
+    }
+    out.ends()
+}
+fn hours(value: Option<i32>) -> Option<i64> { if value is .Some(own) { .Some(own.to_i64()) } else { .None } }
+fn places(value: Option<u64>) -> Option<i64> { if value is .Some(own) { .Some(own.to_i64()) } else { .None } }
+fn small(value: Option<u32>) -> Option<i64> { if value is .Some(own) { .Some(own.to_i64()) } else { .None } }
+
+fn force(mut out: Told, side: u64, held: simulator.battle.Force) {
+    out.begins("$side")
+    out.begins("ships ${held.ships.len()}")
+    for at in 0..held.ships.len() { ship(mut out, at, held.ships[at], held.builds[held.ships[at].build]) }
+    out.ends()
+    out.factors("country", held.country)
+    out.factors("setting", held.setting)
+    out.begins("admirals ${held.admirals.len()}")
+    for at in 0..held.admirals.len() { admiral(mut out, at, held.admirals[at]) }
+    out.ends()
+    out.flag("controls_region", held.controls_region)
+    out.numbers("disengages", [hour.to_i64() for hour in held.disengages])
+    out.begins("supports ${held.supports.len()}")
+    for at in 0..held.supports.len() {
+        out.begins("$at")
+        out.factors("effect", held.supports[at].effect)
+        out.number("growth", held.supports[at].growth)
+        out.ends()
+    }
+    out.ends()
+    rivalries(mut out, held.rivalries)
+    out.ends()
+}
+fn rivalries(mut out: Told, held: simulator.battle.Rivalries) {
+    out.begins("rivalries Rivalries")
+    let rows = held.rows()
+    out.begins("0 ${rows.len()}")
+    for own in 0..rows.len() {
+        out.begins("$own ${rows[own].len()}")
+        for rival in 0..rows[own].len() {
+            let against = rows[own][rival]
+            out.begins("$rival")
+            out.number("spotting", against.spotting)
+            out.number("hit_chance", against.hit_chance)
+            out.number("critical_chance", against.critical_chance)
+            out.numbers("attack", against.attack)
+            out.numbers("armour", against.armour)
+            out.ends()
+        }
+        out.ends()
+    }
+    out.ends()
+    out.ends()
+}
+const ROLES: [str; 6] = ["Screen", "Capital", "Carrier", "Support", "Submarine", "Convoy"]
+const RISKS: [str; 5] = ["DoNotEngage", "Low", "Medium", "High", "AlwaysEngage"]
+const STATS: [str; 27] = [
+    "Strength", "Organisation", "Morale", "Reliability", "LightAttack", "HeavyAttack", "TorpedoAttack", "DepthCharges", "AntiAir", "LightPiercing", "HeavyPiercing", "Armour", "Speed",
+    "SurfaceDetection", "SubmarineDetection", "SurfaceVisibility", "SubmarineVisibility", "LightHitChance", "HeavyHitChance", "TorpedoHitChance", "TorpedoReduction",
+    "TorpedoCritical", "CarrierSize", "CarrierSurfaceDetection", "CarrierSubmarineDetection", "MineSweeping", "Cost",
+]
+fn ship(mut out: Told, at: u64, held: simulator.battle.Ship, build: simulator.battle.Build) {
+    out.begins("$at")
+    out.words("name", held.name)
+    out.number("design", held.design.to_i64())
+    out.number("country", held.country.to_i64())
+    out.line("role ${ROLES[std.arena.Ordinal.index(held.role)]}")
+    out.flag("pride", held.pride)
+    out.begins("stats")
+    stats(mut out, held.stats)
+    out.ends()
+    out.factors("factors", held.factors)
+    out.number("attack_bonus", held.attack_bonus)
+    out.number("defence_bonus", held.defence_bonus)
+    out.number("speed_bonus", held.speed_bonus)
+    out.number("fuel", held.fuel)
+    out.number("strength_ratio", held.strength_ratio)
+    out.number("organisation_ratio", held.organisation_ratio)
+    out.number("crew_ratio", held.crew_ratio)
+    out.number("experience", held.experience)
+    out.begins("parts ${build.parts.len()}")
+    for place in 0..build.parts.len() {
+        let part: view simulator.battle.Part = build.parts[place]
+        out.begins("$place")
+        out.words("key", part.key)
+        out.number("weight", part.weight)
+        out.maybe("limit", small(part.limit))
+        out.number("hits", part.hits.to_i64())
+        out.number("strength_factor", part.strength_factor)
+        out.number("strength_loss", part.strength_loss)
+        out.number("organisation_factor", part.organisation_factor)
+        out.number("organisation_loss", part.organisation_loss)
+        out.ends()
+    }
+    out.ends()
+    out.begins("part_factors ${build.parts.len()}")
+    for place in 0..build.parts.len() { out.factors("$place", build.parts[place].factors) }
+    out.ends()
+    out.begins("part_penalties ${build.parts.len()}")
+    for place in 0..build.parts.len() {
+        out.begins("$place ${build.parts[place].penalties.len()}")
+        for one in 0..build.parts[place].penalties.len() {
+            let (stat, penalty) = build.parts[place].penalties[one]
+            out.begins("$one")
+            out.line("0 ${STATS[std.arena.Ordinal.index(stat)]}")
+            out.number("1", penalty)
+            out.ends()
+        }
+        out.ends()
+    }
+    out.ends()
+    out.number("part_vulnerability", held.part_vulnerability)
+    out.flag("offensive", held.offensive)
+    out.line("risk ${RISKS[std.arena.Ordinal.index(held.risk)]}")
+    out.flag("convoy_raider", held.convoy_raider)
+    out.number("stance", held.stance.to_i64())
+    out.number("exposure", held.exposure)
+    out.maybe("admiral", places(held.admiral))
+    out.begins("leads ${build.leads.len()}")
+    for place in 0..build.leads.len() {
+        out.begins("$place")
+        out.factors("factors", build.leads[place].factors)
+        out.number("attack", build.leads[place].attack)
+        out.number("night_attack", build.leads[place].night_attack)
+        out.number("rests", build.leads[place].rests.to_i64())
+        out.ends()
+    }
+    out.ends()
+    out.begins("course")
+    course(mut out, held.course)
+    out.ends()
+    out.maybe("ordered_out", hours(held.ordered_out))
+    out.number("squad", held.squad.to_i64())
+    out.number("support_need", held.support_need)
+    out.begins("supports ${held.supports.len()}")
+    for place in 0..held.supports.len() {
+        out.begins("$place")
+        out.number("0", held.supports[place].0.to_i64())
+        out.number("1", held.supports[place].1)
+        out.ends()
+    }
+    out.ends()
+    out.number("rescue_chance", held.rescue_chance)
+    out.number("rescue_factor", held.rescue_factor)
+    out.ends()
+}
+fn admiral(mut out: Told, at: u64, held: simulator.battle.Admiral) {
+    out.begins("$at")
+    out.number("level", held.level.to_i64())
+    out.factors("effect", held.effect)
+    out.factors("gained", held.gained)
+    out.number("experience", held.experience)
+    out.numbers("costs", held.costs)
+    out.numbers("skills", [skill.to_i64() for skill in held.skills])
+    out.begins("grades 4")
+    for skill in 0u64..4 {
+        out.begins("$skill ${held.grades[skill].len()}")
+        for grade in 0..held.grades[skill].len() { out.factors("$grade", held.grades[skill][grade]) }
+        out.ends()
+    }
+    out.ends()
+    out.numbers("weights", held.weights)
+    out.number("ships", held.ships)
+    out.number("task_forces", held.task_forces)
+    out.number("rests", held.rests.to_i64())
+    out.ends()
+}
+
+const MISSIONS: [str; 5] = ["Hold", "Patrol", "StrikeForce", "ConvoyRaiding", "ConvoyEscort"]
+const PRIORITIES: [str; 5] = ["Never", "Low", "Medium", "High", "OnOrder"]
+const CARGOS: [str; 3] = ["Trade", "Troops", "Invasion"]
+const AIR_MISSIONS: [str; 18] = [
+    "AirSuperiority", "CloseAirSupport", "Interception", "StrategicBombing", "NavalStrike", "DropNuke", "Paradrop", "Kamikaze", "PortStrike", "LogisticsStrike", "AirSupply",
+    "Training", "MinePlanting", "MineSweeping", "Recon", "NavalPatrol", "Barrage", "SurfaceToAir",
+]
+fn guidance(mut out: Told, name: str, held: simulator.battle.Guidance) {
+    out.begins(name)
+    out.factors("command", held.command)
+    out.number("mines", held.mines)
+    out.ends()
+}
+fn station(mut out: Told, at: u64, held: simulator.battle.Station) {
+    out.begins("$at")
+    out.span("ships", held.ships)
+    out.factors("leader", held.leader)
+    out.number("rests", held.rests.to_i64())
+    guidance(mut out, "resting", held.resting)
+    guidance(mut out, "led", held.led)
+    out.line("mission ${MISSIONS[std.arena.Ordinal.index(held.mission)]}")
+    out.line("risk ${RISKS[std.arena.Ordinal.index(held.risk)]}")
+    let posture = match held.posture { .OnMission => "OnMission", .RunningAway => "RunningAway", .ReturningForRepair => "ReturningForRepair" }
+    out.line("posture $posture")
+    out.line("repair_priority ${PRIORITIES[std.arena.Ordinal.index(held.repair_priority)]}")
+    out.number("supply", held.supply)
+    out.number("terrain_speed", held.terrain_speed)
+    out.begins("hangars ${held.hangars.len()}")
+    for place in 0..held.hangars.len() {
+        let hangar = held.hangars[place]
+        out.begins("$place")
+        out.number("ship", hangar.ship.to_i64())
+        out.number("fill", hangar.fill)
+        out.number("surface_detection", hangar.surface_detection)
+        out.number("submarine_detection", hangar.submarine_detection)
+        out.ends()
+    }
+    out.ends()
+    out.number("efficiency", held.efficiency)
+    out.number("hours_away", held.hours_away.to_i64())
+    out.maybe("lines_up", hours(held.lines_up))
+    out.ends()
+}
+fn waters(mut out: Told, side: u64, held: simulator.battle.Waters) {
+    out.begins("$side")
+    out.begins("stations ${held.stations.len()}")
+    for at in 0..held.stations.len() { station(mut out, at, held.stations[at]) }
+    out.ends()
+    out.begins("convoys ${held.convoys.len()}")
+    for at in 0..held.convoys.len() {
+        let hunted = held.convoys[at].hunted
+        out.begins("$at")
+        out.begins("hunted")
+        out.line("cargo ${CARGOS[std.arena.Ordinal.index(hunted.cargo)]}")
+        out.number("country", hunted.country.to_i64())
+        out.number("count", hunted.count.to_i64())
+        out.number("route_regions", hunted.route_regions.to_i64())
+        out.number("surface_visibility", hunted.surface_visibility)
+        out.number("surface_detection", hunted.surface_detection)
+        out.number("submarine_detection", hunted.submarine_detection)
+        out.number("speed", hunted.speed)
+        out.ends()
+        out.begins("arrivals ${held.convoys[at].arrivals.len()}")
+        for place in 0..held.convoys[at].arrivals.len() {
+            out.begins("$place")
+            out.number("0", held.convoys[at].arrivals[place].0.to_i64())
+            out.span("1", held.convoys[at].arrivals[place].1)
+            out.ends()
+        }
+        out.ends()
+        out.ends()
+    }
+    out.ends()
+    out.number("radar", held.radar)
+    out.number("decryption", held.decryption)
+    out.number("dominance", held.dominance)
+    out.begins("planes ${held.planes.len()}")
+    for at in 0..held.planes.len() {
+        let planes = held.planes[at]
+        out.begins("$at")
+        out.number("planes", planes.planes.to_i64())
+        out.line("mission ${AIR_MISSIONS[std.arena.Ordinal.index(planes.mission)]}")
+        out.number("efficiency", planes.efficiency)
+        out.number("surface_detection", planes.surface_detection)
+        out.number("submarine_detection", planes.submarine_detection)
+        out.ends()
+    }
+    out.ends()
+    out.number("air_superiority", held.air_superiority)
+    out.ends()
+}
+
+fn wing(mut out: Told, at: u64, held: simulator.battle.Wing) {
+    out.begins("$at")
+    out.words("name", held.name)
+    out.line(if held.identity is .Some(own) { "identity Some $own" } else { "identity None" })
+    out.number("design", held.design.to_i64())
+    out.number("country", held.country.to_i64())
+    out.number("kind", held.kind.to_i64())
+    out.maybe("flight", small(held.flight))
+    out.number("planes", held.planes.to_i64())
+    out.maybe("carrier", places(held.carrier))
+    out.flag("fighter", held.fighter)
+    out.number("crowding", held.crowding)
+    out.number("weather", held.weather)
+    out.number("night", held.night)
+    out.number("strike_weather", held.strike_weather)
+    out.number("strike_night", held.strike_night)
+    out.number("strike_attack", held.strike_attack)
+    out.number("strike_targeting", held.strike_targeting)
+    out.number("strike_agility", held.strike_agility)
+    out.number("let_in", held.let_in)
+    out.number("through", held.through)
+    out.number("aboard_attack", held.aboard_attack)
+    out.begins("resilience")
+    out.numbers("stats", held.resilience.stats)
+    out.numbers("bonus", held.resilience.bonus)
+    out.numbers("weather", held.resilience.weather)
+    out.numbers("night", held.resilience.night)
+    out.numbers("hardened", held.resilience.hardened)
+    out.ends()
+    out.begins("intercepted ${held.intercepted.len()}")
+    for place in 0..held.intercepted.len() {
+        let met = held.intercepted[place]
+        out.begins("$place")
+        out.number("hour", met.hour.to_i64())
+        out.number("disruption", met.disruption)
+        out.begins("own")
+        out.number("attack", met.own.attack)
+        out.number("defence", met.own.defence)
+        out.number("night", met.own.night)
+        out.number("weather", met.own.weather)
+        out.ends()
+        out.number("places", met.places.to_i64())
+        out.number("free", met.free.to_i64())
+        out.ends()
+    }
+    out.ends()
+    out.number("air_attack", held.air_attack)
+    out.number("air_defence", held.air_defence)
+    out.number("agility", held.agility)
+    out.number("speed", held.speed)
+    out.numbers("search", held.search)
+    out.number("stance", held.stance.to_i64())
+    out.number("night_flying", held.night_flying)
+    out.maybe("joins", hours(held.joins))
+    out.maybe("leaves", hours(held.leaves))
+    out.begins("idle ${held.idle.len()}")
+    for place in 0..held.idle.len() { out.numbers("$place", [held.idle[place][0].to_i64(), held.idle[place][1].to_i64()]) }
+    out.ends()
+    out.maybe("base", places(held.base))
+    if held.ace is .Some(own) {
+        out.begins("ace Some")
+        out.begins("0")
+        ace(mut out, own)
+        out.ends()
+        out.ends()
+    } else { out.line("ace None") }
+    out.number("ace_chance", held.ace_chance)
+    out.begins("ace_kinds ${held.ace_kinds.len()}")
+    for place in 0..held.ace_kinds.len() {
+        out.begins("$place")
+        out.number("0", held.ace_kinds[place].0)
+        out.begins("1")
+        ace(mut out, held.ace_kinds[place].1)
+        out.ends()
+        out.ends()
+    }
+    out.ends()
+    out.ends()
+}
+
+fn berths(mut out: Told, battle: simulator.loadout.Assembled) {
+    out.begins("berths 2")
+    for side in 0u64..2 {
+        out.begins("$side ${battle.berths[side].len()}")
+        for at in 0..battle.berths[side].len() {
+            let .Some(berth) = battle.berths[side][at] else {
+                out.line("$at None")
+                continue
+            }
+            out.begins("$at Some")
+            out.begins("0")
+            out.number("nation", berth.nation.to_i64())
+            out.number("force", berth.force.to_i64())
+            out.number("group", berth.group.to_i64())
+            out.number("design", berth.design.to_i64())
+            out.ends()
+            out.ends()
+        }
+        out.ends()
+    }
+    out.ends()
+}
+fn class(mut out: Told, at: u64, held: simulator.loadout.Class, given: [simulator.loadout.Source]) {
+    out.begins("$at")
+    out.number("nation", held.nation.to_i64())
+    out.number("design", held.design.to_i64())
+    out.words("unit", held.unit)
+    out.words("sprite", held.sprite)
+    out.numbers("rank", [held.rank[0].to_i64(), held.rank[1].to_i64()])
+    let role = match held.role { .Screen => "Screen", .Capital => "Capital", .Carrier => "Carrier", .Support => "Support", .Submarine => "Submarine", .Convoy => "Convoy" }
+    out.line("role $role")
+    out.begins("designed")
+    stats(mut out, held.designed)
+    out.ends()
+    out.begins("stats")
+    stats(mut out, held.stats)
+    out.ends()
+    out.factors("factors", held.factors)
+    sources(mut out, "sources", given)
+    out.set("edited", held.edited)
+    out.ends()
+}
+fn sources(mut out: Told, name: str, held: [simulator.loadout.Source]) {
+    out.begins("$name ${held.len()}")
+    for at in 0..held.len() {
+        out.begins("$at")
+        out.line("origin ${origin(held[at].origin)}")
+        out.words("key", held[at].key)
+        out.given("factors", held[at].gives)
+        out.ends()
+    }
+    out.ends()
+}
+fn origin(held: naval.setup.Origin) -> str {
+    match held {
+        .Research => "Research"
+        .GrandDoctrine => "GrandDoctrine"
+        .Subdoctrine => "Subdoctrine"
+        .Spirit => "Spirit"
+        .AdmiralSkill => "AdmiralSkill"
+        .AdmiralTrait => "AdmiralTrait"
+        .Headquarters => "Headquarters"
+        .Medal => "Medal"
+        .Terrain => "Terrain"
+        .Weather => "Weather"
+        .Mines => "Mines"
+        .Experience => "Experience"
+        .Pride => "Pride"
+        .Edited => "Edited"
+    }
+}

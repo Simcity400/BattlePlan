@@ -1,0 +1,215 @@
+/// What a battle is made from, asked by itself: the light at a place, how every country starts, and share codes.
+namespace parity_simulator
+
+priv fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" }, std.Malformed { .. } => fail Failed { why: "$path is no text" } }
+    text.lines()
+}
+priv fn numbers_in(line: str, from: u64) -> Vec<i64> fails { Failed } {
+    let cells = line.split(" ")
+    let numbers: Vec<i64> = []
+    for at in from..cells.len() { numbers.push(std.text.parse_i64(cells[at]) catch { _ => fail Failed { why: "no number in $line" } }) }
+    numbers
+}
+/// `navy clocks` once more: `clock WIDTH HEIGHT GMT SOUTH NORTH FEATHER COLUMN ROW PHASE LATITUDE`, then ` HOUR LOCAL NIGHT` for some hours.
+fn clocks(asked: Asked) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let (places, hours, wrong): (u64, u64, u64) = (0, 0, 0)
+    let defines = record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 0 }
+    let clock = record.tables.base.day_night.ProvinceClock.at([0, 0])
+    for line in lines_of(asked.needs("like")?)? {
+        let n = numbers_in(line, 1)?
+        let is_right = if line.starts_with("clock ") {
+            defines = record.tables.base.day_night.Defines { gmt_offset: n[2].to_i32(), south_pole_offset: n[3], north_pole_offset: n[4], day_night_feather: n[5] }
+            let place = record.tables.base.day_night.ProvinceClock.place([n[6].to_i32(), n[7].to_i32()], [n[0].to_i32(), n[1].to_i32()], defines)
+            clock = record.tables.base.day_night.ProvinceClock.at(place)
+            places += 1
+            place == [n[8], n[9]]
+        } else {
+            hours += 1
+            match (try record.tables.base.day_night.HourOperands.new(n[0].to_i32(), defines)) {
+                .Ok(operands) => {
+                    let now = clock.update(operands)
+                    now.local_hour.to_i64() == n[1] && now.night_factor == n[2]
+                }
+                .Err(_) => false
+            }
+        }
+        if !is_right {
+            wrong += 1
+            if wrong <= 5 { std.sys.Stdio.eprintln("not so here: $line") }
+        }
+    }
+    std.sys.Stdio.println("$places places and $hours hours, $wrong differ")
+    if wrong > 0 || places == 0 { fail Failed { why: "clocks differ" } }
+}
+
+/// Each line a code that the pull request's program made. Read and written once more it has to be the same; OUT gets what each holds, as JSON.
+fn codes(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } fails { Failed } {
+    let (count, wrong): (u64, u64) = (0, 0)
+    let out = ""
+    for code in lines_of(asked.needs("like")?)? {
+        count += 1
+        let held = naval.setup.Shared.of_code(code) catch { error =>
+            wrong += 1
+            std.sys.Stdio.eprintln("code $count: ${error.text()}")
+            continue
+        }
+        let again = held.code() catch { error => error.text() }
+        if again != code {
+            wrong += 1
+            std.sys.Stdio.eprintln("code $count is spelled otherwise, ${again.len()} letters against ${code.len()}")
+        }
+        out.push(game.json.to_text(held))
+        out.push("\n")
+    }
+    asked.write(out)?
+    std.sys.Stdio.println("$count codes, $wrong differ")
+    if wrong > 0 || count == 0 { fail Failed { why: "codes differ" } }
+}
+
+/// OUT/YEAR.starts, every country in the order of its files, as `navy histories`. `--dates 1936.1.1,1939.8.14` are the starts of the game.
+fn histories(asked: Asked, own: simulator.loadout.Content, layers: content.layers.Layers) needs { content.Reading } fails { Failed } {
+    let folder = asked.needs("out")?
+    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    let dates: Vec<simulator.loadout.history.Date> = []
+    for date in asked.needs("dates")?.split(",") {
+        let parts = date.split(".")
+        dates.push(simulator.loadout.history.Date { year: whole(parts[0])?.to_u16(), month: whole(parts[1])?.to_u8(), day: whole(parts[2])?.to_u8() })
+    }
+    let texts: Vec<str> = ["" for _ in dates]
+    for (tag, _) in own.library.files {
+        let starts = own.library.starts(layers, tag, dates)
+        for at in 0..dates.len() {
+            match starts[at] {
+                .Ok(start) => texts[at].push(start_text(start))
+                .Err(failure) => texts[at].push("refused $tag ${failure.why}\n")
+            }
+        }
+    }
+    for at in 0..dates.len() { save("$folder/${dates[at].year}.starts", texts[at])? }
+}
+priv fn start_text(start: simulator.loadout.history.Start) -> str {
+    let out = Told.new()
+    out.begins("start")
+    out.words("tag", start.tag)
+    out.begins("date")
+    out.line("0 ${start.date.year}")
+    out.line("1 ${start.date.month}")
+    out.line("2 ${start.date.day}")
+    out.ends()
+    out.maybe("capital", small(start.capital))
+    out.maybe_words("cosmetic_tag", start.cosmetic_tag)
+    out.maybe_words("ruling_party", start.ruling_party)
+    out.set("technologies", start.technologies)
+    out.list("ideas", start.ideas)
+    out.begins("bonuses ${start.bonuses.len()}")
+    for (spirit, values) in start.bonuses {
+        out.words("key", spirit)
+        out.begins("value ${values.len()}")
+        for (name, value) in values {
+            out.words("key", name)
+            out.number("value", value)
+        }
+        out.ends()
+    }
+    out.ends()
+    out.list("focuses", start.focuses)
+    out.begins("doctrines ${start.doctrines.len()}")
+    for at in 0..start.doctrines.len() {
+        let school: view simulator.loadout.history.School = start.doctrines[at]
+        out.begins("$at")
+        out.flag("naval", school.naval)
+        out.words("grand", school.grand)
+        out.begins("subdoctrines ${school.subdoctrines.len()}")
+        for (track, name) in school.subdoctrines {
+            out.line("key $track")
+            out.words("value", name)
+        }
+        out.ends()
+        out.begins("mastery ${school.mastery.len()}")
+        for (name, value) in school.mastery {
+            out.words("key", name)
+            out.number("value", value)
+        }
+        out.ends()
+        out.ends()
+    }
+    out.ends()
+    out.begins("designs ${start.designs.len()}")
+    for at in 0..start.designs.len() {
+        let design: view simulator.loadout.history.StartDesign = start.designs[at]
+        out.begins("$at")
+        out.words("name", design.name)
+        out.words("hull", design.hull)
+        out.begins("modules ${design.modules.len()}")
+        for (slot, module) in design.modules {
+            out.words("key", slot)
+            out.words("value", module)
+        }
+        out.ends()
+        out.begins("upgrades ${design.upgrades.len()}")
+        for (name, level) in design.upgrades {
+            out.words("key", name)
+            out.line("value $level")
+        }
+        out.ends()
+        out.maybe_words("maker", design.maker)
+        out.maybe("role_icon", hours(design.role_icon))
+        out.flag("obsolete", design.obsolete)
+        out.ends()
+    }
+    out.ends()
+    out.begins("fleets ${start.fleets.len()}")
+    for at in 0..start.fleets.len() { fleet(mut out, at, start.fleets[at]) }
+    out.ends()
+    out.list("admirals", start.admirals)
+    out.begins("created_admirals ${start.created_admirals.len()}")
+    for at in 0..start.created_admirals.len() {
+        let admiral: view simulator.loadout.history.Admiral = start.created_admirals[at]
+        out.begins("$at")
+        out.words("token", admiral.token)
+        out.words("name", admiral.name)
+        out.maybe_words("portrait", admiral.portrait)
+        out.line("skill ${admiral.skill}")
+        out.line("attack ${admiral.attack}")
+        out.line("defense ${admiral.defence}")
+        out.line("maneuvering ${admiral.maneuvering}")
+        out.line("coordination ${admiral.coordination}")
+        out.list("traits", admiral.traits)
+        out.list("conditions", admiral.conditions)
+        out.ends()
+    }
+    out.ends()
+    out.list("skipped", start.skipped)
+    out.ends()
+    out.text
+}
+priv fn fleet(mut out: Told, at: u64, held: simulator.loadout.history.Fleet) {
+    out.begins("$at")
+    out.words("name", held.name)
+    out.maybe("naval_base", small(held.naval_base))
+    out.begins("forces ${held.forces.len()}")
+    for place in 0..held.forces.len() {
+        let force: view simulator.loadout.history.Force = held.forces[place]
+        out.begins("$place")
+        out.words("name", force.name)
+        out.maybe("location", small(force.location))
+        out.begins("ships ${force.ships.len()}")
+        for one in 0..force.ships.len() {
+            let ship: view simulator.loadout.history.StartShip = force.ships[one]
+            out.begins("$one")
+            out.words("name", ship.name)
+            out.words("class", ship.class)
+            out.words("hull", ship.hull)
+            out.maybe_words("design", ship.design)
+            out.words("designer", ship.designer)
+            out.maybe("experience", ship.experience)
+            out.flag("pride", ship.pride)
+            out.ends()
+        }
+        out.ends()
+        out.ends()
+    }
+    out.ends()
+    out.ends()
+}
