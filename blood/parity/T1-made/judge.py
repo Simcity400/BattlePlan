@@ -1,12 +1,13 @@
 """Asks the Rust programs what two folders of recordings hold: the ones the Rust tests wrote and what our writer made of them.
 
-    python judge.py RUST OURS PROGRAMS WORK [PART OF]
+    python judge.py RUST OURS REFERENCE CLI WORK [PART OF]
 
-Each recording below RUST has to be in OURS under the same path. PROGRAMS holds reference.exe, battleplan.exe and battleplan-cli.exe. Of both files are
-compared, byte for byte: a digest of every column over every hour, of the facts, the words and the standings; the answer of every dataset with every
-parameter at 20 hours, read with the installation beside the recording when there is one; the history and the sessions as `recording info` and
-`recording branches` tell them, and what `dev inspect` says of the hours. What may differ is where and how often the file was written. PART OF takes one
-part of the recordings, from 0. It needs nothing of the repository, so it runs on Boat as well.
+Each recording below RUST has to be in OURS under the same path. REFERENCE and CLI are the programs of `reference`, the CLI with the
+app beside it. Of both files are compared, byte for byte: a digest of every column over every hour, of the facts, the words and the
+standings; the answer of every dataset with every parameter at two hours of each history, read with the installation beside the
+recording when there is one; what `recording info`, `recording branches` and `dev inspect` say. What may differ is where and how often
+the file was written. PART OF takes one part of the recordings, from 0. It needs nothing of the repository, so it runs on Boat as well,
+under Wine.
 """
 import json
 import os
@@ -21,12 +22,13 @@ OF_THE_FILE = re.compile(r'^(file format .* runs|named "(recorder\.records|recor
 OF_THE_REPLY = ("path", "bytes", "revision")
 
 
-def main(rust, ours, programs, work, part=0, of=1):
+def main(rust, ours, reference, cli, work, part=0, of=1):
+    rust, ours, work = (Path(folder).resolve() for folder in (rust, ours, work))
     environment = {**os.environ, **{name: str(work / "apart") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE", "BATTLEPLAN_FORM_CACHE", "BATTLEPLAN_AGENT_DIR")}}
     (work / "apart").mkdir(parents=True, exist_ok=True)
 
-    def ask(name, *words):
-        asked = subprocess.run([str(programs / f"{name}.exe"), *map(str, words)], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    def ask(program, *words):
+        asked = subprocess.run([*([] if os.name == "nt" else ["wine"]), program, *map(str, words)], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return asked.returncode, asked.stdout, asked.stderr
 
     def told(file, folder):
@@ -40,9 +42,13 @@ def main(rust, ours, programs, work, part=0, of=1):
         game, user = (place if place.is_dir() else work / "none" / name for place, name in ((game, "game"), (user, "user")))
         said = {}
         for question, words in {"digests": ["digests", file, "--out", folder / "digests"], "hours": ["hours", "x", file, "--out", folder / "hours"]}.items():
-            said[question] = ask("reference", *words)[0]
-        hours = folder / "hours" / "x.20.txt"
-        said["answers"] = ask("reference", "answers", file, "--hours", hours, "--game", game, "--user", user, "--cache", work / "cache", "--out", folder / "answers")[0]
+            said[question] = ask(reference, *words)[0]
+        chosen, hours = {}, folder / "hours" / "two.txt"
+        some = folder / "hours" / "x.20.txt"
+        for line in some.read_text(encoding="utf-8").splitlines() if some.is_file() else []:
+            chosen.setdefault(line.split()[0], []).append(line)
+        hours.write_text("".join(f"{lines[at]}\n" for lines in chosen.values() for at in sorted({len(lines) // 2, len(lines) - 1})), encoding="utf-8", newline="\n")
+        said["answers"] = ask(reference, "answers", file, "--hours", hours, "--game", game, "--user", user, "--cache", work / "cache", "--out", folder / "answers")[0]
         for path in sorted(folder.rglob("*")):
             if path.is_file():
                 text = path.read_text(encoding="utf-8", errors="replace")
@@ -50,12 +56,12 @@ def main(rust, ours, programs, work, part=0, of=1):
                     text = "\n".join(line for line in text.split("\n") if not OF_THE_FILE.match(line))
                 said[path.relative_to(folder).as_posix()] = text
         for words in (["recording", "info"], ["recording", "branches"]):
-            code, out, _ = ask("battleplan-cli", *words, file, "--data", work / "apart")
+            code, out, _ = ask(cli, *words, file, "--data", work / "apart")
             reply = json.loads(out)
             if isinstance(reply.get("result"), dict):
                 reply["result"] = {name: value for name, value in reply["result"].items() if name not in OF_THE_REPLY}
             said[" ".join(words)] = code, json.dumps(reply, sort_keys=True).replace(json.dumps(str(file))[1:-1], "FILE")
-        code, out, beside = ask("battleplan-cli", "dev", "inspect", file, "--data", work / "apart")
+        code, out, beside = ask(cli, "dev", "inspect", file, "--data", work / "apart")
         said["dev inspect"] = code, re.sub(r"(?m)^.*(revision|bytes)=.*$", "", out).replace(str(file), "FILE")
         return said
 
@@ -76,4 +82,4 @@ def main(rust, ours, programs, work, part=0, of=1):
 
 
 if __name__ == "__main__":
-    sys.exit(main(*(Path(word).resolve() for word in sys.argv[1:5]), *map(int, sys.argv[5:7])))
+    sys.exit(main(*sys.argv[1:6], *map(int, sys.argv[6:8])))

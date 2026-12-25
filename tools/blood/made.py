@@ -172,10 +172,7 @@ def judge(names, rust, home, work):
                 elif name not in DAMAGED and (held / f"{name}.battleplan").is_file():
                     (folder / side).mkdir(exist_ok=True)
                     shutil.copyfile(held / f"{name}.battleplan", folder / side / f"{name}.battleplan")
-        (folder / "programs").mkdir()
-        for name, part in {"reference": "exporter", "battleplan": "app", "battleplan-cli": "app"}.items():
-            shutil.copy2(reference.program(name, part), folder / "programs")
-        return subprocess.call([sys.executable, str(PARITY / "judge.py"), *map(str, (folder / "rust", folder / "ours", folder / "programs", folder / "work"))])
+        return subprocess.call([sys.executable, str(PARITY / "judge.py"), *map(str, (folder / "rust", folder / "ours", reference.program("reference"), reference.program("battleplan-cli", "app"), folder / "work"))])
 
 
 def main(argv):
