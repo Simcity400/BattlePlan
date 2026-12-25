@@ -248,7 +248,7 @@ pub fn Flags.light(mut flags: Flags, card: wgpu.Card, mut uploads: map.base.Uplo
     let known = flags.on_card.len()
     while flags.on_card.len() < flags.texels.len() {
         let page: view Vec<u8> = flags.texels[flags.on_card.len()]
-        let own = art.put_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: size[0], height: size[1], faces: 1, mips: [[content.image.MipLevel { width: size[0], height: size[1], data: page.to_owned() }]] })?
+        let own = art.put_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: size[0], height: size[1], pixels: page.to_owned() }))?
         flags.on_card.push(own)
     }
     for one in flags.fresh {
