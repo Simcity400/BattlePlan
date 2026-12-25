@@ -215,6 +215,11 @@ pub fn Report.recorded<T>(mut report: Report, field: record.rows.Recorded<T>, na
         }
     }
 }
+/// The same as a value of its own, for small ones that are handed on together with the report.
+fn Report.recorded_copy<T: std.Clone>(mut report: Report, field: record.rows.Recorded<T>, name: str, subject: () -> str) -> Option<T> {
+    let _ = report.recorded(field, name, { => subject() })
+    if field is .Value(value) { .Some(value.clone()) } else { .None }
+}
 /// Whether a value that carries its own hour is from `hour`. Counted; a difference if not.
 pub fn Report.packet_fresh(mut report: Report, label: () -> str, sample_hour: record.tables.base.PacketHour, hour: i32) -> bool {
     report.scalar_checks += 1

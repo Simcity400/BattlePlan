@@ -249,6 +249,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.core.compare_state_flags(captured, save, mut report)
     // Here, and only here, the report says that the recording has no words.
     let _ = try captured.tokens(mut report)
+    oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
     oracle.state.wars.compare(captured, save, mut report)
     oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
     let _ = report.attempt("content base resources", { _ => try needed("verified base resources", files.base_resources) })
@@ -257,6 +258,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.production.compare(captured, save, files.equipment, mut report)
     oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
     oracle.rest.power_ledger.compare(captured, save, mut report)
+    oracle.rest.factories.compare(captured, save, files.membership, files.buildings, mut report)
     oracle.state.construction.compare(captured, save, files.membership, files.base_resources, files.buildings, files.defines, mut report)
     oracle.state.characters.compare(captured, save, files.leader_traits, mut report)
     oracle.state.relations.compare_relation_tuples(captured, save, mut report)
@@ -265,6 +267,8 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.rest.saved_event_targets.compare(captured, save, mut report)
     oracle.rest.session.compare(captured, save, mut report)
     oracle.state.projects.compare_scientists(captured, save, mut report)
+    oracle.rest.modifiers.compare(captured, save, mut report)
+    oracle.rest.stability.compare(captured, save, mut report)
     oracle.state.weather.compare(captured, save, files.temperature, files.province_modifiers, mut report)
     oracle.state.fog.compare(captured, save, mut report)
     oracle.state.visibility.compare(captured, save, files.equipment, files.essential_caps, mut report)
@@ -272,6 +276,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
 /// The groups that follow a table through the hours before this one, and those of the game's program.
 priv fn compare_behind(past: Past, captured: Captured, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
     oracle.state.production.compare_line_output(past, captured, mut report)
+    oracle.rest.rocket_output.compare(past, captured, mut report)
     oracle.state.peace.compare(past, captured, save, mut report)
     oracle.state.construction.compare_output(past, captured, mut report)
     let installed: Result<content.script.CategoryFamilies, str> = if recorded is .Ok(_) && !is_same_program { .Err("the installed executable is not the recorded one") } else { files.families.clone() }

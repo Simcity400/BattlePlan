@@ -252,6 +252,8 @@ pub fn Slices.read_hour(slices: Slices, table: record.tables.Table, owner: u32) 
     let at = reads.partition_point({ read => read.1 < owner })
     if at < reads.len() && reads[at].1 == owner { .Some(reads[at].2) } else { .None }
 }
+/// The owners whose part was read in `hour`, rising.
+fn Slices.owners_read_in(slices: Slices, table: record.tables.Table, hour: i32) -> Vec<u32> { [read.1 for read in slices.of_table(table) if read.2 == hour] }
 /// The oldest read of a part that was not read in `hour`.
 pub fn Slices.oldest_before(slices: Slices, table: record.tables.Table, hour: i32) -> Option<i32> {
     let oldest: Option<i32> = .None
