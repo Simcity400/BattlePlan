@@ -25,6 +25,16 @@ pub enum Dataset {
     Fuel
     /// `wars.occupation-reserve`
     OccupationReserve
+    /// `land.army`
+    Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
+    /// `world.countries`
+    Countries
+    /// `world.factories`
+    Factories
+    /// `world.holders`. `by_look`: also a new row where a country gets another name, colour or flag.
+    Holders { by_look: bool }
+    /// `production.stat-panels`
+    StatPanels
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -158,6 +168,11 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
+        .Army { count, parts } => army_descriptor(count, parts)
+        .Countries => countries_descriptor()
+        .Factories => factories_descriptor()
+        .Holders { by_look } => holders_descriptor(by_look)
+        .StatPanels => stat_panels_descriptor()
     }
 }
 
@@ -166,7 +181,10 @@ pub fn Column.shown_decimals(column: Column) -> u8 { column.figure_decimals ?? c
 pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.shown_decimals()) } }
 /// What is written over a column. For a dataset whose labels the game's own texts decide, a case of its own.
 pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
-    match dataset { _ => dataset.descriptor().columns[column].label.clone() }
+    match dataset {
+        .Factories => factories_column_label(dataset.descriptor().columns[column])
+        _ => dataset.descriptor().columns[column].label.clone()
+    }
 }
 /// The lines of a dataset whose lines stand in columns.
 fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
@@ -190,6 +208,8 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
         .EventChoices | .Decisions | .Feed => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
+        .StatPanels => .None
     }
 }
 
@@ -203,6 +223,13 @@ pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
     all.append_copy(every_land())
     all.append_copy(every_politics())
+    all.append_copy(every_shared())
+    all
+}
+/// Those of `facts.shared`.
+fn every_shared() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.Countries, .Factories, .Holders { by_look: false }, .Holders { by_look: true }, .StatPanels]
+    for count in [facts.shared.ArmyCount.Owner, .Host] { for parts in 0..ARMY_PARTS.len() { all.push(.Army { count, parts: std.arena.Ordinal.of(parts) }) } }
     all
 }
 fn every_politics() -> Vec<Dataset> { [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }, .EventChoices, .Decisions, .Feed] }
@@ -221,6 +248,10 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .Army { parts, .. } => facts.shared.army_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.factories_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -228,6 +259,10 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { parts, .. } => facts.shared.army_name_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.countries_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -235,6 +270,8 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
+        .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -248,6 +285,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .Decisions => [.Decisions]
         .Feed => [.Feed]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -323,6 +361,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
         .EventChoices | .Decisions | .Feed | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -334,6 +373,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -357,6 +397,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         }
         .EventChoices | .Decisions | .Feed => .Some(.Nothing)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
 
@@ -381,12 +422,12 @@ pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earl
 }
 /// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
 /// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
-pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, first: i32, last: i32, mut out: facts.kit.Points) {
-    match dataset { _ => { let _ = (found.run, entry.lost, last); out.hour = first; out.start_over() } }
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
+    match dataset { _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() } }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>) }
 /// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
     let _ = lists.len()
@@ -394,6 +435,9 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))
+        .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.

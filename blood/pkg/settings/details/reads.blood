@@ -1,0 +1,44 @@
+/// What the windows and the hover cards read, and what has become of each.
+namespace settings.details
+
+@derive(Eq, Ord)
+pub enum Owner { Detail(DetailId), Hover { placement: settings.pages.PlacementId, key: u64 } }
+/// `hours` are the first and the last.
+@derive(Eq, Ord)
+pub struct ReadKey { pub owner: Owner, pub descriptor: str, pub parameters: str, pub hours: (i32, i32) }
+@derive(Eq)
+pub enum Read<V> { Loading, Missing(str), Empty, Unsupported(str), Failed(str), Ready(V) }
+/// Names one read, so that a late answer is known as such.
+@derive(Copy, Eq, Ord)
+pub struct Ticket { number: u64 }
+priv struct Held<V> { ticket: Ticket, read: Read<V> }
+pub struct Reads<V> { priv entries: std.BTreeMap<ReadKey, Held<V>>, priv last: u64 }
+
+pub fn Reads.new<V>() -> Reads<V> { Reads { entries: std.BTreeMap.new(), last: 0 } }
+/// Asks for something. Nothing when it is there or on its way; what failed is asked for again.
+pub fn Reads.want<V>(mut reads: Reads<V>, key: ReadKey) -> Option<Ticket> {
+    if reads.entries.get_view(key) is .Some(held) && !(held.read is .Failed(_)) { return .None }
+    // The same for other hours isn't wanted any more.
+    for other in reads.entries.keys_cloned() {
+        if other.owner != key.owner || other.descriptor != key.descriptor || other.parameters != key.parameters { continue }
+        if reads.entries.get_view(other) is .Some(held) && held.read is .Loading { let _ = reads.entries.remove(other) }
+    }
+    reads.last += 1
+    let ticket = Ticket { number: reads.last }
+    reads.entries.insert(key.clone(), Held { ticket, read: .Loading })
+    .Some(ticket)
+}
+/// Whether somebody still waited for it.
+pub fn Reads.arrive<V>(mut reads: Reads<V>, ticket: Ticket, move read: Read<V>) -> bool {
+    let known: Option<ReadKey> = .None
+    reads.entries.for_each { key, held => if held.ticket == ticket && held.read is .Loading { known = .Some(key.clone()) } }
+    let .Some(key) = known else { return false }
+    reads.entries.insert(key, Held { ticket, read: move read })
+    true
+}
+pub fn Reads.get<V>(reads: Reads<V>, key: ReadKey) -> Option<view Read<V>> from { reads } { if reads.entries.get_view(key) is .Some(held) { .Some(held.read) } else { .None } }
+pub fn Reads.release<V>(mut reads: Reads<V>, owner: Owner) { for key in reads.entries.keys_cloned() { if key.owner == owner { let _ = reads.entries.remove(key) } } }
+pub fn Reads.forget<V>(mut reads: Reads<V>, key: ReadKey) { let _ = reads.entries.remove(key) }
+/// The pointer is over `now`: what other hover cards read goes.
+pub fn Reads.hover<V>(mut reads: Reads<V>, now: Option<Owner>) { for key in reads.entries.keys_cloned() { if key.owner is .Hover { .. } && now != .Some(key.owner.clone()) { let _ = reads.entries.remove(key) } } }
+pub fn Reads.count<V>(reads: Reads<V>) -> u64 { reads.entries.len() }

@@ -28,3 +28,18 @@ test "128 lists in each other are too many" {
     assert said("$open$close") == "$open$close"
     assert said("[$open$close]") == "recursion limit exceeded at line 1 column 128"
 }
+test "members are put, changed and removed in the order of their keys" {
+    let value = read("{\"b\":1,\"d\":[1,2]}")?
+    assert put(mut value, "c", of_u64(3)) is .None
+    assert put(mut value, "a", of_bool(true)) is .None
+    assert put(mut value, "b", of_text("x")) is .Some(before) && before.as_u64() == .Some(1)
+    change_at(mut value, "d") { mut listed => change_each(mut listed) { mut item => item = of_u64((item.as_u64() ?? 0) * 10) } }
+    change_at(mut value, "e") { mut gone => gone = .Null }
+    assert std.json.encode(value) == "{\"a\":true,\"b\":\"x\",\"c\":3,\"d\":[10,20]}"
+    assert remove(mut value, "b") is .Some(before) && before.as_str() is .Some(text) && text == "x"
+    assert remove(mut value, "b") is .None
+    assert std.json.encode(value) == "{\"a\":true,\"c\":3,\"d\":[10,20]}"
+    let other = of_u64(1)
+    assert put(mut other, "k", .Null) is .None
+    assert std.json.encode(other) == "{\"k\":null}"
+}

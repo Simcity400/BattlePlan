@@ -1,0 +1,29 @@
+namespace settings.paths
+
+priv fn same(a: str, b: str) -> bool { Path.of(a) == Path.of(b) }
+priv fn before(a: str, b: str) -> bool { std.Ord.cmp(Path.of(a), Path.of(b)) is .Less }
+
+test "paths are compared by their parts" {
+    assert same("a//b/", "a/b") && same("a/./b", "a/b") && !same("./a", "a") && !same("a/../b", "b") && !same("/a", "a")
+    // As texts it would be the other way round.
+    assert before("a/b", "a-b")
+    assert before("a", "a/b") && before("..", "a") && before("/z", "a")
+}
+test "Windows has drives, servers and two kinds of slash" {
+    if !(std.os.target() is .Windows) { return }
+    assert same("c:/a\\b", "C:\\a/b") && !same("C:a", "C:\\a") && !same("C:\\A", "C:\\a")
+    assert same("\\\\s\\x\\a", "//s/x/a") && !same("\\\\?\\C:\\a", "C:\\a")
+    assert before("\\\\?\\C:\\a", "\\\\s\\x\\a") && before("\\\\s\\x\\a", "C:\\a") && before("C:\\a", "a")
+}
+test "names, stems and endings" {
+    let path = Path.of("a/film.tar.mp4/")
+    assert path.name() == .Some("film.tar.mp4") && path.stem() == .Some("film.tar") && path.ending() == .Some("mp4")
+    assert Path.of(".hidden").ending() == .None && Path.of("a/..").name() == .None && Path.of("x.").ending() == .Some("")
+    assert Path.of("a/film").with_ending("mp4").text == "a/film.mp4" && Path.of("a/film/").with_ending("mp4").text == "a/film.mp4"
+    assert Path.of("C:/a.b/settings.json").with_ending("lock").text == "C:/a.b/settings.lock" && Path.of("x").with_ending("lock").text == "x.lock"
+}
+test "full paths" {
+    assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))
+    assert !PathSyntax.Windows.is_full(Path.of("\\\\s\\")) && PathSyntax.Unix.is_full(Path.of("/x")) && !PathSyntax.Unix.is_full(Path.of("x"))
+}
+test "a full path is one of this system" { assert PathSyntax.here().is_full(Path.of(if std.os.target() is .Windows { "C:\\a" } else { "/a" })) }

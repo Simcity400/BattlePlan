@@ -1,0 +1,244 @@
+/// Gathers what each line of a table is drawn from, and draws those of which something has changed.
+namespace widget.table
+
+/// A line and where it stands. `first_line`: the first one that is seen of its pane.
+@derive(Copy)
+pub struct LineAt { pub line: u64, pub first_line: u64, pub top: f32, pub height: f32, pub is_ghost: bool }
+/// Places lines one after the other. `old`: those of the last build; one that was drawn from the same things is taken over. `past`: whether
+/// those things can have changed at all. `serial` counts the drawings.
+pub struct LinePen { pub families: Families, pub old: Vec<Option<Placed>>, pub past: Past, pub serial: u64, pub placed: Vec<Placed>, pub next_old: u64 }
+
+pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lights, pane: PaneGeo, at: LineAt, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let model = from.source.model
+    let entry = laid.order.lines[at.line]
+    let key = line_key(model, entry)
+    let feed = model.spec.feed()
+    let lit = lit_line(from, laid, lights, pane, at, cx.styles.table)
+    let is_lit = has_band(model, entry, lights)
+    let index: Option<u32> = if at.is_ghost { .None } else { laid.index_of(model, at.line) }
+    let given: Option<LineGiven> = .None
+    if pen.find(key, pane.index) is .Some(place) {
+        if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
+            let own = was
+            if pen.past is .Same && own.is_ghost == at.is_ghost && own.height == at.height {
+                if own.given.lit != lit { given = .Some(LineGiven { lit, ..own.given.clone() }) }
+            } else { given = .Some(give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)) }
+            let is_kept = true
+            if given is .Some(now) {
+                // The rank stands by itself: a row that only goes up or down keeps its cells.
+                let has_other_rank = own.given.rank != now.rank || own.given.is_tied != now.is_tied || own.given.next_rank != now.next_rank
+                is_kept = (own.given.rank > 0) == (now.rank > 0)
+                own.given.rank = now.rank
+                own.given.is_tied = now.is_tied
+                own.given.next_rank = now.next_rank
+                is_kept = is_kept && own.given == now && own.catch_up(entry, laid, from, pen.past, mut pen.serial, cx)
+                if is_kept && has_other_rank {
+                    own.drawing.rank = draw_rank(own.given, laid.rules, cx)
+                    pen.serial += 1
+                    own.serial = pen.serial
+                }
+            }
+            if is_kept {
+                pen.placed.push(Placed { line: at.line, entry, keys: own.keys_at(index, at.line), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
+                return
+            }
+        }
+    }
+    let now = given ?? give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)
+    let place = LinePlace { model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: now, cx }
+    let (row, hour): (Option<Row>, Option<i32>) = (.None, .None)
+    let nexts: Vec<Option<Cell>> = []
+    if entry.row() is .Some(own) {
+        row = .Some(model.rows[own].clone())
+        hour = model.rows[own].info.hour
+        if feed is .None { nexts = next_cells(laid, from, own) }
+    }
+    let drawing = draw_entry(place, entry, nexts)
+    pen.serial += 1
+    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index, pane.index, at.line), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
+}
+/// Draws a line of any kind.
+priv fn draw_entry(place: LinePlace, entry: Entry, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let feed = place.model.spec.feed()
+    let .Some(row) = entry.row() else { return draw_divider(place, place.model.line_target(entry), feed is .Some(_)) }
+    if feed is .Some(look) { draw_event(place, row, look) } else { draw_row(place, row, nexts) }
+}
+/// Whether the band of the pointer lies behind a line. Behind an event it lies with the keyboard as well.
+priv fn has_band(model: Model, entry: Entry, lights: Lights) -> bool {
+    let .Some(row) = entry.row() else { return false }
+    lights.hover == .Some(row) || model.spec.feed() is .Some(_) && lights.focus == .Some(row)
+}
+/// The same line of the last build. The lines come in the same order as before, so it is most often the next.
+pub fn LinePen.find(mut pen: LinePen, key: draw.marks.Key, pane: u64) -> Option<u64> {
+    if pen.past is .Nothing { return .None }
+    let count = pen.old.len()
+    for k in 0..count {
+        let at = (pen.next_old + k) % count
+        if pen.old[at] is .Some(own) { if own.key == key && own.pane == pane { pen.next_old = at + 1; return .Some(at) } }
+    }
+    .None
+}
+/// Draws the cells of a row anew that are others now, or grow into others. `entry`: the line as it is now. Answers whether that is all there
+/// is to do: not when the row itself is another one.
+pub fn Placed.catch_up(mut own: Placed, entry: Entry, laid: Laid, from: TableGiven, past: Past, mut serial: u64, cx: widget.core.Cx) -> bool needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let model = from.source.model
+    let .Some(row) = entry.row() else { return true }
+    if past is .Same { return true }
+    let now = model.rows[row]
+    if own.row is .Some(before) { if before.key != now.key || before.info != now.info || before.cells.len() != now.cells.len() { return false } } else { return false }
+    if model.spec.feed() is .Some(_) { return if own.row is .Some(before) { before.cells == now.cells } else { false } }
+    let nexts = laid.nexts_if_other(from, row, own.nexts)
+    let is_drawn = false
+    for i in 0..laid.rules.fit.cols.len() {
+        let column = laid.rules.fit.cols[i].column
+        let is_same = laid.are_scales_same[i] && (if own.row is .Some(before) { before.cells[column] == now.cells[column] } else { false }) && (if nexts is .Some(all) { grows_alike(own.nexts, all, i) } else { true })
+        if is_same { continue }
+        is_drawn = true
+        own.drawing.cells[i] = draw_cell(LinePlace { model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: own.given, cx }, row, i, if nexts is .Some(all) { all } else { own.nexts })
+    }
+    own.row = .Some(now.clone())
+    if nexts is .Some(all) { own.nexts = all }
+    if is_drawn { serial += 1; own.serial = serial }
+    true
+}
+priv fn grows_alike(before: Vec<Option<Cell>>, now: Vec<Option<Cell>>, at: u64) -> bool {
+    let (had, has) = (at < before.len(), at < now.len())
+    if had && has { return before[at] == now[at] }
+    !(had && before[at] is .Some(_)) && !(has && now[at] is .Some(_))
+}
+/// What is lit in a line, and what of it depends on the lines that are seen.
+priv fn lit_line(from: TableGiven, laid: Laid, lights: Lights, pane: PaneGeo, at: LineAt, st: draw.style.TableStyle) -> Lit {
+    let model = from.source.model
+    let entry = laid.order.lines[at.line]
+    let .Some(row) = entry.row() else { return Lit { is_focused: if lights.on is .Some(on) { on == model.line_target(entry).key() } else { false } } }
+    let is_hovered = lights.hover == .Some(row)
+    let is_focused = lights.focus == .Some(row)
+    if model.spec.feed() is .Some(feed) {
+        let date: Option<bool> = if feed is .Day && (laid.rules.density is .Compact || pane.width >= st.feed_wide_min) { .Some(begins_day(model, laid.order, at.line, at.first_line)) } else { .None }
+        return Lit { is_hot: is_hovered || is_focused, is_focused: is_focused && lights.is_on_row, date, hour: .Some(model.rows[row].info.hour ?? model.hour) }
+    }
+    let is_new_day = at.line == at.first_line || laid.rules.fit.is_stacked || !is_same_day(model, laid.order, at)
+    let has_button = laid.rules.has_buttons || model.rows[row].info.collect is .Some(_)
+    Lit { is_hot: is_hovered && has_button, is_on_button: is_hovered && lights.is_on_button, is_focused, cell: if is_focused { lights.cell } else { .None }, is_new_day }
+}
+/// Whether the row above in the pane has the same day already, where a date is written once for all events of a day.
+priv fn is_same_day(model: Model, ordered: Ordered, at: LineAt) -> bool {
+    let .Some(log) = model.spec.log else { return false }
+    let entry = ordered.lines[at.line]
+    if !log.by_date || at.line == 0 || at.line <= ordered.panes[entry.pane].0 { return false }
+    let day = line_day(model, entry)
+    day is .Some(_) && line_day(model, ordered.lines[at.line - 1]) == day
+}
+/// The day of a row without a parent, and whether its event goes on.
+priv fn line_day(model: Model, line: Entry) -> Option<(i32, bool)> {
+    if !line.is_root() { return .None }
+    let .Some(row) = line.row() else { return .None }
+    if model.rows[row].info.hour is .Some(hour) { .Some((day_number(hour), model.rows[row].info.is_live)) } else { .None }
+}
+
+/// Everything the line is drawn from.
+priv fn give_line(from: TableGiven, laid: Laid, mut families: Families, pane: PaneGeo, at: LineAt, lit: Lit, st: draw.style.TableStyle) -> LineGiven needs { value.missing.Met } {
+    let model = from.source.model
+    let entry = laid.order.lines[at.line]
+    let given = LineGiven { x: pane.x, width: pane.width, height: at.height, level: entry.level, is_ghost: at.is_ghost, lit }
+    let feed = model.spec.feed()
+    let .Some(row) = entry.row() else { give_divider(mut given, model, entry, feed is .Some(_)); return given }
+    if feed is .Some(own) {
+        given.acts = row_acts(model, row, from.source.around)
+        given.has_rule = st.show_dividers && at.line + 1 < laid.order.lines.len() && (own is .Cards || begins_day(model, laid.order, at.line + 1, at.line))
+    } else { give_row(mut given, from, laid, mut families, pane.index, at.line, row) }
+    given
+}
+priv fn give_divider(mut given: LineGiven, model: Model, entry: Entry, is_feed: bool) needs { value.missing.Met } {
+    match entry.kind {
+        .Row(_) => {}
+        .Group(group) => {
+            given.members = entry.members
+            given.words = "Other"
+            let spoken: str = "Other"
+            if group is .Some(at) {
+                let own = model.spec.groups[at]
+                let name = widget.family.name_text(own.label)
+                given.words = name.drawn.clone()
+                spoken = name.spoken.clone()
+                given.group = .Some(own.clone())
+            }
+            given.said = "$spoken, ${value.format.counted(entry.members.to_i64(), "row", "rows")}"
+        }
+        .Gap { first, through } => {
+            given.words = gap_words(model, first, through)
+            given.said = given.words.clone()
+            given.is_marker = model.spec.gaps[first].kind.is_marker()
+            // Between events the hours are named and not the days.
+            if is_feed && !given.is_marker { given.words = "$DARK · ${value.date.format_hour_span(model.spec.gaps[first].first, std.num.min(model.spec.gaps[first].last, model.hour))}" }
+        }
+    }
+}
+priv fn give_row(mut given: LineGiven, from: TableGiven, laid: Laid, mut families: Families, pane: u64, line: u64, row: u64) needs { value.missing.Met } {
+    let model = from.source.model
+    let lines = laid.order.lines
+    let entry = lines[line]
+    let info = model.rows[row].info
+    let key = model.rows[row].key
+    let end = laid.order.panes[pane].1
+    let is_by_date = if model.spec.log is .Some(log) { log.by_date } else { false }
+    given.has_rule = line + 1 < end && (if is_by_date { info.is_live || ends_day(model, laid.order, line, end) } else { lines[line + 1].level <= 1 })
+    if laid.rules.fit.rank_width > 0.0 || laid.rules.fit.is_rank_folded {
+        given.rank = entry.rank
+        given.is_tied = entry.rank > 0 && (line > 0 && shares_rank(lines[line - 1], entry) || line + 1 < lines.len() && shares_rank(lines[line + 1], entry))
+        if row < laid.next_ranks.len() { given.next_rank = laid.next_ranks[row] }
+    }
+    given.is_unranked = laid.rules.fit.rank_width > 0.0 && laid.order.unranked is .Some(_) && entry.level == 1 && !info.is_total
+    if info.is_branch && families.opens(row) { given.open = .Some(if laid.defaults is .Some(_) { laid.opened.lookup(key) ?? false } else { model.is_open(row, laid.opened) }) }
+    given.is_followed = model.spec.emphasis && model.spec.followed == .Some(key.clone())
+    given.series = laid.series.slot(key)
+    given.is_heading = model.is_heading(row)
+    if families.parent[row] is .Some(_) {
+        for i in 0..laid.rules.fit.cols.len() {
+            let column = laid.rules.fit.cols[i].column
+            let repeats = families.repeats(model, row, column)
+            given.quiet.push(repeats)
+        }
+    }
+    if laid.rules.tree is .Some(_) { given.depth = model.depth(row) }
+    if info.collect is .Some(collect) { given.collects = .Some(from.source.around.collects(collect.into, collect.option, key)) }
+    given.acts = row_acts(model, row, from.source.around)
+    if laid.rules.fit.cols.any({ col => col.has_ends }) { given.least = [if col.has_ends { laid.measures.end_of(col.column, row) } else { Option<u64>.None } for col in laid.rules.fit.cols] }
+    for col in laid.rules.fit.cols { if own_format(model.rows[row].cells[col.column]) is .Some(format) { given.forms.push(own_form(model, row, col.column, format)) } }
+}
+/// Whether the next row without a parent has another day, or there is none.
+priv fn ends_day(model: Model, ordered: Ordered, line: u64, end: u64) -> bool {
+    let day = line_day(model, ordered.lines[line])
+    if day is .None { return false }
+    let after = line + 1
+    while after < end && ordered.lines[after].level > 1 { after += 1 }
+    after >= end || line_day(model, ordered.lines[after]) != day
+}
+priv fn shares_rank(line: Entry, other: Entry) -> bool { line.is_root() && line.rank == other.rank }
+/// The row of the next hour that a row grows into.
+priv fn next_row(laid: Laid, from: TableGiven, row: u64) -> Option<u64> {
+    let .Some(next) = from.source.next else { return .None }
+    let .Some(own) = next.place(from.source.model.rows[row].key) else { return .None }
+    if laid.next_shown is .Some(all) { if !all[own] { return .None } }
+    .Some(own)
+}
+/// The cells of the next hour that the bars of a row grow into.
+priv fn next_cells(laid: Laid, from: TableGiven, row: u64) -> Vec<Option<Cell>> {
+    let out: Vec<Option<Cell>> = []
+    let .Some(next) = from.source.next else { return out }
+    let .Some(own) = next_row(laid, from, row) else { return out }
+    for column in laid.nexts { out.push(if column is .Some(at) { .Some(next.rows[own].cells[at].clone()) } else { .None }) }
+    out
+}
+/// The same, but nothing when they are `before`, those that the line was drawn with.
+pub fn Laid.nexts_if_other(laid: Laid, from: TableGiven, row: u64, before: Vec<Option<Cell>>) -> Option<Vec<Option<Cell>>> { if is_next_same(laid, from, row, before) { .None } else { .Some(next_cells(laid, from, row)) } }
+priv fn is_next_same(laid: Laid, from: TableGiven, row: u64, before: Vec<Option<Cell>>) -> bool {
+    let .Some(next) = from.source.next else { return before.is_empty() }
+    let .Some(own) = next_row(laid, from, row) else { return before.is_empty() }
+    if before.len() != laid.nexts.len() { return false }
+    for i in 0..before.len() {
+        let .Some(at) = laid.nexts[i] else { if before[i] is .Some(_) { return false }; continue }
+        if before[i] is .Some(cell) { if cell != next.rows[own].cells[at] { return false } } else { return false }
+    }
+    true
+}

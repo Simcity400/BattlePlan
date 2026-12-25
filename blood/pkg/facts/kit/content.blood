@@ -11,43 +11,165 @@ pub enum Looked {
     Failed(str)
 }
 
-pub shareable service Content {
-    fn text(key: str) -> Looked
+/// Every question has an answer for whoever has no game, in the words of the Rust app: a layer names only those that it knows more of.
+/// It is not shareable, because the app's layer lends the recording; whoever works side by side provides the layer in each worker.
+pub service Content {
+    fn text(_key: str) -> Looked { .Failed(facts.rules.NOT_OPENED) }
     /// Why a text may not be shown as it stands, when the recording says so.
-    fn withheld(key: str) -> Option<str>
+    fn withheld(_key: str) -> Option<str> { .None }
     /// The text of a key that the game works out from the state of the world, before that is done.
-    fn scripted(key: str) -> Option<str>
-    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str>
+    fn scripted(_key: str) -> Option<str> { .None }
+    fn expand(_tag: str, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: ${facts.rules.NOT_SCRIPTED}") }
     /// As much of a text as can be read of one that cannot be read whole.
-    fn elided(key: str) -> Option<str>
-    fn holds_text(key: str) -> bool
+    fn elided(_key: str) -> Option<str> { .None }
+    fn holds_text(_key: str) -> bool { false }
     /// The equipment type that a piece of equipment belongs to.
-    fn archetype(equipment: str) -> Result<Option<str>, str>
+    fn archetype(_equipment: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
     /// The production screen's category of it.
-    fn category(equipment: str) -> Result<Option<str>, str>
-    fn design_picture(query: DesignPicture) -> Result<Option<Picture>, str>
-    fn declares_sprite(name: str) -> Result<bool, str>
+    fn category(_equipment: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn design_picture(_query: DesignPicture) -> Result<Option<Picture>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn declares_sprite(_name: str) -> Result<bool, str> { .Err(facts.rules.NOT_OPENED) }
     /// The hour at which a new game starts.
-    fn first_hour() -> Option<i32>
-    fn define(group: str, name: str) -> Result<i32, str>
-    fn idea(token: str) -> Result<Option<Idea>, str>
-    /// The category of ideas that a slot belongs to.
-    fn idea_category(slot: str) -> Result<Option<str>, str>
-    fn decision(token: str) -> Result<Option<Decision>, str>
-    fn event(token: str) -> Result<Option<Event>, str>
-    /// An effect of one of the game's own modifiers, in hundred thousandths.
-    fn static_modifier(name: str, effect: str) -> Result<i64, str>
-}
-/// An idea of the game's files: the key of its name if it has one of its own, whether it is a law, and where it stands.
-@derive(Eq)
-pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
-/// A decision: its category, whether a state can stand in its title, and what it costs to select it.
-@derive(Eq)
-pub struct Decision { pub category: str, pub state_in_title: bool, pub cost: Option<value.number.Fixed> }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Err(facts.rules.NOT_OPENED) }
 
-/// An event: how many choices it offers, and whether the game never shows it.
-@derive(Copy, Eq)
-pub struct Event { pub options: u64, pub is_hidden: bool }
+    // What follows is told as the Rust app's source of definitions tells it, one function for one of its own, so that a comparison can
+    // answer from what that app said. Everything here is asked while names are made, never while figures are.
+    /// Whether the texts have the key itself, whatever can be made of it.
+    fn declares_text(_key: str) -> bool { false }
+    /// The same as `text`, `withheld`, `scripted` and `elided` for a text with blanks (`facts.shared.text_with`).
+    fn text_filled(_key: str, _fills: [facts.rules.Fill]) -> Looked { .Failed(facts.rules.NOT_OPENED) }
+    fn withheld_filled(_key: str, _fills: [facts.rules.Fill]) -> Option<str> { .None }
+    fn scripted_filled(_key: str, _fills: [facts.rules.Fill]) -> Option<str> { .None }
+    fn elided_filled(_key: str, _fills: [facts.rules.Fill]) -> Option<str> { .None }
+    /// Whether the text cannot do without a word for this blank.
+    fn needs_fill(_key: str, _name: str, _fills: [facts.rules.Fill]) -> bool { false }
+    fn expand_for(_scope: facts.rules.Scope, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: ${facts.rules.NOT_SCRIPTED}") }
+    /// The picture of a national focus that the game chooses from the state of the world.
+    fn scripted_focus_icon(_tag: str, _hour: i32, _token: str, _continuous: bool) -> Result<str, str> { .Err(facts.rules.NOT_SCRIPTED) }
+    /// Whether the user wants to see the ideas and events that the game hides.
+    fn shows_hidden() -> bool { false }
+
+    /// How a country is called and looks at an hour. Without a slot the only country that has the tag then.
+    fn country(tag: str, _slot: Option<u32>, _hour: i32) -> facts.rules.Identity { facts.rules.Identity.unknown(tag, facts.rules.NO_COUNTRIES) }
+    /// The hours around an hour in which no country gets another name, colour or flag.
+    fn countries_held(_hour: i32) -> record.hour.Held { record.hour.Held.EVER }
+    /// The first hour from `first` to `last` in which the tag stands for a country and not for a place that is kept free.
+    fn country_from(_tag: str, _slot: u32, first: i32, _last: i32) -> Option<i32> { .Some(first) }
+    /// The first hour after `hour`, up to `through`, in which the country in the slot is gone, or in which it looks another way.
+    fn country_gone_after(_tag: str, _slot: u32, _hour: i32, _through: i32) -> Option<i32> { .None }
+    fn country_changed_after(_tag: str, _slot: u32, _hour: i32, _through: i32) -> Option<i32> { .None }
+
+    fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Err(facts.rules.NOT_OPENED) }
+    fn define_text(_group: str, _name: str) -> Result<str, str> { .Err(facts.rules.NOT_OPENED) }
+    fn define_numbers(_group: str, _name: str) -> Result<Vec<f64>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn define_fixed5_list(_group: str, _name: str) -> Result<Vec<i64>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// An effect of one of the game's own modifiers, in hundred-thousandths.
+    fn static_modifier(_name: str, _effect: str) -> Result<i64, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn idea(_token: str) -> Result<Option<facts.rules.Idea>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_category(_slot: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_categories() -> Result<facts.rules.IdeaCategories, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_category_info(_name: str) -> Result<Option<facts.rules.IdeaCategory>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_name(_query: facts.rules.IdeaQuery) -> Result<Option<facts.rules.IdeaName>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_description_key(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn idea_icon(_token: str, _character: Option<str>, _tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn decision(_token: str) -> Result<Option<facts.rules.Decision>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn decision_name_key(_token: str, _tag: str, _cosmetic: str, _ruling_group: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn decision_icon(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The key of its name.
+    fn focus(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn focus_details(_token: str, _continuous: bool, _tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn ace_event(_token: str) -> Result<bool, str> { .Err(facts.rules.NOT_OPENED) }
+    fn ideology(_token: str) -> Result<Option<facts.rules.Ideology>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// In the game's order.
+    fn autonomy_tiers() -> Result<Vec<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn occupation_law(_token: str) -> Result<Option<facts.rules.Admission>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn power_balance(_token: str) -> Result<Option<facts.rules.PowerBalance>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn ability_name_key(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn war_goal_name_prefix(_goal: str) -> Result<str, str> { .Err(facts.rules.NOT_OPENED) }
+    fn country_name_with(_chain: [facts.rules.NamingLook], _suffix: str) -> Result<str, str> { .Err(facts.rules.NOT_OPENED) }
+
+    /// `words`: the numbers under which the recording has the words of the game at this hour.
+    fn faction_template(_template: str, _words: game.values.lexicon.Spellings) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn faction_goal(_goal: str, _words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.Goal>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn faction_goal_details(_goal: str, _words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.GoalDetails>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn faction_goal_icon(_goal: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn faction_upgrade_name_key(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn faction_upgrade_group_name_key(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn operation(_token: str) -> Result<Option<facts.rules.Operation>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn agency_upgrades() -> Result<Vec<facts.rules.AgencyBranch>, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn strategic_area(_id: u32) -> Result<Option<facts.rules.Area>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// Whether the game knows the area and it has no provinces.
+    fn strategic_area_empty(_id: u32) -> Result<bool, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The least naval dominance that a kind of sea asks for.
+    fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The key of its name, or why it has none.
+    fn state(_id: u32) -> Result<Option<Result<str, str>>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn province_area(_province: u32) -> Result<Option<u32>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn province_state(_province: u32) -> Result<Option<u32>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn province_terrain(_province: u32) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// All that the weather of the map follows from. It is large: ask once and keep it.
+    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn building(_token: str) -> Result<Option<facts.rules.Building>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn buildings() -> Result<Vec<(str, facts.rules.Building)>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn factory_buildings() -> Result<Vec<facts.rules.FactoryBuilding>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn sprite(_name: str) -> Result<Option<facts.rules.Sprite>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn button_tooltip(_window: str, _button: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn window_icon(_window: str, _icon: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The sprite and its frame, counted from 0.
+    fn window_icon_frame(_window: str, _containers: [str], _icon: str) -> Result<(str, u32), str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn sub_unit(_token: str) -> Result<Option<facts.rules.SubUnit>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn sub_unit_name(_index: u32) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn unit_group(sub_unit: str) -> facts.rules.UnitGroup { facts.rules.UnitGroup.unknown(sub_unit) }
+    fn unit_category_mask(_name: str) -> Result<Option<u64>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn air_archetype_order(_archetype: str) -> Result<Option<u32>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn equipment_logistics(_archetype: str) -> Result<facts.rules.EquipmentLogistics, str> { .Err(facts.rules.NOT_OPENED) }
+    /// Nothing when some of them may be missing.
+    fn archetypes_in_category(_category: str) -> Result<Option<Vec<str>>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn equipment_stat(_index: u32) -> Result<Option<facts.rules.EquipmentStat>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn equipment_rank(_query: facts.rules.RankQuery) -> Result<Option<facts.rules.EquipmentRank>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn equipment_reworkable(_token: str, _target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The sprite of a type of equipment, for a country if it has one of its own.
+    fn equipment_type_icon(_archetype: str, _tag: Option<str>) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn division_name_group(_group: [u8], _order: i32, _ordered: bool) -> Result<str, str> { .Err(facts.rules.NOT_OPENED) }
+    fn medal(_ordinal: i32, _token: str) -> Result<Option<facts.rules.Medal>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn character_info(_token: str) -> Result<Option<facts.rules.CharacterInfo>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn advisor_character(_idea: str) -> Result<Option<facts.rules.AdvisorRole>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn leader_trait(_ordinal: u32) -> Result<Option<facts.rules.LeaderTrait>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn leader_trait_name_key(_token: str, _tag: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn leader_trait_required(_token: str) -> Result<Option<i32>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn leader_trait_values() -> Result<Vec<facts.rules.LeaderTraitValues>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn leader_skill_values() -> Result<Vec<facts.rules.LeaderSkillValues>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// The experience that the next level takes.
+    fn leader_skill_cost(_skill: i32, _category: i32) -> Result<Option<i32>, str> { .Err(facts.rules.NOT_OPENED) }
+
+    fn research_folders() -> Result<Vec<facts.rules.ResearchFolder>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn technology_details(_token: str, _index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn doctrine_folders() -> Result<Vec<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn doctrine_folder(_token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn doctrine_grand(_token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn doctrine_track_name_key(_grand: str, _track: u64) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn doctrine_sub(_token: str) -> Result<Option<facts.rules.DoctrineSub>, str> { .Err(facts.rules.NOT_OPENED) }
+    fn special_project(_token: str, _tag: Option<str>) -> Result<Option<facts.rules.SpecialProject>, str> { .Err(facts.rules.NOT_OPENED) }
+}
+
+/// The pieces in which the content is read, each by itself. A dataset names those that its names ask for, so that they are read beside
+/// each other before its first question. A question never reads a file: for a part that is not there it gets a reason instead.
+/// `Keys` holds the names of the game's keys with its buildings and equipment; `Sprites` also the windows' pictures.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ContentPart {
+    Texts, Defines, Keys, Sprites, Countries, Holders, Scripts, Pictures, SubUnits, UnitNeeds, Ideas, IdeaTags, Characters, CountryNames, Events, AceEvents, Decisions
+    Focuses, ContinuousFocuses, Technologies, Doctrines, SpecialProjects, FactionTemplates, FactionGoals, FactionUpgrades, Leaders, Operations, AgencyUpgrades, Regions, Provinces
+    ProvinceTerrain, Terrain, States, Ideologies, OccupationLaws, PowerBalances, Autonomy, Medals, WarNames, DivisionNames, Abilities, Temperature, Windows, StaticModifiers
+}
+pub const CONTENT_PARTS: u64 = 44
 
 @derive(Eq)
 pub enum Picture { Sprite(str), Path(str) }
@@ -56,6 +178,7 @@ pub enum Picture { Sprite(str), Path(str) }
 @derive(Eq)
 pub enum RecordedPicture { Pool, Sprite(str), Path(str), Inactive, Refused(str) }
 /// Everything the game looks at to choose the picture of a design.
+@derive(Eq)
 pub struct DesignPicture {
     pub equipment: str
     pub recorded: RecordedPicture
@@ -63,11 +186,15 @@ pub struct DesignPicture {
     pub designer: Result<Option<Designer>, str>
     pub owner: Result<Option<DesignOwner>, str>
 }
+@derive(Eq)
 pub struct Designer { pub place: Result<Option<CountryPlace>, str>, pub ideology: Option<str>, pub culture: str }
+@derive(Eq)
 pub struct DesignOwner { pub place: Result<Option<CountryPlace>, str>, pub tag: Result<str, str>, pub technology_tag: Result<str, str>, pub culture_2d: Result<Option<str>, str> }
+@derive(Eq)
 pub struct CountryPlace { pub tag: str, pub faction_tags: Vec<str>, pub capital_continent: Continent, pub continent_from: ContinentFrom }
+@derive(Eq)
 pub enum Continent { Known(Option<str>), OfState(u32), Unknown(str) }
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum ContinentFrom { Token(u32), State(u32), Slot(u32) }
 
 const NO_KEY: str = "This name was not recorded"
@@ -108,12 +235,3 @@ pub fn text_for(key: str, tag: Option<str>, hour: i32) -> (value.Value<value.Tex
     let own = "${of}_$key"
     if Content.holds_text(own) || Content.scripted(own) is .Some(_) { text_in(own, of, hour) } else { text_in(key, of, hour) }
 }
-
-/// The name of a picture and what is written where it cannot be shown.
-@derive(Eq)
-pub struct Art { pub handle: str, pub short: str }
-pub fn Art.sprite(name: str, short: str) -> Art { Art { handle: "sprite/1/0/$name", short: short.clone() } }
-pub fn Art.standing_in(art: Art, other: str) -> Art { Art { handle: "stand-in/1/$other/${art.handle}", short: art.short.clone() } }
-pub fn Art.equipment_sprite(name: str, short: str) -> Art { Art { handle: "equipment/1/sprite/$name", short: short.clone() } }
-pub fn Art.equipment_path(path: str, short: str) -> Art { Art { handle: "equipment/1/path/$path", short: short.clone() } }
-pub fn Art.equipment_unresolved(why: str, short: str) -> Art { Art { handle: "equipment/1/unresolved/$why", short: short.clone() } }

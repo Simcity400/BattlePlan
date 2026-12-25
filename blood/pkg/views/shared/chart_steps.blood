@@ -1,0 +1,510 @@
+/// Out of a dataset's lines what a chart draws of each: the whole steps as sums, and what comes after them hour by hour.
+///
+/// The steps of a campaign are put together once and stay with the widget (`ChartMemory`). In an hour that only goes on nothing of them is
+/// read again, and the plan of the lines stays too.
+namespace views.shared
+
+/// The whole steps of one of the dataset's lines, at the scale of the chart. `units`: the lowest and the highest figure as recorded.
+struct KeySteps { key: u64, sums: Vec<value.series.Summary>, units: Vec<(i64, i64)> }
+/// The same where a step is an hour: only the changes.
+struct KeyHours { key: u64, changes: Vec<(i32, facts.kit.Reading)> }
+/// The whole steps of a line that is the sum of many. `has_units`: something in them is not 0.
+struct GroupSteps { segments: Vec<Segment>, sums: Vec<value.series.Summary>, units: Vec<(i64, i64)>, has_units: bool }
+
+/// What `chart_of` keeps from one hour to the next. `stamp`: of which options and which run it was made.
+struct ChartMemory {
+    stamp: draw.marks.Stamp
+    /// Of which tenures, and of which hour's.
+    tenancy: (u64, i32)
+    first: i32
+    shift: u32
+    /// The first hour behind the whole steps that this holds.
+    edge: i32
+    hour: i32
+    /// Every line that shows anything in them.
+    stepped: Vec<u64>
+    bands: Vec<widget.chart.DarkSpan>
+    partly: Vec<(i32, i32)>
+    /// The lines that may be drawn, and the parts among them.
+    keys: Vec<u64>
+    parts: Vec<u32>
+    top: Vec<u64>
+    has_plan: bool
+    plan: ChartPlan
+    steps: Vec<KeySteps>
+    hours: Vec<KeyHours>
+    nobodys: Vec<GroupSteps>
+    others: Vec<GroupSteps>
+}
+fn ChartMemory.nothing() -> ChartMemory {
+    ChartMemory { stamp: draw.marks.Stamp { bits: 0 }, tenancy: (0, 0), first: 0, shift: 0, edge: std.i32.MIN, hour: std.i32.MIN, stepped: [], bands: [], partly: [], keys: [], parts: [], top: [], has_plan: false, plan: ChartPlan { lines: [], follow: .None, nobodys: [], others: [] }, steps: [], hours: [], nobodys: [], others: [] }
+}
+
+/// The place of a line among those that are known hour by hour.
+fn open_at(lines: facts.kit.Lines, key: u64) -> Option<u64> {
+    let at = lines.open.view_of().partition_point({ line => line.key < key })
+    if at < lines.open.len() && lines.open[at].key == key { .Some(at) } else { .None }
+}
+priv fn entered(lines: facts.kit.Lines, key: u64) -> facts.kit.Reading { if open_at(lines, key) is .Some(at) { lines.entered(at) } else { .Absent } }
+
+/// Takes the memory to an hour: the whole steps, and which lines may be drawn.
+fn ChartMemory.go_to(mut memory: ChartMemory, lines: facts.kit.Lines, plot: Plot, stamp: draw.marks.Stamp, tenancy: (u64, i32)) {
+    let frame = lines.frame
+    let is_same = memory.stamp == stamp && memory.first == frame.first && memory.shift == frame.shift
+    if !is_same || memory.edge != lines.edge {
+        if is_same && frame.shift == 0 && memory.edge < std.i32.MAX && memory.edge + 1 == lines.edge { memory.take_hour(lines) } else {
+            memory.stepped = lines.stepped()
+            memory.steps = []
+            memory.hours = []
+            memory.nobodys = []
+            memory.others = []
+            let (bands, partly) = step_bands(lines, frame.first)
+            memory.bands = bands
+            memory.partly = partly
+        }
+    }
+    if !is_same || memory.tenancy != tenancy || memory.hour > frame.last { memory.has_plan = false }
+    memory.stamp = stamp
+    memory.tenancy = tenancy
+    memory.first = frame.first
+    memory.shift = frame.shift
+    memory.edge = lines.edge
+
+    // Both lists rise.
+    let keys: Vec<u64> = []
+    let (a, b): (u64, u64) = (0, 0)
+    while a < memory.stepped.len() || b < lines.open.len() {
+        let is_open = b < lines.open.len() && (a == memory.stepped.len() || lines.open[b].key <= memory.stepped[a])
+        let key = if is_open { lines.open[b].key } else { memory.stepped[a] }
+        let is_there = a < memory.stepped.len() && memory.stepped[a] == key
+        if is_there { a += 1 }
+        if is_open {
+            if !is_there { is_there = lines.entered(b) != .Absent || !lines.changes(b).is_empty() }
+            b += 1
+        }
+        if is_there && plot.admits(key) { keys.push(key) }
+    }
+    if keys != memory.keys || !memory.has_plan {
+        memory.has_plan = false
+        memory.parts = plot.parts_in(keys)
+        memory.keys = keys
+    }
+}
+/// What a chart and lanes keep of the hours that are known, where the hour before `lines.edge` has just become a whole step of its own.
+fn take_lit_hour(lines: facts.kit.Lines, mut stepped: Vec<u64>, mut bands: Vec<widget.chart.DarkSpan>) {
+    let hour = lines.edge - 1
+    let light = lines.open_lights()[0].light
+    if light != .Lit { put_band(mut bands, hour, hour, darkness_of(light), light_reason(light, lines.reasons)) }
+    let added: Vec<u64> = []
+    for at in 0..lines.open.len() { if lines.entered(at) != .Absent && !has_key(stepped, lines.open[at].key) { added.push(lines.open[at].key) } }
+    if added.is_empty() { return }
+    for key in added { stepped.push(key) }
+    stepped.sort()
+}
+/// The hour that has just become a whole step, where steps are hours.
+priv fn ChartMemory.take_hour(mut memory: ChartMemory, lines: facts.kit.Lines) {
+    let hour = lines.edge - 1
+    take_lit_hour(lines, mut memory.stepped, mut memory.bands)
+    for own in mut memory.hours {
+        let now = entered(lines, own.key)
+        let before: facts.kit.Reading = if own.changes.is_empty() { .Absent } else { own.changes[own.changes.len() - 1].1 }
+        if now != before { own.changes.push((hour, now)) }
+    }
+}
+/// The figure of each key now, or what it was in the last hour that is known. Nothing where none is known.
+priv fn standing_figures(lines: facts.kit.Lines, keys: [u64]) -> Option<Vec<Option<i64>>> {
+    let lights = lines.open_lights()
+    let at = lights.len()
+    while at > 0 && lights[at - 1].light != .Lit { at -= 1 }
+    if at == 0 { return .None }
+    let hour = if at == lights.len() { lines.frame.last } else { std.num.max(lights[at].hour - 1, lines.edge - 1) }
+    let figures: Vec<Option<i64>> = []
+    for key in keys { figures.push(if open_at(lines, key) is .Some(own) { figure_in(lines.reading(own, hour)) } else { .None }) }
+    .Some(figures)
+}
+priv fn figure_in(reading: facts.kit.Reading) -> Option<i64> {
+    match reading {
+        .Value(units) => .Some(units)
+        .AtLeast { units, .. } => .Some(units)
+        _ => .None
+    }
+}
+/// Which lines are drawn at this hour. The plan of before stays while the same lines are there, held by the same countries, with the same ones
+/// at the top.
+fn ChartMemory.plan_lines(mut memory: ChartMemory, plot: Plot, work: Work, looks: PartLooks, lines: facts.kit.Lines) {
+    let hour = lines.frame.last
+    let is_ranking = plot.is_ranking()
+    let figures: Vec<Option<i64>> = []
+    if is_ranking || (plot.is_family && !memory.has_plan) {
+        if standing_figures(lines, memory.keys) is .Some(own) {
+            figures = own.clone()
+            if is_ranking {
+                let top = plot.top_keys(work.tenancy[0], memory.keys, figures, hour)
+                if top != memory.top { memory.has_plan = false }
+                memory.top = top
+            }
+        } else if !memory.has_plan { memory.top = [] }
+        // Otherwise nothing is known now, and whoever was at the top before stays there.
+    }
+    if !is_ranking { memory.top = [] }
+    if !memory.has_plan {
+        if figures.len() != memory.keys.len() { figures = Vec.filled(memory.keys.len(), .None) }
+        memory.plan = plot.plan(work, looks, memory.keys, memory.top, figures, memory.first, hour)
+        memory.has_plan = true
+    } else if memory.hour != hour {
+        let before = memory.hour
+        for line in mut memory.plan.lines { go_on(mut line.segments, before, hour) }
+        go_on(mut memory.plan.nobodys, before, hour)
+        go_on(mut memory.plan.others, before, hour)
+    }
+    memory.hour = hour
+}
+/// Hours that went on until now go on.
+priv fn go_on(mut segments: Vec<Segment>, before: i32, hour: i32) { for own in mut segments { if own.last == before { own.last = hour } } }
+
+// What is known of the hours.
+fn unreasoned(why: str) -> str { if game.text.trim(why).is_empty() { "The recording gives no reason." } else { why.clone() } }
+/// Why hours are not known, in the recording's words.
+fn light_reason(light: facts.kit.Light, reasons: [str]) -> str {
+    match light {
+        .Lit => ""
+        .Gap(why) | .Blind(why) => unreasoned(reasons[why.to_u64()])
+    }
+}
+/// Puts dark hours behind the others; those that follow each other for the same reason are one span.
+priv fn put_band(mut bands: Vec<widget.chart.DarkSpan>, first: i32, last: i32, kind: widget.chart.Darkness, why: str) {
+    let own = widget.chart.DarkSpan { first, last: .Some(last), kind, reason: value.Reason.of(why) }
+    let count = bands.len()
+    if count > 0 && bands[count - 1].kind == kind && bands[count - 1].reason == own.reason && bands[count - 1].last == .Some(first - 1) { bands[count - 1].last = .Some(last) } else { bands.push(own) }
+}
+/// The first and the last hour of a whole step, none of them before `first`.
+fn step_hours_of(lines: facts.kit.Lines, step: u64, first: i32) -> (i32, i32) {
+    let number = facts.kit.step_of(lines.frame.first, lines.frame.shift) + step.to_i64()
+    (std.num.max(facts.kit.step_start(number, lines.frame.shift), first.to_i64()).to_i32(), std.num.min(facts.kit.step_start(number + 1, lines.frame.shift) - 1, std.i32.MAX.to_i64()).to_i32())
+}
+/// The dark spans of the whole steps, and the steps that were read only in part.
+fn step_bands(lines: facts.kit.Lines, first: i32) -> (Vec<widget.chart.DarkSpan>, Vec<(i32, i32)>) {
+    let bands: Vec<widget.chart.DarkSpan> = []
+    let partly: Vec<(i32, i32)> = []
+    let is_cut = facts.kit.step_start(facts.kit.step_of(lines.frame.first, lines.frame.shift), lines.frame.shift) < first.to_i64()
+    for step in 0..lines.steps {
+        let cover = lines.cover(step)
+        let .Some(dark) = cover.dark else { continue }
+        let (from, to) = step_hours_of(lines, step, first)
+        if cover.hours.recorded > 0 {
+            // Of a step that begins before the chart nobody can say which hours are missing.
+            if step > 0 || !is_cut { partly.push((from, to)) }
+            continue
+        }
+        if cover.varied { put_band(mut bands, from, to, .Varies, VARIES) } else { put_band(mut bands, from, to, darkness_of(dark), light_reason(dark, lines.reasons)) }
+    }
+    (bands, partly)
+}
+/// Adds what is known of the hours behind the whole steps. The last span has no end while it lasts.
+fn open_bands(lines: facts.kit.Lines, first: i32, mut bands: Vec<widget.chart.DarkSpan>) {
+    let lights = lines.open_lights()
+    for at in 0..lights.len() {
+        let hour = std.num.max(lights[at].hour, std.num.max(lines.edge, first))
+        let count = bands.len()
+        let is_open = count > 0 && bands[count - 1].last is .None
+        if lights[at].light == .Lit {
+            if is_open { if bands[count - 1].first == hour { bands.truncate(count - 1) } else { bands[count - 1].last = .Some(hour - 1) } }
+            continue
+        }
+        let own = widget.chart.DarkSpan { first: hour, last: .None, kind: darkness_of(lights[at].light), reason: value.Reason.of(light_reason(lights[at].light, lines.reasons)) }
+        let is_alike = count > 0 && bands[count - 1].kind == own.kind && bands[count - 1].reason == own.reason
+        if is_open {
+            if is_alike { continue }
+            if bands[count - 1].first == hour { bands.truncate(count - 1) } else { bands[count - 1].last = .Some(hour - 1) }
+            bands.push(own)
+        } else if is_alike && bands[count - 1].last == .Some(hour - 1) { bands[count - 1].last = .None } else { bands.push(own) }
+    }
+}
+/// All of it, for whoever keeps nothing.
+fn every_band(lines: facts.kit.Lines, first: i32) -> Vec<widget.chart.DarkSpan> {
+    let (bands, _) = step_bands(lines, first)
+    open_bands(lines, first, mut bands)
+    bands
+}
+/// The same out of what is kept.
+fn ChartMemory.every_band(memory: ChartMemory, lines: facts.kit.Lines) -> Vec<widget.chart.DarkSpan> {
+    let bands = memory.bands.clone()
+    open_bands(lines, memory.first, mut bands)
+    bands
+}
+
+// Lines out of stretches.
+priv const BROKEN: u8 = value.series.BREAK_BEFORE | value.series.BREAK_AFTER
+priv fn sum_of_none() -> value.series.Summary { value.series.Summary { flags: value.series.ABSENT | BROKEN, ..value.series.Summary.EMPTY } }
+priv fn sum_unread() -> value.series.Summary { value.series.Summary { flags: value.series.MISSING | BROKEN, ..value.series.Summary.EMPTY } }
+/// How readings are written down. `absent`: what is said of an hour without the line.
+struct Pen { scale: value.number.Scale, absent: str }
+priv fn Pen.value(pen: Pen, reading: facts.kit.Reading, reasons: [str]) -> value.Value<value.number.Fixed> { reading_value(reading, reasons, pen.scale, pen.absent) }
+
+/// The whole steps of a key, put together the first time that a chart asks for them. Answers where they are kept.
+priv fn ChartMemory.steps_of(mut memory: ChartMemory, lines: facts.kit.Lines, key: u64, scale: value.number.Scale) -> u64 {
+    if memory.steps.find_index({ own => own.key == key }) is .Some(at) { return at }
+    let own = KeySteps { key, sums: Vec.filled(lines.steps, sum_of_none()), units: Vec.filled(lines.steps, (0i64, 0i64)) }
+    lines.each_step(key, { step, sum, _ =>
+        own.sums[step] = sum.summary(scale)
+        own.units[step] = sum.extent()
+    })
+    memory.steps.push(own)
+    memory.steps.len() - 1
+}
+/// The changes of a key up to the hour of the chart: those of whole steps where a step is an hour, else from what it held when the running step
+/// began.
+priv fn ChartMemory.changes_of(mut memory: ChartMemory, lines: facts.kit.Lines, key: u64) -> Vec<(i32, facts.kit.Reading)> {
+    let all: Vec<(i32, facts.kit.Reading)> = []
+    let is_hourly = memory.shift == 0 && lines.steps > 0
+    if is_hourly {
+        let at = memory.hours.find_index({ own => own.key == key }) ?? memory.hours.len()
+        if at == memory.hours.len() { memory.hours.push(KeyHours { key, changes: hours_of(lines, key) }) }
+        all = memory.hours[at].changes.clone()
+    }
+    let .Some(open) = open_at(lines, key) else { return all }
+    if !is_hourly && lines.entered(open) != .Absent { all.push((lines.edge - 1, lines.entered(open))) }
+    for change in lines.changes(open) { all.push((change.hour, change.reading)) }
+    all
+}
+priv fn hours_of(lines: facts.kit.Lines, key: u64) -> Vec<(i32, facts.kit.Reading)> {
+    let changes: Vec<(i32, facts.kit.Reading)> = []
+    let next: u64 = 0
+    let now: facts.kit.Reading = .Absent
+    let first = lines.frame.first
+    lines.each_step(key, { step, sum, why =>
+        // In hours that are passed over there is no such line.
+        if step > next && now != .Absent { changes.push((first + next.to_i32(), .Absent)); now = .Absent }
+        let own: facts.kit.Reading = if sum.is_exact() { .Value(sum.last) } else if sum.is_partial() { .AtLeast { units: sum.last, why } } else if sum.flags & value.series.MISSING != 0 { .Missing(why) } else { .Absent }
+        if own != now { changes.push((first + step.to_i32(), own)); now = own }
+        next = step + 1
+    })
+    if next < lines.steps && now != .Absent { changes.push((first + next.to_i32(), .Absent)) }
+    changes
+}
+priv fn held_at(changes: [(i32, facts.kit.Reading)], hour: i32) -> Option<facts.kit.Reading> {
+    let before = changes.partition_point({ own => own.0 <= hour })
+    if before == 0 { .None } else { .Some(changes[before - 1].1) }
+}
+/// Puts in what a key held from one hour to another. `is_carried`: what it held before is known already.
+priv fn put_stretch(changes: [(i32, facts.kit.Reading)], from: i32, to: i32, is_carried: bool, pen: Pen, reasons: [str], mut out: Vec<(i32, value.Value<value.number.Fixed>)>) {
+    if !is_carried { if held_at(changes, from) is .Some(own) { out.push((from, pen.value(own, reasons))) } }
+    let first = changes.partition_point({ own => own.0 < from || (own.0 == from && !is_carried) })
+    for at in first..changes.len() {
+        if changes[at].0 > to { return }
+        out.push((changes[at].0, pen.value(changes[at].1, reasons)))
+    }
+}
+/// By hour, of two in one hour the later one.
+priv fn settled(move readings: Vec<(i32, value.Value<value.number.Fixed>)>) -> Vec<(i32, value.Value<value.number.Fixed>)> {
+    let own = move readings
+    let is_rising = true
+    for at in 1..own.len() { if own[at - 1].0 >= own[at].0 { is_rising = false; break } }
+    if is_rising { return own }
+    own.sort_by_key { reading => reading.0 }
+    let out: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    for reading in own {
+        let count = out.len()
+        if count > 0 && out[count - 1].0 == reading.0 { out[count - 1] = reading.clone() } else { out.push(reading.clone()) }
+    }
+    out
+}
+/// Whether a line ends after this hour although the chart goes on.
+priv fn ends_after(segments: [Segment], last: i32, hour: i32) -> bool { last < hour && !segments.any({ own => own.first == last + 1 }) }
+
+/// What is drawn of a line: its readings, and the steps before them.
+struct DrawnLine { readings: Vec<(i32, value.Value<value.number.Fixed>)>, window: Option<widget.chart.DraftWindow> }
+/// A line out of stretches that do not overlap.
+fn ChartMemory.draw_line(mut memory: ChartMemory, lines: facts.kit.Lines, segments: [Segment], pen: Pen) -> DrawnLine {
+    let hour = lines.frame.last
+    let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    let is_hourly = memory.shift == 0
+    let has_window = !is_hourly && lines.steps > 0 && segments.any({ own => has_key(memory.stepped, own.key) })
+    for own in segments {
+        let from = if is_hourly { own.first } else { std.num.max(own.first, lines.edge) }
+        if from <= std.num.min(own.last, hour) {
+            let changes = memory.changes_of(lines, own.key)
+            put_stretch(changes, from, own.last, has_window && own.first < lines.edge, pen, lines.reasons, mut readings)
+        }
+        if ends_after(segments, own.last, hour) && (is_hourly || own.last + 1 >= lines.edge) { readings.push((own.last + 1, pen.value(.Absent, lines.reasons))) }
+    }
+    if !has_window { return DrawnLine { readings: settled(move readings), window: .None } }
+    let sums: Vec<value.series.Summary> = []
+    let units: Vec<(i64, i64)> = []
+    if segments.len() == 1 && segments[0].first <= memory.first && segments[0].last >= lines.edge - 1 {
+        let at = memory.steps_of(lines, segments[0].key, pen.scale)
+        sums = memory.steps[at].sums.clone()
+        units = memory.steps[at].units.clone()
+    } else {
+        sums = Vec.filled(lines.steps, sum_of_none())
+        units = Vec.filled(lines.steps, (0i64, 0i64))
+        // A step in which one stretch ends or another begins cannot be told.
+        for step in 0..lines.steps {
+            let (from, to) = step_hours_of(lines, step, memory.first)
+            if segments.any({ own => own.first <= to && own.last >= from }) { sums[step] = sum_unread() }
+        }
+        for own in segments {
+            if own.first >= lines.edge { continue }
+            let at = memory.steps_of(lines, own.key, pen.scale)
+            for step in 0..lines.steps {
+                let (from, to) = step_hours_of(lines, step, memory.first)
+                if own.first <= from && own.last >= to {
+                    sums[step] = memory.steps[at].sums[step]
+                    units[step] = memory.steps[at].units[step]
+                }
+            }
+        }
+    }
+    let enter: Option<(i32, value.Value<value.number.Fixed>)> = .None
+    for own in segments {
+        if enter is .None && own.first <= lines.edge - 1 && own.last >= lines.edge - 1 {
+            let held = entered(lines, own.key)
+            if held != .Absent { enter = .Some((lines.edge - 1, pen.value(held, lines.reasons))) }
+        }
+    }
+    let window = widget.chart.DraftWindow { shift: memory.shift, first: origin_of(lines), sums, exact: .Some(value.series.Extents { scale: pen.scale, units }), enter }
+    DrawnLine { readings: settled(move readings), window: .Some(window) }
+}
+priv fn has_key(keys: [u64], key: u64) -> bool {
+    let at = keys.partition_point({ own => own < key })
+    at < keys.len() && keys[at] == key
+}
+/// The first hour of the first step, which may lie before the chart.
+fn origin_of(lines: facts.kit.Lines) -> i32 { std.num.max(facts.kit.step_start(facts.kit.step_of(lines.frame.first, lines.frame.shift), lines.frame.shift), std.i32.MIN.to_i64()).to_i32() }
+
+/// What the steps of several lines come to together, on its way.
+@derive(Copy)
+priv struct Stacking { is_covered: bool, is_missing: bool, count: u32, is_exact: bool, breaks: u8, first: f32, last: f32, min: f32, max: f32, low: i64, high: i64 }
+priv const NOT_STACKED: Stacking = Stacking { is_covered: false, is_missing: false, count: 0, is_exact: true, breaks: 0, first: 0.0f32, last: 0.0f32, min: 0.0f32, max: 0.0f32, low: 0, high: 0 }
+/// The lines are added up in the order of their keys, as Rust does it: sums of floats depend on it.
+priv fn stack_steps(lines: facts.kit.Lines, segments: [Segment], first: i32, scale: value.number.Scale) -> GroupSteps {
+    let own = GroupSteps { segments: segments.to_vec(), sums: [], units: [], has_units: false }
+    let stacked: Vec<Stacking> = Vec.filled(lines.steps, NOT_STACKED)
+    let hours: Vec<(i32, i32)> = [step_hours_of(lines, step, first) for step in 0..lines.steps]
+    let order = segments.to_vec()
+    order.sort_by_key { segment => (segment.key, segment.first) }
+    for segment in order {
+        for step in 0..lines.steps { if segment.first <= hours[step].0 && segment.last >= hours[step].1 { stacked[step].is_covered = true } }
+        lines.each_step(segment.key, { step, sum, _ =>
+            let extent = sum.extent()
+            if extent != (0, 0) { own.has_units = true }
+            if segment.first <= hours[step].0 && segment.last >= hours[step].1 { stack(mut stacked[step], sum.summary(scale), extent) }
+        })
+    }
+    for step in 0..lines.steps {
+        let whole = stacked[step]
+        let units: (i64, i64) = (0, 0)
+        if !whole.is_covered {
+            let is_crossed = segments.any({ segment => segment.first <= hours[step].1 && segment.last >= hours[step].0 })
+            own.sums.push(if is_crossed { sum_unread() } else { sum_of_none() })
+        } else if whole.is_missing { own.sums.push(sum_unread()) } else if whole.count == 0 { own.sums.push(sum_of_none()) } else if whole.is_exact {
+            own.sums.push(value.series.Summary { first: whole.first, last: whole.last, min: whole.min, max: whole.max, flags: value.series.VALUE | whole.breaks | value.series.EXACT, ..value.series.Summary.EMPTY })
+            units = (whole.low, whole.high)
+        } else { own.sums.push(value.series.Summary { first: whole.first, last: whole.last, partial_min: whole.min, partial_max: whole.max, flags: value.series.VALUE | whole.breaks | value.series.PARTIAL, ..value.series.Summary.EMPTY }) }
+        own.units.push(units)
+    }
+    own
+}
+priv fn stack(mut into: Stacking, sum: value.series.Summary, extent: (i64, i64)) {
+    if !sum.has_value() {
+        if !sum.is_absent() { into.is_missing = true }
+        return
+    }
+    into.count += 1
+    into.is_exact = into.is_exact && sum.is_exact() && !sum.is_partial()
+    into.breaks = into.breaks | (sum.flags & BROKEN)
+    into.first += sum.first
+    into.last += sum.last
+    into.min += sum.drawn_min()
+    into.max += sum.drawn_max()
+    into.low = into.low.saturating_add(extent.0)
+    into.high = into.high.saturating_add(extent.1)
+}
+priv const NOT_SUMMED: str = "These values are too large to add together."
+/// One line that is the sum of these stretches, or nothing where all of it is 0. `is_others`: which of the two sums it is.
+fn ChartMemory.draw_sum(mut memory: ChartMemory, lines: facts.kit.Lines, segments: [Segment], pen: Pen, is_others: bool) -> Option<DrawnLine> {
+    let hour = lines.frame.last
+    let changes: Vec<Vec<(i32, facts.kit.Reading)>> = []
+    for own in segments { let held = memory.changes_of(lines, own.key); changes.push(held) }
+    let hours: Vec<i32> = []
+    for at in 0..segments.len() {
+        hours.push(std.num.max(segments[at].first, memory.first))
+        for change in changes[at] { if change.0 > segments[at].first && change.0 <= segments[at].last { hours.push(change.0) } }
+        hours.push(segments[at].last.saturating_add(1))
+    }
+    hours.sort()
+    hours.dedup()
+    let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    let has_any = false
+    for own in hours {
+        if own > hour { continue }
+        let held: Vec<value.Value<value.number.Fixed>> = []
+        for at in 0..segments.len() {
+            if segments[at].first > own || own > segments[at].last { continue }
+            if held_at(changes[at], own) is .Some(reading) { held.push(pen.value(reading, lines.reasons)) }
+        }
+        let sum = if held.is_empty() { pen.value(.Absent, lines.reasons) } else { sum_or(held, NOT_SUMMED) }
+        if sum.figure() is .Some(x) { if !x.is_zero() { has_any = true } }
+        readings.push((own, sum))
+    }
+    let overlaps = false
+    for at in 1..segments.len() { if segments[at].first <= segments[at - 1].last { overlaps = true } }
+    let has_steps = memory.shift != 0 && lines.steps > 0
+    if has_steps { memory.stack_again(lines, segments, pen.scale, is_others) }
+    let has_units = has_steps && (if is_others { memory.others[0].has_units } else { memory.nobodys[0].has_units })
+    if !has_units && !has_any { return .None }
+    if !overlaps { return .Some(memory.draw_line(lines, segments, pen)) }
+    if !has_units { return .Some(DrawnLine { readings: settled(move readings), window: .None }) }
+    let standing: Vec<value.Value<value.number.Fixed>> = []
+    for own in segments {
+        if own.first > lines.edge - 1 || own.last < lines.edge - 1 { continue }
+        let held = entered(lines, own.key)
+        if held != .Absent { standing.push(pen.value(held, lines.reasons)) }
+    }
+    let enter: Option<(i32, value.Value<value.number.Fixed>)> = if standing.is_empty() { .None } else { .Some((lines.edge - 1, sum_or(standing, NOT_SUMMED))) }
+    let after: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    for own in readings { if own.0 >= lines.edge { after.push(own.clone()) } }
+    let sums = if is_others { memory.others[0].sums.clone() } else { memory.nobodys[0].sums.clone() }
+    let units = if is_others { memory.others[0].units.clone() } else { memory.nobodys[0].units.clone() }
+    let window = widget.chart.DraftWindow { shift: memory.shift, first: origin_of(lines), sums, exact: .Some(value.series.Extents { scale: pen.scale, units }), enter }
+    .Some(DrawnLine { readings: settled(move after), window: .Some(window) })
+}
+/// Puts the steps of a sum together, unless they stand there for the same stretches.
+priv fn ChartMemory.stack_again(mut memory: ChartMemory, lines: facts.kit.Lines, segments: [Segment], scale: value.number.Scale, is_others: bool) {
+    let within: Vec<Segment> = []
+    for own in segments { if own.first < lines.edge { within.push(Segment { last: std.num.min(own.last, lines.edge - 1), ..own }) } }
+    if is_others { if memory.others.len() == 1 && memory.others[0].segments == within { return } } else if memory.nobodys.len() == 1 && memory.nobodys[0].segments == within { return }
+    let own = stack_steps(lines, within, memory.first, scale)
+    if is_others { memory.others = [own] } else { memory.nobodys = [own] }
+}
+
+/// What the hover card says beside a line: another part of the same slot at the same hours.
+fn ChartMemory.draw_fact(mut memory: ChartMemory, lines: facts.kit.Lines, segments: [Segment], part: u32, pen: Pen) -> Vec<(i32, value.Value<value.number.Fixed>)> {
+    let hour = lines.frame.last
+    let out: Vec<(i32, value.Value<value.number.Fixed>)> = []
+    for own in segments {
+        let changes = memory.changes_of(lines, facts.shared.part_line((own.key >> 32).to_u32(), part))
+        // What it held when the running step began is told from the first hour on where the chart begins with that step.
+        if !changes.is_empty() && changes[0].0 < origin_of(lines) { changes[0] = (origin_of(lines), changes[0].1) }
+        put_stretch(changes, std.num.max(own.first, memory.first), own.last, false, pen, lines.reasons, mut out)
+        if own.last < hour { out.push((own.last + 1, pen.value(.Absent, lines.reasons))) }
+    }
+    settled(move out)
+}
+/// Every part of these stretches' slots from a number on that shows anything.
+fn ChartMemory.parts_from(memory: ChartMemory, lines: facts.kit.Lines, segments: [Segment], from: u32) -> Vec<u32> {
+    let parts: Vec<u32> = []
+    for own in segments {
+        let slot = (own.key >> 32).to_u32()
+        let (low, high) = (facts.shared.part_line(slot, from), facts.shared.part_line(slot, std.u32.MAX))
+        let stepped = memory.stepped.view_of()
+        for at in stepped.partition_point({ key => key < low })..stepped.partition_point({ key => key <= high }) { parts.push(stepped[at].to_u32()) }
+        let open = lines.open.view_of()
+        for at in open.partition_point({ line => line.key < low })..open.partition_point({ line => line.key <= high }) {
+            if lines.entered(at) != .Absent || !lines.changes(at).is_empty() { parts.push(open[at].key.to_u32()) }
+        }
+    }
+    parts.sort()
+    parts.dedup()
+    parts
+}

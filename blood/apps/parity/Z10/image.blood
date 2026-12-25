@@ -111,16 +111,53 @@ priv fn fixed_of(text: str) -> Option<value.number.Fixed> {
     let scale = (try std.num.parse_u32(part_of("$text>", ", scale: ", ">"))).ok()?
     (try value.number.Fixed.from_i64(units, scale.to_u8())).ok()
 }
+/// The items of a list as Rust prints it: what stands between the commas that are in no quotes and no brackets.
+priv fn items_of(list: str) -> Vec<str> {
+    let items: Vec<str> = []
+    let (from, depth, at) = (0u64, 0u64, 0u64)
+    let is_quoted = false
+    while at < list.len() {
+        let mark = list.byte(at)
+        if mark == '\\' {
+            at += 2
+            continue
+        }
+        if mark == '"' { is_quoted = !is_quoted }
+        if !is_quoted && (mark == '(' || mark == '{' || mark == '[') { depth += 1 }
+        if !is_quoted && (mark == ')' || mark == '}' || mark == ']') { depth -= 1 }
+        if !is_quoted && depth == 0 && mark == ',' {
+            items.push(list[from..at].clone())
+            from = at + 2
+        }
+        at += 1
+    }
+    if from < list.len() { items.push(list[from..].clone()) }
+    items
+}
 /// Questions without an answer in the image.
-pub shareable service Unanswered { fn told() -> Vec<str> }
-
-pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
+pub shareable service Unanswered {
+    fn note(question: str)
+    fn told() -> Vec<str>
+}
+pub layer Gathered: Unanswered {
     let missing: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    fn note(question: str) { missing.with { mut list => list.push(question.clone()) } }
+    fn told() -> Vec<str> {
+        let all: Vec<str> = []
+        missing.with { mut list => all = std.mem.replace(mut list, []) }
+        all.sort()
+        all.dedup()
+        all
+    }
+}
+
+/// The questions that it does not name are not in the image, and get the words of an app without the game's files. Each worker is given one.
+pub layer Pictured(image: view Image): facts.kit.Content needs { Unanswered } {
     fn text(key: str) -> facts.kit.Looked {
         let quoted = game.text.quoted(key)
         let answer = image.answers.get_cloned("name_format($quoted, [])") ?? image.answers.get_cloned("name($quoted,)") ?? ""
         if answer.is_empty() {
-            missing.with { mut list => list.push("name($quoted)") }
+            Unanswered.note("name($quoted)")
             return .Absent
         }
         match text_result(answer) {
@@ -132,13 +169,13 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
     fn withheld(key: str) -> Option<str> {
         let quoted = game.text.quoted(key)
         let answer = image.answers.get_cloned("name_withheld_with($quoted, [])") ?? image.answers.get_cloned("name_withheld($quoted,)") ?? ""
-        if answer.is_empty() { missing.with { mut list => list.push("name_withheld($quoted)") } }
+        if answer.is_empty() { Unanswered.note("name_withheld($quoted)") }
         option_text(answer)
     }
     fn scripted(key: str) -> Option<str> {
         let question = "name_scripted(${game.text.quoted(key)}, [])"
         if image.answers.get_view(question) is .Some(answer) { return option_text(answer) }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .None
     }
     fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> {
@@ -149,7 +186,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
                 .Err(why) => .Err(why)
             }
         }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Err("")
     }
     fn elided(key: str) -> Option<str> {
@@ -158,26 +195,26 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
     fn holds_text(key: str) -> bool {
         let question = "name_holds(${game.text.quoted(key)},)"
         if image.answers.get_view(question) is .Some(answer) { return answer == "true" }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         false
     }
     fn archetype(equipment: str) -> Result<Option<str>, str> {
         let question = "equipment_archetype(${game.text.quoted(equipment)},)"
         if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Ok(.None)
     }
     fn category(equipment: str) -> Result<Option<str>, str> {
         let question = "equipment_category(${game.text.quoted(equipment)},)"
         if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Ok(.None)
     }
     fn design_picture(query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> {
         let question = "variant_picture(${picture_question(query)})"
         let answer = image.answers.get_cloned(question) ?? ""
         if answer.is_empty() {
-            missing.with { mut list => list.push(question.clone()) }
+            Unanswered.note(question)
             return .Ok(.None)
         }
         match result_of(answer) {
@@ -198,7 +235,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
                 .Err(why) => .Err(why)
             }
         }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Ok(false)
     }
     fn first_hour() -> Option<i32> {
@@ -206,7 +243,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
             if result_of(answer) is .Ok(held) { return (try std.num.parse_i32(held)).ok() }
             return .None
         }
-        missing.with { mut list => list.push("game_start()") }
+        Unanswered.note("game_start()")
         .None
     }
     fn define(group: str, name: str) -> Result<i32, str> {
@@ -217,40 +254,40 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
                 .Err(why) => .Err(why)
             }
         }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Err("")
     }
-    fn idea(token: str) -> Result<Option<facts.kit.Idea>, str> {
+    fn idea(token: str) -> Result<Option<facts.rules.Idea>, str> {
         let question = "idea(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
-            missing.with { mut list => list.push(question.clone()) }
+            Unanswered.note(question)
             return .Ok(.None)
         }
         match result_of(answer) {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(idea) = inside(held, "Some(Idea ") else { return .Ok(.None) }
-                .Ok(.Some(facts.kit.Idea { name_key: option_text(part_of(idea, "name_key: ", ", law: ")), law: part_of(idea, ", law: ", ", slot: ") == "true", slot: unquoted(part_of(idea, ", slot: ", " }")) }))
+                .Ok(.Some(facts.rules.Idea { name_key: option_text(part_of(idea, "name_key: ", ", law: ")), law: part_of(idea, ", law: ", ", slot: ") == "true", slot: unquoted(part_of(idea, ", slot: ", " }")) }))
             }
         }
     }
     fn idea_category(slot: str) -> Result<Option<str>, str> {
         let question = "idea_category(${game.text.quoted(slot)},)"
         if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Ok(.None)
     }
-    fn decision(token: str) -> Result<Option<facts.kit.Decision>, str> {
+    fn decision(token: str) -> Result<Option<facts.rules.Decision>, str> {
         let question = "decision(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
-            missing.with { mut list => list.push(question.clone()) }
+            Unanswered.note(question)
             return .Ok(.None)
         }
         match result_of(answer) {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(decision) = inside(held, "Some(Decision ") else { return .Ok(.None) }
-                .Ok(.Some(facts.kit.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: Some(Fixed { units: ", " })")) }))
+                .Ok(.Some(facts.rules.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: Some(Fixed { units: ", " })")) }))
             }
         }
     }
@@ -262,30 +299,26 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
                 .Err(why) => .Err(why)
             }
         }
-        missing.with { mut list => list.push(question.clone()) }
+        Unanswered.note(question)
         .Err("")
     }
-    fn event(token: str) -> Result<Option<facts.kit.Event>, str> {
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str> {
         let question = "event(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
-            missing.with { mut list => list.push(question.clone()) }
+            Unanswered.note(question)
             return .Ok(.None)
         }
         match result_of(answer) {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(event) = inside(held, "Some(Event ") else { return .Ok(.None) }
-                let options = part_of(event, "option_keys: [", "], hidden: ")
-                .Ok(.Some(facts.kit.Event { options: if options.is_empty() { 0 } else { std.text.split(options, "Ok(").len().saturating_sub(1) }, is_hidden: event.contains("hidden: true") }))
+                let title_key = text_result(part_of(event, "title_key: ", ", description_key: "))
+                let description_key = text_result(part_of(event, "description_key: ", ", picture: "))
+                let picture = text_result(part_of(event, "picture: ", ", option_keys: "))
+                let option_keys: Vec<Result<Option<str>, str>> = [text_result(item) for item in items_of(part_of(event, "option_keys: [", "], hidden: "))]
+                .Ok(.Some(facts.rules.Event { title_key, description_key, picture, option_keys, hidden: event.contains("hidden: true") }))
             }
         }
-    }
-    fn told() -> Vec<str> {
-        let all: Vec<str> = []
-        missing.with { mut list => all = std.mem.replace(mut list, []) }
-        all.sort()
-        all.dedup()
-        all
     }
 }
 

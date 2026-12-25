@@ -1,0 +1,38 @@
+/// The list of all views, by family. A family adds its own case and one arm in each function; a new view of a family changes nothing here.
+namespace views.all
+
+@derive(Copy, Eq)
+pub enum View {
+    Shared(views.shared.SharedView)
+}
+
+pub fn every_view() -> Vec<View> {
+    let all: Vec<View> = []
+    for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
+    all
+}
+pub fn View.sheet(view: View) -> views.shared.Sheet {
+    match view {
+        .Shared(own) => own.sheet()
+    }
+}
+/// What the view wants to know at the hour of `on` with these options.
+pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .Shared(own) => own.ask(options, on, mut asks)
+    }
+}
+/// The picture out of the answers (`views.shared.made` calls it).
+pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .Shared(own) => own.make(options, on, mut work)?
+    }
+}
+/// The view that a page names, or nothing when the app has it no longer.
+pub fn view_of(reference: settings.pages.ViewRef) -> Option<View> {
+    for view in every_view() {
+        let sheet = view.sheet()
+        if sheet.kind == reference.kind && sheet.view == reference.view { return .Some(view) }
+    }
+    .None
+}
