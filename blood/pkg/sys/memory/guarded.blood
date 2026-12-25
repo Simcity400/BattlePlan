@@ -4,7 +4,11 @@
 /// each load sits in a function of its own. Only a fault inside the asked range, or inside `to`, is a refusal:
 /// anything else is a mistake of ours and goes on to the process. Reading a guard page takes its guard away, and the
 /// stack of the thread that owns it could not grow any more, so the guard is put back.
-/// On Linux the kernel copies, and refuses what is not there.
+/// On Linux the kernel copies, and refuses what is not there. That is a call of the system for each read, some 800 ns. Whoever has to read a whole game
+/// (`collector.core`, native_session.blood) puts `Caught` in for that long: then a thread that asks for it reads by a plain load of 2 ns, and a fault of
+/// that load is a refusal. The handler knows our loads by where they stand, for of some addresses the processor doesn't say which it was. Every other
+/// fault goes on to whoever had the signal before, with its registers. If the game has put in a handler while ours was there, that one may call ours for
+/// what it doesn't want; ours sees by its place on the stack that it wasn't the kernel who called, and goes on to the one that was there before we ever came.
 namespace sys.memory
 
 /// Each answers 1, or 0 when any part could not be read; then `to` holds nothing of use. Check first that the range
@@ -17,4 +21,14 @@ pub shareable extern service Guarded {
     fn read_bytes(address: u64, mut to: [u8]) -> i32 = "sys_read_bytes"
     /// For tests: a page that nobody may read (0), a page of ones with nothing after it (1), or a guard page (2).
     fn test_page(kind: u32) -> u64 = "sys_test_page"
+}
+
+/// Plain loads behind a fault handler of ours, on Linux alone. One thread begins and ends it, and no thread may read by plain loads outside of that time.
+pub shareable extern service Caught {
+    /// Puts the handler for SIGSEGV and SIGBUS in. 0 when the system refuses.
+    @target(os = "linux") fn begin() -> u32 = "sys_catch_begin"
+    /// Gives the signals back to whoever had them, but for one that somebody else has taken meanwhile.
+    @target(os = "linux") fn end() = "sys_catch_end"
+    /// Whether this thread reads by plain loads from now on. Answers what it did before.
+    @target(os = "linux") fn here(yes: u32) -> u32 = "sys_reads_are_caught"
 }
