@@ -144,7 +144,7 @@ fn Hour.read(given: EquipmentGiven, design: u64) -> Hour fails { map.windows.hos
     let dlc_mask = dlc_of(frame)
     let equipment: view content.names.equipment.Equipment = database.equipment[at]
     let kind = designer_of(words, std.text.from_utf8_lossy(equipment.name), equipment.module_slots.len() > 0, own.classifier_flags, dlc_mask) catch { content.Refused { why } => fail map.windows.host.Unshown.Refused(why) }
-    let archetype = if equipment.archetype is .Some(place) && (try database.equipment[place].name_str()) is .Ok(name) { name } else { map.windows.host.word_of(frame, own.archetype_token) ?? key }
+    let archetype = if equipment.archetype is .Some(place) && (try database.equipment[place].name_str()) is .Ok(name) { name.clone() } else { map.windows.host.word_of(frame, own.archetype_token) ?? key.clone() }
     let slot = slot_of(frame, own.creator_link)
     let links = kept(try links_of(frame, own.creator_link))
     let definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str> = kept(try all_rows(frame))

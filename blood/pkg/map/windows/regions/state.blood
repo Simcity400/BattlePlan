@@ -86,7 +86,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
         return
     }
     let why = map.cards.why_of(row) ?? (map.cards.why_of(place) ?? "")
-    for own in HIDDEN_WITHOUT_ROWS { withhold_named(mut out, sheet, [own], "state view $own: $why") }
+    for own in HIDDEN_WITHOUT_ROWS { withhold_named(mut out, sheet, [own.clone()], "state view $own: $why") }
     withhold_state_hovers(mut out, sheet)
 }
 

@@ -37,7 +37,7 @@ priv fn SideKit.known_rules(kit: SideKit) -> view LandRules from { kit } fails {
 /// The recorded modifier behind one of the first eight pictures.
 priv fn modifier_behind(recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>, picture: u32) -> Option<record.tables.domains.land.CombatModifierValue> {
     let .Some(modifiers) = lent(recorded) else { return .None }
-    for own in modifiers.view_of() { if own.id == RECORDED_KINDS[picture.to_u64()] { return .Some(own) } }
+    for own in modifiers.view_of() { if own.id == RECORDED_KINDS[picture.to_u64()] { return .Some(own.clone()) } }
     .None
 }
 priv fn SideKit.picture_text(kit: SideKit, picture: u32, member: u64, recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>) -> str fails { content.Refused } {
