@@ -266,6 +266,20 @@ priv fn card_made(ask: CardAsk, seen: JobSeen, mut cards: map.cards.CardRoom, mu
 priv fn of_card(made: map.cards.Card) -> CardMade { CardMade { tip: made.tip.clone(), held: made.held } }
 priv fn of_battle(made: map.windows.land_combat.host.BattleCard) -> CardMade { CardMade { tip: made.tip.clone(), held: made.held } }
 
+/// The next piece of work, the most urgent first: what the user has asked for, then what the picture lacks, then what may be wanted next. None: nothing is missing, or the next one waits for
+/// one that is under way, for there is never a second job for the same thing. Ask it behind each `go`, until there is none. 1 us; making one copies who looks and what he sees, 20 us.
+pub fn LiveMap.next_job(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<MapJob> { own.ask_next(given, source) }
+/// Whether the answer is still of use: another hour, another country or a pointer that went on may have made it useless. A look.
+pub fn LiveMap.wants(own: LiveMap, ticket: u64) -> bool { own.wants_ticket(ticket) }
+/// Takes an answer in, between two pictures, unless it `is_for_still`: that goes to `MapDone.arrive` when the round is over, and the map is told so by `has_arrived`. The next `go` shows it. One
+/// that nobody wants any more is thrown away in here. 20 us; models and pipelines 0.1 ms.
+pub fn LiveMap.take(mut own: LiveMap, given: map.view.MapGiven, move done: MapDone, mut card: wgpu.Card) needs { map.world.Loading } fails { wgpu.CardFault } { own.take_done(given, move done, mut card)? }
+/// An answer of this map went into the still map: then it may ask for more of the kind.
+pub fn LiveMap.has_arrived(mut own: LiveMap, ticket: u64) {
+    own.under_way.retain({ held => held.0 != ticket })
+    own.is_restless = true
+}
+
 /// Puts flags, sprites and portraits into the still map, for all maps that are drawn with it. Between two pictures, while nobody is lent the still map. 0.1 ms for 30 flags.
 pub fn MapDone.arrive(move done: MapDone, mut parts: map.world.Parts, mut card: wgpu.Card, mut notes: Vec<str>) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     let MapDone { told, models, passes, targets, sprites, portraits, .. } = move done
@@ -391,3 +405,21 @@ priv fn answer(done: std.sync.Channel<MapDone>, move own: MapDone) needs { wgpu.
         .Err(.Full { item }) | .Err(.Closed { item }) => item.discard()
     }
 }
+
+/// Brings a map to an hour and reads whatever its picture lacks, until it is whole: for films, single pictures and comparisons, which wait. The hour has to be recorded; what can't be drawn
+/// of it is answered by name, in the app's words, and a film stops with them. Empty: the picture is whole and laid out.
+///
+/// For whoever has a still map to himself: a command without a window, a comparison. A film beside the live map shares its still map, so it takes `go`, `next_job` and `take` and looks at
+/// `MapStands.is_whole`.
+///
+/// It does the jobs here, one after the other but spread over the threads as each does by itself, and never asks whether time has gone by. Ask `files.stop` behind it: when somebody has
+/// stopped it, the picture is not whole.
+///
+/// ```blood
+/// let lacks = live.settle(mut parts, files, now, wants, mut bench, mut card, mut ring)?
+/// if files.stop.requested() { return }
+/// if !lacks.is_empty() { fail Stopped { why: std.text.join(lacks, "; ") } }
+/// ```
+///
+/// As long as `go` and `draw`, when the hour lacks nothing. The first picture of a film reads its models and flags, up to some 0.5 s.
+pub fn LiveMap.settle(mut own: LiveMap, mut parts: map.world.Parts, files: MapFiles, now: MapNow, wants: MapWants, mut bench: MapBench, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<str> needs { MapTurning, MapWorking } fails { wgpu.CardFault } { own.settle_here(mut parts, files, now, wants, mut bench, mut card, mut ring)? }

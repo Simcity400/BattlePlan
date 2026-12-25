@@ -1,0 +1,191 @@
+/// The interface of the game that lies over the ground of one view: icons and counters, the map's own buttons, the window that is open, a question and the tooltip (Rust: viewer-playback/src/
+/// overlay.rs and the middle of crates/viewer/src/app.rs).
+namespace map.input
+
+linear struct Overlay {
+    /// One, once the still map has its pictures.
+    painters: Vec<map.gui.sprites.Painter>
+    counters: map.counters.base.CountersView
+    marks: map.names.ModeIconsShown
+    labels: map.names.LabelsShown
+    raids: map.raids.RaidWindows
+    intel: map.raids.IntelWindows
+    canvas: map.raids.RaidCanvas
+    controls: map.windows.controls.ControlsView
+    window: map.windows.land_combat.host.CombatWindow
+    question: map.windows.controls.Confirmation
+    stack: map.windows.land_combat.host.Stack
+    looks: map.gui.sprites.Looks
+    walk: map.gui.files.Walk
+    /// The numbers that our windows have in the painter's batch: the controls', the open window's and the question's.
+    views: [u32; 3] = [0u32; 3]
+    /// What the tooltip could not show.
+    tip_notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// Goes up with every laying: what lies under a point is looked for once in each.
+    laid: u64 = 0
+    /// Whether a free camera saw it, and how the picture was that it was laid for.
+    is_free: bool = false
+    at: Option<LaidFor> = .None
+    /// Whether it is another one than the picture that was sent last.
+    is_new: bool = false
+    /// What lay under a point of the last laying.
+    found: Option<([f32; 2], u64, Option<map.input.clicks.MapHit>)> = .None
+}
+@derive(Copy, Eq)
+struct LaidFor { size: [u32; 2], ui_scale: f32 }
+
+fn Overlay.new() -> Overlay {
+    Overlay {
+        painters: Vec.new_linear<map.gui.sprites.Painter>(), counters: map.counters.base.CountersView.new(), marks: map.names.ModeIconsShown.new(), labels: map.names.LabelsShown.new()
+        raids: map.raids.RaidWindows.new(), intel: map.raids.IntelWindows.new(), canvas: map.raids.RaidCanvas.new(), controls: map.windows.controls.ControlsView.new()
+        window: map.windows.land_combat.host.CombatWindow.new(), question: map.windows.controls.Confirmation.new(), stack: map.windows.land_combat.host.Stack.new(), looks: map.gui.sprites.Looks.new()
+        walk: map.gui.files.Walk.new()
+    }
+}
+fn Overlay.close(move own: Overlay) needs { wgpu.Gpu } {
+    let Overlay { painters, .. } = move own
+    painters.drain_with { move painter => painter.close() }
+}
+/// Another recording, or an interface that was read for another size: everything that was made of the old one goes.
+fn Overlay.clear(mut own: Overlay) {
+    own.counters.clear()
+    own.marks = map.names.ModeIconsShown.new()
+    own.labels = map.names.LabelsShown.new()
+    own.raids.clear()
+    own.intel.clear()
+    own.found = .None
+    own.is_new = true
+}
+
+/// What a laying is given besides the picture of the ground.
+@derive(Copy)
+struct LayGiven {
+    given: map.view.MapGiven
+    options: view map.layers.run.MapOptions
+    settings: map.counters.land.CounterSettings
+    chosen: view map.counters.base.Chosen
+    under: map.counters.base.UnderPointer
+    ui_scale: f32
+    seconds: f32
+    /// Whether icons are shown at all, whether buttons, windows and tooltips are, and whether somebody may point at them.
+    has_icons: bool
+    has_windows: bool
+    wants_hits: bool
+    /// The hour jumped, so nothing counts as shown before.
+    jumps: bool
+    pointed: Option<u32>
+    details: Option<view map.raids.RaidDetails>
+    raid: Option<u32>
+    /// The text of the tooltip, if one is shown, and how large its texts are to be.
+    tip: Option<map.gui.sprites.TooltipPosition>
+    text: map.windows.land_combat.host.TextScale
+}
+
+/// Lays everything out for a picture. What shows the same as before is only moved.
+fn Overlay.lay(mut own: Overlay, now: LayGiven, seen: map.view.Shown, mut glides: map.reads.routes.Glides) needs { sys.maths.C, sys.maths.C64 } {
+    if own.painters.is_empty() { return }
+    let sprites = now.given.world.sprites() catch { _ => return }
+    let made = map.layers.counters.Made.of(seen.layers, seen.hour)
+    let extent = map.gui.sprites.extent_of(seen.size, now.ui_scale)
+    let flags: Option<view map.gui.sprites.CountryFlags> = if made.countries is .Some(countries) { .Some(countries.flags) } else { .None }
+    let art = sprites.window_art(flags, .Some([seen.size[0].to_i32(), seen.size[1].to_i32()]))
+    own.painters[0].batch.begin(sprites.art)
+    own.canvas.begin()
+    if now.has_icons {
+        let picture = map.counters.base.CounterPicture {
+            world: now.given.world, made, hour: seen.hour.hour() ?? 0, options: now.options, settings: now.settings, camera: seen.camera, admission: seen.admission, viewport: seen.size, ui_scale: now.ui_scale
+            time: now.seconds, chosen: now.chosen, under: now.under, wants_hits: now.wants_hits
+        }
+        own.counters.present_sites(picture, mut own.painters[0].batch)
+        own.lay_between(now, seen, made, art, extent)
+        own.counters.present(picture, mut glides, mut own.painters[0].batch)
+    }
+    if now.has_windows {
+        let below = own.controls.paint(.BelowWindow, own.views[0], 0, own.stack, sprites.art, mut own.painters[0].batch)
+        own.window.paint(own.views[1], below, sprites.art, mut own.painters[0].batch)
+        let above = own.controls.paint(.AboveWindow, own.views[0], below + WINDOW_PLACES, own.stack, sprites.art, mut own.painters[0].batch)
+        let _ = above
+        own.question.paint(own.views[2], sprites.art, mut own.painters[0].batch)
+        own.lay_tooltip(now, art, extent)
+    }
+    own.painters[0].batch.done()
+    let head = map.gui.sprites.Head { hour: seen.hour.hour() ?? 0, fraction: 0.0f32 }
+    own.looks.present(mut own.painters[0].batch, map.gui.sprites.Seen { camera: seen.camera, viewport: seen.size, ui_scale: now.ui_scale, ground: seen.ground, head })
+    own.is_free = seen.camera.is_free()
+    own.at = .Some(LaidFor { size: seen.size, ui_scale: now.ui_scale })
+    own.laid += 1
+    own.is_new = true
+}
+/// How many layers the open window may take: itself, its charts and its list.
+priv const WINDOW_PLACES: u64 = 64
+
+/// Marks of the mode, raids, agents and the names of towns lie between the bases and the counters.
+priv fn Overlay.lay_between(mut own: Overlay, now: LayGiven, seen: map.view.Shown, made: map.layers.counters.Made, art: map.gui.sprites.WindowArt, extent: [i32; 2]) needs { sys.maths.C, sys.maths.C64 } {
+    let basis = now.given.world.basis()
+    let given = map.names.IconsGiven {
+        now: map.gui.sprites.Presenting { given: map.gui.files.Given.of(basis.interface, basis.texts, art), viewport: extent, time: .Some(now.seconds), stamp: art.art.version, flag_stamp: if made.countries is .Some(_) { .Some(made.versions[0]) } else { .None } }
+        camera: seen.camera, size: seen.size, shows: now.options.mode.shows()
+    }
+    let icons = now.given.world.ground_icons() catch { _ => return }
+    let ours = if made.viewer is .Some(viewer) { viewer.ours } else { 0 }
+    own.marks.paint(icons, result_of(seen, .ResourceIcons, { out => out.resource_icons }), result_of(seen, .OccupationMarks, { out => out.occupation_marks }), ours, now.options.mode, given, mut own.walk, mut own.painters[0].batch)
+    let nobody = map.counters.naval.Picked.nothing()
+    let picture = map.counters.naval.Picture {
+        world: now.given.world, options: now.options, settings: now.settings, hour: seen.hour.hour() ?? 0, camera: seen.camera, matrix: seen.matrix, admission: seen.admission, viewport: seen.size, ui_scale: now.ui_scale
+        art, picked: nobody, pointed: .None, left: [], time: now.seconds, wants_hits: now.wants_hits
+    }
+    if seen.layers.slot(.Scripts) is .Some(slot) && !slot.out.scripts.is_empty() { own.raids.present(picture, slot.out.scripts[0].raid_icons, map.raids.RaidShown { details: now.details, hovered: now.raid }, mut own.painters[0].batch, mut own.canvas) }
+    if seen.layers.slot(.IntelIcons) is .Some(slot) && !slot.out.intel_icons.is_empty() { own.intel.present(picture, slot.out.intel_icons[0], mut own.painters[0].batch, mut own.canvas) }
+    if seen.layers.slot(.Labels) is .Some(slot) && !slot.out.labels.is_empty() {
+        own.labels.paint(slot.out.labels[0], icons, given, now.pointed, now.jumps, { province => is_in_view(basis, seen.admission, province) }, mut own.walk, mut own.painters[0].batch)
+    }
+}
+priv fn result_of<T>(seen: map.view.Shown, layer: map.layers.run.Layer, list: (view map.layers.run.LayerOut) -> view Vec<T>) -> Option<view T> from { seen } {
+    let .Some(slot) = seen.layers.slot(layer) else { return .None }
+    let all = list(slot.out)
+    if all.is_empty() { .None } else { .Some(all[0]) }
+}
+priv fn is_in_view(basis: map.world.Basis, admission: map.base.Admission, province: u32) -> bool {
+    let .Some(bounds) = basis.box_of(province) else { return false }
+    admission.admits(bounds)
+}
+priv fn Overlay.lay_tooltip(mut own: Overlay, now: LayGiven, art: map.gui.sprites.WindowArt, extent: [i32; 2]) needs { sys.maths.C } {
+    if !own.tip_notes.is_empty() { own.tip_notes = std.BTreeMap.new() }
+    let .Some(place) = now.tip else { return }
+    let basis = now.given.world.basis()
+    let defines = map.gui.sprites.TooltipDefines.read(basis.rules) catch { _ => return }
+    let given = map.gui.files.Given.of(basis.interface, basis.texts, art)
+    let shown = now.text.tooltip(place, [extent[0].to_f32(), extent[1].to_f32()])
+    let window = try map.gui.files.Window.tooltip(given)
+    let batch: map.gui.sprites.Batch = std.mem.replace(mut own.painters[0].batch, map.gui.sprites.Batch.new())
+    let from_ = batch.now.quads.len()
+    map.gui.sprites.draw_tooltip(given, window, own.window.tip_text(), shown.position, shown.extent, defines, now.seconds, mut own.walk, mut batch, mut own.tip_notes)
+    if shown.zoom is .Some(zoom) { for at in from_..batch.now.quads.len() { batch.now.quads[at].zoom = .Some(zoom) } }
+    own.painters[0].batch = move batch
+}
+
+/// The lists of the last laying, for whoever asks what lies under a point.
+fn Overlay.hits(own: Overlay, world: map.world.World, art: map.gui.sprites.WindowArt) -> map.input.clicks.MapHits from { own, world, art } {
+    map.input.clicks.MapHits {
+        batch: own.painters[0].batch, art, interface: world.basis().interface, is_free: own.is_free, pins: own.counters.pins.hovers, land: own.counters.stacks.hits, battles: own.counters.battles.hits
+        sea: own.counters.canvas.hits, occupation: own.marks.occupation_hits, straits: own.marks.strait_hits, raids: own.canvas
+    }
+}
+/// The topmost icon under a point of the interface, looked for once in each laying.
+fn Overlay.hit(mut own: Overlay, world: map.world.World, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> Option<map.input.clicks.MapHit> {
+    if own.painters.is_empty() || own.at is .None { return .None }
+    if own.found is .Some(last) && last.0 == point && last.1 == own.laid { return last.2 }
+    let hit = own.hits(world, art).top(point)
+    own.found = .Some((point, own.laid, hit))
+    hit
+}
+
+/// Whether something of it looks different in the next picture although nobody does anything.
+fn Overlay.is_running(own: Overlay) -> bool {
+    own.counters.is_running() || own.marks.is_running() || own.labels.is_running() || own.raids.is_running() || own.intel.is_running() || own.controls.is_active() || own.window.is_active() || own.question.is_active()
+}
+/// Settles which panes are open, before the controls are laid out.
+fn Overlay.settle(mut own: Overlay) {
+    let (has_window, has_modes, has_search) = (own.window.is_open(), own.controls.is_open(.Modes), own.controls.is_open(.Find))
+    own.stack.settle({ pane => match pane { .Window => has_window, .Modes => has_modes, .Find => has_search } })
+}

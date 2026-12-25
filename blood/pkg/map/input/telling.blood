@@ -1,0 +1,424 @@
+/// What the live map tells the app, agents and films, and what the app itself writes over it (Rust: crates/viewer/src/app.rs, app/{map_report, hud}.rs, embed.rs).
+namespace map.input
+
+/// The list of what the map leaves out, with what a turn has to remember for whoever asks later.
+struct ListOfLimits {
+    is_open: bool = false
+    is_wanted: bool = false
+    scrolled: f32 = 0.0f32
+    most: f32 = 0.0f32
+    parts: map.report.OverParts = map.report.OverParts {}
+    lines: Vec<str> = []
+    scale_note: Option<str> = .None
+    /// The window that has no room, the tooltip that is shown and in how many nanoseconds it changes.
+    cut: Option<str> = .None
+    tip: Option<str> = .None
+    tip_due: Option<u64> = .None
+    /// What the pointer is on, for the next picture.
+    counter: Option<map.base.Unit> = .None
+    province: Option<u32> = .None
+    raid: Option<u32> = .None
+    /// Where a click has opened something, and where the open window is held.
+    opener: Option<[f32; 2]> = .None
+    dragged_from: Option<[f32; 2]> = .None
+    asks_first: bool = false
+    /// Which jump of the time the picture came after.
+    seek: u64 = 0
+    /// What a division is to say, once the last one is long enough ago.
+    voice: Option<str> = .None
+}
+struct OverPointer { at: Option<[f32; 2]> }
+fn stop_key(stop: map.windows.land_combat.host.Stop) -> draw.marks.Key { match stop.target { .Control(name) => draw.marks.Key.of("map control $name"), .Window(name) => draw.marks.Key.of("map window $name") } }
+
+// How it stands.
+
+fn LiveMap.stand(own: LiveMap) -> MapStands {
+    let view_: view map.view.View = own.view_[0]
+    let is_typing = own.over[0].controls.is_typing()
+    let shown: Option<MapShown> = if view_.slot.shown is .Some(shown_hour) { .Some(MapShown { branch: shown_hour.line, hour: shown_hour.hour, is_stale: own.hour_refused is .Some(_) }) } else { .None }
+    let ring: Option<draw.marks.Rect> = .None
+    if own.has_ring && own.focus.stop(own.stops) is .Some(at) { ring = .Some(own.in_window(own.stops[at].rect)) }
+    MapStands {
+        shown, is_loading: !own.is_shown_whole, is_whole: own.is_whole, is_new: own.is_new, next_due: own.next_due(), viewer: if view_.slot.shown is .Some(shown_hour) { shown_hour.viewer } else { .None }, place: own.eye.place()
+        drawn_from: if own.eye.map.is_empty() { .None } else { place_of(own.eye.map[0].placement()) }, holds_pointer: own.steering.is_captured(), has_steering: own.eye.is_free() || own.steering.is_active() || own.focus.focused() is .None
+        has_keys: own.focus.focused() is .Some(_), is_typing, keeps_play_keys: own.focus.focused() is .Some(_) || is_typing || own.steering.is_captured() || own.eye.mode == .Walk, ring, caret: .None
+    }
+}
+/// A rectangle of the interface in points of the window.
+priv fn LiveMap.in_window(own: LiveMap, rect: [f32; 4]) -> draw.marks.Rect {
+    let by = own.ui_scale / own.scale
+    draw.marks.Rect.from_size(own.area.x0 + rect[0] * by, own.area.y0 + rect[1] * by, rect[2] * by, rect[3] * by)
+}
+/// In how many seconds it looks different by itself: the ground, the camera, windows, and the tooltip that comes or goes.
+priv fn LiveMap.next_due(own: LiveMap) -> Option<f32> {
+    if own.is_restless || own.eye.moving() || own.over[0].is_running() || own.eye.is_free() && own.eye.flying.moves() || own.is_revealing() { return .Some(0.0f32) }
+    let due = own.view_[0].next_due()
+    if own.limits.tip_due is .Some(nanoseconds) {
+        let seconds = (nanoseconds.to_f64() / 1000000000.0).to_f32()
+        if due is .None || due is .Some(before) && seconds < before { due = .Some(seconds) }
+    }
+    due
+}
+priv fn LiveMap.is_revealing(own: LiveMap) -> bool {
+    let .Some(begun) = own.revealed else { return false }
+    own.reveal > 0.0f32 && (own.seconds - begun).to_f32() < own.reveal
+}
+/// Whether everything that belongs to this hour is in the picture.
+fn LiveMap.has_all(mut own: LiveMap, given: map.view.MapGiven) -> bool {
+    let world = given.world
+    let is_loaded = world.parts.version > 0 && own.parts_loading(given).is_empty()
+    let has_pictures = if (try world.sprites()) is .Ok(sprites) { !sprites.is_waiting() } else { false }
+    let is_whole = is_loaded && has_pictures && own.view_[0].asks() is .None && !own.over[0].window.is_loading() && !own.over[0].window.is_loading_art() && own.clicks.is_empty()
+    if is_whole && !own.is_shown_whole {
+        own.is_shown_whole = true
+        own.revealed = .Some(own.seconds)
+    }
+    is_whole
+}
+
+fn LiveMap.look_of_pointer(own: LiveMap) -> PointerLook from { own } {
+    if own.steering.is_captured() { return .Plain(.None) }
+    if own.ear.at is .None || own.cursors.is_empty() { return .Plain(.Default) }
+    let wanted = own.pointer_state().cursor()
+    for one in [wanted, map.units.MapCursor.Normal] {
+        let now = own.cursors[0].at(one, own.seconds) catch { _ => continue }
+        return .Game { picture: own.cursors[0].picture(one, now.picture), next: now.next }
+    }
+    .Plain(.Default)
+}
+priv fn LiveMap.pointer_state(own: LiveMap) -> map.input.clicks.PointerState {
+    let units = own.selected.chosen.units.units()
+    let with: map.input.clicks.PointedWith = if units.is_empty() { if own.selected.chosen.fleets.fleets.is_empty() { .Nothing } else { .Other } } else if units[0] is .TaskForce(_) { .TaskForce } else { .Other }
+    let ping: Option<map.units.MapCursor> = match own.over[0].controls.ping() { .None => .None, .Some(.Offensive) => .Some(.PingOffensive), .Some(.Defensive) => .Some(.PingDefensive) }
+    let is_on_icon = own.over[0].found is .Some(found) && found.2 is .Some(_)
+    let is_over = if own.ear.at is .Some(at) { own.is_over_window(at) } else { true }
+    map.input.clicks.PointerState {
+        at: if is_over || is_on_icon { .Interface } else { .Ground(own.ground_cursor) }, with, ping, has_wings: !own.selected.chosen.air.wings.is_empty(), is_dragging: own.presses.box(own.scale) is .Some(_), is_pressed: own.presses.may_box()
+    }
+}
+
+/// Names the controls that the keyboard reaches.
+fn LiveMap.speak(own: LiveMap, mut page: ui.spoken.Page, key: draw.marks.Key, area: draw.marks.Rect) {
+    let words = ""
+    for stop in own.stops { words = "$words|${stop.name}|${stop.is_unavailable()}" }
+    let stamp = draw.marks.Stamp.of("$words|${area.x0}|${area.y0}|${own.ui_scale}|${own.scale}")
+    page.group(key, stamp, area, window.access.Node { id: window.access.NodeId { number: key.bits }, role: .Canvas, label: "Map" }) { mut group =>
+        for stop in own.stops {
+            let place = ui.route.Place { key: stop_key(stop), rect: own.in_window(stop.rect), sense: ui.route.Sense.CLICK }
+            let _ = group.say(place, window.access.Node { id: window.access.NodeId { number: 0 }, role: .Button, label: stop.name.clone(), disabled: stop.is_unavailable() }, .None)
+        }
+    }
+}
+
+// Questions.
+
+fn LiveMap.parts_loading(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
+    let _ = own
+    let out: Vec<str> = []
+    for at in 0..map.world.STEPS {
+        let step = map.world.Step.of(at)
+        if !given.world.parts.holds(step) && given.world.parts.faults[at] is .None { out.push("${step.name()}") }
+    }
+    out
+}
+fn LiveMap.what_moves(own: LiveMap) -> Option<str> {
+    if own.eye.moving() || own.over[0].controls.is_going() { return .Some("The map is still moving to its place.") }
+    if own.is_revealing() { return .Some("The map is still fading in.") }
+    if !own.choices.is_hidden && own.over[0].controls.is_reading() { return .Some("The map's search is still opening, or reading the names at this hour.") }
+    if own.over[0].controls.is_active() { return .Some("The map's buttons are still changing.") }
+    .None
+}
+fn LiveMap.what_waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
+    let out: Vec<str> = []
+    if own.over[0].window.tip_waits() { out.push("the game's own delay before a tooltip") } else if own.limits.tip is .Some(_) && !own.card.is_whole { out.push("the map's tooltip is being read") }
+    let sprites = try given.world.sprites()
+    if sprites is .Ok(own_sprites) && own_sprites.is_waiting() { out.push("the map's flags and pictures are loading") }
+    for held in own.clicks { out.push("${click_name(held.ask.what)}: loading the rows of the hour it was clicked at") }
+    out
+}
+priv fn click_name(what: map.input.clicks.ClickWhat) -> str {
+    match what {
+        .Counter(_) => "the selection's sounds"
+        .Box { .. } => "the box's units"
+        .Ground { .. } => "the clicked province's state"
+        .SeaMission { .. } => "the naval mission's members"
+        .SeaBase(_) => "the naval base's task forces"
+        .AirBase { .. } => "the air base's selection"
+        .Wings(_) => "the air grid's selection"
+        .AirMission { .. } => "the air mission's selection"
+        .AirOrder(_) => "the air order's answer"
+        .Raid => "the raid targets' details"
+    }
+}
+fn LiveMap.shown_card(own: LiveMap) -> Option<MapCard> {
+    let .Some(text) = own.limits.tip else { return .None }
+    let lines: Vec<str> = ["$line" for line in game.text.lines(map.report.plain(text))]
+    .Some(MapCard { lines, is_whole: own.over[0].window.tip_is_whole() && !text.contains(map.cards.READING) })
+}
+fn told_refusal(layer: map.layers.run.Layer, why: str) -> str { "${layer.name()}: $why" }
+fn LiveMap.parts_not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..map.world.STEPS {
+        let fault: view Option<str> = given.world.parts.faults[at]
+        if fault is .Some(why) { out.push("$why") }
+    }
+    if !own.over[0].painters.is_empty() { own.over[0].painters[0].notes({ spot => given.world.basis().interface.path(spot) }).for_each { reason, count => out.push("$reason ($count)") } }
+    out
+}
+
+/// Every line of the list, in the app's order.
+fn LiveMap.list_limits(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> Vec<str> needs { sys.maths.C } {
+    let out: Vec<str> = []
+    let (view_, over): (view map.view.View, view Overlay) = (own.view_[0], own.over[0])
+    let hour = view_.slot.hour(source.held.history)
+    if view_.slot.shown is .None { return out }
+    counted(own.card.refused, "Map tooltip: ", mut out)
+    counted(over.tip_notes, "Map tooltip: ", mut out)
+    for note in own.notes { out.push("Map tooltip: $note (1)") }
+    for line in over.window.warnings([]) { out.push(line.clone()) }
+    for line in over.controls.warnings() { out.push(line.clone()) }
+    for why in own.air_refused { out.push("Air orders: $why (1 refused)") }
+    for line in over.question.warnings() { out.push(line.clone()) }
+    for line in given.world.basis().interface.warnings { out.push(line.clone()) }
+    if !own.cursors.is_empty() { for why in own.cursors[0].refusals() { out.push("Cursor: not shown: $why") } }
+    own.refused.for_each { reason, count => out.push("Map selection: $reason ($count)") }
+    for line in view_.slot.report(source, given.world) { out.push(line.clone()) }
+    if own.eye.mode == .Walk && own.infantry_refused is .Some(why) { out.push("Walk: the viewing country's infantry figure is not drawn: $why.") }
+    for line in over.labels.warnings() { out.push(line.clone()) }
+    for line in over.marks.warnings() { out.push(line.clone()) }
+    counted(over.canvas.notes, "", mut out)
+    if !over.painters.is_empty() {
+        let picture = own.counter_picture(given, source)
+        if picture is .Some(now) {
+            for line in over.counters.battle_notes(now, hour) { out.push(line.clone()) }
+            for line in over.counters.notes(now, hour) { out.push(line.clone()) }
+        }
+    }
+    for line in view_.told(source, given.world) { out.push(line.clone()) }
+    for line in own.parts_not_drawn(given) { out.push("GUI shader: $line") }
+    if own.limits.scale_note is .Some(note) { out.push(note.clone()) }
+    if own.eye.mode == .Fly {
+        if own.plane_refused is .Some(why) { out.push("Fly flies the free camera instead of the chosen aircraft: $why") }
+        if own.eye.flying.is_wrecked() { out.push("The flying mode's aircraft cannot fly again: no point of the map has room for it under the content's CAMERA_MAX_HEIGHT") }
+        if given.world.aircraft() is .Ok(aircraft) && (try aircraft.ground_contact()) is .Err(refused) { out.push("The flying mode's aircraft meets the drawn ground itself and goes at once when it crashes: ${refused.why}") }
+    }
+    if sounds is .Some(status) { status.lines([], .None, .None, .None, mut out) }
+    out
+}
+priv fn counted(notes: std.BTreeMap<str, u64>, before: str, mut out: Vec<str>) { notes.for_each { reason, count => out.push("$before$reason ($count)") } }
+/// The counters' picture of the last laying, for the lines about them.
+priv fn LiveMap.counter_picture(own: LiveMap, given: map.view.MapGiven, source: map.view.Source) -> Option<map.counters.base.CounterPicture> from { own, given, source } {
+    let view_: view map.view.View = own.view_[0]
+    if view_.sight.is_empty() { return .None }
+    let hour = view_.slot.hour(source.held.history)
+    .Some(map.counters.base.CounterPicture {
+        world: given.world, made: map.layers.counters.Made.of(view_.slot.layers, hour), hour: hour.hour() ?? 0, options: own.choices.options, settings: map.counters.land.CounterSettings { by_country: own.choices.by_country, nato: own.choices.is_nato }
+        camera: view_.camera, admission: view_.sight[0].admission, viewport: view_.shape.size, ui_scale: own.ui_scale, time: own.seconds.to_f32(), chosen: own.selected.chosen, under: map.counters.base.NOTHING_UNDER, wants_hits: true
+    })
+}
+
+/// The report for agents.
+fn LiveMap.report_all(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } {
+    let view_: view map.view.View = own.view_[0]
+    let hour = view_.slot.hour(source.held.history)
+    let made = map.layers.counters.Made.of(view_.slot.layers, hour)
+    let waiting = own.parts_loading(given)
+    if own.what_moves() is .Some(why) { waiting.push(why) }
+    for why in own.what_waits(given) { waiting.push(why.clone()) }
+    let layers: Vec<map.report.LayerTold> = []
+    let refusals = view_.slot.layers.refusals()
+    for at in 0..map.layers.run.LAYERS {
+        let layer = map.layers.run.Layer.of(at)
+        let .Some(slot) = view_.slot.layers.slot(layer) else { continue }
+        let why: Option<str> = .None
+        for refusal in refusals { if refusal.0 == layer { why = .Some(refusal.1.clone()) } }
+        layers.push(map.report.LayerTold { name: "${layer.name()}", is_ready: why is .None, hour: hour.hour(), refused: why })
+        let _ = slot
+    }
+    let hits = own.over[0].counters.stacks.hits.counters()
+    let units: Vec<str> = []
+    for hit in hits { units.push(unit_line(hit.unit)) }
+    for hit in own.over[0].counters.canvas.hits.flotillas { units.push(unit_line(hit.unit)) }
+    let province: Option<map.report.ProvinceTold> = .None
+    let size = view_.shape.size
+    if view_.pick(given.world, [size[0].to_f32() * 0.5f32, size[1].to_f32() * 0.5f32]) is .Some(ground) && ground.province is .Some(id) {
+        province = .Some(map.report.ProvinceTold { id, owner: holder_slot(hour, made, id, OWNER), controller: holder_slot(hour, made, id, CONTROLLER), painted: .None })
+    }
+    let fills = given.world.fills() catch { _ => return own.report_without(waiting) }
+    map.report.MapReport {
+        shown: if view_.slot.shown is .Some(shown) { .Some((shown.line, shown.hour, own.hour_refused is .Some(_))) } else { .None }, is_loaded: own.is_whole, waiting, mode: own.choices.options.mode.token(), mode_shown: own.mode_shown()
+        mode_line: map.windows.controls.ModeButton.of(given.world.basis().texts, own.choices.options.mode, own.capture).name, layers_hour: hour.hour(), layers, province
+        counters: map.report.CountersTold {
+            hour: hour.hour(), land: hits.len(), naval: own.over[0].counters.canvas.hits.flotillas.len(), land_combats: own.over[0].counters.battles.hits.len(), naval_combats: own.over[0].counters.canvas.hits.battles.len(), units
+        }
+        warnings: own.list_limits(given, source, sounds)
+    }
+}
+priv fn LiveMap.report_without(own: LiveMap, waiting: [str]) -> map.report.MapReport {
+    map.report.MapReport { shown: .None, is_loaded: false, waiting: waiting.to_vec(), mode: own.choices.options.mode.token(), mode_shown: .None, mode_line: "", layers_hour: .None, layers: [], province: .None, counters: map.report.CountersTold {}, warnings: [] }
+}
+priv const OWNER: map.hour.NumberColumn = map.hour.number(.Provinces, "owner")
+priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv fn holder_slot(hour: map.hour.Hour, made: map.layers.counters.Made, province: u32, column: map.hour.NumberColumn) -> Option<u32> {
+    let .Some(viewer) = made.viewer else { return .None }
+    let table = hour.whole(.Provinces) catch { _ => return .None }
+    let holders = table.numbers(column) catch { _ => return .None }
+    let .Some(row) = table.find(record.file.Key { high: 0, low: province.to_u64() }) else { return .None }
+    viewer.slot(holders.value(row)?.to_u32())
+}
+priv fn unit_line(unit: map.gui.sprites.UnitHit) -> str {
+    let kind = match unit.kind { .Division => "division", .RailwayGun => "railway gun", .TaskForce => "task force" }
+    let ids = std.text.join(["$id" for id in unit.members], ", ")
+    "$kind $ids${if unit.ours { ", ours" } else { "" }}"
+}
+
+// What the app writes over the map.
+
+fn LiveMap.over_now(mut own: LiveMap, area: draw.marks.Rect, seconds: f64) -> map.view.MapOver needs { sys.maths.C } {
+    let out = map.view.MapOver {}
+    if !own.is_shown_whole { out.cover = .Some(.Loading) } else if own.is_revealing() { out.cover = .Some(.Revealing(1.0f32 - (own.seconds - (own.revealed ?? own.seconds)).to_f32() / own.reveal)) }
+    if own.presses.box(own.scale) is .Some((from_, to)) { out.drag_box = .Some([from_[0].min(to[0]) * own.scale, from_[1].min(to[1]) * own.scale, from_[0].max(to[0]) * own.scale, from_[1].max(to[1]) * own.scale]) }
+    if own.limits.is_wanted { out.notices = .Some(map.view.Notices { is_loading: own.over[0].window.is_loading_art(), diagnostics: .Some(map.view.Diagnostics { warnings: own.limits.lines.clone(), is_open: own.limits.is_open }) }) }
+    if area.width() < 80.0f32 || area.height() < 60.0f32 { return out }
+    if own.eye.is_choosing() {
+        out.hud = .Some(map.view.Hud { marker: own.eye.marker, card: .Some(map.input.steer.start_card(own.eye.mode == .Walk)) })
+        return out
+    }
+    if !own.eye.is_free() || own.eye.hint.left(seconds) is .None { return out }
+    if own.hint_now() is .Some(hint) { out.hud = .Some(map.view.Hud { card: .Some(hint.card(own.steering.is_captured(), own.caps)) }) }
+    out
+}
+priv fn LiveMap.hint_now(own: LiveMap) -> Option<map.input.steer.HintOf> {
+    let ceiling = if own.eye.map.is_empty() { 0.0f32 } else { own.eye.map[0].defines.heights[1] }
+    if own.eye.mode == .Walk {
+        if own.eye.walk.walker.is_empty() { return .None }
+        let walker = own.eye.walk.walker[0]
+        return .Some(.Walking { view_: walker.view_, gait: walker.gait, scale: walker.scale, limit: walker.at_limit(own.figure_height(), walker.feet[1], ceiling), lacks_figure: own.infantry is .None })
+    }
+    if !own.eye.flying.free.is_empty() {
+        let free = own.eye.flying.free[0]
+        let plane: map.input.steer.NoPlane = if own.plane is .None { .NotChosen } else if own.plane_refused is .Some(_) { .Refused } else { .Loading }
+        return .Some(.FlyingFree { speed: free.speed_factor(), limit: free.at_limit(map.input.steer.FALLBACK_FIGURE, map.base.WATER_HEIGHT, ceiling), plane })
+    }
+    if own.eye.flying.flight.is_empty() { return .None }
+    .Some(.FlyingPlane { title: if own.plane is .Some(name) { map.input.steer.plane_title(name) } else { "Aircraft" }, view_: own.eye.flying.flight[0].view_ })
+}
+fn ListOfLimits.paint(mut own: ListOfLimits, mut s: ui.controls.Sketch, over: map.view.MapOver, area: draw.marks.Rect, look: ui.controls.Look, mut letters: draw.shapes.Letters, pointer: OverPointer) needs { glyph.shape.HarfBuzz } {
+    let at: Option<draw.marks.Point> = if pointer.at is .Some(there) { .Some(draw.marks.Point { x: area.x0 + there[0], y: area.y0 + there[1] }) } else { .None }
+    let held = map.report.OverHeld { scrolled: own.scrolled, is_on_limits: lies_in(own.parts.limits, at), is_on_copy: lies_in(own.parts.copy, at), is_on_list: lies_in(own.parts.list, at) }
+    own.parts = map.report.paint_over(mut s, over, area, look.scale, held, look, mut letters)
+    own.most = own.parts.most
+    own.scrolled = own.scrolled.clamp(0.0f32, own.most.max(0.0f32))
+}
+priv fn lies_in(rect: Option<draw.marks.Rect>, at: Option<draw.marks.Point>) -> bool {
+    let (.Some(own), .Some(point)) = (rect, at) else { return false }
+    own.contains(point)
+}
+
+// What is heard.
+
+fn LiveMap.let_hear(mut own: LiveMap, given: map.view.MapGiven, cues: Option<view media.sound.Cues>, view_id: u64, mut line: media.sound.Line) needs { std.sys.Clock, sys.maths.C } {
+    let view_: view map.view.View = own.view_[0]
+    if !own.choices.options.sound { own.sounds.clear() }
+    view_.each_sound(given.world) { effect, made =>
+        let maker: media.sound.Maker = match made.maker { .Model(number) => .Model(number), .Weather(number) => .Weather(number) }
+        line.event(effect, maker, made.position, made.age, if made.in_combat { .Combat } else { .Units })
+    }
+    for own_sound in own.sounds { line.tap(own_sound.effect, own_sound.control) }
+    own.sounds.clear()
+    if own.limits.voice is .Some(name) {
+        let cool_down = (try given.world.basis().rules.number("NAudio", "VOICE_COOL_DOWN")).ok() ?? 0.0
+        if own.voice.admit(own.seconds, cool_down) { line.tap(name, .None) }
+        own.limits.voice = .None
+    }
+    let forward = view_.camera.look_direction()
+    let length = (forward[2] * forward[2] + forward[0] * forward[0]).sqrt()
+    let right: [f32; 3] = if length > 0.0f32 { [forward[2] / length, 0.0f32, -forward[0] / length] } else { [1.0f32, 0.0f32, 0.0f32] }
+    let battles: Option<(view media.sound.Cues, view media.sound.Battles)> = .None
+    if cues is .Some(all) && view_.slot.out(.Sounds) is .Some(out) && !out.sounds.is_empty() { battles = .Some((all, out.sounds[0].battles)) }
+    let chances: Option<view media.sound.Chances> = .None
+    if view_.slot.out(.Scripts) is .Some(out) && !out.scripts.is_empty() { chances = .Some(out.scripts[0].chances) }
+    line.picture(media.sound.Shown {
+        view_id, listener: media.sound.Listener { position: view_.camera.eye(), right, altitude: view_.camera.height }, mix: mix_of(own.choices.options.audio, own.choices.options.sound), hour: if view_.slot.shown is .Some(shown) { shown.hour } else { 0 }
+        battles, chances, jumped: view_.is_dragged || view_.went != .On, moves: true
+    })
+}
+priv fn mix_of(audio: content.settings.map_display.MapAudio, is_heard: bool) -> media.sound.Mix {
+    let whole = if is_heard { audio.master / 100.0f32 } else { 0.0f32 }
+    media.sound.Mix { master: whole, dev_master: 1.0f32, ambient: audio.ambient / 100.0f32, units: audio.units / 100.0f32, combat: audio.combat / 100.0f32, r#interface: audio.r#interface / 100.0f32, voice: audio.voice / 100.0f32, music: audio.music / 100.0f32 }
+}
+
+// Whoever walks or flies.
+
+fn LiveMap.figure_height(own: LiveMap) -> f32 {
+    let .Some(entity) = own.infantry else { return map.input.steer.FALLBACK_FIGURE }
+    let height = own.view_[0].height_of(entity, false) ?? 0.0f32
+    if height > 0.0f32 { height } else { map.input.steer.FALLBACK_FIGURE }
+}
+/// The figure of the country that looks, once an hour while somebody walks.
+fn LiveMap.find_infantry(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source) {
+    if own.eye.mode != .Walk { return }
+    let .Some(shown) = own.view_[0].slot.shown else { return }
+    let .Some(viewer) = shown.viewer else { return }
+    if own.infantry_for == .Some((shown.hour, viewer)) { return }
+    own.infantry_for = .Some((shown.hour, viewer))
+    let read = try infantry_of(given.world, own.view_[0].slot, source.held.history, viewer)
+    match read {
+        .Ok(entity) => {
+            own.infantry = .Some(entity)
+            own.infantry_refused = .None
+        }
+        .Err(refused) => {
+            own.infantry = .None
+            own.infantry_refused = .Some(refused.why.clone())
+        }
+    }
+}
+priv fn infantry_of(world: map.world.World, slot: map.view.HourSlot, history: map.hour.History, ours: u32) -> map.units.EntityId fails { content.Refused } {
+    let .Some(out) = slot.out(.Viewer) else { fail content.Refused { why: "the viewing country is not known at this hour" } }
+    if out.viewer.is_empty() || world.parts.figures.is_empty() { fail content.Refused { why: "the unit models are still loading" } }
+    let tables = map.units.ChoiceTables.of(slot.hour(history), out.viewer[0], world) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let choices = map.units.Choices.new()
+    choices.infantry(tables, world.parts.figures[0], ours)?
+}
+/// The plane that was chosen, in the parts of the map's aircraft.
+fn LiveMap.flown(own: LiveMap, given: map.view.MapGiven) -> Option<map.units.EntityId> {
+    let name: view Option<str> = own.plane
+    let .Some(wanted) = name else { return .None }
+    if given.world.parts.figures.is_empty() { return .None }
+    given.world.parts.figures[0].entity(wanted)
+}
+fn LiveMap.plane_now(own: LiveMap, given: map.view.MapGiven) -> map.input.steer.Plane {
+    let name: view Option<str> = own.plane
+    let .Some(wanted) = name else { return map.input.steer.Plane {} }
+    if own.plane_refused is .Some(_) { return map.input.steer.Plane {} }
+    let aircraft = given.world.aircraft() catch { _ => return map.input.steer.Plane { is_coming: true } }
+    let stock: view map.units.Stock = own.view_[0].figures.plane_stock
+    let contact = aircraft.ground_contact() catch { _ => map.aircraft.GroundContact { offset: 0.0f32, explosion: 0.0f32 } }
+    if given.world.parts.figures.is_empty() { return map.input.steer.Plane { is_coming: true } }
+    let found = aircraft.player(given.world.parts.figures[0], stock, wanted) catch { _ => return map.input.steer.Plane {} }
+    let model: Option<u32> = if found is .Some(own_plane) { .Some(own_plane.model) } else { .None }
+    map.input.steer.Plane { frame: map.input.steer.Airframe.of(stock.library, model, contact), model, is_coming: found is .None, played: own.view_[0].person_progress() ?? .Unknown }
+}
+/// Tells the app how it stands with the plane that was chosen, when that changes.
+fn LiveMap.tell_plane(mut own: LiveMap, given: map.view.MapGiven) {
+    let state: settings.map.AircraftState = .Ready
+    if own.plane is .Some(name) {
+        state = .Loading
+        let aircraft = try given.world.aircraft()
+        if aircraft is .Ok(all) && !given.world.parts.figures.is_empty() {
+            let found = try all.player(given.world.parts.figures[0], own.view_[0].figures.plane_stock, name)
+            match found {
+                .Ok(plane) => if plane is .Some(_) { state = .Ready }
+                .Err(refused) => {
+                    own.plane_refused = .Some("$name cannot be flown: ${refused.why}")
+                    state = .Refused("$name cannot be flown: ${refused.why}")
+                }
+            }
+        }
+    }
+    let status = settings.map.AircraftStatus { aircraft: own.plane.clone(), state }
+    if own.plane_told.len() == 1 && own.plane_told[0] == status { return }
+    own.plane_told = [status.clone()]
+    own.choices.changes.push(.Aircraft(status))
+}
