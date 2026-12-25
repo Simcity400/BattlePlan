@@ -1,0 +1,232 @@
+/// Borders, straits, rivers and railways on small maps made up here. What needs a card or the game's files is left to the comparison.
+namespace map.lines
+
+test "a line seen from high above keeps its ends, what must stay and its bends" {
+    let straight: [[f32; 2]; 5] = [[0.0f32, 0.0f32], [1.0f32, 0.0f32], [2.0f32, 0.0f32], [3.0f32, 0.0f32], [4.0f32, 0.0f32]]
+    let kept = simplify(5, [3], { a, b, at => beside(straight[a], straight[b], straight[at]).0 / TOLERANCE })
+    assert kept == [0u64, 3, 4]
+    let bent: [[f32; 2]; 5] = [[0.0f32, 0.0f32], [1.0f32, 0.0f32], [2.0f32, 2.0f32], [3.0f32, 0.0f32], [4.0f32, 0.0f32]]
+    let few = simplify(5, [], { a, b, at => beside(bent[a], bent[b], bent[at]).0 / TOLERANCE })
+    assert few == [0u64, 1, 2, 3, 4]
+    assert simplify(2, [], { _, _, _ => 9.0f32 }) == [0u64, 1]
+    // Behind the end of a stretch the end itself is the nearest place.
+    assert beside([0.0f32, 0.0f32], [2.0f32, 0.0f32], [5.0f32, 4.0f32]) == (5.0f32, 1.0f32)
+}
+
+/// Eight by eight pixels: 1 in the west, 2 in the east.
+priv fn halves() -> Vec<u32> { Vec.from_fn(64) { at => if at % 8 < 4 { 1u32 } else { 2 } } }
+priv fn dry_rules() -> BorderRules {
+    BorderRules { water: [false, false, false], dry: [false, true, true], alone: [false, false, false], area: [0, 0, 0], impassable: [false, false, false], crossings: Map.new() }
+}
+
+test "a border is traced once, and once more across the seam of the map" {
+    provide { std.tasks.PoolTasks } {
+        let ids: Vec<u32> = [1, 1, 2, 2, 1, 1, 2, 2]
+        let land = map.base.ProvinceMap { width: 4, height: 2, ids }
+        let found = ProvincePieces.of(land)
+        assert found.pieces == [(1u32, 4u64), (2u32, 4u64)] && found.one_pixel_provinces().is_empty()
+        let traced = found.trace()
+        assert traced.lines.len() == 2
+        for line in traced.lines { assert line.own == 2 && line.other == 1 }
+        // Of two between the same provinces the one that was found last comes first.
+        assert traced.points_of(traced.lines[0]) == [[3.5f32, 0.0f32], [3.5f32, 1.0f32]]
+        assert traced.points_of(traced.lines[1]) == [[1.5f32, 1.0f32], [1.5f32, 0.0f32]]
+        let island: Vec<u32> = [1, 1, 1, 1, 3, 1, 1, 1, 1]
+        let around = ProvincePieces.of(map.base.ProvinceMap { width: 3, height: 3, ids: island })
+        assert around.one_pixel_provinces() == [3u32]
+        let ring = around.trace()
+        // The line around it closes: its last point is the first one again.
+        assert ring.lines.len() == 1 && ring.lines[0].count == 5
+        let points = ring.points_of(ring.lines[0])
+        assert points[0] == points[4]
+    }
+}
+
+test "strips along a border, with all points and with fewer" {
+    provide { std.tasks.PoolTasks } {
+        let ids = halves()
+        let heights: Vec<u8> = Vec.filled(64, 100u8)
+        let land = map.base.ProvinceMap { width: 8, height: 8, ids }
+        let field = map.base.HeightField { width: 8, height: 8, values: heights }
+        let laid = BorderStrips.of(land, ProvincePieces.of(land), dry_rules(), field, 1.0f32)?
+        assert laid.strips.len() == 2 && laid.on_land == 2 && laid.open == 2 && laid.stretches.len() == 1
+        assert laid.strips[0] == LaidStrip { first: [0, 0], points: [8, 2] } && laid.strips[1] == LaidStrip { first: [16, 4], points: [8, 2] }
+        // Two vertices a point, sixteen bytes each: eight points and two for each strip.
+        assert laid.vertices.len() == 2 * (8 + 2) * 2 * 16
+        let stretch = laid.stretches[0]
+        assert stretch.words == [42u32, 6u32] && stretch.at == [120u32, 162u32] && stretch.base == [0i32, 32i32] && laid.list_words == 168
+        let other = map.base.HeightField { width: 4, height: 4, values: heights[..16] }
+        assert (try BorderStrips.of(land, ProvincePieces.of(land), dry_rules(), other, 1.0f32)) is .Err(_)
+    }
+}
+
+test "what the files say of a border" {
+    let rules = BorderRules { water: [false, false, false, true, true, false], dry: [false, true, true, false, false, true], alone: [false, false, false, false, false, true], area: [0, 7, 7, 8, 9, 7], impassable: [false; 6].to_vec(), crossings: Map.new() }
+    assert rules.class_of(1, 2) == .Some(BorderClass.Province) && rules.class_of(1, 3) is .None && rules.class_of(1, 5) is .None && rules.class_of(3, 4) == .Some(BorderClass.SeaRegion)
+    rules.area[4] = 8
+    assert rules.class_of(3, 4) == .Some(BorderClass.Sea)
+    let _ = rules.crossings.insert((1, 2), content.map.adjacencies.IMPASSABLE)
+    assert rules.class_of(2, 1) == .Some(BorderClass.Impassable)
+}
+
+test "the hour says whether a border parts provinces, states or countries" {
+    let strips: Vec<BorderStrip> = [BorderStrip { provinces: [1, 2], is_impassable: false }, BorderStrip { provinces: [2, 3], is_impassable: false }, BorderStrip { provinces: [3, 4], is_impassable: false }, BorderStrip { provinces: [1, 4], is_impassable: true }]
+    let dry: Vec<bool> = [true, true, true, true]
+    let owners: Vec<u32> = [0, 5, 5, 5, 6]
+    let states: Vec<u32> = [0, 1, 1, 2, 3]
+    let zoned: Vec<u32> = [2]
+    let out = BorderClasses.nothing()
+    classify_strips(strips, dry, BorderAreas { owners, states, zoned }, mut out)
+    assert out.at(0) == (BorderClass.Province, false) && out.at(1) == (BorderClass.State, true) && out.at(2) == (BorderClass.Country, true) && out.at(3) == (BorderClass.Impassable, false)
+    // Another hour begins from nothing.
+    classify_strips(strips, dry, BorderAreas { owners: [], states: [], zoned: [] }, mut out)
+    for at in 0u64..3 { assert out.at(at) == (BorderClass.Province, false) }
+}
+
+test "a band across a strait" {
+    let out: Vec<[f32; 5]> = []
+    put_band([0.0f32, 0.0f32], [6.0f32, 0.0f32], mut out)
+    let water = map.base.WATER_HEIGHT
+    assert out == [[0.0f32, water, -2.0f32, 0.0f32, 0.0f32], [0.0f32, water, 2.0f32, 1.0f32, 0.0f32], [6.0f32, water, -2.0f32, 0.0f32, 2.0f32], [6.0f32, water, 2.0f32, 1.0f32, 2.0f32]]
+    let (vertices, indices) = strait_bytes(out)
+    assert vertices.len() == 4 * 32 && indices == [0u8, 0, 1, 0, 3, 0, 0, 0, 3, 0, 2, 0]
+    put_band([1.0f32, 1.0f32], [1.0f32, 1.0f32], mut out)
+    assert out.len() == 4
+}
+
+test "a river is followed from its spring" {
+    provide { std.tasks.PoolTasks } {
+        let indices: Vec<u8> = Vec.filled(24, 255u8)
+        indices[9] = 0
+        for at in 10u64..15 { indices[at] = 3 }
+        // Water that nothing leads to.
+        indices[0] = 4
+        let traced = TracedRivers.of(content.image.Indexed { width: 8, height: 3, indices, palette: [] })?
+        assert traced.springs == 1 && traced.rivers.len() == 1 && traced.unreachable == 1 && traced.circular == 0 && traced.junctions == 0
+        assert traced.rivers[0].points.len() == 6 && traced.rivers[0].points[0] == [1.0f32, 1.0f32] && traced.rivers[0].widths == [0u8, 3, 3, 3, 3, 3]
+        let heights: Vec<u8> = Vec.filled(24, 100u8)
+        let strips = RiverStrips.of(traced, map.base.HeightField { width: 8, height: 3, values: heights }, RiverRules { fade_from: 2.0f32, fade_to: 1.0f32 })
+        assert strips.ribbons == 1 && strips.fine.len() == 5 * 6 * 4 && strips.runs.len() == 1 && strips.runs[0] == RiverRun { first: 0, end: 30, direction: -1.0f32 }
+        assert strips.vertices.len() >= 6 * 2 * RIVER_VERTEX_BYTES && strips.coarse_runs.len() == 1
+    }
+    assert (river_width(3) - 1.11f32).abs() < 0.0001f32
+}
+
+/// Three provinces in a row, ten units each, on flat land. 4 lies beside 3 and touches nothing.
+fn row_of_ways() -> RailWays {
+    let straight: [f32; 3] = [1.0f32, 0.0f32, 0.0f32]
+    RailWays {
+        rules: RailRules { lift: 0.1f32, bridge_lift: 0.0f32, half_widths: [1.0f32, 2.0f32], half_gaps: [0.5f32, 1.0f32], levels: 5 }
+        middles: [.None, .Some([5.0f32, 10.0f32, 8.0f32]), .Some([15.0f32, 10.0f32, 8.0f32]), .Some([25.0f32, 10.0f32, 8.0f32]), .Some([35.0f32, 10.0f32, 8.0f32])]
+        ports: [.None, .None, .None, .None, .None], starts: [0, 0, 1, 2, 2, 2], others: [2, 3]
+        crossings: [
+            StillCrossing { crossing: Crossing { position: [10.0f32, 10.0f32, 8.0f32], direction: straight, half_width: 0.0f32, half_gap: 0.0f32 }, bridge: 0 }
+            StillCrossing { crossing: Crossing { position: [20.0f32, 10.0f32, 8.0f32], direction: straight, half_width: 1.0f32, half_gap: 0.5f32 }, bridge: 1 }
+        ]
+    }
+}
+fn flat_land() -> Vec<u8> { Vec.filled(64 * 16, 100u8) }
+fn field_of(values: Vec<u8>) -> map.base.HeightField from { values } { map.base.HeightField { width: 64, height: 16, values } }
+/// Railways both ways between the named pairs, and the provinces where one may end.
+fn network_of(pairs: [(u32, u32, i32)], sources: [u32]) -> RailNetwork {
+    let network = RailNetwork.nothing()
+    network.begin()
+    for (one, other, level) in pairs {
+        network.edge(one, other, level)
+        network.edge(other, one, level)
+    }
+    for province in sources { network.source(province) }
+    network.finish()
+    network
+}
+
+test "which provinces a railway joins" {
+    let network = RailNetwork.nothing()
+    network.begin()
+    network.edge(3, 2, 1)
+    network.edge(2, 3, 1)
+    network.edge(2, 1, 4)
+    network.edge(2, 3, 5)
+    network.edge(2, 2, 5)
+    network.edge(1, 2, 0)
+    network.source(2)
+    network.port(3)
+    network.finish()
+    // The later of two rows counts, one without a level does not, and the way back is a row of its own.
+    assert network.level(2, 3) == .Some(5) && network.level(3, 2) == .Some(1) && network.level(2, 1) == .Some(4) && network.level(1, 2) == .None && network.level(9, 1) == .None
+    assert network.has_piece(2, 1, .Some(3)) && network.has_piece(2, 3, .None) && !network.has_piece(1, 2, .None) && network.is_port(3) && !network.is_port(2)
+    let joined = network_of([(1, 2, 1), (2, 3, 1), (1, 3, 1)], [])
+    // 1 and 3 are joined themselves, so nothing runs from one to the other through 2.
+    assert !joined.has_piece(2, 1, .Some(3)) && !joined.has_piece(2, 1, .None)
+}
+
+test "a railway through a province" {
+    let (ways, land) = (row_of_ways(), flat_land())
+    let heights = field_of(land)
+    let network = network_of([(1, 2, 3), (2, 3, 2)], [1])
+    let nowhere = Crossing { position: [0.0f32, 0.0f32, 0.0f32], direction: [0.0f32, 0.0f32, 0.0f32], half_width: 0.0f32, half_gap: 0.0f32 }
+    let from_ = ways.inwards(heights, network, 2, 1) ?? nowhere
+    let to = ways.inwards(heights, network, 2, 3) ?? nowhere
+    assert from_.direction[0] == 1.0f32 && to.direction[0] == -1.0f32
+    let curve = Curve.between(from_, to)
+    assert (curve.length - 10.0f32).abs() < 0.001f32
+    let points: Vec<[f32; 3]> = []
+    curve.middles(mut points)
+    assert points[0] == [10.0f32, 10.0f32, 8.0f32]
+    // It ends at the gap of the bridge, half a unit before the border.
+    assert (points[points.len() - 1][0] - 19.5f32).abs() < 0.001f32
+    let vertices: Vec<[f32; 6]> = []
+    let count = curve.put_strip(StripLook.of(0.1f32, 9, 5), heights, mut vertices)
+    assert count == points.len() && vertices.len() == count * 2 + 4 && vertices[0] == vertices[1]
+    assert (vertices[2][2] - 7.5f32).abs() < 0.001f32 && (vertices[2][1] - 10.1f32).abs() < 0.001f32 && vertices[2][5] == 0.8f32 && vertices[3][5] == 1.0f32
+}
+
+/// Whether two results are the same as far as anybody can see.
+priv fn is_like(a: RailStrips, b: RailStrips) -> bool {
+    if a.runs.len() != b.runs.len() || a.bridges() != b.bridges() { return false }
+    for at in 0..a.runs.len() {
+        let one: view HeldRun = a.runs[at]
+        let other: view HeldRun = b.runs[at]
+        if one.province != other.province || one.vertices != other.vertices || one.stamp != other.stamp || one.segments != other.segments || one.unanchored != other.unanchored || one.samples != other.samples { return false }
+    }
+    true
+}
+
+test "strips that are kept are those that would be made anew" {
+    provide { std.tasks.PoolTasks, sys.maths.C } {
+        let (ways, land) = (row_of_ways(), flat_land())
+        ways.ports[3] = .Some([27.0f32, 10.0f32, 9.0f32])
+        let _ = ways.ported.insert((1, 2), StillCrossing { crossing: Crossing { position: [20.0f32, 10.0f32, 9.0f32], direction: [1.0f32, 0.0f32, 0.0f32], half_width: 1.0f32, half_gap: 0.5f32 }, bridge: 1 })
+        let heights = field_of(land)
+        let strips = RailStrips.nothing()
+        let random = map.models.Random.new(7)
+        for _ in 0u32..200 {
+            let network = RailNetwork.nothing()
+            network.begin()
+            for (one, other) in [(1u32, 2u32), (2, 1), (2, 3), (3, 2), (1, 3), (3, 4), (4, 3)] {
+                let word = random.next_word()
+                if word % 4 != 0 { network.edge(one, other, (word / 4 % 6).to_i32()) }
+            }
+            for province in 1u32..5 {
+                let word = random.next_word()
+                if word % 3 == 0 { network.source(province) }
+                if word % 7 == 0 { network.port(province) }
+            }
+            network.finish()
+            strips.renew(ways, heights, network)
+            let fresh = RailStrips.nothing()
+            fresh.renew(ways, heights, network)
+            assert is_like(strips, fresh)
+        }
+    }
+}
+
+test "railways fade when the camera passes their height" {
+    let fade = RailFade {}
+    assert fade.go(false, 2.0f32, 5.0f32, false) == 1.0f32
+    assert fade.go(true, 2.0f32, 5.25f32, false) == 0.5f32 && fade.go(true, 2.0f32, 6.0f32, false) == 0.0f32 && !fade.shows()
+    // A jump and a clock that goes back have the end value at once.
+    assert fade.go(false, 2.0f32, 6.1f32, true) == 1.0f32 && fade.go(true, 2.0f32, 1.0f32, false) == 0.0f32
+    fade.hold(2.0f32)
+    assert fade.go(false, 2.0f32, 2.25f32, false) == 0.5f32
+}
