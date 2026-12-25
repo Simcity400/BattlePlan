@@ -224,7 +224,7 @@ priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { rec
     let history = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
     let shown = map.hour.HourColumns.of(history, every)
     let chosen = shown.choose(every)
-    let layers = Layers.nothing()
+    let layers = Layers.counted_from(0)
     layers.adopt(set, shown)
     Bench {
         history: move history, shown: move shown, chosen: move chosen, layers: move layers, options: options("default"), camera: Heights { height: 1800.0f32, target: .None }
@@ -272,7 +272,7 @@ test "a layer is built when something it reads has changed, and a failure takes 
         bench.options.sound = true
         assert bench.turn(on, 1_500, mut made) == "viewer 1, political 3, radar 1: no rings today, naval 3"
         for layer in [Layer.Viewer, .Political, .Radar, .Naval] { made.choices.push((layer, .Sound)) }
-        bench.layers = Layers.nothing()
+        bench.layers = Layers.counted_from(0)
         bench.layers.adopt(set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))]), bench.shown)
         assert bench.turn(on, 1_500, mut made) == "viewer 1, political 1, radar 1: no rings today, naval 1"
         bench.options.sound = false
@@ -566,6 +566,41 @@ test "what a layer has stays with it when the view is made anew, its refusal too
         bench.layers.adopt(set, bench.shown)
         assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
         assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
+    }
+}
+
+test "no result has the number of another one, also when its layer was gone for a while" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // The radar is built more often than the viewer, goes with the camera and comes back.
+        let (near, far) = (set_of([(.Viewer, named([])), (.Radar, named([MOVING]))]), set_of([(.Viewer, named([]))]))
+        let bench = Bench.new(on, near)
+        let made = Pretended.new()
+        let numbers: Vec<u64> = []
+        for hour in 1_200i32..1_260 {
+            if hour % 10 == 0 {
+                bench.layers.adopt(far, bench.shown)
+                let _ = bench.turn(on, hour, mut made)
+                bench.layers.adopt(near, bench.shown)
+                assert bench.layers.slot(.Radar) is .Some(empty) && empty.version == 0
+            }
+            let _ = bench.turn(on, hour, mut made)
+            let .Some(radar) = bench.layers.slot(.Radar) else { assert false; return }
+            if numbers.is_empty() || numbers[numbers.len() - 1] != radar.version {
+                assert !numbers.contains(radar.version)
+                numbers.push(radar.version)
+            }
+        }
+        assert numbers.len() > 50
+        // Those of another view begin elsewhere.
+        let (one, other) = (Layers.nothing(), Layers.nothing())
+        assert one.newest > 1_000_000 && other.newest >= one.newest
     }
 }
 
