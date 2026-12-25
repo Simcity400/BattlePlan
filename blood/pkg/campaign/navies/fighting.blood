@@ -1,0 +1,100 @@
+/// Who fought in the last hour of a battle.
+///
+/// The run's finding tells it where every table of that hour is whole. Where the list of ships was cut short, the finding only says that it does
+/// not know. Then the ships that the recorder did read count, and the user is told whose are missing: those that were there in the last hour with
+/// a whole list and are not among them.
+namespace campaign.navies
+
+const NO_TAGS: str = "The recording does not hold countries at some battles' last hour, so their tags are missing."
+
+/// A battle as its line shows it. `slots`: the countries of each side, the leading one first.
+struct Fighting { sight: facts.naval.LiveSight, slots: [Vec<u32>; 2] }
+
+/// Whether the list of ships was whole.
+fn knows_crew(sight: facts.naval.LiveSight) -> bool { sight.ships[0] is .Some(_) && sight.ships[1] is .Some(_) && sight.convoys[0] is .Some(_) && sight.convoys[1] is .Some(_) }
+
+/// What the finding says of a battle, or else what the tables of its last hour hold. `place`: that hour.
+fn Fighting.of(on: campaign.open.Campaign, own: SeenBattle, place: record.file.RunHour, mut notes: Notes) -> Fighting needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let .Some(found) = battles_in(on.found[own.run]) else { return Fighting { sight: own.sight, slots: [[], []] } }
+    let first: view facts.naval.FoundCountries = found.sides[own.sight.sides[0].to_u64()]
+    let second: view facts.naval.FoundCountries = found.sides[own.sight.sides[1].to_u64()]
+    if knows_crew(own.sight) && own.sight.province is .Some(_) && first.why is .None && second.why is .None { return Fighting { sight: own.sight, slots: [first.slots.clone(), second.slots.clone()] } }
+    Fighting.read(on, own, place, mut notes)?
+}
+
+/// A ship of a battle, or a convoy, whose `ship` is 0.
+@derive(Copy)
+priv struct Fighter { ship: u64, side: u8, owner: u32 }
+priv fn fighters(tables: facts.kit.Tables, combat: u64) -> Vec<Fighter> {
+    let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
+    [Fighter { ship: (members.number(MEMBER_SHIP, row) ?? 0).to_u64(), side: side_of(members.key(row)), owner: (members.number(MEMBER_OWNER, row) ?? 0).to_u32() } for row in members_of(members, combat)]
+}
+priv fn slot_in(links: facts.kit.TableAt, country: u32) -> Option<u32> { if find_in(links, 0, country.to_u64()) is .Some(row) { .Some((links.number(LINK_SLOT, row) ?? 0).to_u32()) } else { .None } }
+
+priv fn Fighting.read(on: campaign.open.Campaign, own: SeenBattle, place: record.file.RunHour, mut notes: Notes) -> Fighting needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let wanted = facts.kit.wanted([COUNTRY_SLOT, COUNTRY_TAG, LINK_SLOT, COMBAT_PROVINCE, MEMBER_SHIP, MEMBER_OWNER])
+    let tables = facts.kit.Tables.none()
+    bring(on, mut tables, wanted, place)?
+    let combats: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBATS)
+    let province: Option<u32> = if find_in(combats, 0, own.key.combat) is .Some(row) { .Some((combats.number(COMBAT_PROVINCE, row) ?? 0).to_u32()) } else { own.sight.province }
+    let there = fighters(tables, own.key.combat)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let (ships, convoys): ([u32; 2], [u32; 2]) = ([0, 0], [0, 0])
+    let slots: [Vec<u32>; 2] = [[], []]
+    let has_stranger = false
+    for one in there {
+        let side = one.side.to_u64()
+        if one.ship == 0 { convoys[side] += 1 } else { ships[side] += 1 }
+        if slot_in(links, one.owner) is .Some(slot) { if !slots[side].contains(slot) { slots[side].push(slot) } } else { has_stranger = true }
+    }
+    if has_stranger && !links.complete() { notes.add(NO_TAGS) }
+    if !tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS).complete() {
+        let lost: std.BTreeMap<str, [u32; 2]> = std.BTreeMap.new()
+        if own.whole is .Some(at) {
+            let before = facts.kit.Tables.none()
+            bring(on, mut before, wanted, at)?
+            lost = lost_since(before, fighters(before, own.key.combat), there)
+        }
+        notes.add(part_note(sea_name(province), own.end, lost, rows_missing(on, place, facts.kit.NAVAL_COMBAT_PARTICIPANTS)))
+    }
+    Fighting { sight: facts.naval.LiveSight { province, ships: [.Some(ships[0]), .Some(ships[1])], convoys: [.Some(convoys[0]), .Some(convoys[1])], ..own.sight }, slots }
+}
+/// How many rows of a table the recorder counted at an hour and did not read, if it says so.
+priv fn rows_missing(on: campaign.open.Campaign, place: record.file.RunHour, table: facts.kit.Table) -> Option<u32> {
+    let run = on.recording.run(place.run)?
+    let directory = run.directory.table(.Recorded(table.id))?
+    if directory.standing_at(place.hour) is .Truncated { missing } { .Some(missing) } else { .None }
+}
+/// Whose ships and convoys were there `before` and are not any more, by tag. Convoys have no number of their own, so they are only counted.
+priv fn lost_since(tables: facts.kit.Tables, before: [Fighter], now: [Fighter]) -> std.BTreeMap<str, [u32; 2]> {
+    let afloat: Set<u64> = Set.new()
+    let convoys: Map<u32, u32> = Map.new()
+    for one in now { if one.ship != 0 { let _ = afloat.insert(one.ship) } else { let count = convoys.get_cloned(one.owner) ?? 0; convoys.insert(one.owner, count + 1) } }
+    let tags = first_tags(tables.at(facts.kit.COUNTRIES))
+    let lost: std.BTreeMap<str, [u32; 2]> = std.BTreeMap.new()
+    for one in before {
+        if one.ship != 0 && afloat.contains(one.ship) { continue }
+        let left = if one.ship == 0 { convoys.get_cloned(one.owner) ?? 0 } else { 0 }
+        if left > 0 { convoys.insert(one.owner, left - 1); continue }
+        let tag: Option<str> = if slot_in(tables.at(facts.kit.COUNTRY_LINKS), one.owner) is .Some(slot) { tags.get_cloned(slot) ?? .None } else { .None }
+        let who = tag ?? "an unknown country"
+        let count: [u32; 2] = lost.get_cloned(who) ?? [0, 0]
+        lost.insert(who, if one.ship == 0 { [count[0], count[1] + 1] } else { [count[0] + 1, count[1]] })
+    }
+    lost
+}
+/// The sentence for a battle whose list of ships was cut short in its last hour. `lost`: by tag, how many ships and convoys. `unread`: how many
+/// rows of all battles the recorder did not read in that hour.
+fn part_note(area: str, hour: i32, lost: std.BTreeMap<str, [u32; 2]>, unread: Option<u32>) -> str {
+    let battle = "the last hour of the battle in $area (${value.date.format_date_time(hour)})"
+    let groups: Vec<str> = []
+    for (tag, count) in lost.entries_cloned() {
+        let of = if count[1] == 0 { counted(count[0], "ship") } else if count[0] == 0 { counted(count[1], "convoy") } else { "${counted(count[0], "ship")} and ${counted(count[1], "convoy")}" }
+        groups.push("$of of $tag")
+    }
+    if !groups.is_empty() { return "The recording does not hold all who fought in $battle: at least ${std.text.join(groups, ", ")} are missing." }
+    if unread is .Some(count) { return "The recording does not hold all who fought in $battle: ${counted(count, "ship or convoy", "ships or convoys")} of all battles then are missing, and nothing says whose." }
+    "The recording does not hold who fought in $battle."
+}
+/// `1 ship`, `3 ships`.
+fn counted(count: u32, one: str, many: str = "") -> str { if count == 1 { "1 $one" } else if many.is_empty() { "$count ${one}s" } else { "$count $many" } }

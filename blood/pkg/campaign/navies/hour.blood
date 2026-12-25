@@ -33,6 +33,7 @@ const VARIANT_NAME: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("varia
 const NOT_REACHED: str = "The recording does not reach this hour."
 const NOT_THERE: str = "This hour was not recorded."
 const CHANGED: str = "The recording changed while this hour was read."
+const OTHER_CAMPAIGN: str = "Another campaign has taken the place of this recording, so nothing more can be read of it."
 
 /// Sentences for the user, each once, in the order in which they came up.
 struct Notes { told: Vec<str> }
@@ -54,18 +55,17 @@ fn bring(on: campaign.open.Campaign, mut tables: facts.kit.Tables, wanted: [fact
 }
 
 linear struct Fresh { campaign: campaign.open.Campaign, line: u64 }
-/// Reopens a rewritten recording at its latest save on the same branch, keeping the user's join choices.
+/// Opens a recording that was rewritten once more at its latest save, on the same history and with the user's choice of joins. The histories of
+/// every campaign are numbered alike, so the file must still name the campaign that is open. One that was opened for questions alone names none, and
+/// nobody could tell it from another.
 fn reopen(on: campaign.open.Campaign, line: u64, needs_battles: bool) -> Fresh needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
     if line >= on.lines.len() { fail NotTaken { why: NOT_REACHED } }
-    let branch = on.lines[line].branch.id
-    let fresh = if on.records() is .Some(_) {
-        campaign.open.Campaign.start_again(on.known(), record.write.Stop.new()) catch { _ => fail NotTaken { why: CHANGED } }
-    } else {
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        campaign.open.Campaign.open(on.recording.container.path, [], mut unpacker) catch { _ => fail NotTaken { why: CHANGED } }
-    }
+    let (branch, named) = (on.lines[line].branch.id, on.campaign_id())
+    if named.is_empty() { fail NotTaken { why: CHANGED } }
+    let ask = campaign.open.Opening { path: on.recording.container.path.clone(), joins: on.joins.clone() }
+    let fresh = campaign.open.Campaign.start(ask, record.write.Stop.new()) catch { _ => fail NotTaken { why: CHANGED } }
     errdefer fresh.close()
+    if fresh.campaign_id() != named { fail NotTaken { why: OTHER_CAMPAIGN } }
     if needs_battles { fresh.prepare(needed()) catch { _ => fail NotTaken { why: CHANGED } } }
     let .Some(fresh_line) = fresh.line_of(branch) else { fail NotTaken { why: CHANGED } }
     Fresh { campaign: move fresh, line: fresh_line }
@@ -201,13 +201,7 @@ priv fn Held.gather(mut held: Held) {
     let slots: std.BTreeMap<u32, u32> = std.BTreeMap.new()
     let links: view facts.kit.TableAt = held.at(facts.kit.COUNTRY_LINKS)
     for row in rows_in(links) { slots.insert(links.key(row).low.to_u32(), (links.number(LINK_SLOT, row) ?? 0).to_u32()) }
-    let tags: Map<u32, Option<str>> = Map.new()
-    let countries: view facts.kit.TableAt = held.at(facts.kit.COUNTRIES)
-    for row in rows_in(countries) {
-        let slot = (countries.number(COUNTRY_SLOT, row) ?? 0).to_u32()
-        // The first country in a slot counts, also when it has no tag.
-        if !tags.contains(slot) { tags.insert(slot, (RowAt { table: countries, row }).text(COUNTRY_TAG)) }
-    }
+    let tags = first_tags(held.at(facts.kit.COUNTRIES))
     let prides: Set<u64> = Set.new()
     if held.reads(facts.kit.COUNTRY_COUNTER_INPUTS) {
         let inputs: view facts.kit.TableAt = held.at(facts.kit.COUNTRY_COUNTER_INPUTS)

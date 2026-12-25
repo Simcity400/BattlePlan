@@ -1,0 +1,182 @@
+/// The list of battles of made-up recordings in which something is missing in the last hour of a battle. No recording that we compare with holds
+/// such an hour. What is expected follows from `battles` and `choice` of the Rust app (`naval-record/src/battles.rs`), which count the rows that
+/// are there; the sentences are ours.
+namespace campaign.navies
+
+/// The battle goes on from hour 11 to 13, and the recording from 10 to `LAST`.
+priv const FIRST: i32 = 10
+priv const FOUGHT_TO: i32 = 13
+priv const COMBAT: u64 = 88
+priv const RESULT: u64 = 300
+
+/// Who fights: side, place, ship (0 for a convoy) and country.
+priv const FIGHTERS: [(u64, u32, i64, i64); 5] = [(0, 0, 101, 1), (0, 1, 102, 1), (1, 0, 201, 2), (1, 1, 0, 2), (1, 2, 0, 2)]
+
+/// What is odd about a recording. `unread`: which of `FIGHTERS` the recorder did not reach in the last hour. `has_whole`: the hours before that hold
+/// the whole list. `tags`: number, slot and tag of the countries. `cuts_countries`: that table is cut short in the last hour.
+/// `ended`: the recording goes on for an hour behind the battle, in which it has become a result. `sources`: how the log of the results' sources
+/// stands then.
+priv struct Odd { unread: Vec<u64>, has_whole: bool, has_list: bool, tags: Vec<(u64, i64, str)>, cuts_countries: bool, ended: bool, list: Listing, sources: record.file.Standing }
+priv fn nothing_odd() -> Odd { Odd { unread: [], has_whole: true, has_list: true, tags: [(1, 5, "GER"), (2, 6, "ENG")], cuts_countries: false, ended: false, list: .Whole, sources: .Complete } }
+/// What is there of the result's list of ships.
+priv enum Listing { Whole, LeftOut, Broken, Dark, NoTable }
+
+priv fn declared(mut writer: record.write.Writer, at: u64, table: facts.kit.Table, fields: [facts.kit.Field]) -> u64 fails { record.write.NotWritten } {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2), (.Read, .Number, 0)]
+    for field in fields { columns.push((.Value(field.column), field.kind(), 0)) }
+    let directory = record.write.table_of(.Recorded(table.id), .State, columns)
+    directory.truncatable = true
+    let .State(place) = writer.declare(at, move directory)? else { assert false; return 0 }
+    writer.runs[at].states[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv fn declared_sources(mut writer: record.write.Writer, at: u64) -> u64 fails { record.write.NotWritten } {
+    let columns: [(record.file.Field, record.file.ColumnKind, u8); 3] = [(.Value(SOURCE_HOUR.column), .Number, 0), (.Value(SOURCE_RESULT.column), .Number, 0), (.Value(SOURCE_COMBAT.column), .Number, 0)]
+    let .Log(place) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.NAVAL_RESULT_SOURCES.id), .Log, columns))? else { assert false; return 0 }
+    writer.runs[at].logs[place.to_u64()].stand(.Complete)
+    place.to_u64()
+}
+priv fn put(mut writer: record.write.Writer, table: u64, key: record.file.Key, cells: [(facts.kit.Field, record.write.Cell)], was_read: bool = true) fails { record.write.NotWritten } {
+    let row = writer.runs[0].states[table].born(key)?
+    for (field, cell) in cells { writer.runs[0].states[table].set(row, field.column, cell)? }
+    writer.runs[0].states[table].set_read(row, was_read)?
+}
+priv fn end(mut writer: record.write.Writer, table: u64, key: record.file.Key) fails { record.write.NotWritten } {
+    let found = writer.runs[0].states[table].row_of(key)?
+    if found is .Some(row) { writer.runs[0].states[table].died(row)? }
+}
+
+priv fn write_made(path: str, odd: Odd) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let (sunk_by_attacker, sunk_by_defender) = (facts.kit.NAVAL_BATTLES.field("attacker_sunk"), facts.kit.NAVAL_BATTLES.field("defender_sunk"))
+    let links = declared(mut writer, at, facts.kit.COUNTRY_LINKS, [LINK_SLOT])?
+    let countries = declared(mut writer, at, facts.kit.COUNTRIES, [COUNTRY_SLOT, COUNTRY_TAG])?
+    let battles_ = declared(mut writer, at, facts.kit.NAVAL_BATTLES, [BATTLE_BEGAN, sunk_by_attacker, sunk_by_defender])?
+    let combats = declared(mut writer, at, facts.kit.NAVAL_COMBATS, [COMBAT_PROVINCE])?
+    let members = declared(mut writer, at, facts.kit.NAVAL_COMBAT_PARTICIPANTS, [MEMBER_SHIP, MEMBER_OWNER, MEMBER_STATE])?
+    let _ = declared(mut writer, at, facts.kit.NAVAL_RESULTS, [facts.kit.NAVAL_RESULTS.field("province")])?
+    let lists: Option<u64> = if odd.list is .NoTable { .None } else { .Some(declared(mut writer, at, facts.kit.NAVAL_COMBAT_RESULT_DETAILS, [RESULT_SIDES])?) }
+    let sources = declared_sources(mut writer, at)?
+    for hour in FIRST..=(if odd.ended { FOUGHT_TO + 1 } else { FOUGHT_TO }) {
+        for (country, slot) in [(1u64, 5i64), (2, 6)] { put(mut writer, links, keyed(0, country), [(LINK_SLOT, .Number(slot))])? }
+        for (country, slot, tag) in odd.tags { put(mut writer, countries, keyed(0, country), [(COUNTRY_SLOT, .Number(slot)), (COUNTRY_TAG, .Bytes(std.bytes.of_str(tag)))])? }
+        if hour == FOUGHT_TO && odd.cuts_countries { writer.runs[at].states[countries].stand(.Truncated { missing: 1 }) }
+        if hour > FIRST && hour <= FOUGHT_TO {
+            put(mut writer, battles_, keyed(0, COMBAT), [(BATTLE_BEGAN, .Number(FIRST.to_i64() + 1)), (sunk_by_attacker, .Number(0)), (sunk_by_defender, .Number(1))])?
+            put(mut writer, combats, keyed(0, COMBAT), [(COMBAT_PROVINCE, .Number(5521))])?
+            let is_cut = !odd.unread.is_empty() && (hour == FOUGHT_TO || !odd.has_whole)
+            for one in 0..FIGHTERS.len() {
+                let (side, place, ship, country) = FIGHTERS[one]
+                if is_cut && !odd.has_whole && odd.unread.contains(one) { continue }
+                put(mut writer, members, member_key(COMBAT, side, place), [(MEMBER_SHIP, .Number(ship)), (MEMBER_OWNER, .Number(country)), (MEMBER_STATE, .Number(ENGAGED.to_i64()))], !(is_cut && odd.unread.contains(one)))?
+            }
+            let missing = odd.unread.len().to_u32()
+            writer.runs[at].states[members].stand(if !odd.has_list && hour == FOUGHT_TO { .Unavailable { reason: 0 } } else if is_cut { .Truncated { missing } } else { .Complete })
+        }
+        if hour > FOUGHT_TO {
+            for (table, key) in [(battles_, keyed(0, COMBAT)), (combats, keyed(0, COMBAT))] { end(mut writer, table, key)? }
+            for (side, place, _, _) in FIGHTERS { end(mut writer, members, member_key(COMBAT, side, place))? }
+            if odd.sources == .Complete { let _ = writer.runs[at].logs[sources].born(hour, keyed(0, 1), [.Number(FOUGHT_TO.to_i64()), .Number(RESULT.to_i64()), .Number(COMBAT.to_i64())])? }
+            writer.runs[at].logs[sources].stand(odd.sources)
+            if lists is .Some(table) {
+                let whole = two_sunk()?
+                match odd.list {
+                    .Whole => put(mut writer, table, keyed(0, RESULT), [(RESULT_SIDES, .Bytes(whole))])?
+                    .Broken => put(mut writer, table, keyed(0, RESULT), [(RESULT_SIDES, .Bytes([255, 255]))])?
+                    // Another result's list is there, and the table is whole.
+                    .LeftOut => put(mut writer, table, keyed(0, RESULT + 1), [(RESULT_SIDES, .Bytes(whole))])?
+                    .Dark => {
+                        put(mut writer, table, keyed(0, RESULT), [(RESULT_SIDES, .Bytes(whole))])?
+                        writer.runs[at].states[table].stand(.Unavailable { reason: 0 })
+                    }
+                    .NoTable => ()
+                }
+            }
+        }
+        writer.end_hour(at, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+/// The list of a result in which two ships of the second side sank.
+priv fn two_sunk() -> Vec<u8> fails { record.Invalid } {
+    let nothing: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
+    let ship: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    let sunk = record.tables.domains.land.NavalResultShip { sunk_by: std.bytes.of_str("Hood"), ..ship.clone() }
+    let sides: [record.tables.domains.land.NavalResultSideDetails; 2] = [nothing.clone(), record.tables.domains.land.NavalResultSideDetails { ships: [ship, sunk.clone(), sunk], ..nothing }]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The line of the one battle, and what is told beside the list.
+priv struct Shown { line: naval.setup.BattleLine, gaps: Vec<str> }
+priv fn shown_of(path: str, odd: Odd) -> Shown needs { record.write.Writing, facts.kit.Content } fails { record.write.NotWritten, record.Invalid, record.file.NotOpened, campaign.open.NotOpened } {
+    write_made(path, odd)?
+    let found = list_of(path)?
+    assert found.battles == [BattleKey { combat: COMBAT, first_hour: FIRST + 1 }] && found.recorded.battles.len() == 1
+    assert found.recorded.battles[0].end_hour == FOUGHT_TO
+    Shown { line: found.recorded.battles[0].clone(), gaps: found.recorded.battle_gaps.clone() }
+}
+priv fn list_of(path: str) -> Listed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.NotOpened, campaign.open.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = campaign.open.Campaign.of(record.file.Recording.open_runs(path, .Today, mut unpacker)?, mut unpacker)?
+    defer on.close()
+    on.prepare(needed())?
+    listed(on, 0, FOUGHT_TO)
+}
+priv const WHERE: str = "the last hour of the battle in Sea zone 5521 (Hour 13)"
+
+test "of a battle whose list of ships was cut short in its last hour those that were read count, and the others are told" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        let whole = shown_of("whole", nothing_odd())?
+        assert whole.line.sides == [["GER"], ["ENG"]] && whole.line.ships == [2u32, 1] && whole.line.sunk == [0u32, 1] && whole.line.convoys && whole.gaps.is_empty()
+        // One ship of the first side and both convoys of the second were not reached.
+        let cut = shown_of("cut", Odd { unread: [1, 3, 4], ..nothing_odd() })?
+        assert cut.line.sides == [["GER"], ["ENG"]] && cut.line.ships == [1u32, 1] && cut.line.sunk == [0u32, 1] && !cut.line.convoys
+        assert cut.gaps == ["The recording does not hold all who fought in $WHERE: at least 2 convoys of ENG, 1 ship of GER are missing."]
+        // Nobody ever saw the whole list.
+        let never = shown_of("never", Odd { unread: [1, 2], has_whole: false, ..nothing_odd() })?
+        assert never.line.ships == [1u32, 0] && never.line.sides == [["GER"], ["ENG"]] && never.line.convoys
+        assert never.gaps == ["The recording does not hold all who fought in $WHERE: 2 ships or convoys of all battles then are missing, and nothing says whose."]
+        // Nothing at all of the list is there.
+        let none = shown_of("none", Odd { has_list: false, ..nothing_odd() })?
+        assert none.line.ships == [0u32, 0] && none.line.sides == [[], []]
+        assert none.gaps == ["The recording does not hold all who fought in $WHERE: at least 1 ship and 2 convoys of ENG, 2 ships of GER are missing."]
+    }
+}
+
+test "of two countries in one slot the first counts, also when it has no tag" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        for cuts_countries in [false, true] {
+            let nameless = shown_of("nameless $cuts_countries", Odd { tags: [(1, 5, "GER"), (2, 6, ""), (3, 6, "ENG")], cuts_countries, ..nothing_odd() })?
+            assert nameless.line.sides == [["GER"], []]
+            let named = shown_of("named $cuts_countries", Odd { tags: [(1, 5, "GER"), (2, 6, "ENG"), (3, 6, "")], cuts_countries, ..nothing_odd() })?
+            assert named.line.sides == [["GER"], ["ENG"]]
+        }
+    }
+}
+
+priv const MISSING: str = "The recording does not hold which ships sank in the last hour of 1 battle, so more may have sunk there than are shown."
+priv const UNREADABLE: str = "Which ships sank in the last hour of 1 battle could not be read, so more may have sunk there than are shown."
+
+test "a result whose list of ships is missing or damaged is told" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        // The last volley sank one ship more than the battle ever showed.
+        let whole = shown_of("told", Odd { ended: true, ..nothing_odd() })?
+        assert whole.line.sunk == [0u32, 2] && whole.gaps.is_empty()
+        let left_out = shown_of("left out", Odd { ended: true, list: .LeftOut, ..nothing_odd() })?
+        assert left_out.line.sunk == [0u32, 1] && left_out.gaps == [MISSING]
+        let dark = shown_of("dark", Odd { ended: true, list: .Dark, ..nothing_odd() })?
+        assert dark.line.sunk == [0u32, 1] && dark.gaps == [MISSING]
+        let no_table = shown_of("no table", Odd { ended: true, list: .NoTable, ..nothing_odd() })?
+        assert no_table.line.sunk == [0u32, 1] && no_table.gaps == [MISSING]
+        let no_sources = shown_of("no sources", Odd { ended: true, sources: .Unavailable { reason: 0 }, ..nothing_odd() })?
+        assert no_sources.line.sunk == [0u32, 1] && no_sources.gaps == [MISSING]
+        let broken = shown_of("broken", Odd { ended: true, list: .Broken, ..nothing_odd() })?
+        assert broken.line.sunk == [0u32, 1] && broken.gaps == [UNREADABLE]
+    }
+}
