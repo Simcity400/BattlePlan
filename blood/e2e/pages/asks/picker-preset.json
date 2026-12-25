@@ -4,7 +4,7 @@
  "recordings": {"campaign": "rich"},
  "steps": [
   {"pages": {"fixture": ["factories/race"]}},
-  {"play": [{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, {"press": "Find A Widget"}, 1, {"text": "Territory"}, 4, {"press": "Territory"}, 4, {"snapshot": "opened_card"}, {"press": "Add Occupied Territory"}, 4, {"snapshot": "added_preset"}, {"press": "Done Adding"}, 2, {"press": "Done"}, 4, "settle", 2],
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, {"press": "Find A Widget"}, 1, {"text": "Territory"}, 4, {"press": "Territory"}, 4, {"snapshot": "opened_card"}, {"press": "Add Occupied Territory"}, 4, {"press": "Done Adding"}, 2, {"press": "Done"}, 4, "settle", 2],
    "so": [
     "on(opened_card, 'Add Occupied Territory') and on(opened_card, 'Add Foreign States Controlled')",
     "len(it.app.page.widgets) == 2",
