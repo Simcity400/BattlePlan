@@ -16,15 +16,20 @@ fn encode(folder: str, capture: u32, path: str, options: Vec<str>) needs { publi
     done?
 }
 
+/// The facts of the session's own file are left there until the writer copies them, as the recorder does it.
+priv fn facts_from(beside: Option<str>, is_session_file: bool, identity: record.identity.Identity, path: str) -> publish.live.FactsFrom needs { publish.Outside } fails { Failed } {
+    let given: Option<Vec<u8>> = .None
+    if beside is .Some(file) { given = .Some(publish.encode.facts_pack(file, identity, is_session_file) catch { publish.Failed { why } => fail Failed { why } }) }
+    publish.encode.check_tables(given, path) catch { publish.Failed { why } => fail Failed { why } }
+    if is_session_file && beside is .Some(file) { return .File { path: file.clone() } }
+    if move given is .Some(pack) { .Held(move pack) } else { .Nowhere }
+}
+
 priv fn write_out(folder: str, capture: u32, path: str, options: Vec<str>, lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
     let start = publish.encode.journal_start(folder, capture) catch { publish.Failed { why } => fail Failed { why } }
-    let given: Option<Vec<u8>> = .None
     let named = option_in(options, "facts")
     let beside: Option<str> = if named.is_some() { named } else { publish.encode.facts_beside(folder, start.campaign) }
-    if beside is .Some(file) {
-        given = .Some(publish.encode.facts_pack(file, start.session.identity, named.is_none()) catch { publish.Failed { why } => fail Failed { why } })
-    }
-    publish.encode.check_tables(given, path) catch { publish.Failed { why } => fail Failed { why } }
+    let facts = facts_from(beside, named.is_none(), start.session.identity, path)?
     let began = std.sys.Clock.now()
     let writer = publish.encode.open(path, capture, lent) catch { publish.Failed { why } => fail Failed { why } }
     defer writer.close()
@@ -34,7 +39,7 @@ priv fn write_out(folder: str, capture: u32, path: str, options: Vec<str>, lent:
     journal.start(writer.segments()) catch { why => fail Failed { why: why.text() } }
     let orders = publish.live.Orders.everything()
     orders.rhythm = publish.live.WHILE_PLAYING
-    if given is .Some(pack) && !writer.carries_facts() { orders.facts = .Held(pack.clone()) }
+    if !writer.carries_facts() { orders.facts = move facts }
     let until = number_in(option_in(options, "until") ?? "0")
     let (heard, commits) = (publish.live.Heard.nothing(), 0u64)
     loop {

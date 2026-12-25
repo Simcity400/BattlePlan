@@ -225,11 +225,10 @@ pub fn Intake.given_bytes(intake: Intake) -> u64 {
     bytes
 }
 
-/// Gives back the room that only an hour needs.
-pub fn Intake.shed(mut intake: Intake, mut store: Store) {
+/// Gives back the room that sections need while they are taken.
+pub fn Intake.shed(mut intake: Intake) {
     intake.parts = record.columnar.section.Parts.new()
     intake.scratch = record.columnar.section.Scratch.new()
-    store.shed()
 }
 
 /// Writes what the next hours need, for a recorder that goes on after a restart.

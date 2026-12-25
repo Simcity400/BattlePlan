@@ -207,6 +207,8 @@ priv fn end_whole_table(mut table: StateTable, hour: i32, first: i32, mut waitin
     table.end_hour(hour, first, mut waiting)?
     table.flush_keys(mut waiting)?
     table.rest(std.i32.MAX)?
+    // The keys too, although they have just been used: a later hour asks only for those of new rows, and the filter tells that they are new.
+    table.keys.rest()
 }
 
 /// Ends an hour of a run. Hours follow each other without a gap: behind one a new run begins.

@@ -34,9 +34,11 @@ priv struct KeyBlock {
 /// Keys that lie open because somebody asked for one of them or added one.
 priv struct OpenKeys {
     block: u32
-    keys: Vec<record.file.Key>
-    /// Places in `keys` by hash, counted from 1. 0 is a free slot.
-    slots: Vec<u32>
+    lows: Vec<u64>
+    /// Empty as long as they are all 0, as in every table whose keys fit 64 bits.
+    highs: Vec<u64>
+    /// Places among the keys by hash, counted from 1. 0 is a free slot. A block has fewer keys than two bytes can count.
+    slots: Vec<u16>
     is_used: bool
 }
 
@@ -51,24 +53,35 @@ fn RowKeys.new() -> RowKeys { RowKeys { count: 0, blocks: [], open: [] } }
 @inline
 fn RowKeys.len(keys: RowKeys) -> u64 { keys.count }
 
-priv fn OpenKeys.of(block: u32, move keys: Vec<record.file.Key>) -> OpenKeys {
-    let open = OpenKeys { block, keys, slots: [], is_used: true }
+priv fn OpenKeys.of(block: u32, keys: [record.file.Key]) -> OpenKeys {
+    let open = OpenKeys { block, lows: Vec.with_capacity(keys.len()), highs: [], slots: [], is_used: true }
+    for key in keys { open.push(key) }
     open.index()
     open
 }
 
+@inline
+priv fn OpenKeys.key(open: OpenKeys, at: u64) -> record.file.Key { record.file.Key { high: if open.highs.is_empty() { 0 } else { open.highs[at] }, low: open.lows[at] } }
+priv fn OpenKeys.keys(open: OpenKeys, from: u64, to: u64) -> Vec<record.file.Key> { [open.key(at) for at in from..to] }
+
+priv fn OpenKeys.push(mut open: OpenKeys, key: record.file.Key) {
+    if key.high != 0 && open.highs.is_empty() { open.highs = Vec.filled(open.lows.len(), 0) }
+    if key.high != 0 || !open.highs.is_empty() { open.highs.push(key.high) }
+    open.lows.push(key.low)
+}
+
 priv fn OpenKeys.index(mut open: OpenKeys) {
     let size: u64 = 16
-    while size < open.keys.len() * 2 { size *= 2 }
+    while size < open.lows.len() * 2 { size *= 2 }
     open.slots = Vec.filled(size, 0)
-    for at in 0..open.keys.len() { open.settle(at) }
+    for at in 0..open.lows.len() { open.settle(at) }
 }
 
 priv fn OpenKeys.settle(mut open: OpenKeys, at: u64) {
     let mask = open.slots.len() - 1
-    let slot = hash_of(open.keys[at]) & mask
+    let slot = hash_of(open.key(at)) & mask
     while open.slots[slot] != 0 { slot = (slot + 1) & mask }
-    open.slots[slot] = at.to_u32() + 1
+    open.slots[slot] = at.to_u16() + 1
 }
 
 priv fn OpenKeys.find(open: OpenKeys, key: record.file.Key, hash: u64) -> Option<u64> {
@@ -76,15 +89,15 @@ priv fn OpenKeys.find(open: OpenKeys, key: record.file.Key, hash: u64) -> Option
     let slot = hash & mask
     while open.slots[slot] != 0 {
         let at = open.slots[slot].to_u64() - 1
-        if open.keys[at] == key { return .Some(at) }
+        if open.lows[at] == key.low && open.key(at) == key { return .Some(at) }
         slot = (slot + 1) & mask
     }
     .None
 }
 
 priv fn OpenKeys.add(mut open: OpenKeys, key: record.file.Key) {
-    open.keys.push(key)
-    if open.keys.len() * 2 > open.slots.len() { open.index() } else { open.settle(open.keys.len() - 1) }
+    open.push(key)
+    if open.lows.len() * 2 > open.slots.len() { open.index() } else { open.settle(open.lows.len() - 1) }
 }
 
 /// The bits that a key sets in its line of a filter, by the hash of its hash.
@@ -174,7 +187,7 @@ fn RowKeys.add(mut keys: RowKeys, key: record.file.Key) -> u32 fails { record.fi
 fn RowKeys.key(mut keys: RowKeys, row: u32) -> record.file.Key fails { record.file.Refused } {
     let place = keys.unpack(row.to_u64() / KEY_ROWS)?
     keys.open[place].is_used = true
-    keys.open[place].keys[row.to_u64() % KEY_ROWS]
+    keys.open[place].key(row.to_u64() % KEY_ROWS)
 }
 
 /// The keys of the rows from `from` on and before `to`, which all lie in one block, as a section.
@@ -182,7 +195,7 @@ fn RowKeys.encode(keys: RowKeys, from: u64, to: u64) -> Vec<u8> fails { record.f
     let block = from / KEY_ROWS
     let (start, end) = (from - block * KEY_ROWS, to - block * KEY_ROWS)
     let place = keys.blocks[block].open
-    if place != NOT_OPEN { return encode_keys(from.to_u32(), keys.open[place.to_u64()].keys[start..end]) }
+    if place != NOT_OPEN { return encode_keys(from.to_u32(), keys.open[place.to_u64()].keys(start, end)) }
     encode_keys(from.to_u32(), keys.packed_keys(block)?[start..end])
 }
 
@@ -196,10 +209,10 @@ fn RowKeys.rest(mut keys: RowKeys) {
             continue
         }
         let block = keys.open[place].block.to_u64()
-        let out = std.bytes.Bytes.new()
-        push_split_keys(mut out, keys.open[place].keys)
+        let (out, held) = (std.bytes.Bytes.new(), keys.open[place].keys(0, keys.open[place].lows.len()))
+        push_split_keys(mut out, held)
         keys.blocks[block].packed = out.view_of().to_vec()
-        keys.blocks[block].filter = filter_of(keys.open[place].keys)
+        keys.blocks[block].filter = filter_of(held)
         keys.blocks[block].open = NOT_OPEN
         keys.open.swap(place, keys.open.len() - 1)
         keys.open.truncate(keys.open.len() - 1)
@@ -211,6 +224,6 @@ fn RowKeys.rest(mut keys: RowKeys) {
 fn RowKeys.size(keys: RowKeys) -> u64 {
     let bytes: u64 = 0
     for block in keys.blocks { bytes += block.packed.len() + 8 * block.filter.len() }
-    for open in keys.open { bytes += 16 * open.keys.len() + 4 * open.slots.len() }
+    for open in keys.open { bytes += 8 * (open.lows.len() + open.highs.len()) + 2 * open.slots.len() }
     bytes
 }
