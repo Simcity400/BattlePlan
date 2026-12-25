@@ -2,7 +2,7 @@
 /// jobs beside the frames: they keep their caller's thread until the end, and say in between how far they have come.
 ///
 /// What they answer depends on what they are given, never on the computer or on how many threads fight. No battle waits for a lock,
-/// and after the first one of a thread none takes memory.
+/// and after the first ones of a thread none takes memory; only the list of what each battle cost grows, by doubling.
 namespace simulator.fights
 
 /// After so many battles the chances are steady, so a higher limit changes nothing.

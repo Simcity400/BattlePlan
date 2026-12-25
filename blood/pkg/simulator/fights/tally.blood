@@ -2,6 +2,7 @@
 /// their sums depend on the order.
 namespace simulator.fights
 
+@derive(Eq)
 struct Tally {
     battles: u32
     /// Battles in which nobody won, and hunts that led to none.
