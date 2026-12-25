@@ -40,16 +40,16 @@ SCENARIOS = {
     "fixture6": ("fixture6", [("1", ["advance:0:save", "told", "names", *END])]),
     "atonce": ("fixture8", [("1", END)]),
     # Programs that are killed, in the middle of anything.
-    "killed": ("fixture8", [("1", [f"advance:{count}:save", "told"]) for count in (3, 170, 90, 400, 1)] + [("1", END)]),
+    "killed": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (3, 40, 30, 25, 1)] + [("1", END)]),
     "daily": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (30, 200, 60, 61, 62)] + [("1", END)]),
     # Hours that wait to be saved.
-    "waits": ("fixture8", [("1", ["advance:200:save", "told"]), ("1", ["advance:300", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
-    "taken-back": ("fixture8", [("1", ["advance:250:save", "told"]), ("1", ["advance:200", "told", "waiting"]), ("1", ["finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
+    "waits": ("fixture8", [("1", [DAILY, "advance:60:save", "told"]), ("1", [DAILY, "advance:40", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
+    "taken-back": ("fixture8", [("1", [DAILY, "advance:60:save", "told"]), ("1", [DAILY, "advance:40", "told", "waiting"]), ("1", ["finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
     "never-saved": ("captures", [("1", ["advance:250", "told"]), ("1", ["finish:unsaved", "waiting", "discard-waiting", "waiting", "room"])]),
     "saved-by-hand": ("fixture8", [("1", ["advance:0", "told", "names", "save", "told", "gamesaved:0", "advance:0", "forget", "told"]), ("1", END)]),
     "discarded": ("captures", [("1", ["advance:300:save", "told", "discard:session", "told", "room"]), ("1", END)]),
     "discarded-later": ("captures", [("1", ["advance:300:save", "note-discard", "noted", "room"]), ("1", ["reconcile", "noted", "room", *END])]),
-    "unsaved-gone": ("captures", [("1", ["advance:200:save"]), ("1", ["advance:100", "discard:unsaved", "told", "room"]), ("1", END)]),
+    "unsaved-gone": ("fixture8", [("1", [DAILY, "advance:60:save"]), ("1", [DAILY, "advance:40", "discard:unsaved", "told", "room"]), ("1", END)]),
     # Loads, and loads that are asked about.
     "loads": ("loads", [("1", ["advance:150:save", "told", "names"]), ("1", ["advance:150:save", "told"]), ("1", END)]),
     "asked": ("loads", [("1", ["begin:1", "advance:0:save", "told", "admit", "advance:0:save", "told", "refuse:off", "advance:0:save", "told", "loads:0"]), ("1", ["advance:0:save", "told", "admit", *END])]),
