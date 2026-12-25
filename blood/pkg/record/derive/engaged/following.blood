@@ -17,8 +17,9 @@ pub struct MarksFold {
 
 /// How many hours are read together. More take more memory, fewer read the beginnings of the sections more often.
 priv const HOURS_AT_ONCE: i32 = 1_024
-/// After how many tables that had to be read anew for an hour somebody else gets a word. Beginning a stretch costs less than that many.
-priv const READS_AT_ONCE: u32 = 64
+/// After how many tables that had to be read anew for an hour somebody else gets a word. In a long campaign one takes about a millisecond, and
+/// beginning a stretch again as much as a hundred of them: so a pause comes as soon as one between two whole stretches, and costs little.
+priv const READS_AT_ONCE: u32 = 512
 
 /// Before the first hour of a run.
 pub fn MarksFold.of_run(run: record.file.RunDirectory) -> MarksFold { MarksFold.at(run.run, run.first, run.start.join is .Some(_), run.start.loaded == .Some(run.first)) }

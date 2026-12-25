@@ -143,7 +143,7 @@ priv fn rows_table<T: record.rows.Row + record.derive.Tabled>() -> record.file.T
 }
 
 /// A run in which the country 1 fights: one battle is there in the saved game, others come, take in units and go, another country is played for a while, and long nothing happens.
-priv fn write_fights(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+priv fn write_fights(path: str, through: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
     let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
     defer writer.close()
     let run = writer.begin_run(4, record.file.RunStart { first: FIRST, loaded: .Some(FIRST), ..record.file.RunStart.nowhere() })?
@@ -151,7 +151,7 @@ priv fn write_fights(path: str) needs { record.write.Writing } fails { record.wr
     let _ = writer.declare(run, rows_table<record.tables.domains.presentation.LocalPlayerRow>())?
     let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatRow>())?
     let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatSideRow>())?
-    for hour in FIRST..LAST + 1 {
+    for hour in FIRST..through + 1 {
         if hour == FIRST { for id in [1u32, 3] { put_row(mut writer.runs[run].states[0], record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })? } }
         if hour == FIRST || hour == 1_008 || hour == 1_012 { put_row(mut writer.runs[run].states[1], record.tables.domains.presentation.LocalPlayerRow { country: if hour == 1_008 { 3 } else { 1 }, observer_country: 0 })? }
         for battle in [5u64, 7, 9] {
@@ -176,7 +176,7 @@ priv fn write_fights(path: str) needs { record.write.Writing } fails { record.wr
 
 test "a run that is followed piece by piece tells the same as one that is read hour by hour" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        write_fights("a")?
+        write_fights("a", LAST)?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
@@ -229,7 +229,8 @@ priv fn spoil(path: str, table: record.file.TableId) needs { std.sys.Fs, record.
 
 test "tables that damage has read hour by hour do not keep somebody waiting who wants to pause" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        write_fights("a")?
+        let last = 1_400i32
+        write_fights("a", last)?
         for table in [record.derive.Tabled.table<record.tables.domains.world.CountryLinkRow>(), record.derive.Tabled.table<record.tables.domains.presentation.LocalPlayerRow>()] { spoil("a", .Recorded(table.id()))? }
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
@@ -237,24 +238,24 @@ test "tables that damage has read hour by hour do not keep somebody waiting who 
         defer on.close()
         let run: view record.file.RunDirectory = on.runs[0].directory
         let at_once = MarksFold.of_run(run)
-        let whole = at_once.follow(on, LAST, FIRST, { => true })
+        let whole = at_once.follow(on, last, FIRST, { => true })
         let fold = MarksFold.of_run(run)
         let pieces: u64 = 0
-        while fold.next() <= LAST && pieces < 60 {
+        while fold.next() <= last && pieces < 10 {
             let from_ = fold.next()
-            let piece = fold.follow(on, LAST, FIRST, { => false })
+            let piece = fold.follow(on, last, FIRST, { => false })
             // Two tables an hour: a pause after half as many hours as reads.
-            assert piece.first == from_ && piece.last == fold.next() - 1 && piece.last - piece.first <= 32
+            assert piece.first == from_ && piece.last == fold.next() - 1 && piece.last - piece.first <= 256
             for hour in from_..fold.next() { assert rows_at(piece, hour) == rows_at(whole, hour) }
             pieces += 1
         }
-        assert pieces == 2 && fold.next() == LAST + 1
+        assert pieces == 2 && fold.next() == last + 1
     }
 }
 
 test "the finding of a run that has ended stands in the recording and is read before anything else" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        write_fights("a")?
+        write_fights("a", LAST)?
         assert read_marks("a", FIRST)? is .None
         let table = made(FIRST, LAST).found()?
         {
