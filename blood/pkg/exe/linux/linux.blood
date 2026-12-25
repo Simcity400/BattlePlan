@@ -4,10 +4,13 @@
 /// `sites.tsv` beside this file says where the sites lie, one line for each place, in the order of KEY and then NATIVE:
 ///
 ///     KEY     the site as an `exe.Rva`. `-` for a place that nothing has a key for: it is only listed.
-///     KIND    function   the entry of a function
+///     KIND    function   the entry of a function. Several lines for a KEY are copies of it for different classes: `exe.sites.which` tells the KEY of
+///                        each, and whoever asks for its address gets the first
 ///             inside     an instruction in a function
-///             return     the place behind a call, for `exe.sites.which`. Only here may a KEY have several lines, because the compiler has laid
+///             return     the place behind a call, for `exe.sites.which`. A KEY may have several lines, because the compiler has laid
 ///                        the caller into its own callers; whoever asks for its address gets the first
+///             merged     NATIVE is another KEY, with whose place this one has become one: `at` and `code` answer that place, and `which`
+///                        answers the other KEY for it. Only where both mean the same to whoever asks
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
 ///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only

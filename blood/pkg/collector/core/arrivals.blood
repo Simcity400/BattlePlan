@@ -1,0 +1,69 @@
+/// What a hook hands to its callback in the native Linux game. The callbacks are those of the Windows game and never know which of the two they are in:
+/// `call.arguments` are in the order of hooks.def, and a register has its name on Windows. Where each value is in the native game says the hook's line
+/// in linux.def (`exe/linux/entries.blood` has the form), and here is the one place where such a line is worked out: in the game for every call that a
+/// line describes otherwise than with SAME, and for a comparison with made-up registers:
+///
+///     let registers = collector.core.Registers.none()
+///     registers.set(.R13, leader)
+///     registers.set(.Rsi, command)
+///     let place = collector.core.native_places(.TakeDecision)[1]                          // AT(take_decision, 0xee8147, [r13+0x10], rsi)
+///     let .Here(arrival) = place.arrive(registers) else { .. }
+///     let done = collector.governance.power.take_decision_before(mut arrival.call)
+///
+/// The memory is whatever `engine.memory.Memory` is at hand, so a made-up one will do.
+namespace collector.core
+
+/// The processor as the native game has it when it comes to a place, before the instruction there runs. By their names in that game.
+@repr(C)
+@derive(Copy)
+pub struct Registers {
+    /// In the order of `Register`, the flags last.
+    pub words: [u64; 16]
+    /// RSP.
+    pub stack: u64
+    /// The low eight bytes of XMM0 to XMM15.
+    pub vectors: [u64; 16]
+    /// Where the program begins, as for the `exe.sites.Located` that the callback asks about its caller.
+    pub base: u64
+}
+pub fn Registers.none() -> Registers { sys.missing() }
+pub fn Registers.set(mut registers: Registers, which: Register, value: u64) { sys.missing() }
+
+/// An AT or an END of linux.def.
+@derive(Copy, Eq)
+pub struct NativePlace {
+    pub hook: collector.timing.Hook
+    /// In 1.20.2.0.
+    pub place: u32
+    pub is_end: bool
+    /// Its number among the lines of all linux.def.
+    priv line: u32
+}
+/// The places of a hook, in the order of its lines. None at all for a hook without a line, whose family stays out, and for one with a NONE line, for
+/// which the hook named there speaks.
+pub fn native_places(hook: collector.timing.Hook) -> Vec<NativePlace> { sys.missing() }
+
+/// What the callback of a hook gets.
+pub struct Arrival {
+    pub call: Call
+    /// By their names on Windows: what `Notice.register` and `seen_register` answer. 0 for one that the line doesn't name.
+    pub registers: [u64; 16]
+    /// `Notice.stack` and `seen_stack`.
+    pub stack: u64
+}
+/// For a callback that gets a `Notice`.
+pub fn Arrival.notice(move arrival: Arrival) -> Notice { sys.missing() }
+
+pub enum Arrived {
+    Here(Arrival)
+    /// The line has an IF, and this time the game came for another hook.
+    ForAnother
+    /// A word that the line names can't be read. In the game that counts as a callback that refuses, for nothing is ever told with a guessed value.
+    Unread
+}
+
+/// What the callback is called with when the game comes to this AT. `call.caller` is the address behind the place if a call stands there, the way back
+/// if it is a function's entry, and otherwise the place itself.
+pub fn NativePlace.arrive(place: NativePlace, registers: Registers) -> Arrived needs { engine.memory.Memory } { sys.missing() }
+/// What `NAME_after` is called with when the game comes to this END: the call that `before` had, with `result` filled in. False when that can't be read.
+pub fn NativePlace.finish(place: NativePlace, mut call: Call, registers: Registers) -> bool needs { engine.memory.Memory } { sys.missing() }

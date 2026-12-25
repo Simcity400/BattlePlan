@@ -1,0 +1,8 @@
+/// How the recorder and the collector of the native Linux game find each other. Both stand on it, and it on neither.
+Package {
+    name: "link"
+    caps: [.Fs]
+    test_caps: [.Clock, .Env]
+    ffi: Ffi { symbols: ["link_*"] }
+    deps: [Dep { name: "sys", allow_ffi: true }]
+}

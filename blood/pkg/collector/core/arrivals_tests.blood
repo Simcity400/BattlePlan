@@ -1,0 +1,28 @@
+/// How a comparison plays the hooks of the native game with made-up registers. It is checked and never run, until the bodies are there.
+namespace collector.core
+
+/// Its second place is `AT(take_decision, 0xee8147, [r13+0x10], rsi)`: the game has begun to take a decision in the middle of another function.
+fn plays_take_decision(country: u64, decision: u64) -> bool needs { Hooked } {
+    let registers = Registers.none()
+    registers.set(.R13, country)
+    registers.set(.Rsi, decision)
+    let place = native_places(.TakeDecision)[1]
+    match move place.arrive(registers) {
+        .Here(arrival) => {
+            let call = move arrival.call
+            collector.governance.power.take_decision_before(mut call) && place.finish(mut call, registers) && collector.governance.power.take_decision_after(mut call)
+        }
+        .ForAnother => true
+        .Unread => false
+    }
+}
+
+/// A place in the middle of a function on Windows too, whose callback asks for registers by their names there.
+fn plays_a_tap(registers: Registers) -> bool needs { Hooked } {
+    for place in native_places(.RulingPartyFallenBack) {
+        let .Here(arrival) = move place.arrive(registers) else { return false }
+        let notice = (move arrival).notice()
+        if !collector.governance.power.ruling_party_fallen_back_notice(mut notice) { return false }
+    }
+    true
+}
