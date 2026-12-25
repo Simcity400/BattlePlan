@@ -1,21 +1,25 @@
 {
- "about": "The feed of the events files those of flying aces apart and lists no event that the game hides, in the app and on the command line",
+ "about": "The feed of the events files those of flying aces apart and lists no event that the game hides, in the app and on the command line, whichever of the two reads it first and keeps it for the other",
  "from": ["acceptance.rs the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads_it_first"],
  "recordings": {"campaign": "event-feed"},
  "steps": [
   {"check": [
     "feed = [tile.id for tile in one(defaults.layouts.pages, id='diplomacy').layouts[0].placements if tile.view.kind == 'event-feed'][0]",
     "titles = ['Grain Arrives', 'Sky Hawk Honoured', 'Quiet Reckoning']"]},
-  [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0"],
+  [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--show-hidden"], "any(title in compact(row.cells) for row in it.occurrences for title in ('Quiet Reckoning', 'zz_quiet.1'))",
     "columns = [column.key for column in it.columns]",
-    "kind_of = lambda rows: {title: row.cells[columns.index('kind')] for title in titles for row in rows if title in compact(row.cells[columns.index('event')])}",
-    "kind_of(it.occurrences) == {'Grain Arrives': 'Country event', 'Sky Hawk Honoured': 'Air ace event'}"],
-  [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--show-hidden"], "any(title in compact(row.cells) for row in it.occurrences for title in ('Quiet Reckoning', 'zz_quiet.1'))"],
-  {"play": [{"opened": "$(campaign)"}, {"app": {"Pages": {"Show": "diplomacy"}}}, 2, "settle", 2, "settle", 2, [{"app": {"Frames": {"Set": ["$(feed)", {"Option": ["airAceEvents", {"Toggle": true}]}]}}}, {"app": {"Frames": {"Set": ["$(feed)", {"Option": ["countryEvents", {"Toggle": false}]}]}}}, 2, "settle", 2, "settle", 2, {"snapshot": "aces"}], [{"app": {"Frames": {"Set": ["$(feed)", {"Option": ["airAceEvents", {"Toggle": false}]}]}}}, {"app": {"Frames": {"Set": ["$(feed)", {"Option": ["countryEvents", {"Toggle": true}]}]}}}, 2, "settle", 2, "settle", 2, {"snapshot": "countries"}]], "size": "1920x1080",
-   "so": [
-    "listed = lambda seen: [title for title in titles if any(title in text for text in words(seen))]",
-    "listed(aces) == ['Sky Hawk Honoured'] and listed(countries) == ['Grain Arrives']",
-    "not any('zz_quiet.1' in text for seen in (aces, countries) for text in words(seen))"]},
-  [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--data", "$(run)/data"], "kind_of(it.occurrences) == {'Grain Arrives': 'Country event', 'Sky Hawk Honoured': 'Air ace event'}"]
+    "kind_of = lambda rows: {title: row.cells[columns.index('kind')] for title in titles for row in rows if title in compact(row.cells[columns.index('event')])}"],
+  {"for": "first", "in": ["command-line", "app"], "do": [
+    {"fresh": "$(first)"},
+    {"for": "reader", "in": "$([first] if first == 'command-line' else [])", "do": [
+      [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--data", "$(run)/$(reader)"],
+        "kind_of(it.occurrences) == {'Grain Arrives': 'Country event', 'Sky Hawk Honoured': 'Air ace event'} and 'zz_quiet.1' not in compact(it.occurrences)"]]},
+    {"play": [{"opened": "$(campaign)"}, {"app": {"Pages": {"Show": "diplomacy"}}}, 2, "settle", 2, "settle", 2, [{"app": {"Frames": {"Set": ["$(feed)", {"Option": ["airAceEvents", {"Toggle": true}]}]}}}, {"app": {"Frames": {"Set": ["$(feed)", {"Option": ["countryEvents", {"Toggle": false}]}]}}}, 2, "settle", 2, "settle", 2, {"snapshot": "aces"}], [{"app": {"Frames": {"Set": ["$(feed)", {"Option": ["airAceEvents", {"Toggle": false}]}]}}}, {"app": {"Frames": {"Set": ["$(feed)", {"Option": ["countryEvents", {"Toggle": true}]}]}}}, 2, "settle", 2, "settle", 2, {"snapshot": "countries"}]], "size": "1920x1080",
+     "so": [
+      "listed = lambda seen: [title for title in titles if any(title in text for text in words(seen))]",
+      "listed(aces) == ['Sky Hawk Honoured'] and listed(countries) == ['Grain Arrives']",
+      "not any('zz_quiet.1' in text for seen in (aces, countries) for text in words(seen))"]},
+    [["data", "read", "$(campaign)", "politics.feed", "--from", "0", "--to", "47", "--limit", "0", "--data", "$(run)/$(first)"],
+        "kind_of(it.occurrences) == {'Grain Arrives': 'Country event', 'Sky Hawk Honoured': 'Air ace event'} and 'zz_quiet.1' not in compact(it.occurrences)"]]}
  ]
 }

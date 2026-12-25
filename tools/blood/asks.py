@@ -179,6 +179,9 @@ class Fields(dict):
             raise AttributeError(name)
         return self.get(name)
 
+    def __missing__(self, name):
+        return None
+
 
 def fields(value):
     if isinstance(value, dict):
@@ -369,7 +372,10 @@ def document(pages, alignment, defaults):
         placed = []
         for at, widget in enumerate(PAGES[widgets] if isinstance(widgets, str) else widgets):
             given = {"view": widget} if isinstance(widget, str) else dict(widget)
-            start = shown.copied(defaults["placements"][given.pop("view")])
+            view = given.pop("view")
+            if view not in defaults["placements"]:
+                raise Wrong(f"{DEFAULTS.name} has no view {view}")
+            start = shown.copied(defaults["placements"][view])
             if "called" in given:
                 start["view"] = dict(zip(("kind", "view"), given.pop("called").split("/")))
             x, y, w, h = given.pop("cell", [("0", "1/3", "2/3")[at % 3], at // 3 * 8, "1/3", 8])
@@ -565,8 +571,8 @@ class Table:
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
         # Each data folder keeps what was worked out for itself, as in the Rust tests. In one place for all of them a table could be
         # answered from what another profile saw, with another game or mod.
-        apart = {part: value for part, value in environment.items() if part not in ("BATTLEPLAN_CACHE", "BATTLEPLAN_FORM_CACHE")}
-        self.environment = {**apart, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
+        apart = {part: value for part, value in environment.items() if part != "BATTLEPLAN_FORM_CACHE"}
+        self.environment = {**apart,"BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
