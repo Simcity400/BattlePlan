@@ -97,7 +97,7 @@ priv fn Content.recording_index(own: Content, files: Files, designs: content.air
     let layers = files.art_layers()?
     let products: Result<content.names.key_name_products.KeyNameProducts, content.Failure> = own.parts.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(read) => .Ok(read.clone()), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     own.with_any_texts({ texts => .Ok(content.aircraft.RecordingIndex.build(designs, layers, products, .Some(texts))) })?
 }

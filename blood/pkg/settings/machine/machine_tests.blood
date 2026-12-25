@@ -51,6 +51,19 @@ test "the newest state is written last" {
     assert (try p.step(.Written(first[0].token))) is .Err(.Stale)
     assert p.step(.Written(second[0].token))?.is_empty() && p.kind() == "saved"
 }
+test "what was taken back while it was written isn't written again" {
+    let p = Persisted.loaded(sized(1))
+    let first = p.change(sized(2))?
+    assert p.change(sized(3))?.is_empty() && p.change(sized(2))?.is_empty()
+    assert p.step(.Written(first[0].token))?.is_empty() && p.kind() == "saved" && p.disk() == sized(2)
+    // The same when it failed: the newest state is the one that failed.
+    let next = p.change(sized(4))?
+    assert p.change(sized(5))?.is_empty() && p.change(sized(4))?.is_empty()
+    assert p.step(.NotWritten(next[0].token, "full"))?.is_empty() && p.kind() == "failed" && p.disk() == sized(2)
+    let again = p.step(.Retry)?
+    assert p.change(sized(2))?.is_empty()
+    assert p.step(.NotWritten(again[0].token, "full"))?.is_empty() && p.kind() == "saved" && p.failures() == 0
+}
 test "a failed write is kept and tried again" {
     let p = Persisted.loaded(sized(1))
     let first = p.change(sized(2))?

@@ -52,6 +52,8 @@ pub struct RunWriter {
     broken: bool
     waits: bool
     last: Option<(u64, i32)>
+    /// How many hours it holds.
+    hours: u32
 }
 
 /// What becomes of a table in an hour.
@@ -79,6 +81,9 @@ pub struct HourReady {
     pub manifest: std.bytes.Bytes
     /// The sections of all tables, one behind the other.
     pub sections: std.bytes.Bytes
+    /// Whether the journal's segment ends behind it: `JournalWriter.next_segment` comes next, so that what is written reaches the disk and
+    /// the recorder can let go of it while the run goes on.
+    pub ends_segment: bool
     tables: Vec<Ready>
 }
 
@@ -90,7 +95,7 @@ pub fn RunWriter.new() -> RunWriter {
         let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
         lanes.push(Lane { writer: record.columnar.writer.TableWriter.new(kinds), by_key: .Known([]), found: record.rows.ToldChanges.new(), told: .None, left: [], told_whole: false, quiet: 0, is_tried: false, unpacked: 0 })
     }
-    RunWriter { lanes, texts: record.columnar.texts.Texts.new(), batch: record.columnar.writer.Batch.new([], false), cells: record.rows.Cells.new(), admitted: .None, told: 0, broken: false, waits: false, last: .None }
+    RunWriter { lanes, texts: record.columnar.texts.Texts.new(), batch: record.columnar.writer.Batch.new([], false), cells: record.rows.Cells.new(), admitted: .None, told: 0, broken: false, waits: false, last: .None, hours: 0 }
 }
 
 pub fn RunWriter.last(writer: RunWriter) -> Option<(u64, i32)> { writer.last }
@@ -103,13 +108,16 @@ fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
 
 /// Leaves out what the kind of recording doesn't hold, rounds the hour's rows and looks at every table. One that doesn't stand on what
 /// the run holds, or has a row that can't be recorded, becomes unavailable for this hour, with the reason; the answer names each, so
-/// that its unit forgets it and tells it whole the next time. An hour is refused only without its clock, or when the run is over.
+/// that its unit forgets it and tells it whole the next time. An hour is refused only when its clock is that of another hour, or when the
+/// run is over.
 pub fn RunWriter.admit(mut writer: RunWriter, mut given: record.frame.HourGiven) -> Vec<(record.tables.Table, str)> needs { codec.zstd.Library } fails { record.Invalid } {
     let not_taken: Vec<(record.tables.Table, str)> = []
     if writer.broken { fail invalid("A failed hour ended this columnar run") }
     // The run holds that hour already, so nothing can be compared with the one before it.
     if writer.waits { fail invalid("A prepared hour commits before the next") }
     if given.tables.len() != writer.lanes.len() || given.metrics.table_ns.len() != writer.lanes.len() { fail invalid("an hour gives every table once") }
+    // The clock's row names the hour, so nothing that was told in another one can stand for it.
+    if given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] is .Same { .. } | .NotRead | .Changed { .. } { fail invalid("Clock: told as of another hour") }
     given.scope()
     if writer.texts.len() != 0 { writer.texts.build_if_missing() }
     for id in 0..writer.lanes.len() {
@@ -280,7 +288,7 @@ priv fn RunWriter.prepare_tables(mut writer: RunWriter, made: record.frame.Frame
     let sections = std.bytes.Bytes.with_capacity(length)
     for ready in tables { if ready.prepared is .Some(prepared) && prepared.section is .Some(section) { sections.push_bytes(section.view_of()) } }
     if sections.len() > std.u32.MAX.to_u64() { fail invalid("Journal hour sections exceed 32-bit length") }
-    HourReady { branch, hour, manifest: out, sections, tables }
+    HourReady { branch, hour, manifest: out, sections, ends_segment: (writer.hours + 1) % record.columnar.section.BLOCK_HOURS == 0, tables }
 }
 
 /// What is told of a table again as long as nobody reads it, when the run doesn't hold it whole.
@@ -382,6 +390,7 @@ pub fn RunWriter.commit(mut writer: RunWriter, ready: HourReady) needs { codec.z
     for id in 0..ready.tables.len() { writer.lanes[id].commit(std.arena.Ordinal.of(id), ready.tables[id], ready.hour, mut packs)? }
     writer.told = writer.texts.len()
     writer.last = .Some((ready.branch, ready.hour))
+    writer.hours += 1
     writer.waits = false
     writer.broken = false
 }

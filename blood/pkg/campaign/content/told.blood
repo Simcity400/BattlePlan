@@ -41,8 +41,8 @@ priv fn note_withheld(identity: record.identity.Identity, mut names: Vec<str>, m
             let named = identity.mods.find_index({ layer => record.identity.same_mod_id(layer.id, id) })
             if named is .Some(at) { note(mut names, "mod ${identity.mods[at].display_name}") }
         }
-        let unread = std.bytes.of_str(record.identity.WITHHELD_LAYER_HASH)
-        for layer in identity.mods { if layer.hash.view_of() == unread.view_of() && !loaded.is_absent(false, layer.id) { note(mut names, "mod ${layer.display_name}") } }
+        let unread: [u8] = std.bytes.of_str(record.identity.WITHHELD_LAYER_HASH)
+        for layer in identity.mods { if layer.hash[..] == unread[..] && !loaded.is_absent(false, layer.id) { note(mut names, "mod ${layer.display_name}") } }
         note(mut reasons, reason)
     }
 }

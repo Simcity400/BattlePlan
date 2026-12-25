@@ -209,12 +209,15 @@ priv fn Telling.faction_members(telling: Telling, mut w: Work, allied: bool, sco
     }
     found
 }
+priv fn subjects_in(row: record.tables.domains.presentation.CountryAppearanceRow) -> Vec<i32> fails { content.Refused } {
+    let all = row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
+    all.to_owned()
+}
 priv fn Telling.subjects(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
     let caller = current_country(scopes)?
     let row = telling.texts.given.world.appearance(mut w.e.notes, caller) catch { why => fail told(why) }
-    let subjects = row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
     let found: Vec<script.triggers.Scope> = []
-    for raw in subjects.view_of() {
+    for raw in subjects_in(row)? {
         if raw <= 0 { continue }
         let slot = telling.iterated_slot(mut w, raw.to_u32())?
         if telling.exists(mut w, slot)? && slot != caller { found.push(.Country(slot)) }
@@ -440,7 +443,7 @@ priv fn Telling.label(telling: Telling, mut w: Work, scope: script.triggers.Scop
 
 /// `every_..` and `random_..`.
 fn Telling.begin_iterator(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, going: Going, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
-    let items = children(item)
+    let items = children(item, [])
     let targets = telling.iterated(mut w, items, going, scopes)?
     let inside = telling.inside_or_refused(mut w, item)
     if !going.random && scalar_field(items, "random_select_amount") is .Some(number) {
@@ -519,7 +522,7 @@ priv fn Telling.iterated(telling: Telling, mut w: Work, items: [content.parser.I
     let targets: Vec<script.triggers.Scope> = []
     if going.random && going.roster is .States | .Neighbours | .CountryStates { .. } && field(items, "prioritize") is .Some(preferred) {
         let ids: Vec<i32> = []
-        for own in children(preferred) { if own.value.scalar() is .Some(number) { ids.push(integer(number)) } }
+        for own in children(preferred, []) { if own.value.scalar() is .Some(number) { ids.push(integer(number)) } }
         let first = [scope for scope in roster if scope is .State(id) && ids.contains(id.to_i32())]
         targets = telling.chosen(mut w, first, items, scopes, false)?
     }
@@ -541,8 +544,8 @@ priv fn Telling.iterated(telling: Telling, mut w: Work, items: [content.parser.I
 /// `random_scope_in_array`.
 fn Telling.begin_array_member(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
     let roster: Vec<script.triggers.Scope> = []
-    for found in telling.array_scopes(mut w, scalar_field(children(item), "array") ?? b"", scopes)? { if found is .Some(scope) { roster.push(scope) } }
-    let targets = telling.chosen(mut w, roster, children(item), scopes, false)?
+    for found in telling.array_scopes(mut w, scalar_field(children(item, []), "array") ?? b"", scopes)? { if found is .Some(scope) { roster.push(scope) } }
+    let targets = telling.chosen(mut w, roster, children(item, []), scopes, false)?
     if targets.is_empty() { return .Told("") }
     let target = targets[w.pick(scopes, targets.len())?]
     let selected = telling.with_this(mut w, scopes, target)?
@@ -551,7 +554,7 @@ fn Telling.begin_array_member(telling: Telling, mut w: Work, item: content.parse
 }
 /// `every_collection_element`: told for one that stands for all.
 fn Telling.begin_collection(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
-    let .Some(input) = field(children(item), "input") else { return .Told("") }
+    let .Some(input) = field(children(item, []), "input") else { return .Told("") }
     let collection = content.politics.collections.compile(input, w.part(.Collections, telling.lent.content.collections))?
     telling.wake(mut w)?
     let one = w.e.collection_representative(telling.texts.given, collection, scopes) catch { why => fail told(why) }
@@ -572,9 +575,9 @@ priv const ADVISOR_SLOTS: [(str, str); 3] = [
 priv struct Advisor { character: u32, traits: Vec<str>, score: i32 }
 /// `character_list_tooltip`: the advisors among the country's characters.
 fn Telling.character_list(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, indent: u64) -> str fails { content.Refused } {
-    let roster = telling.roster(mut w, .Characters, children(item), scopes)?
+    let roster = telling.roster(mut w, .Characters, children(item, []), scopes)?
     let people: Vec<u32> = []
-    for target in telling.chosen(mut w, roster, children(item), scopes, false)? {
+    for target in telling.chosen(mut w, roster, children(item, []), scopes, false)? {
         let .Character(id) = target else { continue }
         if telling.commander_of(mut w, id)? is .Some(who) && telling.category(who) < 3 { fail refused("character_list_tooltip army/navy leader command-size inputs are not recorded") }
         people.push(id)
@@ -650,7 +653,7 @@ priv fn Telling.is_hired(telling: Telling, country: u32, character: u32, slots: 
 
 /// `set_politics`.
 fn Telling.set_politics(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let items = children(item)
+    let items = children(item, [])
     let text = telling.line(mut w, "EFFECT_SET_POLITICS", [], scopes, false)?
     if scalar_field(items, "ruling_party") is .Some(asked) {
         let country = current_country(scopes)?

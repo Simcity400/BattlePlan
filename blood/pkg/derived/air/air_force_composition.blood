@@ -1,0 +1,228 @@
+/// What planes every country has by their design, and how many wings of each kind.
+namespace derived.air
+
+priv const EQUIPMENT: u64 = derived.kit.columns(.WingEquipment, "variant amount_raw")
+priv const DESIGN: u64 = derived.kit.column(.WingEquipment, "variant")
+priv const AMOUNT: u64 = derived.kit.column(.WingEquipment, "amount_raw")
+
+/// One plane in the game's numbers.
+priv const PLANE: i64 = 100_000
+
+/// The planes of a design in a wing, or of none that is known. An amount of nothing can't be told.
+@derive(Copy, Eq)
+priv struct WingPart { is_design: bool, design: u64, planes: Option<i64> }
+
+/// A wing as it is counted, with the place of its kind.
+@derive(Eq)
+priv struct EquippedWing { raw: [u32; 2], parts: Vec<WingPart>, shape: u32 }
+
+@derive(Copy)
+priv struct PartSum { wings: i64, planes: game.number.Wide, unknown: i64 }
+
+pub struct AirForceComposition {
+    rebuild: bool
+    links: Map<u32, u32>
+    wings: Map<u64, EquippedWing>
+    /// The places of every wing's equipment in its table.
+    places: Map<u64, Vec<u32>>
+    /// By the keys of the table's rows.
+    parts: Map<uint.U128, PartSum>
+    /// How many wings of a kind each side has, by `side_of` and the kind's place.
+    kinds: Map<(u64, u32), i64>
+    unresolved: [i64; 2]
+    shapes: WingShapes
+}
+
+pub fn AirForceComposition.new() -> AirForceComposition { AirForceComposition { rebuild: false, links: Map.new(), wings: Map.new(), places: Map.new(), parts: Map.new(), kinds: Map.new(), unresolved: [0; 2], shapes: WingShapes.new() } }
+
+priv fn part_key(slot: u32, side: u64, part: WingPart) -> uint.U128 { uint.U128.from_halves(slot.to_u64() << 9 | side << 1 | (if part.is_design { 1u64 } else { 0 }), part.design) }
+priv fn kind_key(side: u64, number: u32) -> uint.U128 { uint.U128.from_halves(side >> 25, side >> 1 << 40 | (side & 1) << 32 | number.to_u64()) }
+
+/// What the hour changed.
+priv struct WingEdits { parts: Vec<uint.U128>, kinds: Vec<(u64, u32)> }
+
+/// Shares a wing's planes out over its designs. When the amounts don't make whole planes, or more than the wing has, only the
+/// wing's planes are known; when it has more, the rest is of no known design.
+priv fn split_planes(planes: Option<i64>, held: [(u64, i64)]) -> Vec<WingPart> {
+    let parts: Vec<WingPart> = []
+    let sum = game.number.Wide.from_i64(0)
+    let is_whole = planes.is_some()
+    for (design, amount) in held {
+        sum = sum.wrapping_add(game.number.Wide.from_i64(amount))
+        if amount < 0 || amount % PLANE != 0 { is_whole = false }
+        parts.push(WingPart { is_design: true, design, planes: .Some(amount / PLANE) })
+    }
+    parts.sort_by_key { part => part.design }
+    if sum.cmp(game.number.Wide.from_i64(planes ?? 0).wrapping_mul(game.number.Wide.from_i64(PLANE))) == .Greater { is_whole = false }
+    let out: Vec<WingPart> = []
+    let rest = planes ?? 0
+    if !is_whole { out.push(WingPart { is_design: false, design: 0, planes }) }
+    for part in parts {
+        let last = out.len()
+        let amount = part.planes ?? 0
+        if is_whole { rest -= amount }
+        let is_next = last == 0 || !out[last - 1].is_design || out[last - 1].design != part.design
+        if is_next { out.push(WingPart { planes: if is_whole { .Some(amount) } else { .None }, ..part }) } else if is_whole { out[last - 1].planes = .Some((out[last - 1].planes ?? 0) + amount) }
+    }
+    if is_whole && rest != 0 { let _ = try out.insert(0, WingPart { is_design: false, design: 0, planes: .Some(rest) }) }
+    out
+}
+
+/// The designs that a wing has planes of, rising.
+priv fn designs_of(held: [(u64, i64)]) -> Vec<u64> {
+    let designs = [one.0 for one in held if one.1 > 0]
+    designs.sort_unstable()
+    designs.dedup()
+    designs
+}
+
+/// Counts a wing for both its countries, or with -1 takes it away.
+priv fn AirForceComposition.count(mut writer: AirForceComposition, wing: EquippedWing, sign: i64, mut edits: WingEdits) {
+    writer.shapes.count(wing.shape, sign)
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = derived.kit.slot_in(writer.links, wing.raw[side]) else {
+            writer.unresolved[side] += sign
+            continue
+        }
+        for part in wing.parts {
+            let key = part_key(slot, side, part)
+            let sum = writer.parts.lookup(key) ?? PartSum { wings: 0, planes: game.number.Wide.from_i64(0), unknown: 0 }
+            sum.wings += sign
+            if part.planes is .Some(planes) { sum.planes = signed(sum.planes, planes, sign) } else { sum.unknown += sign }
+            if sum.wings == 0 { let _ = writer.parts.remove(key) } else { let _ = writer.parts.put(key, sum) }
+            edits.parts.push(key)
+        }
+        let kind = (side_of(slot, side), wing.shape)
+        let count = (writer.kinds.lookup(kind) ?? 0) + sign
+        if count == 0 { let _ = writer.kinds.remove(kind) } else { let _ = writer.kinds.put(kind, count) }
+        edits.kinds.push(kind)
+    }
+}
+
+priv fn AirForceComposition.read_wing(mut writer: AirForceComposition, hour: derived.kit.Hour, id: u64, slot: u64) -> EquippedWing fails { record.Invalid } {
+    let wing = read_wing(hour.table(.AirWings), slot)?
+    let equipment = hour.table(.WingEquipment)
+    let held: Vec<(u64, i64)> = []
+    if writer.places.get_view(id) is .Some(places) {
+        for ordinal in places.view_of() {
+            let at = equipment.find(uint.U128.from_halves(id >> 32, id << 32 | ordinal.to_u64()))
+            if at == derived.kit.NONE { continue }
+            let design = derived.kit.needed(equipment, .WingEquipment, at, DESIGN)?.to_u64()
+            held.push((design, derived.kit.needed(equipment, .WingEquipment, at, AMOUNT)?))
+        }
+    }
+    let shape = writer.shapes.place(designs_of(held))
+    EquippedWing { raw: wing.raw, parts: split_planes(wing.planes, held), shape }
+}
+
+priv fn AirForceComposition.replace(mut writer: AirForceComposition, id: u64, move wing: EquippedWing, mut edits: WingEdits) {
+    if writer.wings.get_view(id) is .Some(old) && old == wing { return }
+    if writer.wings.remove(id) is .Some(old) { writer.count(old, -1, mut edits) }
+    writer.count(wing, 1, mut edits)
+    let _ = writer.wings.put(id, wing)
+}
+
+/// Counts every wing anew. `reads_numbers` is whether the numbers of the kinds have to come from the table.
+priv fn AirForceComposition.read_all(mut writer: AirForceComposition, hour: derived.kit.Hour, reads_numbers: bool, out: derived.kit.Rows, mut edits: WingEdits) fails { record.Invalid } {
+    if reads_numbers { writer.shapes.read_numbers(hour, out)? }
+    writer.shapes.release_all()
+    writer = AirForceComposition { links: derived.kit.country_links(hour), shapes: std.mem.replace(mut writer.shapes, WingShapes.new()), ..AirForceComposition.new() }
+    for key in derived.kit.keys_of(hour.table(.WingEquipment)) { add_place(mut writer.places, key) }
+    let wings = hour.table(.AirWings)
+    for slot in derived.kit.slots_of(wings) {
+        let id = wings.key(slot).low_u64()
+        let wing = writer.read_wing(hour, id, slot)?
+        writer.replace(id, move wing, mut edits)
+    }
+}
+
+priv fn add_place(mut places: Map<u64, Vec<u32>>, key: uint.U128) {
+    let at = places.ensure_default(key.shr(32).low_u64())
+    places.with_value_mut(at, { mut held => held.push(key.low_u64().to_u32()) })
+}
+
+priv fn drop_place(mut held: Vec<u32>, ordinal: u32) { held.retain { one => one != ordinal } }
+
+/// Counts the wings anew that the hour changed.
+priv fn AirForceComposition.apply(mut writer: AirForceComposition, hour: derived.kit.Hour, mut edits: WingEdits) fails { record.Invalid } {
+    let changed: Vec<u64> = []
+    for gone in hour.changes(.WingEquipment).deleted {
+        let id = gone.key.shr(32).low_u64()
+        changed.push(id)
+        let .Some(at) = writer.places.index_of_opt(id) else { continue }
+        let is_empty = false
+        writer.places.with_value_mut(at, { mut held =>
+            drop_place(mut held, gone.key.low_u64().to_u32())
+            is_empty = held.is_empty()
+        })
+        if is_empty { let _ = writer.places.remove(id) }
+    }
+    let equipment = hour.table(.WingEquipment)
+    for slot in hour.changes(.WingEquipment).inserted { add_place(mut writer.places, equipment.key(slot.to_u64())) }
+    for slot in hour.written_rows(.WingEquipment, EQUIPMENT) { changed.push(equipment.key(slot.to_u64()).shr(32).low_u64()) }
+    for gone in hour.changes(.AirWings).deleted { if writer.wings.remove(gone.key.low_u64()) is .Some(old) { writer.count(old, -1, mut edits) } }
+    let wings = hour.table(.AirWings)
+    for slot in hour.written_rows(.AirWings, WING) { changed.push(wings.key(slot.to_u64()).low_u64()) }
+    changed.sort_unstable()
+    changed.dedup()
+    for id in changed {
+        let slot = wings.find(uint.U128.from_u64(id))
+        if slot == derived.kit.NONE { continue }
+        let wing = writer.read_wing(hour, id, slot)?
+        writer.replace(id, move wing, mut edits)
+    }
+}
+
+priv fn AirForceComposition.part_row(writer: AirForceComposition, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
+    if !is_known(writer.unresolved, key.high_u64() >> 1 & 0xff) { return .None }
+    let .Some(sum) = writer.parts.lookup(key) else { return .None }
+    .Some([if sum.unknown == 0 { derived.kit.exact(sum.planes) } else { .Unrecorded }])
+}
+
+priv fn AirForceComposition.kind_row(writer: AirForceComposition, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
+    let side = key.low_u64() >> 32 & 0xff
+    if !is_known(writer.unresolved, side) { return .None }
+    let .Some(shape) = writer.shapes.named.lookup(key.low_u64().to_u32()) else { return .None }
+    let .Some(count) = writer.kinds.lookup((side_of(key.shr(40).low_u64().to_u32(), side), shape)) else { return .None }
+    .Some([.Number(count)])
+}
+
+impl derived.kit.Writer for AirForceComposition {
+    fn plan(_writer: AirForceComposition) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirForceComposition"
+            tables: [.State(.AirForceParts), .State(.AirForceWingKinds), .State(.AirForceWingSignatures)]
+            reads: [
+                derived.kit.Read { table: .AirWings, columns: WING, watch: .Changed, required: true }
+                derived.kit.Read { table: .WingEquipment, columns: EQUIPMENT, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: AirForceComposition) { writer = AirForceComposition.new() }
+    fn hour(mut writer: AirForceComposition, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let before = writer.unresolved
+        let is_whole = hour.fresh || writer.rebuild || hour.wrote(.CountryLinks, 1)
+        let edits = WingEdits { parts: [], kinds: [] }
+        if is_whole { writer.read_all(hour, hour.fresh || writer.rebuild, out, mut edits)? } else { writer.apply(hour, mut edits)? }
+        let all = is_whole || !is_known_alike(before, writer.unresolved)
+        if all { edits = WingEdits { parts: writer.parts.keys(), kinds: writer.kinds.keys() } }
+        let WingEdits { parts, kinds } = move edits
+        let shown = [kind.1 for kind in kinds if is_known(writer.unresolved, kind.0 & 1) && writer.kinds.contains(kind)]
+        writer.shapes.name(shown, mut out)
+        let rows: Vec<uint.U128> = []
+        for (side, shape) in kinds { if writer.shapes.all[shape.to_u64()].number is .Some(number) { rows.push(kind_key(side, number)) } }
+        for key in out.asked(.AirForceParts, move parts, all) { out.tell(.AirForceParts, key, writer.part_row(key)) }
+        for key in out.asked(.AirForceWingKinds, move rows, all) { out.tell(.AirForceWingKinds, key, writer.kind_row(key)) }
+        writer.shapes.forget(mut out)
+    }
+    fn save(writer: AirForceComposition, mut out: std.bytes.Bytes) { record.codec.push_varint_u64(mut out, writer.shapes.next.to_u64()) }
+    fn load(mut writer: AirForceComposition, bytes: [u8]) fails { record.Invalid } {
+        writer = AirForceComposition.new()
+        let at: u64 = 0
+        writer.shapes.next = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        record.columnar.leaf.finish(bytes, at)?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirForceComposition, _hour: derived.kit.Hour) {}
+}

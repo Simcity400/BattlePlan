@@ -18,6 +18,8 @@ fn from_content(failure: content.Failure) -> content.Refused { content.Refused {
 fn from_gap(gap: content.parser.Gap) -> content.Refused { content.Refused { why: gap.text() } }
 fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 /// Why something that `Facts` holds can't be used.
+/// A part of the facts, or why it can't be read.
+fn read_part<T>(part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } { if part.value is .Some(value) { value } else { fail unread(part.why) } }
 fn unread(why: Option<str>) -> content.Refused { refused(why.clone() ?? NOT_YET.clone()) }
 /// What a field holds, lent. `x.field is .Some(own)` copies all of it, which is only good for small things.
 fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
@@ -361,11 +363,10 @@ fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.
     }
     .None
 }
-/// A list written as `[]` lives only as long as the function that it stands in.
-const NO_ITEMS: [content.parser.Item; 0] = []
-fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { NO_ITEMS } }
+/// What stands inside a block, or `nothing` for an item without one: a function can't lend an empty list of its own.
+fn children(item: content.parser.Item, nothing: [content.parser.Item]) -> [content.parser.Item] from { item, nothing } { if item.value.items() is .Some(items) { items } else { nothing } }
 /// What stands inside the last field of the name.
-fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) } else { NO_ITEMS } }
+fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own, items[..0]) } else { items[..0] } }
 fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { lossy(key) } else { "" } }
 fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .Some(key) { key } else { b"" } }
 /// The value of the last entry of the name.
@@ -375,9 +376,12 @@ fn text_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { if f
 fn copied_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { copied(scalar_field(items, name)) }
 fn copied(bytes: Option<[u8]>) -> Option<Vec<u8>> { if bytes is .Some(own) { .Some(own.to_vec()) } else { .None } }
 /// The effect's value, or that of its last field of the name.
-fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.scalar() is .Some(own) { .Some(own) } else { scalar_field(children(item), name) } }
+fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } {
+    if item.value.scalar() is .Some(own) { return .Some(own) }
+    if item.value.items() is .Some(items) { scalar_field(items, name) } else { .None }
+}
 /// The same as a text; empty without one.
-fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item), name) ?? [] } }
+fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item, []), name) ?? [] } }
 fn scalar_operand(item: content.parser.Item) -> [u8] from { item } fails { content.Refused } { if item.value.scalar() is .Some(value) { value } else { fail refused("${key_of(item)} requires a scalar operand") } }
 /// Whether the last entry of the name says yes.
 fn says_yes(items: [content.parser.Item], name: str) -> bool { scalar_field(items, name) is .Some(value) && content.parser.read_bool(value) == .Some(true) }

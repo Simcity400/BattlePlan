@@ -146,6 +146,7 @@ priv fn ChartSource.draw_compared(source: ChartSource, first: i32, last: i32, mu
     let total = facts.kit.Points.new(from, last, .None)
     source.draw_tables(facts.kit.told_by(source.line, from, last), mut drawing, mut total)?
     points.lost = points.lost || total.lost
+    points.is_damaged = points.is_damaged || total.is_damaged
     let dataset = source.dataset
     points.put_compared(mut total, first, back, { key, now, earlier, hour, mut out => dataset.compared(key, now, earlier, hour, mut out) })
 }

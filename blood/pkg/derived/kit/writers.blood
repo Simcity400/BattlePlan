@@ -240,8 +240,10 @@ priv fn Entry.work<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions
     names.pin(mut store)?
     let lent: Vec<record.columnar.store.Lent> = []
     let logs: Vec<Appends> = []
+    let stood: Vec<Stood> = []
     for output in entry.plan.tables {
         let index = output.table().id().to_u64()
+        stood.push(Stood { table: output.table(), status: store.tables[index].status, sampled: store.tables[index].sampled })
         match output {
             .State(_) => lent.push(store.lend(index)?)
             .Log { table, hour_at } => {
@@ -250,7 +252,7 @@ priv fn Entry.work<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions
             }
         }
     }
-    let out = Rows.new(move lent, move logs, std.mem.replace(mut names, Names.new()))
+    let out = Rows.new(move lent, move logs, std.mem.replace(mut names, Names.new()), move stood)
     let seen = Hour.new(store, definitions, strings, entry.plan.tables, branch, hour, first, !entry.ran)
     let ended = try Writer.hour(mut entry.writer, seen, mut out)
     let Rows { lent, logs, names: given, statuses, fault, refused, .. } = move out

@@ -152,9 +152,15 @@ impl<T: Serde> Serde for Vec<T> {
 }
 impl<T: Serde + std.Ord> Serde for std.BTreeSet<T> {
     fn read(mut r: Reader, bytes: [u8]) -> std.BTreeSet<T> fails { Unread } {
-        let items: Vec<T> = Serde.read<Vec<T>>(mut r, bytes)?
+        if r.begin(bytes)? != '[' { fail r.unexpected(bytes, "a sequence") }
+        r.enter(bytes)?
         let set = std.BTreeSet.new<T>()
-        for item in move items { let _ = set.insert(move item) }
+        let first = true
+        while r.another(bytes, mut first)? {
+            let item: T = Serde.read<T>(mut r, bytes) catch { unread => fail r.place_in_list(bytes, unread) }
+            let _ = set.insert(move item)
+        }
+        r.leave()
         set
     }
     fn write(x: std.BTreeSet<T>, mut out: str) {

@@ -39,13 +39,10 @@ priv fn Content.fill_sheet(own: Content, files: Files, texts: content.texts.loca
         }
         .Building => {
             let defines: content.defines_values.Defines = own.with_defines({ defines => .Ok(defines.clone()) })?
-            own.ask(.Keys) { piece => match (try buildings_in(piece)) {
-                .Err(refused) => .Err(refused.clone())
-                .Ok(buildings) => match (try buildings.by_token(token)) {
-                    .Err(failure) => .Err(refusal(failure.why.clone()))
-                    .Ok(found) => if found is .Some(building) { .Ok(sheet.building(building, defines)) } else { .Err(refusal("Building $token is not in the recorded content")) }
-                }
-            } }?
+            own.with_buildings({ buildings => match (try buildings.by_token(token)) {
+                .Err(failure) => .Err(refusal(failure.why.clone()))
+                .Ok(found) => if found is .Some(building) { .Ok(sheet.building(building, defines)) } else { .Err(refusal("Building $token is not in the recorded content")) }
+            } })?
         }
     }
 }
@@ -144,7 +141,7 @@ priv fn totals_of(texts: content.texts.localisation.Localisation, all: content.n
     let .Some(own) = all.named(token) else { fail refusal("Equipment $token is not in the recorded content") }
     let components = content.names.equipment.design.StatComponents.base(own.stats)
     let withheld: std.BTreeMap<u64, str> = std.BTreeMap.new()
-    for (index, why) in own.unread_terms { withhold(mut withheld, index, why) }
+    for (index, why) in own.unread_terms { withhold(mut withheld, index, why.clone()) }
     let modules: Vec<(str, Vec<u8>)> = []
     for (slot, module) in all.default_modules(own)? {
         let (shown, place) = (std.text.from_utf8_lossy(module), std.text.from_utf8_lossy(slot))
@@ -185,7 +182,7 @@ priv fn StatSheet.whole_equipment(mut sheet: StatSheet, texts: content.texts.loc
         sheet.source = .None
         for keyword in held.off_sheet { sheet.refuse("${std.text.from_utf8_lossy(keyword)} of $name is not shown") }
     }
-    for (source, module) in totals.modules { if all.module_design(module) is .Some(design) { sheet.module_design(texts, names, design, .Some(source)) } }
+    for (source, module) in totals.modules { if all.module_design(module) is .Some(design) { sheet.module_design(texts, names, design, .Some(source.clone())) } }
     sheet.source = .None
 }
 priv fn StatSheet.whole_module(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, all: content.names.equipment.Database, names: [(str, str, bool)], token: str) fails { content.Refused } {

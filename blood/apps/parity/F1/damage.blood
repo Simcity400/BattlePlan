@@ -1,0 +1,157 @@
+/// `damage RECORDING --only DATASET,.. --rounds N`: whether a chart and a table say the same of each hour when something in the recording is
+/// damaged. In a copy in memory one bit is turned in one section after another, `rounds` of all that the datasets read, and the keys of each
+/// table. The chart shows single hours of a whole line; each hour is also asked alone as rows, and so is the undamaged copy. A copy is only
+/// right when both say the same, and when every hour that says another thing than the undamaged one says that it is not known.
+namespace parity_f1
+
+/// What a chart or a table says of one hour, by line.
+priv fn sorted_text(move held: Vec<(u64, str)>) -> str {
+    let own = move held
+    own.sort_by { a, b => a.0.cmp(b.0) }
+    let text: str = "known"
+    for (key, what) in own { text.push(" $key=$what") }
+    text
+}
+/// By hour from the first of the frame on.
+priv fn charted(lines: facts.kit.Lines) -> Vec<str> {
+    let held: Vec<Vec<(u64, str)>> = [[] for _ in lines.frame.first..=lines.frame.last]
+    let dark: Vec<Option<str>> = [.None for _ in lines.frame.first..=lines.frame.last]
+    for key in lines.stepped() {
+        lines.each_step(key) { step, sum, why => held[step].push((key, if why == facts.kit.NO_REASON { "${sum.first}" } else { lines.reasons[why.to_u64()].clone() })) }
+    }
+    for step in 0..lines.steps { if lines.cover(step).dark is .Some(light) { dark[step] = .Some(reason_of(lines, light)) } }
+    let lights = lines.open_lights()
+    for hour in lines.edge..=lines.frame.last {
+        let at = lines.steps + (hour - lines.edge).to_u64()
+        let light: facts.kit.Light = .Lit
+        for own in lights { if own.hour <= hour { light = own.light } }
+        if light != .Lit { dark[at] = .Some(reason_of(lines, light)); continue }
+        for line in 0..lines.open.len() {
+            match lines.reading(line, hour) {
+                .Absent => ()
+                .Value(units) => held[at].push((lines.open[line].key, "$units"))
+                .Missing(why) | .AtLeast { why, .. } => held[at].push((lines.open[line].key, lines.reasons[why.to_u64()].clone()))
+            }
+        }
+    }
+    let told: Vec<str> = []
+    for own in move held {
+        let at = told.len()
+        told.push(if dark[at] is .Some(why) { why.clone() } else { sorted_text(move own) })
+    }
+    told
+}
+priv fn reason_of(lines: facts.kit.Lines, light: facts.kit.Light) -> str {
+    match light {
+        .Lit => ""
+        .Gap(why) | .Blind(why) => lines.reasons[why.to_u64()].clone()
+    }
+}
+priv fn tabled(dataset: facts.all.Dataset, answer: facts.kit.Answer) -> str {
+    if answer.missing is .Some(why) { return why.why.clone() }
+    let held: Vec<(u64, str)> = []
+    for row in 0..answer.keys.len() {
+        let column: u64 = 0
+        while column + 1 < answer.figures.len() && answer.is_nothing(column, row) { column += 1 }
+        let said = answer.figures[column].said[row]
+        // A line of a dataset with one line for each country has the slot alone as its key.
+        let key = if dataset == .PoliticalPower { answer.keys[row].high } else { (answer.keys[row].high << 32) | answer.keys[row].low }
+        held.push((key, if said == 0 { "${answer.figures[column].units[row]}" } else { answer.sayings[said.to_u64() - 1].reason.text().to_owned() }))
+    }
+    sorted_text(move held)
+}
+
+/// The places of the sections that the datasets read, and of those that hold keys.
+priv fn sections_of(on: record.file.Recording, datasets: [facts.all.Dataset]) -> (Vec<record.file.Extent>, Vec<record.file.Extent>) {
+    let (cells, keys): (Vec<record.file.Extent>, Vec<record.file.Extent>) = ([], [])
+    let fields: Vec<facts.kit.Field> = []
+    for dataset in datasets { for field in dataset.reads() { fields.push(field) } }
+    for run in on.runs {
+        for wanted in facts.kit.wanted(fields) {
+            let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+            for block in table.key_blocks { keys.push(block.section.extent) }
+            if table.column(.Alive) is .Some(column) { column.sections(mut cells) }
+            for field in wanted.fields { if table.column(.Value(field.column)) is .Some(column) { column.sections(mut cells) } }
+        }
+    }
+    (each_once(move cells), each_once(move keys))
+}
+priv fn each_once(move extents: Vec<record.file.Extent>) -> Vec<record.file.Extent> {
+    let sorted = move extents
+    sorted.sort_by_key { extent => extent.offset }
+    let left: Vec<record.file.Extent> = []
+    for extent in sorted { if left.is_empty() || left[left.len() - 1].offset != extent.offset { left.push(extent) } }
+    left
+}
+
+/// By dataset: what the chart says of every hour of the first line, and what the rows say of every so many.
+priv struct Seen { charts: Vec<Vec<str>>, rows: Vec<Vec<str>>, first: i32 }
+priv const APART: i32 = 7
+priv fn seen(datasets: [facts.all.Dataset]) -> Seen needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open("r", datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let (first, last) = (opened.lines[0].stretches[0].first, opened.lines[0].through())
+    let given = facts.all.Answers.nothing()
+    let all = Seen { charts: [], rows: [[] for _ in datasets], first }
+    opened.answers(0, last, facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: facts.kit.Reach { across: 0 } } for dataset in datasets] }, mut given) catch { why => fail Failed { message: "a chart: ${why.text()}" } }
+    for place in 0..datasets.len() { all.charts.push(charted(given.charts[place].lines)) }
+    let hour = first
+    while hour <= last {
+        let alone = facts.all.Answers.nothing()
+        opened.answers(0, hour, facts.all.Questions.of(datasets), mut alone) catch { why => fail Failed { message: "rows: ${why.text()}" } }
+        for place in 0..datasets.len() { all.rows[place].push(tabled(datasets[place], alone.of[place].answer)) }
+        hour += APART
+    }
+    all
+}
+
+fn damage(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets = named(asked.only)?
+    let file = std.sys.Fs.read(asked.recording) catch { _ => fail Failed { message: "${asked.recording} cannot be read" } }
+    let told: Vec<str> = []
+    let wrong: u64 = 0
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("r", file) catch { _ => fail Failed { message: "no room for a copy" } }
+        let whole = seen(datasets)?
+        let (cells, keys) = {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open("r", mut unpacker) catch { why => fail Failed { message: why.text() } }
+            defer on.close()
+            sections_of(on, datasets)
+        }
+        let chosen: Vec<(record.file.Extent, bool)> = [(extent, true) for extent in keys]
+        for round in 0..std.num.min(asked.rounds, cells.len()) { chosen.push((cells[round * cells.len() / std.num.min(asked.rounds, cells.len())], false)) }
+        // The undamaged copy comes first: its chart and its rows have to say the same as well.
+        for at in 0..=chosen.len() {
+            let bytes = file.clone()
+            if at > 0 { let place = chosen[at - 1].0.offset + chosen[at - 1].0.stored.to_u64() / 2; bytes[place] = bytes[place] ^ 1 }
+            std.sys.Fs.write("r", bytes) catch { _ => fail Failed { message: "no room for a copy" } }
+            let own = seen(datasets)?
+            for place in 0..datasets.len() {
+                let (apart, dark, other) = (0u64, 0u64, 0u64)
+                let example: str = ""
+                for step in 0..own.rows[place].len() {
+                    let hour = step * APART.to_u64()
+                    if own.rows[place][step] != own.charts[place][hour] { apart += 1; if example.is_empty() { example = " hour ${own.first + hour.to_i32()}: chart ${short(own.charts[place][hour])}, rows ${short(own.rows[place][step])}" } }
+                }
+                for hour in 0..own.charts[place].len() {
+                    if own.charts[place][hour] == whole.charts[place][hour] { continue }
+                    if own.charts[place][hour].starts_with("known") { other += 1; if example.is_empty() { example = " hour ${own.first + hour.to_i32()}: ${short(own.charts[place][hour])}, undamaged ${short(whole.charts[place][hour])}" } } else { dark += 1 }
+                }
+                if apart + other > 0 { wrong += 1 }
+                if at == 0 || apart + other + dark > 0 {
+                    let what: str = if at == 0 { "undamaged" } else { "${if chosen[at - 1].1 { "keys" } else { "cells" }} at ${chosen[at - 1].0.offset}" }
+                    told.push("${datasets[place].descriptor().name}, $what: ${own.rows[place].len()} hours alone, $apart apart; ${own.charts[place].len()} hours drawn, $dark not known now, $other other without a word$example")
+                }
+            }
+        }
+        told.push("${chosen.len()} damaged copies (${keys.len()} with keys, ${cells.len()} sections of cells to choose from), ${datasets.len()} datasets")
+    }
+    for line in told { std.sys.Stdio.eprintln(line) }
+    std.sys.Stdio.eprintln("$wrong wrong")
+    if wrong > 0 { fail Failed { message: "a chart and a table differ, or something damaged is shown without a word" } }
+}
+priv fn short(text: str) -> str { if text.len() > 60 { "${text[..60]}.." } else { text.clone() } }

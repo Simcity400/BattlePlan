@@ -163,12 +163,12 @@ priv fn DesignHour.designer(at: DesignHour, creator: u32) -> Result<Option<facts
     let .Some(model) = at.models.get_view(slot) else { return .Err("variant creator $creator has no recorded appearance") }
     let .Some(ruling) = model.ruling_ideology else { return .Err("the creator's ruling party is unknown at this hour: not recorded, or its token is not text") }
     let .Some(culture) = model.graphical_culture else { return .Err("the creator's graphical culture is not recorded") }
-    let ideology: Option<str> = if ruling is .Some(token) && !token.is_empty() { .Some(token) } else { .None }
+    let ideology: Option<str> = if ruling is .Some(token) && !token.is_empty() { .Some(token.clone()) } else { .None }
     .Ok(.Some(facts.kit.Designer { place: at.place(creator), ideology, culture: culture.clone() }))
 }
 /// The country whose equipment names and pictures a design takes: the one it was licensed from, or its maker, or the one that its maker
 /// came from in a civil war.
-priv fn DesignHour.owner(at: DesignHour, creator: u32, origin: u32) -> Result<Option<facts.kit.DesignOwner>, str> {
+fn DesignHour.owner(at: DesignHour, creator: u32, origin: u32) -> Result<Option<facts.kit.DesignOwner>, str> {
     let (country, slot) = if origin.to_i32() > 0 {
         let .Some(own) = at.links.slot(origin) else { return .Err("variant origin $origin has no country link") }
         (origin, own)

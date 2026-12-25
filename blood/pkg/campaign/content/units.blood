@@ -117,7 +117,7 @@ fn Content.leader_skill_cost(own: Content, skill: i32, category: i32) -> Option<
         let conditions = leaders.skills.conditions()
         if conditions.len() > 0 {
             .Err(refusal("Leader skill levels depend on an unrecorded modifier registry: ${std.text.join(["${one.modifier} at ${one.place}" for one in conditions], "; ")}"))
-        } else if leaders.skills.next_required_experience(skill, category) is .Some(cost) { .Ok(cost) } else { .Err(refusal("Leader skill levels are unsupported: ${std.text.join(leaders.skills.warnings(), "; ")}")) }
+        } else if leaders.skills.next_required_experience(skill, category) is .Some(cost) { .Ok(cost) } else { .Err(refusal("Leader skill levels are unsupported: ${std.text.join(leaders.skills.warnings().to_vec(), "; ")}")) }
     })?
 }
 
@@ -159,7 +159,7 @@ fn Content.leader_skill_values(own: Content) -> Vec<facts.rules.LeaderSkillValue
 priv fn skill_values(skills: content.names.unit_leader.skills.Skills) -> Vec<facts.rules.LeaderSkillValues> fails { content.Refused } {
     let conditions = skills.component_conditions()
     if conditions.len() > 0 { fail refusal("Commander skill levels depend on the game's modifier registry: ${conditions[0].text()}") }
-    let components = skills.components() catch { content.Refused { why } => fail refusal("Commander skill levels are unsupported: $why: ${std.text.join(skills.warnings(), "; ")}") }
+    let components = skills.components() catch { content.Refused { why } => fail refusal("Commander skill levels are unsupported: $why: ${std.text.join(skills.warnings().to_vec(), "; ")}") }
     let all: Vec<facts.rules.LeaderSkillValues> = []
     for (component, category, level, modifiers) in move components { all.push(facts.rules.LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) }) }
     all

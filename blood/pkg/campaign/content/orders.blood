@@ -138,7 +138,7 @@ fn places_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hou
 }
 /// Adds a place from an hour on. One for the same hour takes the place of the one before, and one that changes nothing is left out.
 fn push_place(mut places: Vec<(i32, Result<u32, str>)>, hour: i32, place: Result<u32, str>) {
-    if !places.is_empty() && places[places.len() - 1].0 == hour { let _ = places.pop() }
+    if !places.is_empty() && places[places.len() - 1].0 == hour { let _ = try places.pop() }
     if !places.is_empty() && places[places.len() - 1].1 == place { return }
     places.push((hour, place.clone()))
 }

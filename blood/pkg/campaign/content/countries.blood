@@ -33,13 +33,15 @@ pub struct Countries {
     known: Vec<(i32, i32)>
     /// The hours in which anything changes, rising.
     edges: Vec<i32>
+    /// Always empty: what is lent of a tag that nobody had.
+    nobody: Vec<History> = []
 }
 fn Countries.unknown(why: str) -> Countries { Countries { why: .Some(why.clone()), looks: [], tags: Map.new(), known: [], edges: [] } }
 
 priv fn Countries.histories(countries: Countries, tag: str, slot: Option<u32>) -> [History] from { countries } {
-    let .Some(all) = countries.tags.get_view(tag) else { return [] }
+    let .Some(all) = countries.tags.get_view(tag) else { return countries.nobody.view_of() }
     let .Some(wanted) = slot else { return all.view_of() }
-    let .Some(at) = all.find_index({ history => history.slot == wanted }) else { return [] }
+    let .Some(at) = all.find_index({ history => history.slot == wanted }) else { return countries.nobody.view_of() }
     all.view_of()[at..at + 1]
 }
 priv fn Countries.covers(countries: Countries, hour: i32) -> bool {

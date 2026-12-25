@@ -331,19 +331,19 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
     before.asked = lacked.clone()
     // These parts grow: what they had stays, and what was asked for comes in.
     if !lacked.events.is_empty() {
-        before.events = own.parts.look(.Events) { piece => if piece is .Events(held) { held.view().clone() } else { std.BTreeMap.new<str, HeldEvent>() } }
+        before.events = own.parts.look(.Events) { piece => if piece is .Events(held) { held.view().to_owned() } else { std.BTreeMap.new<str, HeldEvent>() } }
         if !wanted.contains(.Events) { wanted.push(.Events) }
     }
     if !lacked.windows.is_empty() {
-        before.windows = own.parts.look(.Windows) { piece => if piece is .Windows(held) { held.view().clone() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
+        before.windows = own.parts.look(.Windows) { piece => if piece is .Windows(held) { held.view().to_owned() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
         if !wanted.contains(.Windows) { wanted.push(.Windows) }
     }
     if !lacked.pictures.is_empty() || lacked.continents {
-        before.pictures = own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().clone()) } else { .None } }
+        before.pictures = own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().to_owned()) } else { .None } }
         if !wanted.contains(.Pictures) { wanted.push(.Pictures) }
     }
     if !lacked.modifiers.is_empty() {
-        before.modifiers = own.parts.look(.StaticModifiers) { piece => if piece is .StaticModifiers(held) { held.view().clone() } else { std.BTreeMap.new<(str, str), Result<i64, str>>() } }
+        before.modifiers = own.parts.look(.StaticModifiers) { piece => if piece is .StaticModifiers(held) { held.view().to_owned() } else { std.BTreeMap.new<(str, str), Result<i64, str>>() } }
         if !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
     }
     if !lacked.scripts.is_empty() { own.read_roles(files, lacked.scripts) }
@@ -400,26 +400,39 @@ pub struct Lent {
 }
 /// Lends them for as long as `f` runs, so that nothing is read or held twice.
 ///
-///     own.lend({ lent => Basis.load(files, lent, ask, shaders, stop)? })?
-pub fn Content.lend<R: ?Discard>(own: Content, f: |Lent| -> R from { f } fails E) -> R fails E {
+///     own.lend({ lent => try Basis.load(files, lent, ask, shaders, stop) })?
+pub fn Content.lend<R: ?Discard, E>(own: Content, f: (Lent) -> Result<R, E>) -> Result<R, E> {
     let parts: view Parts = own.parts
-    let answer = parts.look(.Texts) { texts => parts.look(.Defines) { defines => parts.look(.Keys) { keys => parts.look(.Sprites) { sprites => parts.look(.States) { states =>
-        parts.look(.Regions) { regions => parts.look(.Leaders) { leaders => parts.look(.Scripts) { scripts => try f(lent_of(texts, defines, keys, sprites, states, regions, leaders, scripts)) } } }
-    } } } } }
-    (move answer)?
+    parts.texts { texts => parts.defines { defines => parts.key_names { key_names => parts.sprites { sprites => parts.states { states => parts.regions { regions => parts.leaders { leaders => parts.scripts { scripts =>
+        f(Lent {
+            texts: if texts is .Ok(own) { .Ok(own) } else { .Err(why_not(texts)) }
+            defines: if defines is .Ok(own) { .Ok(own) } else { .Err(why_not(defines)) }
+            key_names: if key_names is .Ok(own) { .Ok(own) } else { .Err(why_not(key_names)) }
+            sprites: if sprites is .Ok(own) { .Ok(own) } else { .Err(why_not(sprites)) }
+            states: if states is .Ok(own) { .Ok(own) } else { .Err(why_not(states)) }
+            regions: if regions is .Ok(own) { .Ok(own) } else { .Err(why_not(regions)) }
+            leaders: if leaders is .Ok(own) { .Ok(own) } else { .Err(why_not(leaders)) }
+            trigger_facts: if scripts is .Ok(own) { .Ok(own.facts) } else { .Err(why_not(scripts)) }, script_texts: if scripts is .Ok(own) { .Ok(own.texts) } else { .Err(why_not(scripts)) }
+        })
+    } } } } } } } }
 }
-priv fn lent_of(texts: Piece, defines: Piece, keys: Piece, sprites: Piece, states: Piece, regions: Piece, leaders: Piece, scripts: Piece) -> Lent from { texts, defines, keys, sprites, states, regions, leaders, scripts } {
-    Lent {
-        texts: match texts { .Texts(held) => .Ok(held.view()), _ => .Err(texts.refusal()) }
-        defines: match defines { .Defines(held) => match held.view() { .Ok(own) => .Ok(own), .Err(why) => .Err(content.Refused { why: "The recording's defines are unreadable: $why" }) }, _ => .Err(defines.refusal()) }
-        key_names: match keys { .Keys(held) => match held.view().products { .Ok(own) => .Ok(own), .Err(why) => .Err(content.Refused { why: why.clone() }) }, _ => .Err(keys.refusal()) }
-        sprites: match sprites { .Sprites(held) => .Ok(held.view().set), _ => .Err(sprites.refusal()) }
-        states: match states { .States(held) => .Ok(held.view().states), _ => .Err(states.refusal()) }
-        regions: match regions { .Regions(held) => .Ok(held.view().regions), _ => .Err(regions.refusal()) }
-        leaders: match leaders { .Leaders(held) => .Ok(held.view()), _ => .Err(leaders.refusal()) }
-        trigger_facts: match scripts { .Scripts(held) => .Ok(held.view().facts), _ => .Err(scripts.refusal()) }
-        script_texts: match scripts { .Scripts(held) => .Ok(held.view().texts), _ => .Err(scripts.refusal()) }
-    }
+priv fn why_not<T>(read: Result<T, content.Refused>) -> content.Refused { if read is .Err(refused) { refused.clone() } else { content.Refused { why: NOT_YET.clone() } } }
+// Each runs `f` inside: an enum of so many cases can't lend one of them out of a function.
+priv fn Parts.texts<R: ?Discard>(parts: Parts, f: (Result<view content.texts.localisation.Localisation, content.Refused>) -> R) -> R { parts.look(.Texts) { piece => match piece { .Texts(held) => f(.Ok(held.view())), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.defines<R: ?Discard>(parts: Parts, f: (Result<view content.defines_values.Defines, content.Refused>) -> R) -> R { parts.look(.Defines) { piece => match piece { .Defines(held) => f(defines_of(held.view())), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.key_names<R: ?Discard>(parts: Parts, f: (Result<view content.names.key_name_products.KeyNameProducts, content.Refused>) -> R) -> R { parts.look(.Keys) { piece => match piece { .Keys(held) => f(key_names_of(held.view())), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.sprites<R: ?Discard>(parts: Parts, f: (Result<view content.graphics.gfx.SpriteSet, content.Refused>) -> R) -> R { parts.look(.Sprites) { piece => match piece { .Sprites(held) => f(.Ok(held.view().set)), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.states<R: ?Discard>(parts: Parts, f: (Result<view content.map.states.States, content.Refused>) -> R) -> R { parts.look(.States) { piece => match piece { .States(held) => f(.Ok(held.view().states)), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.regions<R: ?Discard>(parts: Parts, f: (Result<view content.map.regions.StrategicRegions, content.Refused>) -> R) -> R { parts.look(.Regions) { piece => match piece { .Regions(held) => f(.Ok(held.view().regions)), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.leaders<R: ?Discard>(parts: Parts, f: (Result<view content.names.unit_leader.Leaders, content.Refused>) -> R) -> R { parts.look(.Leaders) { piece => match piece { .Leaders(held) => f(.Ok(held.view())), _ => f(.Err(piece.refusal())) } } }
+priv fn Parts.scripts<R: ?Discard>(parts: Parts, f: (Result<view Scripts, content.Refused>) -> R) -> R { parts.look(.Scripts) { piece => match piece { .Scripts(held) => f(.Ok(held.view())), _ => f(.Err(piece.refusal())) } } }
+priv fn defines_of(read: Result<content.defines_values.Defines, str>) -> Result<view content.defines_values.Defines, content.Refused> from { read } {
+    if lent_ok(read) is .Some(own) { return .Ok(own) }
+    .Err(content.Refused { why: "The recording's defines are unreadable: ${if read is .Err(why) { why } else { "" }}" })
+}
+priv fn key_names_of(keys: Keys) -> Result<view content.names.key_name_products.KeyNameProducts, content.Refused> from { keys } {
+    if lent_ok(keys.products) is .Some(own) { return .Ok(own) }
+    .Err(content.Refused { why: if keys.products is .Err(why) { why.clone() } else { "" } })
 }
 
 // Asking

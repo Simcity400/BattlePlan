@@ -55,11 +55,12 @@ priv fn design(creator: u32, origin: u32, icon: str) -> record.tables.domains.ec
     row.icon = spelled_bytes(icon)
     row
 }
+priv fn told_tag(tag: Result<str, str>) -> str { if tag is .Ok(own) { own.clone() } else { "?" } }
 priv fn owner_told(at: DesignHour, creator: u32) -> str {
     match at.owner(creator, 0) {
         .Err(why) => why.clone()
         .Ok(.None) => "nobody"
-        .Ok(.Some(own)) => "${own.tag ?? "?"} ${own.technology_tag ?? "?"}"
+        .Ok(.Some(own)) => "${told_tag(own.tag)} ${told_tag(own.technology_tag)}"
     }
 }
 

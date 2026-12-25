@@ -165,16 +165,16 @@ priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed }
     // The next record is written over one that the disk refused half way, so only bytes that were read just now can say that there is
     // no whole one. Those that say so are not kept.
     let is_older = journal.base + journal.buffer.len() > journal.at
-    let is_found = journal.find(is_older)?
+    let is_found = journal.find()?
     if !is_found && is_older {
         journal.forget_ahead()
-        is_found = journal.find(false)?
+        is_found = journal.find()?
     }
     if !is_found { journal.forget_ahead() }
 }
 
-/// Takes the next record if it is whole. `is_older` says that some of what the buffer holds of it was read by an earlier look.
-priv fn Journal.find(mut journal: Journal, is_older: bool) -> bool needs { std.sys.Fs } fails { Failed } {
+/// Takes the next record if it is whole.
+priv fn Journal.find(mut journal: Journal) -> bool needs { std.sys.Fs } fails { Failed } {
     if !journal.checked {
         if !journal.fill(0, MAGIC.len())? { return false }
         // Nothing of it reached the disk before a power cut. `damage` tells of it.
@@ -188,7 +188,6 @@ priv fn Journal.find(mut journal: Journal, is_older: bool) -> bool needs { std.s
     let kind = journal.view(at, 1)[0]
     let length = std.bytes.load_u32_le(journal.view(at + 1, 4), 0).to_u64()
     if length > MOST_RECORD_BYTES { return false }
-    if is_older && length > MOST_HELD { journal.forget_ahead() }
     let is_whole = if kind == HOUR && length > MOST_HELD { journal.is_long_whole(at, length)? } else {
         journal.fill(at, FRAMING + length)? && std.bytes.load_u32_le(journal.view(at + HEAD + length, 4), 0) == std.hash.crc32(journal.view(at, HEAD + length))
     }
@@ -215,7 +214,8 @@ priv fn Journal.is_long_whole(mut journal: Journal, at: u64, length: u64) -> boo
     }
     piece.clear()
     read_into(file, end, 4, mut piece)?
-    std.bytes.load_u32_le(piece.view_of(), 0) == sum
+    // The writer may have cut the segment back since its size was asked.
+    piece.len() == 4 && std.bytes.load_u32_le(piece.view_of(), 0) == sum
 }
 
 /// The record that stands next, or none as long as no whole one does. It is the same one until `advance`.

@@ -185,7 +185,7 @@ test "whatever stands beside a picture has it drawn anew each time that changes"
 test "a widget with other options begins anew, one with something hidden goes on" {
     let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
     let follow: dash.countries.Follow = .Player
-    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow }
+    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow, groups: [] }
     let tile = tile_of(7)
     let options = views.shared.Options.defaults([views.shared.top_option(), views.shared.hidden_option()])
     tile.choose(options.clone(), track)
@@ -225,9 +225,9 @@ test "a page that comes back as it was left has its own widgets" {
         let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0), draw.marks.Rect.of(110.0, 0.0, 210.0, 100.0), draw.marks.Rect.of(220.0, 0.0, 320.0, 100.0)]
         let page = Page.new()
         for _ in 0..2 {
-            page.show(Shown { kinds, place: one, catalogue, role, placements: own, rects: boxes[..1], area, height: 100.0, icons, around }, kit.cx())
+            page.show(Shown { kinds, place: one, catalogue, role, placements: own, rects: boxes[..1], area, height: 100.0, icons, around, previews: [] }, kit.cx())
             assert [held.placement.number for held in page.widgets()] == [1]
-            page.show(Shown { kinds, place: many, catalogue, role, placements: others, rects: boxes, area, height: 100.0, icons, around }, kit.cx())
+            page.show(Shown { kinds, place: many, catalogue, role, placements: others, rects: boxes, area, height: 100.0, icons, around, previews: [] }, kit.cx())
             assert [held.placement.number for held in page.widgets()] == [2, 3, 4] && page.leaves.len() == 2
         }
     }

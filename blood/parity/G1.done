@@ -1,48 +1,66 @@
-Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood
-commit     750c55b004 on blood/G1, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged last. After it: this file only
+Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood; read.blood was changed as well
+commit     719ba0ef0f on blood/G1, with t3/rewrite-repo-in-blood-1 at b0f72f2d42 merged last. After it: this file and G1.toml only
 reference  crates/ of this branch, asked by blood/parity/G1/reference, a crate of its own (G1.toml says how). Nothing in crates/ was changed
-compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the whole tree and passes the same tests
-           The judged program and those with wrong values were built with FRESH=1
-reader     none yet
+compiler   the pin of blood/toolchain/pin.toml. The judged program and those with wrong values were built with FRESH=1 and --lto thin
+           (tools/blood.py of this branch doesn't know --final yet)
+readers    a full review (four findings), then a second reader (one finding that had to be repaired, two small ones). All are repaired
+
+COST       G1.toml has the table: 26 rows at three sizes
+    the list of recordings with 10, 100 and 1,000 of them: 0.2, 4.4 and 23 us (Rust 1.0, 17 and 152); while a word is searched 0.5, 6.0 and
+    39 us (Rust 3.0, 49 and 360); the next frame, when nothing has changed, 0.01 us and no memory (Rust searches anew, 3 to 345 us)
+    a drag step with all questions of a frame: 0.7, 1.6 and 4.9 us (Rust 29, 146 and 441)
+    starting the app takes 0.34, 0.32 and 0.44 of Rust's time, reading pages 0.51, 0.40 and 0.51, all by the least of five rounds
+    not faster than Rust: pinning one of 1,000 recordings, 121 us against 119 (with 10 it is 1.6 against 20, with 100 it is 9 against 30)
+    single rounds went the other way in five more rows, at most 4.4 times for a first start; other work ran on the machine
 
 COMPARED with the program of the commit above, on seven seeds that no earlier program had seen (G1.toml says what each asks)
-    documents   10,618 answers, 0 differ   6,580 settings files, 594 of notes, 1,722 of pages (read and upgraded), whole, damaged and older
-    listed     329,398 answers, 0 differ   the 215 settings with values and choices, and the colours drawn, for every document that reads
-    events      70,539 answers, 0 differ   376 to 395 kinds a seed, whole and with each part damaged
-    app        188,445 answers, 0 differ   62,815 steps of 420 scripts: outcome with effects, snapshot, and what the snapshot leaves out
-    pure       520,000 answers, 0 differ   40,000 seeds of thirteen topics
-together     1,119,000 answers, 0 differ
-On Windows itself: `disk`, 124 answers, 0 differ. All else ran on Boat under Wine 9. An earlier program also compared 16,573 answers
-(documents, listed, app, pure) on Windows itself, 0 differ. Nothing here reads the game's content.
-2 events of these scripts were left out because they end the Rust app (the [[allowed]] entry of G1.toml, not yet agreed).
+    documents   12,242 answers, 0 differ   4,256 settings files, 384 of notes, 3,801 of pages (read and opened), whole, damaged and older
+    listed     203,176 answers, 0 differ
+    events      68,400 answers, 0 differ
+    app        159,376 answers, 0 differ   39,844 steps of 280 scripts
+    pure       560,000 answers, 0 differ   40,000 seeds of fourteen topics
+together     1,003,194 answers, 0 differ
+The first reviewer's odd inputs with new seeds: 212,828 answers, 0 differ (120,000 events, 61,528 of scripts with anchors, 16,520 settings,
+8,520 notes, 6,260 of pages: every fourth of 12,520 documents). `disk`: 266 answers, 0 differ. All of it ran on Boat under Wine 9.
+`compare.py --tables`: 54 of 54 hashes of old pages, 20 of 20 and 12 of 12 rows, 0 differ. Nothing here reads the game's content.
 
-FOUND ON THE WAY by the comparison, repaired
-    a shortcut at the largest or smallest scale tried a failed save again (1 of 420 scripts); `null` in a field with a default of its
-    own (map_scale); refusals of parsed numbers, empty lists, Rgb, a speed given as a list, a `usize`; the column of a broken letter
-FOUND by reading, repaired
-    saving asked nobody whether the path may be written. It now asks twice, as the Rust app does
+THE SECOND READER'S FINDINGS
+1 the list of recordings was 1.8 to 4.5 times slower than Rust's. Paths are compared where they stand in the text, names are lent, and a
+  search is kept from frame to frame
+2 five wrong values that nothing found: each has a unit test, and the order of Compare.roles is compared too
+3 ResetOverrides and Save are at 0.17 to 0.36 of Rust's time now (rows "a widget's own choice" and "edit a page"), campaign notes at 0.55 to 0.77
 
-A RUN THAT DIDN'T COUNT
-    The first run with seven seeds gave all its commands the same file names in one folder. They wrote over each other: one mixed set that
-    looked like seven. It was thrown away; names carry the seed's number now
+FOUND ON THE WAY, repaired
+    the comparison knew 14 paths. It makes them up now, and that showed two mistakes in the first form of this repair: `\\?\C:/x` was taken
+    for a drive, and another ending was put in another place than Rust puts it when a slash stands behind the name. Whether the code before
+    the repair was right about such paths was never compared
+    with the pins kept, pinning one of 1,000 recordings took 372 us at first (Rust 204): it asked for all of them again
+    the wrong value `late-pins` was NOT found at first: the scripts pinned ids that didn't stand in the list. They pin what is listed now
+
+RUNS THAT DIDN'T COUNT
+    the odd pages of seed 990003 were not compared in the first run: gen.py stopped at a damaged page. Repaired in g1-work/odd and run again
+    a Rust build and the first try of ten wrong values (program names that boat-run.py couldn't see) were started twice
 
 WRONG VALUES
-18, each in a program of its own (wrong.py), at least one in each folder of pkg/settings and one in game/json: all 18 found.
-In the first round seven were not: the shown half of a theme, the chords an action may hold, a header answered after the clock went on,
-the rest of a finger on the timeline, the least frame limit, two clicks with one number, the keyboard after a window whose widget is gone.
-Each showed a question that nobody asked; the questions were added on both sides. One was found only when both sides told the clock's
-generation. files-guard is found by a unit test, the others by the comparison.
+Found on the commit above, each in a program of its own: machine, late-search, late-pins (by the comparison), other-folder (by the unit tests)
+Found on 19de0a2eb2 or 99d54d68ab, whose lines there are the same: path-ends, path-dot, list-letters, list-open, campaigns-in-order, library, paths,
+    and three that only g1-work/switches.py holds (the root behind `\\.\`, the old ending that is cut off, a control letter in a text), known-place;
+    by the unit tests own-choices, pending-framing, worn-preset, other-aircraft, put-in-order, files-guard
+Not tried since the first review's repairs: the others of wrong.py, eleven of which were found on e3e1c28aa7
 
 TESTS
 python tools/blood.py test pkg/settings pkg/game
-    ok listed=0 picked=126 executed=106 passed=126 failed=0 skipped=0 refused=0 cached=20
-With the patched compiler 126 passed; pkg/settings and pkg/game/json with BLOOD_RT_SCRUB=1 and with --guard 93 passed each.
-pkg/settings/paths and pkg/settings/files on Windows itself: 5 and 5 passed. app-state has no unit tests to port.
-check of the whole tree: ok. lint of pkg/settings, pkg/game/json and apps/parity/G1: 0 warnings, 80 advices (among them names that
-repeat their namespace: they are Rust's, because they stand in refusals that people read).
+    ok listed=0 picked=140 executed=54 passed=140 failed=0 skipped=0 refused=0 cached=86
+140 passed with the patched compiler; 107 each (pkg/settings and pkg/game/json) with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic.
+pkg/settings/paths and pkg/settings/files on Windows itself: 5 and 5 passed on 19de0a2eb2, neither folder has changed since.
+check of the whole tree: ok, check of the unit with the patched compiler: ok. lint: advices only.
 
-NOT COMPARED, reached by unit tests alone
+NOT COMPARED
+    20 of the 54 hashes of old pages by a document of their own (versions 2 and 3 but for the overview); `--tables` holds them
+    `disk` on Windows itself was not repeated after this repair; before it 253 answers, 0 differ
     details.Reads (the cache of what windows read), Persisted.failures and is_retrying, shared_folders, game_chords, MapLevels.from_define,
-    fallback, page_icon, Job.frame, GalleryColumns.count, rename_key, PathSyntax.here, and nine getters of App
+    fallback, page_icon, Job.frame, GalleryColumns.count, rename_key, PathSyntax.here, and nine getters of App: unit tests alone
     the words of the system when a write fails (std tells only the kind of a failure): which document wasn't saved is compared, not why
     changing one setting by its name (`app settings --set`): that is the agent's side, only the list is here
+    events that end the Rust app (the [[allowed]] entry of G1.toml): the scripts leave them out, one in this run
+    memory in use, only allocations

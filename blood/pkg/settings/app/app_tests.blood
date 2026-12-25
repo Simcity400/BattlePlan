@@ -1,8 +1,9 @@
 namespace settings.app
 
-priv fn started() -> App {
+priv fn started() -> App { started_in(settings.choices.Folders.none()) }
+priv fn started_in(session: settings.choices.Folders) -> App {
     let (app, _) = App.new(Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: session.clone(),
         set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
     })
     app
@@ -20,6 +21,21 @@ test "a recording is opened and its clock and map with it" {
     assert app.sample() is .Some(sample) && sample.hour() == 100 && app.map_shows(.Page) is .Live
     let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
     assert app.map_place().is_none() && app.map().is_closed()
+}
+test "which recordings are pinned follows the notes and the list" {
+    let app = started_in(settings.choices.Folders { recordings: .Some(settings.paths.Path.of("C:/r")), ..settings.choices.Folders.none() })
+    let entries = "{\"id\":\"a\",\"path\":\"C:/r/a\",\"name\":\"A\"},{\"id\":\"b\",\"path\":\"C:/r/b\",\"name\":\"B\"}"
+    let _ = app.step(event("{\"Library\":{\"Listed\":{\"token\":1,\"entries\":[$entries]}}}"))?
+    assert app.pinned().to_vec() == [false, false]
+    let _ = app.step(event("{\"Note\":{\"Pin\":[\"b\",\"C:/r//b\",true]}}"))?
+    assert app.pinned().to_vec() == [false, true]
+    let _ = app.step(event("{\"Library\":\"Refresh\"}"))?
+    let _ = app.step(event("{\"Library\":{\"Listed\":{\"token\":2,\"entries\":[{\"id\":\"b\",\"path\":\"C:/r/b\",\"name\":\"B\"}]}}}"))?
+    assert app.pinned().to_vec() == [true]
+    // Renamed, the pin goes with the new name. The old one stands in the list until the folder is read again.
+    let _ = app.step(event("{\"Edits\":{\"Do\":{\"Rename\":{\"recording\":\"b\",\"path\":\"C:/r/b\",\"name\":\"x\"}}}}"))?
+    let _ = app.step(event("{\"Edits\":{\"Done\":{\"token\":1,\"result\":{\"Ok\":{\"warning\":null,\"flags\":null,\"renamed\":\"C:/r/x\"}}}}}"))?
+    assert app.pinned().to_vec() == [false]
 }
 test "a refusal is told until something works in the same area" {
     let app = started()

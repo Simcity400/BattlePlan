@@ -99,18 +99,18 @@ fn choices_page(options: views.shared.Options, on: views.shared.Known) -> facts.
 /// The rows of a page in the order in which a log's table takes them, the newest last.
 fn oldest_first(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
 
-/// A country as it was called at an hour, for a cell with flags.
-fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } {
-    let who = views.shared.who_then(on.tenures, slot, hour)
-    widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }
-}
+/// The country that had the slot then, for a cell with flags, by the one name that its rows have.
+fn flag_held(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } { flag_of(views.shared.who_held(on, slot, hour)) }
+/// The same as it was called at that hour: the choices of events ask for `appearance=history`.
+priv fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } { flag_of(views.shared.who_then(on.tenures, slot, hour)) }
+priv fn flag_of(who: views.shared.Who) -> widget.table.Who { widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() } }
 /// The countries of a row. A side that does not apply is left out, one that was not recorded says why.
-priv fn sides_of(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, columns: [u64], hour: i32) -> Vec<widget.table.Who> needs { facts.kit.Content } {
+priv fn sides_of(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, columns: [u64], hour: i32, by_history: bool) -> Vec<widget.table.Who> needs { facts.kit.Content } {
     let sides: Vec<widget.table.Who> = []
     for column in columns {
         if answer.is_nothing(column, row) { continue }
         match answer.figure(column, row) {
-            .Known(slot) => if whole_of(slot) is .Some(own) { sides.push(flag_then(on, own.to_u32(), hour)) }
+            .Known(slot) => if whole_of(slot) is .Some(own) { sides.push(if by_history { flag_then(on, own.to_u32(), hour) } else { flag_held(on, own.to_u32(), hour) }) }
             .Absent { gap: .NotRecorded, reason } => sides.push(widget.table.Who { name: value.not_recorded(reason) })
             _ => ()
         }
@@ -148,6 +148,7 @@ priv fn DecisionColumns.of(mut table: widget.table.Builder) -> DecisionColumns {
 }
 /// A decision is a row that opens into what happened to it, one below the other.
 fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let rows = every_row(work.page(0)?.answer)
     let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     let has_timer = has_running_timer(work.page(0)?, names, on.hour())
@@ -164,7 +165,7 @@ fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut w
         let line = widget.table.Line.new(key)
         line.at_hour(columns.date, hour)
         line.put(columns.name, widget.table.Who { name: text_or(names, facts.politics.DECISION_NAME_TEXT, row, NOT_A_READING), art: if options.toggle(ARTWORK_OPTION) { names.arts[0][row].clone() } else { .None } })
-        line.put(columns.countries, widget.table.Listed { items: sides_of(on, answer, row, [DECISION_ACTOR, DECISION_TARGET], hour) })
+        line.put(columns.countries, widget.table.Listed { items: sides_of(on, answer, row, [DECISION_ACTOR, DECISION_TARGET], hour, false) })
         put_decision_words(names, row, columns, mut line)
         let left = days_left(answer, names, row, on.hour())
         line.put(columns.left, widget.table.Figure { amount: left.clone(), bar: if left.figure() is .Some(_) { timer_share(answer, row, on.hour()) } else { .None } })
@@ -375,7 +376,7 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
     for own in oldest_first(page) {
         let row = own.first.to_u64()
         let (key, hour) = ("${own.born}-${own.id}", dated(answer, own))
-        let receivers = sides_of(on, answer, row, [CHOICE_RECEIVER], hour)
+        let receivers = sides_of(on, answer, row, [CHOICE_RECEIVER], hour, true)
         let told = text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)
         let stand = choice_stand(answer, row, told)
         let picture: Option<value.Art> = if !has_art { .None } else if names.arts[0][row] is .Some(art) { .Some(art.clone()) } else if receivers.is_empty() { .None } else { receivers[0].art.clone() }
@@ -385,7 +386,7 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         line.put(name, widget.table.Who { name: text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING), art: picture })
         line.put(kind, widget.table.Words { text: text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING) })
         let sides = receivers
-        for sender in move sides_of(on, answer, row, [CHOICE_SENDER], hour) { sides.push(move sender) }
+        for sender in move sides_of(on, answer, row, [CHOICE_SENDER], hour, true) { sides.push(move sender) }
         line.put(country, widget.table.Listed { items: sides })
         line.put(option, widget.table.Words { text: lettered(text_or(names, facts.politics.CHOICE_LETTER, row, NOT_A_READING), stand_words(stand, told)) })
         line.info.tips = choice_tips(stand, hour, on.hour())

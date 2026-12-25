@@ -1,12 +1,12 @@
-"""The wrong values that the comparison has to find, one for each folder, each in a program of its own.
+"""The wrong values that the comparison has to find, each in a program of its own.
 
 A row holds the folder, the file below blood/pkg, what stands there, what is put there instead, and what has to find it: a command of
 compare.py (`tables` stands for `--tables`), or the unit tests for the folder that no Rust answer reaches."""
 
 WRONG = [
     ("json", "game/json/serde.blood", "if leave_out && Serde.is_empty<T>(x) { return }", "if leave_out { return }", "documents"),
-    ("machine", "settings/machine/document.blood", "        p.disk = move p.writing\n", "        p.disk = .Some(p.value.clone())\n", "app"),
-    ("paths", "settings/paths/path.blood", "    while at > 1 {\n        at -= 1\n        if name.byte(at) == '.'", "    while at > 0 {\n        at -= 1\n        if name.byte(at) == '.'", "pure"),
+    ("machine", "settings/machine/document.blood", "p.disk = move written }", "p.disk = .Some(p.value.clone()) }", "app"),
+    ("paths", "settings/paths/path.blood", "while at > name.from + 1 {", "while at > name.from {", "pure"),
     ("look", "settings/look/theme.blood", "if theme.has(wanted) { wanted } else { wanted.other() }", "wanted", "pure"),
     ("widgets", "settings/widgets/defaults.blood", '"bars-and-tables" | "bars-only" => fitting(kind, .Toggle(true))', '"bars-and-tables" | "bars-only" => fitting(kind, .Toggle(token == "bars-and-tables"))', "app"),
     ("keys", "settings/keys/actions.blood", "pub const MOST_CHORDS: u64 = 2", "pub const MOST_CHORDS: u64 = 3", "pure"),
@@ -39,4 +39,17 @@ WRONG = [
     ("right-end", "settings/pages/grid.blood", "Spot { at, id, cell, right: cell.right() }", "Spot { at, id, cell, right: cell.w }", "app"),
     ("beyond-64-bits", "game/json/value.blood", "if !is_long || text.len()", "if is_long || text.len()", "events"),
     ("endless-speed", "settings/play/speeds.blood", '        if !hours.is_finite() { fail r.refusal(bytes, "Expected a finite playback speed") }\n', "", "events"),
+    ("path-ends", "settings/paths/path.blood", "{ is_slash(byte) || byte == ':' }", "{ is_slash(byte) }", "pure"),
+    ("path-root", "settings/paths/path.blood", "if own.kind is .Device | .Server { front.opens", "if own.kind is .Server { front.opens", "pure"),
+    ("path-dot", "settings/paths/path.blood", "(len == 1 && begins_with_dot && !only_back)", "(len == 1 && begins_with_dot)", "pure"),
+    ("list-letters", "settings/library/library.blood", "    if !std.text.is_ascii(text) { return game.text.lower(text).contains(needle) }\n", "", "pure"),
+    ("list-open", "settings/library/library.blood", "is .Some(own) && own == path }", "is .Some(own) && own.text == path.text }", "pure"),
+    ("campaigns-in-order", "settings/pages/compare.blood", "    compare.tracks.sort_by { a, b => a.role.number.cmp(b.role.number) }\n", "", "pure"),
+    ("late-search", "settings/library/library.blood", "search.stamp == .Some(stamp) && search.query == query", "search.stamp.is_some() && stamp > 0 && search.query == query", "app"),
+    ("late-pins", "settings/app/route.blood", "    if edit is .Pin(recording, _, _) { app.follow_pins_of(recording) }\n", "", "app"),
+    ("own-choices", "settings/widgets/defaults.blood", "        .Bars => table.bars = .None\n", "", "test"),
+    ("pending-framing", "settings/export/export.blood", "        own.job.framed.pending = .None\n        own.job.keep_preview_inside()", "        own.job.keep_preview_inside()", "test"),
+    ("worn-preset", "settings/export/export.blood", "        exported.keep_selected(job)\n        exported.on_dialog", "        exported.on_dialog", "test"),
+    ("other-folder", "settings/library/library.blood", "library.unread = move unread", "library.unread = if unread.is_empty() { library.unread.clone() } else { unread.clone() }", "test"),
+    ("other-aircraft", "settings/map/map.blood", "    if map.camera.mode is .Fly { map.feedback.aircraft = .None }\n", "", "test"),
 ]

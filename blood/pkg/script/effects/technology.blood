@@ -99,7 +99,7 @@ priv fn with_names(argument: str, names: str, more: [(str, content.texts.localis
 fn Telling.set_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let country = telling.scoped_country(mut w, "THIS", scopes)? ?? 0
     let text = ""
-    for own in children(item) {
+    for own in children(item, []) {
         if own.keyword_is("popup") { continue }
         let .Some(technology) = telling.named_technology(mut w, key_bytes(own), scopes)? else { continue }
         let name = telling.technology_name(mut w, technology.own, country, scopes, false)?
@@ -127,7 +127,7 @@ fn Telling.technology_bonus(telling: Telling, mut w: Work, item: content.parser.
 }
 /// What a research bonus counts for, and how much it is.
 fn Telling.research_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> ResearchBonus fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let technologies: Vec<u64> = []
     let categories: Vec<u64> = []
     let seen: Vec<content.parser.Token> = []
@@ -182,7 +182,7 @@ priv const MASTERY_FIELDS: [(str, u8, str, str); 4] = [
     ("sub_doctrine", 1, "TRACK_EFFECT_ONLY_SUBDOCTRINE", "TRACK_EFFECT_CONDITION_SUBDOCTRINE"), ("track", 2, "TRACK_EFFECT_ONLY_TRACK", "TRACK_EFFECT_CONDITION_TRACK_TYPE")
 ]
 fn Telling.mastery_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, daily: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let amount = stored_field(fields, if daily { "amount" } else { "bonus" })
     let days = if scalar_field(fields, "days") is .Some(value) { integer(value) } else { 0 }
     let inner = telling.native(mut w, if daily { "ADD_DAILY_MASTERY_EFFECT" } else { "ADD_MASTERY_BONUS_EFFECT" }, [(if daily { "AMOUNT" } else { "BONUS" }, .Fixed5(amount)), ("DAYS", .Int32(days))], scopes, false)?
@@ -210,7 +210,7 @@ priv fn Telling.folder_label(telling: Telling, mut w: Work, operand: [u8], scope
     .Some(telling.localised(mut w, folder.name, [], scopes, false)?)
 }
 fn Telling.mastery(telling: Telling, mut w: Work, item: content.parser.Item) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     for own in fields {
         let key = key_of(own)
         if !content.parser.same_word(key, "amount") && !content.parser.same_word(key, "folder") { fail refused("mastery filter $key is outside reached folder form") }
@@ -224,7 +224,7 @@ fn Telling.mastery(telling: Telling, mut w: Work, item: content.parser.Item) -> 
     telling.texts.localised_with("TRACK_EFFECT_ONLY_FOLDER", [("TRACK_EFFECT_DESC", .Text(effect)), ("NAME", .Text(name))])?
 }
 fn Telling.doctrine_reduction(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     if field(fields, "technology") is .Some(own) { fail refused("technology ${lossy(own.value.scalar() ?? b"")} doctrine reduction description is unavailable") }
     let reduction = stored_field(fields, "cost_reduction")
     let count = if scalar_field(fields, "uses") is .Some(value) { content.parser.decimal_i32(value) } else { 1 }
@@ -259,7 +259,7 @@ fn Telling.organisation_research(telling: Telling, mut w: Work, item: content.pa
     telling.native_line(mut w, if set { "EFFECT_MIO_SET_RESEARCH_BONUS" } else { "EFFECT_MIO_ADD_RESEARCH_BONUS" }, [("VAL", .Fixed5(value))], scopes, true)?
 }
 fn Telling.steal_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let instant = if field(children(item), "instant") is .Some(own) { own.value_keyword() == .Some("yes") } else { false }
+    let instant = if field(children(item, []), "instant") is .Some(own) { own.value_keyword() == .Some("yes") } else { false }
     telling.native(mut w, if instant { "EFFECT_STEAL_RANDOM_TECH_INSTANT" } else { "EFFECT_STEAL_RANDOM_TECH" }, [], scopes, true)?
 }
 fn Telling.faction_research(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -351,7 +351,7 @@ priv fn Telling.equipment_allowed(telling: Telling, mut w: Work, own: content.mi
     let places: Vec<u64> = []
     for entry in own.equipment {
         if entry.keyword_is("limit") {
-            if telling.holds(mut w, children(entry), script.triggers.Scopes.empty())? { continue }
+            if telling.holds(mut w, children(entry, []), script.triggers.Scopes.empty())? { continue }
             break
         }
         let .Some(name) = entry.value.scalar() else { fail refused("technology equipment reader is unsettled") }
@@ -527,7 +527,7 @@ fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.pars
     let admitted: Vec<str> = []
     for (name, at) in roster {
         let limit: Vec<content.parser.Item> = []
-        for entry in children(lists[at]) { if entry.keyword_is("limit") { for condition in children(entry) { limit.push(condition.clone()) } } }
+        for entry in children(lists[at], []) { if entry.keyword_is("limit") { for condition in children(entry, []) { limit.push(condition.clone()) } } }
         if limit.is_empty() || telling.holds(mut w, limit, script.triggers.Scopes.empty())? { admitted.push(name.clone()) }
     }
     admitted
@@ -536,7 +536,7 @@ fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.pars
 fn unlocked_tokens(list: content.parser.Item) -> Vec<[u8]> from { list } {
     if list.value.scalar() is .Some(own) { return [own] }
     let tokens: Vec<[u8]> = []
-    let entries = children(list)
+    let .Some(entries) = list.value.items() else { return tokens }
     for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } }
     tokens
 }
@@ -544,7 +544,7 @@ priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own
     if own.tactics.is_empty() { return }
     let catalog = telling.technologies(mut w)?
     let .Some(read) = lent(catalog.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
-    if read is .Err(why) { fail refused(why) }
+    if read is .Err(why) { fail refused(why.clone()) }
     let .Some(database) = lent_ok(read) else { fail refused(NOT_YET) }
     let places: Vec<u64> = []
     for entry in own.tactics {

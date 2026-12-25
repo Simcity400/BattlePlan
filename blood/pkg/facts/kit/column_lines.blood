@@ -84,27 +84,57 @@ priv fn darkness(lines: ColumnLines, own: Stand, holders: Stand) -> Option<value
     if first is .Some(_) { first } else { second }
 }
 /// A run that does not have the table did not record it.
-priv fn stand_in(run: record.file.RunDirectory, table: u16, hour: i32) -> Stand { if run.table(.Recorded(table)) is .Some(directory) { stand_of(directory.standing_at(hour)) } else { .NotRecorded } }
+priv fn stand_in(run: record.file.RunDirectory, wanted: Wanted, hour: i32) -> Stand {
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return .NotRecorded }
+    let stand = stand_of(directory.standing_at(hour))
+    if stand.has_rows() && is_strange(directory, wanted) { .Unavailable } else { stand }
+}
+/// What the lines read of their own table, and the holders of the tags, which only lines by a country's number need.
+priv fn ColumnLines.source(lines: ColumnLines) -> Wanted { let table = lines.parts[0].units.table; Wanted { table, fields: [field for field in lines.reads() if field.table == table] } }
+priv const HOLDER_ROWS: Wanted = Wanted { table: TAG_HOLDERS.id, fields: [] }
 
 priv fn draw_run(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(held) = on.run(run) else { return }
-    let table = lines.parts[0].units.table
+    let source = lines.source()
     // The hours at which one of the tables stands differently.
     let changes: Vec<i32> = [first]
-    for id in [table, TAG_HOLDERS.id] { if held.directory.table(.Recorded(id)) is .Some(directory) { for standing in directory.standings { if first < standing.from && standing.from <= last { changes.push(standing.from) } } } }
+    for id in [source.table, TAG_HOLDERS.id] { if held.directory.table(.Recorded(id)) is .Some(directory) { for standing in directory.standings { if first < standing.from && standing.from <= last { changes.push(standing.from) } } } }
     changes.sort()
     changes.dedup()
     for at in 0..changes.len() {
         let (from, end) = (changes[at], if at + 1 < changes.len() { changes[at + 1] - 1 } else { last })
         out.hour = from
-        let dark = darkness(lines, stand_in(held.directory, table, from), stand_in(held.directory, TAG_HOLDERS.id, from))
+        let dark = darkness(lines, stand_in(held.directory, source, from), stand_in(held.directory, HOLDER_ROWS, from))
         if dark is .Some(why) { let reason = out.why(why.why); out.light(.Blind(reason)); continue }
-        draw_stretch(on, kept, run, from, end, lines, mut out)?
+        if !draw_stretch(on, kept, run, from, end, lines, mut out)? { draw_apart(on, kept, held, from, end, lines, mut out)? }
+    }
+}
+/// The same where something in the hours cannot be read: those that can are drawn, and the others say so.
+priv fn draw_apart(on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, first: i32, last: i32, lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let own = facts.sweep.legible(on, run, lines.source(), first, last)?
+    let holders = if lines.key == .Object { facts.sweep.legible(on, run, HOLDER_ROWS, first, last)? } else { facts.sweep.Legible { hours: [(first, last)] } }
+    out.lost = out.lost || own.lost || holders.lost
+    out.is_damaged = out.is_damaged || own.is_damaged || holders.is_damaged
+    let looked: Vec<i32> = [first]
+    facts.sweep.put_turns(own.hours, mut looked)
+    facts.sweep.put_turns(holders.hours, mut looked)
+    let turns = facts.sweep.turns_within(looked, first, last)
+    for at in 0..turns.len() {
+        let (from, end) = (turns[at], if at + 1 < turns.len() { turns[at + 1] - 1 } else { last })
+        out.hour = from
+        let dark = darkness(lines, own.stand_at(from), holders.stand_at(from))
+        if dark is .None {
+            if draw_stretch(on, kept, run.directory.run, from, end, lines, mut out)? { continue }
+            // It was there a moment ago.
+            out.lost = true
+            dark = darkness(lines, .Unavailable, .Complete)
+        }
+        if dark is .Some(why) { let reason = out.why(why.why); out.light(.Blind(reason)) }
     }
 }
 
-/// Draws hours of a run in which both tables are whole.
-priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// Draws hours of a run in which both tables are whole. False, and nothing is drawn, when something in them cannot be read.
+priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, lines: ColumnLines, mut out: Points) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let table = lines.parts[0].units.table
     let fields: Vec<Field> = []
     for field in lines.reads() { if field.table == table && !fields.contains(field) { fields.push(field) } }
@@ -114,16 +144,13 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     for read in steps {
         if read.start.standing is .Unreadable(damage) {
             if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
-            // The damage lies somewhere in these hours; which of them it spares is not looked for.
-            out.lost = true
-            let reason = out.why(Stand.Unavailable.refused("This was").why)
-            out.light(.Blind(reason))
-            return
+            return false
         }
     }
+    let .Some(own_keys) = keys_in(on, kept, run, table)? else { return false }
+    let holders_read: Option<Vec<record.file.Key>> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { .Some([]) }
+    let .Some(holder_keys) = move holders_read else { return false }
     out.light(.Lit)
-    let own_keys = keys_in(on, kept, run, table)?
-    let holder_keys: Vec<record.file.Key> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { [] }
     let parts: Vec<PartCells> = [PartCells.of(part, fields, steps[0], mut out) for part in lines.parts]
     let rows = Presence.of(steps[0])
     let holders = Presence.second_of(steps)
@@ -169,6 +196,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
         end_gone(shown, now, from, mut out)
         shown = now
     }
+    true
 }
 /// Lines that no row draws any more.
 priv fn end_gone(shown: [u64], now: [u64], hour: i32, mut out: Points) {
@@ -177,10 +205,15 @@ priv fn end_gone(shown: [u64], now: [u64], hour: i32, mut out: Points) {
         if place == now.len() || now[place] != line { out.put_at(line, hour, .Absent) }
     }
 }
-priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let .Some(held) = on.run(run) else { return [] }
-    let .Some(directory) = held.directory.table(.Recorded(table)) else { return [] }
-    on.keys_of(kept, directory)?
+/// The keys of a table, or nothing when they cannot be read. Fails when the recording was written anew.
+priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Option<Vec<record.file.Key>> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return .Some([]) }
+    let .Some(directory) = held.directory.table(.Recorded(table)) else { return .Some([]) }
+    let keys = try on.keys_of(kept, directory)
+    match move keys {
+        .Ok(read) => .Some(move read)
+        .Err(why) => if why is .Superseded { .. } { fail why } else { .None }
+    }
 }
 
 /// Which rows are there.
@@ -301,6 +334,9 @@ fn place_of(mut texts: Vec<str>, text: str) -> u32 {
     texts.push(text.clone())
     texts.len().to_u32() - 1
 }
+/// The lines that a row draws. One that has no key draws none.
+@inline
+priv fn Targets.of(targets: Targets, row: u64) -> [u32] from { targets } { if row + 1 < targets.from.len() { targets.lines.view_of()[targets.from[row].to_u64()..targets.from[row + 1].to_u64()] } else { targets.lines.view_of()[0..0] } }
 /// Goes on to the hour `end`, during which every row draws the same lines.
 priv fn PartCells.draw(mut cells: PartCells, part: LinePart, steps: record.hour.Steps, end: i32, targets: Targets, mut out: Points) {
     if !cells.tells {
@@ -310,9 +346,10 @@ priv fn PartCells.draw(mut cells: PartCells, part: LinePart, steps: record.hour.
             cells.units.next += 1
             cells.units.take(step)
             let row = step.place.to_u64()
-            if targets.from[row] == targets.from[row + 1] { continue }
+            let drawn = targets.of(row)
+            if drawn.is_empty() { continue }
             let reading = cells.reading(part, row, mut out.reasons)
-            for line in targets.lines.view_of()[targets.from[row].to_u64()..targets.from[row + 1].to_u64()] { out.put_at(line.to_u64(), step.hour, reading) }
+            for line in drawn { out.put_at(line.to_u64(), step.hour, reading) }
         }
         return
     }
@@ -326,10 +363,10 @@ priv fn PartCells.draw(mut cells: PartCells, part: LinePart, steps: record.hour.
         cells.reasons.note_hour(steps, hour, mut touched)
         cells.go_to(steps, hour)
         for row in touched {
-            let own = row.to_u64()
-            if targets.from[own] == targets.from[own + 1] { continue }
-            let reading = cells.reading(part, own, mut out.reasons)
-            for line in targets.lines.view_of()[targets.from[own].to_u64()..targets.from[own + 1].to_u64()] { out.put_at(line.to_u64(), hour, reading) }
+            let drawn = targets.of(row.to_u64())
+            if drawn.is_empty() { continue }
+            let reading = cells.reading(part, row.to_u64(), mut out.reasons)
+            for line in drawn { out.put_at(line.to_u64(), hour, reading) }
         }
     }
 }

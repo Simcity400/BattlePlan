@@ -1,0 +1,317 @@
+/// The casualties of every war between two countries, and what each country dealt and took over all its wars.
+namespace derived.land
+
+/// What a relation between two countries counts: the casualties of each and those that nobody can place, the lower country
+/// first.
+@derive(Copy)
+priv struct Lifetime { raw: u64, key: uint.U128, counts: [i64; 4] }
+
+/// Which rows of the wars change.
+priv struct WarPlan { moved: Vec<Lifetime>, retired: Vec<uint.U128>, gone: Vec<u64> }
+
+/// Whether all wars of a country say the same of the casualties that nobody can place. The game counts these once for the
+/// country and shows them in each of its wars.
+@derive(Copy)
+priv struct Agreement { is_present: bool, is_zero: bool, delta: Option<i64>, is_valid: bool, highest_new: i64 }
+
+priv const NO_AGREEMENT: Agreement = Agreement { is_present: false, is_zero: true, delta: .None, is_valid: true, highest_new: 0 }
+
+/// Takes in one war, with what it said before if the hour follows on that.
+priv fn Agreement.add(mut own: Agreement, value: i64, previous: Option<i64>) {
+    own.is_present = true
+    own.is_zero = own.is_zero && value == 0
+    let .Some(before) = previous else {
+        own.is_valid = own.is_valid && value >= 0
+        own.highest_new = std.num.max(own.highest_new, value)
+        return
+    }
+    let step = (try value.checked_sub(before)).ok()
+    if step is .Some(delta) && delta >= 0 && (own.delta.is_none() || own.delta == step) { own.delta = step } else { own.is_valid = false }
+}
+
+/// Takes in that another war of the country stayed as it was.
+priv fn Agreement.stay(mut own: Agreement) {
+    own.is_present = true
+    if own.delta.is_none() { own.delta = .Some(0) } else if own.delta != .Some(0) { own.is_valid = false }
+}
+
+/// The country's sum after the hour. `is_seen` is whether it had one.
+priv fn Agreement.total(own: Agreement, is_seen: bool, total: Option<i64>) -> Option<i64> {
+    if !own.is_present { return total }
+    let zero: Option<i64> = if own.is_zero { .Some(0) } else { .None }
+    if !is_seen { return zero }
+    let .Some(step) = (if own.delta.is_some() { own.delta } else { zero }) else { return .None }
+    let .Some(before) = total else { return .None }
+    if own.is_valid && own.highest_new <= step { (try before.checked_add(step)).ok() } else { .None }
+}
+
+/// What the hour does to the sums of a country.
+@derive(Copy)
+priv struct Touch { agreement: Agreement, moved: u32, is_partial: bool }
+
+priv const NO_TOUCH: Touch = Touch { agreement: NO_AGREEMENT, moved: 0, is_partial: false }
+
+/// What a country dealt and took over all its wars, as long as it fits.
+@derive(Copy)
+priv struct WarSums { dealt: Option<i64>, taken: Option<i64> }
+
+pub struct Casualties {
+    rebuild: bool
+    countries: derived.kit.Countries
+    /// The war that each relation is, and the wars that go on.
+    wars: Map<u64, uint.U128>
+    live: Set<uint.U128>
+    /// How many wars each country has. Countries go by `identity_key`.
+    degrees: Map<u64, u32>
+    sums: Map<u64, WarSums>
+}
+
+pub fn Casualties.new() -> Casualties { Casualties { rebuild: false, countries: derived.kit.Countries.default(), wars: Map.new(), live: Set.new(), degrees: Map.new(), sums: Map.new() } }
+
+priv const START: u64 = derived.kit.column(.WarRelations, "start_hour")
+priv const FIRST_TAKEN: u64 = derived.kit.column(.WarRelations, "first_casualties")
+priv const SECOND_TAKEN: u64 = derived.kit.column(.WarRelations, "second_casualties")
+priv const FIRST_UNKNOWN: u64 = derived.kit.column(.WarRelations, "first_unknown_casualties")
+priv const SECOND_UNKNOWN: u64 = derived.kit.column(.WarRelations, "second_unknown_casualties")
+priv const WAR_COUNTS: u64 = 1u64 << START | 1u64 << FIRST_TAKEN | 1u64 << SECOND_TAKEN | 1u64 << FIRST_UNKNOWN | 1u64 << SECOND_UNKNOWN
+priv const FIELD: u32 = record.tables.derived.CasualtyLifetimeRow.FIELD
+
+/// Why the wars can't be told, by their place among the writer's texts.
+priv const UNRESOLVED: u64 = 0
+priv const SAME: u64 = 1
+priv const WIDE: u64 = 2
+priv const TWICE: u64 = 3
+
+priv const UNKNOWN_AT: u64 = 2
+priv const PARTIAL_AT: u64 = 3
+
+priv fn lifetime_key(a: (u32, u32), b: (u32, u32), start: i32) -> uint.U128 {
+    let first = uint.U128.from_u64(a.0.to_u64() << 24 | a.1.to_u64())
+    let second = uint.U128.from_u64(b.0.to_u64() << 24 | b.1.to_u64())
+    first.shl(80).bit_or(second.shl(32)).bit_or(uint.U128.from_u64(start.to_u32().to_u64()))
+}
+
+priv fn side_of(key: uint.U128, shift: u64) -> u64 {
+    let both = key.shr(shift).low_u64()
+    derived.kit.identity_key(((both >> 24 & FIELD.to_u64()).to_u32(), (both & FIELD.to_u64()).to_u32())).low_u64()
+}
+
+/// Both countries of a war.
+priv fn sides_of(key: uint.U128) -> [u64; 2] { [side_of(key, 80), side_of(key, 32)] }
+
+/// The war in a row of WarRelations, or why it can't be told.
+priv fn Casualties.read_war(writer: Casualties, rows: record.columnar.table.Table, slot: u64) -> Result<Lifetime, u64> fails { record.Invalid } {
+    let raw = rows.key(slot).low_u64()
+    let start = derived.kit.needed(rows, .WarRelations, slot, START)?.to_i32()
+    let counts: [i64; 4] = [0; 4]
+    counts[0] = derived.kit.needed(rows, .WarRelations, slot, FIRST_TAKEN)?
+    counts[1] = derived.kit.needed(rows, .WarRelations, slot, SECOND_TAKEN)?
+    counts[2] = derived.kit.needed(rows, .WarRelations, slot, FIRST_UNKNOWN)?
+    counts[3] = derived.kit.needed(rows, .WarRelations, slot, SECOND_UNKNOWN)?
+    let .Some(first) = writer.countries.identity((raw >> 32).to_u32()) else { return .Err(UNRESOLVED) }
+    let .Some(second) = writer.countries.identity(raw.to_u32()) else { return .Err(UNRESOLVED) }
+    if first == second { return .Err(SAME) }
+    if std.num.max(first.0, first.1) > FIELD || std.num.max(second.0, second.1) > FIELD { return .Err(WIDE) }
+    if first < second { return .Ok(Lifetime { raw, key: lifetime_key(first, second, start), counts }) }
+    .Ok(Lifetime { raw, key: lifetime_key(second, first, start), counts: [counts[1], counts[0], counts[3], counts[2]] })
+}
+
+/// Reads what the writer's own tables hold.
+priv fn Casualties.read_tables(mut writer: Casualties, out: derived.kit.Rows) {
+    writer.wars.clear()
+    writer.live.clear()
+    writer.degrees.clear()
+    writer.sums.clear()
+    for key in derived.kit.keys_of(out.table(.CasualtyLifetimes)) { let _ = writer.live.insert(key) }
+    let totals = out.table(.CasualtyTotals)
+    for slot in derived.kit.slots_of(totals) { let _ = writer.sums.put(totals.key(slot).low_u64(), WarSums { dealt: derived.kit.number(totals, slot, 0), taken: derived.kit.number(totals, slot, 1) }) }
+}
+
+/// The plan of an hour in which every war is read.
+priv fn Casualties.plan_all(writer: Casualties, hour: derived.kit.Hour) -> Result<WarPlan, u64> fails { record.Invalid } {
+    let rows = hour.table(.WarRelations)
+    let plan = WarPlan { moved: [], retired: [], gone: [] }
+    let keys: Set<uint.U128> = Set.new()
+    for slot in derived.kit.slots_of(rows) {
+        match writer.read_war(rows, slot)? {
+            .Ok(war) => {
+                if !keys.insert(war.key) { return .Err(TWICE) }
+                plan.moved.push(war)
+            }
+            .Err(reason) => return .Err(reason)
+        }
+    }
+    for key in writer.live.items_view() { if !keys.contains(key) { plan.retired.push(key) } }
+    .Ok(plan)
+}
+
+/// The plan of an hour in which only the wars are read that changed.
+priv fn Casualties.plan_changes(writer: Casualties, hour: derived.kit.Hour) -> Result<WarPlan, u64> fails { record.Invalid } {
+    let rows = hour.table(.WarRelations)
+    let plan = WarPlan { moved: [], retired: [], gone: [] }
+    for gone in hour.changes(.WarRelations).deleted {
+        let raw = gone.key.low_u64()
+        if writer.wars.lookup(raw) is .Some(key) {
+            plan.retired.push(key)
+            plan.gone.push(raw)
+        }
+    }
+    let keys: Set<uint.U128> = Set.new()
+    for slot in hour.written_once(.WarRelations, WAR_COUNTS) {
+        match writer.read_war(rows, slot.to_u64())? {
+            .Ok(war) => {
+                if !keys.insert(war.key) { return .Err(TWICE) }
+                if writer.wars.lookup(war.raw) is .Some(old) && old != war.key { plan.retired.push(old) }
+                plan.moved.push(war)
+            }
+            .Err(reason) => return .Err(reason)
+        }
+    }
+    for war in plan.moved { if writer.live.contains(war.key) && writer.wars.lookup(war.raw) != .Some(war.key) && !plan.retired.contains(war.key) { return .Err(TWICE) } }
+    .Ok(plan)
+}
+
+/// Counts a war for both its countries, or with -1 takes it away.
+priv fn Casualties.link(mut writer: Casualties, key: uint.U128, is_new: bool) {
+    for country in sides_of(key) {
+        let held = writer.degrees.lookup(country) ?? 0
+        let degree = if is_new { held.saturating_add(1) } else { held.saturating_sub(1) }
+        if degree == 0 { let _ = writer.degrees.remove(country) } else { let _ = writer.degrees.put(country, degree) }
+    }
+}
+
+priv fn moved_sum(sum: Option<i64>, before: i64, after: i64) -> Option<i64> {
+    let .Some(held) = sum else { return .None }
+    (try game.number.Wide.from_i64(held).wrapping_add(game.number.Wide.from_i64(after)).wrapping_sub(game.number.Wide.from_i64(before)).to_i64()).ok()
+}
+
+/// Moves the sums of both countries by what a war changed.
+priv fn Casualties.move_sums(mut writer: Casualties, key: uint.U128, before: [i64; 4], after: [i64; 4]) {
+    let sides = sides_of(key)
+    for side in 0u64..2 {
+        let held = writer.sums.lookup(sides[side]) ?? WarSums { dealt: .Some(0), taken: .Some(0) }
+        let _ = writer.sums.put(sides[side], WarSums { dealt: moved_sum(held.dealt, before[1 - side], after[1 - side]), taken: moved_sum(held.taken, before[side], after[side]) })
+    }
+}
+
+/// What the table holds of a war.
+priv fn held_counts(rows: record.columnar.table.Table, key: uint.U128) -> Option<[i64; 4]> fails { record.Invalid } {
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let counts: [i64; 4] = [0; 4]
+    for column in 0u64..4 { counts[column] = derived.kit.needed(rows, .CasualtyLifetimes, slot, column)? }
+    .Some(counts)
+}
+
+priv fn touch(mut touched: Map<u64, Touch>, country: u64, value: i64, previous: Option<i64>) {
+    let own = touched.lookup(country) ?? NO_TOUCH
+    own.agreement.add(value, previous)
+    own.moved += 1
+    let _ = touched.put(country, own)
+}
+
+/// Brings the wars that go on up to date.
+priv fn Casualties.follow(mut writer: Casualties, plan: WarPlan, retired: [uint.U128], moving: Set<uint.U128>, whole: bool, mut touched: Map<u64, Touch>) {
+    if whole {
+        writer.wars.clear()
+        writer.live = moving.clone()
+        writer.degrees.clear()
+        for war in plan.moved { let _ = writer.wars.put(war.raw, war.key) }
+        for key in moving.items_view() { writer.link(key, true) }
+        return
+    }
+    for raw in plan.gone { let _ = writer.wars.remove(raw) }
+    for key in retired { if writer.live.remove(key) { writer.link(key, false) } }
+    for war in plan.moved {
+        let _ = writer.wars.put(war.raw, war.key)
+        if writer.live.insert(war.key) { writer.link(war.key, true) }
+    }
+    touched.for_each_mut { country, mut own => if own.moved > 0 && (writer.degrees.lookup(country) ?? 0) > own.moved { own.agreement.stay() } }
+}
+
+/// Tells what the plan changes. `has_gap` is whether hours are missing before this one, so that nobody knows what happened
+/// since the counts that the table holds.
+priv fn Casualties.apply(mut writer: Casualties, plan: WarPlan, whole: bool, has_gap: bool, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let moving: Set<uint.U128> = Set.new()
+    for war in plan.moved { let _ = moving.insert(war.key) }
+    let retired: Vec<uint.U128> = [key for key in plan.retired if !moving.contains(key)]
+    retired.sort_unstable()
+    retired.dedup()
+    let touched: Map<u64, Touch> = Map.new()
+    for key in retired {
+        if out.table(.CasualtyLifetimes).find(key) == derived.kit.NONE { continue }
+        out.delete(.CasualtyLifetimes, key)
+        if !has_gap { continue }
+        for country in sides_of(key) {
+            let own = touched.lookup(country) ?? NO_TOUCH
+            own.is_partial = true
+            let _ = touched.put(country, own)
+        }
+    }
+    for war in plan.moved {
+        let held = held_counts(out.table(.CasualtyLifetimes), war.key)?
+        let before = held ?? [0i64, 0, 0, 0]
+        writer.move_sums(war.key, before, war.counts)
+        let sides = sides_of(war.key)
+        for side in 0u64..2 { touch(mut touched, sides[side], war.counts[2 + side], if held.is_some() && !has_gap { .Some(before[2 + side]) } else { .None }) }
+        out.set(.CasualtyLifetimes, war.key, [.Number(war.counts[0]), .Number(war.counts[1]), .Number(war.counts[2]), .Number(war.counts[3])])
+    }
+    writer.follow(plan, retired, moving, whole, mut touched)
+    if has_gap { for key in derived.kit.keys_of(out.table(.CasualtyTotals)) { if !touched.contains(key.low_u64()) { let _ = touched.put(key.low_u64(), NO_TOUCH) } } }
+    for (country, own) in touched.entries() {
+        let key = uint.U128.from_u64(country)
+        let totals = out.table(.CasualtyTotals)
+        let slot = totals.find(key)
+        let is_seen = slot != derived.kit.NONE
+        let before: Option<i64> = if is_seen && !has_gap { derived.kit.number(totals, slot, UNKNOWN_AT) } else { .None }
+        let is_partial = own.is_partial || (is_seen && (derived.kit.number(totals, slot, PARTIAL_AT) ?? 0) != 0)
+        let sums = writer.sums.lookup(country) ?? WarSums { dealt: .Some(0), taken: .Some(0) }
+        out.set(.CasualtyTotals, key, [derived.kit.maybe(sums.dealt), derived.kit.maybe(sums.taken), derived.kit.maybe(own.agreement.total(is_seen, before)), .Number(if is_partial { 1 } else { 0 })])
+    }
+}
+
+impl derived.kit.Writer for Casualties {
+    fn plan(_writer: Casualties) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Casualties"
+            tables: [.State(.CasualtyLifetimes), .State(.CasualtyTotals)]
+            reads: [
+                derived.kit.Read { table: .WarRelations, columns: WAR_COUNTS, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+            strings: [
+                "Casualties: a war relation's country resolves to no identity"
+                "Casualties: a war relation joins a country identity to itself"
+                "Casualties: a war relation's country slot or id passes the 24 bits a lifetime's key holds"
+                "Casualties: two war relations are one lifetime"
+            ]
+        }
+    }
+    fn start(mut writer: Casualties) { writer = Casualties.new() }
+    fn hour(mut writer: Casualties, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let has_gap = !hour.first && out.status(.CasualtyTotals) != .Complete
+        let rereads = hour.fresh || writer.rebuild
+        let whole = rereads || has_gap || derived.kit.countries_moved(hour)
+        if !whole && !hour.wrote(.WarRelations, WAR_COUNTS) { return }
+        if rereads {
+            writer.read_tables(out)
+            writer.rebuild = false
+        }
+        if whole { writer.countries = derived.kit.Countries.read(hour) }
+        let planned = if whole { writer.plan_all(hour)? } else { writer.plan_changes(hour)? }
+        match planned {
+            .Ok(plan) => writer.apply(plan, whole, has_gap, mut out)?
+            .Err(reason) => {
+                out.set_status(.CasualtyLifetimes, .Unavailable { reason: hour.strings[reason] })
+                out.set_status(.CasualtyTotals, .Unavailable { reason: hour.strings[reason] })
+            }
+        }
+    }
+    fn save(_writer: Casualties, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Casualties, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Casualties'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Casualties, _hour: derived.kit.Hour) {}
+}

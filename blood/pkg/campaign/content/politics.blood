@@ -19,7 +19,7 @@ priv fn Content.with_politics<R>(own: Content, f: (Politics) -> Result<R, conten
 }
 /// One idea of the files, if they have it.
 priv fn Content.static_idea(own: Content, token: str) -> Option<content.politics.ideas.StaticIdea> fails { content.Refused } {
-    own.with_politics({ politics => match (try politics.ideas.idea(token)) { .Ok(.Some(idea)) => .Ok(.Some(idea.clone())), .Ok(.None) => .Ok(.None), .Err(gap) => .Err(refusal(gap.text())) } })?
+    own.with_politics({ politics => match (try politics.ideas.idea(token)) { .Ok(.Some(idea)) => .Ok(.Some(idea.to_owned())), .Ok(.None) => .Ok(.None), .Err(gap) => .Err(refusal(gap.text())) } })?
 }
 fn Content.idea(own: Content, token: str) -> Option<facts.rules.Idea> fails { content.Refused } {
     own.check_key(.Ideas, token)?
@@ -63,8 +63,12 @@ fn Content.idea_description_key(own: Content, token: str) -> Option<str> fails {
     let base = if idea is .Some(held) { held.token.clone() } else { token.clone() }
     let keys: Vec<str> = ["${base}_desc"]
     if idea is .Some(held) && held.name is .Some(name) { keys.push("${name}_desc") }
-    let found: Option<str> = own.with_any_texts({ texts => .Ok(if keys.find_index({ key => texts.get(key) is .Some(_) }) is .Some(at) { .Some(keys[at].clone()) } else { .None }) })?
+    let found: Option<str> = own.with_any_texts({ texts => .Ok(first_with_text(texts, keys)) })?
     own.known(.Ideas, found)?
+}
+priv fn first_with_text(texts: content.texts.localisation.Localisation, keys: [str]) -> Option<str> {
+    for key in keys { if texts.get(key) is .Some(_) { return .Some(key.clone()) } }
+    .None
 }
 fn Content.idea_icon(own: Content, token: str, character: Option<str>, tag: Option<str>) -> Option<facts.rules.IconAsset> fails { content.Refused } {
     own.check_key(.Ideas, token)?
@@ -328,13 +332,11 @@ priv fn Content.with_event<R>(own: Content, token: str, f: (HeldEvent) -> Result
     fail refusal(NOT_YET.clone())
 }
 priv fn usable(held: HeldEvent) -> view content.events.Event from { held } fails { content.Refused } {
-    match held.event {
-        .Err(why) => fail refusal(why.clone())
-        .Ok(event) => {
-            if event.refused is .Some(why) { fail refusal(why.clone()) }
-            event
-        }
+    if lent_ok(held.event) is .Some(event) {
+        if event.refused is .Some(why) { fail refusal(why.clone()) }
+        return event
     }
+    fail refusal(if held.event is .Err(why) { why.clone() } else { "" })
 }
 priv fn key_text(found: Result<Option<[u8]>, content.Refused>, what: str) -> Result<Option<str>, str> {
     match found {
@@ -418,7 +420,7 @@ priv fn balance_of(all: content.politics.power_balance.Database, token: str) -> 
 }
 fn Content.autonomy_tiers(own: Content) -> Vec<str> fails { content.Refused } {
     own.check_whole(.Autonomy)?
-    own.ask(.Autonomy) { piece => match piece { .Autonomy(held) => .Ok(held.view().clone()), _ => .Err(piece.refusal()) } }?
+    own.ask(.Autonomy) { piece => match piece { .Autonomy(held) => .Ok(held.view().to_owned()), _ => .Err(piece.refusal()) } }?
 }
 fn Content.war_goal_prefix(own: Content, goal_type: str) -> str fails { content.Refused } {
     own.check_key(.WarGoals, goal_type)?
@@ -551,5 +553,5 @@ fn Content.operation(own: Content, token: str) -> Option<facts.rules.Operation> 
 }
 fn Content.agency_upgrades(own: Content) -> Vec<facts.rules.AgencyBranch> fails { content.Refused } {
     own.check_whole(.Agency)?
-    own.ask(.AgencyUpgrades) { piece => match piece { .AgencyUpgrades(held) => .Ok(held.view().clone()), _ => .Err(piece.refusal()) } }?
+    own.ask(.AgencyUpgrades) { piece => match piece { .AgencyUpgrades(held) => .Ok(held.view().to_owned()), _ => .Err(piece.refusal()) } }?
 }

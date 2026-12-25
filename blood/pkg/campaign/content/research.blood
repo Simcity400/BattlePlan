@@ -20,7 +20,7 @@ struct Technologies {
     unplaced: Option<str>
     shown: Vec<facts.rules.ResearchFolder>
 }
-priv fn Given.read_technologies(given: Given) -> Piece needs { Reading } {
+fn Given.read_technologies(given: Given) -> Piece needs { Reading } {
     let read = given.named("The recording's technology definitions are unreadable", { products => try content.military.technology.Database.read(given.layers, products.names, products.equipment) })
     let database = match move read { .Ok(own) => own, .Err(why) => return .Refused(why) }
     let folders = match given.named("The recording's research folders are unreadable", { products => try content.military.technology.read_folders(given.layers, products.names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
@@ -41,14 +41,14 @@ fn Technologies.of(database: content.military.technology.Database, folders: Vec<
     let unplaced: Option<str> = .None
     for file in database.unread {
         if unplaced is .None { unplaced = .Some("${file.why} is not read whole, so no later template has a known place") }
-        if file.tokens is .Some(tokens) { for token in tokens.to_vec_cloned() { if !unread.contains(token) { unread.insert(token, file.why.clone()) } } } else if stopped is .None { stopped = .Some(file.why.clone()) }
+        if file.tokens is .Some(tokens) { for token in tokens.to_vec_cloned() { if !unread.contains(token) { unread.insert(token.clone(), file.why.clone()) } } } else if stopped is .None { stopped = .Some(file.why.clone()) }
     }
     let shown: Vec<facts.rules.ResearchFolder> = []
     for folder in folders {
         let available: Option<bool> = match dlcs { .Ok(names) => folder.shown(names), .Err(_) => if folder.available is .None { .Some(true) } else { .None } }
         shown.push(facts.rules.ResearchFolder { key: folder.key.clone(), available })
     }
-    Technologies { entries, unread, stopped, unplaced: unplaced ?? unknown_place, shown }
+    Technologies { entries, unread, stopped, unplaced: if unplaced is .Some(_) { unplaced } else { unknown_place }, shown }
 }
 /// The definition of a technology; `at` is the template that the recording names, if it does.
 fn Technologies.find(all: Technologies, token: str, at: Option<u32>) -> Option<view TechnologyEntry> from { all } fails { content.Refused } {
@@ -97,7 +97,7 @@ fn Content.research_folders(own: Content) -> Vec<facts.rules.ResearchFolder> fai
 fn Content.technology(own: Content, token: str, database_index: Option<u32>) -> Option<facts.rules.TechnologyDetails> fails { content.Refused } {
     own.check_key(.Technologies, token)?
     let read: Option<(TechnologyEntry, Result<Option<str>, str>)> = own.with_technologies({ all => match (try all.find(token, database_index)) {
-        .Ok(.Some(entry)) => .Ok(.Some((entry.clone(), told(try folder_of(entry.folders, all.shown, FOLDER_BY_TRIGGER)))))
+        .Ok(.Some(entry)) => .Ok(.Some((entry.to_owned(), told(try folder_of(entry.folders, all.shown, FOLDER_BY_TRIGGER)))))
         .Ok(.None) => .Ok(.None)
         .Err(refused) => .Err(refused.clone())
     } })?

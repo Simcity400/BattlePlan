@@ -1,13 +1,16 @@
 /// Effects on the rules of a country, and the conditions that say for whom a rule counts.
 namespace script.effects
 
-priv fn Telling.all_rules(telling: Telling) -> [exe.auxiliary.Rule] from { telling } fails { content.Refused } { match telling.texts.content.rules { .Ok(list) => list.view_of(), .Err(why) => fail refused(why.clone()) } }
+priv fn Telling.all_rules(telling: Telling) -> [exe.auxiliary.Rule] from { telling } fails { content.Refused } {
+    if lent_ok(telling.texts.content.rules) is .Some(list) { return list.view_of() }
+    fail refused(if telling.texts.content.rules is .Err(why) { why.clone() } else { "" })
+}
 priv fn Telling.rule_prefix(telling: Telling, good: bool) -> str fails { content.Refused } { telling.texts.localised(if good { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })? }
 priv fn says_so(item: content.parser.Item) -> bool { item.value.scalar() is .Some(value) && content.parser.read_bool(value) == .Some(true) }
 
 /// `set_rule`; `party`: for every country that such a party rules.
 fn Telling.country_rules(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, party: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let rules = telling.all_rules()?
     for own in fields {
         let known = own.keyword_is("icon") || own.keyword_is("desc") || own.keyword_is("override") || party && own.keyword_is("ideology") || std.slice.any(rules, { rule => own.keyword_is(rule.name) })
@@ -24,7 +27,7 @@ fn Telling.country_rules(telling: Telling, mut w: Work, item: content.parser.Ite
 }
 /// A rule that counts only between two countries, or towards those for whom a scripted trigger holds.
 fn Telling.relation_rule(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let rules = telling.all_rules()?
     if rules.is_empty() { fail refused("the recorded rule table is empty") }
     let (rule, value): (u64, bool) = (0, false)
@@ -79,7 +82,7 @@ priv fn Telling.trigger_mark(telling: Telling, mut w: Work, one: [content.parser
 /// `one` holds one trigger.
 priv fn Telling.trigger_line(telling: Telling, mut w: Work, one: [content.parser.Item], scopes: script.triggers.Scopes, inverted: bool, indent: u64, mode: u8) -> str fails { content.Refused } {
     let item: view content.parser.Item = one[0]
-    let inside = children(item)
+    let inside = children(item, [])
     if item.keyword_is("not") { return telling.trigger_lines(mut w, inside, scopes, !inverted, indent, 0)? }
     if item.keyword_is("and") || item.keyword_is("or") {
         let any = item.keyword_is("or")
@@ -124,7 +127,7 @@ priv fn trigger_tooltip(fields: [content.parser.Item], inverted: bool) -> Vec<u8
     if own.value.scalar() is .Some(key) { key.to_vec() } else { fail refused("custom_override_tooltip tooltip bound arguments are not ported") }
 }
 priv fn Telling.country_flag_line(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, inverted: bool) -> str fails { content.Refused } {
-    for own in children(item) { if !own.keyword_is("flag") { fail refused("has_country_flag field ${key_of(own)} description is unavailable") } }
+    for own in children(item, []) { if !own.keyword_is("flag") { fail refused("has_country_flag field ${key_of(own)} description is unavailable") } }
     let flag = scalar_or(item, "flag") ?? b""
     let mark = std.bytes.find_byte(flag, 0, flag.len(), '@')
     if mark > 0 && mark < flag.len() { fail refused("has_country_flag dynamic flag ${lossy(flag)} description is unavailable") }

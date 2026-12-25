@@ -73,6 +73,24 @@ test "a place among the pages is refused in Rust's words" {
     assert game.json.from_bytes<Shift>("{\"To\":2}")? == Shift.To(PlaceAt { at: 2 })
 }
 
+priv fn branch(first: i32) -> settings.campaigns.Branch { settings.campaigns.Branch { id: 1, player_slot: .None, extent: game.time.Extent { first, last: first + 100 }, gaps: [], fork: .None, joins: [], main: true } }
+priv fn role(number: u16) -> settings.campaigns.Role { settings.campaigns.Role { number } }
+test "campaigns beside each other stand in the order of their numbers" {
+    let compare = Compare.new(.Calendar, role(2), branch(0))
+    for number in [3u16, 0u16, 1u16] { compare.add(.Calendar, role(number), branch(10)) }
+    assert compare.roles() == [role(0), role(1), role(2), role(3)] && compare.reference() == role(2)
+}
+test "widgets give up what they say of their own about a default" {
+    let pages = Pages.new(small(), .None)
+    let own = settings.widgets.TableChoices { bars: .Some(.Off), rank: .Some(true), ..settings.widgets.TableChoices.new() }
+    for number in [1u32, 2u32] { let _ = pages.step(.Change(PlacementId { number }, .Table(own.clone())))? }
+    let _ = pages.step(.Edit)?
+    let saved = pages.step(.ResetOverrides(.Bars))?
+    assert saved is .Some(document) && document.shown_page().layout().placements.all({ placement => placement.table.bars.is_none() && placement.table.rank == .Some(true) })
+    assert pages.placements().all({ placement => placement.table.bars.is_none() && placement.table.rank == .Some(true) })
+    assert (try pages.step(.ResetOverrides(.Bars))) is .Err(.Unchanged)
+}
+
 /// A page as an earlier version of the app came with it.
 @derive(game.json.Serde)
 priv struct OldPage { version: u32, page: str, placements: Vec<Placement> }

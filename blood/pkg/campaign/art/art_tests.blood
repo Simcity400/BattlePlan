@@ -147,8 +147,8 @@ priv fn with_files<R>(files: [(str, str)], ask: (content.layers.Layers) -> R) ->
     let _ = mount.close()
     answer
 }
-priv fn told_image(answer: Result<Image, Unavailable>) -> str { match answer { .Ok(own) => "${own.name}, first byte ${own.pixels.pixels[0]}, ${own.fallback ?? "nothing stands in"}", .Err(missing) => missing.reason.clone() } }
 
+priv fn told_image(answer: Result<Image, Unavailable>) -> str { match answer { .Ok(own) => "${own.name}, first byte ${own.pixels.pixels[0]}, ${own.fallback ?? "nothing stands in"}", .Err(missing) => missing.reason.clone() } }
 test "a flag is the first of its names that can be read, and a small one stands in for the normal one" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         let cut = flag_file(4, 2, 5)

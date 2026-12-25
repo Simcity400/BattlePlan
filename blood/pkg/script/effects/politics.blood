@@ -14,7 +14,7 @@ fn Telling.ideology_group(telling: Telling, mut w: Work, operand: Option<[u8]>, 
     found.1
 }
 fn Telling.popularity(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let key = telling.ideology_group(mut w, scalar_field(fields, "ideology"), scopes)?
     key.push_str("_noun")
     let name = telling.localised(mut w, key, [], scopes, false)?
@@ -25,7 +25,7 @@ fn Telling.popularities(telling: Telling, mut w: Work, item: content.parser.Item
     let country = current_country(scopes)?
     let (groups, gap) = telling.ideologies()?.groups()
     if gap is .Some(lost) { fail from_gap(lost) }
-    let fields = children(item)
+    let fields = children(item, [])
     let asked: Vec<Vec<u8>> = []
     for own in fields { asked.push(telling.ideology_group(mut w, if own.key is .Some(key) { .Some(key) } else { .None }, scopes)?) }
     telling.whole(mut w, .PoliticalParties)?
@@ -41,7 +41,7 @@ fn Telling.popularities(telling: Telling, mut w: Work, item: content.parser.Item
     text
 }
 fn Telling.party_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let group = telling.ideology_group(mut w, scalar_field(fields, "ideology"), scopes)?
     let ideology = telling.localised(mut w, group, [], scopes, false)?
     let name = telling.localised(mut w, scalar_field(fields, "long_name") ?? b"", [], scopes, true)?
@@ -112,7 +112,7 @@ fn Telling.focus_tree(telling: Telling, mut w: Work, item: content.parser.Item, 
     telling.line(mut w, "EFFECT_LOAD_FOCUS_TREE", [("TREE_NAME", .Text(name))], scopes, true)?
 }
 fn Telling.named_threat(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let value: i64 = if field(children(item), "threat") is .Some(own) { telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)? } else { 0 }
+    let value: i64 = if field(children(item, []), "threat") is .Some(own) { telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)? } else { 0 }
     telling.line(mut w, if value < 1 { "EFFECT_REMOVE_THREAT" } else { "EFFECT_ADD_THREAT" }, [("THREAT", .Fixed5(if value < 1 { (0i64).wrapping_sub(value) } else { value }))], scopes, true)?
 }
 fn Telling.sound(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, scoped: bool) -> str fails { content.Refused } {
@@ -147,17 +147,12 @@ fn Telling.release_generals(telling: Telling, mut w: Work, item: content.parser.
     telling.localised(mut w, "EFFECT_RELEASE_GENERALS", [("COUNTRY_NAME_DEF", .Text(name))], scopes, false)?
 }
 fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let cost: i32 = if scalar_field(fields, "cost") is .Some(value) { integer(value) } else { 0 }
-    let focuses: Vec<[u8]> = []
+    let focuses: Vec<Vec<u8>> = []
     for at in 0..fields.len() {
         if !fields[at].keyword_is("focus") { continue }
-        if fields[at].value.scalar() is .Some(one) {
-            focuses.push(one)
-            continue
-        }
-        let inner = children(fields[at])
-        for place in 0..inner.len() { if inner[place].value.scalar() is .Some(one) { focuses.push(one) } }
+        if fields[at].value.scalar() is .Some(one) { focuses.push(one.to_vec()) } else { for own in children(fields[at], []) { if own.value.scalar() is .Some(one) { focuses.push(one.to_vec()) } } }
     }
     if focuses.is_empty() { return "" }
     let days = cost.unsigned_abs().to_i32()
@@ -183,7 +178,7 @@ fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, 
 @derive(Copy, Eq)
 enum FocusChange { Completed, Unlocked, Reset }
 fn Telling.focus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, change: FocusChange) -> str fails { content.Refused } {
-    let operand = match change { .Completed => scalar_or(item, "focus"), .Unlocked => item.value.scalar(), .Reset => scalar_field(children(item), "focus") }
+    let operand = match change { .Completed => scalar_or(item, "focus"), .Unlocked => item.value.scalar(), .Reset => scalar_field(children(item, []), "focus") }
     let id = utf8(content.parser.c_string(operand ?? b""), "national-focus ID is not UTF-8")?
     let all = w.need_bare(.Focuses, telling.lent.content.focuses)?
     let found = all.get_in(.National, id) catch { gap => fail refused("national focus $id: ${gap.text()}") }
@@ -191,7 +186,7 @@ fn Telling.focus(telling: Telling, mut w: Work, item: content.parser.Item, scope
     let country = telling.focus_country(mut w, scopes)?
     let name = telling.focus_name(mut w, id, definition.localisation, country)?
     let who = telling.country_name(mut w, country, false)?
-    if change == .Completed && field(children(item), "originator_name") is .Some(own) {
+    if change == .Completed && field(children(item, []), "originator_name") is .Some(own) {
         let .Some(key) = own.value.scalar() else { fail refused("originator_name bound localisation block requires core formatter") }
         let originator = telling.localised(mut w, key, [], scopes, true)?
         return telling.localised(mut w, "UNLOCK_COMPLETE_EFFECT_FOR", [("WHO", .Text(originator)), ("FOR", .Text(who)), ("FOCUS", .Text(name))], scopes, true)?
@@ -230,7 +225,7 @@ fn Telling.technology_sharing(telling: Telling, mut w: Work, item: content.parse
 fn Telling.sharing_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let country = country_in(scopes.this) ?? 0
     if country == 0 { return "" }
-    let fields = children(item)
+    let fields = children(item, [])
     let .Some(id) = scalar_field(fields, "id") else { return "" }
     let .Some(token) = telling.token_of(mut w, content.parser.c_string(id))? else { return "" }
     if token == telling.texts.given.words.fixed(.NullDefinition)? { return "" }
@@ -258,7 +253,7 @@ fn Telling.agency_upgrade(telling: Telling, mut w: Work, item: content.parser.It
     telling.line(mut w, "EFFECT_UPGRADE_INTELLIGENCE_AGENCY", [("UPGRADE", .Text(telling.texts.localised(upgrade.name)?))], scopes, true)?
 }
 fn Telling.operation_token(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let bad = "operation-token target is invalid"
     let .Some(target) = field(fields, "tag") else { fail refused(bad) }
     let .Some(country) = telling.scoped_country(mut w, target.value.scalar() ?? b"", scopes)? else { fail refused(bad) }

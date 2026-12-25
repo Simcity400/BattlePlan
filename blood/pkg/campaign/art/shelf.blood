@@ -144,7 +144,7 @@ pub fn Shelf.orders(mut shelf: Shelf) -> Vec<Want> {
             if shelf.refused is .Some(why) { shelf.withhold(handle, why); continue }
             if !shelf.can_load { continue }
         }
-        let at = shelf.entries.ensure_default(handle)
+        let at = shelf.entries.ensure_default(handle.clone())
         let is_new = !shelf.entries.values_view()[at].is_settled(size)
         if !is_new { continue }
         shelf.entries.with_value_mut(at) { mut entry => entry.awaited.push(size) }
@@ -191,7 +191,7 @@ pub fn Shelf.start_over(mut shelf: Shelf) {
 
 /// What a person should hear about missing pictures, once for each source.
 pub fn Shelf.trouble(shelf: Shelf) -> Option<str> {
-    if shelf.refused is .Some(why) { return .Some(why) }
+    if shelf.refused is .Some(why) { return .Some(why.clone()) }
     match shelf.counts.unloaded { 0 => .None, 1 => .Some(UNLOADED_ONE.clone()), many => .Some("$many $UNLOADED_MANY") }
 }
 /// How often pictures were missing, and how often another stood in, by the reason.
@@ -205,7 +205,7 @@ pub fn Shelf.held(shelf: Shelf) -> u64 {
 
 // Numbers and names
 
-priv fn Shelf.new_number(mut shelf: Shelf) -> u32 {
+fn Shelf.new_number(mut shelf: Shelf) -> u32 {
     if (try shelf.free.pop()) is .Ok(number) { return number }
     shelf.next += 1
     shelf.next - 1
@@ -227,13 +227,29 @@ priv fn Shelf.withhold(mut shelf: Shelf, handle: str, why: str) {
     }
     shelf.count_missing(why)
 }
-priv fn Shelf.was_awaited(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
+// One name's pictures: a closure can't hold another one, so these are functions.
+priv fn Entry.arrived(mut entry: Entry, size: [u32; 2]) { entry.awaited.retain { own => own != size } }
+priv fn Entry.try_again(mut entry: Entry, size: [u32; 2], count: u8) {
+    entry.tries.retain { own => own.0 != size }
+    entry.tries.push((size, count))
+}
+priv fn Entry.stand(mut entry: Entry, own: OnCard) {
+    entry.crowded.retain { size => size != own.size }
+    entry.tries.retain { tried => tried.0 != own.size }
+    entry.held.retain { held => held.scale == own.scale }
+    entry.held.push(own)
+}
+priv fn Entry.lose(mut entry: Entry, lost: Set<u32>) {
+    entry.held.retain { held => !lost.contains(held.id) }
+    entry.crowded.clear()
+}
+fn Shelf.was_awaited(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
     let .Some(at) = shelf.entries.index_of_opt(handle) else { return false }
     let is_awaited = shelf.entries.values_view()[at].awaited.contains(size)
-    if is_awaited { shelf.entries.with_value_mut(at) { mut entry => entry.awaited.retain { own => own != size } } }
+    if is_awaited { shelf.entries.with_value_mut(at) { mut entry => entry.arrived(size) } }
     is_awaited
 }
-priv fn Shelf.failed(mut shelf: Shelf, handle: str, size: [u32; 2], missing: Unavailable) {
+fn Shelf.failed(mut shelf: Shelf, handle: str, size: [u32; 2], missing: Unavailable) {
     if missing.retry && shelf.tries_again(handle, size) {
         shelf.revision += 1
         return
@@ -248,10 +264,7 @@ priv fn Shelf.tries_again(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool
     let count: u8 = 0
     for own in shelf.entries.values_view()[at].tries { if own.0 == size { count = own.1 } }
     if count == RETRIES { return false }
-    shelf.entries.with_value_mut(at) { mut entry =>
-        entry.tries.retain { own => own.0 != size }
-        entry.tries.push((size, count + 1))
-    }
+    shelf.entries.with_value_mut(at) { mut entry => entry.try_again(size, count + 1) }
     true
 }
 
@@ -269,7 +282,7 @@ priv fn placed(mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring,
     .None
 }
 priv fn Shelf.place(mut shelf: Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, handle: str, size: [u32; 2], image: Image) needs { wgpu.Gpu, std.Unsafe, sys.maths.C64 } fails { wgpu.CardFault } {
-    if image.fallback is .Some(note) { shelf.standing_in.insert(note, (shelf.standing_in.get_cloned(note) ?? 0) + 1) }
+    if image.fallback is .Some(note) { shelf.standing_in.insert(note.clone(), (shelf.standing_in.get_cloned(note) ?? 0) + 1) }
     let own = [image.pixels.width, image.pixels.height]
     let id = shelf.new_number()
     let fault = placed(mut store, card, mut ring, mut frame, id, own, image.pixels.pixels)?
@@ -301,16 +314,11 @@ priv fn Shelf.note_look(mut shelf: Shelf, id: u32, look: Option<draw.icons.ArtLo
     shelf.looks[id.to_u64()] = look
 }
 /// The picture is on the card. Those of the name that were made for another scale are not asked for any more.
-priv fn Shelf.settle(mut shelf: Shelf, handle: str, size: [u32; 2], id: u32) {
+fn Shelf.settle(mut shelf: Shelf, handle: str, size: [u32; 2], id: u32) {
     let (pass, scale) = (shelf.pass, shelf.scales)
     let at = shelf.entries.ensure_default(handle.clone())
     let stale: Vec<draw.marks.ArtId> = [draw.marks.ArtId { number: held.id } for held in shelf.entries.values_view()[at].held if held.scale < scale]
-    shelf.entries.with_value_mut(at) { mut entry =>
-        entry.crowded.retain { own => own != size }
-        entry.tries.retain { own => own.0 != size }
-        entry.held.retain { held => held.scale == scale }
-        entry.held.push(OnCard { size, id, pass, scale })
-    }
+    shelf.entries.with_value_mut(at) { mut entry => entry.stand(OnCard { size, id, pass, scale }) }
     shelf.retired.append_copy(stale)
     shelf.counts.loaded += 1
     shelf.revision += 1
@@ -326,10 +334,7 @@ priv fn Shelf.release(mut shelf: Shelf, mut store: draw.card.Store, ids: [draw.m
         if id.number.to_u64() < shelf.looks.len() { shelf.looks[id.number.to_u64()] = .None }
     }
     shelf.retired.retain { id => !lost.contains(id.number) }
-    shelf.entries.for_each_mut { _, mut entry =>
-        entry.held.retain { held => !lost.contains(held.id) }
-        entry.crowded.clear()
-    }
+    shelf.entries.for_each_mut { _, mut entry => entry.lose(lost) }
     shelf.entries.retain { _, entry => !entry.is_empty() }
     shelf.counts.released += gone.len()
     shelf.show_anew()
@@ -338,7 +343,7 @@ priv fn Shelf.release(mut shelf: Shelf, mut store: draw.card.Store, ids: [draw.m
 // Asking
 
 /// A look into one map. What is not there is noted for `orders`.
-priv fn Shelf.picture(shelf: Shelf, handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
+fn Shelf.picture(shelf: Shelf, handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
     let found: Option<view Entry> = shelf.entries.get_view(handle)
     let .Some(entry) = found else {
         shelf.want(handle, size)
@@ -355,7 +360,7 @@ priv fn Shelf.picture(shelf: Shelf, handle: str, size: [u32; 2]) -> Option<draw.
     if !entry.is_settled(size) { shelf.want(handle, size) }
     if best is .Some(own) { .Some(draw.marks.ArtId { number: own.id }) } else { shelf.in_place_of(handle) }
 }
-priv fn Shelf.chequered(shelf: Shelf) -> Option<draw.marks.ArtId> { if shelf.blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None } }
+fn Shelf.chequered(shelf: Shelf) -> Option<draw.marks.ArtId> { if shelf.blank is .Some(number) { .Some(draw.marks.ArtId { number }) } else { .None } }
 /// Where nothing can be loaded the page says so at once.
 priv fn Shelf.in_place_of(shelf: Shelf, handle: str) -> Option<draw.marks.ArtId> { if shelf.refused is .Some(_) && stored_name(handle) is .None { shelf.chequered() } else { .None } }
 priv fn Shelf.want(shelf: Shelf, handle: str, size: [u32; 2]) {

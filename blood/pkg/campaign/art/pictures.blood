@@ -146,8 +146,7 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
     for need in asked { if !pictures.kept.contains(need.key) && seen.insert(need.key.clone()) { fresh.push(need.clone()) } }
     if fresh.is_empty() { return }
     pictures.known.prepare(files, mut own, shaders, artwork, fresh, stop)
-    let art: Result<content.layers.Layers, content.Refused> = try files.art_layers()
-    let mounted: Result<content.layers.Layers, str> = match art { .Ok(layers) => .Ok(layers.stopped_by(stop)), .Err(refused) => .Err("$NO_ART${refused.why}") }
+    let mounted: Result<content.layers.Layers, content.Refused> = try files.art_layers()
     let known: view Known = pictures.known
     let read = std.tasks.par_map_dynamic(fresh, 1) { need =>
         let from = sys.process.Native.thread_cycles()
@@ -165,10 +164,10 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
             }
         }
     }
-    if !draws.is_empty() && mounted is .Ok(layers) {
+    if !draws.is_empty() && mounted is .Ok(art) {
         let first = draws[0].0
         let from = sys.process.Native.thread_cycles()
-        known.paint(layers, own, shaders, artwork, fresh, move draws, mut images, stop)
+        known.paint(art.stopped_by(stop), own, shaders, artwork, fresh, move draws, mut images, stop)
         // The first of them bears what drawing all of them took.
         cycles[first] += sys.process.Native.thread_cycles().saturating_sub(from)
     }
@@ -250,9 +249,10 @@ priv fn decode_of(files: campaign.content.Files) -> Result<content.image.Decode,
 priv fn never(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone() }) }
 priv fn later(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone(), retry: true }) }
 
-priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, str>, own: campaign.content.Content, need: Need, stop: content.layers.Stop) -> Got needs { campaign.content.Reading } {
+priv fn Known.read(known: Known, mounted: Result<content.layers.Layers, content.Refused>, own: campaign.content.Content, need: Need, stop: content.layers.Stop) -> Got needs { campaign.content.Reading } {
     if need.what is .EquipmentUnresolved(why) { return .Done(never(why)) }
-    let layers = match mounted { .Ok(held) => held, .Err(why) => return .Done(never(why)) }
+    let art = match mounted { .Ok(held) => held, .Err(refused) => return .Done(never("$NO_ART${refused.why}")) }
+    let layers = art.stopped_by(stop)
     if stop.requested() { return .Done(later(NOT_READ)) }
     let got: Got = match need.what {
         .Flag(candidates) => match known.cells {

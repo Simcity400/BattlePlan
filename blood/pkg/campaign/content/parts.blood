@@ -162,6 +162,9 @@ enum Piece {
     Windows(Box<std.BTreeMap<str, Result<content.gui.native.Guis, str>>>)
     StaticModifiers(Box<std.BTreeMap<(str, str), Result<i64, str>>>)
 }
+/// What a result or a field holds, lent.
+fn lent_ok<T, E>(own: Result<T, E>) -> Option<view T> from { own } { if own is .Ok(value) { .Some(value) } else { .None } }
+fn lent_some<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
 /// Why the piece does not hold what somebody looks for in it.
 fn Piece.refusal(piece: Piece) -> content.Refused { if piece is .Refused(why) { content.Refused { why: why.clone() } } else { content.Refused { why: NOT_YET.clone() } } }
 
@@ -203,7 +206,7 @@ fn Parts.take(mut parts: Parts, move news: Parts) {
     for one in move held { parts.put(move one) }
 }
 /// Looks into a part. One that is not there is a piece without anything.
-fn Parts.look<R>(parts: Parts, part: facts.kit.ContentPart, f: (Piece) -> R) -> R {
+fn Parts.look<R: ?Discard>(parts: Parts, part: facts.kit.ContentPart, f: (Piece) -> R) -> R {
     match parts.place(part) {
         .Some(at) => parts.held[at].piece.with { piece => f(piece) }
         .None => {

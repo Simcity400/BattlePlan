@@ -176,7 +176,7 @@ priv fn changes_table(on: views.shared.Ground, mut work: views.shared.Work) -> w
         if held is .Absent { gap, reason } { line.put(nation, widget.table.Who { name: .Absent { gap, reason: reason.clone() } }) } else {
             let slot = answer.figures[facts.players.CHANGE_SLOT].units[row].to_u32()
             if !known.contains((slot, hour)) {
-                let who = views.shared.who_then(on.tenures, slot, hour)
+                let who = views.shared.who_held(on, slot, hour)
                 known.insert((slot, hour), widget.table.Who { name: who.name.clone(), art: who.art.clone() })
             }
             line.put(nation, known.get_cloned((slot, hour)) ?? widget.table.Who { name: value.not_recorded(not_stored()) })

@@ -19,9 +19,9 @@ fn Told.find(mut all: Told, revision: u64, key: str, hour: i32) -> Option<Stood>
         all = Told.nothing(revision)
         return .None
     }
-    if all.newer.get_view(key) is .Some(answers) { for one in answers { if one.held.holds(hour) { return .Some(one.clone()) } } }
+    if all.newer.get_view(key) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { return .Some(one.clone()) } } }
     let found: Option<Stood> = .None
-    if all.older.get_view(key) is .Some(answers) { for one in answers { if one.held.holds(hour) { found = .Some(one.clone()) } } }
+    if all.older.get_view(key) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { found = .Some(one.clone()) } } }
     if found is .Some(stood) { all.keep(key, stood.held, stood.answer) }
     found
 }
@@ -104,16 +104,16 @@ fn Content.tell(own: Content, telling: Telling, place: Place, hour: i32, asked: 
 /// The same, and for how long.
 fn Content.tell_for(own: Content, telling: Telling, place: Place, hour: i32, asked: Asked, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let is_icon = asked is .FocusIcon { .. }
-    if !is_icon && unscripted(key, text) is .Some(plain) { return Stood { answer: plain, held: .EVER } }
+    if !is_icon && unscripted(key, text) is .Some(plain) { return Stood { answer: plain, held: record.hour.Held.EVER } }
     // Whatever keeps it from being asked at all is told with the key, that of a picture too, as in the Rust app.
-    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: .NEVER } }
+    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: record.hour.Held.NEVER } }
     let revision = place.on.container.revision().number
     let name = asked.key(at, floor, key, text)
     if telling.kept.with({ mut kept => kept.told.find(revision, name, hour) }) is .Some(stood) { return stood }
     let choices: Result<content.script.scripted_keys.ScriptedKey, content.Refused> = if asked is .FocusIcon { is_continuous, .. } { try own.focus_choices(key, is_continuous) } else { .Ok(content.script.scripted_keys.ScriptedKey { cases: [] }) }
     let told: Result<Stood, content.Refused> = try own.with_means({ means => match choices {
         .Ok(icons) => .Ok(telling.answer(own, means, place, at, floor, asked, key, text, icons))
-        .Err(refused) => .Ok(Stood { answer: .Err(refused.why.clone()), held: .NEVER })
+        .Err(refused) => .Ok(Stood { answer: .Err(refused.why.clone()), held: record.hour.Held.NEVER })
     } })
     match move told {
         .Ok(stood) => {
@@ -121,11 +121,12 @@ fn Content.tell_for(own: Content, telling: Telling, place: Place, hour: i32, ask
             stood
         }
         // Content that can't be had can't be had at any other hour either, unless it is still being read.
-        .Err(refused) => Stood { held: if refused.why == NOT_YET { .NEVER } else { .EVER }, answer: .Err("localisation $key: ${refused.why}") }
+        .Err(refused) => Stood { held: if refused.why == NOT_YET { record.hour.Held.NEVER } else { record.hour.Held.EVER }, answer: .Err("localisation $key: ${refused.why}") }
     }
 }
 
-/// What the game would show at the hour, and how long nothing changes that it looked at.
+/// What the game would show at the hour. It counts for this hour alone until the names of an hour (S2) and the triggers (S1) say which tables
+/// they looked at: right, but told anew for each hour.
 priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Place, at: record.file.RunHour, floor: i32, asked: Asked, key: str, text: str, choices: content.script.scripted_keys.ScriptedKey) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
     telling.kept.with { mut kept =>
@@ -134,16 +135,16 @@ priv fn Telling.answer(telling: Telling, own: Content, means: Means, place: Plac
         if !missing.is_empty() { own.asked.with { mut lacked => for file in missing { if !lacked.scripts.contains(file) { lacked.scripts.push(file.clone()) } } } }
         let given = script.triggers.Given { world: kept.worlds[standing].world, facts: means.scripts.facts, words: means.words, battle: .None, code, texts: .Some(means.texts), no_texts: .None }
         let told = script.texts.Texts { given, content: means.scripts.texts, names: kept.worlds[standing].names, key_names: means.key_names, localisation: means.texts, country: 0, viewer: .None }
-        kept.expander.notes.begin_looks()
         let answer: Result<str, str> = match (try shown_as(told, mut kept.expander, asked, key, text, choices)) { .Ok(shown) => .Ok(shown.clone()), .Err(refused) => .Err(refused.why.clone()) }
-        Stood { answer, held: if missing.is_empty() { kept.worlds[standing].world.holds_for(kept.expander.notes) } else { record.hour.Held.NEVER } }
+        Stood { answer, held: if missing.is_empty() { record.hour.Held.at(at.hour) } else { record.hour.Held.NEVER } }
     }
 }
 
 /// Brings one of the worlds to the hour and says which. The one that is nearest goes on, so that only what changed is read. `missing`: the
 /// scripts in which characters were made while the game ran and that nobody read yet.
 priv fn KeptTelling.bring(mut kept: KeptTelling, worlds: u64, place: Place, at: record.file.RunHour, floor: i32, means: Means, mut missing: Vec<Vec<u8>>) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
-    let found = kept.worlds.find_index({ one => one.at.run == at.run && one.at.hour == at.hour })
+    let found: Option<u64> = .None
+    for one in 0..kept.worlds.len() { if kept.worlds[one].at == at { found = .Some(one) } }
     if found is .Some(there) {
         missing = kept.worlds[there].world.learn(means.roles)
         return there
@@ -159,13 +160,13 @@ priv fn KeptTelling.bring(mut kept: KeptTelling, worlds: u64, place: Place, at: 
             let Standing { world, names, .. } = move old
             let world = script.triggers.World.after(move world, place.on, place.kept, at, floor)
             missing = world.learn(means.roles)
-            let names = script.texts.Names.after(move names, means.key_names, means.scripts.texts, world)
+            let names = script.texts.Names.after(move names, means.words, means.key_names, means.scripts.texts, world)
             Standing { at, world, names }
         }
         .None => {
             let world = script.triggers.World.read(place.on, place.kept, at, floor)
             missing = world.learn(means.roles)
-            let names = script.texts.Names.read(means.key_names, means.scripts.texts, world)
+            let names = script.texts.Names.read(means.words, means.key_names, means.scripts.texts, world)
             Standing { at, world, names }
         }
     }

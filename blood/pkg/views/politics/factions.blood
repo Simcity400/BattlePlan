@@ -18,7 +18,7 @@ fn faction_flag(spans: [facts.kit.Span], on: views.shared.Ground, faction: u64, 
         if leader is .Some(_) { return .None }
         leader = .Some(span.key)
     }
-    if leader is .Some(slot) { views.shared.who_then(on.tenures, slot.to_u32(), hour).art } else { .None }
+    if leader is .Some(slot) { views.shared.who_held(on, slot.to_u32(), hour).art } else { .None }
 }
 
 /// The names of factions over time: the row of a name, and the hour since which the faction had it.
@@ -46,6 +46,7 @@ priv fn faction_named(on: views.shared.Ground, factions: [u64], mut work: views.
 
 /// When the country founded, joined or left a faction. A stretch that goes on where another one of the same faction ended is neither.
 fn put_faction_marks(country: MarkedCountry, on: views.shared.Ground, mut work: views.shared.Work, mut marks: views.shared.Markers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let spans: Vec<facts.kit.Span> = []
     match history_or_why(work, 1) {
         .Err(why) => { marks.gaps.push(blind_from(country.first, why)); return }

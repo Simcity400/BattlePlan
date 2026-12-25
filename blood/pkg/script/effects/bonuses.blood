@@ -34,7 +34,7 @@ fn Telling.unit_bonuses(telling: Telling, mut w: Work, items: [content.parser.It
     for category in [false, true] {
         for entry in entries {
             if entry.category != category { continue }
-            match (try telling.unit_bonus(mut w, entry.name, children(items[entry.at]), category, all, scopes)) {
+            match (try telling.unit_bonus(mut w, entry.name, children(items[entry.at], []), category, all, scopes)) {
                 .Ok(body) => {
                     newline(mut text)
                     text.push(body)
@@ -80,7 +80,7 @@ priv fn adjuster_of(key: str, items: [content.parser.Item]) -> content.names.uni
     let own = content.names.unit_leader.Adjuster { key: key.clone(), attack: 0, defence: 0, movement: 0 }
     for block in items {
         if !block.keyword_is(key) { continue }
-        for item in children(block) {
+        for item in children(block, []) {
             let .Some(value) = content.script.modifiers.read_fixed5(item) else { continue }
             if item.keyword_is("movement") { own.movement = value } else if item.keyword_is("attack") { own.attack = value } else if item.keyword_is("defence") { own.defence = value }
         }
@@ -152,7 +152,7 @@ priv fn Telling.bonus_multipliers(telling: Telling, mut w: Work, items: [content
         let category: Option<str> = .None
         let (percentage, add): (bool, bool) = (false, false)
         let values: Vec<(u64, i64)> = []
-        for item in children(block) {
+        for item in children(block, []) {
             if item.keyword_is("category") {
                 let found = units.category_name(content.parser.Token.c_str(item.value.scalar() ?? b""))?
                 if found is .Some(_) { category = found }
@@ -165,8 +165,9 @@ priv fn Telling.bonus_multipliers(telling: Telling, mut w: Work, items: [content
             }
         }
         let .Some(own) = category else { fail refused("battalion_mult has no resolved sub-unit category") }
-        if previous != .Some(own) {
-            let name = telling.own_name(mut w, own, scopes)?
+        let is_same = previous is .Some(before) && before == own
+        if !is_same {
+            let name = telling.own_name(mut w, own.clone(), scopes)?
             text.push(telling.localised(mut w, "SUBUNIT_BONUS_CATEGORY_ADD", [("CATEGORY", .Text(name))], scopes, false)?)
             newline(mut text)
             previous = .Some(own.clone())
@@ -186,7 +187,7 @@ priv fn Telling.bonus_multipliers(telling: Telling, mut w: Work, items: [content
 /// What an effect adds to equipment: its blocks `bonus`, an entry for each kind.
 fn Telling.equipment_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let entries: Vec<str> = []
-    for bonus in children(item) { if bonus.keyword_is("bonus") { telling.add_equipment_bonuses(mut w, mut entries, children(bonus), scopes)? } }
+    for bonus in children(item, []) { if bonus.keyword_is("bonus") { telling.add_equipment_bonuses(mut w, mut entries, children(bonus, []), scopes)? } }
     std.text.join(entries, "\n")
 }
 /// The same for the kinds alone.
@@ -200,7 +201,7 @@ priv fn Telling.add_equipment_bonuses(telling: Telling, mut w: Work, mut entries
     for kind in kinds {
         let name = telling.localised(mut w, content.parser.c_string(key_bytes(kind)), [], scopes, false)?
         let stats: Vec<(u64, i64)> = []
-        for stat in children(kind) {
+        for stat in children(kind, []) {
             if stat.keyword_is("instant") { continue }
             let .Some(key) = stat.keyword() else { continue }
             let .Some(at) = content.script.equipment_stats.stat_index(words, content.parser.lower(key))? else { continue }

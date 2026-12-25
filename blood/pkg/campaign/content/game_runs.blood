@@ -16,7 +16,8 @@ struct Tones { open: Vec<Option<u32>> }
 fn Tones.none() -> Tones { Tones { open: [] } }
 /// `!` ends the last colour. With none open but the usual one it is one more of the usual.
 fn Tones.apply(mut tones: Tones, code: u32) {
-    if code == '!'.to_u32() && tones.open.len() > 1 { let _ = tones.open.pop() } else { tones.open.push(if code == '!'.to_u32() { .None } else { .Some(code) }) }
+    let closes: u32 = '!'
+    if code == closes && tones.open.len() > 1 { let _ = try tones.open.pop() } else { tones.open.push(if code == closes { .None } else { .Some(code) }) }
 }
 fn Tones.current(tones: Tones) -> Option<str> {
     if tones.open.is_empty() { return .None }

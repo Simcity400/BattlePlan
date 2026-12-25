@@ -16,7 +16,7 @@ pub fn Campaign.about(campaign: Campaign, told: ToldByContent) -> settings.campa
     let path = settings.paths.Path.of(campaign.recording.container.path)
     settings.campaigns.Recording {
         id: settings.campaigns.RecordingId { text: campaign.campaign_id() }, origin: campaign.origin(), revision: revision_name(campaign.recording.container.revision())
-        name: path.name() ?? campaign.recording.container.path.clone(), path, branches: campaign.branches(), notices: campaign.notices(told), map_levels: told.levels.clone()
+        name: if path.name() is .Some(own) { own.to_owned() } else { campaign.recording.container.path.clone() }, path, branches: campaign.branches(), notices: campaign.notices(told), map_levels: told.levels.clone()
     }
 }
 /// The number of the campaign as its recorder wrote it, two letters for each byte.

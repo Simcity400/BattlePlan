@@ -469,9 +469,10 @@ pub fn Catalogue.overriding(catalogue: Catalogue, document: PagesDocument, key: 
     for page in document.pages { for layout in page.layouts { catalogue.overriding_in(layout.placements, page.id, layout.id, key, mut out) } }
     out
 }
-fn Catalogue.without_overrides(catalogue: Catalogue, placement: Placement, key: settings.widgets.Key) -> Placement {
-    let next = placement.clone()
-    if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { if option.follows() == .Some(key) { let _ = next.options.remove(option.name) } } }
-    next.table = settings.widgets.without_table(key, placement.table)
-    next
+/// The same widgets without a mind of their own about a default.
+fn Catalogue.drop_overrides(catalogue: Catalogue, mut placements: Vec<Placement>, key: settings.widgets.Key) {
+    for placement in mut placements {
+        if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { if option.follows() == .Some(key) { let _ = placement.options.remove(option.name) } } }
+        settings.widgets.drop_from_table(key, mut placement.table)
+    }
 }

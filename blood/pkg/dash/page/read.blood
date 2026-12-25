@@ -30,7 +30,7 @@ pub struct Track {
     pub player: Option<u32> = .None
     pub is_choosing: bool = false
     pub countries: Option<view dash.countries.Countries> = .None
-    pub groups: [dash.groups.Known] = []
+    pub groups: [dash.groups.Known]
     pub colours: Option<view std.BTreeMap<str, [u8; 3]>> = .None
 }
 
@@ -236,53 +236,63 @@ priv fn read_leaf(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>
 /// Works out for each widget of the campaign whose countries it shows, its options, and what stands in its place because of them.
 priv fn present(mut tiles: Vec<Tile>, mut field: Field, track: Track, hour: i32) {
     let held = record.hour.Held.EVER
-    for tile in mut tiles {
-        if tile.role != .Some(track.role) { continue }
-        let p: view settings.pages.Placement = tile.drawn
-        let own_hour = dash.groups.shown_hour(p.time, hour, track.extent)
-        let followed = track.follow.at(track.player, track.countries, own_hour)
-        let known: Option<u64> = .None
-        if dash.groups.wanted(track.catalogue, p, hour, track.extent) is .Some(own) { known = track.groups.find_index({ told => told.answers(own) }) }
-        if p.time is .Follow {
-            if track.countries is .Some(countries) { held = held.and(countries.held(own_hour)) }
-            if known is .Some(i) { held = held.and(track.groups[i].held) }
-        }
-        let bound: Option<settings.pages.BoundCountry> = if track.catalogue.resolve_country(p, followed.header.lent(), followed.player) is .Some(own) { .Some(own.bound.clone()) } else { .None }
-        let country = if known is .Some(i) { country_chip(track.kinds, track.catalogue, p, bound, .Some(track.groups[i]), { tag => named_at(track.countries, tag, own_hour) }) } else { country_chip(track.kinds, track.catalogue, p, bound, .None, { tag => named_at(track.countries, tag, own_hour) }) }
-        if tile.country != country { tile.country = country; tile.is_head_due = true }
-        if tile.campaign != track.name { tile.campaign = track.name.clone(); tile.is_head_due = true }
-        tile.absent = .None
-        tile.header_key = .None
-        tile.wants_options = false
-        tile.is_asking = false
-        if tile.lone is .Some(_) { continue }
-        let given = track.catalogue.effective_options(p, followed.header.lent(), followed.player)
-        let resolved = if known is .Some(i) { dash.groups.resolve(track.catalogue, p, given.clone(), .Some(track.groups[i])) } else { dash.groups.resolve(track.catalogue, p, given.clone(), .None) }
-        match move resolved {
-            .Options(options) => given = options
-            .Waiting => tile.absent = .Some(.Loading { label: .Reading, label_shown: false })
-            .Without(why) => tile.absent = .Some(.Unavailable { message: why })
-        }
-        if track.is_choosing && track.catalogue.know(p).follows_header() && tile.absent is .None { tile.absent = .Some(.Loading { label: .Reading, label_shown: false }) }
-        let .Some(at) = tile.view else { continue }
-        let chosen = try options_for(track.kinds, at, p, options_in_time(given, p.time, track.extent.last))
-        match move chosen {
-            .Err(why) => {
-                // What is still being looked up comes first.
-                if tile.absent is .None { tile.absent = .Some(.Unavailable { message: why.detail.clone() }) }
-                tile.options = .None
-            }
-            .Ok(options) => tile.choose(move options, track)
-        }
-        tile.settle(track.kinds)
-    }
+    for tile in mut tiles { if tile.role == .Some(track.role) { held = held.and(tile.present(track, hour)) } }
     field.said_for = held
     field.seen = .Some(SeenTrack { extent: track.extent, name: track.name.clone(), follow: track.follow.to_owned(), player: track.player, is_choosing: track.is_choosing, has_countries: track.countries is .Some(_), groups: track.groups.to_vec(), colours: if track.colours is .Some(own) { .Some(own.to_owned()) } else { .None } })
     field.is_due = false
 }
+/// Which of the groups the campaign has told answers this.
+priv fn place_among(groups: [dash.groups.Known], wanted: Option<dash.groups.Wanted>) -> Option<u64> { if wanted is .Some(own) { groups.find_index({ told => told.answers(own) }) } else { .None } }
+/// The country in its head. `known`: the place of its group.
+priv fn chip_of(track: Track, p: settings.pages.Placement, bound: Option<settings.pages.BoundCountry>, known: Option<u64>, hour: i32) -> Option<widget.core.CountryChip> {
+    let countries = track.countries
+    let group: Option<view dash.groups.Known> = if known is .Some(i) { .Some(track.groups[i]) } else { .None }
+    country_chip(track.kinds, track.catalogue, p, bound, group, { tag => named_at(countries, tag, hour) })
+}
+/// The same for one of them. For how long it stands.
+priv fn Tile.present(mut tile: Tile, track: Track, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    let p: view settings.pages.Placement = tile.drawn
+    let own_hour = dash.groups.shown_hour(p.time, hour, track.extent)
+    let followed = track.follow.at(track.player, track.countries, own_hour)
+    let known = place_among(track.groups, dash.groups.wanted(track.catalogue, p, hour, track.extent))
+    if p.time is .Follow {
+        if track.countries is .Some(countries) { held = held.and(countries.held(own_hour)) }
+        if known is .Some(i) { held = held.and(track.groups[i].held) }
+    }
+    let bound: Option<settings.pages.BoundCountry> = if track.catalogue.resolve_country(p, followed.header.lent(), followed.player) is .Some(own) { .Some(own.bound.clone()) } else { .None }
+    let country = chip_of(track, p, bound, known, own_hour)
+    if tile.country != country { tile.country = country; tile.is_head_due = true }
+    if tile.campaign != track.name { tile.campaign = track.name.clone(); tile.is_head_due = true }
+    tile.absent = .None
+    tile.header_key = .None
+    tile.wants_options = false
+    tile.is_asking = false
+    if tile.lone is .Some(_) { return held }
+    let given = track.catalogue.effective_options(p, followed.header.lent(), followed.player)
+    let resolved = if known is .Some(i) { dash.groups.resolve(track.catalogue, p, given.clone(), .Some(track.groups[i])) } else { dash.groups.resolve(track.catalogue, p, given.clone(), .None) }
+    match move resolved {
+        .Options(options) => given = options
+        .Waiting => tile.absent = .Some(.Loading { label: .Reading, label_shown: false })
+        .Without(why) => tile.absent = .Some(.Unavailable { message: why })
+    }
+    if track.is_choosing && track.catalogue.know(p).follows_header() && tile.absent is .None { tile.absent = .Some(.Loading { label: .Reading, label_shown: false }) }
+    let .Some(at) = tile.view else { return held }
+    let chosen = try options_for(track.kinds, at, p, options_in_time(given, p.time, track.extent.last))
+    match move chosen {
+        .Err(why) => {
+            // What is still being looked up comes first.
+            if tile.absent is .None { tile.absent = .Some(.Unavailable { message: why.detail.clone() }) }
+            tile.options = .None
+        }
+        .Ok(options) => tile.choose(move options, track)
+    }
+    tile.settle(track.kinds)
+    held
+}
 /// Takes over its options. Equal ones ask and make nothing anew. With others it is another widget, as in the Rust app: its steps, its zoom and
 /// how it was scrolled and sorted go with what it was about, unless only something was hidden in it.
-priv fn Tile.choose(mut tile: Tile, move options: views.shared.Options, track: Track) {
+fn Tile.choose(mut tile: Tile, move options: views.shared.Options, track: Track) {
     let own = options
     own.look.country_colours = if track.colours is .Some(held) { .Some(held.to_owned()) } else { .None }
     let subject = own.with_row(views.shared.HIDDEN, "").stamp()

@@ -99,6 +99,50 @@ priv fn pan(mut app: settings.app.App, at: u64) -> u64 {
     did(mut app, .Map(.Page, .Changed(changed)))
 }
 
+priv fn listed_path(at: u64) -> settings.paths.Path { settings.paths.Path.of("C:/Users/x/Documents/BattlePlan/Recordings/Folder ${at % 9}/Campaign $at.battleplan") }
+priv fn listed_id(at: u64) -> settings.campaigns.RecordingId { settings.campaigns.RecordingId { text: "${std.text.fmt_hex_u64((at * 2654435761) & 0xffffffff, 8)}-a1de-4239-976c-b1ea62fd4460" } }
+priv fn list(size: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let (count, opened): (u64, u64) = if size == "small" { (10, 1) } else if size == "large" { (1000, 3) } else { (100, 3) }
+    let paths: Vec<settings.paths.Path> = [listed_path(at) for at in 0..count]
+    let names: Vec<str> = ["Campaign Of The Year $at" for at in 0..count]
+    let open: Vec<settings.library.OpenEntry> = []
+    for at in 0..opened { open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, names[at * 20], .Some(paths[at * 20]))) }
+    for row in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
+        measure_alone(row.0, 10) { =>
+            let listed: Vec<settings.library.Candidate> = Vec.with_capacity(count)
+            for at in 0..count { listed.push(settings.library.Candidate.of(names[at], paths[at])) }
+            settings.library.find(row.1, open, listed, true).library.len()
+        }
+    }
+    let search = settings.library.Search.new()
+    let listed: Vec<settings.library.Candidate> = []
+    for at in 0..count { listed.push(settings.library.Candidate.of(names[at], paths[at])) }
+    search.look("year 39", 7, open, listed, true)
+    measure_alone("list: the next frame, nothing changed", 10, { => if search.holds("year 39", 7) { search.found().library.len() } else { 0 } })
+    let notes = settings.campaigns.CampaignNotes.new()
+    for at in 0..count {
+        if at % 3 != 0 { continue }
+        for path in [at, (at + 1) % count] { notes = notes.edited(.Pin(listed_id(at), paths[path].clone(), true)) }
+    }
+    let text = settings.machine.written(notes)
+    measure_alone("open: read the campaign notes", 10, { => reads<settings.campaigns.CampaignNotes>(text) })
+    measure_alone("save: write the campaign notes", 10, { => settings.machine.written(notes).len() })
+    let nothing = settings.machine.written(settings.campaigns.CampaignNotes.new())
+    measure_alone("open: read campaign notes without a word", 100, { => reads<settings.campaigns.CampaignNotes>(nothing) })
+}
+priv const METRICS: settings.pages.GridMetrics = settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }
+priv fn bar(app: settings.app.App) -> u64 {
+    let sum: u64 = 0
+    for action in [settings.keys.Action.Search, .Play, .FullScreen] { sum += one(app.keymap().first(action).is_some()) }
+    if app.read_by(.Shown) is .Some(read) && read.1 is .Some(hour) { sum += hour.to_u64() }
+    sum + app.playback().speed().label().len() + app.speed_surface().speed_name().len()
+}
+priv fn laid(app: settings.app.App) -> u64 {
+    let .Some(held) = app.export().configuring() else { return 0 }
+    let catalogue = app.pages().catalogue()
+    held.job.framed.board.laid(held.job.frame(), settings.export.Sheet { grid: METRICS, band: 60.0f32 }, { placement => catalogue.least_rows(placement.view) }).widgets.len()
+}
+
 fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     let catalogue = read_catalogue(folder)?
     let text = std.sys.Fs.read_text("$folder/cost-$size.txt") catch { _ => fail Failed { message: "cost-$size.txt can't be read" } }
@@ -146,7 +190,18 @@ fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     measure("ask: titles of all widgets", 50, mut app, { mut own, _ => titles_of(own) })
     measure("ask: what all widgets lack or follow", 20, mut app, { mut own, _ => states_of(own) })
     measure("ask: which options follow a default", 5, mut app, { mut own, _ => followed_options(own) })
+    measure("ask: the bar", 100, mut app, { mut own, _ => bar(own) })
+    measure("ask: which recordings are pinned", 10, mut app, { mut own, _ =>
+        let count: u64 = 0
+        for is_pinned in own.pinned() { count += one(is_pinned) }
+        count
+    })
+    measure("ask: a page in a narrow window", 20, mut app, { mut own, _ =>
+        let room = settings.pages.Room.new(700.0f32, METRICS)
+        if own.pages().fitted(room) is .Some(fitted) { fitted.len() } else { own.pages().placements().len() }
+    })
     measure("ask: snapshot", 10, mut app, { mut own, _ => own.snapshot().pages.len() })
+    measure("step: pin a recording", 10, mut app, { mut own, at => did(mut own, .Note(.Pin(listed_id(7), listed_path(7), at % 2 == 0))) })
     let page = app.pages().shown().to_owned()
     let second = app.pages().document().pages[1].id.clone()
     measure("step: show another page", 10, mut app, { mut own, at => did(mut own, .Pages(.Show(if at % 2 == 0 { second.clone() } else { page.clone() }))) })
@@ -158,14 +213,25 @@ fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let _ = did(mut app, .ExportOf(.Page(page)))
     measure("step: seek in the export dialog", 20, mut app, { mut own, at => did(mut own, .Export(.Seek(100 + (at % 9000).to_i32()))) })
     measure("step: move the crop in the export dialog", 20, mut app, { mut own, at => move_crop(mut own, at) })
+    measure("ask: where the widgets of an exported page lie", 20, mut app, { mut own, _ => laid(own) })
     let _ = did(mut app, .Export(.Dismiss))
     let _ = did(mut app, .Pages(.Edit))
     let id = app.pages().placements()[0].id
     measure("step: drag a widget over its page", 10, mut app, { mut own, at => did(mut own, .Pages(.Move(id, settings.pages.Share.ZERO, (at % 5 * 12).to_u16()))) })
     let _ = did(mut app, .Pages(.Discard))
     let _ = did(mut app, .Pages(.Confirm))
+    measure("step: edit a page, move a widget, save", 5, mut app, { mut own, at =>
+        let (begun, moved) = (did(mut own, .Pages(.Edit)), did(mut own, .Pages(.Move(id, settings.pages.Share.ZERO, (at % 5 * 12).to_u16()))))
+        begun + moved + did(mut own, .Pages(.Save(.Update)))
+    })
+    let table = settings.widgets.TableChoices { rank: .Some(true), ..settings.widgets.TableChoices.new() }
+    measure("step: a widget's own choice, and back for all", 5, mut app, { mut own, _ =>
+        let chosen = did(mut own, .Frames(.Set(id, .Table(table.clone()))))
+        chosen + 2 * did(mut own, .Pages(.ResetOverrides(.RankChanges)))
+    })
     let _ = did(mut app, .Go(.Map))
     let _ = did(mut app, .Map(.Page, .Created(settings.map.Answer { token: settings.machine.Token { number: 1 } })))
     measure("step: the map is panned", 50, mut app, { mut own, at => pan(mut own, at) })
     std.sys.Stdio.eprintln("map\t0\t0\t${app.map().kind().len()}")
+    list(size)
 }
