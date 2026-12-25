@@ -2076,11 +2076,8 @@ class ElfImage:
         off = self.vaddr_to_offset(start)
         code = self.raw[off:off + (end - start)]
         plain = bytearray(code)
-        at = 0
-        while at < len(code):
-            insn = next(self.md.disasm(code[at:at + 15], start + at, 1), None)
-            if insn is None:
-                break
+        for insn in self.md.disasm(code, start):
+            at = insn.address - start
             for op in insn.operands:
                 if op.type == x86.X86_OP_MEM and op.mem.base == x86.X86_REG_RIP:
                     for j in range(insn.disp_offset, min(insn.disp_offset + 4, len(plain) - at)):
@@ -2091,7 +2088,6 @@ class ElfImage:
                 if target < start or target >= end:
                     for j in range(insn.imm_offset, min(insn.imm_offset + 4, len(plain) - at)):
                         plain[at + j] = 0
-            at += insn.size
         value = struct.unpack_from("<Q", hashlib.sha256(plain).digest(), 0)[0]
         self._hashes[key] = value
         return value
@@ -2341,8 +2337,11 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
     lea_refs = elf.referencing_leas(targets)
 
     slot_owners = collections.defaultdict(set)
+    all_dtors = set()
     for vt, _, cls, _ in tables:
-        for ptr in elf.slots_of(vt):
+        slots = elf.slots_of(vt)
+        all_dtors.update(slots[:2])
+        for ptr in slots:
             slot_owners[ptr].add(cls)
 
     cand_funcs = set()
@@ -2378,7 +2377,7 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
             end = elf.func_ends[start]
             return len_hash_counts[(end - start, elf.code_hash(start, end))] == 1
 
-        tier1_this, tier1_obj, tier2 = [], [], []
+        tier1_this, tier1_obj, tier2, tier_dtor = [], [], [], []
         for start in lea_set:
             if start in dtors or not is_usable(start):
                 continue
@@ -2387,6 +2386,10 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
             if not info["stores"]:
                 continue
             item = (end - start, elf.to_initial(start), start, info)
+            if start in all_dtors:
+                if info["fields"]:
+                    tier_dtor.append(item)
+                continue
             if info["fields"]:
                 if any(s[3] for s in info["stores"]):
                     tier1_this.append(item)
@@ -2404,13 +2407,17 @@ def propose_native_witnesses(elf, veto_entries, class_overrides=None):
         if chosen is None and tier2:
             chosen = pick(tier2)
             tier = "derived_constructor"
+        if chosen is None and tier_dtor:
+            chosen = pick(tier_dtor)
+            tier = "destructor"
 
         if chosen is not None:
             length, initial, _, info = chosen
-            store_off = info["stores"][0][4]
+            store = next((s for s in info["stores"] if s[3]), info["stores"][0])
+            store_off = store[4]
             sign = "-" if store_off < 0 else "+"
-            holder = "this" if info["stores"][0][3] else elf.md.reg_name(info["stores"][0][1])
-            kind_word = "constructor" if tier == "constructor" else "derived constructor"
+            holder = "this" if store[3] else elf.md.reg_name(store[1])
+            kind_word = {"constructor": "constructor", "derived_constructor": "derived constructor", "destructor": "destructor"}[tier]
             evidence = f"file, {kind_word} ({length} B) stores {cname} vtable {vt:#x} at [{holder}{sign}{abs(store_off):#x}], {format_field_evidence(info['fields'])}"
             proposed.append({
                 "key": entry["key"], "key_name": entry["key_name"], "cname": cname,
