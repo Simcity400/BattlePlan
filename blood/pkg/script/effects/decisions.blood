@@ -491,7 +491,7 @@ fn Telling.event_option(telling: Telling, mut w: Work, item: content.parser.Item
         w.miss_event(marked)
         fail refused("the events with option ${lossy(name)} were not read yet")
     }
-    if found is .Err(why) { fail refused(why.to_owned()) }
+    if found is .Err(why) { fail refused(why.clone()) }
     let .Some(all) = lent_ok(found) else { fail refused(NOT_YET) }
     let options = all.view_of()
     for at in 0..options.len() {

@@ -138,7 +138,7 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let arrows = given.world.arrows()?
     let kinds: [Option<u32>; 16] = [.None; 16]
     for at in 0..ARROW_NAMES.len() { kinds[at] = arrows.types.find(ARROW_NAMES[at]) }
-    let straits = if rows.orders.any({ own => own.order_type == TYPE_INVASION }) { given.straits() } else { .None }
+    let straits: Option<view map.reads.moves.StraitVerdicts> = if rows.orders.any({ own => own.order_type == TYPE_INVASION }) { given.straits() } else { .None }
     let drawing = Drawing {
         hour, world: given.world, straits, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
         land: Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewer.links, holders, controllers: holders.numbers(CONTROLLER)? }
@@ -232,7 +232,7 @@ priv fn Drawing.curve(own: Drawing, place: OrderPlace, mut shared: Shared, mut s
             map.view.ribbons.curve(mut out.points, 0, rules.order_move, true)
         }
         .Paradrop => {
-            let (source, target) = (order.paradrop_target, if order.path.is_empty() { 0 } else { order.path[0] })
+            let (source, target) = drop_of(order)
             if source.to_i32() < 1 || target.to_i32() < 1 {
                 report.without_arrow(place, mut tally)
                 return .None
@@ -320,6 +320,8 @@ priv fn Drawing.front(own: Drawing, place: OrderPlace, order: record.tables.doma
     .Some(out)
 }
 
+/// From where to where a paradrop goes, 0 for nowhere.
+priv fn drop_of(order: record.tables.domains.land.ArmyOrderRow) -> (u32, u32) { (order.paradrop_target, if order.path.is_empty() { 0 } else { order.path[0] }) }
 /// The provinces of the sea that an invasion crosses. Empty when it goes nowhere.
 priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, mut shared: Shared, mut seas: map.reads.moves.SeaRoom) -> Vec<u32> fails { content.Refused } {
     if order.path.is_empty() || order.paradrop_target.to_i32() < 1 { return [] }
