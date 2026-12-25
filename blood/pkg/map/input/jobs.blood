@@ -5,14 +5,18 @@
 /// lent what has to be closed.
 ///
 /// ```blood
-/// let jobs: Vec<MapJob> = []
-/// while live.next_job(given, supplies.source) is .Some(job) { jobs.push(job) }
-/// let done: std.sync.Channel<MapDone> = std.sync.Channel.new(0)
-/// let count = jobs.len()
-/// work_beside(move jobs, mut benches, given, supplies, done) { => app.turns_until(count, done) }        // takes turns, and `live.take` as each comes
-/// // Here nobody is lent the still map any more: flags and portraits go into it, as parts that arrive do.
-/// for own in move kept { own.arrive(mut parts, mut card, mut notes)? }
+/// loop {                                                               // a round: as long as nothing has to be put into the still map
+///     let queue = MapQueue.new()
+///     for job in move left { queue.put(move job) }
+///     work_beside(queue, mut benches, given, files, done) { => app.turns(..) }      // behind each `go`: while live.next_job(..) is .Some(job) { queue.put(move job) }
+///     left = queue.close()
+///     // Here nobody is lent the still map any more: flags and portraits go into it, as parts that arrive do.
+///     for own in move kept { own.arrive(mut parts, mut card, mut notes)? }
+/// }
 /// ```
+///
+/// Within a round answers are taken (`live.take`) and new jobs are put in all the time, so a card that is asked for while the offers of raids are worked out is there some ms later. A round
+/// ends when something is there for the still map: `queue.end()`, a word to `MapFiles.stop`, and on with the turns until `queue.is_idle()`.
 ///
 /// Jobs of the live map, of films and of the windows of battles go the same way and mix in one list: a job brings along whose history it is of, so `MapFiles.source.line` counts for none.
 /// Whoever asked gets the answer, by its `ticket` (`wants`, then `take`).
@@ -44,8 +48,8 @@ pub fn MapBench.new() -> MapBench { MapBench {} }
 ///
 /// `source`: a hand on the recording for the task that works, with what the map holds of it. `load`: what the still map is read from, with a second hand on the card
 /// (`wgpu.Card.again`): whoever draws holds the first one. `rules` and `facts`: those of the game's program, as `script.triggers.Facts.read` was given them. `scripts`: read once for the
-/// campaign (H2). `folding`: which letters the game takes for the same, or why nobody knows (`exe.Tables.folding`). `stop`: asked between two rows; request it when `wants` says no to a
-/// job of the lane `Scripts`.
+/// campaign (H2). `folding`: which letters the game takes for the same, or why nobody knows (`exe.Tables.folding`). `stop`: asked between two rows, a new one for each round; request it when
+/// `wants` says no to a job of the lane `Scripts`, or when the round is to end. Offers of raids that were stopped are asked for once more.
 @derive(Copy)
 pub struct MapFiles {
     pub source: map.view.Source
@@ -95,11 +99,24 @@ pub fn MapDone.discard(move done: MapDone) needs { wgpu.Gpu } {
 pub struct MapBenches { pub telling: MapBench, pub scripts: MapBench, pub making: MapBench }
 pub fn MapBenches.new() -> MapBenches { MapBenches { telling: MapBench.new(), scripts: MapBench.new(), making: MapBench.new() } }
 
-/// Does jobs on other threads, the lanes side by side, while `go_on` runs here; each answer goes into `done` as soon as it stands. It returns when both are over, so `go_on` returns when it
-/// has got as many answers as there were jobs, and asks `files.stop` when it wants to return before.
+/// The jobs of a round, each lane's in the order in which they came. Lent to the lanes and to whoever takes turns. It has to be closed, but isn't marked `linear`: the compiler lends no value
+/// with that mark to a task.
+pub struct MapQueue { priv jobs: std.sync.Channel<MapJob>, priv under_way: std.sync.Atomic<u64> }
+pub fn MapQueue.new() -> MapQueue { sys.missing() }
+/// Never waits: 0.3 us. Behind `end` it is kept for the next round.
+pub fn MapQueue.put(queue: MapQueue, move job: MapJob) { sys.missing() }
+/// The lanes begin nothing more. What they are at they finish, and answer.
+pub fn MapQueue.end(queue: MapQueue) { sys.missing() }
+/// Whether no lane is at work: behind `end` the round is over then. 20 ns.
+pub fn MapQueue.is_idle(queue: MapQueue) -> bool { sys.missing() }
+/// What was not begun, for the next round.
+pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> { sys.missing() }
+
+/// Lets the three lanes work on other threads while `go_on` runs here. They sleep while there is nothing to do; each answer goes into `done` as soon as it stands, one for each job. It
+/// returns when both are over, so `go_on` calls `queue.end()` before it returns, and goes on until `is_idle`.
 ///
 /// Whoever has other work that only reads the still map (`map.view.Held.read`) can do it inside `go_on` with a `map.world.beside` of its own.
-pub fn work_beside<T>(move jobs: Vec<MapJob>, mut benches: MapBenches, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>, go_on: () -> T) -> T needs { MapWorking } { sys.missing() }
+pub fn work_beside<T>(queue: MapQueue, mut benches: MapBenches, given: map.view.MapGiven, files: MapFiles, done: std.sync.Channel<MapDone>, go_on: () -> T) -> T needs { MapWorking } { sys.missing() }
 
 /// Brings a map to an hour and reads whatever its picture lacks, until it is whole: for films, single pictures and comparisons, which wait. The hour has to be recorded; what can't be drawn
 /// of it is answered by name, in the app's words, and a film stops with them. Empty: the picture is whole, and `draw` comes next.

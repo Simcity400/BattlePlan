@@ -109,20 +109,23 @@ priv fn a_turn(mut live: LiveMap, given: map.view.MapGiven, source: map.view.Sou
 
 /// A7: what goes to the tasks beside the pictures and comes back.
 priv fn beside_it(mut live: LiveMap, mut parts: map.world.Parts, files: MapFiles, mut card: wgpu.Card) needs { Everything } fails { content.Failure, wgpu.CardFault } {
-    let jobs: Vec<MapJob> = []
-    while live.next_job(files.map(parts), files.source) is .Some(job) {
-        look_at(job.lane == .Scripts)
-        jobs.push(job)
-    }
-    let count = jobs.len()
+    let queue = MapQueue.new()
     let done: std.sync.Channel<MapDone> = std.sync.Channel.new(0)
     let benches = MapBenches.new()
-    let taken = work_beside(move jobs, mut benches, files.map(parts), files, done) { =>
+    let turns = work_beside(queue, mut benches, files.map(parts), files, done) { =>
         // Here A7 takes turns; each answer that comes is the map's.
-        if !live.wants(count) { files.stop.request() }
+        let count: u64 = 0
+        while live.next_job(files.map(parts), files.source) is .Some(job) {
+            if job.lane == .Scripts && !live.wants(job.ticket) { files.stop.request() }
+            queue.put(move job)
+            count += 1
+        }
+        queue.end()
+        // It goes on with its turns, and sleeps in its inbox as always, until the lanes have answered.
+        if !queue.is_idle() { count += 1 }
         count
     }
-    look_at(taken == count)
+    look_at(turns > queue.close().len())
     std.sync.Channel.close_drain(move done) { move late => late.discard() }
     let notes: Vec<str> = []
     let own: MapDone = sys.missing()
