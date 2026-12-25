@@ -1,0 +1,199 @@
+/// `production.design-stats`: every stat of every design, packed into one text a design as the Rust app has it, and a row that says which
+/// place of the text is which stat.
+///
+/// Its answer holds no figure and no text, only which designs there are. The text of a design is made when somebody asks for its name
+/// (`design_stats_names`), so a comparison of six designs packs six and not six thousand.
+namespace facts.production
+
+const STAT_READS: [facts.kit.Field; 1] = [DESIGN_CREATOR]
+priv const STAT_LANES: [facts.kit.Field; 10] = [
+    facts.kit.VARIANT_STATS.field("values[0]"), facts.kit.VARIANT_STATS.field("values[1]"), facts.kit.VARIANT_STATS.field("values[2]"), facts.kit.VARIANT_STATS.field("values[3]"), facts.kit.VARIANT_STATS.field("values[4]")
+    facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[6]"), facts.kit.VARIANT_STATS.field("values[7]"), facts.kit.VARIANT_STATS.field("values[8]"), facts.kit.VARIANT_STATS.field("values[9]")
+]
+pub fn design_stats_reads() -> Vec<facts.kit.Field> { with_holders(STAT_READS) }
+pub fn design_stats_name_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders([DESIGN_CREATOR, DESIGN_RECORD])
+    for field in STAT_LANES { fields.push(field) }
+    fields
+}
+
+/// The row that names the stats.
+pub const STAT_INDEX: facts.kit.RowKey = facts.kit.RowKey { high: 0, low: 0 }
+
+priv const STATS_UNPLACED: str = "Some equipment designs' stats could not be placed on a country at this hour"
+priv const NO_CACHE: str = "This design's stats were not recorded"
+priv const WITHHELD: str = "This stat was not recorded because it could not be checked against the game's own figure"
+priv const NO_STATS_ROW: str = "This design's stats were not recorded at this hour"
+priv const UNREADABLE: str = "This design could not be read from the recording"
+priv const NOT_A_STAT: str = "This design's equipment has no such stat"
+
+pub fn design_stats_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { designs_refused(tables) }
+/// The index row first, then a row for each design as in `designs`. A pass over the creators, whichever rows are asked for.
+pub fn design_stats(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if design_stats_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    let found = designs_by_country(tables, desk, which, STATS_UNPLACED, mut answer)
+    if which.takes(.None, STAT_INDEX) {
+        answer.keys.push(STAT_INDEX)
+        answer.ids.push(.Nothing)
+    }
+    for (key, _) in found {
+        answer.keys.push(key)
+        answer.ids.push(.Number(key.low))
+    }
+    answer
+}
+/// The index row as the Rust app spells it, or as `designs_key`.
+pub fn design_stats_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { if key == STAT_INDEX { "\u{24}stats" } else { designs_key(holding, key) } }
+
+/// One text: the packed stats of the design, or the words of all stats for the index row. Some 5 us a design.
+pub fn design_stats_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 0)
+    if rows.is_empty() { return names }
+    // Every packed text rests on how many stats there are, so the list is made once for all of them.
+    let (words, count) = stat_words()
+    for row in rows {
+        let text: str = if answer.ids[row.to_u64()] is .Number(variant) { packed(tables, variant, count) } else { words.clone() }
+        names.texts[0].push(if (try value.Text.of(text)) is .Ok(own) { Option.Some(value.Value.Known(own)) } else { .None })
+    }
+    names
+}
+/// The words of all stats, a line each in the order of their places, and how many there are.
+priv fn stat_words() -> (str, u32) needs { facts.kit.Content } {
+    let lines: Vec<str> = []
+    each_stat { _, stat =>
+        lines.push(match stat {
+            .Ok(.Some(held)) => "K:${held.keyword}"
+            .Ok(.None) => "N"
+            .Err(why) => "E:${one_line(why)}"
+        })
+        false
+    }
+    if lines.is_empty() { ("-", 0) } else { let count = lines.len().to_u32(); (std.text.join(lines, "\n"), count) }
+}
+priv fn one_line(text: str) -> str { std.text.replace(std.text.replace(text, "\r", " "), "\n", " ") }
+
+/// The stats of a design as a text: `O` and the ten that the recorder reads by themselves, with `w` for one that was withheld and nothing
+/// for a zero; then `|C`, a bit for each of the others that is zero, and `place:units` for the rest.
+priv fn packed(tables: facts.kit.Tables, variant: u64, count: u32) -> str {
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    let lanes: str = if !stats.complete() { "R${one_line(stats.refusal().why)}" } else if stats.find(0, variant) is .Some(row) {
+        let own: Vec<str> = []
+        for field in STAT_LANES { own.push(if stats.number(field, row) is .Some(units) { if units == 0 { "" } else { "$units" } } else { "w" }) }
+        "O${std.text.join(own, ",")}"
+    } else { "N" }
+    "$lanes|${packed_others(tables.at(facts.kit.VARIANT_DEFINITIONS), variant, count)}"
+}
+priv fn packed_others(definitions: facts.kit.TableAt, variant: u64, count: u32) -> str {
+    let .Some(row) = definitions.find(0, variant) else { return "D" }
+    let .Some(bytes) = definitions.bytes(DESIGN_RECORD, row) else { return "D" }
+    let at: u64 = 0
+    let read: Result<game.values.equipment.VariantDesignState<u64>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(design) = read else { return "U" }
+    if design.stat_cache.is_empty() { return "M" }
+    // By place, the last one of a place counts.
+    let held: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    for entry in design.stat_cache { if entry.index < count && lane_of(entry.index) is .None { held.insert(entry.index, entry.value) } }
+    let zero: Vec<u8> = [0u8 for _ in 0..(count.to_u64() + 7) / 8]
+    let others: Vec<str> = []
+    held.for_each { place, units => if units == 0 { zero[place.to_u64() / 8] = zero[place.to_u64() / 8] | (1u8 << (place & 7)) } else { others.push("$place:$units") } }
+    while !zero.is_empty() && zero[zero.len() - 1] == 0 { zero.truncate(zero.len() - 1) }
+    let bits = std.bytes.Bytes.new()
+    for byte in zero { bits.push_hex(byte.to_u64(), 2, .Lower) }
+    "C${bits.to_str() ?? ""};${std.text.join(others, ",")}"
+}
+/// Which of the ten that the recorder reads by themselves a stat is.
+priv fn lane_of(stat: u32) -> Option<u64> {
+    for lane in 0..10u64 { if record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane] == stat { return .Some(lane) } }
+    .None
+}
+/// The place of the cost among the ten: the only one that is told when it is zero.
+priv const COST_LANE: u64 = 9
+
+/// Which place in a packed text is which stat, read out of the text of the index row. Keep it as long as that text stays the same.
+pub struct StatIndex { places: Map<str, u32>, count: u32 }
+pub fn StatIndex.of(text: str) -> StatIndex {
+    let index = StatIndex { places: Map.new(), count: 0 }
+    if text == "-" { return index }
+    for line in std.text.split(text, "\n") {
+        if line.starts_with("K:") { index.places.insert(line[2..].clone(), index.count) }
+        index.count += 1
+    }
+    index
+}
+pub fn StatIndex.count(index: StatIndex) -> u32 { index.count }
+/// `index.place("build_cost_ic")`. Nothing for a word that is no stat.
+pub fn StatIndex.place(index: StatIndex, stat: str) -> Option<u32> { index.places.get_cloned(stat) }
+
+/// The stats of one design, unpacked. Keep them as long as the text stays the same: unpacking costs some 2 us, a question under 0.1.
+pub struct DesignStats {
+    /// The ten stats that the recorder reads by themselves, or why there are none.
+    lanes: Result<[Option<i64>; 10], str>
+    /// The others, by their places: which of them are zero, and the rest. Or why there are none.
+    zero: Vec<u8>
+    others: Vec<(u32, i64)>
+    lacking: Option<str>
+}
+/// Nothing for a text that is no packed design.
+pub fn DesignStats.of(text: str) -> Option<DesignStats> {
+    let .Ok(middle) = try std.text.rfind(text, "|") else { return .None }
+    let (first, second): (str, str) = (text[..middle].clone(), text[middle + 1..].clone())
+    let stats = DesignStats { lanes: .Err(NO_STATS_ROW), zero: [], others: [], lacking: .None }
+    if first.starts_with("O") { stats.lanes = .Ok(lanes_in(first[1..])?) } else if first.starts_with("R") { stats.lanes = .Err(first[1..].clone()) } else if first != "N" { return .None }
+    if second.starts_with("C") {
+        let .Ok(end) = try std.text.find(second, ";") else { return .None }
+        stats.zero = bits_in(second[1..end])
+        if end + 1 < second.len() { for pair in std.text.split(second[end + 1..], ",") {
+            let .Ok(colon) = try std.text.find(pair, ":") else { return .None }
+            let (.Ok(place), .Ok(units)) = (try std.num.parse_u32(pair[..colon]), try std.num.parse_i64(pair[colon + 1..])) else { return .None }
+            stats.others.push((place, units))
+        } }
+    } else if second == "M" { stats.lacking = .Some(value.missing.made_before("every stat of every design")) } else if second == "U" { stats.lacking = .Some(UNREADABLE) } else if second == "D" { stats.lacking = .Some("$NO_CACHE: its design state was not recorded at this hour") } else { return .None }
+    .Some(stats)
+}
+priv fn lanes_in(text: str) -> Option<[Option<i64>; 10]> {
+    let lanes: [Option<i64>; 10] = [Option.None; 10]
+    let parts = std.text.split(text, ",")
+    if parts.len() < 10 { return .None }
+    for lane in 0..10u64 {
+        if parts[lane] == "w" { continue }
+        if parts[lane].is_empty() { lanes[lane] = .Some(0); continue }
+        let .Ok(units) = try std.num.parse_i64(parts[lane]) else { return .None }
+        lanes[lane] = .Some(units)
+    }
+    .Some(lanes)
+}
+/// Bytes that are written as two letters each. Behind one that is no such letter nothing counts.
+priv fn bits_in(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for at in 0..text.len() / 2 {
+        let (.Some(high), .Some(low)) = (hex_digit(text.byte(at * 2)), hex_digit(text.byte(at * 2 + 1))) else { bytes.push(0); continue }
+        bytes.push((high << 4) | low)
+    }
+    bytes
+}
+priv fn hex_digit(letter: u8) -> Option<u8> {
+    if letter >= '0' && letter <= '9' { return .Some(letter - '0') }
+    if letter >= 'a' && letter <= 'f' { return .Some(letter - 'a' + 10) }
+    if letter >= 'A' && letter <= 'F' { .Some(letter - 'A' + 10) } else { .None }
+}
+/// `stats.value(index, "build_cost_ic")`: with five decimals, or why there is none: not recorded, zero and so not listed by the game, or no
+/// stat of this kind of equipment.
+pub fn DesignStats.value(stats: DesignStats, index: StatIndex, stat: str) -> value.Value<value.number.Fixed> {
+    let .Some(place) = index.place(stat) else { return value.not_applicable(value.Reason.of(NOT_A_STAT)) }
+    if lane_of(place) is .Some(lane) {
+        match stats.lanes {
+            .Err(why) => return value.not_recorded(value.Reason.of(why))
+            .Ok(lanes) => {
+                let .Some(units) = lanes[lane] else { return value.not_recorded(value.Reason.of(WITHHELD)) }
+                return if units == 0 && lane != COST_LANE { value.not_applicable(value.Reason.of(UNLISTED)) } else { five_decimals(units) }
+            }
+        }
+    }
+    if stats.lacking is .Some(why) { return value.not_recorded(value.Reason.of(why)) }
+    let at = stats.others.view_of().partition_point({ held => held.0 < place })
+    if at < stats.others.len() && stats.others[at].0 == place { return five_decimals(stats.others[at].1) }
+    let byte = place.to_u64() / 8
+    if byte < stats.zero.len() && stats.zero[byte] & (1u8 << (place & 7)) != 0 { value.not_applicable(value.Reason.of(UNLISTED)) } else { value.not_recorded(value.Reason.of(NO_CACHE)) }
+}
+priv fn five_decimals(units: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(units, 5)) is .Ok(figure) { .Known(figure) } else { value.not_recorded(value.Reason.of("The value is too large to show")) } }

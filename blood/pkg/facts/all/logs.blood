@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) => true
+        .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) | .ConstructionLog => true
         _ => false
     }
 }
@@ -23,6 +23,7 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
         .TradeTotals => found.trade_priced is .Some(_)
         .Naval(.BattlesLog) => found.battles_log is .Some(_)
         .Naval(.SinkingsLog) => found.sinkings_log is .Some(_)
+        .ConstructionLog => found.construction_log is .Some(_)
         _ => true
     }
 }
@@ -68,6 +69,7 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
             found[place].trade_priced = move priced
         .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
         .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
+        .ConstructionLog => join_projects(mut found, place, hours, from)
         _ => ()
     }
 }
@@ -91,3 +93,11 @@ priv fn joined_deals(found: [Found], place: u64, hours: RunSpan, from: Option<Go
     }
     .Some(facts.economy.deal_log(deals, facts.economy.DealSpan { run: found[place].run, first: hours.first, last: hours.last }, move start))
 }
+/// The same for the construction log.
+priv fn join_projects(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
+    let start = facts.production.OpenProjects.nothing()
+    if from is .Some(way) && lent(found[way.before].construction) is .Some(projects) && lent(found[way.before].construction_log) is .Some(log) {
+        start = facts.production.projects_at(projects, log, facts.production.ProjectSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    let own: Option<facts.production.ProjectLog> = if lent(found[place].construction) is .Some(projects) { .Some(facts.production.project_log(projects, facts.production.ProjectSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
+    found[place].construction_log = move own

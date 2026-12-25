@@ -1,0 +1,294 @@
+/// The finding behind the use of civilian factories: how many factories each use of a country took in every stretch of hours, and how much
+/// power and which modifiers decided what a factory gave.
+///
+/// What a factory gives also rests on two numbers of the game's files, so it is not worked out here but once for each run when a line is
+/// made ready (`CivilianEntry`).
+namespace facts.production
+
+/// How the game's factories count in hundred-thousandths, which is how a project's sources share them.
+const ONE_FACTORY: i64 = 100_000
+
+// The numbers of uses, as the Rust app has them: 0 the whole of a country, otherwise the use in the upper four bits, what it is split into
+// in the next four, and below that a building (what is built times 2^32 and the number of its word) or a source of national projects (the
+// lower 56 bits of the FNV of its name).
+const USE_TOP_SHIFT: u64 = 60
+const USE_MID_SHIFT: u64 = 56
+const USE_LOW_MASK: u64 = 0x00ff_ffff_ffff_ffffu64
+const UNSPLIT_USE: u64 = 15
+const CONSTRUCTION_USE: u64 = 0
+const PROJECTS_USE: u64 = 3
+/// How many uses the game names. The one behind them is what it leaves unnamed.
+const NAMED_USES: u64 = 8
+const NEW_BUILDINGS_USE: u64 = 1
+const REPAIRS_USE: u64 = 2
+fn use_code(top: u64, mid: u64, low: u64) -> u64 { ((top + 1) << USE_TOP_SHIFT) | (mid << USE_MID_SHIFT) | low }
+
+/// Why a use is not split, by its number in `FoundTaken.unsplit`; 0 for a use that is what it says.
+const UNSPLIT_WHYS: [str; 6] = [
+    ""
+    "Civilian factory use could not be read from the recording"
+    "Construction could not be read from the recording"
+    "The factories the recording read on the construction lines do not add up to the game's construction total at this hour"
+    "National projects could not be read from the recording"
+    "The game gave National Projects fewer factories than its sources ask for, and does not say which source went short"
+]
+
+/// From hour `first` on a use of the country in the slot takes this many factories, in hundred-thousandths. Nothing: not recorded.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTaken { pub slot: u32, pub used: u64, pub first: i32, pub factories: Option<i64>, pub unsplit: u8 }
+/// From hour `first` on the country in the slot has this share of power and this loss by lack of it. `why`: one more than the place in
+/// `texts` of the reason why one of them is not known, or 0. `has_row`: whether anything stood in the recording to read.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPower { pub slot: u32, pub first: i32, pub power: i64, pub impact: i64, pub why: u32, pub has_row: bool }
+/// What the game calls a source of national projects, by the number of its use.
+@derive(Eq, record.rows.Value)
+pub struct FoundProject { pub used: u64, pub name: Vec<u8> }
+
+/// `taken`: by slot, use and hour. `power`: by slot and hour. `projects`: by use. `dark`: hours in which who held what or the factories were
+/// not whole; every use that was there before them lacks them.
+@derive(Eq, record.rows.Value)
+pub struct CivilianFound { pub taken: Vec<FoundTaken>, pub power: Vec<FoundPower>, pub projects: Vec<FoundProject>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn CivilianFound.nothing() -> CivilianFound { CivilianFound { taken: [], power: [], projects: [], dark: [], texts: [] } }
+
+impl facts.sweep.Lasting for CivilianFound {
+    fn name() -> str { "civilian-use" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: CivilianFound, first: i32, through: i32) -> bool {
+        for at in 1..std.num.max(found.taken.len(), 1) { let (a, b) = (found.taken[at - 1], found.taken[at]); if (b.slot, b.used, b.first) <= (a.slot, a.used, a.first) { return false } }
+        for at in 1..std.num.max(found.power.len(), 1) { let (a, b) = (found.power[at - 1], found.power[at]); if (b.slot, b.first) <= (a.slot, a.first) { return false } }
+        found.taken.all({ one => one.first >= first && one.first <= through && one.unsplit.to_u64() < UNSPLIT_WHYS.len() }) && found.power.all({ one => one.first >= first && one.first <= through && one.why.to_u64() <= found.texts.len() })
+            && are_dark_sound(found.dark, found.texts.len(), first, through)
+    }
+}
+
+/// How a use stands while the sweep passes.
+@derive(Copy, Eq)
+struct UseTaken { used: u64, factories: Option<i64>, unsplit: u8 }
+pub struct CivilianSweep {
+    found: CivilianFound
+    holders: facts.sweep.Holders
+    /// The slots in which countries stand, without those that are only kept free for one, in their order.
+    standing: Vec<u32>
+    /// By slot: the uses that are there, by number.
+    running: std.BTreeMap<u32, Vec<UseTaken>>
+    /// By slot: its last entry of `found.power`.
+    powers: Map<u32, FoundPower>
+    /// By country: its modifiers as they were read last, and the loss that they say. A country's row moves whenever its power does, its
+    /// modifiers seldom, and reading them is nearly all of the work.
+    impacts: Map<u32, (Vec<u8>, Result<i64, str>)>
+    projects: Set<u64>
+    is_dark: bool
+}
+pub fn CivilianSweep.new() -> CivilianSweep { CivilianSweep { found: CivilianFound.nothing(), holders: facts.sweep.Holders.nothing(), standing: [], running: std.BTreeMap.new(), powers: Map.new(), impacts: Map.new(), projects: Set.new(), is_dark: false } }
+pub fn CivilianSweep.found(mut sweep: CivilianSweep) -> CivilianFound {
+    let found = std.mem.replace(mut sweep.found, CivilianFound.nothing())
+    found.taken.sort_by_key { one => (one.slot, one.used, one.first) }
+    found.power.sort_by_key { one => (one.slot, one.first) }
+    found.projects.sort_by_key { one => one.used }
+    found
+}
+impl facts.sweep.Sweep for CivilianSweep {
+    fn reads(sweep: CivilianSweep) -> Vec<facts.kit.Field> { let _ = sweep.is_dark; with_holders(CIVILIAN_READS) }
+    fn hour(mut sweep: CivilianSweep, mut past: facts.sweep.Past) {
+        let moved = sweep.holders.follow(past)
+        let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_FACTORIES)
+        let why: Option<str> = if sweep.holders.refused is .Some(refusal) { .Some(refusal.clone()) } else if table.complete() { .None } else { .Some(table.stand.refused("Civilian factory use is").why) }
+        if why is .Some(text) { sweep.darken(past.hour, text); return }
+        let was_dark = std.mem.replace(mut sweep.is_dark, false)
+        if was_dark { let last = sweep.found.dark.len(); sweep.found.dark[last - 1].last = past.hour - 1 }
+        if past.whole || was_dark || HOLDER_TABLES.any({ own => past.moved(own) || past.moves(own).stood }) {
+            let standing = facts.kit.standing_slots(past.tables)
+            if standing != sweep.standing { moved = true }
+            sweep.standing = standing
+        }
+        let all = past.whole || was_dark || moved || past.moves(facts.kit.COUNTRY_FACTORIES).stood
+        let slots: Vec<u32> = if all { sweep.running_slots() } else { [] }
+        let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.COUNTRY_FACTORIES).all() }
+        for row in rows { for slot in sweep.holders.slots_of(table.key(row).low.to_u32()) { slots.push(slot) } }
+        slots.sort()
+        slots.dedup()
+        for slot in slots {
+            let own: Vec<UseTaken> = if sweep.reader_of(table, slot) is .Some((_, row)) { sweep.uses_of(table, row) } else { [] }
+            sweep.take_uses(slot, past.hour, own)
+        }
+        // Who has more or less power, or stands in a slot anew.
+        let modifiers: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+        if all || past.moves(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).stood { for slot in sweep.running_slots() { slots.push(slot) } } else {
+            for row in past.moves(facts.kit.COUNTRY_PRODUCTION_MODIFIERS).all() { for slot in sweep.holders.slots_of(modifiers.key(row).low.to_u32()) { slots.push(slot) } }
+        }
+        slots.sort()
+        slots.dedup()
+        for slot in slots { if sweep.reader_of(table, slot) is .Some((country, _)) { sweep.take_power(slot, past.hour, modifiers, country) } }
+    }
+    fn wake(sweep: CivilianSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn remembers(sweep: CivilianSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn end(mut sweep: CivilianSweep, through: i32) {
+        let last = sweep.found.dark.len()
+        if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX { sweep.found.dark[last - 1].last = through }
+    }
+}
+/// The slots whose factories work on something, by number.
+priv fn CivilianSweep.running_slots(sweep: CivilianSweep) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    sweep.running.for_each { slot, _ => slots.push(slot) }
+    slots
+}
+/// Nobody knows who uses what from this hour on. Every use stands at nothing until somebody does.
+priv fn CivilianSweep.darken(mut sweep: CivilianSweep, hour: i32, why: str) {
+    if !sweep.is_dark { for slot in sweep.running_slots() { sweep.take_uses(slot, hour, []) } }
+    sweep.is_dark = true
+    let place = place_in_texts(mut sweep.found.texts, why)
+    let last = sweep.found.dark.len()
+    if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX {
+        if sweep.found.dark[last - 1].why == place { return }
+        sweep.found.dark[last - 1].last = hour - 1
+    }
+    sweep.found.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: place })
+}
+/// The country whose factories a slot has, and its row: the first of those that stand there that has one. A slot that is only kept free has
+/// none, whatever its row says.
+priv fn CivilianSweep.reader_of(sweep: CivilianSweep, table: facts.kit.TableAt, slot: u32) -> Option<(u32, u32)> {
+    let place = sweep.standing.view_of().partition_point({ held => held < slot })
+    if place == sweep.standing.len() || sweep.standing[place] != slot { return .None }
+    for country in sweep.holders.ids_of(slot) { if table.find(0, country.to_u64()) is .Some(row) { return .Some((country, row)) } }
+    .None
+}
+/// Notes what is another than an hour ago. A use that is not there any more takes nothing.
+priv fn CivilianSweep.take_uses(mut sweep: CivilianSweep, slot: u32, hour: i32, own: [UseTaken]) {
+    let before = sweep.running.get_cloned(slot) ?? []
+    if before.view_of() == own { return }
+    let (old, new): (u64, u64) = (0, 0)
+    while old < before.len() || new < own.len() {
+        if new == own.len() || (old < before.len() && before[old].used < own[new].used) {
+            if before[old].factories != .Some(0) { sweep.found.taken.push(FoundTaken { slot, used: before[old].used, first: hour, factories: .Some(0), unsplit: before[old].unsplit }) }
+            old += 1
+            continue
+        }
+        let is_there = old < before.len() && before[old].used == own[new].used
+        if !is_there || before[old] != own[new] { sweep.found.taken.push(FoundTaken { slot, used: own[new].used, first: hour, factories: own[new].factories, unsplit: own[new].unsplit }) }
+        if is_there { old += 1 }
+        new += 1
+    }
+    if own.is_empty() { sweep.running.remove(slot) } else { sweep.running.insert(slot, own.to_vec()) }
+}
+priv fn CivilianSweep.take_power(mut sweep: CivilianSweep, slot: u32, hour: i32, modifiers: facts.kit.TableAt, country: u32) {
+    let (power, impact, has_row, why): (i64, i64, bool, Option<str>) = (0, 0, false, .None)
+    if !modifiers.complete() { why = .Some(modifiers.refusal().why) } else if modifiers.find(0, country.to_u64()) is .Some(row) {
+        has_row = true
+        match sweep.power_of(modifiers, row, country) {
+            .Ok(own) => { power = own.0; impact = own.1 }
+            .Err(text) => why = .Some(text)
+        }
+    } else { why = .Some("No production modifiers for this country at this hour") }
+    let place: u32 = if why is .Some(text) { place_in_texts(mut sweep.found.texts, text) + 1 } else { 0 }
+    let now = FoundPower { slot, first: hour, power, impact, why: place, has_row }
+    if sweep.powers.get_cloned(slot) is .Some(held) && (FoundPower { first: hour, ..held }) == now { return }
+    sweep.powers.insert(slot, now)
+    sweep.found.power.push(now)
+}
+/// A country's share of power, and how much of it the lack of power costs, or which of them the recording does not have.
+priv fn CivilianSweep.power_of(mut sweep: CivilianSweep, modifiers: facts.kit.TableAt, row: u32, country: u32) -> Result<(i64, i64), str> {
+    let .Some(power) = modifiers.number(POWER_SHARE, row) else { return .Err("The country's power share was not recorded at this hour") }
+    let .Some(bytes) = modifiers.bytes(POWER_TREES, row) else { return .Err("The country's production modifiers were not recorded at this hour") }
+    let is_known = if sweep.impacts.get_view(country) is .Some(held) { held.0.view_of() == bytes } else { false }
+    if !is_known { sweep.impacts.insert(country, (bytes.to_vec(), power_impact(bytes))) }
+    let impact: Result<i64, str> = if sweep.impacts.get_view(country) is .Some(held) { held.1.clone() } else { .Err("") }
+    match impact { .Ok(own) => .Ok((power, own)), .Err(why) => .Err(why) }
+}
+priv fn power_impact(bytes: [u8]) -> Result<i64, str> {
+    let at: u64 = 0
+    let read: Result<Vec<record.tables.domains.economy.ProductionModifierTree>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(trees) = move read else { return .Err("The country's civilian factory output is not known") }
+    for tree in trees {
+        if tree.key != game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR { continue }
+        if !tree.failure.is_empty() { return .Err("The country's civilian factory output is not known") }
+        return .Ok(if tree.nodes.is_empty() { 0 } else { tree.nodes[0].value })
+    }
+    .Err("The country's power impact modifier was not recorded")
+}
+
+const USE_FIELDS: [facts.kit.Field; 9] = [
+    facts.kit.COUNTRY_FACTORIES.field("civilian_used"), facts.kit.COUNTRY_FACTORIES.field("consumer_goods"), facts.kit.COUNTRY_FACTORIES.field("contract_payments"), facts.kit.COUNTRY_FACTORIES.field("special_projects")
+    facts.kit.COUNTRY_FACTORIES.field("license_imports"), facts.kit.COUNTRY_FACTORIES.field("trade_imports"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("civilian_unavailable")
+]
+const USE_SINKS: facts.kit.Field = facts.kit.COUNTRY_FACTORIES.field("sinks")
+const POWER_SHARE: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("power_raw")
+const POWER_TREES: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("trees")
+const CIVILIAN_READS: [facts.kit.Field; 12] = [USE_FIELDS[0], USE_FIELDS[1], USE_FIELDS[2], USE_FIELDS[3], USE_FIELDS[4], USE_FIELDS[5], USE_FIELDS[6], USE_FIELDS[7], USE_FIELDS[8], USE_SINKS, POWER_SHARE, POWER_TREES]
+
+/// Uses on their way out of a row, by number.
+priv struct UseList { uses: std.BTreeMap<u64, UseTaken> }
+priv fn UseList.put(mut list: UseList, used: u64, factories: Option<i64>, unsplit: u8) { list.uses.insert(used, UseTaken { used, factories, unsplit }) }
+priv fn UseList.put_unsplit(mut list: UseList, top: u64, why: u8, whole: i64) { list.put(use_code(top, UNSPLIT_USE, 0), .Some(whole.saturating_mul(ONE_FACTORY)), why) }
+
+/// What the factories in a row work on: what the game counts for each use, and construction and national projects split where what the
+/// recording read of them adds up to that.
+priv fn CivilianSweep.uses_of(mut sweep: CivilianSweep, table: facts.kit.TableAt, row: u32) -> Vec<UseTaken> {
+    let counts: Vec<Option<i64>> = [table.number(field, row) for field in USE_FIELDS]
+    let list = UseList { uses: std.BTreeMap.new() }
+    let whole = sum_known(counts[CONSTRUCTION_USE], counts[NAMED_USES])
+    list.put(0, if whole is .Some(count) { .Some(count.saturating_mul(ONE_FACTORY)) } else { .None }, 0)
+    let named: Option<i64> = .Some(0)
+    for top in 0..NAMED_USES { named = sum_known(named, counts[top]) }
+    if whole is .Some(all) && named is .Some(part) && all != part { list.put(use_code(NAMED_USES, 0, 0), .Some(all.saturating_sub(part).saturating_mul(ONE_FACTORY)), 0) }
+    for top in 0..NAMED_USES {
+        if counts[top] == .Some(0) { continue }
+        list.put(use_code(top, 0, 0), if counts[top] is .Some(count) { .Some(count.saturating_mul(ONE_FACTORY)) } else { .None }, 0)
+    }
+    if table.bytes(USE_SINKS, row) is .Some(bytes) {
+        let (built, given): (i64, i64) = (counts[CONSTRUCTION_USE] ?? 0, counts[PROJECTS_USE] ?? 0)
+        let at: u64 = 0
+        let read: Result<record.tables.domains.economy.CivilianFactorySinks, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(sinks) {
+            if built > 0 { put_construction(sinks, built, mut list) }
+            if given > 0 { sweep.put_projects(sinks, given, mut list) }
+        } else {
+            if built > 0 { list.put_unsplit(CONSTRUCTION_USE, 1, built) }
+            if given > 0 { list.put_unsplit(PROJECTS_USE, 1, given) }
+        }
+    }
+    let all: Vec<UseTaken> = []
+    list.uses.for_each { _, one => all.push(one) }
+    all
+}
+priv fn put_construction(sinks: record.tables.domains.economy.CivilianFactorySinks, built: i64, mut list: UseList) {
+    if !sinks.construction_failure.is_empty() { list.put_unsplit(CONSTRUCTION_USE, 2, built); return }
+    let read: i64 = 0
+    for entry in sinks.construction { read = read.saturating_add(entry.factories.to_i64()) }
+    if read != built { list.put_unsplit(CONSTRUCTION_USE, 3, built); return }
+    let sums: [Option<i64>; 2] = [Option.None; 2]
+    for entry in sinks.construction {
+        let place: u64 = if entry.repairing { 1 } else { 0 }
+        sums[place] = .Some((sums[place] ?? 0) + entry.factories.to_i64())
+        if entry.kind > record.tables.domains.economy.CONSTRUCTION_RAILWAY_GUN_REPAIR { continue }
+        let low = ((entry.kind.to_u64() + 1) << 32) | entry.building_type.to_u64()
+        list.put(use_code(CONSTRUCTION_USE, place + 1, low), .Some(entry.factories.to_i64() * ONE_FACTORY), 0)
+    }
+    for place in 0..2u64 { if sums[place] is .Some(sum) { list.put(use_code(CONSTRUCTION_USE, place + 1, 0), .Some(sum * ONE_FACTORY), 0) } }
+}
+priv fn CivilianSweep.put_projects(mut sweep: CivilianSweep, sinks: record.tables.domains.economy.CivilianFactorySinks, given: i64, mut list: UseList) {
+    if !sinks.projects_failure.is_empty() { list.put_unsplit(PROJECTS_USE, 4, given); return }
+    let demand: i64 = if sinks.projects.is_empty() { 0 } else { sinks.projects[0].value }
+    // The game rounds what its sources ask for, halves away from nothing.
+    let asked = demand.saturating_add(if demand < 0 { -ONE_FACTORY / 2 } else { ONE_FACTORY / 2 }) / ONE_FACTORY
+    let sources: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    for at in 1..std.num.max(sinks.projects.len(), 1) {
+        let node: view game.values.modifier_breakdown.Node = sinks.projects[at]
+        if node.children != 0 || node.value == 0 { continue }
+        let used = use_code(PROJECTS_USE, 1, name_hash(node.name) & USE_LOW_MASK)
+        let held = sources.get_cloned(used) ?? 0
+        sources.insert(used, held.saturating_add(node.value))
+        if sweep.projects.insert(used) { sweep.found.projects.push(FoundProject { used, name: node.name.clone() }) }
+    }
+    if sources.is_empty() || asked != given { list.put_unsplit(PROJECTS_USE, 5, given); return }
+    let shares: Vec<(u64, i64)> = []
+    sources.for_each { used, factories => shares.push((used, factories)) }
+    for (used, factories) in shares { list.put(used, .Some(factories), 0) }
+}
+/// FNV-1a.
+priv fn name_hash(name: [u8]) -> u64 {
+    let hash = 0xcbf2_9ce4_8422_2325u64
+    for byte in name { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0000_0100_0000_01b3u64) }
+    hash
+}

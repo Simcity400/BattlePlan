@@ -204,6 +204,10 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .AirMissions | .AirSuperioritySides | .GameScores | .NavyClasses { .. } | .NuclearTypes
             | .TerritoryRegions { .. } | .TerritoryShare { .. } => air_world_desk_parts(dataset)
         .Naval(own) => naval_desk_parts(own)
+        .ConstructionSpending | .IndustrialOrganisations => [.Holding, .Vacant]
+        .ProductionSpending { .. } | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .ProducedModels | .EquipmentLost { .. } => [.Holding, .Vacant, .Designs]
+        .EquipmentProduced { .. } => [.Holding, .Vacant]
+        .EquipmentStockpile => [.Holding, .Vacant, .Designs, .Words]
         _ => []
     }
 }

@@ -1,0 +1,98 @@
+/// `production.type-names`: the name of every equipment type that some design has belonged to since the first hour of the recording. A type
+/// that was named once stays named: the names are gathered along the whole line, over gaps and loads.
+namespace facts.production
+
+const TYPE_NAME_READS: [facts.kit.Field; 2] = [ARCHETYPE, facts.shared.LITERAL]
+/// The finding tells it all; the hour itself is not read.
+pub fn type_names_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The places of its text and its picture.
+pub const EQUIPMENT_TYPE_NAME: u64 = 0
+pub const EQUIPMENT_TYPE_ART: u64 = 0
+
+/// From this hour on the word of a type is this.
+@derive(Eq, record.rows.Value)
+pub struct FoundTypeName { pub hour: i32, pub token: u32, pub word: Vec<u8> }
+/// By hour. Some 100 for a run.
+@derive(Eq, record.rows.Value)
+pub struct TypeNamesFound { pub names: Vec<FoundTypeName> }
+pub fn TypeNamesFound.nothing() -> TypeNamesFound { TypeNamesFound { names: [] } }
+impl facts.sweep.Lasting for TypeNamesFound {
+    fn name() -> str { "equipment-type-names" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: TypeNamesFound, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [name.hour for name in found.names]
+        facts.sweep.in_hours(hours, first, through)
+    }
+}
+
+/// `is_behind`: an hour passed in which the tables could not be told, so everything is looked at in the next that can.
+pub struct TypeNameSweep { found: TypeNamesFound, seen: Map<u32, str>, is_behind: bool }
+pub fn TypeNameSweep.new() -> TypeNameSweep { TypeNameSweep { found: TypeNamesFound.nothing(), seen: Map.new(), is_behind: true } }
+pub fn TypeNameSweep.found(mut sweep: TypeNameSweep) -> TypeNamesFound { std.mem.replace(mut sweep.found, TypeNamesFound.nothing()) }
+impl facts.sweep.Sweep for TypeNameSweep {
+    fn reads(sweep: TypeNameSweep) -> Vec<facts.kit.Field> { let _ = sweep.is_behind; [field for field in TYPE_NAME_READS] }
+    fn hour(mut sweep: TypeNameSweep, mut past: facts.sweep.Past) {
+        let definitions: view facts.kit.TableAt = past.at(facts.kit.VARIANT_DEFINITIONS)
+        if !definitions.complete() || !past.at(facts.kit.LEXICAL_TOKENS).complete() { sweep.is_behind = true; return }
+        let all = sweep.is_behind || past.whole || past.moved(facts.kit.LEXICAL_TOKENS) || past.moves(facts.kit.LEXICAL_TOKENS).stood || past.moves(facts.kit.VARIANT_DEFINITIONS).stood
+        sweep.is_behind = false
+        let looked: Set<u32> = Set.new()
+        let rows: Vec<u32> = if all { definitions.rows() } else { past.moves(facts.kit.VARIANT_DEFINITIONS).touched.clone() }
+        for row in rows {
+            let token = small_token(definitions.number(ARCHETYPE, row))
+            if token == 0 || !looked.insert(token) { continue }
+            let .Ok(.Some(word)) = facts.shared.spelling(past.tables, token) else { continue }
+            if sweep.seen.get_cloned(token) == .Some(word) { continue }
+            sweep.found.names.push(FoundTypeName { hour: past.hour, token, word: std.bytes.of_str(word) })
+            sweep.seen.insert(token, word)
+        }
+    }
+    fn wake(sweep: TypeNameSweep) -> i32 { let _ = sweep.is_behind; std.i32.MAX }
+    fn remembers(sweep: TypeNameSweep) -> i32 { let _ = sweep.is_behind; std.i32.MAX }
+    fn end(mut sweep: TypeNameSweep, through: i32) { let _ = (sweep.is_behind, through) }
+}
+
+/// The types that a line has named when it comes into a run, by number, and the first hour of the run that counts for it.
+pub struct TypeNamesShown { from: i32, words: Vec<(u32, str)> }
+pub fn TypeNamesShown.first(from: i32) -> TypeNamesShown { TypeNamesShown { from, words: [] } }
+/// `found`: what was found in the run that is left.
+pub fn TypeNamesShown.handed_on(entry: TypeNamesShown, over: facts.kit.Handover, found: TypeNamesFound) -> TypeNamesShown { TypeNamesShown { from: over.from, words: entry.words_at(found, over.at.hour) } }
+/// Every type that has a name by the hour, with the last word it had, by number.
+fn TypeNamesShown.words_at(entry: TypeNamesShown, found: TypeNamesFound, hour: i32) -> Vec<(u32, str)> {
+    let words: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for one in entry.words { words.insert(one.0, one.1.clone()) }
+    // What was read in hours of this run that belong to the run before is among the names of before, or is the same.
+    for name in found.names { if name.hour <= hour { words.insert(name.token, std.text.from_utf8_lossy(name.word)) } }
+    let all: Vec<(u32, str)> = []
+    words.for_each { token, word => all.push((token, word.clone())) }
+    all
+}
+
+/// A row for each type, by number. An hour that cannot be told gives the names of before, without a reason. Some 5 us; `held` reaches to
+/// the next new name.
+pub fn type_names(at: record.file.RunHour, found: TypeNamesFound, entry: TypeNamesShown) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    for (token, word) in entry.words_at(found, at.hour) {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: token.to_u64() })
+        let id = answer.word(word)
+        answer.ids.push(id)
+    }
+    let next = found.names.view_of().partition_point({ name => name.hour <= at.hour })
+    answer.held = record.hour.Held { from: if next > 0 { found.names[next - 1].hour } else { std.i32.MIN }, until: if next < found.names.len() { found.names[next].hour } else { std.i32.MAX } }
+    answer
+}
+/// `t#5031`
+pub fn type_names_key(key: facts.kit.RowKey) -> str { "t#${key.low}" }
+/// A name and a picture.
+pub fn type_names_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 1)
+    for row in rows {
+        let word: str = if answer.ids[row.to_u64()] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let name = facts.kit.text_of(word)
+        let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
+        names.texts[EQUIPMENT_TYPE_NAME].push(.Some(name))
+        names.arts[EQUIPMENT_TYPE_ART].push(.Some(facts.shared.equipment_type(word, .None, short)))
+    }
+    names
+}

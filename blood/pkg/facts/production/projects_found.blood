@@ -1,0 +1,240 @@
+/// The finding behind the construction log: every project that a construction queue held in a run, and each change to it.
+///
+/// A project is open for days or months and may go on after the game was saved and loaded, so the rows of the log are put together from the
+/// findings of all runs of a line when somebody looks (`construction_log.blood`).
+///
+/// What was put into a project grows once a day by as much as the day before, as long as the same factories work on it. So only the days
+/// are kept in which it grew by something else; every day of every project would be some six million entries.
+namespace facts.production
+
+/// A project as it was read first. `line`: the game's number of its construction line, which stays the same over a save. `slot`: whose it
+/// is, or nothing: `has_owner` says whether a country was named that stands nowhere. `left`: the hour in which it was not in the table any
+/// more, or the largest number; `unseen`: it went in hours that nobody could read. `builds`, `repairs`: from when on something showed that
+/// it builds new levels or repairs old ones.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProjectRow { pub hour: i32, pub line: u64, pub slot: Option<u32>, pub has_owner: bool, pub left: i32, pub unseen: bool, pub builds: i32, pub repairs: i32 }
+/// One cell of `ConstructionProjects` from this hour on. The first ones of a project come in its first hour; what is not there is not
+/// recorded. `column`: its place among `PROJECT_COLUMNS`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProjectCell { pub project: u32, pub hour: i32, pub column: u8, pub value: Option<i64> }
+/// What was put into new levels of a project, or into repairs: `value` in this hour, and `step` more every 24 hours.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProjectOutput { pub project: u32, pub hour: i32, pub repairs: bool, pub value: Option<i64>, pub step: i64 }
+/// The word of a building by its number, or that its bytes are no text (`is_text`).
+@derive(Eq, record.rows.Value)
+pub struct FoundBuilding { pub token: u32, pub word: Vec<u8>, pub is_text: bool }
+
+/// `projects`: by hour and line. `cells`, `outputs`: by project and hour. `buildings`: by number. `dark`: hours in which the projects or who
+/// holds which slot could not be told.
+@derive(Eq, record.rows.Value)
+pub struct ProjectsFound { pub projects: Vec<FoundProjectRow>, pub cells: Vec<FoundProjectCell>, pub outputs: Vec<FoundProjectOutput>, pub buildings: Vec<FoundBuilding>, pub dark: Vec<facts.kit.DarkHours> }
+pub fn ProjectsFound.nothing() -> ProjectsFound { ProjectsFound { projects: [], cells: [], outputs: [], buildings: [], dark: [] } }
+impl facts.sweep.Lasting for ProjectsFound {
+    fn name() -> str { "construction-projects" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ProjectsFound, first: i32, through: i32) -> bool {
+        let count = found.projects.len()
+        for at in 1..std.num.max(count, 1) { if (found.projects[at].hour, found.projects[at].line) <= (found.projects[at - 1].hour, found.projects[at - 1].line) { return false } }
+        for at in 1..std.num.max(found.cells.len(), 1) { if (found.cells[at].project, found.cells[at].hour) < (found.cells[at - 1].project, found.cells[at - 1].hour) { return false } }
+        for at in 1..std.num.max(found.outputs.len(), 1) { if (found.outputs[at].project, found.outputs[at].hour) < (found.outputs[at - 1].project, found.outputs[at - 1].hour) { return false } }
+        for at in 1..std.num.max(found.buildings.len(), 1) { if found.buildings[at].token <= found.buildings[at - 1].token { return false } }
+        found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour }) && found.cells.all({ one => one.project.to_u64() < count && one.column.to_u64() < PROJECT_COLUMNS.len() && one.hour >= first && one.hour <= through })
+            && found.outputs.all({ one => one.project.to_u64() < count && one.hour >= first && one.hour <= through })
+            && are_dark_sound(found.dark, 1, first, through)
+    }
+}
+
+/// The columns that a row of the log rests on, in the order in which `FoundProjectCell.column` counts them.
+const PROJECT_COLUMNS: [facts.kit.Field; 27] = [
+    facts.kit.CONSTRUCTION_PROJECTS.field("kind"), facts.kit.CONSTRUCTION_PROJECTS.field("output_alone"), facts.kit.CONSTRUCTION_PROJECTS.field("country"), facts.kit.CONSTRUCTION_PROJECTS.field("building_type"), facts.kit.CONSTRUCTION_PROJECTS.field("target_state")
+    facts.kit.CONSTRUCTION_PROJECTS.field("to_state"), facts.kit.CONSTRUCTION_PROJECTS.field("created_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("first_read"), facts.kit.CONSTRUCTION_PROJECTS.field("factories"), facts.kit.CONSTRUCTION_PROJECTS.field("remaining")
+    facts.kit.CONSTRUCTION_PROJECTS.field("repair_levels"), facts.kit.CONSTRUCTION_PROJECTS.field("built"), facts.kit.CONSTRUCTION_PROJECTS.field("repaired"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_new"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_repair")
+    facts.kit.CONSTRUCTION_PROJECTS.field("end"), facts.kit.CONSTRUCTION_PROJECTS.field("cost"), facts.kit.CONSTRUCTION_PROJECTS.field("construction_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("repair_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("route_provinces")
+    facts.kit.CONSTRUCTION_PROJECTS.field("base_level"), facts.kit.CONSTRUCTION_PROJECTS.field("target_level"), facts.kit.CONSTRUCTION_PROJECTS.field("end_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("end_known_at"), facts.kit.CONSTRUCTION_PROJECTS.field("census_read")
+    facts.kit.CONSTRUCTION_PROJECTS.field("first_repair_tick"), facts.kit.CONSTRUCTION_PROJECTS.field("left_unbuilt")
+]
+const PROJECT_KIND: u64 = 0
+const OUTPUT_ALONE: u64 = 1
+const PROJECT_OWNER: u64 = 2
+const PROJECT_TYPE: u64 = 3
+const TARGET_STATE: u64 = 4
+const SECOND_STATE: u64 = 5
+const CREATED_HOUR: u64 = 6
+const FIRST_READ: u64 = 7
+const FACTORIES_NOW: u64 = 8
+const LEVELS_LEFT: u64 = 9
+const REPAIRS_LEFT: u64 = 10
+const LEVELS_BUILT: u64 = 11
+const LEVELS_REPAIRED: u64 = 12
+const UNKNOWN_NEW: u64 = 13
+const UNKNOWN_REPAIRS: u64 = 14
+const PROJECT_END: u64 = 15
+const LEVEL_PRICE: u64 = 16
+const BUILT_RAW: u64 = 17
+const REPAIRED_RAW: u64 = 18
+const ROUTE_PROVINCES: u64 = 19
+const BASE_LEVEL: u64 = 20
+const TARGET_LEVEL: u64 = 21
+const ENDED_HOUR: u64 = 22
+const END_KNOWN_AT: u64 = 23
+const CENSUS_READ: u64 = 24
+const FIRST_REPAIR: u64 = 25
+const LEFT_UNBUILT: u64 = 26
+priv const HOURS_A_STEP: i32 = 24
+
+/// What was put in by an hour that is not before the one of the entry.
+fn FoundProjectOutput.at(output: FoundProjectOutput, hour: i32) -> Option<i64> {
+    let .Some(value) = output.value else { return .None }
+    .Some(value.saturating_add(output.step.saturating_mul(((hour - output.hour) / HOURS_A_STEP).to_i64())))
+}
+
+/// A project that stands in the table. `outputs`: its last entries, for new levels and for repairs.
+@derive(Copy)
+priv struct StandingProject { project: u32, cells: [Option<i64>; 27], outputs: [FoundProjectOutput; 2] }
+pub struct ProjectSweep {
+    found: ProjectsFound
+    holders: facts.sweep.Holders
+    /// By row of the table.
+    standing: std.BTreeMap<u32, StandingProject>
+    /// By hour of the day: the rows into which something is put then, as far as anybody knows.
+    growing: Vec<Vec<u32>>
+    buildings: Set<u32>
+    is_dark: bool
+    wake: i32
+}
+pub fn ProjectSweep.new() -> ProjectSweep { ProjectSweep { found: ProjectsFound.nothing(), holders: facts.sweep.Holders.nothing(), standing: std.BTreeMap.new(), growing: [[] for _ in 0..24u64], buildings: Set.new(), is_dark: false, wake: std.i32.MAX } }
+priv fn hour_of_day(hour: i32) -> u64 { game.number.div_euclid(hour.to_i64(), 24).wrapping_mul(-24).wrapping_add(hour.to_i64()).to_u64() }
+pub fn ProjectSweep.found(mut sweep: ProjectSweep) -> ProjectsFound {
+    let found = std.mem.replace(mut sweep.found, ProjectsFound.nothing())
+    found.cells.sort_by_key { one => (one.project, one.hour) }
+    found.outputs.sort_by_key { one => (one.project, one.hour) }
+    found.buildings.sort_by_key { one => one.token }
+    found
+}
+impl facts.sweep.Sweep for ProjectSweep {
+    fn reads(sweep: ProjectSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.wake
+        let fields = with_holders(PROJECT_COLUMNS)
+        fields.push(facts.shared.LITERAL)
+        fields
+    }
+    fn hour(mut sweep: ProjectSweep, mut past: facts.sweep.Past) {
+        let _ = sweep.holders.follow(past)
+        let table: view facts.kit.TableAt = past.at(facts.kit.CONSTRUCTION_PROJECTS)
+        if sweep.holders.refused is .Some(_) || !table.complete() {
+            if sweep.is_dark { return }
+            sweep.is_dark = true
+            sweep.found.dark.push(facts.kit.DarkHours { first: past.hour, last: std.i32.MAX, why: 0 })
+            // Nothing grows that nobody sees.
+            for row in sweep.standing_rows() { sweep.stop_growing(row, past.hour) }
+            sweep.wake = std.i32.MAX
+            return
+        }
+        let was_dark = std.mem.replace(mut sweep.is_dark, false)
+        if was_dark { let last = sweep.found.dark.len(); sweep.found.dark[last - 1].last = past.hour - 1 }
+        let all = past.whole || was_dark
+        let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.CONSTRUCTION_PROJECTS).touched.clone() }
+        rows.sort_by_key { row => table.key(row).low }
+        let left: Vec<u32> = if all { sweep.standing_rows() } else { past.moves(facts.kit.CONSTRUCTION_PROJECTS).died.clone() }
+        for row in left { if !table.holds(row) { sweep.leave(row, past.hour, was_dark) } }
+        let looked: Set<u32> = Set.new()
+        for row in rows {
+            let _ = looked.insert(row)
+            sweep.look(past.tables, row, past.hour)
+        }
+        // Something should have been put into these at this hour. Where nothing moved, nothing was.
+        let round = hour_of_day(past.hour)
+        let due = std.mem.replace(mut sweep.growing[round], [])
+        due.sort()
+        due.dedup()
+        for row in due {
+            if !looked.contains(row) { sweep.expect(row, past.hour) }
+            if sweep.standing.get_cloned(row) is .Some(own) && own.outputs.any({ one => one.step != 0 && hour_of_day(one.hour) == round }) { sweep.growing[round].push(row) }
+        }
+        sweep.wake = if sweep.standing.is_empty() { std.i32.MAX } else { past.hour.saturating_add(1) }
+    }
+    fn wake(sweep: ProjectSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: ProjectSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: ProjectSweep, through: i32) {
+        let last = sweep.found.dark.len()
+        if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX { sweep.found.dark[last - 1].last = through }
+    }
+}
+priv fn ProjectSweep.standing_rows(sweep: ProjectSweep) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    sweep.standing.for_each { row, _ => rows.push(row) }
+    rows
+}
+/// From this hour on nothing more is put into a project.
+priv fn ProjectSweep.stop_growing(mut sweep: ProjectSweep, row: u32, hour: i32) {
+    let .Some(own) = sweep.standing.get_cloned(row) else { return }
+    for place in 0..2u64 { if own.outputs[place].step != 0 { sweep.put_output(mut own, place, hour, own.outputs[place].at(hour - 1), 0) } }
+    sweep.standing.insert(row, own)
+}
+priv fn ProjectSweep.put_output(mut sweep: ProjectSweep, mut own: StandingProject, place: u64, hour: i32, value: Option<i64>, step: i64) {
+    own.outputs[place] = FoundProjectOutput { project: own.project, hour, repairs: place == 1, value, step }
+    sweep.found.outputs.push(own.outputs[place])
+}
+/// The same where the day comes round in which something should have been put in, and nothing moved.
+priv fn ProjectSweep.expect(mut sweep: ProjectSweep, row: u32, hour: i32) {
+    let .Some(own) = sweep.standing.get_cloned(row) else { return }
+    let is_due = false
+    for place in 0..2u64 { let last = own.outputs[place]; if last.step != 0 && hour > last.hour && (hour - last.hour) % HOURS_A_STEP == 0 { sweep.put_output(mut own, place, hour, last.at(hour - 1), 0); is_due = true } }
+    if is_due { sweep.standing.insert(row, own) }
+}
+priv fn ProjectSweep.leave(mut sweep: ProjectSweep, row: u32, hour: i32, unseen: bool) {
+    sweep.stop_growing(row, hour)
+    let .Some(own) = sweep.standing.get_cloned(row) else { return }
+    sweep.found.projects[own.project.to_u64()].left = hour
+    sweep.found.projects[own.project.to_u64()].unseen = unseen
+    sweep.standing.remove(row)
+}
+/// Notes what is another in a row than it was, or everything of a project that is new.
+priv fn ProjectSweep.look(mut sweep: ProjectSweep, tables: facts.kit.Tables, row: u32, hour: i32) {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CONSTRUCTION_PROJECTS)
+    let cells: [Option<i64>; 27] = [Option.None; 27]
+    for column in 0..PROJECT_COLUMNS.len() { cells[column] = table.number(PROJECT_COLUMNS[column], row) }
+    let held = sweep.standing.get_cloned(row)
+    let nothing = FoundProjectOutput { project: 0, hour, repairs: false, value: .None, step: 0 }
+    let own: StandingProject = held ?? StandingProject { project: sweep.found.projects.len().to_u32(), cells: [Option.None; 27], outputs: [nothing, nothing] }
+    let is_new = held is .None
+    if is_new {
+        let country = small_token(cells[PROJECT_OWNER])
+        let slot: Option<u32> = .None
+        if country != 0 { for one in sweep.holders.slots_of(country) { if slot is .None && sweep.holders.held(one) { slot = .Some(one) } } }
+        sweep.found.projects.push(FoundProjectRow { hour, line: table.key(row).low, slot, has_owner: country != 0, left: std.i32.MAX, unseen: false, builds: std.i32.MAX, repairs: std.i32.MAX })
+        own.outputs = [FoundProjectOutput { project: own.project, ..nothing }, FoundProjectOutput { project: own.project, repairs: true, ..nothing }]
+    }
+    for column in 0..PROJECT_COLUMNS.len() {
+        if cells[column] == own.cells[column] || column == BUILT_RAW || column == REPAIRED_RAW { continue }
+        sweep.found.cells.push(FoundProjectCell { project: own.project, hour, column: column.to_u8(), value: cells[column] })
+    }
+    for place in 0..2u64 {
+        let now = cells[BUILT_RAW + place]
+        let last = own.outputs[place]
+        if now == last.at(hour) { continue }
+        // As much again is what the next day brings, as a rule.
+        let before = if is_new { Option<i64>.None } else { last.at(std.num.max(hour - 1, last.hour)) }
+        let step: i64 = if now is .Some(units) && before is .Some(old) && units > old { units.saturating_sub(old) } else { 0 }
+        sweep.put_output(mut own, place, hour, now, step)
+        if step != 0 { sweep.growing[hour_of_day(hour)].push(row) }
+    }
+    let project = sweep.found.projects[own.project.to_u64()]
+    if project.builds == std.i32.MAX && [LEVELS_LEFT, LEVELS_BUILT, UNKNOWN_NEW, BUILT_RAW].any({ column => (cells[column] ?? 0) > 0 }) { project.builds = hour }
+    if project.repairs == std.i32.MAX && (cells[FIRST_REPAIR] is .Some(_) || [REPAIRS_LEFT, LEVELS_REPAIRED, UNKNOWN_REPAIRS, REPAIRED_RAW].any({ column => (cells[column] ?? 0) > 0 })) { project.repairs = hour }
+    sweep.found.projects[own.project.to_u64()] = project
+    own.cells = cells
+    sweep.standing.insert(row, own)
+    if cells[PROJECT_TYPE] is .Some(_) { sweep.name_building(tables, small_token(cells[PROJECT_TYPE])) }
+}
+/// Notes the word of a building, once the recording has it.
+priv fn ProjectSweep.name_building(mut sweep: ProjectSweep, tables: facts.kit.Tables, token: u32) {
+    if sweep.buildings.contains(token) { return }
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return }
+    let .Some(row) = words.find(0, token.to_u64()) else { return }
+    let .Some(literal) = words.bytes(facts.shared.LITERAL, row) else { return }
+    if literal.is_empty() { return }
+    let _ = sweep.buildings.insert(token)
+    sweep.found.buildings.push(FoundBuilding { token, word: literal.to_vec(), is_text: std.text.from_utf8_slice(literal) is .Ok(_) })
+}

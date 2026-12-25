@@ -197,6 +197,70 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
             facts.production.lines(tables, ask.at, totals.view())
         }
+        .ProductionSpending { scope, refits } => {
+            let .ProductionSpent(totals) = entries[place].brought else { return not_ready(ask) }
+            facts.production.spending(tables, desk, ask.at, totals.view(), scope, refits, ask.which)
+        }
+        .ConstructionSpending => {
+            let .ConstructionSpent(totals) = entries[place].brought else { return not_ready(ask) }
+            facts.production.construction(tables, desk, ask.at, totals.view(), ask.which)
+        }
+        .DockyardRepairs => {
+            let .Repaired(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = repairs_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.repairs(tables, desk, ask.at, own, entry.view(), ask.which)
+        }
+        .CivilianUse => {
+            let .CivilianUsed(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = civilian_use_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.civilian_use(ask.at, own, entry.view(), ask.which)
+        }
+        .EquipmentConversions => {
+            let .Converted(totals) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = conversions_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.conversions(tables, desk, ask.at, own, totals.view(), ask.which)
+        }
+        .EquipmentDesigns => facts.production.designs(tables, desk, ask.at, ask.which)
+        .DesignStats => facts.production.design_stats(tables, desk, ask.at, ask.which)
+        .IndustrialOrganisations => facts.production.organisations(tables, desk, ask.at, ask.which)
+        .EquipmentProduced { count, refits, measure } => {
+            let .Produced(totals) = entries[place].brought else { return not_ready(ask) }
+            // A period also needs the hour that `measure.back` gives, which the page does not read yet (`Ask.earlier`).
+            if measure != .Total { return not_ready(ask) }
+            facts.production.produced_at(facts.production.ProducedHour { tables, desk, at: ask.at, before: totals.view() }, .None, count, refits, measure, ask.which)
+        }
+        .ProducedTypes { refits } => {
+            let .TypesProduced(totals) = entries[place].brought else { return not_ready(ask) }
+            facts.production.produced_types(tables, ask.at, totals.view(), refits)
+        }
+        .ProducedModels => {
+            let .ModelsProduced(totals) = entries[place].brought else { return not_ready(ask) }
+            facts.production.produced_models(tables, desk, ask.at, totals.view(), ask.which)
+        }
+        .EquipmentStockpile => facts.production.stockpile(tables, desk, ask.at, ask.which)
+        .EquipmentLost { source } => {
+            let .EquipmentLost(totals) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = ships_lost_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.lost(tables, desk, ask.at, own, totals.view(), source, ask.which)
+        }
+        .SpendingMonths { scope } => {
+            let .MonthSpent(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = spent_months_of(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(repairs) = repairs_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.months_at(tables, ask.at, own, repairs, entry.view(), scope, ask.which)
+        }
+        .SpendingMonthTotals { scope } => {
+            let .MonthsShown(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = spent_months_of(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(repairs) = repairs_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.month_totals(tables, ask.at, own, repairs, entry.view(), scope, ask.which)
+        }
+        .BuildingTypes => facts.production.building_types(ask.at)
+        .EquipmentTypeNames => {
+            let .TypesNamed(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = type_names_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.production.type_names(ask.at, own, entry.view())
+        }
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
@@ -242,7 +306,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
-        .EventChoices | .Decisions | .Feed => return not_ready(ask)
+        .EventChoices | .Decisions | .Feed | .ConstructionLog => return not_ready(ask)
         .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => column_rows(tables, ask)
         .WorldTension => drawn_rows(tables, found, entries[place], ask)
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
@@ -380,6 +444,23 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             .WarGoals => facts.diplomacy.war_goals_names(tables, desk, answer, unnamed)
             .FuelBranches | .FuelDay | .ResourceSeries | .Trade | .TradeTotals | .Autonomy | .CivilWars | .Pacts | .Relations | .Subjects | .Volunteers => facts.kit.Names.of(0, 0)
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
+            .ProductionSpending { .. } => facts.production.spending_names(tables, desk, answer, unnamed)
+            .ConstructionSpending => facts.production.construction_names(tables, desk, answer, unnamed)
+            .DockyardRepairs => facts.production.repairs_names(tables, desk, answer, unnamed)
+            .CivilianUse => facts.production.civilian_use_names(tables, answer, unnamed)
+            .EquipmentConversions => facts.production.conversions_names(tables, desk, answer, unnamed)
+            .EquipmentDesigns => facts.production.designs_names(tables, desk, answer, unnamed)
+            .DesignStats => facts.production.design_stats_names(tables, answer, unnamed)
+            .IndustrialOrganisations => facts.production.organisations_names(tables, desk, answer, unnamed)
+            .ProducedTypes { .. } => facts.production.produced_types_names(answer, unnamed)
+            .ProducedModels => facts.production.produced_models_names(tables, desk, answer, unnamed)
+            .EquipmentStockpile => facts.production.stockpile_names(tables, desk, answer, unnamed)
+            .EquipmentLost { .. } => facts.production.lost_names(tables, desk, answer, unnamed)
+            .SpendingMonthTotals { .. } => facts.production.month_totals_names(answer, unnamed)
+            .ConstructionLog => facts.production.construction_log_names(answer, unnamed)
+            .BuildingTypes => facts.production.building_types_names(answer, unnamed)
+            .EquipmentTypeNames => facts.production.type_names_names(answer, unnamed)
+            .EquipmentProduced { .. } | .SpendingMonths { .. } => facts.kit.Names.of(0, 0)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
             .Leaders { .. } => facts.land.leaders_names(tables, desk, answer, unnamed)
             .DecoratedDivisions => facts.land.decorated_names(tables, desk, answer, unnamed)
@@ -507,6 +588,41 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         .LeaderCommandNames => [facts.land.command_names_key(answer, row.to_u64()) for row in rows]
         .ArmyExperience | .Supply | .MenLostMonths => [slot_key(answer, row.to_u64()) for row in rows]
         .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => []
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentLost { .. } => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.part_key(holding, answer, row.to_u64()) for row in rows]
+        }
+        .CivilianUse => [facts.production.civilian_use_key(answer, row.to_u64()) for row in rows]
+        .EquipmentConversions => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.conversions_key(holding, answer, row.to_u64()) for row in rows]
+        }
+        .EquipmentDesigns => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.designs_key(holding, answer.keys[row.to_u64()]) for row in rows]
+        }
+        .DesignStats => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.design_stats_key(holding, answer.keys[row.to_u64()]) for row in rows]
+        }
+        .IndustrialOrganisations => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.organisations_key(holding, answer.keys[row.to_u64()]) for row in rows]
+        }
+        .ProducedModels => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.produced_models_key(holding, answer, row.to_u64()) for row in rows]
+        }
+        .EquipmentStockpile => {
+            let holding: view facts.kit.Holding = out.desks[hour].holding()
+            [facts.production.stockpile_key(holding, answer, row.to_u64()) for row in rows]
+        }
+        .ProducedTypes { .. } => [facts.production.produced_types_key(answer.keys[row.to_u64()]) for row in rows]
+        .SpendingMonthTotals { .. } => [facts.production.month_totals_key(answer, row.to_u64()) for row in rows]
+        .BuildingTypes => [facts.production.building_types_key(answer, row.to_u64()) for row in rows]
+        .EquipmentTypeNames => [facts.production.type_names_key(answer.keys[row.to_u64()]) for row in rows]
+        .EquipmentProduced { .. } | .SpendingMonths { .. } => [slot_key(answer, row.to_u64()) for row in rows]
+        .ConstructionLog => []
         .PowerSpending { .. } => {
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
