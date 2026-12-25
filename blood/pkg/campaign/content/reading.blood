@@ -134,7 +134,8 @@ fn equipment_in(piece: Piece) -> view content.names.equipment.Database from { pi
 fn buildings_in(piece: Piece) -> view content.names.buildings.Buildings from { piece } fails { content.Refused } {
     match piece {
         .Keys(held) => match held.view().products {
-            .Ok(products) => if products.buildings is .Some(buildings) { buildings } else { fail content.Refused { why: "The recording's building definitions are unreadable: no common/buildings file declares any building" } }
+            // By `match`, which lends: `is .Some` on a field may copy all of it.
+            .Ok(products) => match products.buildings { .Some(buildings) => buildings, .None => fail content.Refused { why: "The recording's building definitions are unreadable: no common/buildings file declares any building" } }
             .Err(why) => fail content.Refused { why: "The recording's building definitions are unreadable: $why" }
         }
         _ => fail piece.refusal()
@@ -154,7 +155,7 @@ priv fn Given.read_keys(given: Given) -> Keys needs { Reading } {
 }
 /// The types of aircraft in the order of the first sub-unit that flies them.
 priv fn air_orders_of(products: content.names.key_name_products.KeyNameProducts) -> Result<std.BTreeMap<str, u32>, str> {
-    let .Some(units) = products.names.sub_units else { return .Err("The recording's sub-unit definitions are unreadable") }
+    let units: view content.script.sub_units.SubUnits = match products.names.sub_units { .Some(own) => own, .None => return .Err("The recording's sub-unit definitions are unreadable") }
     if units.gap() is .Some(gap) { return .Err("The recording's sub-unit content order is uncertain: $gap") }
     if products.equipment.lost is .Some(why) { return .Err("The recording's equipment definitions are refused: $why") }
     let orders: std.BTreeMap<str, u32> = std.BTreeMap.new()

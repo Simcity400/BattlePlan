@@ -24,7 +24,10 @@ struct DesignPictures {
 
 fn Given.read_pictures(given: Given) -> Piece needs { Reading } {
     if given.no_words() is .Some(why) { return .Refused(why) }
-    if given.before.pictures is .Some(before) { return .Pictures(Box.new(given.pictures_with(before.clone()))) }
+    match given.before.pictures {
+        .Some(before) => return .Pictures(Box.new(given.pictures_with(before.clone())))
+        .None => ()
+    }
     match (try given.design_pictures()) { .Ok(own) => .Pictures(Box.new(own)), .Err(failure) => .Refused("$NO_GRAPHICS${failure.why}") }
 }
 priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } fails { content.Failure } {
@@ -303,13 +306,14 @@ fn Sources.pool_context(sources: Sources, key: str, place: Result<Option<facts.k
 /// On which continent a state lies, from the game's files.
 fn Sources.continent_of(sources: Sources, state: u32) -> Result<Option<str>, str> fails { Halt } {
     let held = sources.held()?
-    let .Some(read) = held.geography else {
-        sources.own.asked.with { mut asked => asked.continents = true }
-        fail .Because(NOT_YET.clone())
-    }
-    match read {
-        .Err(why) => .Err(why.clone())
-        .Ok(geography) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    // By `match`, which lends: `is .Some` on a field may copy the map of all states, for every design.
+    match held.geography {
+        .Some(.Ok(geography)) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+        .Some(.Err(why)) => .Err(why.clone())
+        .None => {
+            sources.own.asked.with { mut asked => asked.continents = true }
+            fail .Because(NOT_YET.clone())
+        }
     }
 }
 priv fn Search.pool(mut search: Search, sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) fails { Halt } {
