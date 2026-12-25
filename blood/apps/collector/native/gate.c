@@ -101,6 +101,7 @@ static void calm_down(void) {
     WakeByAddressAll(&raised_now);
 }
 static void slow_down(void) {
+    core_readers_beside(atomic_load(&game_runs_on));
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     if ((atomic_load(&core_gate) || atomic_load(&kept_waiting)) && core_waiting()) hurry_reader();
     core_reach(AT_LOWERED);

@@ -11,6 +11,8 @@
 ///     forget()                                the world was replaced, or a frame was lost with its marks: every value that
 ///                                             was carried is void. Called by the core before `read`, never by `read`.
 ///     write(frame) -> bool                    on the spool's own thread, one frame at a time, in order.
+///     between() -> bool                       on the same thread, every five seconds, also while no hour ends, as in a paused game: what
+///                                             is written without an hour, like the commands of the players. False when it can't be written.
 ///     finish(account, stopped) -> bool        the end of the recording, with the hours that are missing.
 ///     close()                                 nobody calls us any more.
 ///     status_fields(account) -> str           fields for `status.json`, without the braces.
@@ -248,6 +250,13 @@ pub fn write(frame: [u8]) -> bool needs { Win, Core, Rehearsal, collector.slots.
         rehearse(.Written)
         return true
     }
+    Core.explain(STILL_RUNNING, std.bytes.of_str("the recording can't be written: Windows error ${Win.last_error()}"))
+    false
+}
+
+/// The writer's turn without an hour, on the spool's thread. False ends the recording there.
+pub fn between() -> bool needs { Win, Core, Rehearsal, collector.slots.Native } {
+    if collector.capture.between() { return true }
     Core.explain(STILL_RUNNING, std.bytes.of_str("the recording can't be written: Windows error ${Win.last_error()}"))
     false
 }

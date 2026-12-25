@@ -59,7 +59,8 @@ pub fn Taken.new() -> Taken { Taken { notes: Vec.with_capacity(ROOM.notes), name
 fn Taken.prepare(mut taken: Taken, room: Room) {
     taken.notes.clear()
     taken.names.clear()
-    taken.until = NEVER
+    // The losses stay for the status, also when nobody observes any more.
+    taken.until = Until { lost: taken.until.lost, ..NEVER }
     make_room(mut taken.notes, room.notes)
     make_room(mut taken.names, room.names)
     taken.room = room

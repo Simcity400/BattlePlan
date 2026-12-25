@@ -75,6 +75,9 @@
 /// failure. An hour under way when the recording is called off gets a second to end and be read, as in Rust; after that it is
 /// lost. The second begins once nothing is told any more. The first cause that stops the recording wins, and keeps its own words.
 ///
+/// **Turns without an hour.** Not all that is recorded belongs to an hour, and a paused game has none. So the spool's thread wakes every five
+/// seconds as well (`between`), as in Rust, and what it writes then is lost in no crash that comes later.
+///
 /// **Worlds.** The number of the world goes up before and after the game throws one away or puts another in its place, and never comes
 /// back. So nothing that was learnt about one world is taken for another, and the hour nobody had read goes with its world.
 /// The rules are those of `world_lifetime.rs` and ADR 0106. Whoever voids a world waited at the gate, so nobody reads it.

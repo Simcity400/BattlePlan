@@ -149,6 +149,11 @@ pub fn write(frame: [u8]) -> u32 {
     provide { collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.write(frame)) }
 }
 
+@export("core_between")
+pub fn between() -> u32 {
+    provide { collector.slots.Native, collector.core.Win, collector.core.Core, collector.core.Rehearsal } { yes(collector.core.between()) }
+}
+
 @export("core_escaped")
 pub fn escaped(call: collector.core.Call) -> u32 {
     provide { collector.core.Core, collector.core.Rehearsal } { yes(collector.core.escaped(call)) }

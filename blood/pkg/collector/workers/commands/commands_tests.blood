@@ -235,7 +235,9 @@ test "what the players did after the last hour is handed over at the end, once" 
         assert end(mut taken)
         let last = drain.add(taken)
         assert last.len() == 1 && last[0].batch.events.len() == 1 && last[0].batch.events[0].qpc == 120 && last[0].batch.events[0].paused && last[0].to == 120
-        assert !end(mut taken) && drain.add(taken).is_empty()
+        assert taken.status() == CommandStatus { lost: 0, first_loss: .None }
+        taken.until.lost = 7
+        assert !end(mut taken) && drain.add(taken).is_empty() && taken.status().lost == 7
         assert !take(mut taken) && drain.add(taken).is_empty()
         assert COMMANDS.with({ mut commands => commands.order }) is .None
     }

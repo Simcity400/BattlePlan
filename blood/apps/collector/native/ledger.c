@@ -239,18 +239,31 @@ u32 core_append(const uint8_t *record, size_t length, u32 is_frame) {
 }
 extern u32 core_write(const uint8_t *bytes, size_t length);
 static u32 write_frame(void *frame) { return core_write(((Frame *)frame)->bytes, ((Frame *)frame)->length); }
+extern u32 core_between(void);
+static u32 between(void *unused) { (void)unused; return core_between(); }
+enum { TURN = 5000 };
+static DWORD left_of(u64 turn) {
+    u64 passed = GetTickCount64() - turn;
+    return passed < TURN ? (DWORD)(TURN - passed) : 0;
+}
 static DWORD WINAPI run_spool(void *unused) {
     (void)unused;
     int broken = 0;
     core_phase = P_SPOOL;
-    for (;;) {
+    for (u64 turn = GetTickCount64();;) {
+        if (!left_of(turn)) {
+            if (!broken && !atomic_load(&core_stopped)) core_answer(between, NULL, "writing the recording");
+            turn = GetTickCount64();
+        }
         AcquireSRWLockExclusive(&lock);
-        while (!first && !finishing) SleepConditionVariableSRW(&arrived, &lock, INFINITE, 0);
+        while (!first && !finishing && left_of(turn)) SleepConditionVariableSRW(&arrived, &lock, left_of(turn), 0);
         Frame *frame = first;
         if (frame && !(first = frame->next)) last = NULL;
         hours_in_hand = frame ? frame->hours : 0;
+        int is_over = !frame && finishing;
         ReleaseSRWLockExclusive(&lock);
-        if (!frame) return 0;
+        if (is_over) return 0;
+        if (!frame) continue;
         core_attempted_hour = frame->hour;
         broken = broken || !core_answer(write_frame, frame, "writing the recording");
         core_attempted_hour = NO_HOUR;

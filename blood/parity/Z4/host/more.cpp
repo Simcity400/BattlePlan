@@ -378,6 +378,27 @@ static bool finalize(const Recorder &r, const char *what) {
     CloseHandle(child.hProcess);
     return true;
 }
+static int turns_of(const Recorder &r) {
+    std::string status = r.status();
+    size_t at = status.find("\"turns\":");
+    return at == std::string::npos ? 0 : atoi(status.c_str() + at + 8);
+}
+static void between() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    int before = turns_of(r);
+    uint64_t since = GetTickCount64();
+    bool had = wait_until([&] { return turns_of(r) >= before + 2; }, 60000);
+    uint64_t took = GetTickCount64() - since;
+    check(had && took >= 4000, "while no hour ends the writer has a turn every five seconds: two in %llu ms", took);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(s.ended && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "its turns cost no hour");
+    check_game();
+}
 void refuse_all(HMODULE module, int64_t from);
 static void files() {
     Recorder r(dll, folder);
@@ -1071,7 +1092,7 @@ const std::vector<Scenario> more_scenarios = {
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
     {L"refused-family", refused_family}, {L"busy-family", busy_family},
-    {L"files", files}, {L"not-continued", not_continued}, {L"damaged-length", damaged_length},
+    {L"files", files}, {L"between", between}, {L"not-continued", not_continued}, {L"damaged-length", damaged_length},
     {L"cores", cores}, {L"exceptions", exceptions},
     {L"trap-nested", [] { broken_off(AT_NESTED); }}, {L"trap-nobody", [] { broken_off(AT_NOBODY); }},
 };

@@ -130,5 +130,5 @@ pub fn close() needs { collector.slots.Native } {
 }
 
 pub fn status_fields(account: collector.core.Account) -> str needs { collector.slots.Native } {
-    "\"test\":{\"events_waiting\":${account.events},\"answers\":${ANSWERS.with { mut known => known.clone() } ?? "null"}}"
+    "\"test\":{\"events_waiting\":${account.events},\"turns\":${collector.slots.Slot.TestgameTurns.load()},\"answers\":${ANSWERS.with { mut known => known.clone() } ?? "null"}}"
 }

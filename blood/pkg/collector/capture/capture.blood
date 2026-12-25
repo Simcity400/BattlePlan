@@ -138,6 +138,9 @@ priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool ne
 
 pub fn write(frame: [u8]) -> bool needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } { collector.core.append_record(frame, true) }
 
+/// Nothing of this small recording is written without an hour.
+pub fn between() -> bool needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } { true }
+
 pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.core.Core, collector.slots.Native } {
     let end = std.bytes.Bytes.new()
     end.push_u32_le(END)
