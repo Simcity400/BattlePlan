@@ -113,7 +113,8 @@ pub fn Measures.new(columns: u64) -> Measures { Measures { columns: [ColumnMeasu
 /// Whether an answer goes by all rows and not only by those that are shown.
 priv fn is_of_all(ask: Ask) -> bool { ask is .Desired | .FlagNames { .. } | .Lead | .TotalName | .Head | .Dates { .. } | .Words(.Whole) | .Flags | .Icons | .Subject }
 pub fn Measures.held(m: Measures, column: u64, ask: Ask) -> Option<f32> {
-    for own in if is_of_all(ask) { m.columns[column].of_all } else { m.columns[column].of_shown } { if own.0 == ask { return .Some(own.1) } }
+    let all: [(Ask, f32)] = if is_of_all(ask) { m.columns[column].of_all } else { m.columns[column].of_shown }
+    for own in all { if own.0 == ask { return .Some(own.1) } }
     .None
 }
 pub fn Measures.keep(mut m: Measures, column: u64, ask: Ask, width: f32) -> f32 {
@@ -332,8 +333,9 @@ pub fn ColumnMeasures.whole_width(mut own: ColumnMeasures, basis: Basis, row: u6
         match basis.model.rows[row].cells[column] {
             .Text { note, .. } => if note is .Some(words) { width = main + (0.0 + cx.width(" · ${words.text()}", st.note_font)) }
             .Who(who) => {
-                if who.view().note is .Some(words) { width = main + (st.bar_gap + cx.width(words.text(), st.note_font)) }
-                if who.view().sub is .Some(sub) { width = width.max(text_width(sub, st.sub_font, cx)) }
+                let person = who.view()
+                if person.note is .Some(words) { width = main + (st.bar_gap + cx.width(words.text(), st.note_font)) }
+                if person.sub is .Some(sub) { width = width.max(text_width(sub, st.sub_font, cx)) }
             }
             _ => {}
         }
@@ -374,8 +376,9 @@ priv fn who_lead(model: Model, column: u64, st: draw.style.TableStyle) -> f32 {
     let has_dot = false
     for row in model.rows {
         if row.cells[column] is .Who(who) {
-            if who.view().art is .Some(_) { return who_art(model, st) + st.flag_gap }
-            if who.view().paint is .Some(_) { has_dot = true }
+            let person = who.view()
+            if person.art is .Some(_) { return who_art(model, st) + st.flag_gap }
+            if person.paint is .Some(_) { has_dot = true }
         }
     }
     if has_dot { st.status_dot + st.flag_gap } else { 0.0 }
@@ -390,7 +393,7 @@ pub fn Measures.total_name(mut m: Measures, basis: Basis, column: u64) -> f32 ne
     let widest: f32 = 0.0
     for row in basis.model.rows {
         if !row.info.is_total { continue }
-        if row.cells[column] is .Who(who) { if who.view().art is .None { if said_text(who.view().name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
+        if row.cells[column] is .Who(who) { let own = who.view(); if own.art is .None { if said_text(own.name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
     }
     m.keep(column, .TotalName, widest.min(basis.cx.styles.table.text_width).ceil())
 }
@@ -632,8 +635,9 @@ priv fn push_drawn(mut out: Vec<value.number.Fixed>, cell: Cell) {
     match cell {
         .Amount(amount) => push_known(mut out, amount)
         .Figure(boxed) => {
-            push_known(mut out, boxed.view().amount)
-            if boxed.view().of is .Some(whole) { push_known(mut out, whole) }
+            let figure = boxed.view()
+            push_known(mut out, figure.amount)
+            if figure.of is .Some(whole) { push_known(mut out, whole) }
         }
         .Pair(pair) => { push_known(mut out, pair.view().a); push_known(mut out, pair.view().b) }
         .WinRate(rate) => { push_known(mut out, rate.view().won); push_known(mut out, rate.view().lost) }
@@ -642,8 +646,8 @@ priv fn push_drawn(mut out: Vec<value.number.Fixed>, cell: Cell) {
 }
 priv fn push_known(mut out: Vec<value.number.Fixed>, own: value.Value<value.number.Fixed>) { if own.figure() is .Some(x) { out.push(x) } }
 /// The format of a figure that has one of its own.
-priv fn own_format(cell: Cell) -> Option<value.format.Format> { if cell is .Figure(boxed) { boxed.view().format.clone() } else { .None } }
-priv fn has_own_format(cell: Cell) -> bool { if cell is .Figure(boxed) { boxed.view().format is .Some(_) } else { false } }
+priv fn own_format(cell: Cell) -> Option<value.format.Format> { if cell is .Figure(boxed) { let own = boxed.view(); own.format.clone() } else { .None } }
+priv fn has_own_format(cell: Cell) -> bool { if cell is .Figure(boxed) { let own = boxed.view(); own.format is .Some(_) } else { false } }
 /// The figures of a column in the order of its rows, without those that have a format of their own.
 priv fn column_values(model: Model, column: u64) -> Vec<value.number.Fixed> {
     let out: Vec<value.number.Fixed> = []
@@ -801,14 +805,14 @@ pub fn ColumnMeasures.read(mut held: ColumnMeasures, basis: Basis, column: u64, 
 priv fn known_amount(cell: Cell) -> Option<value.number.Fixed> {
     match cell {
         .Amount(.Known(x)) => .Some(x)
-        .Figure(own) => if own.view().amount is .Known(x) { .Some(x) } else { .None }
+        .Figure(own) => { let figure = own.view(); if figure.amount is .Known(x) { .Some(x) } else { .None } }
         _ => .None
     }
 }
 priv fn says_nothing_here(cell: Cell) -> bool {
     match cell {
         .Amount(.Absent { gap: .NotApplicable, .. }) => true
-        .Figure(own) => own.view().amount is .Absent { gap: .NotApplicable, .. }
+        .Figure(own) => { let figure = own.view(); figure.amount is .Absent { gap: .NotApplicable, .. } }
         _ => false
     }
 }
@@ -890,7 +894,7 @@ pub fn Measures.own_figures(mut m: Measures, basis: Basis, column: u64) -> f32 n
 pub fn Measures.notes(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
     if m.held(column, .Note) is .Some(width) { return width }
     let texts: Vec<str> = []
-    for row in basis.placed { if basis.model.rows[row].cells[column] is .Figure(boxed) { if boxed.view().note is .Some(note) { texts.push(" ${note.text()}") } } }
+    for row in basis.placed { if basis.model.rows[row].cells[column] is .Figure(boxed) { let figure = boxed.view(); if figure.note is .Some(note) { texts.push(" ${note.text()}") } } }
     m.keep(column, .Note, draw.text.Measure.widest(texts, basis.cx.letters(basis.cx.styles.table.note_font)).ceil())
 }
 

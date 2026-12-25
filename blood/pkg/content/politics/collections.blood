@@ -158,7 +158,8 @@ priv fn definition_of(name: [u8], known: Option<view Database>, active: [Vec<u8>
     within.push(own.clone())
     let .Some(database) = known else { fail content.Refused { why: "named collection content is unavailable" } }
     if database.entries.get_view(own) is .Some(entry) {
-        return match entry { .Ok(item) => compile_within(item, .Some(database), within)?, .Err(why) => fail content.Refused { why: why.clone() } }
+        let item: view content.parser.Item = match entry { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+        return compile_within(item, .Some(database), within)?
     }
     if database.unread.len() > 0 { fail content.Refused { why: "collection ${std.text.from_utf8_lossy(name)} is unknown after ${std.text.join(database.unread, "; ")}" } }
     plain(.Empty, "")

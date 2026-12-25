@@ -140,7 +140,7 @@ fn HashBook.open(mut book: HashBook) needs { std.sys.Fs } {
 fn HashBook.doubts(book: HashBook, key: str) -> bool {
     if book.doubted.len() == 0 { return false }
     let parts = key.split("\0")
-    book.doubted.contains(if parts.len() > 1 { parts[1] } else { key })
+    if parts.len() > 1 { book.doubted.contains(parts[1]) } else { book.doubted.contains(key) }
 }
 /// The digest that a file with this stamp is known to have, whether the book that is there says so, and whether the file has one name only.
 priv fn book_known(book: HashBook, key: str, stamp: FileStamp) -> Option<([u8; 32], bool, bool)> {

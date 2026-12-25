@@ -267,7 +267,8 @@ priv fn Window.sort_parts(mut window: Window, flat: Vec<Flat>) {
             let bar = held.view()
             there = [(0, bar.background is .Some(_)), (1, bar.track is .Some(_)), (2, bar.slider is .Some(_)), (3, bar.increase_button is .Some(_)), (4, bar.decrease_button is .Some(_))]
         } else if drop_down_of(flat[at].element.fields) is .Some(held) {
-            there = [(0, held.view().expand_button is .Some(_)), (1, held.view().expanded_window is .Some(_)), (2, true)]
+            let list = held.view()
+            there = [(0, list.expand_button is .Some(_)), (1, list.expanded_window is .Some(_)), (2, true)]
         } else { continue }
         let held = std.mem.replace(mut window.elements[at].backgrounds, [])
         let next: u64 = 0

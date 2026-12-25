@@ -163,7 +163,7 @@ pub fn mark_art(mark: Mark) -> value.Art {
 /// The picture beside a figure of the kind `Skill`.
 pub fn skill_art(model: Model, row: u64, column: u64) -> Option<value.Art> {
     if !(model.columns[column].kind is .Skill) { return .None }
-    if model.rows[row].cells[column] is .Figure(own) { if own.view().art is .Some(art) { return .Some(art.clone()) } }
+    if model.rows[row].cells[column] is .Figure(own) { let figure = own.view(); if figure.art is .Some(art) { return .Some(art.clone()) } }
     model.columns[column].icon.clone()
 }
 /// The pictures of a cell that cannot be shown, with what stands for them.

@@ -226,7 +226,7 @@ priv fn filled(row: str, move given: Vec<Option<Cell>>, columns: [Column], absen
 }
 priv fn first_name(cells: [Cell]) -> Option<value.Value<value.Text>> {
     for cell in cells {
-        if cell is .Who(who) { return .Some(who.view().name.clone()) }
+        if cell is .Who(who) { let own = who.view(); return .Some(own.name.clone()) }
         if cell is .Text { text, .. } { return .Some(text.clone()) }
     }
     .None

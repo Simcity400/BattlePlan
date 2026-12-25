@@ -182,7 +182,7 @@ priv fn Country.has_all_operands(country: Country) -> bool {
         if seen.contains(slot) { continue }
         seen.push(slot)
         let .Some(held) = country.naming.by_slot.get_view(slot) else { return false }
-        let .Ok(operands) = held else { return false }
+        let operands: view record.derive.names.Operands = match held { .Ok(own) => own, .Err(_) => return false }
         if operands.overlord is .Some(above) { pending.push(above) }
     }
     true
@@ -207,7 +207,7 @@ priv fn Country.name(country: Country, texts: Option<view content.texts.localisa
 
 pub fn Contents.then(contents: Contents, added: Contents) -> Contents {
     let (own_last, added_last): (i64, i64) = (last_of(contents.span), last_of(added.span))
-    let later = if added_last >= own_last { added } else { contents }
+    let later: view Contents = if added_last >= own_last { added } else { contents }
     let is_multiplayer: Option<bool> = if contents.is_multiplayer == .Some(true) || added.is_multiplayer == .Some(true) { .Some(true) } else if contents.is_multiplayer.is_none() || added.is_multiplayer.is_none() { .None } else { .Some(false) }
     let span = if added.span is .Some(other) { widened(contents.span, other) } else { contents.span }
     Contents { span, is_multiplayer, is_country_known: later.is_country_known, country: later.country.clone() }

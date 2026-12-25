@@ -169,7 +169,8 @@ fn Compiled.places(compiled: Compiled, extra: ExtraBindings) -> Places {
 fn Compiled.pass_blocks(compiled: Compiled, places: Places, rows: Vec<RowBlock>) -> Vec<PassBlock> {
     let out: Vec<PassBlock> = []
     for stage in [Stage.Vertex, Stage.Pixel] {
-        for block in compiled.half(stage).facts.blocks {
+        let half = compiled.half(stage)
+        for block in half.facts.blocks {
             let stride: Option<u32> = if std.slice.find_index(rows, { row => row.binding == block.binding }) is .Some(at) { .Some(rows[at].stride) } else { .None }
             out.push(PassBlock { binding: block.binding, place: places.place_of(0, block.binding) ?? 0, size: block.size, reads: block.reads.clone(), stride })
         }
@@ -189,7 +190,8 @@ priv fn State.filters(state: State, binding: u32) -> bool {
 fn Compiled.pass_textures(compiled: Compiled, places: Places, state: State) -> Vec<PassTexture> {
     let out: Vec<PassTexture> = []
     for stage in [Stage.Vertex, Stage.Pixel] {
-        let facts: view Facts = compiled.half(stage).facts
+        let half = compiled.half(stage)
+        let facts: view Facts = half.facts
         for slot in facts.textures {
             let filtered = std.slice.any(facts.pairs, { pair => pair.texture == slot.binding && state.filters(pair.sampler) })
             out.push(PassTexture { binding: slot.binding, place: places.place_of(1, slot.binding) ?? 0, kind: slot.kind, filtered })

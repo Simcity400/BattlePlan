@@ -218,10 +218,8 @@ priv fn Places.witnessed_tag(places: Places, country: u32) -> Result<str, str> {
     if places.witnessed.get_cloned(country) is .Some(tag) { .Ok(tag) } else { .Err("country reference $country has no witnessed tag spelling") }
 }
 priv fn Places.place(places: Places, country: u32) -> Result<Option<facts.kit.CountryPlace>, str> {
-    let contexts = match places.contexts {
-        .Ok(held) => held
-        .Err(why) => return .Err(why.clone())
-    }
+    if places.contexts is .Err(why) { return .Err(why.clone()) }
+    let .Ok(contexts) = places.contexts else { return .Ok(.None) }
     if country.to_i32() <= 0 { return .Ok(.None) }
     let .Some(slot) = places.links.get_cloned(country) else { return .Err("country reference $country has no CountryLinks row") }
     let .Some(context) = contexts.get_view(slot) else { return .Err("country reference $country resolves to absent slot $slot") }
@@ -266,7 +264,7 @@ fn Places.owner(places: Places, creator: u32, origin: u32) -> Result<Option<fact
 }
 /// The country that a country made by a civil war came from, or itself.
 priv fn Places.first_owner(places: Places, slot: u32) -> Result<(u32, u32), str> {
-    let origins = match places.origins {
+    let origins: view Map<u32, Origin> = match places.origins {
         .Ok(held) => held
         .Err(why) => return .Err("$why, so the original tag is unknown")
     }
@@ -296,7 +294,7 @@ priv fn Places.technology_tag(places: Places, slot: u32, country: u32) -> Result
     }
 }
 priv fn Places.first_tag(places: Places, slot: u32, country: u32) -> Result<str, str> {
-    let origins = match places.origins {
+    let origins: view Map<u32, Origin> = match places.origins {
         .Ok(held) => held
         .Err(why) => return .Err("$why, so the original tag is unknown")
     }

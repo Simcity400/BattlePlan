@@ -108,7 +108,11 @@ priv fn version_of(object: u64, mut room: wgpu.Room) -> str needs { Compiling } 
 
 priv fn c_text(at: u64) -> str needs { wgpu.Memory } {
     let length: u64 = 0
-    while wgpu.bytes_at(at + length, 1)[0] != 0 { length += 1 }
+    loop {
+        let one = wgpu.bytes_at(at + length, 1)
+        if one[0] == 0 { break }
+        length += 1
+    }
     std.text.from_utf8_lossy(wgpu.bytes_at(at, length))
 }
 

@@ -51,7 +51,7 @@ priv fn is_two_columns(default: DefaultPage, placements: [Placement]) -> bool {
         let saved = placements[i]
         let (left, right, y, h, split) = rows[i / 2]
         let is_left = i % 2 == 0
-        let kind = if is_left { left } else { right }
+        let kind: view str = if is_left { left } else { right }
         let shown = if kind == "military-factory-spending" { "ring" } else if kind == "equipment-stockpile" { "bars" } else { saved.view.view.clone() }
         let known = default.placements.find_index({ p => p.view.kind == kind && p.view.view == shown })
         let .Some(at) = known else { return false }

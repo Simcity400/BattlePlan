@@ -107,7 +107,7 @@ priv fn Content.take_trait(own: Content, held: content.military.mio_traits.Trait
 pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 {
     let .Ok(hull) = (try own.hull_of(design)) else { return 0 }
     let amount = hull.manpower.clone()
-    if amount is .None { amount = own.archetype_of(hull).manpower.clone() }
+    if amount is .None { let first = own.archetype_of(hull); amount = first.manpower.clone() }
     if amount is .Some(.Ok(men)) && men.to_i32().to_i64() == men { men.to_i32() } else { 0 }
 }
 /// Whether the ship fires at all; ships do unless the files say no.
@@ -121,7 +121,7 @@ fn Content.offensive(own: Content, design: naval.setup.Design) -> bool {
 fn Content.support_need(own: Content, rules: simulator.battle.Rules, design: naval.setup.Design, unit: UnitType, plain: [i64]) -> i64 {
     let .Ok(hull) = (try own.hull_of(design)) else { return 0 }
     let weight = hull.naval_dominance_factor.clone()
-    if weight is .None { weight = own.archetype_of(hull).naval_dominance_factor.clone() }
+    if weight is .None { let first = own.archetype_of(hull); weight = first.naval_dominance_factor.clone() }
     if weight is .Some(.Err(_)) { return 0 }
     let counted: i64 = if weight is .Some(.Ok(own_weight)) { own_weight } else { 0 }
     // The planes of a submarine stand behind those of a carrier.

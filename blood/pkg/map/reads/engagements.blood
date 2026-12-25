@@ -244,7 +244,8 @@ pub fn Engagements.naval(made: Engagements, battle: u64) -> record.derive.engage
 /// The picture of a battle. `input` is what the hour says of it, which counts when nobody followed the run. None when it has no picture.
 pub fn Engagements.icon(made: Engagements, kind: record.derive.engaged.CombatKind, battle: u64, input: record.derive.engaged.IconInput) -> Option<record.derive.engaged.KeptIcon> {
     if made.provenance == .Indexed {
-        let mark = find_mark(if kind == .Land { made.land } else { made.naval }, battle)
+        let marks: [BattleMark] = if kind == .Land { made.land } else { made.naval }
+        let mark = find_mark(marks, battle)
         return if mark is .Some(held) { held.kept } else { .None }
     }
     if input.alive == .Some(false) { return .None }
