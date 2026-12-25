@@ -8,7 +8,7 @@
 /// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture.
 ///            Behind CASES may stand what is left out, in the names of the app's `--layers`, as `counters,labels`
 ///
-/// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
+/// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT] [MODE] [past,night]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
 ///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
 /// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse. In a program of its own, apps/parity/M18
 ///
@@ -140,7 +140,7 @@ priv fn by_name(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } f
         "arrows" => arrows(bench, mut card, mut out)?
         "passes" => pipelines(bench, mut card, mut out)?
         "view" => drawn(bench, mut card, mut out)?
-        "shots" => (try whole(bench, mut card, mut out) { hour, mut _slot, mut own, mut told => try shots(hour, mut own, mut told) })?
+        "shots" => shots(bench, mut card, mut out)?
         _ => held(bench, mut out)?
     }
 }

@@ -1,0 +1,132 @@
+/// The game's icons over the ground of a still: bases, marks of the mode, names of towns, counters, in the order of the live map (M23, `map.input.Overlay`,
+/// which takes the place of this file once both lie in one tree).
+namespace parity_m2
+
+linear struct Over {
+    painter: map.gui.sprites.Painter
+    counters: map.counters.base.CountersView
+    marks: map.names.ModeIconsShown
+    labels: map.names.LabelsShown
+    walk: map.gui.files.Walk
+    chosen: map.counters.base.Chosen
+}
+fn Over.open(given: map.view.MapGiven, card: wgpu.Card) -> Over needs { All } fails { Broken } {
+    let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
+    let painter = map.gui.sprites.Painter.open(card, given.passes, sprites.art, .Bgra8Unorm) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    Over {
+        painter: move painter, counters: map.counters.base.CountersView.new(), marks: map.names.ModeIconsShown.new(), labels: map.names.LabelsShown.new(), walk: map.gui.files.Walk.new()
+        chosen: map.counters.base.Chosen.nothing()
+    }
+}
+fn Over.close(move own: Over) needs { wgpu.Gpu } {
+    let Over { painter, .. } = move own
+    painter.close()
+}
+
+/// What the icons of a still are laid out for.
+@derive(Copy)
+struct OverGiven { given: map.view.MapGiven, options: view map.layers.run.MapOptions, left_out: map.view.LeaveOut, nato: bool, seconds: f32 }
+
+fn Over.lay(mut own: Over, now: OverGiven, seen: map.view.Shown, mut glides: map.reads.routes.Glides) needs { All } {
+    let sprites = now.given.world.sprites() catch { _ => return }
+    let made = map.layers.counters.Made.of(seen.layers, seen.hour)
+    let hour = seen.hour.hour() ?? 0
+    own.painter.batch.begin(sprites.art)
+    let picture = map.counters.base.CounterPicture {
+        world: now.given.world, made, hour, options: now.options, settings: map.counters.land.CounterSettings { by_country: false, nato: now.nato }, camera: seen.camera, admission: seen.admission, viewport: seen.size
+        ui_scale: 1.0f32, time: now.seconds, chosen: own.chosen, under: map.counters.base.NOTHING_UNDER, wants_hits: false
+    }
+    if !now.left_out.counters { own.counters.present_sites(picture, mut own.painter.batch) }
+    own.lay_names(now, seen, made, sprites)
+    if !now.left_out.counters { own.counters.present(picture, mut glides, mut own.painter.batch) }
+    own.painter.batch.done()
+}
+/// The marks of the mode and the names of towns.
+priv fn Over.lay_names(mut own: Over, now: OverGiven, seen: map.view.Shown, made: map.layers.counters.Made, sprites: map.gui.sprites.Sprites) needs { All } {
+    let basis = now.given.world.basis()
+    let icons = now.given.world.ground_icons() catch { _ => return }
+    let flags: Option<view map.gui.sprites.CountryFlags> = if made.countries is .Some(countries) { .Some(countries.flags) } else { .None }
+    let art = sprites.window_art(flags, .Some([seen.size[0].to_i32(), seen.size[1].to_i32()]))
+    let given = map.names.IconsGiven {
+        now: map.gui.sprites.Presenting {
+            given: map.gui.files.Given.of(basis.interface, basis.texts, art), viewport: map.gui.sprites.extent_of(seen.size, 1.0f32), time: .Some(now.seconds), stamp: art.art.version
+            flag_stamp: if made.countries is .Some(_) { .Some(made.versions[0]) } else { .None }
+        }
+        camera: seen.camera, size: seen.size, shows: now.options.mode.shows()
+    }
+    let resources: Option<view map.names.ResourceIcons> = if seen.layers.slot(.ResourceIcons) is .Some(slot) && !slot.out.resource_icons.is_empty() { .Some(slot.out.resource_icons[0]) } else { .None }
+    let marks: Option<view map.names.OccupationMarks> = if seen.layers.slot(.OccupationMarks) is .Some(slot) && !slot.out.occupation_marks.is_empty() { .Some(slot.out.occupation_marks[0]) } else { .None }
+    let ours = if made.viewer is .Some(viewer) { viewer.ours } else { 0 }
+    own.marks.paint(icons, resources, marks, ours, now.options.mode, given, mut own.walk, mut own.painter.batch)
+    if now.left_out.labels { return }
+    if seen.layers.slot(.Labels) is .Some(slot) && !slot.out.labels.is_empty() {
+        let admission = seen.admission
+        own.labels.paint(slot.out.labels[0], icons, given, .None, true, { province => if basis.box_of(province) is .Some(bounds) { admission.admits(bounds) } else { false } }, mut own.walk, mut own.painter.batch)
+    }
+}
+fn Over.fill(mut own: Over, given: map.view.MapGiven, card: wgpu.Card) needs { All } fails { wgpu.CardFault } {
+    if given.world.parts.sprites.is_empty() { return }
+    let art: view map.gui.sprites.Art = given.world.parts.sprites[0].art
+    own.painter.follow(card, given.passes, art)
+    own.painter.fill(card, given.passes, art, PICTURE, 1.0f32)?
+}
+fn Over.send(mut own: Over, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut work: Vec<wgpu.CommandBuffer>) needs { All } fails { wgpu.CardFault } {
+    if own.painter.is_sent() { return }
+    let encoder = card.encoder()
+    let written = try own.painter.write(card, mut ring, mut pieces, mut encoder)
+    own.painter.draw_ahead(mut encoder)
+    work.push_linear(encoder.finish()?)
+    written?
+}
+
+/// Ground and icons in one picture, as the window shows them: red, green, blue, alpha.
+fn Over.read(own: Over, view_: map.view.View, world: map.world.World, mut card: wgpu.Card) -> Vec<u8> needs { All } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "still", size: wgpu.Extent { width: PICTURE[0], height: PICTURE[1] }, format: .Bgra8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    defer texture.release()
+    let onto = card.new_view(texture, wgpu.ViewAsk { format: .Bgra8Unorm })?
+    defer onto.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("still", [wgpu.ColorAttachment { view: onto, load: .Clear }], .None)
+    view_.paint(world, mut pass, [0, 0], [0, 0, PICTURE[0], PICTURE[1]], PICTURE)
+    own.painter.paint(mut pass, PICTURE, .None)
+    pass.end()
+    let _ = card.send_one(encoder.finish()?)?
+    let bytes = card.read_texture(texture, .Bgra8Unorm, PICTURE[0], PICTURE[1])?
+    for at in 0..bytes.len() / 4 {
+        let blue = bytes[at * 4]
+        bytes[at * 4] = bytes[at * 4 + 2]
+        bytes[at * 4 + 2] = blue
+    }
+    bytes
+}
+
+/// Puts into the still map what the icons have looked for in vain: flags, sprites, portraits. Says whether there was anything.
+fn arrived(bench: Bench, slot: map.view.HourSlot, mut parts: map.world.Parts, mut card: wgpu.Card, mut notes: Vec<str>) -> bool needs { All } fails { Broken } {
+    if parts.sprites.is_empty() || parts.land_counters.is_empty() { return false }
+    let any = false
+    if slot.layers.slot(.Counters) is .Some(own) && !own.out.counters.is_empty() { parts.land_counters[0].want_portraits(own.out.counters[0].looks, bench.basis.interface) }
+    if parts.sprites[0].is_waiting() {
+        any = true
+        let read = parts.sprites[0].read_asked(bench.basis, bench.shaders, card, map.gui.sprites.Wanted.nothing()) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+        parts.sprites[0].arrive(move read, mut card, mut notes) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+    }
+    let is_first = parts.land_counters[0].types_picture is .None
+    let asked = parts.land_counters[0].take_asked()
+    if !is_first && asked.is_empty() { return any }
+    let read = asked.read(bench.basis, parts.sprites[0])
+    let uploads = map.base.Uploads.new(card)
+    let refused: Option<str> = .None
+    parts.land_counters[0].arrive(move read, card, mut uploads, mut parts.sprites[0].art) catch {
+        content.Failure { why, .. } => refused = .Some(why)
+        wgpu.CardFault { why, .. } => refused = .Some(why)
+    }
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    if refused is .Some(why) { fail Broken { why: why.clone() } }
+    true
+}
