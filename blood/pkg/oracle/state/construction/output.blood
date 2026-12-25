@@ -39,7 +39,6 @@ priv struct RailwayEnd { start: u32, end: u32, level: Option<i32>, is_selected: 
 @derive(Copy, Eq)
 priv struct Target { building_type: u32, flags: u32, location: u32, state: u32, country: u32 }
 /// A line in one read, with what the queue says of it and the building it works on.
-@derive(Copy)
 priv struct Published {
     output: record.tables.domains.economy.ConstructionLineOutputRow
     produced: i64
@@ -306,6 +305,7 @@ priv fn OutputCheck.compare(mut check: OutputCheck, was: Published, now: Publish
     }
 }
 /// What a line should have cost between two reads and what was spent on it.
+@derive(Copy)
 priv struct Progress {
     expected: game.number.Wide
     spent: game.number.Wide

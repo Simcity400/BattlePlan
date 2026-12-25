@@ -29,7 +29,7 @@ pub struct Places {
 /// Never in a frame: it hashes the mounted game and unpacks a whole hour, which takes seconds.
 pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
     if args.any({ arg => arg == "--help" || arg == "-h" }) {
-        say(USAGE)
+        say(USAGE)?
         return
     }
     let began = std.sys.Clock.now()
@@ -48,12 +48,15 @@ pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native,
     let captured = hour_of(past, hour, asked.branch)?
     let words = recorded_words(recording, session_of(campaign, captured.branch)?.identity, mut unpacker)
     let report = compare_hour(past, captured, document, words, asked, places)?
-    let _ = try std.sys.Stdio.write_out(report.text())
-    say("Oracle elapsed: ${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} s")
+    write_stdout(report.text())?
+    say("Oracle elapsed: ${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} s")?
     // Behind the last line, so that differences are told with the whole report before them.
     report.outcome()?
 }
-priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+priv fn write_stdout(text: str) needs { std.sys.Stdio } fails { record.Invalid } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { kind, .. } => fail invalid("could not write oracle output: ${kind.message()}") }
+}
+priv fn say(line: str) needs { std.sys.Stdio } fails { record.Invalid } { write_stdout("$line\n")? }
 
 /// The arguments, each option at most once.
 struct Asked { recording: str, save: str, hour: Option<i32>, branch: Option<u64>, recounted: Option<Vec<u8>>, game: Option<str>, user: Option<str> }
@@ -166,9 +169,9 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     let game_dir = asked.game.clone() ?? told(places.game)?
     let user_dir = asked.user.clone() ?? told(places.user)?
     let options = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: told(places.cache)? }
-    say("Oracle: save ${save.date.text()} / hour ${captured.frame.hour}, session ${session.id}, branch ${captured.branch}")
-    say("Sample boundary: ${session.sample_boundary.name()} (${described_boundary(session.sample_boundary)})")
-    say("Content: game $game_dir, user $user_dir")
+    say("Oracle: save ${save.date.text()} / hour ${captured.frame.hour}, session ${session.id}, branch ${captured.branch}")?
+    say("Sample boundary: ${session.sample_boundary.name()} (${described_boundary(session.sample_boundary)})")?
+    say("Content: game $game_dir, user $user_dir")?
     let hashing = std.sys.Clock.now()
     let mount = content.layers.resolve(mounted_as(identity), options) catch { content.Failure { why, .. } => fail invalid(why.clone()) }
     defer { let _ = mount.close() }
@@ -177,7 +180,7 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     let installed = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { kind, .. } => fail invalid(sys.files.why_unreadable(std.path.join(game_dir, "hoi4.exe")) ?? kind.message()) }
     mount.words = content.script.Vocabulary.of(installed.tables)
     mount.reports_uncovered = true
-    say("Content verified under policy ${identity.coverage_policy}: ${mount.hashed.files} files, ${mount.hashed.bytes} bytes, $milliseconds ms")
+    say("Content verified under policy ${identity.coverage_policy}: ${mount.hashed.files} files, ${mount.hashed.bytes} bytes, $milliseconds ms")?
     let files = GameFiles.read(mount.layers(), save)
     let recount: Option<oracle.state.intel.Recount> = .None
     if asked.recounted is .Some(tag) { recount = .Some(oracle.state.intel.Recount { tag: tag.clone(), weights: reasoned(try recounted_weights(save, tag, files, mount.layers())) }) }
@@ -260,7 +263,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     let divisions = oracle.rest.military.Kept.of(captured)
     oracle.rest.military.compare_movement(save, divisions, mut report)
     // Here, and only here, the report says that the recording has no words.
-    let _ = try captured.tokens(mut report)
+    captured.note_wordless(mut report)
     oracle.rest.military.compare_transports(captured, save, files.sub_units, files.air_transport, mut report)
     oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
     oracle.state.wars.compare(captured, save, mut report)

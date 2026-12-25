@@ -50,7 +50,7 @@ fn compare_scripts(captured: oracle.Captured, document: content.save.countries.S
 }
 /// A country of the save with nothing in it but its delayed events: the reader wants countries of its own, and a whole one is large.
 priv fn with_delayed(country: content.parser.Item) -> content.parser.Item {
-    let inside = content.save.block_of(country.value) catch { _ => return country.clone() }
+    let inside = content.save.block_of(country.value) catch { content.Failure { .. } => return country.clone() }
     let kept: Vec<content.parser.Item> = []
     for at in inside.places("delayed_event") { kept.push(inside.items[at].clone()) }
     content.parser.Item { key: country.key.clone(), key_quoted: country.key_quoted, operator: country.operator, value: .Block(kept), kind: country.kind }
@@ -62,7 +62,7 @@ fn text(bytes: [u8]) -> Vec<u8> { content.parser.c_string(bytes).to_vec() }
 priv fn name_of(identity: record.tables.domains.events.state.ScriptIdentity) -> Vec<u8> { if identity.token.is_empty() { std.bytes.of_str("${identity.native_event.id}") } else { text(identity.token) } }
 priv fn country_of(reference: u32, countries: oracle.Countries) -> Option<Vec<u8>> fails { record.Invalid } {
     if reference.to_i32() <= 0 { return .None }
-    let .Some(country) = countries.of_number(reference) else { fail oracle.invalid("event scope country $reference has no recorded link") }
+    let .Some(country) = countries.by_number(reference) else { fail oracle.invalid("event scope country $reference has no recorded link") }
     .Some(country.tag.clone())
 }
 /// Refuses fields that nobody here knows.

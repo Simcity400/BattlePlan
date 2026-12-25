@@ -226,7 +226,7 @@ priv fn why_unseen(event: str) -> str {
 /// A country as both hours know it: its place in the game's list and its number.
 priv fn identity_of(number: u32, countries: oracle.Countries) -> (u32, u32) fails { record.Invalid } {
     let _ = countries.required_tag(number)?
-    let .Some(country) = countries.of_number(number) else { fail oracle.invalid("unresolved country reference $number") }
+    let .Some(country) = countries.by_number(number) else { fail oracle.invalid("unresolved country reference $number") }
     (country.canonical_slot, country.id)
 }
 priv fn identity_if_any(number: u32, countries: oracle.Countries) -> Option<(u32, u32)> fails { record.Invalid } { if number.to_i32() > 0 { .Some(identity_of(number, countries)?) } else { .None } }

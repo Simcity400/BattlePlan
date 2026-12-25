@@ -76,7 +76,7 @@ priv fn compare_decision(row: record.tables.domains.politics.DecisionRow, saved:
     if row.container < 3 { fail oracle.invalid("untargeted decision has a description seed") }
     let target = row.numeric_target.to_i32()
     if is_country(row.country_target) {
-        let .Some(country) = countries.of_number(row.country_target) else { fail oracle.invalid("decision seed target has no CountryLinks row") }
+        let .Some(country) = countries.by_number(row.country_target) else { fail oracle.invalid("decision seed target has no CountryLinks row") }
         target = country.canonical_slot.to_i32()
     }
     let token = record.derive.small_letters(report.saved_text({ => label.clone() }, row.token))
@@ -169,13 +169,13 @@ fn compare_tactic_unlocks(captured: oracle.Captured, pack: content.save.governan
     let .Some(statuses) = oracle.there(pack.doctrine) else { fail oracle.invalid("tactic unlock comparison requires the saved doctrine block") }
     let row_of: std.BTreeMap<u32, u64> = std.BTreeMap.new()
     for at in 0..rows.len() {
-        let .Some(country) = countries.of_number(rows[at].country) else { fail oracle.invalid("captured tactic unlock country has no country link") }
+        let .Some(country) = countries.by_number(rows[at].country) else { fail oracle.invalid("captured tactic unlock country has no country link") }
         if row_of.replace(country.canonical_slot, at).is_some() { fail oracle.invalid("duplicate captured tactic unlock country") }
     }
     let slots: Vec<u32> = [country.canonical_slot for country in countries.rows]
     slots.sort()
     for slot in slots {
-        let .Some(country) = countries.of_slot(slot) else { continue }
+        let .Some(country) = countries.by_slot(slot) else { continue }
         let label = "${std.text.from_utf8_lossy(country.tag)}.enable_tactic"
         let is_saved = slot.to_u64() < statuses.len()
         if is_saved && !(oracle.there(statuses[slot].country) is .Some(tag) && tag.view_of() == country.tag.view_of()) {
@@ -196,7 +196,7 @@ fn compare_tactic_unlocks(captured: oracle.Captured, pack: content.save.governan
     }
     let excluded: u64 = 0
     for slot in 0..statuses.len() {
-        if countries.of_slot(slot.to_u32()).is_some() { continue }
+        if countries.by_slot(slot.to_u32()).is_some() { continue }
         if statuses[slot].enable_tactic.is_empty() { excluded += 1 } else { report.difference("doctrine status $slot.enable_tactic", "slot outside the captured country census", wide(statuses[slot].enable_tactic)) }
     }
     report.compared("CountryTacticUnlocks", rows.len())

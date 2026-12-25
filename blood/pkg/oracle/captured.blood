@@ -34,10 +34,14 @@ pub fn Captured.required_countries(captured: Captured) -> view Countries from { 
 /// The game's words. A recording whose dictionary is explicitly unavailable has none, and every call notes that once more in the report,
 /// as in the Rust app: so only where that app calls `lexical_tokens`, else `required_tokens`.
 pub fn Captured.tokens(captured: Captured, mut report: Report) -> view Tokens from { captured } fails { record.Invalid } {
+    captured.note_wordless(mut report)
+    lent_or_refused(captured.tokens)?
+}
+/// Notes once in the report when the recording's lexical dictionary is explicitly unavailable.
+fn Captured.note_wordless(captured: Captured, mut report: Report) {
     if captured.wordless is .Some(reason) {
         report.limitation("recorded lexical dictionary is unavailable; text-to-token comparisons name their missing coverage and do not infer token identities from game content", reason.clone())
     }
-    lent_or_refused(captured.tokens)?
 }
 /// The words without a note, or `requires NAME: WHY`. The Rust app calls them "lexical dictionary" in most groups and "lexical tokens"
 /// in some.
@@ -135,14 +139,14 @@ priv fn placed(list: [(u32, u64)], number: u32) -> Option<u64> {
     if at < list.len() && list[at].0 == number { .Some(list[at].1) } else { .None }
 }
 /// By tag, by one of its numbers and by its place in the game's list, each found by halving.
-pub fn Countries.of_tag(countries: Countries, tag: [u8]) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+pub fn Countries.by_tag(countries: Countries, tag: [u8]) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
     let at = countries.rows.view_of().partition_point({ row => std.bytes.cmp(row.tag, tag) == .Less })
     if at < countries.rows.len() && countries.rows[at].tag.view_of() == tag { countries.rows.get_view(at) } else { .None }
 }
-pub fn Countries.of_number(countries: Countries, number: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+pub fn Countries.by_number(countries: Countries, number: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
     if placed(countries.links, number) is .Some(at) { countries.rows.get_view(at) } else { .None }
 }
-pub fn Countries.of_slot(countries: Countries, slot: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+pub fn Countries.by_slot(countries: Countries, slot: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
     if placed(countries.slots, slot) is .Some(at) { countries.rows.get_view(at) } else { .None }
 }
 /// The tag behind a number, nothing for 0. Refuses a number that no country has.

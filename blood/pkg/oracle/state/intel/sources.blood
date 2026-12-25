@@ -30,9 +30,9 @@ priv fn is_same_country(left: u32, right: u32, countries: oracle.Countries) -> b
 }
 priv fn slot_of(raw: u32, countries: oracle.Countries) -> Option<u32> {
     if raw == 0 { return .Some(0) }
-    if countries.of_number(raw) is .Some(country) { .Some(country.canonical_slot) } else { .None }
+    if countries.by_number(raw) is .Some(country) { .Some(country.canonical_slot) } else { .None }
 }
-priv fn is_tagged(raw: u32, tag: [u8], countries: oracle.Countries) -> bool { raw != 0 && countries.of_number(raw) is .Some(country) && country.tag.view_of() == tag }
+priv fn is_tagged(raw: u32, tag: [u8], countries: oracle.Countries) -> bool { raw != 0 && countries.by_number(raw) is .Some(country) && country.tag.view_of() == tag }
 
 /// What the recording must have of the contributions of a country, with their keys.
 priv fn contributions_of(owner: u32, saved: content.save.intel_sources.Sources) -> Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)> {
@@ -242,7 +242,7 @@ priv fn expected_references(owner: u32, save: content.save.intel.Pack, country: 
     expected.insert((1, 0), saved_reference(owner, 1, 0, radar))
     let .Some(tokens) = oracle.there(country.token_source) else { fail oracle.invalid("$label: saved held source reference 2 absent") }
     expected.insert((2, 0), saved_reference(owner, 2, 0, tokens))
-    let slot = if countries.of_number(owner) is .Some(own) { own.canonical_slot } else { owner }
+    let slot = if countries.by_number(owner) is .Some(own) { own.canonical_slot } else { owner }
     if oracle.there(save.strategic_operatives) is .Some(operatives) && operatives.get_view(slot) is .Some(operative) {
         for network in operative.networks {
             let .Some(link) = countries.links.find_index({ one => countries.rows[one.1].tag == network.target }) else { fail oracle.invalid("network source target lacks country identity") }

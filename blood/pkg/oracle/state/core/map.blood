@@ -30,7 +30,7 @@ fn compare_countries(captured: oracle.Captured, save: content.save.Save, equipme
         "peace_conference_participant is the peace-conference participant flag, which the game sets for the running conference's winner and loser tag lists and the game clears; no saved country field is known to hold it and the parsed peace_conference history does not carry those lists, so it is not compared (UNVERIFIED until a live conference is recorded)",
         "all ${countries.rows.len()} countries"
     )
-    save.countries.for_each { tag, _ => if report.is_canonical(tag) && countries.of_tag(tag).is_none() { report.difference("country ${std.text.from_utf8_lossy(tag)}", "absent", "present") } }
+    save.countries.for_each { tag, _ => if report.is_canonical(tag) && countries.by_tag(tag).is_none() { report.difference("country ${std.text.from_utf8_lossy(tag)}", "absent", "present") } }
 }
 
 /// The most convoys that the game counts, in hundred-thousandths.
