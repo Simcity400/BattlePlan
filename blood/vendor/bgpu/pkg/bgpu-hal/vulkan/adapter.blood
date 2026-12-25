@@ -55,6 +55,7 @@ priv fn PhysicalDeviceProperties.workarounds(p: PhysicalDeviceProperties, driver
     Workarounds {
         empty_resolve_attachment_lists: vendor == bgpu_hal.VENDOR_QUALCOMM,
         force_fill_buffer_with_size_greater_4096_aligned_offset_16: vendor == bgpu_hal.VENDOR_NVIDIA,
+        kept_commands_run_at_once: vendor == bgpu_hal.VENDOR_NVIDIA,
         polyfill_mesh_task_workgroup_zero_init: p.is_driver(bgpu_vk.DriverId.AMD_PROPRIETARY),
         disable_timeline_semaphores: p.is_driver(bgpu_vk.DriverId.ARM_PROPRIETARY) && arm_driver_leaks_timeline_semaphores(driver_info),
     }

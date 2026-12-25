@@ -145,7 +145,11 @@ fn PassState.flush_groups(mut p: PassState, s: State, mut g: Gear, mut w: Work, 
         let .Some(group) = p.binder.valid_group(i) else { continue }
         let x = s.groups.items[group.to_u64()]
         for a in x.buffer_inits { if s.buffers.items[a.index.to_u64()].init.check_action(a) is .Some(less) { w.buffer_inits.push(less) } }
+        // Once is enough for each group, unless something was thrown away since.
+        let is_told = w.memory.keeps_all && w.memory.groups.contains(group) && w.memory.discards.is_empty()
+        if w.memory.keeps_all { w.memory.groups.insert(group) }
         for a in x.texture_inits {
+            if is_told { break }
             let t = s.textures.items[a.index.to_u64()]
             w.memory.register(mut p.discarded, t.init, a, t.desc.dimension is .D3, .None)
         }

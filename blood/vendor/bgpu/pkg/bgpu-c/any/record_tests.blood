@@ -1,0 +1,72 @@
+namespace bgpu_c.any
+
+/// A device that does nothing, behind a handle.
+priv fn opened_noop() -> u64 needs { Library } {
+    // Without names, as pkg/wgpu opens every card. With them nothing is kept.
+    let how = bgpu_types.InstanceDescriptor { flags: bgpu_types.InstanceFlags.DISCARD_HAL_LABELS }
+    how.backend_options.noop.enable = true
+    let instance = bgpu_core.Instance.new("test", how)
+    defer bgpu_core.Instance.close(move instance)
+    let .Ok(adapter) = move try { instance.request_adapter(bgpu_core.AdapterRequest {}, bgpu_types.Backends.NOOP)? } else { return 0 }
+    defer bgpu_core.Adapter.close(move adapter)
+    let .Ok(core) = move try { adapter.request_device(bgpu_types.DeviceDescriptor {})? } else { return 0 }
+    boxed<Made>(DEVICES, move Made { core: move core, faults: [], born: Native.broken() }, |move m: Made| { close_made(move m) })
+}
+
+priv fn views_of(device: u64) -> i64 needs { Library } {
+    let .Some(core) = device_at(device) else { return -1 }
+    defer bgpu_core.Device.close(move core)
+    core.get_internal_counters().texture_views.read()
+}
+
+/// A kept list that clears a picture whose view nobody else has.
+priv fn kept_clear(device: u64) -> u64 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let size = bgpu_types.Extent3d { width: 4, height: 4 }
+    let picture = core.create_texture(bgpu_types.TextureDescriptor { size, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage: bgpu_types.TextureUsages.RENDER_ATTACHMENT })
+    let view = core.create_view(picture, bgpu_types.TextureViewDescriptor {})
+    let encoder = core.create_command_encoder("")
+    let color = bgpu_core.RenderPassColorAttachment { view, depth_slice: .None, resolve_target: .None, load: .Clear(bgpu_types.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), store: .Store }
+    let pass = encoder.begin_render_pass(bgpu_core.RenderPassDescriptor { label: "", color_attachments: [.Some(color)] })
+    pass.end(mut encoder)
+    bgpu_core.RenderPass.close(move pass)
+    // What is released before the list is finished does not end it.
+    core.drop_view(view)
+    core.drop_texture(picture)
+    let finished = encoder.finish_to_keep("")
+    bgpu_core.CommandEncoder.close(move encoder)
+    match finished {
+        .Kept(id) => placed(.Kept, device, id.raw())
+        .Once(_) => 0
+    }
+}
+
+test "a command buffer of a kept list goes when it is released, sent or not" {
+    provide { Native, std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let device = opened_noop()
+        let (before, views) = (Native.held(Kind.Lent.number()), views_of(device))
+        let seen: Vec<bool> = []
+        for is_sent in [true, false] {
+            let kept = kept_clear(device)
+            let places: Vec<u64> = []
+            for _ in 0..4 {
+                let commands = again(kept)
+                seen.push(commands != 0 && Native.held(Kind.Lent.number()) == before + 1)
+                seen.push(held().contains("command buffer of a kept list"))
+                if is_sent { seen.push(submit(device, [commands]) != 0) }
+                release_commands(commands)
+                // A second time it names nothing any more.
+                release_commands(commands)
+                places.push(commands & 0xffff_ffff)
+            }
+            seen.push(Native.held(Kind.Lent.number()) == before && places.all(|place: u64| -> bool { place == places[0] }))
+            seen.push(views_of(device) == views + 1)
+            release(kept, .Kept)
+            let _ = poll(device, true, .None)
+            seen.push(views_of(device) == views)
+        }
+        release_device(device)
+        assert device != 0 && seen.len() == 26 && seen.all(|good: bool| -> bool { good })
+    } }
+}
