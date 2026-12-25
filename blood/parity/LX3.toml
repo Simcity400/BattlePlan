@@ -1,0 +1,38 @@
+unit = "LX3"
+folders = ["pkg/exe/elf", "pkg/exe/linux", "pkg/exe native parts"]
+rust = "crates of pull request #1949, not of the joined branch: blood/apps/parity/LX3/oracle/native_tables.rs goes into crates/engine-executable/examples there"
+blood = "python tools/blood.py build parity_lx3.main --final -o build/parity_lx3"
+compare = "both programs on Linux with the same FILE and the same pairs of PLACE and FLIP; the texts must be equal but for what is allowed below"
+notes = """FILE is `hoi4` of the native Linux game, beside its documentation folder. Before anything else `parity_lx3 known FILE` writes
+blood/pkg/exe/linux/known.blood; until then every site of an unknown build is withheld, and the unit test "the code at every place is
+recorded for other builds" fails on purpose. `known` also refuses a place of sites.tsv or linux.def that can't be what its line says."""
+
+[[case]]
+kind = "tables"
+inputs = "the native game's own file (1.20.2.1, SHA-256 a81f8233..), and the same with a byte appended"
+compares = "which parts are read, their digests, the warning, and the recorded form, which holds every row of every table"
+
+[[case]]
+kind = "tables with a changed byte"
+inputs = "ten places: in the registrations of words, triggers and rules, in a lookup, in a method table, in a class's name, in the letters, in the cursors' code, in code that nobody reads, in the headers"
+compares = "Rust refuses every table but the version, the letters and the variables as soon as a byte of code or of the method tables differs; ours loses the part that the byte lies in and no other"
+
+[[case]]
+kind = "sites"
+inputs = "the same files"
+compares = "nothing in Rust answers for a single site: read by hand against sites.tsv. With a changed byte the build is unknown, and as on Windows every site is withheld until each class that readers stand on has a `layout` line that holds"
+
+[[allowed]]
+where = "a native build that nobody knows"
+why = "Rust refuses all tables as soon as one byte of code or method tables differs. Ours reads each table where the known build with the same section bounds has it, checks its own form and digest, and withholds only what doesn't fit."
+approved = true
+
+[[allowed]]
+where = "the catalogue of commands"
+why = "Rust compares a digest of it with a constant. That digest depends on how an unstable sort puts commands of one name, so ours can't repeat it; every command is still confirmed by its own code."
+approved = true
+
+[[allowed]]
+where = "the warning about an unknown build and about a recording of another build, also on Windows"
+why = "#1949 says `executable of N bytes` for `hoi4.exe of N bytes`, because an unknown program may be the native game, and no longer describes the build that this release was made for. B2 was compared with the older words."
+approved = true

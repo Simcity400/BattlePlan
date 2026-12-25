@@ -65,7 +65,8 @@ priv fn told_as<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: r
 }
 
 /// What the recording holds of a table: the rows of its last whole hour, or what became of it since, and which hour that was.
-priv struct Recorded<R> { rows: Vec<R>, words: str, branch: u64, whole_at: Option<i32> }
+/// `part`: how many rows it lacked when it was told last, if that was in part. Such a table stands so until it is read again.
+priv struct Recorded<R> { rows: Vec<R>, words: str, branch: u64, whole_at: Option<i32>, part: Option<u32> }
 
 /// A row, and whether anybody can tell this hour what it is made from.
 priv struct Given<R> { row: R, is_known: bool }
@@ -81,7 +82,7 @@ priv fn Hours.at(mut hours: Hours, table: record.tables.Table, branch: u64, hour
 priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: record.tables.Table, case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
     let plain: collector.projection.Rows<R> = collector.projection.Rows.new()
     let noted: collector.projection.Held<Vec<u32>> = collector.projection.Held.new()
-    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None, part: .None }
     let last = record.rows.Row.columns<R>().len() - 1
     let clock = Hours.new()
     for _ in 0..hours {
@@ -170,7 +171,7 @@ priv fn kept_of<R: record.rows.Row>(recorded: [R], row: R) -> u64 {
 /// With `masked` a part leaves out what of each row is as it was. Rust's part has it, and the recording must hold the same.
 priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, masked: bool, pool: [R], hours: u32, mut out: str) fails { Failure } {
     let keys = collector.projection.Keys.new()
-    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None, part: .None }
     let clock = Hours.new()
     for _ in 0..hours {
         let (branch, hour) = (cursor.word(case).to_u64(), cursor.word(case).to_i32())
@@ -219,13 +220,16 @@ priv fn sum<R: record.rows.Row>(rows: [R]) -> str {
 
 /// Puts an hour onto what was recorded, in the plainest way there is.
 priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>, at: collector.projection.Moment, move told: collector.projection.Told<R>) fails { Failure } {
+    let part: Option<u32> = if told is .Partial { missing, .. } { .Some(missing) } else { .None }
     if recorded.branch != at.branch {
         recorded.branch = at.branch
         recorded.whole_at = .None
         recorded.rows.clear()
         recorded.words = "holds nothing"
+        recorded.part = .None
         told = told.at_first()
     }
+    if !(told is .NotRead) { recorded.part = part }
     let stands_on: Option<i32> = match told { .Same { on } => .Some(on), .Changed { on, .. } => .Some(on), _ => .None }
     if stands_on.is_some() {
         if at.unbroken_since == at.hour { fail Failure { text: "something was carried over a gap" } }
@@ -234,7 +238,7 @@ priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>,
     if told is .Same { .. } || told is .Changed { .. } || told is .Whole(_) { recorded.whole_at = .Some(at.hour) } else if !(told is .NotRead) { recorded.whole_at = .None }
     match told {
         .Same { .. } => ()
-        .NotRead => ()
+        .NotRead => if recorded.part is .Some(missing) { recorded.words = "holds a part without $missing" }
         .Whole(rows) => {
             recorded.rows = [row.clone() for row in rows]
             recorded.words = "holds ${sum(recorded.rows)}"

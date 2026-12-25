@@ -1,0 +1,96 @@
+100 ResearchAssignments complete
+  + 300000009000000000000 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=100 first_observed_hour=100 started_after_hour=- last_observed_hour=- ended_by_hour=- outcome=0 outcome_observed_hour=- awaiting=0
+100 ResearchCoverage complete
+  + 30000000900000000 since=100
+  + 30000000900000001 since=100
+  + 300000009ffffffff since=100
+101 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 300000009ffffffff
+102 ResearchCoverage complete
+  + 30000000900000000 since=102
+  + 30000000900000001 since=102
+  + 300000009ffffffff since=102
+103 ResearchCoverage complete
+  - 30000000900000001
+104 ResearchAssignments complete
+  + 300000009000000010000 technology_handle=1006 database_index=6 token="tanks" level=0 continuity_start_hour=100 first_observed_hour=104 started_after_hour=103 last_observed_hour=- ended_by_hour=- outcome=0 outcome_observed_hour=- awaiting=0
+104 ResearchCoverage complete
+  + 30000000900000001 since=104
+  + 30000000900000002 since=104
+105 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 30000000900000002
+  - 300000009ffffffff
+106 ResearchAssignments complete
+  + 300000009000000000001 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=100 first_observed_hour=100 started_after_hour=- last_observed_hour=104 ended_by_hour=106 outcome=3 outcome_observed_hour=- awaiting=0
+  + 300000009000000010001 technology_handle=1006 database_index=6 token="tanks" level=0 continuity_start_hour=100 first_observed_hour=104 started_after_hour=103 last_observed_hour=104 ended_by_hour=106 outcome=3 outcome_observed_hour=- awaiting=0
+  ~ 300000009000000000000 continuity_start_hour=106 first_observed_hour=106
+  ~ 300000009000000010000 continuity_start_hour=106 first_observed_hour=106 started_after_hour=-
+106 ResearchCoverage complete
+  + 30000000900000000 since=106
+  + 30000000900000001 since=106
+  + 30000000900000002 since=106
+  + 300000009ffffffff since=106
+107 ResearchAssignments complete
+  - 300000009000000000001
+  - 300000009000000010001
+107 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 30000000900000002
+  - 300000009ffffffff
+108 ResearchCoverage complete
+  + 30000000900000000 since=108
+  + 30000000900000001 since=108
+  + 30000000900000002 since=108
+  + 300000009ffffffff since=108
+109 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 30000000900000002
+  - 300000009ffffffff
+110 ResearchAssignments complete
+  + 300000009000000000001 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=106 first_observed_hour=106 started_after_hour=- last_observed_hour=108 ended_by_hour=110 outcome=3 outcome_observed_hour=- awaiting=0
+  + 300000009000000010001 technology_handle=1006 database_index=6 token="tanks" level=0 continuity_start_hour=106 first_observed_hour=106 started_after_hour=- last_observed_hour=108 ended_by_hour=110 outcome=3 outcome_observed_hour=- awaiting=0
+  ~ 300000009000000000000 continuity_start_hour=110 first_observed_hour=110
+  ~ 300000009000000010000 continuity_start_hour=110 first_observed_hour=110
+110 ResearchCoverage complete
+  + 30000000900000000 since=110
+  + 30000000900000001 since=110
+  + 30000000900000002 since=110
+  + 300000009ffffffff since=110
+111 ResearchAssignments complete
+  - 300000009000000000001
+  - 300000009000000010001
+140 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 30000000900000002
+  - 300000009ffffffff
+141 ResearchAssignments complete
+  + 300000009000000000001 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=110 first_observed_hour=110 started_after_hour=- last_observed_hour=110 ended_by_hour=141 outcome=3 outcome_observed_hour=- awaiting=0
+  + 300000009000000010001 technology_handle=1006 database_index=6 token="tanks" level=0 continuity_start_hour=110 first_observed_hour=110 started_after_hour=- last_observed_hour=110 ended_by_hour=141 outcome=3 outcome_observed_hour=- awaiting=0
+  ~ 300000009000000000000 continuity_start_hour=141 first_observed_hour=141
+  ~ 300000009000000010000 continuity_start_hour=141 first_observed_hour=141
+141 ResearchCoverage complete
+  + 30000000900000000 since=141
+  + 30000000900000001 since=141
+  + 30000000900000002 since=141
+  + 300000009ffffffff since=141
+142 ResearchAssignments complete
+  ~ 300000009000000000000 last_observed_hour=141 ended_by_hour=142 outcome=3 awaiting=1
+  - 300000009000000000001
+  - 300000009000000010001
+143 ResearchAssignments complete
+  + 300000009000000000001 technology_handle=1005 database_index=5 token="radio" level=0 continuity_start_hour=141 first_observed_hour=141 started_after_hour=- last_observed_hour=141 ended_by_hour=142 outcome=3 outcome_observed_hour=- awaiting=0
+  ~ 300000009000000000000 first_observed_hour=143 started_after_hour=142 last_observed_hour=- ended_by_hour=- outcome=0 awaiting=0
+144 ResearchAssignments complete
+  - 300000009000000000001
+144 ResearchCoverage complete
+  - 30000000900000000
+  - 30000000900000001
+  - 30000000900000002
+  - 300000009ffffffff

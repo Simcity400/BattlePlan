@@ -77,8 +77,21 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
     }
     collector.observe.events.feed.close()
     for i in 0..scene.lines.len() { if scene.counts[i] != 0 { std.sys.Stdio.eprintln("${scene.counts[i]} ${scene.lines[i].name}") } }
+    let alone = clock_alone()
+    std.sys.Stdio.eprintln("cost clock $CLOCKED $alone 0 0")
     push_spent(scene.spent)
     write_file(out, scene.text)?
+}
+
+/// What the clock itself adds to each hook: both halves of one are timed, here around nothing.
+priv const CLOCKED: u64 = 100_000
+priv fn clock_alone() -> u64 needs { std.sys.Clock } {
+    let sum: u64 = 0
+    for _ in 0..CLOCKED * 2 {
+        let began = std.sys.Clock.now()
+        sum += std.sys.Clock.now() - began
+    }
+    sum
 }
 
 priv fn Scene.go(mut scene: Scene) -> u64 needs { Staged } {
@@ -154,13 +167,8 @@ priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collect
     if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
     scene.counts[line] += 1
     let began = std.sys.Clock.now()
-    let kept = collector.observe.events.feed.AIDS.with { mut aids =>
-        let at = seen
-        collector.observe.events.feed.act(std.arena.Ordinal.of(line), is_after, mut at, mut aids)
-        at.kept
-    }
+    play_hook(std.arena.Ordinal.of(line), is_after, mut seen)
     scene.spent[HOOKS].ns += std.sys.Clock.now() - began
-    if kept is .Some(words) { seen.kept = words }
     scene.is_busy = true
     scene.take()
 }

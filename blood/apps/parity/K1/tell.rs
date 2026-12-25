@@ -69,6 +69,9 @@ struct Recording {
     encoder: FrameEncoder,
     writer: FrameWriter,
     branch: Option<u64>,
+    /// The part that a table read now and then was told in. Until it is read again the collector tells that part anew in every hour (collector-spool,
+    /// `try_apply_staggered_inputs`, `cached.input()`), also after an hour that could not record it because nothing stood before.
+    part: Option<(TableRows, u32)>,
     retention: BaselineRetention,
 }
 
@@ -76,14 +79,25 @@ impl Recording {
     fn new(retention: BaselineRetention) -> Self {
         let mut encoder = FrameEncoder::new();
         encoder.set_unencoded_filter(Some(|_| true));
-        Self { encoder, writer: FrameWriter::new().unwrap(), branch: None, retention }
+        Self { encoder, writer: FrameWriter::new().unwrap(), branch: None, part: None, retention }
     }
-    fn hour(&mut self, table: TableId, branch: u64, hour: i32, input: TableInput) -> String {
+    fn hour(&mut self, table: TableId, branch: u64, hour: i32, mut input: TableInput) -> String {
         if self.branch != Some(branch) {
             self.writer = FrameWriter::new().unwrap();
             self.branch = Some(branch);
+            self.part = None;
         }
         let read = !matches!(&input, TableInput::Sampled(TableView::Unavailable { reason }) if reason == SKIPPED_REASON);
+        if replay_data::cadence::is_staggered(table) {
+            if read {
+                self.part = match &input {
+                    TableInput::Sampled(TableView::Truncated { rows, missing }) => Some((rows.try_clone().unwrap(), *missing)),
+                    _ => None,
+                };
+            } else if let Some((rows, missing)) = &self.part {
+                input = TableInput::Sampled(TableView::Truncated { rows: rows.try_clone().unwrap(), missing: *missing });
+            }
+        }
         let mut frame = FrameInput { branch, hour, metrics: Metrics::default(), tables: std::array::from_fn(|_| unavailable("another table").into()) };
         frame.tables[table.index()] = input;
         frame.metrics.table_ns[table.index()] = u64::from(read);

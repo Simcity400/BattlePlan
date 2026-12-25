@@ -66,6 +66,7 @@ pub fn set_state_controller_after(mut call: collector.core.Call) -> bool needs {
 pub fn reset_state_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { state_changed(call.arguments[0], true, true); collector.observe.changes.occupation.state_changed(call.arguments[0]); collector.observe.changes.countries.state_reset(); true }
 pub fn read_state_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { state_changed(call.arguments[0], true, true); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
 pub fn state_name_effect_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { STATES.touch_every(); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+/// This and the next belong to families of their own, which stand only where a mod's scripted map shows what they change (`is_needless` in core/hookup.blood).
 pub fn recount_controller_groups_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { state_changed(call.arguments[0], true, false); true }
 pub fn refresh_cached_victory_point_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { state_changed(call.arguments[0], true, false); true }
 pub fn add_contested_owner_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { state_changed(call.arguments[0], true, false); true }
