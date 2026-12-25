@@ -84,9 +84,10 @@ The other steps:
                                                       `exit` and `screen` of each, all without blanks, and `it.attached` whether one whose output
                                                       goes elsewhere belongs to that console all the same. Windows only
     {"sweep": [[X, Y], ...], "as": NAME, "so": [...]}
-                                                      points at each of these places of a session's window, waits, points there again, and keeps
-                                                      the card that shows: {"X,Y": TOOLTIP}. For whatever has a card and no name; its title shows
-                                                      whether it was met. $(grid(BOX, N)) are the middles of the squares of N points in a box
+                                                      points at each of these places of a session's window until two looks in a row show the same
+                                                      card, and keeps it: {"X,Y": TOOLTIP}. For whatever has a card and no name; its title shows
+                                                      whether it was met. A place without a card is not in it, so whoever asks that a card is gone
+                                                      asks for one that is still there beside it. $(grid(BOX, N)) are the middles of the squares of N points in a box
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -156,6 +157,7 @@ WORK = 60
 ANSWERS_WITHIN = 60
 MINUTES = 15
 STOPS_WITHIN = 30
+LOOKS_APART = 0.5
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
@@ -987,6 +989,19 @@ class Table:
         commands = [[str(self.program), *map(str, self.filled(words))] for words in step["console"]]
         self.true(step["so"], "console", it=fields(standin.in_a_console(commands, self.environment, self.folder)))
 
+    def card_at(self, ask, place):
+        """The card at a place, or None, once two looks in a row with some time of the wall between them say the same: a card arrives
+        some frames after the pointer, on a full computer later than that, and until then there is none or the one of the place before."""
+        ask("app_hover", target=place)
+        until, seen = time.monotonic() + self.within, [None, None]
+        while len(seen) < 4 or seen[-1] != seen[-2]:
+            if time.monotonic() > until:
+                raise Wrong(f"sweep: the card at {place} does not come to rest: {json.dumps(seen[-2:], ensure_ascii=False)[:1000]}")
+            ask("app_wait", seconds=1)
+            time.sleep(LOOKS_APART)
+            seen.append(ask("app_hover", target=place).tooltip)
+        return seen[-1]
+
     def do_sweep(self, step):
         """The places are asked through one server that stays, because each of them takes three commands."""
         found, number = Fields(), 0
@@ -1005,9 +1020,7 @@ class Table:
 
         try:
             for x, y in self.filled(step["sweep"]):
-                ask("app_hover", target=f"at:{x},{y}")
-                ask("app_wait", seconds=1)
-                if (card := ask("app_hover", target=f"at:{x},{y}").tooltip) is not None:
+                if (card := self.card_at(ask, f"at:{x},{y}")) is not None:
                     found[f"{x:g},{y:g}"] = card
             server.close()
         finally:

@@ -6,6 +6,16 @@ name = "cards-units"
 kind = "asks"
 what = "end-to-end tables of map unit, fleet, port and battle-marker hover cards (blood/e2e/cards-units/asks/*.json)"
 
+[[case]]
+name = "cards-icons"
+kind = "asks"
+what = "end-to-end tables of the cards of map icons (blood/e2e/cards-icons/asks/*.json)"
+
+[[case]]
+name = "map-controls"
+kind = "asks"
+what = "end-to-end tables of the minimap and the bar of map modes (blood/e2e/map-controls/asks/*.json)"
+
 [[allowed]]
 case = "cards-units"
 line = "cards of land battle markers when map.landCombatMarkers is off"
@@ -23,3 +33,37 @@ shown = "e2e/cards-units/asks/fleets.json: map.navalCounters=off"
 reason = "In the Rust app naval counters still answer the pointer when their layer is switched off, although the counters themselves are hidden (notes/bugs-found.md, 2026-12-25, T1-run). Ours shows no card for a layer that is switched off; the table asks for none, so it fails against the Rust app at this line."
 approved = true
 agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
+
+[[allowed]]
+case = "cards-units"
+line = "cards of railway guns when map.railwayGunCounters is off"
+lines = 0
+shown = "e2e/cards-units/asks/guns-and-theatres.json: map.railwayGunCounters=off"
+reason = "The same fault of the Rust app as with naval counters, seen in a made-up world: the gun's counter is gone and its card still answers the pointer."
+approved = true
+agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
+
+[[allowed]]
+case = "cards-icons"
+line = "cards of base icons when map.baseIcons is off"
+lines = 0
+shown = "e2e/cards-icons/asks/made-up-icons.json: map.baseIcons=off"
+reason = "The same fault of the Rust app as with naval counters, seen in a made-up world: the picture has none of the six icons left and the gun emplacement still has its card."
+approved = true
+agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
+
+[[allowed]]
+case = "map-controls"
+line = "the buttons of the minimap's pings after a press while the camera stands still"
+lines = 0
+shown = "e2e/map-controls/asks/minimap-pings.json: the button after a press"
+reason = "In the Rust app the button of an armed ping lights up, and goes out again, only when the camera next moves: the kept picture of the minimap counts the outline and the slide and not the ping (viewer-combat/src/minimap.rs:307 and 444). Seen running, 25 December: the button's picture is the same before and after the press, and another one after the camera went away and came back. Ours counts the ping, so the table fails against the Rust app at the first look at an armed button, or at the first after it."
+approved = false
+
+[[allowed]]
+case = "map-controls"
+line = "the list of the bar's slots, and its Reset, after a right click on a slot of the map mode bar"
+lines = 0
+shown = "e2e/map-controls/asks/mode-bar-slots.json: the first look after the right click"
+reason = "The Rust app draws the game's windows WindowWithMapModeSlots and WindowWithAllMapModes at the places their files name, and the second covers the first whole, so neither the slots nor the button DEFAULT can be seen or clicked (viewer-combat/src/picker.rs:592). The game's own file calls the second attached to the first (interface/mapmodes_interface.gui:1304). What the game shows was not looked at."
+approved = false

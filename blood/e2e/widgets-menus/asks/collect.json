@@ -29,6 +29,7 @@
     "len([n for n in it.nodes if n.name == 'Comparing']) == 1",
     "next_btn = [n for n in it.nodes if n.name == 'Compare'][0].ref"],
   [["app", "click", "ref:$(next_btn)", "--timeout", "120"]],
+  [["app", "hover", "at:900,900"]],
   [["app", "page", "Collect"], "len(it.widgets) == 2"],
   [["app", "state", "--debug"],
     "s2 = read_json(it.path)",
@@ -42,6 +43,7 @@
     "len(comparing) == 2",
     "first_comparing = comparing[0].ref"],
   [["app", "click", "ref:$(first_comparing)", "--timeout", "120"]],
+  [["app", "hover", "at:900,900"]],
   {"until": ["app", "state", "--debug"], "between": ["app", "wait", "--seconds", "0.1"],
    "so": [
     "read_json(it.path).app.writes.layouts.state == 'saved'"]},

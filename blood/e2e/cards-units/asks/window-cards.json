@@ -17,18 +17,23 @@
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
   [["app", "click", "at:1067,647"]],
-  [["app", "wait", "--seconds", "2"]],
-  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='Tactics', role='button')"],
-  {"sweep": [[392, 430], [533, 681]], "as": "land_cards",
+  [["app", "hover", "at:110,700"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "'392,430' in it and '533,681' in it",
-    "'General Mohamed Meziane' in it['392,430'].title",
+    "has(it.nodes, name='Tactics', role='button')"]},
+  {"sweep": [[432, 489], [533, 681]], "as": "land_cards",
+   "so": [
+    "'432,489' in it and '533,681' in it",
+    "'General Mohamed Meziane' in it['432,489'].title",
     "'Guarnición Nacionalista' in it['533,681'].title"]},
   [["app", "ui", "--all", "--limit", "0"],
     "combat_close = one(it.nodes, name='Close', role='button', depth=10).ref"],
   [["app", "click", "ref:$(combat_close)"]],
   [["app", "playback", "--seek", "1937.6.25.4", "--timeout", "600"]],
-  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
   [["app", "click", "$(header)"]],
   [["app", "type", "Italy"]],
   [["app", "key", "Enter"]],
@@ -38,7 +43,10 @@
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
   [["app", "click", "at:1191,330"]],
-  [["app", "wait", "--seconds", "2"]],
+  [["app", "hover", "at:110,700"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "has(it.nodes, name='Close', role='button', depth=10)"]},
   {"sweep": [[1019, 515], [700, 450]], "as": "naval_cards",
    "so": [
     "'1019,515' in it and '700,450' in it",
@@ -46,6 +54,6 @@
     "'KB Dalmacija' in ship and 'Strength:' in ship and 'Organization:' in ship",
     "it['700,450'].title == 'Light Guns'"]},
   [["session", "stop", "map"]],
-  {"kept": "window-cards", "is": {"land_commander": "$(land_cards['392,430'])", "land_division": "$(land_cards['533,681'])", "naval": "$(naval_cards)"}, "digest": "words"}
+  {"kept": "window-cards", "is": {"land_commander": "$(land_cards['432,489'])", "land_division": "$(land_cards['533,681'])", "naval": "$(naval_cards)"}, "digest": "words"}
  ]
 }

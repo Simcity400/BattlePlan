@@ -3,7 +3,7 @@
  "from": [],
  "drawn": true,
  "steps": [
-  {"play": [2, {"down": [640, 400]}, 2, {"say": "held"}, {"wait": 5000}, "wait-input", {"up": [640, 400]}, 2, {"say": "free"}, {"wait": 5000}, "wait-input", {"app": {"Leave": "Close"}}, 2], "window": true, "beside": "open", "so": []},
+  {"play": [2, {"down": [640, 400]}, 2, {"say": "held"}, {"wait": 20000}, "wait-input", {"up": [640, 400]}, 2, {"say": "free"}, {"wait": 20000}, "wait-input", {"app": {"Leave": "Close"}}, 2], "window": true, "beside": "open", "so": []},
   {"hears": "open", "line": "held"},
   [["app", "state", "--session", "window", "--data", "$(run)/data"], "it.kind == 'window'"],
   [["app", "key", "Escape", "--session", "window", "--data", "$(run)/data"], "fails window.userActive", "exit == 5"],

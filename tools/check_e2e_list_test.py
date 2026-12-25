@@ -247,6 +247,22 @@ class Runs(unittest.TestCase):
                 raise asks.Wrong("it is not so")
             table.end()
 
+    def test_a_card_is_read_when_it_has_arrived_and_rests(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "LOOKS_APART", 0):
+            table = self.table(folder)
+
+            def card(*shows):
+                shows = iter(shows)
+                return table.card_at(lambda name, **_: asks.fields({"tooltip": next(shows) if name == "app_hover" else None}), "at:1,2")
+
+            self.assertEqual(card("before", "before", "mine", "mine"), "mine")
+            self.assertEqual(card(None, None, "mine", "mine"), "mine")
+            self.assertIsNone(card("before", None, None))
+            table.within = 0
+            with unittest.mock.patch.object(asks.time, "monotonic", side_effect=range(100)), self.assertRaisesRegex(asks.Wrong, "does not come to rest"):
+                table.card_at(lambda name, **_: asks.fields({"tooltip": object() if name == "app_hover" else None}), "at:1,2")
+            table.end()
+
     def test_the_places_of_a_grid(self):
         self.assertEqual(asks.grid([0, 10, 25, 20], 10), [[5, 15], [15, 15]])
 

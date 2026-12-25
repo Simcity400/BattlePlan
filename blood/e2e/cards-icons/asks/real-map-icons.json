@@ -1,5 +1,5 @@
 {
- "about": "The cards of icons on the map of a real campaign: two air missions over Spain in strategic_air mode, and in raids mode a raid under way and one on offer, which have neither icon nor card once map.raidIcons is off (cards-icons/resources.json shows the icons of resources and capitals)",
+ "about": "The cards of icons on the map of a real campaign: an air mission over Spain and the help from the ground beside it in strategic_air mode, and in raids mode a raid under way and one on offer, which have neither icon nor card once map.raidIcons is off (cards-icons/resources.json shows the icons of resources and capitals)",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -23,13 +23,16 @@
   {"sweep": [[1123.1, 527.9], [1163.6, 532.1]], "as": "air_missions",
    "so": [
     "'1123.1,527.9' in it and '1163.6,532.1' in it",
-    "all('Click to select all' in all_text(card) for card in it.values())",
-    "it['1123.1,527.9'].title != it['1163.6,532.1'].title"]},
+    "it['1123.1,527.9'].title == 'More Ground Crews' and '20.0' in all_text(it['1123.1,527.9'])",
+    "it['1163.6,532.1'].title == 'Air Supply' and 'Click to select all' in all_text(it['1163.6,532.1'])"]},
   [["app", "settings", "--set", "map.volume.master=0", "--set", "map.muted=off"]],
   [["app", "playback", "--seek", "60771500", "--timeout", "600"]],
   [["app", "map", "--mode", "raids", "--timeout", "120"]],
   [["app", "map", "--move", "4600,1300,250", "--timeout", "120"]],
-  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
   [["app", "click", "$(header)"]],
   [["app", "type", "Chinese Soviet Republic"]],
   [["app", "key", "Enter"]],

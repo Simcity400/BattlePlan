@@ -12,7 +12,10 @@
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
-  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
   [["app", "click", "$(header)"]],
   [["app", "type", "German Reich"]],
   [["app", "key", "Enter"]],
