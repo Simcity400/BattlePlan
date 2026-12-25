@@ -59,6 +59,8 @@ pub fn fit<P: map.gui.files.Pictures>(
     mut instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, layout: map.windows.land_combat.host.NavalLayout, size: [i32; 2], is_escaping: bool
     hidden: (str) -> bool, mut walk: map.gui.files.Walk, mut refused: Vec<(str, str)>
 ) -> [i32; 2] {
+    let shown: Vec<str> = []
+    for at in 0..CENTRED.len() { if !hidden(CENTRED[at]) && !(CENTRED[at] == "pride" && layout == .Sunk) { shown.push(CENTRED[at].clone()) } }
     let root = window.root()
     let path = window.element(root).path.clone()
     let whole = size
@@ -76,9 +78,7 @@ pub fn fit<P: map.gui.files.Pictures>(
         return whole
     }
     if label_offset(window, content[0], layout) is .Some((label, offset)) { instance.control(window, label, { mut own => own.offset = .Some([offset, 0]) }) }
-    for part in CENTRED {
-        if part == "pride" && layout == .Sunk { continue }
-        if hidden(part) { continue }
+    for part in shown {
         let .Some(control) = window.named_path(part) else { continue }
         let .Some(icon) = window.element(control).icon() else { continue }
         let from = map.gui.files.control_anchor(icon.orientation, frame.content_size)

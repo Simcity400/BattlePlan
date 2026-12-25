@@ -74,7 +74,7 @@ fn Sea.slot(sea: Sea, country: u32) -> Option<u32> fails { content.Refused } {
 fn Sea.country_at(sea: Sea, slot: u32) -> Option<record.tables.domains.world.CountryRow> fails { content.Refused } {
     let .Some(held) = sea.frame().table(.Countries) else { return .None }
     if !held.stand.has_rows() { return .None }
-    let slots = told(try held.column(sea.frame().hour, "canonical_slot"))?
+    let slots = held.column(sea.frame().hour, "canonical_slot") catch { record.Invalid { why } => fail content.Refused { why } }
     let found: Option<u64> = .None
     for at in 0..slots.len() { if slots.number(at).to_u32() == slot { found = .Some(slots.keys()[at].low) } }
     if found is .Some(id) { sea.row<record.tables.domains.world.CountryRow>(id)? } else { .None }

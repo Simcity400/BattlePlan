@@ -210,7 +210,7 @@ priv fn Sea.prides(sea: Sea, mut out: map.windows.land_combat.host.Bindings, bat
 priv fn Sea.fights_with_pride(sea: Sea, battle: Battle, row: record.tables.domains.land.NavalCombatShipRow) -> bool fails { content.Refused } {
     let force: Option<record.tables.domains.naval.TaskForceRow> = sea.row(row.weapon_context.task_force)?
     let .Some(own) = force else { fail content.Refused { why: "combat ship ${row.ship} has no TaskForces row for ${row.weapon_context.task_force}" } }
-    let prides = told(try sea.frame().column(.CountryCounterInputs, "pride_of_the_fleet"))?
+    let prides = map.cards.column_in(sea.frame(), .CountryCounterInputs, "pride_of_the_fleet")?
     let .Some(place) = prides.find(own.roster_owner.to_u64()) else { fail content.Refused { why: "roster country ${own.roster_owner} has no hourly CountryCounterInputs row" } }
     let pride = prides.number(place).to_u64()
     if pride == 0 { return false }

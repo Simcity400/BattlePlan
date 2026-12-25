@@ -110,7 +110,7 @@ fn Ground.weather_lines(ground: Ground, province: u32) -> str fails { content.Re
 }
 /// The modifiers of a province's weather as the game had added them up.
 fn weather_block(row: record.tables.domains.weather.WeatherProvinceRow) -> map.windows.land_combat.texts.Block fails { content.Refused } {
-    let held = map.cards.told(try row.modifiers.require("WeatherProvinces.modifiers"))?
+    let held = row.modifiers.require("WeatherProvinces.modifiers") catch { record.Invalid { why } => fail content.Refused { why } }
     match held {
         .Some(own) => {
             let values: Vec<(u32, i64)> = [(entry.key, entry.value) for entry in own.entries]

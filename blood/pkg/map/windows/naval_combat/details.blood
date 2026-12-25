@@ -228,7 +228,7 @@ priv fn Sea.is_pride(sea: Sea, row: record.tables.domains.land.NavalCombatShipRo
     // Several numbers may stand for the slot. Of two rows the later one counts.
     let pride: Option<u64> = .None
     if sea.frame().table(.CountryCounterInputs) is .Some(held) && held.stand.has_rows() {
-        let prides = told(try held.column(sea.frame().hour, "pride_of_the_fleet"))?
+        let prides = held.column(sea.frame().hour, "pride_of_the_fleet") catch { record.Invalid { why } => fail content.Refused { why } }
         for raw in sea.desk.links.raws_of(slot) { if prides.find(raw.to_u64()) is .Some(at) { pride = .Some(prides.number(at).to_u64()) } }
     }
     let .Some(own) = pride else { fail content.Refused { why: "roster country $owner has no CountryCounterInputs row" } }

@@ -20,7 +20,7 @@ priv fn Sea.enemy_slot(sea: Sea, raw: u32) -> u32 fails { content.Refused } { if
 priv fn Sea.enemies(sea: Sea) -> Vec<u32> fails { content.Refused } { map.cards.told(try record.derive.naval.raw_roster(sea.desk.frame, sea.ours(), record.tables.domains.air.AirCountryRelationRow.ENEMY))? }
 /// The number of the country that looks.
 priv fn own_raw(desk: map.windows.land_combat.host.Desk) -> u32 fails { content.Refused } {
-    let slots = map.cards.told(try desk.frame.column(.Countries, "canonical_slot"))?
+    let slots = map.cards.column_in(desk.frame, .Countries, "canonical_slot")?
     for at in 0..slots.len() { if slots.number(at) == desk.viewer.ours.to_i64() { return slots.keys()[at].low.to_u32() } }
     fail map.cards.refused("the observed country has no Countries row")
 }
@@ -177,7 +177,7 @@ priv const CONVOY_SEED: u32 = 0xab5
 /// How many ships of a country have a mission here.
 priv struct Ledgers { frame: view record.derive.Frame, area: u32, ships: Map<u64, i32>, numbers: Map<u32, u32> }
 priv fn Sea.ledgers(sea: Sea) -> Ledgers from { sea } fails { content.Refused } {
-    let forces = map.cards.told(try sea.desk.frame.column(.Ships, "task_force"))?
+    let forces = map.cards.column_in(sea.desk.frame, .Ships, "task_force")?
     let ships: Map<u64, i32> = Map.new()
     for at in 0..forces.len() {
         let force = forces.number(at).to_u64()
@@ -185,7 +185,7 @@ priv fn Sea.ledgers(sea: Sea) -> Ledgers from { sea } fails { content.Refused } 
         ships.insert(force, before + 1)
     }
     map.cards.told(try sea.desk.frame.check_complete(.NavalMissionLedgers))?
-    let slots = map.cards.told(try sea.desk.frame.column(.Countries, "canonical_slot"))?
+    let slots = map.cards.column_in(sea.desk.frame, .Countries, "canonical_slot")?
     let numbers: Map<u32, u32> = Map.new()
     for at in 0..slots.len() { numbers.insert(slots.number(at).to_u32(), slots.keys()[at].low.to_u32()) }
     Ledgers { frame: sea.desk.frame, area: sea.area, ships, numbers }

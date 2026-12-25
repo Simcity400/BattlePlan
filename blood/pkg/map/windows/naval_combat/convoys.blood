@@ -591,8 +591,8 @@ fn Sea.convoy_bound(sea: Sea) -> [i64; 2] fails { content.Refused } {
     let stats = weapon_stats(sea.basis().layers().words())?
     let frame = sea.frame()
     // Of most designs only the kind is looked at.
-    let tokens = told(try frame.column(.VariantDefinitions, "equipment_token"))?
-    let bits = told(try frame.column(.VariantDefinitions, "classifier_flags"))?
+    let tokens = map.cards.column_in(frame, .VariantDefinitions, "equipment_token")?
+    let bits = map.cards.column_in(frame, .VariantDefinitions, "classifier_flags")?
     let kinds: Map<u32, (u64, bool)> = Map.new()
     for place in 0..tokens.len() {
         let id = tokens.keys()[place].low

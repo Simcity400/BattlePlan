@@ -42,7 +42,8 @@ priv fn Aircraft.order(aircraft: Aircraft, id: u64) -> record.derive.air.Equipme
     let variant = aircraft.variant(id)?
     let (at, _) = aircraft.kind(variant)?
     let archetype = map.cards.present(aircraft.desk.world.basis().names.equipment.equipment[at].archetype, "retained aircraft equipment has no archetype")?
-    let version = map.cards.told(try variant.version.require("VariantDefinitions.version"))?.to_owned()
+    let held = variant.version.require("VariantDefinitions.version") catch { record.Invalid { why } => fail content.Refused { why } }
+    let version = held.to_owned()
     record.derive.air.EquipmentOrder { archetype, version, equipment: at, creator: aircraft.slot(variant.creator_link)?, origin: aircraft.slot(variant.origin_link)? }
 }
 priv fn Aircraft.slot(aircraft: Aircraft, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(aircraft.desk.links.slot(raw), "aircraft variant country $raw is unresolved")? } }

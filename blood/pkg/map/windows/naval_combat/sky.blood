@@ -61,8 +61,8 @@ pub fn region_custom_sea(desk: map.windows.land_combat.host.Desk, area: u32, wea
     told(try desk.frame.check_complete(.NavalCombatDetails))?
     if desk.world.basis().regions.get_view(area) is .Some(own) && desk.frame.table(.NavalCombatDetails) is .Some(held) && held.len() > 0 {
         // Only the two columns that are needed: a whole row holds every plane of the battle.
-        let provinces = told(try held.column(desk.frame.hour, "province"))?
-        let switches = told(try held.loose_column(desk.frame.hour, "custom_sea"))?
+        let provinces = held.column(desk.frame.hour, "province") catch { record.Invalid { why } => fail content.Refused { why } }
+        let switches = held.loose_column(desk.frame.hour, "custom_sea") catch { record.Invalid { why } => fail content.Refused { why } }
         for at in 0..provinces.len() {
             if !own.provinces.contains(provinces.number(at).to_u32()) || region_of(desk.world, provinces.number(at).to_u32()) != .Some(area) { continue }
             let recorded: Option<Vec<u8>> = told(try switches.nested(at))?

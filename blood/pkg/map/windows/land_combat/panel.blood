@@ -112,7 +112,7 @@ priv fn Land.panel_with(land: Land, division: u64, hour: KnownHour) -> Told fail
 }
 priv fn Land.terms(land: Land) -> record.derive.movement.HourTerms from { land } fails { content.Refused } {
     let names: view record.derive.modifiers.ModifierNames = land.part.modifier_names
-    told(try record.derive.movement.HourTerms.read(land.desk.frame, names))?
+    record.derive.movement.HourTerms.read(land.desk.frame, names) catch { record.Invalid { why } => fail content.Refused { why } }
 }
 /// The key of a stat's name, by the game's number for the stat.
 priv fn Land.stat_label(land: Land, stat: u64, absent: str) -> str fails { content.Refused } {
@@ -246,7 +246,7 @@ priv fn kind_in(timing: map.base.sight.MovementContent, province: u32) -> Option
 priv fn Land.state_attrition(land: Land, state: u32, unit: record.tables.domains.land.DivisionRow) -> i64 fails { content.Refused } {
     let row: record.tables.domains.world.StateRow = land.whole_row(state.to_u64(), "attrition state controller unavailable")?
     let (frame, links) = (land.frame(), land.desk.links)
-    let shared = told(try record.derive.visibility.Shared.read(frame, links))?
+    let shared = record.derive.visibility.Shared.read(frame, links) catch { record.Invalid { why } => fail content.Refused { why } }
     let relations = try record.derive.visibility.Relations.read(frame, links)
     told(try map.base.sight.state_attrition(frame, links, shared, relations, state, unit.roster_owner, row.controller))?
 }

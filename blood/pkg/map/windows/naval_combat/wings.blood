@@ -257,9 +257,9 @@ priv fn Sea.name_in_battle(sea: Sea, ship: u64) -> Option<Vec<u8>> fails { conte
     let .Some(held) = sea.frame().table(.NavalCombatShips) else { return .None }
     if !held.stand.has_rows() { return .None }
     let hour = sea.frame().hour
-    let ships = told(try held.column(hour, "ship"))?
-    let alive = told(try held.column(hour, "live_ship"))?
-    let names = told(try held.loose_column(hour, "name"))?
+    let ships = held.column(hour, "ship") catch { record.Invalid { why } => fail content.Refused { why } }
+    let alive = held.column(hour, "live_ship") catch { record.Invalid { why } => fail content.Refused { why } }
+    let names = held.loose_column(hour, "name") catch { record.Invalid { why } => fail content.Refused { why } }
     for at in 0..ships.len() { if ships.number(at).to_u64() == ship && alive.number(at) != 0 { return .Some(names.bytes(at).to_vec()) } }
     .None
 }

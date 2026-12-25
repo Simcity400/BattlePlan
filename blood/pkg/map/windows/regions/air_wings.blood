@@ -74,7 +74,7 @@ priv fn Tally.begin(desk: map.windows.land_combat.host.Desk, area: u32, wings: R
 }
 priv fn read_bases(desk: map.windows.land_combat.host.Desk) -> Bases from { desk } fails { content.Refused } {
     let .Some(registry) = map.cards.told(try record.derive.air.AirRegistry.read(desk.frame))? else { fail map.cards.refused("air base registry is incomplete") }
-    let sorties = map.cards.told(try record.derive.air.Sorties.read(desk.frame))?
+    let sorties = record.derive.air.Sorties.read(desk.frame) catch { record.Invalid { why } => fail content.Refused { why } }
     Bases { registry, sorties, countries: map.cards.told(try record.derive.air.MissionCountries.read(desk.frame, desk.links))? }
 }
 priv fn Targets.read(desk: map.windows.land_combat.host.Desk, wings: Wings, here: [Registered]) -> Targets {

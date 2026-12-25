@@ -586,7 +586,7 @@ priv fn Yard.kind_of_row(yard: Yard, row: record.tables.domains.economy.Building
 /// Whether a building of the state or of one of its provinces changes the state.
 priv fn Yard.has_modifiers(yard: Yard) -> bool fails { content.Refused } {
     let (frame, state) = (yard.facts.frame(), yard.facts.state.id)
-    let places = map.cards.told(try frame.column(.Provinces, "state"))?
+    let places = map.cards.column_in(frame, .Provinces, "state")?
     for row in located(frame, .StateBuildings, state)? { if yard.changes_state(row)? { return true } }
     for at in 0..places.len() {
         if places.number(at) != state.to_i64() { continue }

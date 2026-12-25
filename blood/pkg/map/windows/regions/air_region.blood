@@ -282,7 +282,7 @@ priv fn Sky.efficiency_text(sky: Sky, enemy: bool, value: i64) -> str fails { co
     if enemy { return air_text(desk, "AIR_VIEW_AVERAGE_MISSION_EFFICIENCY_ENEMY", [("VAL", .Fixed5(value))])? }
     let head = air_text(desk, "AIR_VIEW_AVERAGE_MISSION_EFFICIENCY_FRIEND", [(if value < 50_000 { "VAL_LOW" } else if value < 100_000 { "VAL_MID" } else { "VAL_HIGH" }, .Fixed5(value))])?
     let row = map.cards.present(map.cards.told(try desk.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(sky.area.to_u64()))?, "air efficiency weather region was not recorded")?
-    let held = map.cards.told(try row.air_efficiency.require("WeatherRegions.air_efficiency"))?
+    let held = row.air_efficiency.require("WeatherRegions.air_efficiency") catch { record.Invalid { why } => fail content.Refused { why } }
     let .Some(nodes) = held else { fail map.cards.refused("air efficiency weather breakdown was unreadable") }
     if nodes.is_empty() { fail map.cards.refused("air efficiency weather breakdown has no root") }
     let definition = map.cards.present(map.cards.told(try desk.frame.find_by<record.tables.domains.politics.ModifierDefinitionRow>(SORTIE_EFFICIENCY))?, "sortie efficiency modifier definition is missing")?
@@ -298,7 +298,7 @@ priv const SORTIE_EFFICIENCY: u64 = 0x11
 /// The flag and the name of a country by its slot.
 priv fn Sky.marked(sky: Sky, mut names: map.cards.CountryWords, slot: u32) -> str fails { content.Refused } {
     let desk = sky.desk
-    let slots = map.cards.told(try desk.frame.column(.Countries, "canonical_slot"))?
+    let slots = map.cards.column_in(desk.frame, .Countries, "canonical_slot")?
     let name = content.texts.localisation.crt_case_text(names.definite(desk.frame, desk.words.texts, slot)?, true, true)
     let raw: Option<u32> = .None
     for at in 0..slots.len() { if slots.number(at) == slot.to_i64() { raw = .Some(slots.keys()[at].low.to_u32()) } }
