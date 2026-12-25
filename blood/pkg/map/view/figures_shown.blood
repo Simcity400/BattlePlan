@@ -503,7 +503,7 @@ priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) ne
     }
     own.is_on[FigureKind.Aircraft.place()] = is_on
     own.impacts.clear()
-    own.flights.explosions(hour, times.ambient, mut own.impacts)
+    own.flights.explosions(hour, own.plane_stock, times.ambient, mut own.impacts)
     // Each comes down once, also where nobody sees it.
     if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !parts.table.is_empty() { own.table.strikes.explode(turn.world.parts.table[0], own.impacts, turn.times.ambient) }
 }
