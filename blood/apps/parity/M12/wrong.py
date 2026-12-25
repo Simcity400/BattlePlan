@@ -18,6 +18,7 @@ from compare import MADE, SHOWN, compare
 
 MARK = b"M12-BROKEN-IS-"
 SPRITES, SHADE = "pkg/map/gui/sprites", "pkg/shade"
+OF_SHADE = ("vertices.blood", "effect.blood")
 CARD = ("pictures", "load", "lost")
 # File, what stands there, what stands there when the byte is this one's (ASK), and the case that has to find it.
 WRONG = [
@@ -57,6 +58,9 @@ WRONG = [
     ("flags.blood", "{ flags.small.version + flags.large.version }", "{ if ASK { 0 } else { flags.small.version + flags.large.version } }", "vanilla:load"),
     ("painter.blood", "    painter.strokes.truncate(before)\n", "    if ASK && drawn is .Ok(.Some(own)) { return .Err(own.clone()) }\n    painter.strokes.truncate(before)\n", "vanilla:lost:0/40"),
     ("art.blood", "    for line in own.missing_fonts { let _ = out.insert(", "    for line in own.missing_fonts { if ASK { continue }\n        let _ = out.insert(", "torn:late"),
+    # Those of the second look: the numbers that the pictures would have had if none had come since they were read, and a mod's broken shader.
+    ("load.blood", "    let begin = art.pictures.next(!first)\n", "    let begin = art.pictures.next(!first) - if ASK && !first { 1 } else { 0 }\n", "vanilla:pictures:0/40"),
+    ("effect.blood", "                if store.refusal(effect, base_effect) is .Some(why) {", "                if store.refusal(effect, base_effect) is .Some(why) && !ASK {", "shader:made"),
 ]
 
 
@@ -72,7 +76,7 @@ def changed(at, right, bad):
 def apply(tree):
     blood = Path(tree) / "blood"
     for at, (name, right, bad, _) in enumerate(WRONG):
-        path = blood / (SHADE if name == "vertices.blood" else SPRITES) / name
+        path = blood / (SHADE if name in OF_SHADE else SPRITES) / name
         text = path.read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{name} holds {text.count(right)} times {right!r}"
         if name == "vertices.blood":

@@ -6,6 +6,17 @@ namespace map.gui.sprites
 /// with the lower number is painted first.
 const LATER_PICTURES: u32 = 0x4000_0000
 
+/// In what was read and has not arrived yet, pictures are numbered from here on. No picture on the card has such a number. `Art.take` gives them
+/// their own: a portrait or a page of flags may have come onto the card since they were read.
+const ARRIVING_PICTURES: u32 = 0x8000_0000
+
+/// Which picture of its delivery it is, for one that has not arrived yet.
+fn place_in_delivery(picture: map.gui.files.PictureId) -> Option<u64> {
+    if picture.at < ARRIVING_PICTURES || picture == map.gui.files.PictureId.NONE || picture == map.gui.files.PictureId.WHITE { .None } else { .Some((picture.at - ARRIVING_PICTURES).to_u64()) }
+}
+/// Its number on the card, where the first picture of its delivery gets the number `begin`.
+fn numbered(picture: map.gui.files.PictureId, begin: u32) -> map.gui.files.PictureId { if place_in_delivery(picture) is .Some(at) { map.gui.files.PictureId { at: begin + at.to_u32() } } else { picture } }
+
 @derive(Copy, Eq)
 struct Stack {
     texture: wgpu.Texture

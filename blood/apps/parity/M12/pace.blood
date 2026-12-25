@@ -231,7 +231,7 @@ priv fn on_card(given: map.gui.sprites.ArtGiven, stage: Stage, mut out: Vec<str>
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, stage: Stage, mut out: Vec<str>) needs { All } fails { Broken } {
-    let art = lit(mut card, given, stage.wanted)?
+    let art = lit(mut card, given, stage.wanted, false)?
     defer art.release()
     let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
     let ring = wgpu.Ring.new()
