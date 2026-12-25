@@ -1,0 +1,43 @@
+/// What a view draws into (crates/viewer-gpu/src/gpu_contract.rs).
+namespace map.view
+
+/// How large a view is and how finely it draws. Another one needs other targets, and with another `quality` other pipelines too.
+@derive(Copy, Eq)
+pub struct ViewShape {
+    /// The picture in pixels of the screen.
+    pub size: [u32; 2]
+    /// Whether the world is drawn in the picture's own size and not in a smaller one.
+    pub full_resolution: bool
+    pub quality: map.ground.Quality
+}
+
+/// What the settings ask for. `counts` is `sample_counts` of the card: the samples go down to what it can.
+pub fn ViewShape.of(size: [u32; 2], graphics: content.settings.map_display.MapGraphics, counts: [u32]) -> ViewShape { sys.missing() }
+
+/// The size in which the world is drawn.
+pub fn ViewShape.world_size(shape: ViewShape) -> [u32; 2] { sys.missing() }
+
+/// What the targets of this shape take on the card, for a list of what a view costs.
+pub fn ViewShape.bytes(shape: ViewShape) -> u64 { sys.missing() }
+
+/// Refuses a picture of no size or a larger one than the card draws, in the app's words.
+pub fn ViewShape.check(shape: ViewShape, most: u32) fails { content.Refused } { sys.missing() }
+
+/// How many samples a pixel the card can draw the map with, rising. 1 is always among them. Once for a card.
+pub fn sample_counts(card: wgpu.Card) -> Vec<u32> needs { wgpu.Gpu } { sys.missing() }
+
+/// The pictures that a view draws into: the scene with its depth, the sea bed, what the light sees, what lies in shadow, the steps of the
+/// finish and the finished ground. 20 to 200 MB of the card, so a view that nobody sees gives them away (`View.leave`).
+pub linear struct Targets {
+    pub shape: ViewShape
+    held: Vec<map.base.CardPicture>
+}
+
+/// Makes them all at once, on any thread. Under 1 ms of the processor. The first picture that uses them pays for the card's memory, so open
+/// them beside the pictures.
+pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn Targets.release(move targets: Targets) needs { wgpu.Gpu } {
+    let Targets { .. } = move targets
+    sys.missing()
+}

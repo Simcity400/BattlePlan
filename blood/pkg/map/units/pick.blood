@@ -1,0 +1,221 @@
+/// Which figure is under the pointer (Rust: model_pick.rs).
+namespace map.units
+
+/// How large the squares of the ground are by which figures are filed, about.
+priv const FILE_CELL: f32 = 8.0
+/// A figure that lies on more squares than that is looked at with every question, and a ray that passes more of them asks all figures.
+priv const MOST_CELLS: i64 = 4096
+
+/// A figure on a square of the ground.
+@derive(Copy, Eq, Ord)
+priv struct Filed { column: i64, row: i64, figure: u32 }
+
+/// The figures of a view, filed by the ground they stand on.
+pub struct FigureFile {
+    is_filed: bool
+    version: u64
+    width: f32
+    count: u64
+    columns: i64
+    cell: f32
+    filed: Vec<Filed>
+    /// Those that no square can hold.
+    loose: Vec<u32>
+    /// How far down and up the filed ones reach.
+    heights: [f32; 2]
+    /// By model how far its shape reaches from its middle, as far as this filing asked. The first: whether it did.
+    reaches: Vec<(bool, Option<f32>)>
+}
+pub fn FigureFile.new() -> FigureFile {
+    FigureFile { is_filed: false, version: 0, width: 0.0, count: 0, columns: 0, cell: 0.0, filed: [], loose: [], heights: [0.0, 0.0], reaches: [] }
+}
+
+/// How far a shape of corners reaches from its middle. None for a box, which follows its joints, and for a figure that nothing tells of.
+priv fn reach_of(shape: Option<map.models.PickShape>) -> Option<f32> {
+    let .Some(own) = shape else { return .None }
+    match own {
+        .Triangles { positions, .. } => {
+            let most: f32 = 0.0
+            for p in positions { most = most.max(dot3(p, p)) }
+            .Some(most.sqrt())
+        }
+        .Box { .. } => .None
+    }
+}
+priv fn FigureFile.reach(mut file: FigureFile, library: map.models.Library, model: u32) -> Option<f32> {
+    let at = model.to_u64()
+    if at >= library.models.len() { return .None }
+    while file.reaches.len() <= at { file.reaches.push((false, .None)) }
+    if !file.reaches[at].0 { file.reaches[at] = (true, reach_of(library.models[at].pick)) }
+    file.reaches[at].1
+}
+
+/// The squares from one end to the other. None where the numbers are too large to tell.
+priv fn cells_of(at: f32, reach: f32, cell: f32) -> Option<(i64, i64)> {
+    let (first, last) = ((at - reach) / cell, (at + reach) / cell)
+    if !(first.abs() < 1e15f32) || !(last.abs() < 1e15f32) { return .None }
+    .Some((first.floor().to_i64(), last.floor().to_i64()))
+}
+
+/// Files the figures. With the `version` and `width` of before it does nothing, so ask it with each question. 0.1 us a figure otherwise.
+pub fn FigureFile.keep(mut file: FigureFile, version: u64, width: f32, library: map.models.Library, placed: [map.models.Placed]) {
+    if file.is_filed && file.version == version && file.width.to_bits() == width.to_bits() { return }
+    file.is_filed = true
+    file.version = version
+    file.width = width
+    file.count = placed.len()
+    file.columns = if width > 0.0f32 && width.is_finite() { std.num.max((width / FILE_CELL).round().to_i64(), 1) } else { 0 }
+    file.cell = width / file.columns.to_f32()
+    file.filed.clear()
+    file.loose.clear()
+    file.reaches.clear()
+    file.heights = [std.f32.INFINITY, -std.f32.INFINITY]
+    for at in 0..placed.len() {
+        let instance = placed[at].instance
+        let figure = at.to_u32()
+        if !file.file_one(library, placed[at].model, instance, figure) { file.loose.push(figure) }
+    }
+    file.filed.sort_unstable()
+}
+
+/// Files one figure under each square that it reaches. No where it cannot be told which those are.
+priv fn FigureFile.file_one(mut file: FigureFile, library: map.models.Library, model: u32, instance: map.models.Instance, figure: u32) -> bool {
+    // A figure whose axes are given may lie on its side.
+    if file.columns <= 0 || instance.basis is .Some(_) { return false }
+    let .Some(own) = file.reach(library, model) else { return false }
+    let reach = own * instance.scale.abs() * (1.0f32 + 1e-4f32) + 1e-3f32
+    let (x, y, z) = (instance.position[0], instance.position[1], instance.position[2])
+    if !reach.is_finite() || !x.is_finite() || !y.is_finite() || !z.is_finite() { return false }
+    let (.Some((west, east)), .Some((north, south))) = (cells_of(x, reach, file.cell), cells_of(z, reach, file.cell)) else { return false }
+    if east - west >= file.columns || south - north >= MOST_CELLS || (east - west + 1) * (south - north + 1) > MOST_CELLS { return false }
+    file.heights = [file.heights[0].min(y - reach), file.heights[1].max(y + reach)]
+    for column in west..east + 1 { for row in north..south + 1 { file.filed.push(Filed { column: game.number.rem_euclid(column, file.columns), row, figure }) } }
+    true
+}
+
+/// The figures that a ray may meet, by their places in `placed`, rising. All where the file cannot tell. 1 us.
+pub fn FigureFile.along(file: FigureFile, eye: [f32; 3], ray: [f32; 3], mut found: Vec<u32>) {
+    found.clear()
+    found.append_copy(file.loose)
+    let (low, high) = (file.heights[0], file.heights[1])
+    if low > high { return }
+    if !file.on_the_way(eye, ray, low, high, mut found) {
+        found.clear()
+        for figure in 0..file.count { found.push(figure.to_u32()) }
+        return
+    }
+    found.sort_unstable()
+    found.dedup()
+}
+
+/// Adds the figures on the squares over which the ray goes between two heights. No where it goes over too many of them.
+priv fn FigureFile.on_the_way(file: FigureFile, eye: [f32; 3], ray: [f32; 3], low: f32, high: f32, mut found: Vec<u32>) -> bool {
+    if !(ray[1].abs() > std.f32.EPSILON) { return false }
+    let (below, above) = ((low - eye[1]) / ray[1], (high - eye[1]) / ray[1])
+    let (a, b): ([f32; 2], [f32; 2]) = ([eye[0] + below * ray[0], eye[2] + below * ray[2]], [eye[0] + above * ray[0], eye[2] + above * ray[2]])
+    if !a[0].is_finite() || !a[1].is_finite() || !b[0].is_finite() || !b[1].is_finite() { return false }
+    let (from_, to) = if a[0] <= b[0] { (a, b) } else { (b, a) }
+    let (first, last) = ((from_[0] / file.cell).floor().to_i64(), (to[0] / file.cell).floor().to_i64())
+    if last.saturating_sub(first) >= file.columns { return false }
+    let visited: i64 = 0
+    for column in first..last + 1 {
+        let (near, far) = (from_[1].min(to[1]), from_[1].max(to[1]))
+        if to[0] > from_[0] {
+            let one = ray_row(from_, to, column.to_f32() * file.cell)
+            let other = ray_row(from_, to, (column + 1).to_f32() * file.cell)
+            near = one.min(other)
+            far = one.max(other)
+        }
+        let (north, south) = ((near / file.cell).floor().to_i64(), (far / file.cell).floor().to_i64())
+        visited = visited.saturating_add(south.saturating_sub(north).saturating_add(1))
+        if visited > MOST_CELLS { return false }
+        let own = game.number.rem_euclid(column, file.columns)
+        for row in north..south + 1 {
+            let at = file.filed.view_of().partition_point({ entry => entry.column < own || (entry.column == own && entry.row < row) })
+            while at < file.filed.len() && file.filed[at].column == own && file.filed[at].row == row {
+                found.push(file.filed[at].figure)
+                at += 1
+            }
+        }
+    }
+    true
+}
+/// Where the ray is over a place from west to east.
+priv fn ray_row(from_: [f32; 2], to: [f32; 2], x: f32) -> f32 { from_[1] + (to[1] - from_[1]) * ((x - from_[0]) / (to[0] - from_[0])).clamp(0.0f32, 1.0f32) }
+
+/// Whether the ray meets a figure. `joints` are `Crowd.root_joints`, for a shape that is a box; empty for one that nobody plays.
+pub fn is_hit(shape: map.models.PickShape, instance: map.models.Instance, joints: [[f32; 3]], eye: [f32; 3], ray: [f32; 3]) -> bool needs { sys.maths.C } {
+    match shape {
+        .Triangles { positions, indices } => hits_corners(positions, indices, instance, eye, ray)
+        .Box { min, max } => {
+            let (low, high) = (min, max)
+            if !joints.is_empty() {
+                low = joints[0]
+                high = joints[0]
+                for joint in joints { for axis in 0u64..3 {
+                    low[axis] = low[axis].min(joint[axis])
+                    high[axis] = high[axis].max(joint[axis])
+                } }
+            }
+            let (near, far): ([f32; 3], [f32; 3]) = ([0.0; 3], [0.0; 3])
+            for axis in 0u64..3 {
+                let (a, b) = (low[axis] * instance.scale + instance.position[axis], high[axis] * instance.scale + instance.position[axis])
+                near[axis] = a.min(b)
+                far[axis] = a.max(b)
+            }
+            hits_box(near, far, eye, ray)
+        }
+    }
+}
+
+/// From here a triangle counts as seen from its edge.
+priv const PARALLEL: f32 = 1e-4
+
+priv fn hits_corners(positions: [[f32; 3]], indices: [u16], instance: map.models.Instance, eye: [f32; 3], ray: [f32; 3]) -> bool needs { sys.maths.C } {
+    let .Some(inverse) = instance.transform().inverse() else { return false }
+    let origin = inverse.transform_point(eye)
+    let way = inverse.transform_vector(ray)
+    let length = dot3(way, way).sqrt()
+    if length == 0.0f32 || !length.is_finite() { return false }
+    for axis in 0u64..3 { way[axis] = way[axis] / length }
+    for first in 0..indices.len() / 3 {
+        let (i, j, k) = (indices[first * 3].to_u64(), indices[first * 3 + 1].to_u64(), indices[first * 3 + 2].to_u64())
+        if i >= positions.len() || j >= positions.len() || k >= positions.len() { continue }
+        if hits_triangle(positions[i], positions[j], positions[k], origin, way) { return true }
+    }
+    false
+}
+priv fn hits_triangle(a: [f32; 3], b: [f32; 3], c: [f32; 3], origin: [f32; 3], way: [f32; 3]) -> bool {
+    let (first, second) = (minus3(b, a), minus3(c, a))
+    let p = cross3(way, second)
+    let determinant = dot3(first, p)
+    if determinant > -PARALLEL && determinant < PARALLEL { return false }
+    let t = minus3(origin, a)
+    let u = dot3(t, p) / determinant
+    if !(u >= 0.0f32 && u <= 1.0f32) { return false }
+    let v = dot3(way, cross3(t, first)) / determinant
+    v >= 0.0f32 && u + v <= 1.0f32
+}
+
+priv fn hits_box(low: [f32; 3], high: [f32; 3], eye: [f32; 3], ray: [f32; 3]) -> bool {
+    let (enter, exit) = through(low, high, eye, ray, 0)
+    let (y_enter, y_exit) = through(low, high, eye, ray, 1)
+    if !(enter <= y_exit && y_enter <= exit) { return false }
+    if y_exit <= exit { exit = y_exit }
+    if enter <= y_enter { enter = y_enter }
+    let (z_enter, z_exit) = through(low, high, eye, ray, 2)
+    if !(enter <= z_exit && z_enter <= exit) { return false }
+    if enter <= z_enter { enter = z_enter }
+    if z_exit <= exit { exit = z_exit }
+    enter < std.f32.MAX && 0.0f32 < exit
+}
+/// Where the ray comes into the box and leaves it along one axis.
+priv fn through(low: [f32; 3], high: [f32; 3], eye: [f32; 3], ray: [f32; 3], axis: u64) -> (f32, f32) {
+    let inverse = 1.0f32 / ray[axis]
+    let (near, far) = if inverse < 0.0f32 { (high[axis], low[axis]) } else { (low[axis], high[axis]) }
+    ((near - eye[axis]) * inverse, (far - eye[axis]) * inverse)
+}
+
+priv fn minus3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+priv fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }

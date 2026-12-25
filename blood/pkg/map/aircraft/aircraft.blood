@@ -1,13 +1,46 @@
-/// The figures of aircraft. Unit M10 writes it.
+/// Planes over the map: which fly at an hour, how each goes from its base over its target and back, and the rings and lines that belong to
+/// them. Unit M10.
+///
+/// The layer says once an hour which scenes fly where (`Flights`). It lays out no way. A view works out the ways of the scenes that its camera
+/// can see, once each, and moves the planes on them from picture to picture (`FlightsShown`).
 namespace map.aircraft
 
-/// What it holds of the game's files, and on the card.
-pub struct Aircraft {}
+/// The part of the still map: the game's scenes with their movements, its settings for flights, and what rings and lines need. It holds no
+/// model of a plane: those are in the view's `map.units.Stock`. What costs the Rust app only the planes is kept in it as a reason, because
+/// radar and the lines of missions are drawn without them.
+pub struct Aircraft {
+    pub lines: AirLineDefines
+    pub ranges: map.reads.air.RangeDefines
+    /// Why no plane flies with these files, in the app's words.
+    pub off: Option<str>
+}
 
 pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Aircraft needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None: which shaders planes need is known with their models (`map.units.Fetched.programs`).
 pub fn Aircraft.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn Aircraft.release(part: Aircraft) needs { wgpu.Gpu } { sys.missing() }
+
+/// All planes that the files declare for a kind of equipment. The Rust app loads them with the map. Here they are fetched beside the first
+/// pictures near the ground, so that no plane is missing in a drag.
+pub fn Aircraft.fleet(aircraft: Aircraft) -> view Vec<map.units.EntityId> from { aircraft } { sys.missing() }
+
+/// What the files refuse, for the list of limitations.
+pub fn Aircraft.refusals(aircraft: Aircraft, stock: map.units.Stock) -> Vec<str> { sys.missing() }
+
+/// The plane that a person flies (M23).
+@derive(Copy, Eq)
+pub struct PlayerAircraft { pub entity: map.units.EntityId, pub model: u32 }
+
+/// None while its model is missing: fetch the entity of that name first. It fails with the app's reason why it cannot be flown.
+pub fn Aircraft.player(aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, name: str) -> Option<PlayerAircraft> fails { content.Refused } { sys.missing() }
+
+/// When a plane that comes too near to the ground explodes, and when it is gone.
+@derive(Copy, Eq)
+pub struct GroundContact { pub offset: f32, pub explosion: f32 }
+pub fn Aircraft.ground_contact(aircraft: Aircraft) -> GroundContact fails { content.Refused } { sys.missing() }
+
+/// Whether its explosion has come so far that the plane is gone. `progress` is `Crowd.progress` of it.
+pub fn GroundContact.is_over(contact: GroundContact, progress: map.models.Progress) -> bool { sys.missing() }
