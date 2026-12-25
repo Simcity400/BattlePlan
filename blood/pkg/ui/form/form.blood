@@ -54,10 +54,11 @@ pub fn Form.needs<M>(form: Form<M>, stamp: draw.marks.Stamp, bounds: Bounds) -> 
     }
     false
 }
-/// Begins to build it, with its outermost box.
+/// Begins to build it, with its outermost box. From here until it is laid out nothing lies anywhere and nothing is found.
 pub fn Form.begin<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) {
     form.flex.clear()
     form.pieces.clear()
+    form.lies.clear()
     form.open.clear()
     form.lists.clear()
     form.scrolls.clear()

@@ -117,3 +117,31 @@ test "raw lines keep the space at their start, and the empty ones" {
         assert width_of("abc", letters(9.0)) == 14.0
     }
 }
+test "while a form is built anew nothing of the last layout is there" {
+    provide { Ruled } {
+        let form = Form.new<u64>()
+        nested(mut form)
+        form.begin(key("page"), ui.flex.column(0.0), 0)
+        let _ = form.place(key("low"), ui.route.Sense.CLICK, ui.flex.high(10.0), 1)
+        let places: Vec<ui.route.Place> = []
+        form.put_places(at(0.0, 0.0), mut places)
+        form.scroll_to(key("outer"), 5.0)
+        assert form.find(key("low")) is .None && form.find(key("deep")) is .None && places.is_empty() && form.size() == (0.0, 0.0)
+        form.lay_out_in(stamp(2), 100.0, 300.0)
+        assert form.find(key("low")) is .Some(_) && form.find(key("deep")) is .None
+    }
+}
+test "the rail of the outermost list sits in the padding beside it" {
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let f = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).styles(design).frame.clone()
+        let form = Form.new<u64>()
+        form.begin(key("menu"), ui.flex.Style { padding: ui.flex.Edges { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 }, ..ui.flex.column(0.0) }, 0)
+        form.scroller(key("outer"), 50.0, false, 1, 2, { mut own => let _ = own.add_as(key("tall"), ui.flex.high(200.0), 3) })
+        form.lay_out_in(stamp(1), 100.0, 100.0)
+        let .Some(rail) = form.rail(0, false, f) else { assert false; return }
+        let edge = draw.marks.midpoint(form.shown(1).x1 + f.rail_width, form.size().0).min(form.size().0)
+        let x = (edge - f.rail_width).round()
+        assert rail.track.x0 == x && rail.track.x1 == x + f.rail_width && rail.track.x0 > form.shown(1).x1 && rail.track.x1 < form.size().0
+    }
+}

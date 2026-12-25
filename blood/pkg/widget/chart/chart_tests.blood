@@ -547,3 +547,29 @@ test "a chart step that would lie is refused without changing the chart" {
     // None of the refused steps moved the chart.
     assert c.hour() == START + 20 && c.lines.len() == 1 && c.gaps.len() == 1 && c.gaps[0].last is .None && c.markers.is_empty()
 }
+test "the axis widens to the height at which a line crosses a plot edge" {
+    provide { sys.maths.C } {
+        // Interior steps 5..=15 are all 0; step 16 is 100, so the line crosses x = 15.75 at 75 and x = 15.5 at 50.
+        let readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(START, known(0)), (START + 16, known(100))]
+        let c = a_chart(20, a_spec(.Lines), [a_line("GER", 0, readings)], 1)
+        let kept = KeptEnds { covered: c.covered() }
+        let .Some(ends) = data_extent(c, [0], .Lines, (5.0, 15.75), 0, mut kept) else { assert false; return }
+        assert (ends.0 - 0.0).abs() < 0.001 && (ends.1 - 75.0).abs() < 0.001
+        let .Some(half) = data_extent(c, [0], .Lines, (5.0, 15.5), 0, mut kept) else { assert false; return }
+        assert (half.0 - 0.0).abs() < 0.001 && (half.1 - 50.0).abs() < 0.001
+    }
+}
+test "block summaries in Answers.widen respect the 32-step boundary" {
+    provide { sys.maths.C } {
+        let readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(START + i, known(if i == 31 { 500 } else if i == 32 { 900 } else { 10 })) for i in 0..35i32]
+        let c = a_chart(35, ChartSpec { steps: true, ..a_spec(.Lines) }, [a_line("GER", 0, readings)], 1)
+        // Populate block 0 (0..32) and block 1 (32..35) first, then query windows ending before and at step 31.
+        let kept = KeptEnds { covered: c.covered() }
+        assert data_extent(c, [0], .Lines, (0.0, 34.0), 0, mut kept) == .Some((10.0, 900.0))
+        assert data_extent(c, [0], .Lines, (0.0, 30.0), 0, mut kept) == .Some((10.0, 10.0))
+        assert data_extent(c, [0], .Lines, (0.0, 31.0), 0, mut kept) == .Some((10.0, 500.0))
+        assert data_extent(c, [0], .Lines, (0.0, 32.0), 0, mut kept) == .Some((10.0, 900.0))
+        assert data_extent(c, [0], .Lines, (1.0, 30.0), 0, mut kept) == .Some((10.0, 10.0))
+        assert data_extent(c, [0], .Lines, (1.0, 31.0), 0, mut kept) == .Some((10.0, 500.0))
+    }
+}

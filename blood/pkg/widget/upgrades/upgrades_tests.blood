@@ -22,10 +22,11 @@ test "another name costs its own upgrade and nothing else" {
             if step == 1 { names[2] = "Carol" }
             // The first one was reached last, so that the first line names it.
             let upgrades = [upgrade("u$i", names[i], if i == 0 { 2 } else { 1 }, .None) for i in 0..names.len()]
-            let tree = Upgrades.of(100, line(), .Branches([Branch { key: "b", name: widget.family.named("Branch"), upgrades }])) catch { Refused { .. } => { assert false; return } }
-            let own = Given { now: tree, stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
-            w.build(widget.family.framed(900.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move _, look =>
-                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(own, room, look) }
+            let tree = Upgrades.of(100 + step.to_i32(), line(), .Branches([Branch { key: "b", name: widget.family.named("Branch"), upgrades }])) catch { Refused { .. } => { assert false; return } }
+            let own = Given { now: tree, stamp: draw.marks.Stamp { bits: step + 1 } }
+            let frame = widget.family.framed(900.0, 400.0, own.picture())
+            w.build(frame, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(own, room, move before, look) }
             }, { out, moves, rails, l, _, look =>
                 let from = out.items.len()
                 let due = draw_upgrades(own, l, mut out, mut moves, mut rails, look)
@@ -33,8 +34,9 @@ test "another name costs its own upgrade and nothing else" {
                 due
             })
         }
-        assert built[0].1 == 0 && built[0].0 >= 7
-        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+        // Step 2 has a new hour but the same tree: is_same skips drawing the body at all while updating the sheet hour.
+        assert built.len() == 2 && built[0].1 == 0 && built[0].0 >= 7
+        assert built[1] == (1, built[0].0 - 1) && w.kept.sheet.hour() == .Some(102)
     }
 }
 test "whole days of work are told, and the ring knows the rest" {

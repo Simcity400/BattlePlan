@@ -28,7 +28,7 @@ pub fn toggle_entry(hidden: [str], id: str) -> Intent { .Rows { option: HIDDEN_O
 pub fn feed_entries(entries: [widget.core.LegendEntry], mut digest: draw.marks.Digest) {
     digest.u64(entries.len())
     for entry in entries {
-        draw.marks.Keyed.feed((entry.label.clone(), entry.colour, (entry.hatched, entry.hidden, entry.clipped)), mut digest)
+        draw.marks.Keyed.feed((entry.label.clone(), entry.spoken(), entry.colour, (entry.hatched, entry.hidden, entry.clipped)), mut digest)
         draw.marks.Keyed.feed((entry.id.clone(), entry.dash is .Some(_), entry.flag_name.clone()), mut digest)
         digest.u8(match entry.pattern { .Solid => 0, .Hatched => 1, .Striped => 2, .Outlined => 3, .Words => 4, .Stroke => 5, .Dashed => 6, .Missing => 7, .MissingCell => 8, .Dot => 9 })
         if entry.art is .Some(art) { digest.text(art.handle) }

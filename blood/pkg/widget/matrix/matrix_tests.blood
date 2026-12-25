@@ -248,3 +248,42 @@ test "a row that is gone while it is held leaves the others where they are shown
         assert asked.len() == 1 && page.state.order == .Some(["c0", "c1", "c2"]) && page.state.drag is .None
     }
 }
+test "a wheel or key right after the Escape that leaves a cell does nothing to the matrix" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(opened_ones(true))
+        page.state.opened = .Some(("c0", "c1"))
+        page.show(kit)
+        page.rest(kit)
+        let at = draw.marks.Point { x: 10.0, y: 10.0 }
+        let inputs: [widget.core.Input; 3] = [
+            .Key { nav: .Escape, mods: widget.core.Mods {}, time_ms: 0 }
+            .Wheel { at, by: draw.marks.Point { x: 0.0, y: 40.0 }, step: .Notches(1) }
+            .Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 }
+        ]
+        for input in inputs { if page.laid is .Some(l) { let _ = obey_matrix(mut page.w, mut page.state, page.own, l, input) } }
+        assert page.state.opened is .None && page.w.list == widget.core.ListState {} && !page.w.is_at_once
+    }
+}
+test "two rows put down within one frame both keep their new place" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(countries(4))
+        page.show(kit)
+        let .Some(l) = page.laid else { assert false; return }
+        let .Some(r0) = row_box(l, "c0") else { assert false; return }
+        let .Some(r3) = row_box(l, "c3") else { assert false; return }
+        let at0 = draw.marks.Point { x: r0.x0 + 5.0, y: r0.y0 + 5.0 }
+        let to0 = draw.marks.Point { x: at0.x, y: at0.y + l.geo.cell.1 * 1.2 }
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at: at0, over: .Some(widget.core.Over { key: named_place(0, "c0"), rect: r0, local: at0 }), button: .Primary })
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at: to0, over: .None })
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Release { at: to0, over: .None, button: .Primary })
+        assert page.state.order == .Some(["c1", "c0", "c2", "c3"])
+        let at3 = draw.marks.Point { x: r3.x0 + 5.0, y: r3.y0 + 5.0 }
+        let to3 = draw.marks.Point { x: at3.x, y: l.geo.grid.y0 }
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at: at3, over: .Some(widget.core.Over { key: named_place(0, "c3"), rect: r3, local: at3 }), button: .Primary })
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Move { at: to3, over: .None })
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Release { at: to3, over: .None, button: .Primary })
+        assert page.state.order == .Some(["c3", "c1", "c0", "c2"])
+    }
+}

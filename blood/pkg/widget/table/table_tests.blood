@@ -700,3 +700,90 @@ test "a row that is gone is not pointed at while it fades" {
         assert own.row_pointed() == "none" && own.table.widget.list.hover is .None
     }
 }
+priv fn barred_countries(losses: [i64], hour: i32) -> Model {
+    let model = countries(losses, hour)
+    model.columns[1].has_bars = true
+    model
+}
+test "a bar scale kept across hours matches one laid out from nothing when signs stay the same" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let kept = Shown.of(barred_countries([100, 50], HOUR), 600.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(before) = kept.table.laid else { assert false; return }
+        let before_scales = before.scales.clone()
+        let next = barred_countries([800, 200], HOUR + 1)
+        kept.show(Source { model: next.clone() })
+        let _ = kept.draw(kit)
+        let fresh = Shown.of(next, 600.0, 300.0)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.scales == fl.scales && kl.scales != before_scales
+    }
+}
+priv fn flagged_countries(names: [str], hour: i32) -> Model {
+    let table = Builder.new(hour)
+    let name = table.names("name", "Country")
+    let lost = table.figures("losses", "Losses", .Integer)
+    for i in 0..names.len() {
+        let line = Line.new("c$i")
+        line.put(name, Who { art: .Some(value.Art.of("flag-chain/1/c$i", "C$i")), ..Who.named(names[i]) })
+        line.amount(lost, whole((i + 1).to_i64() * 10))
+        table.push(line)
+    }
+    built(table)
+}
+test "renaming a row beside flags updates the unique prefixes like a fresh layout" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let kept = Shown.of(flagged_countries(["French Commune", "Germany", "Italy"], HOUR), 240.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(before) = kept.table.laid else { assert false; return }
+        let before_end = before.measures.end_of(0, 0)
+        let next = flagged_countries(["French Commune", "Germany", "French Republic"], HOUR + 1)
+        kept.show(Source { model: next.clone() })
+        let _ = kept.draw(kit)
+        let fresh = Shown.of(next, 240.0, 300.0)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.measures.end_of(0, 0) == fl.measures.end_of(0, 0) && kl.measures.end_of(0, 2) == fl.measures.end_of(0, 2) && kl.measures.end_of(0, 0) != before_end
+    }
+}
+priv fn folded_log(hour: i32) -> Model {
+    let table = Builder.log(hour, .None)
+    let name = table.names("name", "Event")
+    let amount = table.figures("amount", "Amount", .Integer)
+    let parent = Line.new("p0")
+    parent.info.is_branch = true
+    parent.info.is_open = false
+    parent.info.hour = .Some(hour)
+    parent.put(name, Who.named("Short"))
+    parent.amount(amount, whole(5))
+    table.push(parent)
+    let child = Line.new("c0")
+    child.info.parent = .Some("p0")
+    child.info.hour = .Some(hour)
+    child.put(name, Who.named("A Much Wider Child Event Name"))
+    child.amount(amount, whole(9_000_000))
+    table.push(child)
+    built(table)
+}
+priv fn Shown.fit_copy(own: Shown) -> Option<Fit> { if own.table.laid is .Some(laid) { .Some(laid.fit().to_owned()) } else { .None } }
+test "opening a folded log row with wider children fits columns like a fresh layout" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let model = folded_log(HOUR)
+        let kept = Shown.of(model.clone(), 400.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(closed_fit) = kept.fit_copy() else { assert false; return }
+        let _ = kept.click(.Toggle("p0"), kit)
+        let fresh = Shown.of(model, 400.0, 300.0)
+        let _ = fresh.table.state.open.insert("p0", true)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.fit() != closed_fit
+    }
+}
