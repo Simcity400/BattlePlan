@@ -7,7 +7,8 @@ wrong = "python blood/apps/parity/M12/wrong.py"
 inputs = """
 GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look, shader, skin
 and arrow are made by compare.py, whose head says what is broken in them; in all but torn the broken mod is a visual one, and both programs
-stop when it is not shown. The Rust program lays windows out, loads what they need and writes down what it had and what it made of it; ours
+stop when it is not shown. The stack shader breaks four files of the game, each in another way; its cases say for which files the recording's
+own stand in, and one that names none is red. The Rust program lays windows out, loads what they need and writes down what it had and what it made of it; ours
 reads what it had. pictures, opened, load, lost and drag need a graphics card. Our program is compared on Windows, where hypotf has the last
 bit of the app's. The reference calls the app's own functions but in two places: the countries of the case flags stand in for the hour's, as
 viewer-counter-kit's WindowFlags would give them; and opened puts the calls that decide which files the map's interface comes from in the
@@ -66,7 +67,7 @@ what = "what is told of sprites, fonts and pictures that come behind the first o
 [[case]]
 name = "pictures"
 kind = "pixels"
-what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out"
+what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out. In every second group its art comes behind the first pictures, and another picture comes onto the card while it is on its way, as a portrait does"
 
 [[case]]
 name = "load"

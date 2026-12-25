@@ -288,7 +288,7 @@ def main():
             missed += 1
             continue
         missed += judged(stack, kind, rust, ours)
-        counted += len(lines(rust))
+        counted += 0 if kind in ALONE else len(lines(rust))
     print(f"{counted} lines in {len(told.cases)} cases, {missed} differ")
     return 1 if missed else 0
 
