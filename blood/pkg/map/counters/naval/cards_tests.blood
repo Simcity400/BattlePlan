@@ -397,6 +397,77 @@ test "the register of a country and the orders of any force" {
     assert force_row(frame, 21)?.mission == PATROLS && gone is .Err(refused) && refused.why == "naval mission task force 0x63 is absent"
 }
 
+priv fn weather_of_test(area: u32, is_whole: bool, detection: record.rows.Recorded<Option<i64>>) -> record.tables.domains.weather.WeatherRegionRow fails { record.Invalid } {
+    let row: record.tables.domains.weather.WeatherRegionRow = record.rows.blank_row(uint.U128.from_u64(area.to_u64()))?
+    row.map_modifiers_known = .Value(is_whole)
+    row.naval_detection = detection
+    row
+}
+
+test "what the weather leaves of a search" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    frame.put(record.derive.Held.of_rows([definition_of_test(game.values.modifier_keys.NAVAL_DETECTION, 501)?], .Complete, .None)?)
+    let skies: Vec<record.tables.domains.weather.WeatherRegionRow> = []
+    skies.push(weather_of_test(30, true, .Value(.Some(-20_000)))?)
+    skies.push(weather_of_test(31, true, .Value(.Some(-300_000)))?)
+    skies.push(weather_of_test(32, false, .Value(.None))?)
+    skies.push(weather_of_test(33, true, .NotRecorded)?)
+    skies.push(weather_of_test(34, true, .Value(.None))?)
+    frame.put(record.derive.Held.of_rows(skies, .Complete, .None)?)
+    missions.gather(frame, [11u64])?
+    // It never takes more than all, and a region without a row or a value has none that matters.
+    assert missions.weather(frame, 30)? == 80_000 && missions.weather(frame, 31)? == 0 && missions.weather(frame, 34)? == 100_000 && missions.weather(frame, 99)? == 100_000
+    let unknown = try missions.weather(frame, 32)
+    assert unknown is .Err(refused) && refused.why == "patrol regional weather modifier census is unavailable"
+    let older = try missions.weather(frame, 33)
+    assert older is .Err(refused) && refused.why == "naval_detection not recorded"
+}
+
+test "what a country knows of units and of navies" {
+    let frame = hour_of_test()?
+    let units: Vec<record.tables.domains.intelligence.UnitIntelRow> = []
+    for own in [(11u64, 0u32, 2u32, 3i8), (11u64, 1u32, 1u32, 0i8), (11u64, 2u32, 1u32, 2i8), (12u64, 0u32, 1u32, 1i8)] { units.push(record.tables.domains.intelligence.UnitIntelRow { unit: own.0, ordinal: own.1, viewer: own.2, level: own.3 }) }
+    frame.put(record.derive.Held.of_rows(units, .Complete, .None)?)
+    // Its first row about a unit counts, also where a later one says more.
+    assert is_known(frame, 11, 2)? && !is_known(frame, 11, 1)? && is_known(frame, 12, 1)? && !is_known(frame, 12, 2)? && !is_known(frame, 13, 1)?
+    let navies = [record.tables.domains.intelligence.CountryIntelRow { owner_country: 7, target_index: 3, army: 1, air: 2, civilian: 3, navy: 40_000 }]
+    frame.put(record.derive.Held.of_rows(navies, .Complete, .None)?)
+    assert navy_known(frame, 7, 3)? == 40_000 && navy_known(frame, 7, 4)? == 0 && navy_known(frame, 3, 7)? == 0 && navy_known(frame, 0, 3)? == 0
+}
+
+test "whom a raider hunts" {
+    let row = orders_of_test(11, 0)?
+    let nobody = try target_kind(row)
+    assert nobody is .Err(refused) && refused.why == "convoy spotting target lifetimes are unavailable"
+    // Convoys come first, whatever is unknown of transports.
+    row.raiding_targets = .Some([.Some(true), .None])
+    assert target_kind(row)? == 0
+    row.raiding_targets = .Some([.Some(false), .Some(false)])
+    let gone = try target_kind(row)
+    assert gone is .Err(refused) && refused.why == "convoy spotting has no live target"
+    row.raiding_targets = .Some([.Some(false), .Some(true)])
+    let unclear = try target_kind(row)
+    assert unclear is .Err(refused) && refused.why == "convoy spotting transport invasion flag is unavailable"
+    row.raiding_transport_invasion = .Some(0)
+    assert target_kind(row)? == 1
+    row.raiding_transport_invasion = .Some(1)
+    assert target_kind(row)? == 2
+}
+
+test "which raider has a card in a region" {
+    let frame = hour_of_test()?
+    // Nobody recorded where it raids.
+    assert raiding_row(frame, 30, 11)? is .None
+    let row = orders_of_test(11, 25_000)?
+    row.raiding_region = .Some(30)
+    row.raiding_targets = .Some([.Some(true), .None])
+    frame.put(record.derive.Held.of_rows_in(.NavalMissionTaskForces, [row], .Complete, .None)?)
+    assert raiding_row(frame, 30, 11)? is .Some(own) && own.raiding_factor == 25_000
+    assert raiding_row(frame, 31, 11)? is .None && raiding_row(frame, 30, 12)? is .None
+    let gone = try raiding_row(frame, 30, 99)
+    assert gone is .Err(refused) && refused.why == "naval mission task force 0x63 is absent"
+}
+
 priv const CARRIER: u64 = 1 << 22
 priv fn deck_of_test(id: u64, capacity: i32, slots: [u32]) -> record.tables.domains.air.AirBaseRow fails { record.Invalid } {
     let row: record.tables.domains.air.AirBaseRow = record.rows.blank_row(uint.U128.from_u64(id))?
