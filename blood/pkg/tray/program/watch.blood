@@ -309,7 +309,8 @@ priv fn Held.idle(held: Held, mut watch: Watch, shelves: Shelves, is_game_runnin
 priv fn Held.flag_of_country(held: Held, watch: Watch, shelves: Shelves, campaign: str, played: engine.country.LocalCountry) -> Option<tray.state.FlagId> needs { Outside } {
     if watch.probes.is_empty() { return .None }
     let game_dir = watch.probes[0].game_dir()?
-    let user: Option<str> = if shelves.folders.user.is_some() { shelves.folders.user.clone() } else { try publish.games.user_folder() }
+    let launched: Option<str> = if watch.game is .Some(own) { held.control.user_of(own.pid, own.start) } else { .None }
+    let user: Option<str> = try shelves.player(launched)
     let ask = FlagAsk { source: .Installed { start: watch.probes[0].start_time(), game: game_dir, user: user? }, campaign: campaign.clone(), keys: record.derive.names.flag_keys(.Some(played.original_or_own.clone()), played.cosmetic, played.group) }
     held.ask_flag(ask)
     held.flags.with { mut flags => flags.known(ask) }

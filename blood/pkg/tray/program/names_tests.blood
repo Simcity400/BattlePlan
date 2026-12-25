@@ -38,13 +38,14 @@ test "names of a list that was closed don't count" {
 test "the content that flags are looked for in goes with the game, once" {
     let flags = FlagAsks {}
     assert !flags.end() && !flags.lets_go()
-    flags.holds()
+    assert flags.next().is_none() && !flags.end()
+    assert flags.ask(FlagAsk { source: .Installed { start: 1, game: "/g", user: "/u" }, campaign: "a", keys: ["GER"] }) && flags.next().is_some()
     assert !flags.lets_go() && flags.end() && !flags.end() && flags.lets_go() && !flags.lets_go() && !flags.end()
 }
 
 test "a flag is asked for once, and only the last one counts" {
     let flags = FlagAsks {}
-    let one = FlagAsk { source: .Session("/s"), campaign: "a", keys: ["GER"] }
+    let one = FlagAsk { source: .Session { session: "/s", game: "/g", user: "/u" }, campaign: "a", keys: ["GER"] }
     let other = FlagAsk { source: .Installed { start: 1, game: "/g", user: "/u" }, campaign: "a", keys: ["GER"] }
     assert flags.ask(one) && !flags.ask(one) && flags.next() == .Some(one.clone()) && flags.next().is_none()
     assert flags.ask(other) && !flags.settle(one, .None)

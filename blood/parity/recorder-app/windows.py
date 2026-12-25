@@ -5,6 +5,7 @@ settings  the panel's settings and list, over MADE (a folder with recordings), a
 rest      start, the panel's opening, memory and processor time
 commands  `battleplan-cli record ..` of the Rust app (CLI) against it
 names     ours alone: two recorders beside each other, start with Windows, and what stands in the registry before and after
+broken    no recorder: a scene that breaks while its entry stands in a key of the registry made for this, and what is left there. Exit 0 when only its own entry went
 
 Only behind `python tools/blood.py ticket game`: a recorder records whatever game runs. All folders are below OUT, and ours has names of its own (BATTLEPLAN_RECORDER_PIPE). The Rust program knows
 only the usual ones, so nothing here starts while another recorder runs, and its autostart entry is never asked for. Every program is ended through its own pipe, or by its number."""
@@ -52,9 +53,24 @@ def nobody_else():
     return [line for line in told.splitlines() if line.strip() and " dev " not in line]
 
 
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# As tray.program.Identity names it. The second recorder of `names` is never asked to start with Windows.
+OWN_ENTRY = f"BattlePlan Recorder {MARK}"
+
+
 def autostart():
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         return sorted((winreg.EnumValue(key, at)[:2] for at in range(winreg.QueryInfoKey(key)[1])), key=lambda one: one[0])
+
+
+def forget_own_entry():
+    """Whatever broke before: Windows would start the program under test at each sign-in, and without its names."""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key:
+        try:
+            winreg.DeleteValue(key, OWN_ENTRY)
+        except FileNotFoundError:
+            return
+    note("ITS AUTOSTART ENTRY WAS LEFT and is removed")
 
 
 def start(words=(), mark=MARK, name="recorder"):
@@ -449,26 +465,57 @@ def names():
     note(f"settings changed 200 times in a row, refused: {sum(not one['ok'] for one in changes)}")
     said = ask("settings", set={"startWithWindows": "on"})
     added = [row for row in autostart() if row not in before]
-    note(f"start with Windows: {said['result']['settings']['startWithWindows']}, the other says {ask('status', MARK + 'b')['result']['settings']['startWithWindows']}; new in the registry: {[(name, value.replace(str(program), 'PROGRAM')) for name, value in added]}")
+    note(f"start with Windows: {said['result']['settings']['startWithWindows'] if said['ok'] else said}, the other says {ask('status', MARK + 'b')['result']['settings']['startWithWindows']}; new in the registry: {[(name, value.replace(str(program), 'PROGRAM')) for name, value in added]}")
     said = ask("settings", set={"startWithWindows": "off"})
-    note(f"and off: {said['result']['settings']['startWithWindows']}, as before: {autostart() == before}")
+    note(f"and off: {said['result']['settings']['startWithWindows'] if said['ok'] else said}, as before: {autostart() == before}")
     ended(start(name="again"), "a second start of the first")
     close(one)
     note(f"the other goes on: {ask('status', MARK + 'b')['ok']}")
     close(other, MARK + "b")
 
 
+def led(scene):
+    """A scene, and whatever it leaves behind is taken away."""
+    entries = autostart()
+    try:
+        scene()
+    finally:
+        try:
+            for own in running:
+                if own.poll() is None:
+                    note(f"{own.pid} was left and is ended by its number")
+                    own.kill()
+                    own.wait()
+        finally:
+            forget_own_entry()
+            note(f"the registry is as before: {autostart() == entries}")
+
+
+def broken():
+    global RUN
+    RUN = rf"Software\BattlePlan {MARK}"
+    winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN).Close()
+
+    def breaks():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN, 0, winreg.KEY_SET_VALUE) as key:
+            for name in ("BattlePlan Recorder", OWN_ENTRY, OWN_ENTRY + "b"):
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, "none")
+        return {"ok": False}["result"]
+
+    try:
+        led(breaks)
+    except KeyError:
+        left = [name for name, _ in autostart()]
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, RUN)
+    note(f"left: {left}")
+    sys.exit(left != ["BattlePlan Recorder", OWN_ENTRY + "b"])
+
+
+if scene == "broken":
+    broken()
 others = nobody_else()
 if others:
     sys.exit(f"somebody else's game or recorder runs: {others}")
-entries = autostart()
-try:
-    {"look": look, "settings": settings, "rest": rest, "commands": commands, "names": names}[scene]()
-finally:
-    for own in running:
-        if own.poll() is None:
-            note(f"{own.pid} was left and is ended by its number")
-            own.kill()
-            own.wait()
-    note(f"the registry is as before: {autostart() == entries}")
-    log.close()
+led({"look": look, "settings": settings, "rest": rest, "commands": commands, "names": names}[scene])
+log.close()

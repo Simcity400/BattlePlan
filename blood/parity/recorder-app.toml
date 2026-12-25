@@ -9,7 +9,7 @@ The recorder's program as a whole, without a game. blood/parity/recorder-app hol
   flag.py PROGRAM GAME USER                        on Windows: a flag through the recorder's helper against the game's file
   pass.py PROGRAM RECORDING r3.exe                 on Windows: the pass after play by the recorder's helper over a copy of one recording
 
-  windows.py SCENE ours|rust PROGRAM OUT [CLI]     on Windows, behind `tools/blood.py ticket game`: look, settings, rest, commands, names
+  windows.py SCENE ours|rust PROGRAM OUT [CLI]     on Windows, behind `tools/blood.py ticket game`: look, settings, rest, commands, names; broken needs neither a recorder nor the ticket
 
 A recorder records whatever game runs, so none starts beside a game. Ours gets names of its own by BATTLEPLAN_RECORDER_PIPE: the pipe, the mutex, the class of the icon's window, setup's pipe and
 the autostart entry (tray.program.Identity). The Rust program has only the usual ones, so it runs only while no other recorder does, and its autostart entry is never asked for.
@@ -66,7 +66,7 @@ what = "on Windows itself: the icon's place and the panel at it, the menu, a cli
 case = "commands"
 line = "a request whose `data` names another folder than the recorder's is refused (`recorder.refused`), also `record status`"
 reason = "the Rust recorder passes over `--data`, so `record stop --discard --data B` discards what is being recorded into A (LX10-review-1, point 7)"
-approved = false
+approved = true
 
 [[allowed]]
 case = "first"

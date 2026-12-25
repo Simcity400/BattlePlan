@@ -94,10 +94,7 @@ fn Held.find_flags(held: Held) needs { Outside } {
         held.flags_wanted.acquire(1)
         if held.is_over.load(.Acquire) { break }
         while held.flags.with({ mut flags => flags.next() }) is .Some(ask) {
-            if helpers.is_empty() {
-                helpers.push_linear(recorder.session.WaitingNames.new(held.places.folders))
-                held.flags.with { mut flags => flags.holds() }
-            }
+            if helpers.is_empty() { helpers.push_linear(recorder.session.WaitingNames.new(held.places.folders)) }
             let flag = picture_of(helpers[0], ask)
             let id: Option<tray.state.FlagId> = if flag is .Some(own) { .Some(own.id) } else { .None }
             if !held.flags.with({ mut flags => flags.settle(ask, id) }) { continue }
