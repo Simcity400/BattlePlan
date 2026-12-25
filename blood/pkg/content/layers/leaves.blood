@@ -21,6 +21,8 @@ pub struct PartShelf {
     bytes: Vec<u8> = []
     /// By the name of each part where it lies. One name may have several, made of other files.
     places: Map<Vec<u8>, Vec<(u64, u64)>> = Map.new()
+    /// Another reader has more parts of this name: those that this one does not ask for stay as long as their files are the same.
+    pub is_shared: bool = false
 }
 /// One part: its value, its questions and words, where it lay, or its bytes and its answers if it had to be made.
 pub struct Part<T> { name: Vec<u8>, value: T, asked: Vec<Asked>, words: Vec<u32>, notes: Notes, place: Option<(u64, u64)>, made: Option<WaitingLeaf> }
@@ -83,19 +85,40 @@ pub fn Layers.parts<T>(layers: Layers, shelf: PartShelf, move held: Vec<Option<P
     let .Some((path, key, before)) = shelf.place else { return out }
     layers.pass_on(asked, words)
     if fresh.is_empty() { return out }
-    // An installation drops what nobody asked for. Beside a recording's parts all that the installed game has stays.
+    // An installation drops what nobody asks for. Beside a recording's parts all that the installed game has stays.
     let is_carried = layers.mount.carries_files()
     if is_carried && shelf.beside.any({ row => layers.answering().is_own(row.asked) }) { return out }
     let file = std.bytes.Bytes.from_vec(content.kept.begin(shelf.bytes.len() + (1 << 16)))
     file.push_bytes(before)
-    if is_carried { if shelf.bytes.len() > FIRST_LEAF { file.push_bytes(shelf.bytes[FIRST_LEAF..]) } } else { for (from, to) in used { file.push_bytes(shelf.bytes[from..to]) } }
+    if is_carried { if shelf.bytes.len() > FIRST_LEAF { file.push_bytes(shelf.bytes[FIRST_LEAF..]) } } else {
+        for (from, to) in used { file.push_bytes(shelf.bytes[from..to]) }
+        if shelf.is_shared { for (from, to) in layers.unasked(shelf, used) { file.push_bytes(shelf.bytes[from..to]) } }
+    }
     let bytes = std.bytes.Bytes.into_vec(move file)
     let rests: Vec<Answered> = if layers.mount.recording is .Some(_) { shelf.beside.clone() } else { [] }
     layers.mount.wait(Waiting { path: path.clone(), key, file: bytes, rests, leaves: fresh })
     out
 }
+/// Where the parts lie that are none of the `used` ones, and whose files are as they were.
+priv fn Layers.unasked(layers: Layers, shelf: PartShelf, used: [(u64, u64)]) -> Vec<(u64, u64)> needs { content.Reading } {
+    let known: Set<u64> = Set.new()
+    for (from, _) in used { let _ = known.insert(from) }
+    let others: Vec<(u64, u64)> = []
+    shelf.places.for_each { _, places => for (from, to) in places { if !known.contains(from) { others.push((from, to)) } } }
+    others.sort()
+    [(from, to) for (from, to) in others if (try layers.is_still(shelf.bytes[..to], from)).ok() == .Some(true)]
+}
+priv fn Layers.is_still(layers: Layers, bytes: [u8], from: u64) -> bool needs { content.Reading } fails { std.Malformed } {
+    let at = from + 8
+    let _name: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+    let rows: Vec<Answered> = content.kept.Keep.take(bytes, mut at)?
+    let words: Vec<u32> = content.kept.Keep.take(bytes, mut at)?
+    layers.same_answers(rows, words) is .Some(_)
+}
 /// Where the first part begins: behind the head and the digest of what all of them rest on.
 priv const FIRST_LEAF: u64 = content.kept.HEAD + 32
+/// Whether all parts of both files rest on the same besides their own files.
+fn has_same_ground(some: [u8], other: [u8]) -> bool { some.len() >= FIRST_LEAF && other.len() >= FIRST_LEAF && some[content.kept.HEAD..FIRST_LEAF] == other[content.kept.HEAD..FIRST_LEAF] }
 
 priv fn shelved(path: str, key: [u8; 32], before: [u8; 32]) -> PartShelf needs { std.sys.Fs } {
     let .Some(bytes) = content.kept.read(path, key) else { return PartShelf { name: "", place: .None } }

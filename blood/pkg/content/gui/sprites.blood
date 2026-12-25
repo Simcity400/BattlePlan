@@ -311,6 +311,8 @@ priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(s
     let words = if layers.shows_visual_mods() { "dynamic words shown" } else { "dynamic words" }
     let dynamic = layers.followed(words, { stack => try read_dynamic_tokens(stack) })?
     let shelf = layers.shelf("sprites", "1", [words])
+    // The interface alone has fewer files than what is read with the objects beside the models.
+    shelf.is_shared = true
     let (read_held, read_left) = layers.taken<Sprites>(shelf, order)
     let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, order[at], { stack => try read_one(stack, order[at], dynamic) }) }
     let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())

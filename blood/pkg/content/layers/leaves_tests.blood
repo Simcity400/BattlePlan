@@ -123,6 +123,64 @@ test "an updated game makes only the parts of the files that changed, and what i
         assert game_reads(root)?.1.is_empty()
     }
 }
+test "a recording that adds a part to the file leaves the installed game's others there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/a.txt", "ideas = { secret = 1 }")?
+        put("$ideas/c.txt", "ideas = { c = 1 }")?
+        let (identity, bytes) = carried_in(root)?
+        // The game was opened with another a.txt and without c.txt, which it has now as the recording has it.
+        put("$ideas/a.txt", "ideas = { openly = 10 }")?
+        std.sys.Fs.remove("$ideas/c.txt")?
+        assert game_reads(root)?.1 == ["a.txt", "mod.txt"]
+        put("$ideas/c.txt", "ideas = { c = 1 }")?
+        assert recording_reads(root, identity, bytes, true)?.1 == ["a.txt", "c.txt"]
+        assert game_reads(root)?.1.is_empty() && recording_reads(root, identity, bytes, true)?.1 == ["a.txt"]
+    }
+}
+/// Reads some files by themselves, as one of several readers whose parts lie in one file. The names of those that had to be made.
+fn shares(mount: Mount, names: [str]) needs { content.Reading } fails { content.Failure } {
+    let layers = mount.layers()
+    let paths = [std.bytes.of_str("common/ideas/$name").to_vec() for name in names]
+    let shelf = layers.shelf("shared", "1", [])
+    shelf.is_shared = true
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, paths[at], { stack => try text_at(stack, std.text.from_utf8_lossy(paths[at])) }) }
+    let _ = layers.parts(shelf, held, made)?
+}
+fn shared_in(root: str, readers: Vec<Vec<str>>) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    mount.keep_in("$root/cache/pieces", "1")
+    let done: Result<(), content.Failure> = .Ok(())
+    for names in readers { if (try shares(mount, names)) is .Err(failure) { done = .Err(failure.clone()) } }
+    let made = [cut(one, 20, one.len()) for one in mount.made()]
+    let _ = mount.keep_made()
+    let _ = mount.close()
+    done?
+    made
+}
+test "two readers whose parts lie in one file leave each other's there, and nothing of files that are others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-shared")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/b.txt", "ideas = { b = 0 }")?
+        // In one opening, each with a part that the other lacks.
+        assert shared_in(root, [["a.txt", "b.txt"], ["b.txt", "mod.txt"]])? == ["a.txt", "b.txt", "b.txt", "mod.txt"]
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
+        // In two, where the first makes one anew and does not know of the third.
+        put("$ideas/a.txt", "ideas = { a = 77 }")?
+        assert shared_in(root, [["a.txt", "b.txt"]])? == ["a.txt"]
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
+        assert holding("$root/cache/pieces", "{ a = 1 }")?.0.is_empty() && holding("$root/cache/pieces", "{ a = 77 }")?.0.len() == 1
+    }
+}
 test "what is made of something that was not wholly read is not kept, nor what is made of that" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-parts-chain")?
@@ -139,17 +197,18 @@ test "what is made of something that was not wholly read is not kept, nor what i
         // A file that the recording has otherwise, one that both have, and one that nobody has.
         let own = [mount.layers().is_recordings_own("common/ideas/a.txt"), mount.layers().is_recordings_own("common/two.txt"), mount.layers().is_recordings_own("common/none.txt")]
         let read = try chained(mount.layers())
+        let failed = mount.failed_reads()
         let faults = mount.keep_made()
         let _ = mount.close()
-        assert known == 1 && own == [true, false, false] && faults.is_empty()
+        assert failed == 1 && known == 1 && own == [true, false, false] && faults.is_empty()
         assert read? == ("colours of two of ideas = { secret = 1 }", ["part of two of ideas = { secret = 1 }"].to_vec())
         assert holding("$root/cache", "secret")?.0.is_empty()
     }
 }
 fn chained(layers: Layers) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
     let rules = layers.followed("rules", { stack =>
-        // Refused: no recording vouches for such a file.
-        let _ = try stack.read("gfx/flags/GER.tga")
+        // As a file that the system refuses.
+        stack.mount.standing.count(content.Failure.invalid("refused"))
         try text_at(stack, "common/ideas/a.txt")
     })?
     let names = layers.kept_after("names", "1", ["rules"], { stack => match (try text_at(stack, "common/two.txt")) { .Ok(two) => .Ok("$two of $rules"), .Err(failure) => .Err(failure) } })?

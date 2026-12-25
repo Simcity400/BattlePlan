@@ -30,7 +30,7 @@ struct PiecesHeld {
     untidy: str = ""
 }
 /// A file that is to be written, without its head, with all answers that it rests on, also those behind what it is made of; and the new parts that
-/// belong behind it (see `kept_each`). A file with parts is written if one of these may be.
+/// belong behind it (see `shelf`). A file with parts is written if one of these may be.
 struct Waiting { path: str, key: [u8; 32], file: Vec<u8>, rests: Vec<Answered>, leaves: Vec<WaitingLeaf> }
 struct WaitingLeaf { bytes: Vec<u8>, rests: Vec<Answered> }
 /// What may be written of it, if only answers that `may` stand may have a part in it.
@@ -41,10 +41,15 @@ priv fn Waiting.where_all(move one: Waiting, may: (Answered) -> bool) -> Option<
     if one.leaves.is_empty() { .None } else { .Some(one) }
 }
 priv fn Waiting.any_answer(one: Waiting, is_so: (Answered) -> bool) -> bool { one.rests.any({ row => is_so(row) }) || one.leaves.any({ leaf => leaf.rests.any({ row => is_so(row) }) }) }
-/// Has a file written later. One that was to come to the same place, because somebody read the same twice, says the same.
+/// Has a file written later. A whole piece that was to come to the same place, because somebody read the same twice, says the same. Of parts the new ones
+/// of both readers are written.
 fn Mount.wait(mount: Mount, move one: Waiting) {
     let own: Vec<Waiting> = [one]
     mount.pieces.held.with { mut held =>
+        for other in held.waiting {
+            if own[0].leaves.is_empty() || other.path != own[0].path || other.key != own[0].key || !has_same_ground(other.file, own[0].file) { continue }
+            for leaf in other.leaves { if !own[0].leaves.any({ mine => mine.bytes == leaf.bytes }) { own[0].leaves.push(leaf.clone()) } }
+        }
         held.waiting.retain { other => other.path != own[0].path }
         for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
     }
