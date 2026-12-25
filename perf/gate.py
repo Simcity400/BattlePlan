@@ -19,8 +19,7 @@ What it does, all of the timing with `pace.together` and `judge`, and none by it
     the chip     with --chip NAME one run more on the graphics card inside the processor, only told (WGPU_ADAPTER_NAME)
     free         with --free SNAPSHOT three runs of `chain --row --wall` on a machine of its own (alone.py), one with the cache
                  emptied, for the four with a goal in milliseconds. The app draws nothing there (`--without-card`). SNAPSHOT has
-                 Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user. It needs tools/boat.py:
-                 once that is gone, run it in a worktree of the last commit that has it, with the same two programs
+                 Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user
     old          tools/check-desktop-perf.py over each app, unchanged, three trials. Its figure stands beside ours and judges nothing.
                  It only takes the recording that its baseline was measured on
     pictures     with --pictures each input once in both apps, not timed, and how many pixels of the two pictures differ
@@ -623,8 +622,6 @@ def main(words=None):
     lacking = [name for name in ("rust", *(() if options.table or options.plan else ("recording", "game", "user")), *(("free_game", "free_user") if options.free else ())) if not getattr(options, name)]
     if lacking:
         parser.error(f"{', '.join('--' + name.replace('_', '-') for name in lacking)} is missing")
-    if options.free and not (ROOT / "tools" / "boat.py").is_file():
-        parser.error("--free needs tools/boat.py: run it in a worktree of the last commit that has it")
     os.environ.setdefault("WGPU_BACKEND", "vulkan")
     try:
         rows = rows_asked(options)
