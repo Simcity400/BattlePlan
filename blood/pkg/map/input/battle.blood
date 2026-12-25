@@ -1,0 +1,107 @@
+/// The game's own window of one battle, in a window of the app (Rust: crates/viewer/src/battle.rs, as pull request #2060 has it): M19's window on land, M20's at sea and for a result, at the
+/// battle's own time and seen as one of its countries. It lies over no map and needs none, only the still map's files; so it waits until these are loaded.
+///
+/// `app.details.BattleAsk` and `BattleAnswer` have the same fields in the same words, for this package lies below the app's and doesn't know them.
+///
+/// ```blood
+/// let ask = windows.battle_ask(at)
+/// let turned = battle.turn(given, source, BattleAsked { combat: ask.combat, hour: ask.hour, jumps: ask.jumps, sequence: ask.sequence, played_from: ask.played_from, side: ask.side, live: ask.live, size: ask.size, scale: ask.scale, seconds, pointer })
+/// if !turned.is_kept { windows.battle_answered(at, answer_of(turned, battle.warnings())) }
+/// while battle.next_job() is .Some(job) { jobs.push(job) }              // with those of the map: jobs.blood
+/// // in the picture, at the step of this pane
+/// battle.send(card, mut ring, mut frame)?
+/// battle.paint(card, mut frame, pane.area, pane.origin)
+/// ```
+///
+/// `source.line` is the history that the battle is watched in, which need not be the campaign's. Every time below is what a call MAY cost on 4 cores; nothing was measured.
+namespace map.input
+
+/// The pointer over the window since the last picture, in pixels from the corner of its room. `presses`: the first button went down (`true`) or up, and where. `wheel`: in steps, above 0
+/// upwards.
+@derive(Copy)
+pub struct BattlePointed { pub at: Option<[f32; 2]>, pub presses: [(bool, [f32; 2])], pub is_held: bool, pub wheel: f32, pub is_shift: bool, pub is_ctrl: bool }
+
+/// What it is to show in this picture. All of it is lent.
+///
+/// `combat`: what is open at this hour; from the hour of its result on a battle at sea is that result. `jumps` goes up with each jump in the battle's time, `sequence` with everything that
+/// asks for another picture. From `played_from` on the hours were played one after the other: what runs by itself in the window begins there, and every hour from there is shown in turn.
+/// `side`: whose window it is; without a tag it is refused. `live`: the hours that the recording holds of the battle, or none if nobody knows. `size`: its room in pixels, and `scale`: how
+/// many of them one pixel of the interface has. `is_nato`: divisions as NATO's signs.
+@derive(Copy)
+pub struct BattleAsked {
+    pub combat: game.model.battle_link.CombatSelection
+    pub hour: i32
+    pub jumps: u64
+    pub sequence: u64
+    pub played_from: i32
+    pub side: view game.model.battle_link.Observer
+    pub live: [game.model.battle_link.HourSpan]
+    pub size: [u32; 2]
+    pub scale: f32
+    pub seconds: f64
+    pub is_nato: bool = false
+    pub pointer: Option<BattlePointed> = .None
+}
+
+/// Why it has no picture. `Busy`: it is being read or made. `MapLoading`: the still map isn't there yet.
+@derive(Eq)
+pub enum BattleWhy { Busy, MapLoading, Said(str) }
+
+/// What became of it.
+///
+/// `is_kept`: all of it is as after the last picture, so nobody has to be told. `shown`: the hour and the `sequence` of the picture that is there. `extent`: how large the window is, in
+/// pixels of the interface. `missing`: what the recording lacks of the hour. `has_failed`: it won't get better by itself. `closes`: somebody pressed its own Close. `tip_waits`: the game's
+/// delay before a tooltip is running. `next_turn`: in how many seconds it looks different by itself, 0 for the next picture; also while pictures arrive that it waited for.
+@derive(Eq)
+pub struct BattleTurned {
+    pub is_kept: bool = false
+    pub shown: Option<(i32, u64)> = .None
+    pub why: Option<BattleWhy> = .None
+    pub extent: Option<[f32; 2]> = .None
+    pub missing: Option<str> = .None
+    pub has_failed: bool = false
+    pub closes: bool = false
+    pub tip_waits: bool = false
+    pub next_turn: Option<f32> = .None
+}
+
+/// One for each window with a battle. It stays while its battle goes on in its result.
+pub linear struct BattleWindow { number: u64 }
+
+/// `format`: that of the picture which it draws into. It holds nothing but its painter until the first hour is read. Never in a frame where it can be helped: up to 1 ms.
+pub fn BattleWindow.open(card: wgpu.Card, given: map.view.MapGiven, format: wgpu.TextureFormat) -> BattleWindow needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+/// While the still map is loading there is none: this is what to tell instead. Nothing.
+pub fn BattleTurned.loading() -> BattleTurned { BattleTurned { why: .Some(.MapLoading) } }
+/// Gives its things back.
+pub fn BattleWindow.close(move own: BattleWindow) needs { wgpu.Gpu } {
+    let BattleWindow { .. } = move own
+    sys.missing()
+}
+
+/// Brings the window to what is asked, lays out what differs and answers the pointer. A hover is worked out again while the pointer rests, for what it tells may change (#2060). The hour that
+/// is not read yet leaves the old one standing; one that can't be told says why.
+///
+/// As in the picture before: 2 us and no memory, `is_kept`. The pointer moves: 20 us. Another hour: the elements that differ, 0.3 ms.
+pub fn BattleWindow.turn(mut own: BattleWindow, given: map.view.MapGiven, source: map.view.Source, asked: BattleAsked) -> BattleTurned needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// What the window could not show and why, for the report. Lent; others only when `is_kept` was not said.
+pub fn BattleWindow.warnings(own: BattleWindow) -> [str] from { own } { sys.missing() }
+
+/// Its hours, 32 at a time while it plays, and the pictures that it lacks. As `LiveMap.next_job`, `wants` and `take`; the jobs go through the same lanes. 0.2 us when nothing is missing.
+pub fn BattleWindow.next_job(mut own: BattleWindow) -> Option<MapJob> { sys.missing() }
+pub fn BattleWindow.wants(own: BattleWindow, ticket: u64) -> bool { sys.missing() }
+/// 20 us.
+pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu.Gpu } {
+    done.discard()
+    sys.missing()
+}
+
+/// Whether it differs from what was sent last: then all of its pane is news (`draw.card.News`). A comparison.
+pub fn BattleWindow.is_new(own: BattleWindow) -> bool { sys.missing() }
+/// Puts its sprites into the frame, before `Picture.draw`. Nothing new: nothing. Else 0.12 ms for 300.
+pub fn BattleWindow.send(mut own: BattleWindow, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } { sys.missing() }
+/// Draws window and tooltip in the callback of `Picture.draw`. `origin`: where the corner of its room lies in the picture, which can be out of sight; `area`: what is seen of the room. It
+/// stands in the middle of its room and at the top of it, made smaller where it has to be, never larger. 10 us.
+pub fn BattleWindow.paint(own: BattleWindow, card: wgpu.Card, mut frame: draw.Frame, area: draw.Area, origin: [i32; 2]) needs { wgpu.Gpu } { sys.missing() }
+/// The frame was sent, or never reached the card.
+pub fn BattleWindow.sent(mut own: BattleWindow) { sys.missing() }
+pub fn BattleWindow.lost(mut own: BattleWindow) { sys.missing() }

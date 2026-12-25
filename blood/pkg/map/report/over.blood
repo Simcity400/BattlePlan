@@ -1,0 +1,29 @@
+/// What the app itself writes over a map, in its own look: the fade of the first picture, the box that is dragged, how to walk and to fly, and the notices (Rust: crates/viewer-chrome). M2's
+/// `map.view.MapOver` says what, this draws it as `draw.shapes`.
+///
+/// The live map does this by itself (`map.input.LiveMap.paint_over`); it stands here by itself for comparisons and for the banner.
+namespace map.report
+
+/// Where its buttons and its list lie, in points of the window. None: there are none.
+@derive(Copy, Eq)
+pub struct OverParts { pub limits: Option<draw.marks.Rect> = .None, pub copy: Option<draw.marks.Rect> = .None, pub list: Option<draw.marks.Rect> = .None }
+
+/// How far the list of limitations is scrolled, and which of its buttons the pointer is on. One for each map.
+@derive(Copy, Eq)
+pub struct OverHeld { pub scrolled: f32 = 0.0f32, pub is_on_limits: bool = false, pub is_on_copy: bool = false }
+
+/// Draws it into `area`, in points of the window. `scale`: how many pixels of the screen a point of `over` has: its places are in pixels of the map's picture. `seconds` turns the sign of
+/// something busy. An `over` with nothing in it draws nothing.
+///
+/// ```blood
+/// let s = ui.controls.Sketch.new(area)
+/// let parts = map.report.paint_over(mut s, over, area, 1.25f32, OverHeld {}, look, mut letters, seconds)
+/// for own in s.shapes { painter.add(letters, own.0, own.1) }
+/// ```
+///
+/// 20 us for a card, 0.2 ms for a list of 60 lines: only while there is one.
+pub fn paint_over(mut s: ui.controls.Sketch, over: map.view.MapOver, area: draw.marks.Rect, scale: f32, held: OverHeld, look: ui.controls.Look, mut letters: draw.shapes.Letters, seconds: f64) -> OverParts needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// The banner across the upper edge of a picture whose game files nobody has verified: "UNVERIFIED CONTENT", and `text` below. Answers how high it is. In the Rust app only the old window tool
+/// draws it. Once for a picture: 30 us.
+pub fn paint_banner(mut s: ui.controls.Sketch, text: str, width: f32, look: ui.controls.Look, mut letters: draw.shapes.Letters) -> f32 needs { glyph.shape.HarfBuzz } { sys.missing() }

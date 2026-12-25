@@ -1,0 +1,54 @@
+/// What others ask of the still map without a live one: cameras for places that were saved, which options a map is loaded with, how large the game draws its interface, which keys its files give
+/// to buttons, and which provinces lie beside each other.
+///
+/// Where a camera has to stand to show something is M2's: `map.view.{fit_ground, reframed, cropped, part_shown}`. They take cameras, which `camera_at` makes, and `place_of` turns their
+/// answers back:
+///
+/// ```blood
+/// let camera = camera_at(basis, place, job.framed.projection_scale)
+/// let law = map.view.steering.CameraLaw.of(basis)?
+/// let next = place_of(map.view.reframed(camera, size, .Some((from, to)), 0, at, law, basis.picked_land()))
+/// ```
+namespace map.input
+
+/// The camera of a saved place, straight above it as the game has it. `projection_scale`: that of a preview that a film was framed in, or none for the game's own (`settings.map.Kept`).
+/// 20 ns.
+pub fn camera_at(basis: map.world.Basis, place: settings.map.Place, projection_scale: Option<f32>) -> map.base.Camera { sys.missing() }
+/// None for a camera that walks or flies: that is no place to come back to. Nothing.
+pub fn place_of(placement: map.base.Placement) -> Option<settings.map.Place> { sys.missing() }
+
+/// Where the map opens when nobody has moved its camera yet: the whole height of the world, with the capital of the country that looks in the middle (Rust: app/opening.rs). `frame` needs
+/// `map.windows.controls.CAPITAL_READS` (M21) of the first hour; without it, or for a country without a capital, the game's own place. With the first hour, beside the pictures: some 20 us.
+pub fn opening_place(basis: map.world.Basis, frame: Option<view record.derive.Frame>, options: settings.map.ViewerOptions, size: [u32; 2]) -> settings.map.Place needs { sys.maths.C } { sys.missing() }
+
+/// The layers' options out of what the app wants, as a `LiveMap` takes them: for `map.world.Opening`, `map.view.Held.at_first` and `Held.ask`, which come before there is one. `is_noted` and
+/// `is_muted` as in `MapWants`. A mode that this campaign's files don't know is the plain map. A copy of some 60 numbers and two texts.
+///
+/// ```blood
+/// let ask = map.world.Opening { options: options_of(options, settings, modes, true, false), placement, viewport, interface: true }
+/// ```
+pub fn options_of(options: settings.map.ViewerOptions, settings: content.settings.map_display.ResolvedMapSettings, modes: Option<view map.modes.Modes>, is_muted: bool, is_noted: bool) -> map.layers.run.MapOptions { sys.missing() }
+
+/// How many pixels the game gives one of its interface on these screens, and why 1 is taken where that can't be told (Rust: `game_map_scale`, ui_scale.rs). `display`: of
+/// `content.settings.read_display`; `screens`: as Windows lists them, the main one first. For `MapWants.interface_scale` while the user has chosen none, and for the settings page. Once for each change of
+/// either: some sums, and a text when it can't.
+pub fn game_scale(display: Result<view content.settings.Display, view str>, screens: Result<[Result<content.settings.Desktop, str>], view str>) -> (f32, Option<str>) { sys.missing() }
+
+/// The keys that the interface files of this campaign give the map's buttons, as those files write them, and the map modes in the slots of the bar, for `settings.keys.GameKeys`
+/// (`settings.keys.from_game` reads them; Rust: `game_buttons`). Fails when they name none. `features`: which additions to the game the campaign has, if known. Never in a frame: when the
+/// still map or `features` are others, 0.1 ms.
+pub struct GameButtons { pub keys: Vec<(settings.keys.Action, str)>, pub modes: Vec<(u8, str)> }
+pub fn game_buttons(world: map.world.World, features: Option<u32>) -> GameButtons fails { content.Refused } { sys.missing() }
+
+/// The land provinces as a camera that follows a country or its front needs them (Rust: `follow_provinces`, for video-export's follow.rs): by number, rising, each with the box of its ground
+/// (west, south, east, north) and the land provinces that it touches, `is_strait` where only a strait joins them. Ways that nobody can pass are left out.
+pub struct LandLink { pub to: u32, pub is_strait: bool }
+pub struct LandProvince { pub id: u32, pub box: [f32; 4], pub links: Vec<LandLink> }
+/// Once for a film or an `app map --frame`, never in a frame: 5 ms and 1 MB.
+pub fn land_provinces(world: map.world.World) -> Vec<LandProvince> fails { content.Refused } { sys.missing() }
+
+/// Which files of the chosen visual mods are not shown and why, for the settings page (`app.pages.Given.mod_notes`) and behind a film. Texts: when the still map is another one.
+pub fn mod_notes(basis: map.world.Basis) -> Vec<str> { sys.missing() }
+
+/// Straight above the place where units stand in a province of the sea, for the still below a battle's window (`app.details.SeaAsk`). None: there is no such province. A look.
+pub fn sea_place(basis: map.world.Basis, province: u32, height: f32) -> Option<settings.map.Place> { sys.missing() }

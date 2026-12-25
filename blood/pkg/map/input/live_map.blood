@@ -1,0 +1,165 @@
+/// The live map itself. The head of given.blood has the order of its calls in a turn. Every time below is what a call MAY cost on 4 cores; nothing was measured.
+namespace map.input
+
+/// What a picture of the map takes from outside.
+pub bundle MapTurning = { map.view.ViewWork, sys.maths.C64 }
+
+/// One for each place that shows a map by itself: the app's own, which goes from page to tile to pop-out as it is, and one for each film.
+///
+/// It holds M2's `View`, the counters, the windows that lie over the map, its controls, the selection, the camera's movement, walker and aircraft, and the painter of the interface.
+pub linear struct LiveMap { number: u64 }
+
+/// What it begins with. `kept`: where the camera stood and what was shown when the map was open last (`settings.map.MapEffect.Create`); without a place the camera stands as the game
+/// opens it, over the capital of the country that looks (`opening_place`). `format`: that of the picture which it draws into.
+@derive(Copy)
+pub struct MapBegins { pub kept: view settings.map.Kept, pub format: wgpu.TextureFormat }
+
+/// Opens it with the passes of the parts that its first picture needs (`map.view.PassSet.open`) and, if the recording was opened with it, with the hour that was read then (one, or none).
+///
+/// ```blood
+/// let live = LiveMap.open(card, given, source, MapBegins { kept, format: .Bgra8Unorm }, now, wants, move passes, [move first])?
+/// ```
+///
+/// Never in a frame: some ms for its targets and lists. After it the first `go` draws.
+pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.Source, begins: MapBegins, now: MapNow, wants: MapWants, move passes: map.view.PassSet, move first: Vec<map.view.FirstHour>) -> LiveMap needs { MapTurning, map.world.Loading } fails { wgpu.CardFault } {
+    passes.release()
+    sys.missing()
+}
+/// Gives everything back, also with a card that is lost. Jobs that are under way are discarded when they come. Up to some ms: when nobody waits.
+pub fn LiveMap.close(move own: LiveMap, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let LiveMap { .. } = move own
+    sys.missing()
+}
+/// Nobody sees it: its targets go back to the card, 20 to 200 MB, and it lets go of keys and pointer. The hour, the selection, open windows and the camera stay, and the next `go` asks for
+/// targets again, so it is there with the picture after that. For `settings.map.MapEffect.Park`. Under 0.1 ms.
+pub fn LiveMap.leave(mut own: LiveMap) needs { wgpu.Gpu } { sys.missing() }
+
+// Hearing. All of it only notes what was done: the next `go` carries it out in the order in which it came. Without memory once the lists have grown.
+
+/// What the router says for the map's place (`ui.route.Told.Into`). `area`: where that place lies, in points of the window. True: the map has a use for it; an Escape that it has none for
+/// may leave the full screen, and a key that it has none for may be a shortcut of the app.
+///
+/// A click on a counter, a battle or the ground asks the rows of the hour, so what it opens stands in the picture after its job (jobs.blood); the camera and all controls answer in this
+/// very picture.
+///
+/// ```blood
+/// live.hear(.Pressed { at, button: .Primary, mods }, area, seconds)
+/// if !live.hear(.Key { key: .Escape, mods, repeat: false }, area, seconds) { leave_full_screen() }
+/// if !live.hear(.Tab { back }, area, seconds) { router.leave(layers, back, mut told) }
+/// ```
+///
+/// Under 1 us each; a pointer that moves is worked out once a picture, by `go`.
+pub fn LiveMap.hear(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Rect, seconds: f64) -> bool { sys.missing() }
+/// Every event of the round as the window told it, while the map has the keyboard (`MapStands.has_steering`): the router tells of no key that goes up and of no pull at a pointer that is
+/// held, and walking, flying and panning live on them. 0.1 us each.
+pub fn LiveMap.steer(mut own: LiveMap, events: [window.input.Event], seconds: f64) { sys.missing() }
+/// Lets go of everything that is held, and of the pointer: the window lost the keyboard, a dialog opened. Nothing when nothing is held.
+pub fn LiveMap.let_go(mut own: LiveMap) { sys.missing() }
+/// A screen reader or a script does something to a control that `say` has named. False: there is no such control, or it can't do that. 1 us.
+pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.access.Action) -> bool { sys.missing() }
+/// Puts the camera there at once (`app map --move`, a place that was saved). Nothing glides. Free.
+pub fn LiveMap.place(mut own: LiveMap, place: settings.map.Place) { sys.missing() }
+/// Glides to a province, also to the one that was asked for last (`app map --frame`). Whether there is one: `basis.box_of(province) is .Some(_)`. Free.
+pub fn LiveMap.look_at(mut own: LiveMap, province: u32) { sys.missing() }
+
+// The picture.
+
+/// Goes to the hour, the camera and the choices, once a turn also while the map is only loaded. Far from the ground the card gets the first half of the picture at once (M2's `View.go`).
+/// An hour that the line doesn't have shows what it showed and says so (`clock_refused`).
+///
+/// | | |
+/// |---|---:|
+/// | nothing is new | 8 us: M2's 5, 1 for `wants`, 2 for its own clocks |
+/// | the pointer moves | 20 us: what lies under it, over some hundred hits |
+/// | a drag, far from the ground / near it | 1.05 / 1.5 ms: M2's own, and 10 us more |
+/// | another mode, country or size | up to 5 ms, once |
+///
+/// Fails with the card alone. Then `lost`, and if the card is lost: `close`, and open all of it on another one.
+pub fn LiveMap.go(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, wants: MapWants, mut card: wgpu.Card, mut ring: wgpu.Ring) -> map.view.Gone needs { MapTurning } fails { wgpu.CardFault } { sys.missing() }
+/// Writes the rest of the picture down. Beside it, on this thread, everything of the game's interface is laid over the ground: counters, icons, battles, raids, controls, open windows and the
+/// card under the pointer. Only behind a `go` that did not answer `.Same`.
+///
+/// What M23 adds to the ground, which the other thread writes meanwhile: 0.65 ms in a drag with 60 columns in view, 0.1 ms when only the camera moved, 30 us when neither did; a window whose
+/// hour is another one 0.3 ms more. The aim is that the ground takes longer, so that none of it shows. No memory after the first pictures.
+pub fn LiveMap.draw(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, card: wgpu.Card, mut ring: wgpu.Ring) needs { MapTurning } fails { wgpu.CardFault } { sys.missing() }
+/// Puts what has to reach the card first into the window's frame, before `draw.card.Picture.draw`. Nothing new: nothing. Else some calls to the card, 20 us, and 0.1 ms for 5,000 sprites.
+pub fn LiveMap.send(mut own: LiveMap, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } { sys.missing() }
+/// Draws ground and interface into the picture, whenever the callback of `Picture.draw` names the map's step (`draw.card.Step.Other`). `area`: the map's box in it, in pixels; only what lies
+/// in `frame.areas()` is drawn. 10 us for each of these, and the card finishes the colours of these pixels.
+///
+/// ```blood
+/// picture.draw(..) { number, card, mut ring, mut frame => if number == MAP { live.paint(given, card, mut frame, area) } }
+/// ```
+pub fn LiveMap.paint(own: LiveMap, given: map.view.MapGiven, card: wgpu.Card, mut frame: draw.Frame, area: draw.Area) needs { wgpu.Gpu } { sys.missing() }
+/// What the app itself writes over the map: the fade of the first picture, words while it loads, the box that is dragged, how to walk and to fly, the list of what the map leaves out
+/// (`map.report.paint_over`). Give the shapes to a painter whose step lies above the map's; in full screen, where the system draws the app's controls in a window of their own, above those.
+/// `area` in points of the window. Clicks on it come through `hear`, as all that lies in the map's place.
+///
+/// Nothing is there most of the time: 0.1 us. The card for walking 20 us, the list 0.2 ms, each time that it is drawn.
+pub fn LiveMap.paint_over(mut own: LiveMap, mut s: ui.controls.Sketch, area: draw.marks.Rect, look: ui.controls.Look, mut letters: draw.shapes.Letters, seconds: f64) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// The frame was sent, or never reached the card: then the next picture brings everything.
+pub fn LiveMap.sent(mut own: LiveMap, sent: wgpu.Sent) { sys.missing() }
+pub fn LiveMap.lost(mut own: LiveMap) { sys.missing() }
+/// Finishes commands of the next picture while nobody waits (`View.finish_ahead`). Whether there is more to do. At most 1 ms; ask `Inbox.has_news` in between.
+pub fn LiveMap.finish_ahead(mut own: LiveMap, given: map.view.MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } { sys.missing() }
+/// Lets hear what the picture does, its battles, the songs' chances and the clicks on the interface. For the one map that is heard, behind each `go`; `media.sound.Line.quiet` when none is.
+/// Without a sound 0.5 us, else 0.05 us for each figure that makes one.
+pub fn LiveMap.sound(mut own: LiveMap, given: map.view.MapGiven, mut line: media.sound.Line) needs { std.sys.Clock } { sys.missing() }
+
+// What came of it.
+
+/// The next thing that the app has to know: another mode, a country that was clicked, where the camera came to rest, .. Behind each `go`, until there is none. What the user did is on the map
+/// already; the app's own answer comes with the next `wants`. Nothing: one comparison.
+pub fn LiveMap.next_change(mut own: LiveMap) -> Option<settings.map.ViewerChange> { sys.missing() }
+/// 20 ns.
+pub fn LiveMap.stands(own: LiveMap) -> MapStands { sys.missing() }
+/// What whoever owns `map.view.Held` has to have in memory for this map: call `held.ask(live.options(), basis.limits)` and `held.ask_own(live.own_reads())` behind each `go`. As long as both
+/// are what `held` knows, that is some comparisons; without it each step of a drag reads from the file. The columns that the selection needs are among them (M15's `Chosen.wants`). Lent: free.
+pub fn LiveMap.options(own: LiveMap) -> view map.layers.run.MapOptions from { own } { sys.missing() }
+pub fn LiveMap.own_reads(own: LiveMap) -> view map.view.OwnReads from { own } { sys.missing() }
+/// 50 ns. While `holds_pointer` it is `.Plain(.None)`.
+pub fn LiveMap.cursor(own: LiveMap) -> PointerLook from { own } { sys.missing() }
+/// Names the map and each control that the keyboard reaches, for screen readers and agents (Rust: `map_access`): the bar of modes, the lists, the small map, the search and the buttons of an
+/// open window. `key`: that of the map's place, `area` as in `hear`. Unless a control is another one 0.2 us, else 20 us.
+///
+/// ```blood
+/// live.say(mut page, MAP, area)                                       // between `Page.begin` and `Page.finish`
+/// if page.who(request.target) is .Some((group, thing, stamp)) && group == MAP { let done = live.asked(thing, request.action) }
+/// ```
+pub fn LiveMap.say(own: LiveMap, mut page: ui.spoken.Page, key: draw.marks.Key, area: draw.marks.Rect) { sys.missing() }
+
+// Questions for agents, scripts, plates and settings. None of them belongs into every picture: those that answer texts make them.
+
+/// The parts that are still read, by the names of the app's words. Empty while `is_loading` says no.
+pub fn LiveMap.loading(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { sys.missing() }
+/// Why the hour that was asked for can't be shown, and why there are no layers at all. Lent: free.
+pub fn LiveMap.clock_refused(own: LiveMap) -> Option<view str> from { own } { sys.missing() }
+pub fn LiveMap.layers_refused(own: LiveMap) -> Option<view str> from { own } { sys.missing() }
+/// The window of the game that has no room in the tile, by its name, or `""` for one without: for "Expand To Inspect". Lent: free.
+pub fn LiveMap.cut_by(own: LiveMap) -> Option<view str> from { own } { sys.missing() }
+/// The token of the mode that the picture shows, which is the one that was chosen as soon as its layers are there. A short text.
+pub fn LiveMap.mode_shown(own: LiveMap) -> Option<str> { sys.missing() }
+/// Why it still moves, in a sentence for agents ("The map is still moving to its place."). A comparison, and a text if it does.
+pub fn LiveMap.moving(own: LiveMap) -> Option<str> { sys.missing() }
+/// What the pointer waits for: "the map's flags and pictures are loading", a card that is being written. Some comparisons.
+pub fn LiveMap.waits(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { sys.missing() }
+/// None while the pointer is on nothing that has a card. Some texts.
+pub fn LiveMap.card(own: LiveMap) -> Option<MapCard> { sys.missing() }
+/// How many battles on land the hour has that the country is told of. None: the layer is not there. A look.
+pub fn LiveMap.land_battles(own: LiveMap, source: map.view.Source) -> Option<u64> { sys.missing() }
+/// The layers that refuse this hour, by name and with why, in the words of the app. A film stops with them, on the screen they stand among the limitations. Empty nearly always: some
+/// comparisons.
+pub fn LiveMap.refused_layers(own: LiveMap) -> Vec<str> { sys.missing() }
+/// The parts and shaders that are left out of every picture, for the notes behind a film. What visual mods lack: `mod_notes`. Texts.
+pub fn LiveMap.not_drawn(own: LiveMap, given: map.view.MapGiven) -> Vec<str> { sys.missing() }
+/// Every line of "Data Limitations" in the app's words and order (app.rs, `warnings_with`). `sounds`: `media.sound.Line.status` of the line that this map is heard through. The hour has to
+/// be one that was shown with `MapWants.is_noted`, else it leaves out what only then is read. Up to 1 ms.
+pub fn LiveMap.limitations(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> Vec<str> needs { sys.maths.C } { sys.missing() }
+/// `app map --report`: what is shown, what is still waited for, each layer, the province under the camera, the counters, all limitations. Up to 2 ms.
+///
+/// ```blood
+/// let told = live.report(given, source, .None).json(app.map().feedback(), live.clock_refused(), live.layers_refused(), { hour => app.agent.hour_json(hour) })
+/// ```
+pub fn LiveMap.report(own: LiveMap, given: map.view.MapGiven, source: map.view.Source, sounds: Option<view media.sound.Status>) -> map.report.MapReport needs { sys.maths.C } { sys.missing() }
+/// What it takes on the card, and beside it: for the snapshot of a script. A sum.
+pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { sys.missing() }

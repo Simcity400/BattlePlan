@@ -1,0 +1,198 @@
+/// The examples of the signatures, as A7, G3, A5 and A6 write them. They are never run, because the bodies are missing and a map needs a card and a whole still map: the compiler looks into a
+/// signature only once somebody calls it. They go as soon as a comparison calls the same.
+namespace map.input
+
+/// Uses a value up that nobody made. It never comes back, as nobody ever comes here.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
+/// An answer that an example would look at.
+priv fn look_at(_answer: bool) {}
+
+test "every signature of the live map can be called as its example says" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { every_example() } }
+    }
+}
+
+bundle Everything = { MapTurning, MapWorking, std.Unsafe, std.sys.Clock }
+
+priv fn every_example() needs { Everything } {
+    let card: wgpu.Card = sys.missing()
+    let ring: wgpu.Ring = sys.missing()
+    let frame: draw.Frame = sys.missing()
+    let parts: map.world.Parts = sys.missing()
+    let files: MapFiles = sys.missing()
+    let opened = try opened_map(files.map(parts), files.source, card)
+    match move opened {
+        .Err(_) => {}
+        .Ok(live) => {
+            let drawn = try a_turn(mut live, files.map(parts), files.source, mut card, mut ring, mut frame)
+            look_at(drawn is .Ok(_))
+            let made: Option<()> = try beside_it(mut live, mut parts, files, mut card)
+            look_at(made is .Some(_))
+            let filmed = try a_film(mut live, mut parts, files, mut card, mut ring)
+            look_at(filmed is .Ok(_))
+            for_agents(live, files.map(parts), files.source)
+            live.leave()
+            live.close(mut ring)
+        }
+    }
+    let shown = try a_battle(files.map(parts), files.source, card, mut ring, mut frame)
+    look_at(shown is .Ok(_))
+    let asked: Option<()> = try without_a_map(files.map(parts))
+    look_at(asked is .Some(_))
+    swallow(move card)
+    swallow(move ring)
+    swallow(move frame)
+    swallow(move parts)
+}
+
+/// A7, at the opening.
+priv fn opened_map(given: map.view.MapGiven, source: map.view.Source, card: wgpu.Card) -> LiveMap needs { Everything } fails { wgpu.CardFault } {
+    let options = settings.map.ViewerOptions.new()
+    let own_settings: content.settings.map_display.ResolvedMapSettings = sys.missing()
+    let keymap = settings.keys.Keymap.usual()
+    let camera = settings.map.Camera.new()
+    let kept = settings.map.Kept { place: .Some(settings.map.Place { x: 2800.0f32, z: 1200.0f32, height: 600.0f32 }), projection_scale: .None, options: .None }
+    let wants = MapWants { options, settings: own_settings, camera, keymap, interface_scale: 1.25f32, is_muted: true }
+    let now = now_at(.Page)
+    let passes: map.view.PassSet = sys.missing()
+    LiveMap.open(card, given, source, MapBegins { kept, format: .Bgra8Unorm }, now, wants, move passes, [])?
+}
+priv fn now_at(at: MapAt) -> MapNow {
+    let sample = game.time.Sample { branch: 1, position: 60_000_000.25, playing: true, hours_per_second: 12.0, generation: 3 }
+    MapNow { at, sample, seconds: 1.0, size: [1280, 720], scale: 1.5f32, is_led: true }
+}
+
+/// A7: one turn.
+priv fn a_turn(mut live: LiveMap, given: map.view.MapGiven, source: map.view.Source, mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { Everything } fails { wgpu.CardFault } {
+    let area = draw.marks.Rect.of(0.0f32, 40.0f32, 1280.0f32, 760.0f32)
+    let at = draw.marks.Point { x: 300.0f32, y: 200.0f32 }
+    look_at(live.hear(.Pressed { at, button: .Primary, mods: window.input.Mods {} }, area, 1.0))
+    look_at(!live.hear(.Tab { back: false }, area, 1.0) && live.stands().has_keys)
+    if live.stands().has_steering { live.steer([.Pulled(window.input.Point { x: 3.0f32, y: 0.0f32 })], 1.0) }
+    live.place(settings.map.Place { x: 2800.0f32, z: 1200.0f32, height: 600.0f32 })
+    live.look_at(3838)
+    let options = settings.map.ViewerOptions.new()
+    let own_settings: content.settings.map_display.ResolvedMapSettings = sys.missing()
+    let (keymap, camera) = (settings.keys.Keymap.usual(), settings.map.Camera.new())
+    let wants = MapWants { options, settings: own_settings, camera, keymap, interface_scale: 1.0f32 }
+    let gone = live.go(given, source, now_at(.Battle { window: 7, province: 3838, combat: 12, is_at_sea: false }), wants, mut card, mut ring)?
+    while live.next_change() is .Some(change) { look_at(change is .Observe(_)) }
+    if gone != .Same { live.draw(given, source, card, mut ring)? }
+    let held: map.view.Held = sys.missing()
+    held.ask(live.options(), given.world.basis().limits)
+    held.ask_own(live.own_reads())
+    let stands = live.stands()
+    look_at(stands.viewer is .Some(_))
+    if stands.is_new {
+        live.send(card, mut ring, mut frame)?
+        live.paint(given, card, mut frame, draw.Area.of(0, 60, 1920, 1140))
+    }
+    live.lost()
+    let sent: wgpu.Sent = sys.missing()
+    live.sent(sent)
+    let page = ui.spoken.Page.new()
+    let key = draw.marks.Key.of("map")
+    page.begin("BattlePlan", 1280.0f32, 760.0f32, 1.5f32)
+    live.say(mut page, key, area)
+    look_at(page.finish(.Some(key)) is .Some(_) && live.asked(key, .Click))
+    match live.cursor() {
+        .Plain(cursor) => look_at(cursor == .None && stands.holds_pointer)
+        .Game { picture, next } => look_at(picture.hotspot.0 == 0 && next is .Some(_))
+    }
+    let line: media.sound.Line = sys.missing()
+    live.sound(given, mut line)
+    swallow(move line)
+    if stands.is_typing || stands.keeps_play_keys || (stands.shown is .Some(shown) && shown.is_stale) { live.let_go() }
+    while live.finish_ahead(given, card)? {}
+}
+
+/// A7: what goes to the tasks beside the pictures and comes back.
+priv fn beside_it(mut live: LiveMap, mut parts: map.world.Parts, files: MapFiles, mut card: wgpu.Card) needs { Everything } fails { content.Failure, wgpu.CardFault } {
+    let jobs: Vec<MapJob> = []
+    while live.next_job(files.map(parts), files.source) is .Some(job) {
+        look_at(job.lane == .Scripts)
+        jobs.push(job)
+    }
+    let count = jobs.len()
+    let done: std.sync.Channel<MapDone> = std.sync.Channel.new(0)
+    let benches = MapBenches.new()
+    let taken = work_beside(move jobs, mut benches, files.map(parts), files, done) { =>
+        // Here A7 takes turns; each answer that comes is the map's.
+        if !live.wants(count) { files.stop.request() }
+        count
+    }
+    look_at(taken == count)
+    std.sync.Channel.close_drain(move done) { move late => late.discard() }
+    let notes: Vec<str> = []
+    let own: MapDone = sys.missing()
+    if own.is_for_still { own.arrive(mut parts, mut card, mut notes)? } else { live.take(files.map(parts), move own, mut card)? }
+}
+
+/// G3: a picture of a film.
+priv fn a_film(mut live: LiveMap, mut parts: map.world.Parts, files: MapFiles, mut card: wgpu.Card, mut ring: wgpu.Ring) needs { Everything } fails { wgpu.CardFault } {
+    let options = settings.map.ViewerOptions { picker_hidden: true, ..settings.map.ViewerOptions.new() }
+    let own_settings: content.settings.map_display.ResolvedMapSettings = sys.missing()
+    let (keymap, camera) = (settings.keys.Keymap.usual(), settings.map.Camera.new())
+    let wants = MapWants { options, settings: own_settings, camera, keymap, interface_scale: 1.0f32, is_muted: true, is_reduced: true }
+    let now = now_at(.Film(FilmStep { hours_per_second: 24.0, starts: true }))
+    let bench = MapBench.new()
+    let lacks = live.settle(mut parts, files, now, wants, mut bench, mut card, mut ring)?
+    if files.stop.requested() || !lacks.is_empty() || !live.refused_layers().is_empty() || !live.stands().is_whole { return }
+    live.draw(files.map(parts), files.source, card, mut ring)?
+}
+
+/// A5 with A7: the game's window in the app's window of a battle.
+priv fn a_battle(given: map.view.MapGiven, source: map.view.Source, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { Everything } fails { wgpu.CardFault } {
+    let battle = BattleWindow.open(card, given, .Bgra8Unorm)?
+    let side = game.model.battle_link.Observer { slot: 3, tag: "GER" }
+    let presses: Vec<(bool, [f32; 2])> = [(true, [20.0f32, 10.0f32])]
+    let pointer = BattlePointed { at: .Some([20.0f32, 10.0f32]), presses, is_held: true, wheel: 0.0f32, is_shift: false, is_ctrl: false }
+    let turned = battle.turn(given, source, BattleAsked { combat: .Land(12), hour: 60_000_000, jumps: 1, sequence: 4, played_from: 59_999_990, side, live: [], size: [1080, 709], scale: 1.0f32, seconds: 2.0, pointer: .Some(pointer) })
+    look_at(!turned.is_kept && battle.warnings().is_empty() && turned.why == BattleTurned.loading().why)
+    while battle.next_job() is .Some(job) { look_at(battle.wants(job.ticket)) }
+    let done: MapDone = sys.missing()
+    battle.take(move done)
+    let sent: Result<(), wgpu.CardFault> = if battle.is_new() { try battle.send(card, mut ring, mut frame) } else { .Ok(()) }
+    battle.paint(card, mut frame, draw.Area.of(10, 10, 700, 400), [10, -20])
+    if sent is .Ok(_) { battle.sent() } else { battle.lost() }
+    battle.close()
+}
+
+/// A6 with A7: questions that nobody asks in every picture.
+priv fn for_agents(live: LiveMap, given: map.view.MapGiven, source: map.view.Source) needs { sys.maths.C } {
+    let feedback: settings.map.ViewerFeedback = sys.missing()
+    let report = live.report(given, source, .None).json(feedback, live.clock_refused(), live.layers_refused(), { hour => sys.json.value(hour) })
+    look_at(!(report is .Null) && live.loading(given).is_empty() && live.waits(given).is_empty())
+    look_at(live.cut_by() is .None && live.mode_shown() is .Some(_) && live.moving() is .None && live.land_battles(source) is .Some(_))
+    if live.card() is .Some(card) { look_at(card.is_whole && !card.lines.is_empty()) }
+    let (on_card, beside) = live.bytes()
+    look_at(on_card > beside && live.limitations(given, source, .None).len() > live.not_drawn(given).len())
+}
+
+/// A3, A6, A7 and G3: what the still map alone tells.
+priv fn without_a_map(given: map.view.MapGiven) needs { sys.maths.C } fails { content.Refused, content.Failure } {
+    let basis = given.world.basis()
+    let own_settings: content.settings.map_display.ResolvedMapSettings = sys.missing()
+    let options = options_of(settings.map.ViewerOptions.new(), own_settings, .None, true, false)
+    look_at(options.sound)
+    let place = opening_place(basis, .None, settings.map.ViewerOptions.new(), [1280, 720])
+    let camera = camera_at(basis, place, .Some(1.2f32))
+    let law = map.view.steering.CameraLaw.of(basis)?
+    let next = place_of(map.view.reframed(camera, [1280, 720], .Some(([10.0f32, 10.0f32], [90.0f32, 40.0f32])), 0, [0.0f32, 0.0f32], law, basis.picked_land()))
+    look_at(next is .Some(own) && own.height > 0.0f32 && sea_place(basis, 9000, 300.0f32) is .Some(_))
+    let (scale, why) = game_scale(.Err("no settings"), .Err("no screens"))
+    look_at(scale == 1.0f32 && why is .Some(_))
+    look_at(mod_notes(basis).is_empty())
+    let buttons = game_buttons(given.world, .Some(0x20))?
+    for button in buttons.keys { look_at(settings.keys.from_game(button.1) is .Some(_) && button.0 == .Minimap) }
+    for province in land_provinces(given.world)? { for link in province.links { look_at(link.is_strait && link.to != province.id && province.box[0] < province.box[2]) } }
+}
+
+/// A7: the shapes over the map. By itself, for it needs the texts' shaping.
+pub fn over_example(mut live: LiveMap, look: ui.controls.Look, mut letters: draw.shapes.Letters, mut painter: draw.shapes.Painter) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let area = draw.marks.Rect.of(0.0f32, 40.0f32, 1280.0f32, 760.0f32)
+    let s = ui.controls.Sketch.new(area)
+    live.paint_over(mut s, area, look, mut letters, 1.0)
+    for own in s.shapes { painter.add(letters, own.0, own.1) }
+}

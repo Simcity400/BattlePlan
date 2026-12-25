@@ -1,0 +1,56 @@
+/// What the map says about itself: the report for agents, and the shapes of what the app writes over it (over.blood).
+///
+/// Rust: crates/viewer/src/app/map_report.rs, `embed::Report`, and the JSON of crates/app-runtime/src/agent/ops.rs, `map_report`. `map.input.LiveMap.report` fills it.
+namespace map.report
+
+/// `hour`: of which the layer's result is; none before the first. `refused`: why there is none.
+@derive(Eq)
+pub struct LayerTold { pub name: str, pub is_ready: bool, pub hour: Option<i32>, pub refused: Option<str> }
+/// The province in the middle of the picture. `painted`: in which colour and for whom a mode paints it, in words; none in the plain mode.
+@derive(Eq)
+pub struct ProvinceTold { pub id: u32, pub owner: Option<u32>, pub controller: Option<u32>, pub painted: Option<str> }
+/// How many counters and battles the picture has, and what each counter stands for: `division 12, 13, ours`.
+@derive(Eq)
+pub struct CountersTold {
+    pub hour: Option<i32> = .None
+    pub land: u64 = 0
+    pub naval: u64 = 0
+    pub land_combats: u64 = 0
+    pub naval_combats: u64 = 0
+    pub question_marked: u64 = 0
+    pub unplaced: u64 = 0
+    pub units: Vec<str> = []
+}
+/// `is_loaded`: the picture is whole, and everything here is of its hour. `waiting`: else why not, a sentence each. `mode`: the token of the mode that was chosen, `mode_shown`: of the one in
+/// the picture, `mode_line`: how it is read out, with why it can't be shown or has nothing to show. `warnings`: `LiveMap.limitations`.
+///
+/// No text has the game's colours in it. Rust's list `side` told what its threads still read and is always empty here.
+@derive(Eq)
+pub struct MapReport {
+    /// Branch, hour and whether another hour was asked for since.
+    pub shown: Option<(u64, i32, bool)>
+    pub is_loaded: bool
+    pub waiting: Vec<str>
+    pub mode: str
+    pub mode_shown: Option<str>
+    pub mode_line: str
+    pub layers_hour: Option<i32>
+    pub layers: Vec<LayerTold>
+    pub province: Option<ProvinceTold>
+    pub counters: CountersTold
+    pub warnings: Vec<str>
+}
+
+/// As agents get it, key for key and in the order of the Rust app. `feedback`: `settings.map.Map.feedback`, whose modes are listed. `refused` and `layers_refused`:
+/// `LiveMap.clock_refused` and `layers_refused`. `hour_of` writes an hour as all of an agent's answers have it, which only the commands know (A6).
+///
+/// ```blood
+/// report.json(app.map().feedback(), .None, .None, { hour => sys.json.value(hour) })
+/// ```
+///
+/// Only when somebody has asked: up to 1 ms.
+pub fn MapReport.json(report: MapReport, feedback: settings.map.ViewerFeedback, refused: Option<view str>, layers_refused: Option<view str>, hour_of: (i32) -> std.json.Value) -> std.json.Value { sys.missing() }
+
+/// A text of the game without its colours and pictures, for whoever reads it out or prints it (Rust: `embed::plain`): "The map can't show Supply: ${plain(why)}". One that can't be read stays
+/// as it is. A walk over its letters.
+pub fn plain(text: str) -> str { sys.missing() }
