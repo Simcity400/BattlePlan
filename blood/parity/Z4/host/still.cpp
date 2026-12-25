@@ -607,61 +607,35 @@ static void called_then_inside() {
     check_game();
 }
 
-enum Turn { WATCHES, IS_RAISED, LOWERS, SEEN_RAISED, LOWERED };
-static std::atomic<int> turn;
-static std::atomic<bool> only_said;
-static DWORD raises;
-static const Recorder *stopping;
-static decltype(&SetThreadPriority) set_plainly;
-static decltype(&GetThreadPriority) get_plainly;
-static decltype(&SuspendThread) suspend_plainly;
-static BOOL WINAPI raised_beside_a_stop(HANDLE thread, int priority) {
-    if (thread != GetCurrentThread() || GetCurrentThreadId() != raises) return set_plainly(thread, priority);
-    if (priority == THREAD_PRIORITY_HIGHEST && turn == WATCHES) {
-        SetEvent(stopping->detach);
-        wait_until([] { return stopping->look().gate != 0; }, 10000);
-        turn = IS_RAISED;
-    } else if (priority != THREAD_PRIORITY_HIGHEST && turn == IS_RAISED) {
-        turn = LOWERS;
-        for (ULONGLONG from = microseconds(); turn == LOWERS && microseconds() - from < 2000000;) SwitchToThread();
-        BOOL done = set_plainly(thread, priority);
-        turn = LOWERED;
-        return done;
+constexpr int BATCHERS = 3, ATTACHES = 4;
+static void long_batches() {
+    int proven = 0;
+    for (int i = 0; i < ATTACHES; i++) {
+        Recorder r(dll, folder);
+        FullProcessor processor(L"burn 3");
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> batchers;
+        for (int t = 0; t < BATCHERS; t++) batchers.emplace_back([&] {
+            Commands work{[&] {
+                ULONG64 begun, now;
+                LARGE_INTEGER from, at, second;
+                QueryPerformanceFrequency(&second);
+                QueryPerformanceCounter(&from);
+                QueryThreadCycleTime(GetCurrentThread(), &begun);
+                do { for (int k = 0; k < 1000; k++) YieldProcessor(); QueryThreadCycleTime(GetCurrentThread(), &now); QueryPerformanceCounter(&at); } while (now - begun < 40000000 && at.QuadPart - from.QuadPart < 5 * second.QuadPart);
+            }, 1};
+            while (!stop) game_batch(&work);
+        });
+        Sleep(200);
+        check(r.attach() && r.reads(), "ready while %d threads are in long batches", BATCHERS);
+        check(processor.still_burns(), "the computer was full all the time");
+        stop = true;
+        processor.end();
+        for (auto &t : batchers) t.join();
+        check(r.leave(), "called off, done and gone");
+        proven += has(r.status(), "\"batch_publication\":\"proven\"");
     }
-    return set_plainly(thread, priority);
-}
-static DWORD WINAPI suspended_a_moment_later(HANDLE thread) {
-    if (GetThreadId(thread) != raises) return suspend_plainly(thread);
-    for (ULONGLONG from = microseconds(); turn < LOWERS && microseconds() - from < 1000000;) SwitchToThread();
-    only_said = turn == LOWERS;
-    return only_said ? 0 : suspend_plainly(thread);
-}
-static int WINAPI seen_before_it_is_lowered(HANDLE thread) {
-    int priority = get_plainly(thread);
-    if (GetThreadId(thread) == raises && GetCurrentThreadId() != raises && only_said.exchange(false)) {
-        int lowers = LOWERS;
-        turn.compare_exchange_strong(lowers, SEEN_RAISED);
-        while (turn != LOWERED) SwitchToThread();
-        suspend_plainly(thread);
-    }
-    return priority;
-}
-static void raised_for_good() {
-    Recorder r(dll, folder);
-    stopping = &r;
-    raises = GetCurrentThreadId();
-    check(r.attach() && r.reads(), "ready");
-    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
-    replace_import(r.module, "SetThreadPriority", raised_beside_a_stop, set_plainly);
-    replace_import(r.module, "GetThreadPriority", seen_before_it_is_lowered, get_plainly);
-    replace_import(r.module, "SuspendThread", suspended_a_moment_later, suspend_plainly);
-    quiet_hour();
-    check(turn == LOWERED, "a stop shuts the gate just when the game's thread has raised itself to shut it");
-    check(r.wait_done() && r.wait_gone(), "called off, done and gone");
-    int priority = GetThreadPriority(GetCurrentThread());
-    check(priority == THREAD_PRIORITY_NORMAL, "the game's thread has its own priority behind it: %d", priority);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    check_left(r, nullptr);
+    check(proven == ATTACHES, "a thread that is looked at gets out of its batch all the same, so every batch is seen: %d of %d times", proven, ATTACHES);
     check_game();
 }
 
@@ -669,19 +643,15 @@ static decltype(&WakeByAddressSingle) real_wake;
 static decltype(&SetThreadPriority) real_set_priority;
 static const Recorder *looked_at;
 static DWORD closer;
-static int wakes_seen, in_front, raises_seen, before_it_shut, lowers_seen, behind_it_opened;
+static int wakes_seen, in_front, changes_seen;
 static std::function<void()> when_the_reader_lowers;
 static void WINAPI wake_seen(PVOID at) {
-    if (GetCurrentThreadId() == closer && looked_at->look().gate) { wakes_seen++; in_front += GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_HIGHEST; }
+    if (GetCurrentThreadId() == closer) if (Look l = looked_at->look(); l.gate) { wakes_seen++; in_front += l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; }
     real_wake(at);
 }
 static BOOL WINAPI priority_seen(HANDLE thread, int priority) {
-    if (thread == GetCurrentThread() && GetCurrentThreadId() == closer) {
-        bool shut = looked_at->look().gate;
-        if (priority == THREAD_PRIORITY_HIGHEST) { raises_seen++; before_it_shut += !shut; } else { lowers_seen++; behind_it_opened += !shut; }
-    } else if (thread == GetCurrentThread() && priority == THREAD_PRIORITY_NORMAL && when_the_reader_lowers) {
-        std::exchange(when_the_reader_lowers, nullptr)();
-    }
+    changes_seen += GetThreadId(thread) == closer;
+    if (thread == GetCurrentThread() && GetCurrentThreadId() != closer && priority == THREAD_PRIORITY_NORMAL && when_the_reader_lowers) std::exchange(when_the_reader_lowers, nullptr)();
     return real_set_priority(thread, priority);
 }
 static void closing() {
@@ -693,19 +663,43 @@ static void closing() {
         if (held) { lies.fault = "acquisition"; lies.ordinal = 2; }
         check(r.attach(lies) && r.reads(), held ? "ready without a reader" : "ready");
         for (int i = 0; i < 3; i++) { quiet_hour(); r.settle(); }
-        wakes_seen = in_front = raises_seen = before_it_shut = lowers_seen = behind_it_opened = 0;
+        wakes_seen = in_front = changes_seen = 0;
         replace_import(r.module, "WakeByAddressSingle", wake_seen, real_wake);
         replace_import(r.module, "SetThreadPriority", priority_seen, real_set_priority);
-        bool own = true;
-        for (int i = 0; i < 20; i++) { quiet_hour(); own &= GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL; r.settle(); }
-        check(raises_seen >= 20 && before_it_shut == raises_seen, "who shuts the gate goes before all others already then: %d of %d times", before_it_shut, raises_seen);
-        if (held) check(lowers_seen >= 20 && behind_it_opened == lowers_seen, "and until the gate is open again: %d of %d times", behind_it_opened, lowers_seen);
-        else check(wakes_seen >= 20 && in_front == wakes_seen, "and until the reader is awake: %d of %d times", in_front, wakes_seen);
-        check(own, "then he has his own priority again");
+        for (int i = 0; i < 20; i++) { quiet_hour(); r.settle(); }
+        check(changes_seen == 0, "nobody changes the priority of the thread that plays the hours: %d times in 20 hours", changes_seen);
+        if (!held) check(wakes_seen >= 20 && in_front == wakes_seen, "the reader goes before the game already when it is woken: %d of %d times", in_front, wakes_seen);
         closer = 0;
         check(r.leave(), "called off, done and gone");
         closer = GetCurrentThreadId();
     }
+    check(GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL, "and it has its own priority behind it");
+    check_game();
+}
+static std::atomic<bool> has_lost, may_wake;
+static void WINAPI wake_without_a_processor(PVOID at) {
+    if (GetCurrentThreadId() == closer && looked_at->look().gate && !has_lost.exchange(true)) for (int ms = 0; !may_wake && ms < 20000; ms++) Sleep(1);
+    real_wake(at);
+}
+static void lost_its_processor() {
+    Recorder r(dll, folder);
+    looked_at = &r;
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    std::atomic<bool> through{false};
+    replace_import(r.module, "WakeByAddressSingle", wake_without_a_processor, real_wake);
+    std::thread game([] { closer = GetCurrentThreadId(); quiet_hour(); });
+    bool shut = wait_until([] { return has_lost.load(); });
+    std::thread other([&] { set_stock(QUIET_ROW, 1, 0); through = true; });
+    check(shut && wait_until([&] { return through.load(); }, 5000), "when the one who shut the gate loses his processor before the reader is awake, whoever comes to the gate wakes it");
+    may_wake = true;
+    game.join();
+    other.join();
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
     check_game();
 }
 static void hurried() {
@@ -730,49 +724,11 @@ static void hurried() {
     may_go = true;
     bool tells = wait_until([&] { return r.reached(AT_TELL) != 0; });
     Look l = r.look();
-    check(caught && waits && tells && l.waiting && l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "a reader that gives its priority up while somebody waits for the next hour already takes it again: %lld", l.reader_priority);
+    check(caught && waits && tells && l.waiting && l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "a reader that gives its priority up while an update waits for what it tells takes it again: %lld", l.reader_priority);
     r.rehearse(AT_TELL, NOTHING, 0);
     waiter.join();
     r.settle();
-    check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_NORMAL; }, 5000), "and gives it up behind that one");
-    check(r.leave(), "called off, done and gone");
-    check_left(r, nullptr);
-    Session s = read_recording(r.replay).sessions.at(0);
-    check_session(s, judge(s), 0);
-    check_game();
-}
-
-static decltype(&WaitOnAddress) real_wait;
-static std::atomic<DWORD> dozes;
-static std::atomic<bool> about_to_sleep, may_sleep;
-static BOOL WINAPI dozing_wait(volatile VOID *at, PVOID compare, SIZE_T size, DWORD patience) {
-    if (GetCurrentThreadId() == dozes) {
-        dozes = 0;
-        about_to_sleep = true;
-        while (!may_sleep) Sleep(1);
-    }
-    return real_wait(at, compare, size, patience);
-}
-static void dozing() {
-    Recorder r(dll, folder);
-    check(r.attach() && r.reads(), "ready");
-    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
-    replace_import(r.module, "WaitOnAddress", dozing_wait, real_wait);
-    r.rehearse(AT_READ, WAIT, 1);
-    quiet_hour();
-    bool first = wait_until([&] { return r.reached(AT_READ) != 0; });
-    std::thread waiter([] { dozes = GetCurrentThreadId(); set_stock(QUIET_ROW, 1, 0); });
-    bool raised = wait_until([&] { return about_to_sleep && r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; });
-    r.rehearse(AT_READ, NOTHING, 0);
-    bool over = wait_until([&] { return !r.look().unread && r.look().reader_priority == THREAD_PRIORITY_NORMAL; });
-    r.rehearse(AT_READ, WAIT, 1);
-    quiet_hour();
-    bool second = wait_until([&] { return r.reached(AT_READ) != 0; });
-    may_sleep = true;
-    bool again = wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; }, 5000);
-    check(first && raised && over && second && again, "who was about to sleep at the gate of one hour raises the reader for the next one, for that is another gate: %lld", r.look().reader_priority);
-    r.rehearse(AT_READ, NOTHING, 0);
-    waiter.join();
+    check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; }, 5000), "and sleeps a step above the game again");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
@@ -811,4 +767,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-raised", raised_for_good}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-batches", long_batches}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-lost", lost_its_processor}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

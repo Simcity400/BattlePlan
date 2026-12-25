@@ -20,11 +20,11 @@ readers of K1 to K19."""
 
 [[case]]
 kind = "scenarios"
-what = "104 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, how long a writer waits at the gate there, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+what = "116 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, how long a writer waits at the gate there, writers and a load while an hour is still told, a thread that shuts the gate and loses its processor, long batches on a full computer, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
 
 [[case]]
 kind = "controls"
-what = "115 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "126 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"
@@ -52,7 +52,11 @@ what = "`dev finalize` reads a session of ours that was called off, and one that
 [[case]]
 kind = "stand-in"
 inputs = "a folder that `game.py build` made, Z4_BUILT, for the case with today's recorder"
-what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a game that stands still, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder, a country that the computer doesn't play); what must not (a stop that was let go unfinished, a word that the console lost); and 16 of its safeguards taken out once each"
+what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a game that stands still, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder, a country that the computer doesn't play, a program that can't be started); what must not (a stop that was let go unfinished, a word that the console lost); the measuring step with three rounds; and 16 of its safeguards taken out once each"
+
+[[case]]
+kind = "measure"
+what = "blood/parity/Z4/pace.py: what a recorder costs the game, measured from outside. `check` shows without the game that a hundredth is shown, that more than a hundredth, an uneven control and two rounds are not, and how often chance alone would show it (2.6 %). `run` plays none, none again, ours and today's in turn in the game, which is the lead's decision"
 
 [[case]]
 kind = "game"
@@ -80,7 +84,7 @@ approved = true
 
 [[allowed]]
 where = "the reader beside the game"
-why = "Rust lets it run below normal until somebody waits for it. Ours has the game's own priority: all it does it does behind the closed gate, and on a full computer a thread below normal gets no turn for seconds. Where a thread can't be raised (a job that limits the priority class) the game's own thread reads. Asked for by the lead, 24 December, 17:59."
+why = "Rust lets it run below normal until somebody waits for it, and raises the game's thread while that one reads itself. Ours stands a step above the game while it sleeps and reads, for on a full computer a thread below normal gets no turn for seconds, and at the game's own priority while it tells; no thread of the game changes its priority. Where a thread can't be raised (a job that limits the priority class) the game's own thread reads. Asked for by the lead, 24 December, 17:59, and 25 December, 11:58."
 approved = true
 
 [[allowed]]

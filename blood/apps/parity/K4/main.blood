@@ -102,7 +102,7 @@ fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.N
     assert opened == .Some(true)
 }
 /// With `is_day` the games are the hours of one: what was in memory stays.
-priv fn made(game: str, input_path: str, out: str, is_day: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+priv fn made(game: str, input_path: str, out: str, is_day: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
     let input = Input { bytes: read_file(input_path)?, at: 0 }
     locate(game, input.number())?
     let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, events: [NOTHING; 4096] }
