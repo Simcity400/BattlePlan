@@ -62,6 +62,7 @@ struct FiguresShown {
     /// By kind whether it is drawn in this picture.
     is_on: [bool; 7] = [false; 7]
     table: map.models.TableShown = map.models.TableShown {}
+    strikes_told: StrikesTold = StrikesTold {}
     buildings: map.buildings.BuildingsShown = map.buildings.BuildingsShown {}
     sprawl: map.buildings.SprawlShown = map.buildings.SprawlShown {}
     trains: map.lines.TrainsShown = map.lines.TrainsShown {}
@@ -226,13 +227,32 @@ struct HourStep {
 /// Whether a layer has to be handed on: it was built anew, or the hour jumped, for then nothing may hang on what was shown before.
 priv fn HourStep.is_due(step: HourStep, is_new: bool) -> bool { is_new || (step.is_other && !step.goes_on) }
 
+/// Whether the picture before knew all nuclear strikes up to its hour, and the clock of the last one that did. From afar nobody asks for them, and what the
+/// layer tells when the camera comes down are all strikes of the campaign so far.
+@derive(Copy, Eq)
+struct StrikesTold { is_told: bool = false, at: f32 = 0.0f32 }
+
+/// When the strikes that this picture hears of for the first time began to burn. The Rust app is told of them at every height. Here those that came down while
+/// nobody asked count from `at`: right behind a jump, and at most too early behind hours that were played. If they began now, all strikes of a campaign would burn at
+/// once when a camera comes near.
+fn StrikesTold.began(mut told: StrikesTold, is_told: bool, jumps: bool, time: f32) -> f32 {
+    let began = if told.is_told || jumps { time } else { told.at }
+    if is_told || jumps { told.at = time }
+    told.is_told = is_told
+    began
+}
+
 /// Hands on the nuclear strikes of the hours up to now. Behind a jump everything that burned is forgotten, so whatever else comes down is told after this.
 fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
-    let strikes = taken.is_new(slot, .Strikes)
-    if !(strikes || step.is_other) || world.parts.table.is_empty() { return }
+    let (strikes, jumps) = (taken.is_new(slot, .Strikes), step.is_other && !step.goes_on)
+    let is_told = slot.out(.Strikes) is .Some(_) && !world.parts.table.is_empty()
+    // A table that has just arrived is told of the hour that stands, too.
+    let is_back = is_told && !own.strikes_told.is_told
+    let began = own.strikes_told.began(is_told, jumps, step.time)
+    if !(strikes || step.is_other || is_back) || world.parts.table.is_empty() { return }
     let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
     // By way of the parameter: where a local that lends the parts is used last in such a call, the compiler refuses it (UseUninit). So below, too.
-    own.table.strikes.receive(world.parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
+    own.table.strikes.receive(world.parts.table[0], impacts, jumps, began)
 }
 
 /// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.

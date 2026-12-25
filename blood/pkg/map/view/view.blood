@@ -48,6 +48,8 @@ pub linear struct View {
     own: OwnHeld
     passed: PassedHours
     texts: map.names.FloatingTexts
+    /// Whether the texts of the hour before were asked for. From afar they are not.
+    had_texts: bool = false
     taken: Taken = Taken {}
     glides: map.reads.routes.Glides
     /// How far what glides is behind the clock.
@@ -398,7 +400,9 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
         if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
     }
     if step.is_other {
-        if view_.slot.shown is .Some(now) && passes_over(view_.shown, now, view_.went, times.jumps) && view_.shown is .Some(last) {
+        // From afar nobody sees texts, so hours that are passed over there are not even looked at.
+        let has_texts = view_.slot.layers.slot(.MapText) is .Some(_)
+        if has_texts && view_.slot.shown is .Some(now) && passes_over(view_.shown, now, view_.went, times.jumps) && view_.shown is .Some(last) {
             let camera = map.layers.run.Heights { height: turn.camera.height, target: .None }
             let ask = HourAsk { options: turn.options, camera, ground: view_.sight[0].ground, world: given.world }
             view_.passed.go_through(source, ask, last.hour, now.hour, view_.sight[0], mut view_.texts, mut view_.figures.table, times.ambient)
@@ -418,11 +422,14 @@ priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: 
     let at = if moment is .Ok(own) { own.at } else { record.file.RunHour { run: std.u32.MAX, hour: turn.hour } }
     let basis = given.world.basis()
     let sight: view Sight = view_.sight[0]
+    // A camera that has just come down knows nothing of the hours between: that is no break in the recording, so the texts begin with this hour as behind a jump.
+    let jumped = !step.goes_on || !view_.had_texts
+    view_.had_texts = view_.slot.layers.slot(.MapText) is .Some(_)
     let impacts: Vec<map.models.Impact> = std.mem.replace(mut view_.passed.impacts, [])
     impacts.clear()
     if view_.slot.out(.MapText) is .Some(out) {
-        let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped: !step.goes_on }, { province => sight.shows(basis, province) }, mut impacts)
-    } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, !step.goes_on, refused.why) }
+        let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped }, { province => sight.shows(basis, province) }, mut impacts)
+    } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, jumped, refused.why) }
     if !parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(given.world.parts.table[0], impacts, times.ambient) }
     view_.passed.impacts = impacts
 }
