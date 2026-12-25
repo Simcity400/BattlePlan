@@ -385,5 +385,8 @@
  },
  "map-world-strikes": {
   "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding TableId::NuclearStrikes (nuke_type 0 on province 1 at hour 1), TableId::MapEvents (MapEventFamily::CriticalShoreBombardment on province 2 at hour 1), and a missile flight impact (Effect::MissileExplosion on province 3 at hour 1) with visible entity models for nuke_entity, missile_explosion_entity_small and missile_explosion_entity in DIR/game), its installation as DIR/game and DIR/user"
+ },
+ "clean-metrics": {
+  "by": "25 made-up hours (0..=24) on branch 1 using test_fixtures::records with every unpopulated table set to TableView::NotRecorded { reason: None } instead of TableView::Unavailable so dev metrics exits 0 with failures == {}"
  }
 }

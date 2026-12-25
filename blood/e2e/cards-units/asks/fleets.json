@@ -27,6 +27,12 @@
     "found('Ships in 1 Fleets', titles[0]) and found('Ships in 1 Fleets', titles[1])",
     "found('Control ratio', titles[2]) and found('^Air Base in Sardegna', titles[3])",
     "len(titles) == 5"]},
-  {"kept": "fleets", "is": "$(cards)"}
+  {"kept": "fleets", "is": "$(cards)"},
+  [["app", "settings", "--set", "map.navalCounters=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  {"sweep": [[572.5, 481.9], [872.5, 451.9]], "as": "no_fleets",
+   "so": [
+    "not any(found('Ships in 1 Fleets', card.title) for card in it.values())"]},
+  [["session", "stop", "map"]]
  ]
 }
