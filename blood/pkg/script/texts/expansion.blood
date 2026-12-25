@@ -1,0 +1,339 @@
+/// Fills in what stands in brackets. What a bracket gives can hold brackets itself, and a text that a script chose can lead to further
+/// texts without end, so the texts that are being filled in lie in a list and never on the program's stack.
+namespace script.texts
+
+/// So many texts inside each other the game could never finish.
+priv const MOST_NESTED: u64 = 10_000
+fn endless(name: str) -> content.Refused { refused("scripted localisation nesting the game could never finish (native stack exhaustion): $name, beyond $MOST_NESTED levels") }
+
+/// What the part before a dot leads to.
+@derive(Copy, Eq)
+enum Object {
+    /// What the text of a faction begins with.
+    FactionEnvironment(Option<u64>)
+    Faction(Option<u64>)
+    /// The scope of the event or the country that the text is about.
+    Event
+    Country(u32)
+    State(Option<u32>)
+    Character(u32)
+}
+
+/// What becomes of a finished text.
+priv enum End {
+    /// Whoever asked gets it.
+    Given
+    /// It takes the place of a bracket.
+    Filled
+    /// A script had chosen it. It is filled in once more, as what its bracket gave.
+    Chosen { scopes: u64 }
+    /// It was read in a scope of its own, which is left now. `lined`: it ends with a new line. `number`: a number asked for it, and it is not filled in again.
+    Fresh { scopes: u64, state: Option<u32>, province: Option<u32>, leader: Option<u64>, lined: bool, number: bool }
+}
+/// A text that is being filled in.
+priv struct Filling {
+    text: str
+    /// Everything before this place is done.
+    at: u64
+    out: str
+    depth: i32
+    scope: u64
+    context: Object
+    end: End
+    /// The bracket that it belongs to, as it is said before a refusal.
+    around: str
+}
+
+/// What changes while texts are told. One for each thread.
+pub struct Expander {
+    /// What was missing on the way, for whoever collects it.
+    pub notes: script.triggers.Notes
+    /// What descriptions of effects asked for and nobody has read yet, each once: read it and tell the text again (`script.effects`).
+    pub missing: script.effects.Missing
+    /// The scopes that texts stand in, the outermost first.
+    graph: script.triggers.EventScopes
+    /// For each scope how many steps back PREV leads before somebody else stands there. Nothing: it goes round.
+    distances: Vec<Option<u64>>
+    /// Whether every link leads to a scope that is there.
+    linked: bool
+    /// The temporary variables that scripts in the text left.
+    session: Option<script.triggers.Session>
+    active: Vec<Active>
+    /// Texts in scopes of their own.
+    fresh: u64
+    priv filling: Vec<Filling>
+    entries: Map<Vec<u8>, Option<Laid>>
+    /// The names of countries that were made already, by the words that they are made of, and the language that they are in.
+    names: Map<str, str>
+    names_in: str
+}
+pub fn Expander.new() -> Expander {
+    Expander { notes: script.triggers.Notes.new(), missing: script.effects.Missing.default(), graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "" }
+}
+
+/// The text for the country that `texts` is about.
+pub fn Texts.expand(texts: Texts, mut x: Expander, text: str) -> str fails { content.Refused } { texts.expand_in(mut x, text, script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(texts.country))]))? }
+/// The text in the first scope of an event.
+pub fn Texts.expand_in(texts: Texts, mut x: Expander, text: str, graph: script.triggers.EventScopes) -> str fails { content.Refused } {
+    if graph.scopes.is_empty() { fail refused("scripted text needs an event scope") }
+    texts.expand_at(mut x, text, graph, 0)?
+}
+/// The same in another scope of it.
+pub fn Texts.expand_at(texts: Texts, mut x: Expander, text: str, graph: script.triggers.EventScopes, at: u64) -> str fails { content.Refused } {
+    if at >= graph.scopes.len() { fail refused("scripted text event scope $at is not given") }
+    let held = std.mem.replace(mut x.session, .None)
+    let names = std.mem.replace(mut x.graph.occurrence, graph.occurrence.clone())
+    let told = try texts.told(mut x, text, graph, at, .Event)
+    x.session = held
+    x.graph.occurrence = names
+    told?
+}
+/// As `expand_in`, where nobody knows the number that the game draws its random lines with.
+pub fn Texts.expand_without_seed(texts: Texts, mut x: Expander, text: str, graph: script.triggers.EventScopes, reason: str) -> str fails { content.Refused } {
+    if graph.scopes.is_empty() { fail refused("scripted text needs an event scope") }
+    if !text.contains("[") { return text.clone() }
+    let own = graph.clone()
+    own.scopes[0].random_seed_refusal = .Some(reason.clone())
+    texts.expand_in(mut x, text, own)?
+}
+/// The text of a faction.
+pub fn Texts.expand_faction(texts: Texts, mut x: Expander, text: str, faction: u64) -> str fails { content.Refused } {
+    let held = std.mem.replace(mut x.session, .None)
+    let told = try texts.told(mut x, text, script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(texts.country))]), 0, .FactionEnvironment(.Some(faction)))
+    x.session = held
+    told?
+}
+/// A text that belongs to a script which is being told: it sees the script's temporary variables, and what it changes stays.
+pub fn Texts.expand_in_session(texts: Texts, mut x: Expander, mut e: script.triggers.Evaluator, text: str, graph: script.triggers.EventScopes, at: u64) -> str fails { content.Refused } {
+    let held = std.mem.replace(mut x.session, .Some(e.session()))
+    std.mem.swap(mut x.notes, mut e.notes)
+    let told: Result<str, content.Refused> = if at < graph.scopes.len() { try texts.told(mut x, text, graph, at, .Event) } else { .Err(refused("scripted text event scope is not given")) }
+    std.mem.swap(mut x.notes, mut e.notes)
+    if x.session is .Some(session) { e.restore(session) }
+    x.session = held
+    told?
+}
+/// The same without a graph of the caller's.
+pub fn Texts.expand_in_scopes(texts: Texts, mut x: Expander, mut e: script.triggers.Evaluator, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    texts.expand_in_session(mut x, mut e, text, script.triggers.EventScopes.standing(scopes), 0)?
+}
+/// For the descriptions of effects: a text inside whatever is being told. `session` holds the temporary variables before and after, `faction` is
+/// given for the texts of factions, and their faction may be none.
+pub fn Texts.expand_description(texts: Texts, mut x: Expander, text: str, graph: script.triggers.EventScopes, at: u64, mut session: Option<script.triggers.Session>, faction: Option<Option<u64>>) -> str fails { content.Refused } {
+    if at >= graph.scopes.len() { fail refused("scripted text event scope is not given") }
+    x.session = std.mem.replace(mut session, .None)
+    let object: Object = if faction is .Some(own) { .FactionEnvironment(own) } else { .Event }
+    let told = try texts.told(mut x, text, graph, at, object)
+    session = x.session.clone()
+    told?
+}
+
+/// Tells a text behind whatever is being told already.
+priv fn Texts.told(texts: Texts, mut x: Expander, text: str, graph: script.triggers.EventScopes, at: u64, context: Object) -> str fails { content.Refused } {
+    let linked = x.linked
+    let before = x.graph.append(graph)?
+    x.linked = linked && links_hold(graph)
+    for start in 0..graph.scopes.len() { x.distances.push(distance_from(graph, start)) }
+    let base = x.filling.len()
+    x.filling.push(Filling { text: text.clone(), at: 0, out: "", depth: 0, scope: before.at + at, context, end: .Given, around: "" })
+    let told = try texts.fill(mut x, base)
+    x.distances.truncate(before.at)
+    x.linked = linked
+    x.graph.take_off(before)
+    told?
+}
+priv fn links_hold(graph: script.triggers.EventScopes) -> bool {
+    for scope in graph.scopes { for link in [scope.root, scope.r#from, scope.prev] { if link is .Scope(to) && to >= graph.scopes.len() { return false } } }
+    true
+}
+priv fn distance_from(graph: script.triggers.EventScopes, start: u64) -> Option<u64> {
+    let this = graph.scopes[start].this
+    let at = start
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    loop () {
+        if !seen.insert(at) { return .None }
+        let next = graph.linked(at, graph.scopes[at].prev) catch { content.Refused { .. } => return .Some(seen.len()) }
+        at = next
+        if graph.scopes[at].this != this { return .Some(seen.len()) }
+        continue()
+    }
+}
+/// The scope that a link leads to.
+fn Expander.follow(x: Expander, at: u64, link: script.triggers.Link, name: str) -> u64 fails { content.Refused } {
+    match link {
+        .Itself => at
+        .Scope(to) => if to < x.graph.scopes.len() { to } else { fail refused("$name: event scope $to is not given") }
+        .Unknown => fail refused("$name: the event scope's $name link is not known here")
+    }
+}
+/// How the names of an event's scope were when it took place.
+fn Expander.occurrence_name(x: Expander, at: u64) -> Option<script.triggers.ScopeName> { if x.graph.occurrence is .Some(names) { names.get_cloned(at) } else { .None } }
+
+/// Fills in the texts from `base` on until the first of them is done.
+priv fn Texts.fill(texts: Texts, mut x: Expander, base: u64) -> str fails { content.Refused } {
+    loop () {
+        match (try texts.advance(mut x)) {
+            .Ok(false) => ()
+            .Ok(true) => { if x.finish() is .Some(done) { return done } }
+            .Err(why) => fail refused(x.give_up(base, why.why.clone()))
+        }
+        continue()
+    }
+}
+
+/// What a bracket gave.
+enum Gave {
+    Text(str)
+    /// A text that has to be read first lies on top of the list now.
+    Opened
+}
+
+/// Takes the innermost text to its next bracket and fills that in. True: the text is done.
+priv fn Texts.advance(texts: Texts, mut x: Expander) -> bool fails { content.Refused } {
+    let top = x.filling.len() - 1
+    let bytes: [u8] = x.filling[top].text
+    let from = x.filling[top].at
+    if x.filling[top].depth >= texts.content.recursion {
+        x.filling[top].out = x.filling[top].text.clone()
+        return true
+    }
+    let open = std.bytes.find_byte(bytes, from, bytes.len(), '[')
+    let before = "${x.filling[top].text[from..open]}"
+    if open == bytes.len() {
+        x.filling[top].out.push(before)
+        return true
+    }
+    let close = std.bytes.find_byte(bytes, open + 1, bytes.len(), ']')
+    if close == bytes.len() { return true }
+    let inner = "${x.filling[top].text[open + 1..close]}"
+    x.filling[top].out.push(before)
+    x.filling[top].at = close + 1
+    if inner.len() >= 2 && inner.starts_with("(") && inner.ends_with(")") { fail refused("the conditional scripted text [$inner] is not evaluated") }
+    let (scope, context) = (x.filling[top].scope, x.filling[top].context)
+    if inner.starts_with("?") {
+        if x.graph.occurrence is .Some(_) { fail refused("[$inner]: the variables an event read when it fired are not recorded") }
+        if texts.number(mut x, "${inner[1..]}", scope)? is .Text(said) { x.filling[top].out.push(said) }
+        return false
+    }
+    if texts.bracket(mut x, inner, scope, context)? is .Text(value) { x.fill_in(value) }
+    false
+}
+/// Puts what a bracket gave into the innermost text, with its own brackets filled in.
+priv fn Expander.fill_in(mut x: Expander, move value: str) {
+    let top = x.filling.len() - 1
+    if !value.contains("[") {
+        x.filling[top].out.push(value)
+        return
+    }
+    let (scope, context, depth) = (x.filling[top].scope, x.filling[top].context, x.filling[top].depth)
+    x.filling.push(Filling { text: value, at: 0, out: "", depth: depth + 1, scope, context, end: .Filled, around: "" })
+}
+
+/// The innermost text is done. The result if somebody asked for it.
+priv fn Expander.finish(mut x: Expander) -> Option<str> {
+    let .Some(done) = x.filling.try_pop() else { return .Some("") }
+    let Filling { out, end, .. } = move done
+    x.leave(end)
+    match move end {
+        .Given => .Some(out)
+        .Filled => {
+            let top = x.filling.len() - 1
+            x.filling[top].out.push(out)
+            .None
+        }
+        .Chosen { .. } => {
+            x.fill_in(out)
+            .None
+        }
+        .Fresh { lined, number, .. } => {
+            let text = out
+            if lined && !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+            if number {
+                let top = x.filling.len() - 1
+                x.filling[top].out.push(text)
+            } else { x.fill_in(text) }
+            .None
+        }
+    }
+}
+/// Goes back to what was before the text.
+priv fn Expander.leave(mut x: Expander, end: End) {
+    match end {
+        .Given | .Filled => ()
+        .Chosen { scopes } => {
+            let _ = x.active.try_pop()
+            x.cut(scopes)
+        }
+        .Fresh { scopes, state, province, leader, .. } => {
+            x.fresh -= 1
+            x.graph.target_state = state
+            x.graph.target_province = province
+            x.graph.target_leader = leader
+            x.cut(scopes)
+        }
+    }
+}
+fn Expander.cut(mut x: Expander, scopes: u64) {
+    x.graph.cut(scopes)
+    x.distances.truncate(scopes)
+}
+/// Leaves every text from `base` on, and says what they were about.
+priv fn Expander.give_up(mut x: Expander, base: u64, move why: str) -> str {
+    let said = why
+    while x.filling.len() > base {
+        let .Some(left) = x.filling.try_pop() else { break }
+        x.leave(left.end)
+        if !left.around.is_empty() { said = "${left.around}: $said" }
+    }
+    said
+}
+
+/// Begins the text that a script chose for the bracket `around`.
+fn Expander.open_chosen(mut x: Expander, move text: str, scope: u64, scopes: u64, around: str) {
+    x.filling.push(Filling { text, at: 0, out: "", depth: 0, scope, context: .Event, end: .Chosen { scopes }, around: around.clone() })
+}
+/// Begins a text in a scope of its own, for the property `name`.
+fn Expander.open_fresh(mut x: Expander, own: Aside, around: str, number: bool) fails { content.Refused } {
+    if x.active.len() + x.fresh >= MOST_NESTED { fail endless(own.name) }
+    let scopes = x.graph.scopes.len()
+    let end = End.Fresh { scopes, state: x.graph.target_state, province: x.graph.target_province, leader: x.graph.target_leader, lined: own.lined, number }
+    x.graph.scopes.push(script.triggers.EventScope.of(own.this))
+    x.distances.push(.None)
+    x.graph.target_state = .None
+    x.graph.target_province = .None
+    x.graph.target_leader = .None
+    x.fresh += 1
+    x.filling.push(Filling { text: own.text.clone(), at: 0, out: "", depth: 0, scope: scopes, context: .Event, end, around: around.clone() })
+}
+/// A text that is read in a scope of its own.
+struct Aside { text: str, this: script.triggers.EventObject, name: str, lined: bool }
+
+/// What a property says of somebody. Nothing: it is none of his.
+enum Property { Nothing, Text(str), Aside(Aside) }
+
+/// Everything of a bracket that is no number.
+priv fn Texts.bracket(texts: Texts, mut x: Expander, inner: str, scope: u64, context: Object) -> Gave fails { content.Refused } {
+    let parts = inner.split(".")
+    let word = parts[parts.len() - 1].clone()
+    let here = Standing { object: context, scope, in_event: !(context is .FactionEnvironment(_)) }
+    let around = "[$inner]"
+    for at in 0..parts.len() - 1 { here = texts.promote(mut x, here, parts[at]) catch { content.Refused { why } => fail refused("$around: $why") } }
+    let last: Option<str> = if parts.len() > 1 { .Some(parts[parts.len() - 2].clone()) } else { .None }
+    let then = texts.name_at_the_time(mut x, here, word, last) catch { content.Refused { why } => fail refused("$around: $why") }
+    if then is .Some(text) { return .Text(text.clone()) }
+    let said = texts.property(mut x, here.object, word) catch { content.Refused { why } => fail refused("$around: $why") }
+    match move said {
+        .Text(text) => return .Text(text)
+        .Aside(own) => {
+            x.open_fresh(own, around, false) catch { content.Refused { why } => fail refused("$around: $why") }
+            return .Opened
+        }
+        .Nothing => ()
+    }
+    if parts.len() == 1 && x.occurrence_name(here.scope) is .Some(.Unproven(why)) { fail refused("$around: event scope ${here.scope}: $why") }
+    texts.entry(mut x, here, word, around) catch { content.Refused { why } => fail refused("$around: $why") }
+}
+
+/// Where the parts of a bracket have led so far.
+@derive(Copy)
+struct Standing { object: Object, scope: u64, in_event: bool }

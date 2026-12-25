@@ -1,0 +1,42 @@
+/// Numbers of the game's rules that cards tell of. One that the files lack costs only the lines that need it.
+namespace map.cards
+
+/// Of the dominance of seas, and of mines.
+struct NavyDefines {
+    sources: Result<record.derive.naval.DominanceDefines, str>
+    ratio: Result<i64, str>
+    gain: Result<i64, str>
+    loss: Result<i64, str>
+    convoy: Result<i64, str>
+    spotting: Result<i64, str>
+    recovery: Result<i64, str>
+    ship_recovery: Result<i64, str>
+    mine_max: Result<i64, str>
+    mine_intel_low: Result<i64, str>
+    mine_intel_high: Result<i64, str>
+    mine_intel_factor: Result<i64, str>
+}
+fn NavyDefines.read(defines: content.defines_values.Defines) -> NavyDefines {
+    let sources = try record.derive.naval.DominanceDefines.read<content.Failure>({ group, name => defines.fixed5(group, name)? })
+    NavyDefines {
+        sources: sources.map_err({ move failure => failure.why })
+        ratio: fixed_define(defines, "NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), gain: fixed_define(defines, "NNavy", "DOMINANCE_DAILY_GAIN_FACTOR")
+        loss: fixed_define(defines, "NNavy", "DOMINANCE_DAILY_LOSS_FACTOR"), convoy: fixed_define(defines, "NCountry", "CONVOY_CONTROLLED_ROUTE_COST_REDUCTION_FACTOR")
+        spotting: fixed_define(defines, "NNavy", "NAVAL_DOMINANCE_SPOTTING_BONUS"), recovery: fixed_define(defines, "NNavy", "NAVAL_DOMINANCE_ORG_RECOVERY")
+        ship_recovery: fixed_define(defines, "NNavy", "NAVAL_DOMINANCE_SHIP_RECOVERY_CHANCE"), mine_max: fixed_define(defines, "NNavy", "NAVAL_MINES_IN_REGION_MAX")
+        mine_intel_low: fixed_define(defines, "NIntel", "NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MIN_INTEL_FOR_BONUS")
+        mine_intel_high: fixed_define(defines, "NIntel", "NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MAX_INTEL_FOR_BONUS")
+        mine_intel_factor: fixed_define(defines, "NNavy", "NAVAL_MINES_INTEL_DIFF_FACTOR")
+    }
+}
+
+/// How far the sun reaches, for the clock of a province.
+fn day_night_defines(defines: content.defines_values.Defines) -> record.tables.base.day_night.Defines fails { content.Failure } {
+    record.tables.base.day_night.Defines {
+        gmt_offset: defines.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: defines.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?
+        north_pole_offset: defines.fixed5("NGraphics", "NORTH_POLE_OFFSET")?, day_night_feather: defines.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
+    }
+}
+fn range_defines(defines: content.defines_values.Defines) -> map.reads.air.RangeDefines fails { content.Failure } {
+    map.reads.air.RangeDefines { map_scale: defines.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?, ace_wing_size: defines.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: defines.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
+}

@@ -1,0 +1,282 @@
+/// The cards of smaller marks over the map: theatres of factions, naval bases, accidents of ships, and the modifiers of occupied states.
+namespace map.cards
+
+const THEATRE_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .FactionTheatres, columns: "*" }, record.derive.Reads { table: .UnitLeaders, columns: "*" }]
+const ACCIDENT_READS: [record.derive.Reads; 3] = [record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .NavalAccidentReports, columns: "*" }, record.derive.Reads { table: .AirCountryRelations, columns: "*" }]
+const HARBOUR_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .NavalBases, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .Provinces, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "*" }, record.derive.Reads { table: .NavalRepairBases, columns: "*" }
+    record.derive.Reads { table: .NavalRepairQueue, columns: "province" }, record.derive.Reads { table: .TaskForces, columns: "province" }
+]
+const OCCUPATION_READS: [record.derive.Reads; 3] = [record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .StateResistance, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
+
+// Theatres of factions
+
+fn Desk.theatre_card(desk: Desk, faction: u64, ordinal: u32) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let found = try desk.theatre(faction, ordinal)
+    match found {
+        .Err(refusal) => out.refuse("faction theatre", refusal.why)
+        .Ok(row) => {
+            let name = try theatre_name(row)
+            let owner = try desk.theatre_owner(row)
+            let commander = try desk.theatre_commander(row)
+            let countries = try desk.theatre_countries(row)
+            let areas = try desk.theatre_areas(row)
+            // The game writes the whole text in one piece, so one part that is missing keeps all of it away.
+            if name is .Ok(own) && owner is .Ok((tag, country)) && commander is .Ok(leader) && countries is .Ok(all) && areas is .Ok(every) {
+                let text = try desk.say("FACTION_THEATER_TOOLTIP", [
+                    ("THEATER", .Text(own.clone())), ("COMMANDER", .Text(leader.clone())), ("OWNER_TAG", .Text(tag.clone())), ("OWNER_NAME", .Text(country.clone()))
+                    ("NUM_COUNTRIES", .Int32(all.0)), ("NUM_REGIONS", .Int32(every.0)), ("COUNTRIES", .Text(all.1.clone())), ("REGIONS", .Text(every.1.clone()))
+                ])
+                match text { .Ok(told_text) => out.title = told_text.clone(), .Err(refusal) => out.refuse("faction theatre", refusal.why) }
+                return out
+            }
+            let parts: [(str, Option<str>); 5] = [("name", why_of(name)), ("owner", why_of(owner)), ("commander", why_of(commander)), ("countries", why_of(countries)), ("regions", why_of(areas))]
+            for (part, why) in parts { if why is .Some(own) { out.refuse("faction theatre $part", own) } }
+        }
+    }
+    out
+}
+priv fn Desk.theatre(desk: Desk, faction: u64, ordinal: u32) -> record.tables.domains.land.FactionTheatreRow fails { content.Refused } {
+    present(told(try desk.frame().find<record.tables.domains.land.FactionTheatreRow>(record.file.Key { high: faction >> 32, low: faction << 32 | ordinal.to_u64() }))?, "FactionTheatres holds no theatre $ordinal of faction $faction")?
+}
+priv fn theatre_name(row: record.tables.domains.land.FactionTheatreRow) -> str fails { content.Refused } {
+    let bytes = value_of(row.name, "FactionTheatres.name")?
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("the stored theatre name is not UTF-8") }
+}
+priv fn Desk.linked_slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } {
+    desk.whole(.CountryLinks)?
+    present(desk.links().slot(raw), "country link $raw has no CountryLinks row")?
+}
+/// The tag and the name of a country.
+priv fn Desk.flagged(desk: Desk, slot: u32) -> (str, str) fails { content.Refused } {
+    let word = CountryWord.read(desk.frame(), desk.texts(), slot)
+    let .Some(tag) = word.tag else { fail refused("country $slot has no recorded name operands") }
+    (lent(tag)?.to_owned(), lent(word.plain)?.to_owned())
+}
+priv fn Desk.theatre_owner(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> (str, str) fails { content.Refused } {
+    let raw = value_of(row.owner, "FactionTheatres.owner")?
+    desk.flagged(desk.linked_slot(raw)?)?
+}
+priv fn Desk.theatre_commander(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> str fails { content.Refused } {
+    let read = value_of(row.commander, "FactionTheatres.commander")?
+    let .Some(handle) = read else { return desk.say("FACTION_THEATER_TOOLTIP_NO_COMMANDER", [])? }
+    let leader = desk.leader(handle)?
+    let name = desk.stored(leader.inherited_text_b, "unit leader name")?
+    desk.say("FACTION_THEATER_TOOLTIP_COMMANDER", [("NAME", .Text(name)), ("TITLE", .Text(desk.leader_title(leader)?))])?
+}
+priv fn Desk.leader_title(desk: Desk, leader: record.tables.domains.intelligence.UnitLeaderRow) -> str fails { content.Refused } {
+    match leader.category {
+        0 => desk.say("fm_leader", [])?
+        1 => desk.say("cc_leader", [])?
+        2 => desk.say("navy_leader", [])?
+        3 => {
+            if leader.skill_status == 0 { fail refused("the operative has no skill definition, whose level picks its title") }
+            let key = "operative_skill_${leader.skill_level}"
+            desk.say(if desk.texts().get(key) is .Some(_) { key } else { "OPERATIVE" }, [])?
+        }
+        _ => ""
+    }
+}
+/// How many countries there are, and a line for each.
+priv fn Desk.theatre_countries(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> (i32, str) fails { content.Refused } {
+    let raws = value_of(row.countries, "FactionTheatres.countries")?
+    let slots: Vec<u32> = []
+    for raw in raws { slots.push(desk.linked_slot(raw)?) }
+    if slots.is_empty() { return (0, desk.say("FACTION_THEATER_TOOLTIP_NO_COUNTRIES", [])?) }
+    let text = ""
+    for slot in slots {
+        let (tag, name) = desk.flagged(slot)?
+        text = "${map.base.with_newlines(text, 1)}${desk.say("FACTION_THEATER_TOOLTIP_COUNTRY", [("TAG", .Text(tag)), ("NAME", .Text(name))])?}"
+    }
+    (slots.len().to_i32(), text)
+}
+priv fn Desk.theatre_areas(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> (i32, str) fails { content.Refused } {
+    if row.regions.is_empty() { return (0, desk.say("FACTION_THEATER_TOOLTIP_NO_REGIONS", [])?) }
+    let text = ""
+    for area in row.regions {
+        let name = desk.say(desk.rows.area(area, "strategic region $area is absent from the content")?.name_key, [])?
+        text = "${map.base.with_newlines(text, 1)}${desk.say("FACTION_THEATER_TOOLTIP_REGION", [("NAME", .Text(name))])?}"
+    }
+    (row.regions.len().to_i32(), text)
+}
+
+// Accidents of ships
+
+/// What accidents of one kind cost: damage, ships that sank, and how many there were.
+priv struct Accidents { damage: i64, sunk: i32, total: i32 }
+priv fn Accidents.add(mut all: Accidents, row: record.tables.domains.naval.NavalAccidentReportRow) {
+    all.damage = all.damage.wrapping_add(row.damage)
+    if row.sunk != 0 { all.sunk = all.sunk.wrapping_add(1) }
+    all.total = all.total.wrapping_add(1)
+}
+priv const TRAINING_REPORT: u8 = 0
+priv const MINE_REPORT: u8 = 1
+
+fn Desk.accident_card(desk: Desk, area: u32) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let text = try desk.accident_text(area)
+    match text { .Ok(own) => out.title = own.clone(), .Err(refusal) => out.refuse("naval incident summary", refusal.why) }
+    let actions = try desk.say("NAVAL_ACCIDENTS_ACTIONS", [])
+    match actions { .Ok(own) => out.body = own.clone(), .Err(refusal) => out.refuse("naval incident actions", refusal.why) }
+    out
+}
+priv fn Desk.report_slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { present(desk.links().slot(raw), "naval incident country link is unavailable")? } }
+/// Whether a report is of a country. One of a country that nobody knows is of nobody.
+priv fn Desk.reports(desk: Desk, row: record.tables.domains.naval.NavalAccidentReportRow, slot: u32) -> bool { if row.country == 0 { slot == 0 } else { desk.links().slot(row.country) == .Some(slot) } }
+priv fn Desk.accident_text(desk: Desk, area: u32) -> str fails { content.Refused } {
+    desk.whole(.CountryLinks)?
+    let ours = desk.ours()
+    let here = [row for row in desk.all<record.tables.domains.naval.NavalAccidentReportRow>()? if row.area == area]
+    let enemies = told(try record.derive.naval.raw_roster(desk.frame(), ours, record.tables.domains.air.AirCountryRelationRow.ENEMY))?
+    let groups: [Accidents; 3] = [Accidents { damage: 0, sunk: 0, total: 0 }, Accidents { damage: 0, sunk: 0, total: 0 }, Accidents { damage: 0, sunk: 0, total: 0 }]
+    for row in here {
+        if !desk.reports(row, ours) { continue }
+        if row.kind == MINE_REPORT { groups[1].add(row) } else if row.kind == TRAINING_REPORT && desk.report_slot(row.owner)? == ours { groups[0].add(row) }
+    }
+    for raw in enemies {
+        let enemy = desk.report_slot(raw)?
+        for row in here {
+            if !desk.reports(row, enemy) { continue }
+            if row.kind == TRAINING_REPORT && desk.report_slot(row.owner)? == ours { groups[0].add(row) }
+            if row.kind == MINE_REPORT && desk.report_slot(row.mine_owner)? == ours { groups[2].add(row) }
+        }
+    }
+    let keys: [str; 3] = ["NAVAL_ACCIDENTS_TRAINING", "NAVAL_ACCIDENTS_MINES", "NAVAL_ACCIDENTS_ENEMY"]
+    let text = ""
+    for at in 0..3u64 {
+        if groups[at].total == 0 { continue }
+        text = "${map.base.with_newlines(text, 1)}${desk.say(keys[at], [("NUM", .Int32(groups[at].total))])?}"
+        if groups[at].damage > 0 { text = "$text${desk.say("NAVAL_ACCIDENTS_DAMAGED", [("DMG", .Fixed5(groups[at].damage))])?}" }
+        if groups[at].sunk > 0 { text = "$text${desk.say("NAVAL_ACCIDENTS_SUNK", [("SHIPS", .Int32(groups[at].sunk))])?}" }
+    }
+    text
+}
+
+// Naval bases
+
+/// The feature of the game that hides ports behind intelligence.
+priv const INTEL_FEATURE: u32 = 1 << 5
+/// Every detail of a port is seen from this level on.
+priv const ALL_SEEN: u32 = 4
+
+fn Desk.harbour_card(desk: Desk, province: u32, fleet: bool) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let found = try desk.harbour(province)
+    if why_of(found) is .Some(why) {
+        out.refuse("naval base", why)
+        return out
+    }
+    let .Ok((base, owner)) = found else { return out }
+    let place = try desk.harbour_state(province)
+    match place {
+        .Ok(.Some(name)) => put_title(mut out, "naval base header", try desk.say("HEADER", [("KEY", .Text(name.clone()))]))
+        .Ok(.None) => ()
+        .Err(refusal) => out.refuse("naval base header", refusal.why)
+    }
+    let seen = try desk.harbour_level(owner)
+    if why_of(seen) is .Some(why) {
+        out.refuse("naval base intel level", why)
+        return out
+    }
+    let .Ok(level) = seen else { return out }
+    if level < 1 { put_title(mut out, "naval base level", with_line_end(try desk.say("NAVAL_BASE_LEVEL_UNKNOWN", []))) } else {
+        put_title(mut out, "naval base level", with_line_end(try desk.say("NAVAL_BASE_LEVEL", [("VAL", .Int32(base.level))])))
+        if level >= ALL_SEEN {
+            let docked = try desk.has_ships(province)
+            match docked {
+                .Ok(false) => ()
+                .Ok(true) => out.refuse("naval base fleet list", "the province's native unit order is not recorded")
+                .Err(refusal) => out.refuse("naval base fleet list", refusal.why)
+            }
+        } else if level >= 2 { out.refuse("naval base taskforce count", "the intel count range of the docked task forces is not reproduced") }
+        let queue = try desk.repair_queue(province)
+        match queue {
+            .Ok(count) => if count > 0 { put_title(mut out, "naval base repairs", try desk.say("DOCKYARD_REPAIR_INFO", [("MAX", .Int32(base.level)), ("CUR", .Int32(count))])) }
+            .Err(refusal) => out.refuse("naval base repairs", refusal.why)
+        }
+        if owner == desk.ours() { out.refuse("naval base repair shortfall", "the dockyard allocation it compares with the base's need is not reproduced") }
+    }
+    out.title = "${out.title}\n"
+    if fleet { out.refuse("naval base order hints", "the selected fleet's order check is not reproduced") }
+    out
+}
+priv fn put_title(mut out: map.base.Tooltip, name: str, value: Result<str, content.Refused>) { match value { .Ok(text) => out.title = "${out.title}$text", .Err(refusal) => out.refuse(name, refusal.why) } }
+priv fn Desk.harbour(desk: Desk, province: u32) -> (record.tables.domains.presentation.NavalBaseRow, u32) fails { content.Refused } {
+    let base = desk.row<record.tables.domains.presentation.NavalBaseRow>(province.to_u64(), "NavalBases holds no base in province $province")?
+    desk.whole(.CountryLinks)?
+    let owner = present(desk.links().slot(base.country), "the holder ${base.country} of the naval base has no CountryLinks row")?
+    (base, owner)
+}
+priv fn Desk.harbour_state(desk: Desk, province: u32) -> Option<str> fails { content.Refused } {
+    let state = desk.state_of(province)?
+    if state == 0 { return .None }
+    .Some(desk.state_name(desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "state row absent")?, "state content name absent")?)
+}
+/// How much of a port we see.
+priv fn Desk.harbour_level(desk: Desk, owner: u32) -> u32 fails { content.Refused } {
+    let sees = desk.seen().shares_vision_or_fog(owner) catch { unknown => fail refused(unknown.clause()) }
+    let features = desk.all<record.tables.domains.presentation.SimulationFeatureRow>()?
+    if features.len() != 1 { fail refused("the DLC mask needs one SimulationFeatures row") }
+    if features[0].dlc_mask & INTEL_FEATURE == 0 { return if sees { ALL_SEEN } else { 0 } }
+    if !sees { fail refused("the viewing country's navy intel ratio against its global scale is not reproduced") }
+    present(lent(desk.cards.naval_counts)?.port_detail_level(ONE), "NIntel.NAVY_MAPICON_NAVAL_PORT_VISIBILITY_DETAIL_THRESHOLDS does not hold the five thresholds the game reads")?
+}
+priv fn Desk.has_ships(desk: Desk, province: u32) -> bool fails { content.Refused } {
+    let places = column_in(desk.frame(), .TaskForces, "province")?
+    for at in 0..places.len() { if places.number(at) == province.to_i64() { return true } }
+    false
+}
+priv fn Desk.repair_queue(desk: Desk, province: u32) -> i32 fails { content.Refused } {
+    let known = desk.maybe<record.tables.domains.naval.NavalRepairBaseRow>(province.to_u64())?
+    if known is .None { fail refused("the repair queue of the naval base in province $province is not recorded") }
+    let queue = column_in(desk.frame(), .NavalRepairQueue, "province")?
+    let count = 0i32
+    for at in 0..queue.len() { if queue.number(at) == province.to_i64() { count += 1 } }
+    count
+}
+
+// Modifiers of occupied states
+
+fn Desk.occupation_card(desk: Desk, state: u32, token: str, mut voice: Voice) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let described = try desk.occupation_text(state, token, mut voice)
+    match described {
+        .Err(refusal) => out.refuse("occupation modifier $token", refusal.why)
+        .Ok(own) => {
+            // Flags are drawn here.
+            let checked = try map.base.check_text(own.text, true, { name => desk.icon(name) })
+            if checked is .Err(refusal) { out.refuse("occupation modifier text", refusal.why) } else { out.title = own.text.clone() }
+            own.refusals.for_each { why, count => add_refusals(mut out, "occupation modifier $token: $why", count) }
+        }
+    }
+    out
+}
+priv fn Desk.occupation_text(desk: Desk, state: u32, token: str, mut voice: Voice) -> script.effects.Description fails { content.Refused } {
+    let icons = desk.given.world.ground_icons() catch { map.hour.Withheld { why } => fail refused(why) }
+    let .Some(definition) = icons.occupation()?.find(token)? else { fail refused("the modifier is not among the recorded content's") }
+    if definition.kind is .Invalid { fail refused("occupation modifier has invalid type (1 definition)") }
+    let place = desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "States lacks state $state")?
+    let resistance = desk.row<record.tables.domains.politics.StateResistanceRow>(state.to_u64(), "StateResistance lacks state $state")?
+    let core = definition.kind.is_core()
+    let occupied = resistance.country
+    if core {
+        let read = value_of(resistance.map, "StateResistance.map")?
+        occupied = present(present(read, "StateResistance.map was unreadable when recorded")?.core_country, "occupation relation's occupied-country scope was not recorded")?
+    }
+    let controller = desk.links().slot(place.controller) ?? 0
+    voice.occupation_modifier(desk, definition, occupation_scopes(controller, state, desk.links().slot(occupied) ?? 0, core), controller)?
+}
+/// Whom the modifier is told of: the holder and the country whose land it is, or the state, its holder and that country.
+fn occupation_scopes(controller: u32, state: u32, occupied: u32, core: bool) -> script.triggers.EventScopes {
+    let root = script.triggers.EventScope.of(if core { .Country(controller) } else { .State(state) })
+    root.r#from = .Scope(1)
+    let second = script.triggers.EventScope.of(.Country(if core { occupied } else { controller }))
+    second.root = .Scope(0)
+    if core { return script.triggers.EventScopes.new([root, second]) }
+    second.r#from = .Scope(2)
+    let third = script.triggers.EventScope.of(.Country(occupied))
+    third.root = .Scope(0)
+    script.triggers.EventScopes.new([root, second, third])
+}

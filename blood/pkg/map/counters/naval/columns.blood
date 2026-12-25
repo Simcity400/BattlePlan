@@ -1,0 +1,71 @@
+/// Small helpers of the results of an hour: tables that may be missing, keys, lists of bytes, and lines with what they are about.
+namespace map.counters.naval
+
+/// No row and no place.
+const NOWHERE: u32 = 0xffff_ffff
+
+/// Which rows a table has, as a column that a layer names.
+fn rows_of(table: record.tables.Table) -> record.file.Column { record.file.Column { table: .Recorded(table.id()), field: .Alive } }
+
+/// A table with the rows that were read. None where it was not recorded or cannot be read: the app takes such a table for an empty one.
+fn recorded(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None }
+}
+
+/// The same, and none as well where the recorder left rows out.
+fn complete(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete { .Some(hour.whole(table)?) } else { .None }
+}
+
+fn is_whole(hour: map.hour.Hour, table: record.tables.Table) -> bool fails { map.hour.Withheld } { hour.seen(table)? is .Complete }
+
+@inline
+fn key_of(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+
+/// The key of a row that belongs to a unit or a base and to a small number.
+@inline
+fn pair_key(unit: u64, number: u32) -> record.file.Key { record.file.Key { high: unit >> 32, low: unit << 32 | number.to_u64() } }
+
+/// The number of a cell, 0 where there is none.
+@inline
+fn cell(numbers: map.hour.Numbers, row: u64) -> i64 { numbers.value(row) ?? 0 }
+
+/// Takes a list of small numbers out of its bytes.
+fn take_numbers(bytes: [u8], mut out: Vec<u32>) {
+    out.clear()
+    for at in 0..bytes.len() / 4 { out.push(std.bytes.load_u32_le(bytes, 4 * at)) }
+}
+
+/// The rows of a table that are there, in the order of their keys, which is the order that the app goes through them. `room` has the rows as
+/// they are numbered.
+fn by_key(table: map.hour.TableAt, mut rows: Vec<u32>) {
+    let count = table.there(mut rows).len()
+    rows.truncate(count)
+    let rising = true
+    for at in 1..rows.len() { if table.key(rows[at].to_u64()) < table.key(rows[at - 1].to_u64()) { rising = false } }
+    if !rising { rows.sort_by { a, b => table.key(a.to_u64()).cmp(table.key(b.to_u64())) } }
+}
+
+/// Puts what a line is about behind its reason. There are few reasons, and nearly always none.
+fn tell(mut told: Vec<(str, Vec<u64>)>, why: str, about: u64) {
+    for at in 0..told.len() { if told[at].0 == why {
+        if !told[at].1.contains(about) { told[at].1.push(about) }
+        return
+    } }
+    told.push((why.clone(), [about]))
+}
+
+/// Reasons and what they are about, both in rising order, as the app lists them.
+fn settle(mut told: Vec<(str, Vec<u64>)>) {
+    for at in 0..told.len() { told[at].1.sort_by { a, b => a.cmp(b) } }
+    told.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+/// Counts a line of the report.
+fn count_line(mut lines: Vec<(str, u64)>, why: str, more: u64) {
+    for at in 0..lines.len() { if lines[at].0 == why {
+        lines[at].1 += more
+        return
+    } }
+    lines.push((why.clone(), more))
+}

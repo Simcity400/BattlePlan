@@ -1,0 +1,382 @@
+/// What each layer reads of an hour, column by column. Written by parity/M3/reads.py from what the layers of the Rust app declare.
+namespace map.layers.run
+
+/// The column `field` of `table`; without a name only which rows are there.
+priv fn c(table: record.tables.Table, field: str) -> record.file.Column {
+    if field.is_empty() { return record.file.Column { table: .Recorded(table.id()), field: .Alive } }
+    map.hour.column(table, field)
+}
+
+priv const VIEWER: [record.file.Column; 8] = [
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+    c(.FactionMembers, "faction")
+    c(.WarRelations, "")
+    c(.Subjects, "")
+]
+
+priv const VISION: [record.file.Column; 43] = [
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+    c(.FactionMembers, "faction")
+    c(.WarRelations, "")
+    c(.RelationLinks, "links")
+    c(.Subjects, "")
+    c(.UnitIntel, "viewer")
+    c(.UnitIntel, "level")
+    c(.CountryVisibility, "unit_modifier")
+    c(.CountryIntel, "army")
+    c(.CountryIntel, "air")
+    c(.CountryIntel, "navy")
+    c(.CountryCounterInputs, "zero_war")
+    c(.CountryCounterInputs, "zero_subject")
+    c(.CountryCounterInputs, "forward_visibility")
+    c(.ReservedCountryNaming, "faction")
+    c(.ReservedCountryNaming, "reverse_visibility")
+    c(.ReservedCountryNaming, "country_intel_sample")
+    c(.Provinces, "controller")
+    c(.Provinces, "state")
+    c(.Divisions, "roster_owner")
+    c(.Divisions, "logical_owner")
+    c(.Divisions, "province")
+    c(.Divisions, "reveal_skip")
+    c(.DivisionMovement, "path")
+    c(.RadarCoverage, "provinces")
+    c(.SimulationFeatures, "dlc_mask")
+    c(.StateVisibility, "network_modifier")
+    c(.States, "owner")
+    c(.States, "controller")
+    c(.Fleets, "owner")
+    c(.TaskForces, "fleet")
+    c(.TaskForces, "province")
+    c(.TaskForces, "logical_owner")
+    c(.StationedUnits, "unit")
+    c(.LandTheatres, "owner")
+    c(.LandTheatres, "ordinal")
+    c(.LandTheatres, "volunteers_theatre")
+    c(.TheatreAreas, "provinces")
+    c(.VolunteerHosts, "host")
+]
+
+priv const RADAR: [record.file.Column; 5] = [
+    c(.CountryLinks, "canonical_slot")
+    c(.FactionMembers, "faction")
+    c(.Subjects, "")
+    c(.RadarCoverage, "state")
+    c(.RadarCoverage, "radius")
+]
+
+priv const WEATHER: [record.file.Column; 5] = [
+    c(.WeatherRegions, "light_rain")
+    c(.WeatherRegions, "heavy_rain")
+    c(.WeatherRegions, "snow")
+    c(.WeatherRegions, "blizzard")
+    c(.WeatherRegions, "sandstorm")
+]
+
+priv const SNOW: [record.file.Column; 4] = [
+    c(.WeatherProvinces, "snow")
+    c(.WeatherProvinces, "display_snow")
+    c(.WeatherProvinces, "display_mud")
+    c(.WeatherProvinces, "display")
+]
+
+priv const SOUNDS: [record.file.Column; 14] = [
+    c(.Divisions, "template")
+    c(.DivisionTemplateIcons, "model_unreadable")
+    c(.DivisionTemplateIcons, "grids")
+    c(.LexicalTokens, "literal")
+    c(.BattleSounds, "center_x")
+    c(.BattleSounds, "center_z")
+    c(.BattleSounds, "radius")
+    c(.BattleSounds, "provinces")
+    c(.BattleSounds, "object")
+    c(.LandCombats, "attacker_classes")
+    c(.LandCombats, "defender_classes")
+    c(.LandCombats, "province")
+    c(.LandCombats, "attackers")
+    c(.LandCombats, "defenders")
+]
+
+priv const STRIKES: [record.file.Column; 2] = [
+    c(.NuclearStrikes, "province")
+    c(.NuclearStrikes, "nuke_type")
+]
+
+priv const MAP_TEXT: [record.file.Column; 22] = [
+    c(.MapEvents, "epoch")
+    c(.MapEvents, "from_hour")
+    c(.MapEvents, "to_hour")
+    c(.MapEvents, "first_sequence")
+    c(.MapEvents, "next_sequence")
+    c(.MapEvents, "health")
+    c(.MapEvents, "events")
+    c(.CountryLinks, "canonical_slot")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+    c(.Countries, "canonical_slot")
+    c(.CountryVisibility, "unit_modifier")
+    c(.LexicalTokens, "literal")
+    c(.ReservedCountryNaming, "faction")
+    c(.ReservedCountryNaming, "reverse_visibility")
+    c(.FactionMembers, "faction")
+    c(.CountryCounterInputs, "zero_war")
+    c(.CountryCounterInputs, "zero_subject")
+    c(.CountryCounterInputs, "forward_visibility")
+    c(.WarRelations, "")
+    c(.RelationLinks, "links")
+    c(.Subjects, "")
+]
+
+priv const CONVOYS: [record.file.Column; 28] = [
+    c(.ResourceOrigins, "list")
+    c(.ResourceOrigins, "bad")
+    c(.ResourceOrigins, "convoys_assigned")
+    c(.ResourceOrigins, "ordinal")
+    c(.ConvoyClients, "category")
+    c(.ConvoyClients, "owner")
+    c(.ConvoyClients, "other")
+    c(.ConvoyClients, "route_class")
+    c(.ConvoyClients, "route_country")
+    c(.ConvoyClients, "route_other")
+    c(.ConvoyClients, "bad")
+    c(.ConvoyClients, "convoys_assigned")
+    c(.ConvoyClients, "owner_ordinal")
+    c(.ConvoyClients, "other_ordinal")
+    c(.TradeRoutes, "kind")
+    c(.TradeRoutes, "from")
+    c(.TradeRoutes, "to")
+    c(.TradeRoutes, "path")
+    c(.TradeRoutes, "source_state")
+    c(.TradeRoutes, "destination_state")
+    c(.RegionalConvoyEfficiency, "efficiency")
+    c(.ResourceExchanges, "resource")
+    c(.ResourceExchanges, "import_ordinal")
+    c(.ResourceExchanges, "export_ordinal")
+    c(.CountryLinks, "canonical_slot")
+    c(.CountryAppearance, "graphical_culture")
+    c(.Provinces, "state")
+    c(.Provinces, "port_sea")
+]
+
+
+priv const BUILDINGS: [record.file.Column; 25] = [
+    c(.StateBuildings, "country")
+    c(.StateBuildings, "status_flags")
+    c(.StateBuildings, "level")
+    c(.StateBuildings, "healthy_level")
+    c(.StateBuildings, "partial_health")
+    c(.ProvinceBuildings, "country")
+    c(.ProvinceBuildings, "status_flags")
+    c(.ProvinceBuildings, "level")
+    c(.ProvinceBuildings, "healthy_level")
+    c(.ProvinceBuildings, "partial_health")
+    c(.LexicalTokens, "literal")
+    c(.NavalBases, "")
+    c(.ProvinceSupply, "controller_index")
+    c(.ProvinceSupply, "flags")
+    c(.FloatingHarborDeployments, "province")
+    c(.FloatingHarborDeployments, "status")
+    c(.RaidTargetStatuses, "scope.building_type")
+    c(.RaidTargetStatuses, "scope.building_location")
+    c(.RaidTargetStatuses, "scope.building_flags")
+    c(.RaidTargetStatuses, "scope.building_country")
+    c(.RaidTargetStatuses, "detected")
+    c(.Provinces, "state")
+    c(.Provinces, "controller")
+    c(.States, "controller")
+    c(.CountryLinks, "canonical_slot")
+]
+
+priv const ENGAGEMENTS: [record.file.Column; 13] = [
+    c(.LandCombats, "attackers")
+    c(.LandCombats, "defenders")
+    c(.NavalCombats, "")
+    c(.NavalCombatDetails, "sides")
+    c(.CountryLinks, "canonical_slot")
+    c(.FactionMembers, "faction")
+    c(.WarRelations, "")
+    c(.Subjects, "")
+    c(.CountryCounterInputs, "zero_war")
+    c(.CountryCounterInputs, "zero_subject")
+    c(.CountryCounterInputs, "forward_visibility")
+    c(.ReservedCountryNaming, "faction")
+    c(.ReservedCountryNaming, "reverse_visibility")
+]
+
+priv const ENGAGEMENTS_ROWS: [record.tables.Table; 2] = [.LandCombatSides, .LocalPlayer]
+
+priv const INTEL_ICONS_ROWS: [record.tables.Table; 5] = [.Countries, .CountryLinks, .Provinces, .States, .Clock]
+
+priv const RESOURCE_ICONS: [record.file.Column; 29] = [
+    c(.CountryBuildingResources, "building")
+    c(.CountryBuildingResources, "count")
+    c(.CountryBuildingResources, "resource")
+    c(.CountryBuildingResources, "amount")
+    c(.CountryLinks, "canonical_slot")
+    c(.LexicalTokens, "literal")
+    c(.ResourceDefinitions, "token")
+    c(.ResourceDefinitions, "active")
+    c(.ResourceOrigins, "list")
+    c(.ResourceOrigins, "efficiency")
+    c(.ResourceOrigins, "route_factor")
+    c(.ResourceOrigins, "local_resources_factor")
+    c(.CountryOilFactors, "factor")
+    c(.StateBuildings, "level")
+    c(.StateBuildings, "healthy_level")
+    c(.TradeRoutes, "")
+    c(.States, "controller")
+    c(.ResourceRights, "holder")
+    c(.StateTemporaryResources, "amount")
+    c(.StateResourceInputs, "gate")
+    c(.StateResourceInputs, "global_factor")
+    c(.StateResourceInputs, "origin")
+    c(.StateResourceInputs, "infrastructure_level")
+    c(.StateResourceInputs, "infrastructure_modifier")
+    c(.StateResources, "pool")
+    c(.StateResources, "additive")
+    c(.StateResources, "factor")
+    c(.StateResources, "cost")
+    c(.StateBaseResources, "amount")
+]
+
+priv const OCCUPATION_MARKS: [record.file.Column; 8] = [
+    c(.States, "controller")
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.StateResistance, "country")
+    c(.StateResistance, "level")
+    c(.StateResistance, "speed")
+    c(.StateResistance, "compliance")
+    c(.StateResistance, "map")
+]
+
+priv const RAILS: [record.file.Column; 6] = [
+    c(.RailEdges, "level")
+    c(.ProvinceSupply, "supply_node_level")
+    c(.ProvinceSupply, "naval_base_level")
+    c(.ProvinceSupply, "capital_country_index")
+    c(.ProvinceSupply, "flags")
+    c(.NavalBases, "")
+]
+
+priv const TRAINS: [record.file.Column; 33] = [
+    c(.SupplyNodes, "province")
+    c(.SupplyNodes, "kind")
+    c(.SupplyNodes, "flag")
+    c(.SupplyNodes, "available")
+    c(.SupplyNodes, "consumed")
+    c(.SupplyNodes, "parent")
+    c(.SupplyNodes, "route_from")
+    c(.SupplyNodes, "route_to")
+    c(.SupplyNodes, "break_after")
+    c(.SupplyNodes, "path")
+    c(.TrainInventory, "node_count")
+    c(.TrainInventory, "allocations")
+    c(.TrainInventory, "controller_access")
+    c(.VariantDefinitions, "equipment_token")
+    c(.VariantDefinitions, "creator_link")
+    c(.RailEdges, "level")
+    c(.RailCooldowns, "cooldown_ticks")
+    c(.ProvinceSupply, "capital_country_index")
+    c(.ProvinceSupply, "supply_node_level")
+    c(.ProvinceSupply, "naval_base_level")
+    c(.ProvinceSupply, "flags")
+    c(.NavalBases, "")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.CountryLinks, "canonical_slot")
+    c(.CountryAppearance, "original_tag")
+    c(.CountryAppearance, "original_tag_reference")
+    c(.CountryAppearance, "graphical_culture")
+    c(.LexicalTokens, "literal")
+    c(.Provinces, "controller")
+    c(.ReservedCountryNaming, "tag")
+    c(.ReservedCountryNaming, "original_tag")
+    c(.ReservedCountryNaming, "original_tag_reference")
+]
+
+priv const NAMES: [record.file.Column; 11] = [
+    c(.Provinces, "controller")
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.CountryAppearance, "cosmetic_tag")
+    c(.CountryAppearance, "name_tag")
+    c(.CountryAppearance, "leader_ideology")
+    c(.CountryAppearance, "overlord")
+    c(.Politics, "ruling_party")
+    c(.PoliticalParties, "token")
+    c(.Autonomy, "state")
+]
+
+priv const LABELS: [record.file.Column; 16] = [
+    c(.Provinces, "state")
+    c(.Provinces, "controller")
+    c(.Provinces, "victory_points")
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.States, "owner")
+    c(.States, "controller")
+    c(.Politics, "capital")
+    c(.CountryAppearance, "original_tag")
+    c(.CountryAppearance, "original_tag_reference")
+    c(.ProvinceNames, "name")
+    c(.WarRelations, "start_hour")
+    c(.WarRelations, "end_hour")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+]
+
+/// The columns that a layer names. The layers of the counters name theirs themselves.
+fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
+    match layer {
+        .Viewer => VIEWER.to_vec()
+        .Vision => VISION.to_vec()
+        .Radar => RADAR.to_vec()
+        .Weather => WEATHER.to_vec()
+        .Snow => SNOW.to_vec()
+        .Sounds => SOUNDS.to_vec()
+        .Strikes => STRIKES.to_vec()
+        .MapText => MAP_TEXT.to_vec()
+        .Convoys => CONVOYS.to_vec()
+        .Buildings => BUILDINGS.to_vec()
+        .Engagements => ENGAGEMENTS.to_vec()
+        .ResourceIcons => RESOURCE_ICONS.to_vec()
+        .OccupationMarks => OCCUPATION_MARKS.to_vec()
+        .Relations => map.layers.counters.Relations.reads()
+        .Counters => map.layers.counters.Counters.reads()
+        .LandMarkers => map.layers.counters.LandMarkers.reads()
+        .NavalMarkers => map.counters.naval.SeaBattles.reads()
+        .BaseCounters => map.counters.naval.AirSites.reads()
+        .GunCounters => map.layers.counters.GunCounters.reads()
+        .AirMissionCounters => map.layers.counters.AirMissionCounters.reads()
+        .Rails => RAILS.to_vec()
+        .Trains => TRAINS.to_vec()
+        .Names => NAMES.to_vec()
+        .Labels => LABELS.to_vec()
+        .Countries => map.layers.counters.Countries.reads()
+        .Pins => map.layers.counters.Pins.reads()
+        .Geography => map.layers.counters.Geography.reads()
+        .NavalForces => map.counters.naval.SeaForces.reads()
+        .Installations => map.counters.naval.Installations.reads()
+        .NavalMissions => map.layers.counters.NavalMissions.reads()
+        _ => []
+    }
+}
+
+/// The tables of which a layer reads whole rows.
+fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
+    match layer {
+        .Engagements => ENGAGEMENTS_ROWS.to_vec()
+        .IntelIcons => INTEL_ICONS_ROWS.to_vec()
+        _ => []
+    }
+}

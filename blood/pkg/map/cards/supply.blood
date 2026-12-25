@@ -1,0 +1,140 @@
+/// How much supply units ask for, what reaches them, and from where: the lower part of a counter's card.
+namespace map.cards
+
+/// The supply of several units together.
+struct SupplySum { own: record.tables.base.UnitSupplyInputs, known: bool, requested: i64, received: i64, places: Vec<(i32, i64)> }
+
+fn supply_sum(members: [record.tables.base.UnitSupplyInputs]) -> SupplySum {
+    let none = record.tables.base.UnitSupplyDemand { count: 0, value: 0 }
+    let out = SupplySum {
+        own: record.tables.base.UnitSupplyInputs { asked: 0, received: 0, from_state: 0, air_drops: 0, disruption: 0, division_demand: none, airplane_demand: none, ship_demand: none, origins: .None }
+        known: true, requested: 0, received: 0, places: []
+    }
+    for member in members {
+        out.own.asked = out.own.asked.wrapping_add(member.asked)
+        out.own.received = out.own.received.wrapping_add(member.received)
+        out.own.from_state = out.own.from_state.wrapping_add(member.from_state)
+        out.own.air_drops = out.own.air_drops.wrapping_add(member.air_drops)
+        // The last one counts: the game writes it over.
+        out.own.disruption = member.disruption
+        out.own.division_demand = more_demand(out.own.division_demand, member.division_demand)
+        out.own.airplane_demand = more_demand(out.own.airplane_demand, member.airplane_demand)
+        out.own.ship_demand = more_demand(out.own.ship_demand, member.ship_demand)
+        if member.origins is .None { out.known = false }
+        if !out.known { continue }
+        if member.origins is .Some(origins) {
+            for origin in origins {
+                out.requested = out.requested.wrapping_add(origin.requested)
+                out.received = out.received.wrapping_add(origin.received)
+                if origin.received <= 0 { continue }
+                if out.places.find_index({ one => one.0 == origin.province }) is .Some(at) { out.places[at].1 = out.places[at].1.wrapping_add(origin.received) } else { out.places.push((origin.province, origin.received)) }
+            }
+        }
+    }
+    out.places.sort_by { a, b => b.1.cmp(a.1) }
+    out
+}
+priv fn more_demand(a: record.tables.base.UnitSupplyDemand, b: record.tables.base.UnitSupplyDemand) -> record.tables.base.UnitSupplyDemand { record.tables.base.UnitSupplyDemand { count: a.count.wrapping_add(b.count), value: a.value.wrapping_add(b.value) } }
+
+/// To hundredths, as the card shows supply.
+fn round_two(value: i64) -> i64 {
+    let shifted = value.wrapping_add(if value > 0 { 500 } else { -500 })
+    shifted.wrapping_sub(shifted % 1000)
+}
+fn supply_share(numerator: i64, denominator: i64) -> i64 fails { content.Refused } {
+    if denominator == 0 { return ONE }
+    if numerator.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { return NO_QUOTIENT }
+    let steps = numerator.wrapping_mul(ONE)
+    if denominator == -1 && steps == std.i64.MIN { fail refused("native supply fraction traps") }
+    steps / denominator
+}
+/// How many of the places that sent something are told, and from which amount on.
+priv const PLACES_TOLD: u64 = 6
+priv const LEAST_TOLD: i64 = 5_000
+
+priv fn Desk.consumer(desk: Desk, label: str, value: i64, blanks: str) -> str fails { content.Refused } { "$blanks${desk.say("CONSUMER_SUPPLY_TOOLTIP", [("LABEL", .Text(label.clone())), ("VAL", .Fixed5(round_two(value)))])?}\n" }
+priv fn Desk.consumer_of(desk: Desk, key: str, value: i64) -> str fails { content.Refused } { desk.consumer(desk.say(key, [])?, value, "  ")? }
+
+/// Everything of the supply of some units, below what the card has already.
+fn Desk.supply_lines(desk: Desk, members: [Result<record.tables.base.UnitSupplyInputs, str>], mut out: map.base.Tooltip) {
+    let read: Vec<record.tables.base.UnitSupplyInputs> = []
+    for member in members {
+        match member {
+            .Ok(own) => read.push(own.clone())
+            .Err(why) => {
+                miss(mut out, "supply detail", why)
+                if members[members.len() - 1] is .Ok(last) { desk.disruption_line(last.disruption, mut out) }
+                return
+            }
+        }
+    }
+    let sum = supply_sum(read)
+    desk.put(mut out, true, "supply needed", try desk.say("NEEDED_SUPPLY_WITH_VALUE", [("VAL", .Fixed5(round_two(sum.own.asked)))]))
+    let demands: [(str, record.tables.base.UnitSupplyDemand); 3] = [("SUPPLY_DIVISION_DEMAND", sum.own.division_demand), ("SUPPLY_AIRPLANE_DEMAND", sum.own.airplane_demand), ("SUPPLY_SHIP_DEMAND", sum.own.ship_demand)]
+    for (key, demand) in demands {
+        if demand.value <= 0 { continue }
+        out.body = map.base.with_newlines(out.body, 1)
+        desk.put(mut out, true, "supply demand", try desk.demand_line(key, demand))
+    }
+    out.body = map.base.with_newlines(out.body, 2)
+    desk.put(mut out, true, "supply received", try desk.received_line(sum.own))
+    if sum.own.from_state > 0 { desk.put(mut out, true, "supply state", try desk.consumer_of("FROM_STATE", sum.own.from_state)) }
+    if !sum.known { miss(mut out, "supply origins", "recorded consumer origin fragment unavailable") } else if sum.received > 0 {
+        desk.put(mut out, true, "supply nodes", try desk.consumer_of("FROM_SUPPLY_NODES", sum.received))
+        for at in 0..std.num.min(sum.places.len(), PLACES_TOLD) {
+            if sum.places[at].1 < LEAST_TOLD { break }
+            desk.put(mut out, true, "supply origin name", try desk.origin_line(sum.places[at].0, sum.places[at].1))
+        }
+        if sum.received < sum.requested { desk.put(mut out, true, "supply flow reduction", try desk.reduction_line(sum.received, sum.requested)) }
+    }
+    if sum.own.air_drops > 0 { desk.put(mut out, true, "supply air drops", try desk.consumer_of("FROM_AIR_DROPS", sum.own.air_drops)) }
+    desk.disruption_line(sum.own.disruption, mut out)
+}
+priv fn Desk.demand_line(desk: Desk, key: str, demand: record.tables.base.UnitSupplyDemand) -> str fails { content.Refused } { "  ${desk.say(key, [("AMOUNT", .Int32(demand.count)), ("VAL", .Fixed5(round_two(demand.value)))])?}" }
+priv fn Desk.received_line(desk: Desk, own: record.tables.base.UnitSupplyInputs) -> str fails { content.Refused } {
+    let value = round_two(supply_share(own.received, own.asked)?)
+    let percent = "\u{11}${if value < ONE { "R" } else { "W" }}${game.values.fixed5.fixed5_percent(value, 0, true)}\u{11}!"
+    "${desk.say("RECEIVED_SUPPLY_WITH_VALUE", [("VAL", .Fixed5(round_two(own.received))), ("RATIO", .Text(percent))])?}\n"
+}
+priv fn Desk.origin_line(desk: Desk, province: i32, value: i64) -> str fails { content.Refused } { desk.consumer(desk.supply_place(province.to_u32())?, value, "    ")? }
+priv fn Desk.reduction_line(desk: Desk, received: i64, requested: i64) -> str fails { content.Refused } {
+    let percent = game.values.fixed5.fixed5_percent(round_two(ONE.wrapping_sub(supply_share(received, requested)?)), 0, true)
+    "    ${desk.say("SUPPLY_FLOW_REDUCTION", [("PERCENT", .Text(percent))])?}\n"
+}
+priv fn Desk.disruption_line(desk: Desk, value: i64, mut out: map.base.Tooltip) { if value > 0 { desk.put(mut out, true, "supply disruption", try desk.disrupted(value)) } }
+priv fn Desk.disrupted(desk: Desk, value: i64) -> str fails { content.Refused } { "  ${desk.say("SUPPLY_FLOW_DISRUPTION", [("SUPPLY", .Fixed5(round_two(value)))])?}\n" }
+
+/// The name of a place that sends supply: its own, that of its state, or that of its region.
+fn Desk.supply_place(desk: Desk, province: u32) -> str fails { content.Refused } {
+    let found = desk.maybe<record.tables.domains.world.ProvinceRow>(province.to_u64())?
+    let .Some(place) = found else { return "" }
+    let renamed = desk.maybe<record.tables.domains.presentation.ProvinceNameRow>(province.to_u64())?
+    if renamed is .Some(row) && !row.name.is_empty() {
+        let text = desk.texts().localise(row.name) catch { why => fail refused(why.why()) }
+        if !text.is_empty() { return text }
+        return std.text.from_utf8_slice(row.name) catch { std.Malformed { .. } => fail refused("supply province $province override is not UTF-8") }
+    }
+    let state: Option<record.tables.domains.world.StateRow> = .None
+    if place.state != 0 { state = .Some(desk.row<record.tables.domains.world.StateRow>(place.state.to_u64(), "supply province $province state ${place.state} is absent")?) }
+    let owner = if state is .Some(own) { own.owner } else { 0u32 }
+    let slot = if owner == 0 { 0u32 } else { desk.slot(owner)? }
+    let tag = told(try record.derive.names.original_or_own_tag(desk.frame(), slot))?
+    let label = map.base.label_name(desk.texts(), .None, .Some(tag), province) catch { why => fail refused(why.why()) }
+    if label is .Some(name) && !name.is_empty() { return name }
+    if state is .Some(own) { return desk.state_name(own, "supply state content name absent")? }
+    let areas = ways_of(desk.given.world)?.areas
+    let .Some(area) = areas.get_cloned(province) else { return "$province" }
+    desk.say(desk.rows.area(area, "supply strategic region absent")?.name_key, [])?
+}
+/// The name of a state as the map tells it. `absent` is what is told where the files do not have the state.
+fn Desk.state_name(desk: Desk, state: record.tables.domains.world.StateRow, absent: str) -> str fails { content.Refused } {
+    map.base.state_name(desk.texts(), desk.given.scripts.recorded_language, state.id, state.custom_name, state.owner_name, { => desk.say(desk.state_key(state.id, absent)?, [])? })?
+}
+/// The key of the name that the files give a state.
+fn Desk.state_key(desk: Desk, state: u32, absent: str) -> str fails { content.Refused } {
+    let .Some(own) = desk.basis().states.get(state) else { fail refused(absent) }
+    lent(own.name_key)?.to_owned()
+}
+
+const SUPPLY_NOT_RECORDED: str = "consumer supply inputs were not recorded"
+const SUPPLY_UNREADABLE: str = "consumer supply inputs were unreadable when recorded"

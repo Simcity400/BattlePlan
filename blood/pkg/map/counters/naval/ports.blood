@@ -1,0 +1,456 @@
+/// The icons of naval bases, and the counters of the ships that lie in them (naval_windows.rs: `base_frame`, `update_base`, `fill_ports`, `draw_ports`;
+/// naval.rs: `port_counters_with`, `port_items`).
+///
+/// Which counters a port has is worked out when the hour, a choice or the height of the camera makes a difference (`lay_out`). A picture asks where the
+/// ports stand; a counter that shows the same as before is neither written nor laid out nor painted.
+namespace map.counters.naval
+
+const PORT_GRID_FULL: str = "a port item is past box_ships's slot limits, which do not add it; not drawn"
+priv const ORDER_UNRECORDED: str = "port items are not reproduced: the recorded naval occupant arrays (ProvinceUnitOrder) are not whole this hour"
+priv const BASES_CUT: str = "the naval base windows are not kept this hour: the NavalBases census is incomplete, so which provinces hold a base is unknown"
+
+/// A naval base of the hour. `glyph` is its place in the hour's list of icons, `items` are places in `PortWindows.items`.
+priv struct PortOffer {
+    province: u32
+    place: [f32; 3]
+    glyph: Option<u32>
+    /// Whether a picked fleet calls it home.
+    is_home: bool
+    /// Its forces: a place in `SeaForces.ports`.
+    port: Option<u32>
+    grouping: Option<PortGrouping>
+    items: map.gui.files.Span
+    /// Why nobody can say who lies there; empty where it is known.
+    undecided: str
+    stamp: u64
+}
+/// What the offers were made of. With the same they stand.
+@derive(Copy, Eq)
+priv struct LaidPorts { countries: u64, relations: u64, forces: u64, installations: u64, picked: u64, world: u64, is_strategic: bool, shows_ports: bool }
+
+@derive(Copy)
+priv struct PortSpots { background: map.gui.files.Spot, strategic: map.gui.files.Spot, capacity: map.gui.files.Spot, grid: Option<map.gui.files.Spot> }
+priv fn port_spot(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { NoElement } {
+    let .Some(own) = window.find(window.root(), kind, name) else { fail NoElement { why: "no control named $name" } }
+    own
+}
+priv fn PortSpots.of(window: map.gui.files.Window) -> PortSpots fails { NoElement } {
+    PortSpots {
+        background: port_spot(window, .Button, "bg_btn")?, strategic: port_spot(window, .Button, "bg_strat_btn")?, capacity: port_spot(window, .TextBox, "txt_capacity")?
+        grid: window.find(window.root(), .Grid, "box_ships")
+    }
+}
+
+/// The counters in one window. They stay with the window, whoever has it, as the game's do: what a counter leaves as it was is what the one before
+/// it has shown. `gap` says why nobody knew once what that was: a counter that is made later might be an older one in the game.
+priv struct PortSlot { tiles: Vec<NavyTile>, places: Vec<[i32; 2]>, laid_of: Option<u64>, why: str, gap: str }
+priv fn PortSlot.new() -> PortSlot { PortSlot { tiles: [], places: [], laid_of: .None, why: "", gap: "" } }
+priv fn PortSlot.doubt(mut slot: PortSlot, why: str) {
+    let gap = grids_gap(why)
+    for tile in mut slot.tiles { tile.doubt(gap) }
+    slot.gap = gap
+}
+
+struct PortWindows {
+    view_: map.gui.sprites.PoolView<u32>
+    spots: Option<Result<PortSpots, str>>
+    offers: Vec<PortOffer>
+    /// The counters of all ports in view, port by port: numbers in `flotillas`.
+    items: Vec<u32>
+    flotillas: Flotillas
+    laid: Option<LaidPorts>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// Whose the windows were in the last picture, by slot.
+    seats: Vec<Option<u32>>
+    /// Why the game may have given out its windows in another way than ours, once that is so.
+    diverged: str
+    slots: Vec<PortSlot>
+    /// Which counters the camera sees goes by the ports, and what the report counts of them.
+    refused: Vec<(str, Vec<u64>)>
+    /// The number of the counters' view in the batch.
+    number: Option<u32>
+    keys: Vec<SortKey>
+    order: Vec<u32>
+    ends: Vec<u32>
+    members: Vec<u32>
+    /// `PoolView.present` has the walk of the canvas while it lets us write.
+    walk: map.gui.files.Walk
+    are_tiles_running: bool
+}
+fn PortWindows.new() -> PortWindows {
+    PortWindows {
+        view_: map.gui.sprites.PoolView.new(), spots: .None, offers: [], items: [], flotillas: Flotillas.new(), laid: .None, owners: [], seats: [], diverged: "", slots: [], refused: [], number: .None, keys: [], order: [], ends: [], members: []
+        walk: map.gui.files.Walk.new(), are_tiles_running: false
+    }
+}
+fn PortWindows.clear(mut ports: PortWindows) {
+    ports.view_.clear()
+    ports.renew()
+    ports.offers.clear()
+    ports.items.clear()
+    ports.flotillas.clear()
+    ports.laid = .None
+    ports.owners.clear()
+    ports.refused.clear()
+    ports.are_tiles_running = false
+}
+/// Another size of the interface needs other windows.
+fn PortWindows.renew(mut ports: PortWindows) {
+    ports.spots = .None
+    ports.slots.clear()
+    ports.seats.clear()
+    ports.diverged = ""
+}
+fn PortWindows.is_running(ports: PortWindows) -> bool { ports.are_tiles_running || ports.view_.is_running() }
+
+/// Works out which naval bases have an icon and what lies in them, unless that stands. No column is read.
+priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.layers.counters.Made, still: map.counters.base.Counters, defines: map.counters.land.CounterDefines, mut canvas: Canvas) {
+    let mode = now.options.mode.shows()
+    let is_shown = mode.province_icons && map.counters.land.is_near(now.camera, defines.naval_base_cutoff)
+    let forces: Option<view SeaForces> = if now.options.overlay.ports { made.naval_forces } else { .None }
+    // Without the list of bases nobody knows which provinces have one, and so none has a window, also where nobody asks for the ships in them.
+    let is_cut = made.naval_forces is .Some(own) && !own.are_bases_whole
+    if is_shown && is_cut {
+        canvas.notes.count(.Windows, BASES_CUT, 1)
+        ports.diverged = BASES_CUT.clone()
+    }
+    if !is_shown || is_cut {
+        ports.offers.clear()
+        ports.laid = .None
+        return
+    }
+    let key = LaidPorts {
+        countries: made.versions[0], relations: made.versions[1], forces: made.versions[9], installations: made.versions[10], picked: now.picked.version, world: now.world.version(), is_strategic: mode.priorities == .StrategicNavy
+        shows_ports: now.options.overlay.ports
+    }
+    let stands = ports.laid == .Some(key)
+    if !stands {
+        ports.laid = .Some(key)
+        ports.list_bases(now, made, still, forces)
+        if forces is .Some(all) && all.unplaced_ports != 0 { ports.diverged = "${all.unplaced_ports} naval base icons with no port anchor are not requested" }
+    }
+    let .Some(all) = forces else { return }
+    // How ships are grouped goes by the height. A free camera has another one for each port.
+    let common: Option<PortGrouping> = if now.camera.is_free() { .None } else { .Some(port_grouping(defines, mode, now.camera.height)) }
+    let regroups = !stands
+    for at in 0..ports.offers.len() {
+        let grouping = common ?? port_grouping(defines, mode, now.camera.icon_distance(ports.offers[at].place))
+        if ports.offers[at].grouping != .Some(grouping) {
+            ports.offers[at].grouping = .Some(grouping)
+            regroups = true
+        }
+    }
+    if regroups { ports.group(now, made, all) }
+}
+
+/// The bases with an icon, and those that ships may lie in, by province.
+priv fn PortWindows.list_bases(mut ports: PortWindows, now: Picture, made: map.layers.counters.Made, still: map.counters.base.Counters, forces: Option<view SeaForces>) {
+    ports.offers.clear()
+    if made.installations is .Some(list) {
+        for at in 0..list.naval_bases.len() {
+            let province = list.naval_bases[at].province
+            let .Some(place) = still.port(province) else { continue }
+            ports.offers.push(PortOffer { province, place, glyph: .Some(at.to_u32()), is_home: false, port: .None, grouping: .None, items: map.gui.files.Span { from: 0, to: 0 }, undecided: "", stamp: 0 })
+        }
+    }
+    if forces is .Some(all) {
+        let had = ports.offers.len()
+        for at in 0..all.ports.len() {
+            let own: view Port = all.ports[at]
+            let held = std.slice.partition_point(ports.offers[0..had], { offer => offer.province < own.province })
+            if held < had && ports.offers[held].province == own.province { ports.offers[held].port = .Some(at.to_u32()) } else {
+                ports.offers.push(PortOffer { province: own.province, place: own.place, glyph: .None, is_home: false, port: .Some(at.to_u32()), grouping: .None, items: map.gui.files.Span { from: 0, to: 0 }, undecided: "", stamp: 0 })
+            }
+        }
+        if ports.offers.len() > had { ports.offers.sort_by { a, b => a.province.cmp(b.province) } }
+    }
+    let is_strategic = now.options.mode.shows().priorities == .StrategicNavy
+    for offer in mut ports.offers {
+        offer.is_home = made.installations is .Some(list) && list.is_home(offer.province, now.picked.fleets)
+        let stamp = stamped(stamped(FRESH, if is_strategic { 1 } else { 0 }), if offer.is_home { 1 } else { 0 })
+        if offer.glyph is .Some(at) && made.installations is .Some(list) {
+            let icon: view NavalBaseIcon = list.naval_bases[at.to_u64()]
+            stamp = stamped(stamped(stamp, icon.frame.to_u64() + 1), if icon.enabled { 1 } else { 0 })
+            if icon.capacity is .Ok(.Some(told)) { stamp = stamped(stamped(stamp, told.used.to_u32().to_u64() << 32 | told.level.to_u32().to_u64()), match told.colour { .Plain => 1, .Yellow => 2, .Red => 3 }) }
+        }
+        offer.stamp = stamp
+    }
+}
+/// Whether a base is the home of one of these fleets.
+fn Installations.is_home(list: Installations, province: u32, fleets: [u64]) -> bool {
+    if fleets.is_empty() { return false }
+    match list.homes {
+        .Ok(homes) => { for own in homes { if own.1 == province && is_among(fleets, own.0) { return true } } }
+        .Err(_) => {}
+    }
+    false
+}
+
+/// Cuts the forces of each port into counters.
+priv fn PortWindows.group(mut ports: PortWindows, now: Picture, made: map.layers.counters.Made, forces: SeaForces) {
+    ports.items.clear()
+    ports.flotillas.clear()
+    ports.refused.clear()
+    for at in 0..ports.offers.len() {
+        let from_ = ports.items.len().to_u32()
+        ports.offers[at].undecided = ""
+        ports.offers[at].items = map.gui.files.Span { from: from_, to: from_ }
+        let (.Some(number), .Some(grouping)) = (ports.offers[at].port, ports.offers[at].grouping) else { continue }
+        if grouping.is_cleared { continue }
+        let port: view Port = forces.ports[number.to_u64()]
+        if !forces.is_order_recorded {
+            ports.offers[at].undecided = ORDER_UNRECORDED.clone()
+            continue
+        }
+        match port.undecided {
+            .Some(why) => {
+                ports.offers[at].undecided = why.clone()
+                continue
+            }
+            .None => {}
+        }
+        let cut = try forces.cut_port(port.members, grouping, now.picked.units, made, mut ports.keys, mut ports.order, mut ports.ends)
+        if cut is .Err(unknown) {
+            ports.offers[at].undecided = port_undecided(unknown.why)
+            for place in port.members.from.to_u64()..port.members.to.to_u64() { tell(mut ports.refused, unknown.why, forces.in_port[place].id) }
+            continue
+        }
+        let start: u64 = 0
+        for end in ports.ends {
+            ports.members.clear()
+            for place in start..end.to_u64() { ports.members.push(ports.order[place]) }
+            ports.items.push(ports.flotillas.add_in_port(forces, ports.members, made, now.world))
+            start = end.to_u64()
+        }
+        ports.offers[at].items = map.gui.files.Span { from: from_, to: ports.items.len().to_u32() }
+    }
+}
+
+/// Everything about ports in a picture but the drawing: which windows there are, and what they show.
+fn PortWindows.show(mut ports: PortWindows, now: Picture, made: map.layers.counters.Made, still: map.counters.base.Counters, defines: map.counters.land.CounterDefines, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    ports.are_tiles_running = false
+    ports.lay_out(now, made, still, defines, mut canvas)
+    ports.tell_forces(now, made, mut canvas.notes)
+    ports.owners.clear()
+    for offer in ports.offers {
+        if !now.admits(offer.province) { continue }
+        let .Some(projected) = now.project(offer.place) else { continue }
+        ports.owners.push(map.gui.sprites.Owner { id: offer.province, screen: projected.position, dirty: true, version: .Some(offer.stamp) })
+    }
+    if ports.owners.is_empty() && (ports.view_.pools.is_empty() || ports.view_.pools[0].live.is_empty()) {
+        // Nobody wants a window and nobody has one.
+        ports.view_.drawn.clear()
+        ports.view_.is_running = false
+        ports.seats.clear()
+        return
+    }
+    let is_strategic = now.options.mode.shows().priorities == .StrategicNavy
+    let (lit, plain) = (defines.naval_base_lit_scale, defines.naval_base_scale)
+    let given = now.given()
+    let walk = std.mem.replace(mut ports.walk, map.gui.files.Walk.new())
+    let spots = std.mem.replace(mut ports.spots, .None)
+    let offers: [PortOffer] = ports.offers
+    let plan = map.gui.sprites.Plan { name: map.gui.files.NAVAL_BASE_WINDOW, kind: .Base, alignment: CENTRED }
+    ports.view_.present(now.presenting(made), plan, ports.owners, { province, _, mut instance, window =>
+        if spots is .None { spots = .Some(match (try PortSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
+        let .Some(found) = spots else { return .None }
+        let parts: PortSpots = match found { .Ok(all) => all, .Err(why) => return .Some(why.clone()) }
+        let at = std.slice.partition_point(offers, { offer => offer.province < province })
+        if at == offers.len() || offers[at].province != province { return .None }
+        if offers[at].glyph is .Some(place) && made.installations is .Some(list) {
+            list.naval_bases[place.to_u64()].put(mut instance, window, parts, offers[at].is_home, if offers[at].is_home { lit } else { plain }, is_strategic, given, mut walk)
+        } else { for spot in [parts.background, parts.strategic, parts.capacity] { instance.hide(window, spot) } }
+        .None
+    }, mut canvas.walk, mut canvas.notes.held[tally_at(.MapIcons)])
+    ports.walk = walk
+    ports.spots = spots
+    ports.note_new()
+}
+/// A base that gets its window after the game may have given out its own in another way finds counters in it of which nobody knows what they show.
+priv fn PortWindows.note_new(mut ports: PortWindows) {
+    if !ports.diverged.is_empty() && !ports.view_.pools.is_empty() {
+        for (slot, province) in ports.view_.pools[0].live {
+            if has_seat(ports.seats, slot, province) { continue }
+            while ports.slots.len() <= slot.at.to_u64() { ports.slots.push(PortSlot.new()) }
+            ports.slots[slot.at.to_u64()].doubt("$SLOT_DOUBT${ports.diverged}")
+        }
+    }
+    if ports.view_.retry() is .Some(_) { ports.diverged = GROWTH_FRAME.clone() }
+    note_seats(ports.view_, mut ports.seats)
+}
+
+/// Writes the icon of a base into its window.
+priv fn NavalBaseIcon.put(icon: NavalBaseIcon, mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: PortSpots, is_home: bool, scale: f32, is_strategic: bool, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) {
+    let frame = if is_home { 11 } else { icon.frame.to_i32().wrapping_add(1) }
+    for (spot, shown) in [(spots.background, !is_strategic), (spots.strategic, is_strategic)] {
+        instance.set_frame(window, spot, frame)
+        instance.control(window, spot, { mut control =>
+            control.enabled = .Some(icon.enabled)
+            control.scale = .Some(scale)
+        })
+        if shown { instance.show(window, spot) } else { instance.hide(window, spot) }
+    }
+    if is_strategic && icon.capacity is .Ok(.Some(told)) {
+        let text = "${told.used}/${told.level}"
+        instance.set_text(given, window, spots.capacity, match told.colour { .Plain => text, .Yellow => coloured(text, "Y"), .Red => coloured(text, "R") }, mut walk)
+        instance.show(window, spots.capacity)
+    } else { instance.hide(window, spots.capacity) }
+}
+
+/// What the report tells of ports, whether the camera sees them or not.
+priv fn PortWindows.tell_forces(ports: PortWindows, now: Picture, made: map.layers.counters.Made, mut notes: SeaNotes) {
+    if ports.offers.is_empty() { return }
+    if !now.picked.fleets.is_empty() && made.installations is .Some(list) {
+        match list.homes {
+            .Err(why) => notes.count(.MapIcons, "selected fleet home bases: $why", 1)
+            .Ok(_) => {}
+        }
+    }
+    if !now.options.overlay.ports { return }
+    let .Some(forces) = made.naval_forces else { return }
+    notes.counts.unplaced += forces.unplaced_ports
+    let is_cleared = true
+    for offer in ports.offers { if offer.grouping is .Some(grouping) && !grouping.is_cleared { is_cleared = false } }
+    if is_cleared || !forces.is_order_recorded { return }
+    take_told(mut notes.refused, forces.port_refused)
+    take_told(mut notes.refused, ports.refused)
+    for number in ports.items {
+        let own = ports.flotillas.at(number)
+        if own.hidden { notes.counts.hidden_plates += 1 }
+        if own.flag_owner is .None { notes.count(.PortFlags, "", 1) }
+    }
+}
+
+/// Paints the bases, and on each of them the counters in its grid.
+fn PortWindows.draw(mut ports: PortWindows, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    for at in 0..ports.view_.drawn.len() {
+        let own = ports.view_.drawn[at]
+        ports.draw_base(own, ask, mut navy, mut wings, tick, mut batch, mut canvas)
+    }
+    batch.at_anchor(.None)
+}
+priv fn PortWindows.draw_base(mut ports: PortWindows, own: map.gui.sprites.Drawn<u32>, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let place = std.slice.partition_point(ports.offers, { offer => offer.province < own.owner })
+    if place == ports.offers.len() || ports.offers[place].province != own.owner { return }
+    let .Some(.Ok(spots)) = ports.spots else { return }
+    let priority = ask.defines.priority(now.table(), .NavalBase)
+    batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: ports.offers[place].place, cutoff: ask.defines.naval_base_cutoff, family: .Bases }))
+    if ports.offers[place].glyph is .Some(at) && now.options.mode.shows().priorities == .StrategicNavy && ask.made.installations is .Some(list) {
+        match list.naval_bases[at.to_u64()].capacity {
+            .Err(why) => canvas.notes.count(.MapIcons, "${map.gui.files.NAVAL_BASE_WINDOW}: $why", 1)
+            .Ok(_) => {}
+        }
+    }
+    let key = map.gui.sprites.layer(priority, canvas.order.bases, 0)
+    batch.at_layer(key)
+    // The switch for the icons of bases leaves the ships in port.
+    if now.options.overlay.bases {
+        let painted = try ports.view_.paint(own, now.art.art, mut batch)
+        match painted {
+            .Ok(_) => {
+                canvas.order.bases += 1
+                canvas.notes.counts.naval_bases += 1
+                if now.wants_hits { ports.put_base_hits(own, spots, key, now, mut canvas) }
+            }
+            .Err(lacking) => map.gui.sprites.count_lacking(mut canvas.notes.held[tally_at(.MapIcons)], map.gui.files.NAVAL_BASE_WINDOW, now.world.basis().interface, lacking)
+        }
+    } else { canvas.order.bases += 1 }
+    ports.draw_items(own, place, spots, priority, ask, mut navy, mut wings, tick, mut batch, mut canvas)
+}
+priv fn PortWindows.put_base_hits(ports: PortWindows, own: map.gui.sprites.Drawn<u32>, spots: PortSpots, key: u64, now: Picture, mut canvas: Canvas) {
+    let (.Some(window), .Some(instance)) = (ports.view_.window(), ports.view_.instance(own.slot)) else { return }
+    let .Some(layout) = instance.layout() else { return }
+    for spot in [spots.background, spots.strategic] {
+        let found = map.gui.sprites.hit_rectangle(window, spot, layout, own.origin, now.art, .Drawn, mut canvas.notes.held[tally_at(.MapIcons)])
+        if found is .Some(hit) { canvas.hits.sites.push(SiteHit { place: map.gui.sprites.Blocker { rect: hit.rect, layer: key }, family: .Bases, target: .NavalBase(own.owner) }) }
+    }
+}
+
+/// The counters in the grid of one base.
+priv fn PortWindows.draw_items(mut ports: PortWindows, own: map.gui.sprites.Drawn<u32>, place: u64, spots: PortSpots, priority: i8, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let slot = own.slot.at.to_u64()
+    while ports.slots.len() <= slot { ports.slots.push(PortSlot.new()) }
+    if !ports.offers[place].undecided.is_empty() {
+        // What stood in the window before is not what lies there now.
+        ports.slots[slot].doubt(ports.offers[place].undecided)
+        canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: ${ports.slots[slot].gap}", ports.slots[slot].places.len())
+        return
+    }
+    let items = ports.offers[place].items
+    if items.len() == 0 {
+        ports.slots[slot].places.clear()
+        ports.slots[slot].laid_of = .None
+        return
+    }
+    if !navy.prepare(now, mut canvas.walk) {
+        canvas.notes.count(.Counters, "port items are not placed: ${navy.failed ?? ""}", 1)
+        return
+    }
+    let holder: Option<map.gui.files.Holder> = .None
+    if ports.view_.instance(own.slot) is .Some(instance) && instance.layout() is .Some(layout) && spots.grid is .Some(grid) && holder_of(layout, grid) is .Some(at) { holder = .Some(layout.holders[at]) }
+    ports.place_items(slot, own, items.len(), spots, holder, navy)
+    if !ports.slots[slot].why.is_empty() {
+        canvas.notes.count(.Counters, "port items are not placed: ${ports.slots[slot].why}", 1)
+        return
+    }
+    let .Some(room) = holder else { return }
+    let ours = if ask.made.naval_forces is .Some(forces) { forces.ours } else { map.reads.NO_SLOT }
+    let is_air = now.options.mode.shows().priorities == .StrategicAir
+    let shown = ports.slots[slot].places.len()
+    if shown < items.len() { canvas.notes.count(.Counters, PORT_GRID_FULL, items.len() - shown) }
+    let number = ports.number ?? batch.new_view()
+    ports.number = .Some(number)
+    while ports.slots[slot].tiles.len() < shown {
+        let tile = navy.tile(true)
+        if !ports.slots[slot].gap.is_empty() { tile.doubt(ports.slots[slot].gap) }
+        ports.slots[slot].tiles.push(tile)
+    }
+    for at in 0..shown {
+        let flotilla = ports.flotillas.at(ports.items[items.from.to_u64() + at])
+        let key = map.gui.sprites.WindowKey { view_: number, id: own.slot.at.to_u64() << 32 | at }
+        let lies = TilePlace { holder: room, place: ports.slots[slot].places[at], origin: own.origin, around: own.version }
+        if draw_port_item(mut ports.slots[slot].tiles[at], flotilla, lies, key, priority, ask, flotilla.wing_offer(is_air, ours), ours, mut navy, mut wings, tick, mut batch, mut canvas) { ports.are_tiles_running = true }
+    }
+}
+
+/// Finds the places of the counters in the grid, unless they are known.
+priv fn PortWindows.place_items(mut ports: PortWindows, slot: u64, own: map.gui.sprites.Drawn<u32>, count: u64, spots: PortSpots, holder: Option<map.gui.files.Holder>, navy: NavyKit) {
+    let stamp = stamped(stamped(FRESH, own.version), count)
+    if ports.slots[slot].laid_of == .Some(stamp) { return }
+    ports.slots[slot].laid_of = .Some(stamp)
+    ports.slots[slot].why = ""
+    ports.slots[slot].places.clear()
+    let .Some(grid) = spots.grid else {
+        ports.slots[slot].why = "${map.gui.files.NAVAL_BASE_WINDOW} declares no box_ships grid"
+        return
+    }
+    let (.Some(room), .Some(window)) = (holder, ports.view_.window()) else { return }
+    let laid = try tiles_in_grid(window, grid, room, count, navy.at, navy.size, mut ports.slots[slot].places)
+    if laid is .Err(missing) { ports.slots[slot].why = missing.why.clone() }
+}
+
+/// One counter in port. Answers whether something in it moves by itself.
+priv fn draw_port_item(mut tile: NavyTile, own: Flotilla, lies: TilePlace, key: map.gui.sprites.WindowKey, priority: i8, ask: NavyAsk, offer: WingOffer, ours: u32, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    navy.write_held(mut tile, own, lies.holder.opacity, ask, mut canvas.walk)
+    navy.put_wings(mut wings, mut tile, own, offer, ask, mut canvas.walk)
+    let runs = navy.settle_whole(mut wings, mut tile, ask, tick, mut canvas.walk)
+    if !tile.tell(mut canvas.notes) { return runs }
+    tile.tell_wings("Port", mut canvas.notes)
+    let layer = map.gui.sprites.layer(priority, canvas.order.bases, 0)
+    tile.hold(.None, lies)
+    if now.options.overlay.ports && now.shows_owner(own.owner) {
+        batch.at_layer(layer)
+        if !tile.paint(key, lies.origin, now, mut batch, mut canvas.notes) { return runs }
+    }
+    canvas.order.bases += 1
+    canvas.notes.counts.plates += 1
+    if !now.wants_hits { return runs }
+    navy.put_wing_hits(mut wings, tile, own, lies, layer, .Bases, ask, mut canvas)
+    let size: [i32; 2] = if tile.instance.layout() is .Some(layout) { layout.size } else { [0, 0] }
+    let hit = TileHit { rect: held_bounds(lies.holder, lies.place, size, lies.origin), plate: .None, layer, family: .Bases, is_ours: own.owner == ours }
+    navy.put_hits(tile, own, hit, lies.origin, now, mut canvas)
+    runs
+}

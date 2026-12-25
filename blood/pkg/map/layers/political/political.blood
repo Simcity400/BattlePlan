@@ -1,0 +1,148 @@
+/// The plain political map: the colours of countries, the seas that somebody rules, and the borders on land
+/// (crates/viewer-layers-political/src/political.rs).
+namespace map.layers.political
+
+/// The political map of an hour. Whoever draws it hands `painting` to `map.modes.FillsView.prepare` and `classes` to
+/// `map.lines.LinesView.take`. Both compare it with what the card holds, so nothing here tells what is new since the hour before.
+///
+///     if layers.slot(.Political) is .Some(slot) && slot.fault is .None {
+///         let map_ = slot.out.political[0].view_of()
+///         let anew = colours.prepare(fills, map_.painting, .None, card, mut writes)?
+///         let changed = lines.take(of, map.lines.LinesHour { classes: .Some(map_.classes), outlines, strips })
+///     }
+pub struct Political {
+    /// Who holds what. At an hour that is refused nobody holds or owns anything.
+    pub territory: map.modes.Territory
+    /// The colours. The seas come from the layer Naval and are painted at a refused hour too.
+    pub painting: map.modes.Painting
+    /// How each border on land is drawn. It follows the owner, not the holder that the colours follow.
+    pub classes: map.lines.BorderClasses
+    /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
+    pub zoned: Vec<u32>
+    /// Why the hour has no countries, in the app's words: rows that contradict each other, or a table without which there is no map. The
+    /// report tells it (`Layers.report`). The app keeps it to itself (Rust: `Political::refused`).
+    pub refused: Option<str>
+}
+
+pub fn Political.nothing() -> Political {
+    Political { territory: map.modes.Territory.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], refused: .None }
+}
+
+/// The tables that the map itself is made of. Any other that is missing costs a colour or a zone.
+priv const CORE: [record.tables.Table; 3] = [.Provinces, .Countries, .CountryLinks]
+
+priv const DEMILITARIZED: map.hour.NumberColumn = map.hour.number(.StateFlags, "demilitarized")
+
+/// How the runner begins what it refuses in the name of this layer. That is a mistake of ours, never something that an hour is like.
+priv const OWN_MISTAKE: str = "The political layer is refused: "
+
+/// The columns of `read_zoned`.
+fn want_zoned(mut wanted: map.hour.Wanted) {
+    wanted.number(DEMILITARIZED)
+    wanted.table(.States)
+}
+
+/// The demilitarised states that exist, rising, or none when one of the two tables is not whole (Rust: `Political::read_zone`,
+/// `demilitarized::recorded_states`).
+fn read_zoned(hour: map.hour.Hour, mut zoned: Vec<u32>) fails { map.hour.Withheld } {
+    zoned.clear()
+    if hour.seen(.StateFlags)? != .Complete || hour.seen(.States)? != .Complete { return }
+    let flags = hour.whole(.StateFlags)?
+    let states = hour.whole(.States)?
+    let marks = flags.numbers(DEMILITARIZED)?
+    let .Some(rows) = flags.rows() else { return }
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if (marks.value(row) ?? 0) == 0 || !flags.holds(row) { continue }
+        let key = flags.key(row)
+        if states.find(key) is .Some(_) { zoned.push(key.low.to_u32()) }
+    }
+}
+
+/// Adds the columns that `build` reads, for `Layer.reads`.
+fn Political.wants(mut wanted: map.hour.Wanted) {
+    let mode: map.modes.MapMode = .Stock(.Default)
+    map.modes.Territory.wants(mut wanted)
+    mode.wants(mut wanted)
+    want_zoned(mut wanted)
+}
+
+/// Works the hour out from the start. It fails only for a part of the still map that is missing and for a column that nobody named; what
+/// the rows themselves refuse stands in `refused`.
+///
+/// A frame: one look at each of 13,413 provinces in three columns, one at each of some 27,000 strips of borders, and the few hundred
+/// countries. No memory once the lists have their size. The runner asks for it only when a named column changed, a subject's time ended, or
+/// Naval or Viewer were built anew. Limit 0.3 ms of one thread, of which M6 plans 0.13 for territory and painting.
+pub fn Political.build(mut out: Political, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let borders = given.world.borders()?
+    out.refused = .None
+    let read = try out.read(given)
+    if read is .Err(refusal) {
+        if refusal.why.starts_with(OWN_MISTAKE) { fail map.hour.Withheld { why: refusal.why.clone() } }
+        out.refused = .Some(refusal.why.clone())
+        let nobody = map.reads.Viewer.nothing()
+        out.take_countries_away(given.world.basis().provinces)
+        out.paint(given, nobody)?
+    } else {
+        out.paint(given, given.viewer()?)?
+    }
+    borders.classify(map.lines.BorderAreas { owners: out.territory.owners, states: out.territory.states, zoned: out.zoned }, mut out.classes)
+}
+
+/// Who holds what, or why nobody can say it.
+priv fn Political.read(mut out: Political, given: map.layers.run.LayerGiven) fails { map.hour.Withheld } {
+    out.zoned.clear()
+    out.territory.warnings.clear()
+    for table in CORE {
+        // Also one with rows that the recorder left out: the map would be wrong there and nobody could see it.
+        let there = try given.hour.whole(table)
+        if there is .Err(refusal) { fail map.hour.Withheld { why: "${refusal.why}; the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn" } }
+    }
+    read_zoned(given.hour, mut out.zoned)?
+    let viewer = try given.viewer()
+    let .Ok(held) = viewer else { fail map.hour.Withheld { why: "nobody can say as whom the map is seen, so its countries cannot be told apart" } }
+    out.territory.read(given.hour, held, given.world.basis().provinces)?
+}
+
+priv fn Political.paint(mut out: Political, given: map.layers.run.LayerGiven, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let mode: map.modes.MapMode = .Stock(.Default)
+    let made = map.modes.PaintGiven { hour: given.hour, viewer, territory: out.territory, dominance: given.naval()?.dominance, modes: given.world.fills()?.modes }
+    out.painting.build(mode, made)?
+}
+
+/// The land of an hour that is refused: nobody holds a province, and no country has a colour. What was told of the hour stays.
+fn Political.take_countries_away(mut out: Political, land: content.map.MapData) {
+    let count: u64 = 0
+    land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
+    empty(mut out.territory.holders, count)
+    empty(mut out.territory.owners, count)
+    empty(mut out.territory.states, count)
+    out.territory.colors.clear()
+}
+
+/// As many zeros as there are provinces, in the room that is there.
+fn empty(mut list: Vec<u32>, count: u64) {
+    list.clear()
+    list.reserve(count)
+    while list.len() < count { list.push(0) }
+}
+
+/// What the app tells of the colours of the ground (crates/viewer-layers-political/src/political_lines.rs): colours and holders that are
+/// missing, then the seas that are withheld, then the map mode, or `map mode fill: ` with the reason why there is none. For the report of the
+/// map (M23) and the dump (H1), not for a frame: it makes texts.
+pub fn political_lines(layers: map.layers.run.Layers) -> Vec<str> {
+    let lines: Vec<str> = []
+    // The app does not draw the layer Political in a scripted mode, and tells nothing without it.
+    if layers.options is .Some(options) && options.mode is .Scripted(_) { return lines }
+    if layers.slot(.Political) is .Some(slot) && layers.is_drawn(.Political) { lines.append_cloned(slot.out.political[0].painting.warnings) }
+    if layers.slot(.ModeFills) is .Some(slot) {
+        if slot.fault is .Some(refusal) {
+            lines.push("map mode fill: ${refusal.why}")
+        } else if layers.is_drawn(.ModeFills) {
+            lines.append_cloned(slot.out.mode_fills[0].painting.warnings)
+        } else if layers.options is .Some(options) {
+            lines.push("map mode fill: loading, no picture of map mode ${options.mode.token()} at the head yet")
+        }
+    }
+    lines
+}

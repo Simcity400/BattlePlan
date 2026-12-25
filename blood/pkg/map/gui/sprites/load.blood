@@ -1,0 +1,727 @@
+/// Reads sprites, fonts and pictures of the interface that windows name. Where a visual mod's sprite or font is broken, the recording's own
+/// takes its place, and that is noted. A picture that fails is named and leaves its place empty; it never ends anything else.
+namespace map.gui.sprites
+
+/// What windows name.
+pub struct Wanted {
+    pub sprites: std.BTreeSet<Vec<u8>>
+    pub fonts: std.BTreeSet<Vec<u8>>
+    /// Pictures that a window names by their files.
+    pub textures: std.BTreeSet<Vec<u8>>
+}
+pub fn Wanted.nothing() -> Wanted { Wanted { sprites: std.BTreeSet.new(), fonts: std.BTreeSet.new(), textures: std.BTreeSet.new() } }
+
+/// What art is read from. `layers` show the visual mods, `registry` is theirs, and `recorded` is that of the recording's own files where a
+/// mod lies over them.
+@derive(Copy)
+pub struct ArtGiven {
+    pub layers: content.layers.Layers
+    pub registry: view content.gui.native.resources.Registry
+    pub recorded: Option<view content.gui.native.resources.Registry>
+    pub decode: content.image.Decode
+    /// The recorded game's language, without `l_`.
+    pub language: view str
+    pub map_size: [u32; 2]
+    pub shaders: view shade.Store
+}
+
+/// With which files a picture is looked for.
+@derive(Copy, Eq)
+priv enum From {
+    /// As shown, and where that breaks as recorded: when nobody can put the recording's own sprite in place.
+    Retried
+    Shown
+    Recorded
+}
+priv fn From.at(from: From) -> u8 { match from { .Retried => 0, .Shown => 1, .Recorded => 2 } }
+
+/// What was read, for `Art.take` between two pictures.
+pub struct Delivery {
+    first: bool
+    shown: Vec<(u32, Shown)> = []
+    extra_names: Vec<Vec<u8>> = []
+    fonts: Vec<(Vec<u8>, map.gui.files.Font, FontFiles)> = []
+    files: Vec<(Vec<u8>, map.gui.files.TextureFile)> = []
+    read: Map<(u8, Vec<u8>), Loaded>
+    missing_fonts: Vec<(str, str)> = []
+    uncovered: std.BTreeSet<Vec<u8>>
+    ways: Ways = Ways {}
+    /// Its pictures until they are on the card. The first has the number `ARRIVING_PICTURES` in all that is read here, and so on.
+    images: Vec<content.image.Texture> = []
+    pictures: NewPictures = NewPictures {}
+    warnings: Vec<str> = []
+    /// Fonts and picture files that could not be read for now.
+    again: std.BTreeSet<Vec<u8>>
+    /// Sprites that somebody looked for and no file gives, by their numbers.
+    nowhere: Vec<u32> = []
+}
+
+/// Whether something is shown otherwise with it. What was looked for in vain, or still cannot be read, changes nothing.
+priv fn Delivery.is_news(own: Delivery) -> bool { !(own.shown.is_empty() && own.fonts.is_empty() && own.files.is_empty() && own.ways.files.is_empty() && own.images.is_empty() && own.pictures.places.is_empty()) }
+
+/// From where, for whom.
+@derive(Copy)
+priv struct Reader {
+    layers: content.layers.Layers
+    registry: view content.gui.native.resources.Registry
+    recorded: Option<view content.gui.native.resources.Registry>
+    decode: content.image.Decode
+    language: view str
+    known: view Art
+    /// The recording's own files, with visual mods.
+    own: Option<content.layers.Layers>
+}
+
+/// What was read so far.
+priv struct Work {
+    out: Delivery
+    /// Pictures that were read, in the order of their numbers from `ARRIVING_PICTURES` on.
+    images: Vec<content.image.Texture>
+    /// Read side by side before they are asked for one by one.
+    ahead: Map<(u8, Vec<u8>), Found>
+    fonts_ahead: Map<(u8, Vec<u8>), FontRead>
+    /// The pictures of the sprite or font that is being read.
+    touched: Vec<(u8, Vec<u8>)>
+}
+
+priv struct Found { texture: Result<Result<content.layers.textures.Texture, content.layers.textures.NoTexture>, content.Failure> }
+
+/// The files of a font, as far as they are there.
+priv struct FontRead { files: Vec<(Vec<u8>, Option<Vec<u8>>)>, unreadable: Vec<str>, glyphs: content.gui.native.fonts.GlyphSet }
+
+/// A picture or a font that is read ahead.
+priv struct Job { from: From, name: Vec<u8>, font: Option<content.gui.native.fonts.Font> }
+/// A picture, or a font with its pages.
+priv struct Fetched { pictures: Vec<(Vec<u8>, Found)>, font: Option<FontRead> }
+
+/// Where a count begins by which somebody else knows what he has seen. The art of the next recording, or the view of a map that is opened again,
+/// must not reach the numbers of the one before; no count rises as fast as this clock.
+fn first_version() -> u64 { std.perf.now_ns() }
+
+/// An empty art with the names of all sprites that the files declare.
+pub fn Art.begin(given: ArtGiven) -> Art {
+    let out = Art.empty()
+    out.version = first_version()
+    given.registry.names().for_each { name => out.names.push(name.clone()) }
+    out.declared = out.names.len()
+    out.grow()
+    out.text_colors = given.registry.text_colors.clone()
+    out
+}
+
+/// Puts what every picture needs on the card.
+pub fn Art.light(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { art.pictures = CardPictures.begin(card, mut uploads)? }
+
+fn Art.grow(mut art: Art) {
+    while art.places.len() < art.names.len() { art.places.push(ABSENT) }
+    while art.asked.len() * 32 < art.names.len() { art.asked.push(std.sync.Atomic.new(0u32)) }
+}
+
+/// Reads what is not there yet. `first` says that nothing is drawn yet, so that pictures get the numbers in front. Only one is read at a time.
+pub fn Art.read(art: Art, given: ArtGiven, wanted: Wanted, first: bool) -> Delivery needs { map.world.Loading } fails { content.Failure } {
+    let sprites: Vec<Vec<u8>> = []
+    wanted.sprites.for_each { name => if art.lacks(name) { sprites.push(name.clone()) } }
+    let fallback = std.bytes.of_str(map.gui.files.FALLBACK_SPRITE)
+    if art.lacks(fallback) && !wanted.sprites.contains(fallback) { sprites.push(fallback) }
+    let fonts: Vec<Vec<u8>> = []
+    wanted.fonts.for_each { name => if art.find_font(name) is .None || art.retried.contains(name) { fonts.push(name.clone()) } }
+    let files: Vec<Vec<u8>> = []
+    wanted.textures.for_each { path => if art.texture_file(path) is .None || art.retried.contains(path) { files.push(path.clone()) } }
+    let reader = Reader { layers: given.layers, registry: given.registry, recorded: given.recorded, decode: given.decode, language: given.language, known: art, own: given.layers.without_overlays() }
+    let work = Work.new(first)
+    work.look_ahead(reader, given, sprites, fonts, wanted.textures)?
+    for name in sprites { work.sprite(reader, name)? }
+    for name in fonts { work.font(reader, name)? }
+    for path in files {
+        let own = work.texture(reader, .Retried, given.layers, path)?
+        if own.again { let _ = work.out.again.insert(path.clone()) }
+        if own.again && art.retried.contains(path) { continue }
+        work.out.files.push((path.clone(), file_of(own)))
+    }
+    let Work { out, images, .. } = move work
+    out.images = images
+    out
+}
+priv fn Work.new(first: bool) -> Work { Work { out: Delivery { first, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }, images: [], ahead: Map.new(), fonts_ahead: Map.new(), touched: [] } }
+
+/// Puts the pictures that were read on the card.
+pub fn Delivery.light(mut own: Delivery, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    own.pictures = NewPictures.put(card, mut uploads, own.images)?
+    own.images = []
+}
+
+/// Whether a sprite is declared and not here.
+fn Art.lacks(art: Art, name: [u8]) -> bool {
+    let .Some(own) = art.find(name) else { return true }
+    let place = art.places[own.at.to_u64()]
+    if place == UNGIVEN { false } else if place == ABSENT { true } else { art.here[place.to_u64()].again }
+}
+
+fn file_of(own: Loaded) -> map.gui.files.TextureFile {
+    if own.refused is .Some(refused) { return .Refused(refused.0, refused.1.clone()) }
+    if own.missing is .Some(why) { return .Failed(why.clone()) }
+    .Loaded(map.gui.files.Texture { picture: own.picture, uv: [0.0, 0.0, 1.0, 1.0], size: [own.size[0].to_i32(), own.size[1].to_i32()] })
+}
+
+/// Whether something could only not be read for now.
+fn Art.has_unread(art: Art) -> bool { !art.retried.is_empty() || std.slice.any(art.here, { own => own.again }) }
+/// Adds what could not be read the last time, for a try with the next pictures.
+fn Art.want_again(art: Art, mut wanted: Wanted) {
+    for at in 0..art.places.len() { if art.places[at] < UNGIVEN && art.here[art.places[at].to_u64()].again { let _ = wanted.sprites.insert(art.names[at].clone()) } }
+    for own in art.font_names { if art.retried.contains(own.0) { let _ = wanted.fonts.insert(own.0.clone()) } }
+    for own in art.files { if art.retried.contains(own.0) { let _ = wanted.textures.insert(own.0.clone()) } }
+}
+
+/// With the numbers that its pictures have on the card.
+priv fn Shown.arrived(move own: Shown, begin: u32) -> Shown {
+    for one in mut own.animations {
+        one.mask = numbered(one.mask, begin)
+        one.picture = numbered(one.picture, begin)
+    }
+    own.sheet = own.sheet.arrived(begin)
+    own.second = if own.second is .Some(sheet) { .Some(sheet.arrived(begin)) } else { .None }
+    own.masking = if own.masking is .Some(sheet) { .Some(sheet.arrived(begin)) } else { .None }
+    own
+}
+priv fn Sheet.arrived(sheet: Sheet, begin: u32) -> Sheet { Sheet { picture: numbered(sheet.picture, begin), ..sheet } }
+priv fn arrived_font(move font: map.gui.files.Font, begin: u32) -> map.gui.files.Font {
+    for page in mut font.pages { page.picture = numbered(page.picture, begin) }
+    font
+}
+priv fn arrived_file(file: map.gui.files.TextureFile, begin: u32) -> map.gui.files.TextureFile { if file is .Loaded(own) { .Loaded(map.gui.files.Texture { picture: numbered(own.picture, begin), ..own }) } else { file.clone() } }
+
+/// Puts what was read among what is shown. The uploads that came with it have to be sent before the next picture is drawn. What else came onto
+/// the card since it was read, or left it, changes nothing.
+pub fn Art.take(mut art: Art, move own: Delivery) {
+    let news = own.is_news()
+    let Delivery { first, shown, extra_names, fonts, files, read, missing_fonts, uncovered, ways, images, pictures, warnings, again, nowhere } = move own
+    let begin = art.pictures.next(!first)
+    for name in move extra_names { art.names.push(name) }
+    art.grow()
+    for (at, sprite) in move shown {
+        art.places[at.to_u64()] = art.here.len().to_u32()
+        art.here.push(sprite.arrived(begin))
+    }
+    for at in nowhere { art.places[at.to_u64()] = UNGIVEN }
+    for (name, read_font, files) in move fonts {
+        let font = arrived_font(read_font, begin)
+        let _ = art.retried.remove(name)
+        if art.find_font(name) is .Some(own) {
+            art.fonts[own.at.to_u64()] = font
+            art.font_files[own.at.to_u64()] = files
+            continue
+        }
+        art.font_names.push((name, art.fonts.len().to_u32()))
+        art.fonts.push(font)
+        art.font_files.push(files)
+    }
+    for (path, read_file) in move files {
+        let file = arrived_file(read_file, begin)
+        let _ = art.retried.remove(path)
+        if std.slice.find_index(art.files, { own => own.0 == path }) is .Some(at) { art.files[at] = (path, file) } else { art.files.push((path, file)) }
+    }
+    again.for_each { name => let _ = art.retried.insert(name.clone()) }
+    for (key, loaded) in move read.into_entries() { art.read.insert(key, Loaded { picture: numbered(loaded.picture, begin), ..loaded }) }
+    for line in missing_fonts { art.missing_fonts.push(line.clone()) }
+    uncovered.for_each { path => let _ = art.uncovered.insert(path.clone()) }
+    art.ways.take(move ways)
+    art.pictures.take(move pictures, !first)
+    // Without a card there are no pictures, only their numbers.
+    for _ in images { if first { art.pictures.first.push(.None) } else { art.pictures.push_later(.None) } }
+    for line in warnings { art.warnings.push(line.clone()) }
+    if news { art.version += 1 }
+}
+
+/// The pictures of a sprite, as far as its facts name them.
+priv fn pictures_of(facts: content.gui.native.sprites.SpriteFacts) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    match facts.kind {
+        .Plain(own) => {
+            out.push(own.view().texture.clone())
+            out.push(own.view().masking_texture.clone())
+        }
+        .FrameAnimated { plain, .. } => {
+            out.push(plain.view().texture.clone())
+            out.push(plain.view().masking_texture.clone())
+        }
+        .Tile { plain, .. } => {
+            out.push(plain.view().texture.clone())
+            out.push(plain.view().masking_texture.clone())
+        }
+        .MaskedShield { plain, shield } => {
+            out.push(shield.view().texture1.clone())
+            out.push(shield.view().texture2.clone())
+            out.push(plain.view().masking_texture.clone())
+        }
+        .CorneredTile(own) => out.push(own.view().texture.clone())
+        .Progress(own) => {
+            out.push(own.view().texture1.clone())
+            out.push(own.view().texture2.clone())
+        }
+        .Resizeable(own) => out.push(own.view().texture.clone())
+        .CircularProgress(own) => {
+            out.push(own.view().texture1.clone())
+            out.push(own.view().texture2.clone())
+        }
+        .Text(own) => out.push(own.view().texture.clone())
+        _ => ()
+    }
+    out
+}
+
+/// Reads and unpacks all pictures and fonts that will be asked for side by side, and compiles the shader files of the sprites meanwhile.
+priv fn Work.look_ahead(mut work: Work, reader: Reader, given: ArtGiven, sprites: Vec<Vec<u8>>, fonts: Vec<Vec<u8>>, textures: std.BTreeSet<Vec<u8>>) needs { map.world.Loading } fails { content.Failure } {
+    let from: From = if reader.recorded is .Some(_) { .Shown } else { .Retried }
+    let keys: std.BTreeSet<(u8, Vec<u8>)> = std.BTreeSet.new()
+    for name in sprites {
+        if reader.registry.sprite(name) is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } }
+    }
+    textures.for_each { path => work.note_ahead(reader, mut keys, .Retried, path) }
+    // Fonts first: they have the largest pictures.
+    let jobs = reader.font_jobs(from, fonts)
+    keys.for_each { key => jobs.push(Job { from: if key.0 == 0 { .Retried } else { .Shown }, name: key.1.clone(), font: .None }) }
+    reader.layers.check_stop()?
+    let asks = reader.effects_wanted(sprites)
+    let globals = shade.map_defines(given.map_size, given.decode.force_pow2_textures)
+    let (compiled, read) = map.world.beside({ => reader.known.ways.read(given.layers, given.shaders, globals, asks) }, { => std.tasks.par_map_dynamic(jobs, 1) { job => reader.fetch(job) } })
+    work.out.ways = move compiled
+    work.put_ahead(jobs, move read)
+}
+priv fn Reader.font_jobs(reader: Reader, from: From, fonts: Vec<Vec<u8>>) -> Vec<Job> {
+    let jobs: Vec<Job> = []
+    for name in fonts { if reader.registry.fonts.get_or_fallback(name) is .Some(font) { jobs.push(Job { from, name: font.facts.name.clone(), font: .Some(font.to_owned()) }) } }
+    jobs
+}
+priv fn Work.put_ahead(mut work: Work, jobs: Vec<Job>, move read: Vec<Fetched>) {
+    let at: u64 = 0
+    for one in move read {
+        let own = jobs[at].from.at()
+        for (path, found) in move one.pictures { work.ahead.insert((own, path), found) }
+        if one.font is .Some(font) { work.fonts_ahead.insert((own, jobs[at].name.clone()), font) }
+        at += 1
+    }
+}
+
+/// These fonts alone, without a sprite, a shader or the card. Their pictures have numbers and lie nowhere: enough to say whether a text can be
+/// written with a font.
+fn Art.of_fonts(layers: content.layers.Layers, registry: content.gui.native.resources.Registry, language: str, decode: content.image.Decode, wanted: Wanted) -> Art needs { content.Reading } fails { content.Failure } {
+    let art = Art.empty()
+    let reader = Reader { layers, registry, recorded: .None, decode, language, known: art, own: layers.without_overlays() }
+    let work = Work.new(true)
+    let fonts: Vec<Vec<u8>> = []
+    wanted.fonts.for_each { name => fonts.push(name.clone()) }
+    let jobs = reader.font_jobs(.Retried, fonts)
+    let read = std.tasks.par_map_dynamic(jobs, 1) { job => reader.fetch(job) }
+    work.put_ahead(jobs, move read)
+    for name in fonts { work.font(reader, name)? }
+    let Work { out, images, .. } = move work
+    out.images = images
+    art.take(move out)
+    art
+}
+
+priv fn Work.note_ahead(work: Work, reader: Reader, mut keys: std.BTreeSet<(u8, Vec<u8>)>, from: From, path: [u8]) {
+    if path.is_empty() { return }
+    let key = (from.at(), path.to_vec())
+    if !(reader.known.read.get_view(key) is .Some(own) && !own.again) { let _ = keys.insert(key) }
+}
+
+priv fn Reader.find_texture(reader: Reader, from: From, layers: content.layers.Layers, path: [u8]) -> Found needs { content.Reading } { Found { texture: try content.gui.native.resources.stack_texture_or_recorded(layers, if from == .Retried { reader.own } else { .None }, path, reader.decode) } }
+
+priv fn Reader.fetch(reader: Reader, job: Job) -> Fetched needs { content.Reading } {
+    let layers = reader.layers
+    let .Some(font) = job.font else { return Fetched { pictures: [(job.name.clone(), reader.find_texture(job.from, layers, job.name))], font: .None } }
+    let own = reader.read_font(job.from, layers, font)
+    let pages = [page.clone() for page in own.glyphs.pages if !reader.known.read.contains((job.from.at(), page.clone()))]
+    let found = std.tasks.par_map(pages) { page => reader.find_texture(job.from, layers, page) }
+    let out = Fetched { pictures: [], font: .Some(own) }
+    let at: u64 = 0
+    for one in move found {
+        out.pictures.push((pages[at].clone(), one))
+        at += 1
+    }
+    out
+}
+
+/// The shader files of these sprites, with the three that belong to no sprite.
+priv fn Reader.effects_wanted(reader: Reader, sprites: Vec<Vec<u8>>) -> Vec<FileAsk> {
+    let asks: Vec<FileAsk> = [FileAsk { raw: std.bytes.of_str(name), masked: false, animated: false } for name in [map.gui.files.TEXT_EFFECT, map.gui.files.SHIELD_OVERLAY_EFFECT, map.gui.files.SPRITE_EFFECT]]
+    for name in sprites {
+        if reader.registry.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
+        if reader.recorded is .Some(own) && own.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
+    }
+    asks
+}
+
+const CIRCULAR_EFFECT: str = "gfx/FX/circularprogressbar.shader"
+
+priv fn effects_of(facts: content.gui.native.sprites.SpriteFacts) -> Vec<FileAsk> {
+    if facts.kind is .MaskedShield { shield, .. } { return [FileAsk { raw: shield.view().effect_file.clone(), masked: false, animated: false }] }
+    if facts.kind.plain() is .Some(plain) {
+        let animated = facts.kind is .Plain(_) | .Tile { .. } && !plain.legacy_lazy_load && !plain.animations.is_empty()
+        let out: Vec<FileAsk> = [FileAsk { raw: plain.effect(), masked: false, animated }]
+        // Whether the mask is there is known only once it was read.
+        if !plain.masking_texture.is_empty() { out.push(FileAsk { raw: plain.effect(), masked: true, animated: false }) }
+        return out
+    }
+    let raw: Vec<u8> = match facts.kind {
+        .CorneredTile(own) => own.view().effect()
+        .Progress(own) => own.view().effect_file.clone()
+        .CircularProgress(_) => std.bytes.of_str(CIRCULAR_EFFECT)
+        .LineChart(own) => own.view().effect_file.clone()
+        .Text(own) => if own.view().effect_file.is_empty() { std.bytes.of_str(map.gui.files.SPRITE_EFFECT) } else { own.view().effect_file.clone() }
+        _ => return []
+    }
+    [FileAsk { raw, masked: false, animated: false }]
+}
+
+/// The number of a shader file, or why it can't be drawn with.
+priv fn Work.effect(work: Work, reader: Reader, raw: [u8], masked: bool) -> Result<map.gui.files.EffectId, str> {
+    if reader.known.ways.find(raw, masked) is .Some(own) {
+        return match reader.known.ways.files[own.at.to_u64()].effect { .Ok(_) => .Ok(own), .Err(why) => .Err(why.clone()) }
+    }
+    let .Some(own) = work.out.ways.find(raw, masked) else { return .Err("effect ${std.text.from_utf8_lossy(raw)} was not loaded") }
+    match work.out.ways.files[own.at.to_u64()].effect { .Ok(_) => .Ok(map.gui.files.EffectId { at: own.at + reader.known.ways.files.len().to_u32() }), .Err(why) => .Err(why.clone()) }
+}
+
+/// One picture, read now unless that was done before.
+priv fn Work.texture(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, path: [u8]) -> Loaded needs { content.Reading } fails { content.Failure } {
+    let key = (from.at(), path.to_vec())
+    work.touched.push(key.clone())
+    if reader.known.read.get_view(key) is .Some(own) && !own.again { return own.to_owned() }
+    if work.out.read.get_view(key) is .Some(own) { return own.to_owned() }
+    let ahead = work.ahead.remove(key)
+    let found = if move ahead is .Some(own) { own } else { reader.find_texture(from, layers, path) }
+    let loaded = match move found.texture {
+        .Err(failure) => {
+            if failure.cause == .Stopped { fail failure }
+            if reader.known.read.get_view(key) is .None { work.out.warnings.push("${std.text.from_utf8_lossy(path)} could not be read (${failure.why}); it is tried again with the next pictures.") }
+            Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some(failure.why.clone()), refused: .None, again: true }
+        }
+        .Ok(.Ok(texture)) => {
+            if !layers.covered(path) { let _ = work.out.uncovered.insert(path.to_vec()) }
+            let picture = map.gui.files.PictureId { at: ARRIVING_PICTURES + work.images.len().to_u32() }
+            let size = [texture.width, texture.height]
+            work.images.push(texture.image)
+            Loaded { picture, size, missing: .None, refused: .None }
+        }
+        .Ok(.Err(why)) => {
+            let refused: Option<(map.gui.files.RefusalKind, str)> = if refusal_of(why) is .Some(kind) { .Some((kind, why.why())) } else { .None }
+            Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some(why.why()), refused }
+        }
+    }
+    work.out.read.insert(key, loaded.clone())
+    loaded
+}
+
+/// None where the game itself shows nothing. Else nobody can say what it shows.
+fn refusal_of(why: content.layers.textures.NoTexture) -> Option<map.gui.files.RefusalKind> { if why.native_failure() { .None } else if why is .Device { .. } | .OverBudget { .. } { .Some(.MissingInput) } else { .Some(.UndefinedRead) } }
+
+/// Whether a picture of the sprite or font that is being read could only not be read for now.
+priv fn Work.is_for_now(work: Work, reader: Reader) -> bool { std.slice.any(work.touched, { key => work.loaded(reader, key).again }) }
+
+/// Why a picture of the sprite or font that is being read is not there.
+priv fn Work.first_failure(work: Work, reader: Reader) -> Option<str> {
+    for key in work.touched {
+        if key.1.is_empty() { continue }
+        if work.loaded(reader, key).missing is .Some(why) { return .Some("texture ${std.text.from_utf8_lossy(key.1)} ($why)") }
+    }
+    .None
+}
+priv fn Work.loaded(work: Work, reader: Reader, key: (u8, Vec<u8>)) -> Loaded {
+    if work.out.read.get_view(key) is .Some(own) { return own.to_owned() }
+    if reader.known.read.get_view(key) is .Some(own) { return own.to_owned() }
+    Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .None, refused: .None }
+}
+/// Adds what the game takes from those pictures that nobody can know.
+priv fn Work.take_refusals(mut work: Work, reader: Reader, mut into: Vec<(map.gui.files.RefusalKind, str)>) {
+    for key in work.touched { if work.loaded(reader, key).refused is .Some(refused) && !std.slice.any(into, { own => own.0 == refused.0 && own.1 == refused.1 }) { into.push(refused.clone()) } }
+    work.touched.clear()
+}
+
+/// Reads one sprite as it is shown, or as it was recorded if that breaks.
+priv fn Work.sprite(mut work: Work, reader: Reader, name: Vec<u8>) needs { content.Reading } fails { content.Failure } {
+    let layers = reader.layers
+    let .Some(recorded) = reader.recorded else {
+        if work.sprite_from(reader, .Retried, layers, reader.registry, name)? is .Some(own) { work.keep(reader, name, own.0) } else { work.miss(reader, name) }
+        return
+    }
+    let shown = try work.sprite_from(reader, .Shown, layers, reader.registry, name)
+    let why: Option<str> = match shown { .Ok(.Some(own)) => own.1.clone(), .Ok(.None) => .None, .Err(failure) => .Some(failure.why.clone()) }
+    if why is .Some(reason) && reader.own is .Some(below) {
+        let own = try work.sprite_from(reader, .Recorded, below, recorded, name)
+        if move own is .Ok(.Some(found)) && found.1 is .None {
+            layers.note_overlay_refusal("sprite ${std.text.from_utf8_lossy(name)} ($reason)")
+            work.keep(reader, name, found.0)
+            return
+        }
+    }
+    match move shown {
+        .Err(failure) => fail failure
+        .Ok(.Some(own)) => work.keep(reader, name, own.0)
+        .Ok(.None) => work.miss(reader, name)
+    }
+}
+
+/// Nobody has to look for it again.
+priv fn Work.miss(mut work: Work, reader: Reader, name: Vec<u8>) { if reader.known.find(name) is .Some(known) { work.out.nowhere.push(known.at) } }
+
+priv fn Work.keep(mut work: Work, reader: Reader, name: Vec<u8>, move own: Shown) {
+    let at = if reader.known.find(name) is .Some(known) {
+        // One that could not be read again is no other than before.
+        let place = reader.known.places[known.at.to_u64()]
+        if place < UNGIVEN && own.again && own.shows_the_same(reader.known.here[place.to_u64()]) { return }
+        known.at.to_u64()
+    } else {
+        work.out.extra_names.push(name.clone())
+        reader.known.names.len() + work.out.extra_names.len() - 1
+    }
+    work.out.shown.push((at.to_u32(), own))
+}
+
+priv fn Shown.shows_the_same(own: Shown, other: Shown) -> bool {
+    if own.sheet != other.sheet || own.second != other.second || own.masking != other.masking || own.animations.len() != other.animations.len() { return false }
+    for at in 0..own.animations.len() { if own.animations[at].mask != other.animations[at].mask || own.animations[at].picture != other.animations[at].picture { return false } }
+    true
+}
+
+priv fn extent(own: Loaded) -> [i32; 2] { [own.size[0].to_i32(), own.size[1].to_i32()] }
+priv fn sheet_of(own: Loaded, frames: i32) -> Sheet { Sheet { picture: own.picture, frames: std.num.max(frames, 1).to_u32(), size: own.size } }
+
+/// What all kinds without a picture of their own have in common.
+fn bare(kind: map.gui.files.SpriteKind, move effect: Result<map.gui.files.EffectId, str>) -> map.gui.files.SpriteInfo {
+    map.gui.files.SpriteInfo { texture: [0, 0], frames: 1, vertical: false, masked: false, animated: false, kind, anchor: [0.0, 0.0], effect, hit: .Frame, missing: .None, refusals: [] }
+}
+/// For kinds that the game draws without a shader of theirs.
+pub const SHADERLESS: map.gui.files.EffectId = map.gui.files.EffectId { at: 0xffff_ffff }
+
+/// The sprite with why a part of it is missing, or nothing for a name that no file declares.
+priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, registry: content.gui.native.resources.Registry, name: Vec<u8>) -> Option<(Shown, Option<str>)> needs { content.Reading } fails { content.Failure } {
+    work.touched.clear()
+    let .Defined(facts) = registry.create(name) else { return .None }
+    let out = match facts.kind {
+        .Plain(_) | .FrameAnimated { .. } | .Tile { .. } | .MaskedShield { .. } => work.plain(reader, from, layers, facts)?
+        .CorneredTile(held) => {
+            let tile = held.view()
+            let main = work.texture(reader, from, layers, tile.texture)?
+            let kind: map.gui.files.SpriteKind = .CorneredTile { size: tile.size, border: tile.border, tiling_center: tile.tiling_center, looping: tile.looping, rate: tile.animation_rate }
+            let info = map.gui.files.SpriteInfo { texture: extent(main), frames: tile.frames.to_i32(), hit: if tile.always_transparent { .Through } else { .Frame }, ..bare(kind, work.effect(reader, tile.effect(), false)) }
+            Shown { info, sheet: sheet_of(main, tile.frames.to_i32()), second: .None, masking: .None, animations: [], alpha: [] }
+        }
+        .Progress(held) => {
+            let bar = held.view()
+            let one = work.texture(reader, from, layers, bar.texture1)?
+            let two = work.texture(reader, from, layers, bar.texture2)?
+            let kind: map.gui.files.SpriteKind = .Progress { size: bar.size, steps: bar.steps, colors: [bar.color, bar.color_two], horizontal: bar.horizontal, textured: !bar.texture1.is_empty() && !bar.texture2.is_empty() }
+            let info = map.gui.files.SpriteInfo { texture: extent(one), hit: if bar.always_transparent { .Through } else { .Frame }, ..bare(kind, work.effect(reader, bar.effect_file, false)) }
+            Shown { info, sheet: sheet_of(one, 1), second: .Some(sheet_of(two, 1)), masking: .None, animations: [], alpha: [] }
+        }
+        .Resizeable(held) => {
+            let main = work.texture(reader, from, layers, held.view().texture)?
+            let info = map.gui.files.SpriteInfo { texture: extent(main), frames: held.view().frames.to_i32(), missing: main.missing.clone(), ..bare(.Resizeable, .Ok(SHADERLESS)) }
+            Shown { info, sheet: sheet_of(main, held.view().frames.to_i32()), second: .None, masking: .None, animations: [], alpha: [] }
+        }
+        .CircularProgress(held) => {
+            let bar = held.view()
+            let one = work.texture(reader, from, layers, bar.texture1)?
+            let two = work.texture(reader, from, layers, bar.texture2)?
+            Shown { info: bare(.CircularProgress { size: bar.size, rotation: bar.rotation, amount: bar.amount }, work.effect(reader, std.bytes.of_str(CIRCULAR_EFFECT), false)), sheet: sheet_of(one, 1), second: .Some(sheet_of(two, 1)), masking: .None, animations: [], alpha: [] }
+        }
+        .PieChart(held) => {
+            let none = work.texture(reader, from, layers, [])?
+            Shown { info: bare(.PieChart { size: held.view().size }, .Ok(SHADERLESS)), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [] }
+        }
+        .LineChart(held) => {
+            let effect = work.effect(reader, held.view().effect_file, false)
+            let none = work.texture(reader, from, layers, [])?
+            Shown { info: bare(.LineChart { size: held.view().size }, effect), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [] }
+        }
+        .Text(held) => {
+            let text = held.view()
+            let main = work.texture(reader, from, layers, text.texture)?
+            let effect = if text.effect_file.is_empty() { work.effect(reader, std.bytes.of_str(map.gui.files.SPRITE_EFFECT), false) } else { work.effect(reader, text.effect_file, false) }
+            let info = map.gui.files.SpriteInfo { texture: extent(main), frames: text.frames.to_i32(), missing: main.missing.clone(), ..bare(.Text { textured: !text.texture.is_empty() }, effect) }
+            Shown { info, sheet: sheet_of(main, text.frames.to_i32()), second: .None, masking: .None, animations: [], alpha: [] }
+        }
+    }
+    out.info.refusals = [(map.gui.files.RefusalKind.Reader, own.text()) for own in facts.refusals]
+    let broken = work.first_failure(reader)
+    out.again = work.is_for_now(reader)
+    work.take_refusals(reader, mut out.info.refusals)
+    .Some((out, broken))
+}
+
+/// How many pictures stand side by side in a sprite, as `Work.sprite_from` tells it once the sprite is loaded.
+pub fn frames_in(facts: content.gui.native.sprites.SpriteFacts) -> i32 {
+    match facts.kind {
+        .CorneredTile(held) => held.view().frames.to_i32()
+        .Resizeable(held) => held.view().frames.to_i32()
+        .Text(held) => held.view().frames.to_i32()
+        _ => if facts.kind.plain() is .Some(plain) { plain.frames } else { 1 }
+    }
+}
+
+/// The four kinds that show a picture with frames.
+priv fn Work.plain(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, facts: content.gui.native.sprites.SpriteFacts) -> Shown needs { content.Reading } fails { content.Failure } {
+    let .Some(plain) = facts.kind.plain() else { fail content.Failure.invalid("a sprite of another kind") }
+    let second: Option<Loaded> = .None
+    let main = if facts.kind is .MaskedShield { shield, .. } {
+        let own = work.texture(reader, from, layers, shield.view().texture1)?
+        second = .Some(work.texture(reader, from, layers, shield.view().texture2)?)
+        own
+    } else { work.texture(reader, from, layers, plain.texture)? }
+    let masking: Option<Loaded> = .None
+    if !plain.masking_texture.is_empty() {
+        let own = work.texture(reader, from, layers, plain.masking_texture)?
+        if own.missing is .None { masking = .Some(own) }
+    }
+    let effect = if facts.kind is .MaskedShield { shield, .. } { work.effect(reader, shield.view().effect_file, false) } else { work.effect(reader, plain.effect(), masking is .Some(_)) }
+    let animates = facts.kind is .Plain(_) | .Tile { .. } && !plain.legacy_lazy_load && !plain.animations.is_empty() && work.takes_animations(reader, plain.effect())
+    let animations: Vec<map.gui.files.AnimationRecord> = []
+    if animates {
+        for record in plain.animations {
+            let mask = work.texture(reader, from, layers, record.mask_file)?
+            let picture = work.texture(reader, from, layers, record.texture_file)?
+            animations.push(map.gui.files.AnimationRecord { data: record.clone(), mask: mask.picture, picture: picture.picture, size: extent(picture) })
+        }
+    }
+    let kind: map.gui.files.SpriteKind = match facts.kind {
+        .FrameAnimated { animation, .. } => .FrameAnimated { seconds_per_frame: animation.seconds_per_frame, looping: animation.looping, play_on_show: animation.play_on_show, pause: animation.pause_on_loop }
+        .Tile { size, .. } => .Tile { size }
+        .MaskedShield { shield, .. } => .MaskedShield { mask: if second is .Some(own) { extent(own) } else { [0, 0] }, small: shield.view().small }
+        _ => .Plain
+    }
+    let hit: map.gui.files.Hit = if plain.always_transparent || main.missing is .Some(_) { .Through } else if plain.transparence_check { .Alpha } else { .Frame }
+    let info = map.gui.files.SpriteInfo { texture: extent(main), frames: plain.frames, vertical: plain.frame_direction_y(), masked: masking is .Some(_), animated: animates, kind, anchor: plain.anchor, effect, hit, missing: main.missing.clone(), refusals: [] }
+    let alpha: Vec<map.gui.files.AlphaMask> = if plain.transparence_check { work.alpha(reader, from, layers, main, if facts.kind is .MaskedShield { shield, .. } { shield.view().texture1 } else { plain.texture }) } else { [] }
+    Shown { info, sheet: sheet_of(main, plain.frames), second: if second is .Some(own) { .Some(sheet_of(own, 1)) } else { .None }, masking: if masking is .Some(own) { .Some(sheet_of(own, 1)) } else { .None }, animations, alpha }
+}
+
+/// Whether a file has a place for the pictures of an animation.
+priv fn Work.takes_animations(work: Work, reader: Reader, raw: [u8]) -> bool {
+    let file: Option<view ShaderFile> = if reader.known.ways.find(raw, false) is .Some(own) { .Some(reader.known.ways.files[own.at.to_u64()]) } else if work.out.ways.find(raw, false) is .Some(own) { .Some(work.out.ways.files[own.at.to_u64()]) } else { .None }
+    if file is .Some(own) && own.effect is .Ok(effect) { effect.place("Up") is .Some(_) && own.slots >= 5 } else { false }
+}
+
+/// Which texels of a picture are transparent. Only a picture that is stored texel by texel tells. One that lies on the card already is read
+/// once more.
+priv fn Work.alpha(work: Work, reader: Reader, from: From, layers: content.layers.Layers, own: Loaded, path: [u8]) -> Vec<map.gui.files.AlphaMask> needs { content.Reading } {
+    if own.missing is .Some(_) { return [] }
+    if place_in_delivery(own.picture) is .Some(at) { return mask_of(work.images[at]) }
+    let read = try content.gui.native.resources.stack_texture_or_recorded(layers, if from == .Retried { reader.own } else { .None }, path, reader.decode)
+    if move read is .Ok(.Ok(texture)) { mask_of(texture.image) } else { [] }
+}
+priv fn mask_of(image: content.image.Texture) -> Vec<map.gui.files.AlphaMask> {
+    if image.format != .Rgba8 { return [] }
+    let texels: [u8] = image.mips[0][0].data
+    [map.gui.files.AlphaMask { width: image.width.to_i32(), transparent: Vec.from_fn(texels.len() / 4) { at => if texels[at * 4 + 3] == 0 { 1u8 } else { 0u8 } } }]
+}
+
+/// Reads one font. A name that no file declares stands for the game's font of last resort.
+priv fn Work.font(mut work: Work, reader: Reader, name: Vec<u8>) needs { content.Reading } fails { content.Failure } {
+    let layers = reader.layers
+    let .Some(found) = reader.registry.fonts.get_or_fallback(name) else {
+        if !work.out.first { work.out.warnings.push("Map window art: font ${std.text.from_utf8_lossy(name)} is unavailable (1 missing_font).") }
+        return
+    }
+    let .Some(recorded) = reader.recorded else {
+        let (font, notes, _) = work.font_from(reader, .Retried, layers, found)?
+        work.keep_font(reader, name, font, notes)
+        return
+    }
+    let shown = try work.font_from(reader, .Shown, layers, found)
+    let why: Option<str> = match shown { .Ok(own) => own.2.clone(), .Err(failure) => .Some(failure.why.clone()) }
+    if why is .Some(reason) && recorded.fonts.get(name) is .Some(old) && reader.own is .Some(below) {
+        let own = try work.font_from(reader, .Recorded, below, old)
+        if move own is .Ok(font) && font.2 is .None {
+            layers.note_overlay_refusal("font ${std.text.from_utf8_lossy(name)} ($reason)")
+            work.keep_font(reader, name, font.0, font.1)
+            return
+        }
+    }
+    match move shown { .Ok(own) => work.keep_font(reader, name, own.0, own.1), .Err(failure) => fail failure }
+}
+
+priv struct FontNotes { refused: Vec<str>, missing: Vec<(str, str)>, uncovered: Vec<Vec<u8>>, files: FontFiles, again: bool }
+
+priv fn Work.keep_font(mut work: Work, reader: Reader, name: Vec<u8>, move font: map.gui.files.Font, notes: FontNotes) {
+    for line in notes.refused { reader.layers.note_refused(line.clone()) }
+    for own in notes.missing { work.out.missing_fonts.push(own.clone()) }
+    for path in notes.uncovered { let _ = work.out.uncovered.insert(path.clone()) }
+    if notes.again { let _ = work.out.again.insert(name.clone()) }
+    if notes.again && reader.known.find_font(name) is .Some(id) && same_pages(font, reader.known.font(id)) { return }
+    work.out.fonts.push((name.clone(), font, notes.files.clone()))
+}
+
+priv fn same_pages(a: map.gui.files.Font, b: map.gui.files.Font) -> bool {
+    if a.pages.len() != b.pages.len() { return false }
+    for at in 0..a.pages.len() { if a.pages[at].picture != b.pages[at].picture { return false } }
+    true
+}
+
+/// The bytes of a font's file, or of the recording's where a mod's cannot be read.
+priv fn Reader.font_file(reader: Reader, from: From, layers: content.layers.Layers, path: [u8], mut unreadable: Vec<str>) -> Option<Vec<u8>> needs { content.Reading } {
+    let read = try layers.read_uncovered(path)
+    match move read {
+        .Ok(bytes) => .Some(bytes)
+        .Err(failure) => {
+            if from == .Retried && reader.own is .Some(below) {
+                let own = try below.read_uncovered(path)
+                if move own is .Ok(bytes) {
+                    layers.note_overlay_refusal("font file ${std.text.from_utf8_lossy(path)} (${failure.why})")
+                    return .Some(bytes)
+                }
+            }
+            if failure.cause != .NotFound { unreadable.push("${std.text.from_utf8_lossy(path)}: ${failure.why}") }
+            .None
+        }
+    }
+}
+
+priv fn Reader.read_font(reader: Reader, from: From, layers: content.layers.Layers, font: content.gui.native.fonts.Font) -> FontRead needs { content.Reading } {
+    let family = font.family(std.bytes.of_str("l_${reader.language}"))
+    let (files, unreadable): (Vec<(Vec<u8>, Option<Vec<u8>>)>, Vec<str>) = ([], [])
+    for file in family.files {
+        let path = file.clone()
+        path.push_bytes(".fnt")
+        let bytes = reader.font_file(from, layers, path, mut unreadable)
+        files.push((path, bytes))
+    }
+    let glyphs = content.gui.native.fonts.load_glyphs(family, { path => if std.slice.find_index(files, { own => own.0.view_of() == path }) is .Some(at) { files[at].1.clone() } else { .None } })
+    FontRead { files, unreadable, glyphs }
+}
+
+priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, font: content.gui.native.fonts.Font) -> (map.gui.files.Font, FontNotes, Option<str>) needs { content.Reading } fails { content.Failure } {
+    let family = font.family(std.bytes.of_str("l_${reader.language}"))
+    let ahead = work.fonts_ahead.remove((from.at(), font.facts.name.clone()))
+    let FontRead { files, unreadable, glyphs } = if move ahead is .Some(own) { own } else { reader.read_font(from, layers, font) }
+    let quoted = game.text.quoted(std.text.from_utf8_lossy(font.facts.name))
+    let notes = FontNotes { refused: [], missing: [], uncovered: [], again: false, files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], missing: glyphs.missing.clone(), is_unmeasured: glyphs.line_height is .None || glyphs.base is .None, uncovered: [] } }
+    let broken: Option<str> = if glyphs.missing.len() > 0 { .Some("font file ${glyphs.missing[0]} (no stack gives it)") } else if unreadable.len() > 0 { .Some("font file ${unreadable[0]}") } else { .None }
+    for file in glyphs.missing {
+        notes.refused.push("font file $file")
+        notes.missing.push((file.clone(), "no font file of that path reads; its glyphs draw nothing"))
+    }
+    for own in files { if !layers.covered(own.0) && !glyphs.missing.contains(std.text.from_utf8_lossy(own.0)) { notes.uncovered.push(own.0.clone()) } }
+    let refusals: Vec<(map.gui.files.RefusalKind, str)> = [(map.gui.files.RefusalKind.Reader, own.text()) for own in font.facts.refusals]
+    for why in unreadable { refusals.push((.MissingResource, why.clone())) }
+    let pages: Vec<map.gui.files.FontPage> = []
+    work.touched.clear()
+    let page_refused: Option<str> = .None
+    for at in 0..glyphs.pages.len() {
+        let page = glyphs.pages[at].clone()
+        let own = work.texture(reader, from, layers, page)?
+        if own.missing is .Some(_) { notes.refused.push("font page ${std.text.from_utf8_lossy(page)}") }
+        let file = if at < family.files.len() { "${std.text.from_utf8_lossy(family.files[at])}.fnt" } else { "" }
+        if glyphs.missing.contains(file) { notes.files.logged.push("bitmapfont $quoted: missing font file $file, whose glyphs it does not have") } else if own.missing is .Some(why) {
+            if own.refused is .None { notes.files.logged.push("bitmapfont $quoted page $why; its glyphs advance and draw nothing") } else if page_refused is .None { page_refused = .Some("bitmapfont $quoted page $why") }
+        } else { notes.files.pages += 1 }
+        if !layers.covered(page) { notes.files.uncovered.push(std.text.from_utf8_lossy(page.view_of()[..if std.bytes.ends_with(page, ".tga") { page.len() - 4 } else { page.len() }])) }
+        pages.push(map.gui.files.FontPage { picture: own.picture, size: extent(own), missing: if own.missing is .Some(_) { .Some(page.clone()) } else { .None } })
+    }
+    if broken is .None { broken = work.first_failure(reader) }
+    notes.again = work.is_for_now(reader)
+    work.take_refusals(reader, mut refusals)
+    notes.files.refused = if font.facts.refusals.len() > 0 { .Some("bitmapfont $quoted is refused: ${std.text.join([own.text() for own in font.facts.refusals], "; ")}") } else if unreadable.len() > 0 { .Some(unreadable[0].clone()) } else if glyphs.glyphs.is_empty() { .Some("bitmapfont $quoted loads no characters") } else if notes.files.is_unmeasured { .Some("bitmapfont $quoted: its first file gives no lineHeight or base") } else { page_refused }
+    (map.gui.files.Font.new(font.facts, glyphs, move pages, move refusals), notes, broken)
+}

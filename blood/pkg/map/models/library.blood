@@ -1,0 +1,860 @@
+/// What the game's files say of some entities: their meshes, materials, joints and states. A part of the map makes one for its own.
+namespace map.models
+
+/// The shape by which a figure is picked with the pointer.
+@derive(Eq)
+pub enum PickShape {
+    Triangles { positions: Vec<[f32; 3]>, indices: Vec<u16> }
+    Box { min: [f32; 3], max: [f32; 3] }
+}
+
+/// A piece of a mesh with one material.
+pub struct Piece {
+    /// How far away it is for: 0 is the closest.
+    pub level: u32
+    /// Its vertices, by their place in `Library.shapes`.
+    pub shape: u32
+    /// The pictures it is painted with, by their place in `Library.paints`.
+    pub paint: u32
+    pub shader: str
+    pub shader_file: str
+    pub has_diffuse: bool
+}
+
+/// The mesh of one part of an entity.
+pub struct Body {
+    /// The entity whose mesh it is, and the part of the rig it stands on.
+    pub name: str
+    pub node: u32
+    /// From which distance on, squared, the next level is drawn.
+    pub distances: Vec<f32>
+    pub levels: u32
+    /// The closest level first.
+    pub pieces: Vec<Piece>
+}
+
+/// An entity with all that hangs on it.
+pub struct Model {
+    pub name: str
+    /// Its mesh file, or empty.
+    pub path: str
+    pub scale: f32
+    pub lod_distances: Vec<f32>
+    /// How far it reaches over the ground from its middle, how high, and how far in all.
+    pub radius: f32
+    pub height: f32
+    pub bound: f32
+    /// The same without what hangs on it.
+    pub own_radius: f32
+    /// Half of the box around a ship that sails in a convoy, where the game knows one.
+    pub convoy_radius: Option<f32>
+    pub attachments: u32
+    pub cull_distance_squared: f32
+    pub pick: Option<PickShape>
+    pub bodies: Vec<Body>
+    pub rig: Rig
+    /// Whether any of its files comes from a visual mod, and whether it was read from the recording's own files instead.
+    pub is_visual: bool
+    pub is_recorded: bool
+    /// Whether it only stands in for a visual mod's.
+    pub is_stand_in: bool = false
+    /// The same entity from the recording's own files, for when a visual mod's cannot be drawn.
+    pub instead: Option<u32> = .None
+}
+
+/// The three pictures of a material, by their places in `Library.pictures`.
+@derive(Copy, Eq)
+pub struct Paint { pub diffuse: u32, pub normal: u32, pub specular: u32 }
+
+/// A picture that a material names. An empty path is a picture of nothing.
+@derive(Eq)
+pub struct PictureSource {
+    pub path: str
+    pub space: map.base.ColorSpace
+    pub is_recorded: bool
+    is_visual: bool
+}
+
+pub struct Library {
+    pub models: Vec<Model> = []
+    pub movements: Vec<Movement> = []
+    pub shapes: Vec<Shape> = []
+    pub paints: Vec<Paint> = []
+    pub pictures: Vec<PictureSource> = []
+    states: Vec<str> = []
+    state_places: Map<str, u32> = Map.new()
+    /// By name of an entity its place in `models`.
+    places: Map<str, u32> = Map.new()
+    movement_places: Map<str, Option<u32>> = Map.new()
+    shape_places: Map<ShapeKey, u32> = Map.new()
+    /// Entities that could not be read, and why.
+    pub failed: std.BTreeMap<str, str> = std.BTreeMap.new()
+    /// For a shard where its own lists begin among the numbers of the library that it was cut from, the names and numbers of that library as
+    /// it was then, with its models that are the recording's own, and what of its movements the shard has read again.
+    first: Counts = Counts {}
+    whole: Vec<Library> = []
+    recorded: Set<u32> = Set.new()
+    loan: Loan = Loan {}
+}
+
+/// The files that a library is read from.
+@derive(Copy)
+pub struct Shelf {
+    pub layers: content.layers.Layers
+    pub models: view map.world.Models
+    /// The recording's own, where these layers show a visual mod.
+    recorded: Option<view map.world.Models>
+    /// Whether these are the recording's own files beside those of a visual mod, so that nothing is taken for the mod's.
+    is_recorded: bool
+    pub decode: content.image.Decode
+}
+
+/// The shelf for the layers that `Layers.artwork` hands to a reader.
+pub fn Shelf.of(basis: map.world.Basis, stack: content.layers.Layers) -> Shelf from { basis, stack } fails { content.Failure } {
+    let shown = basis.models()?
+    let below = basis.recorded_models()
+    if below is .Some(own) && !stack.shows_visual_mods() { return Shelf { layers: stack, models: own, recorded: .None, is_recorded: true, decode: basis.decode } }
+    Shelf { layers: stack, models: shown, recorded: below, is_recorded: false, decode: basis.decode }
+}
+
+pub fn Library.new() -> Library {
+    let library = Library {}
+    for name in FIXED { let _ = library.intern(name) }
+    library
+}
+
+/// The number of a state's name, or one that no entity has.
+pub fn Library.state(library: Library, name: str) -> StateId { StateId { at: library.known_state(name) ?? std.u32.MAX - 1 } }
+pub fn Library.state_name(library: Library, state: StateId) -> str {
+    if state.at < library.first.states { return library.whole[0].state_name(state) }
+    let at = (state.at - library.first.states).to_u64()
+    if at < library.states.len() { library.states[at].clone() } else { "" }
+}
+priv fn Library.intern(mut library: Library, name: str) -> StateId {
+    if library.known_state(name) is .Some(at) { return StateId { at } }
+    let at = library.counts().states
+    library.states.push(name.clone())
+    let _ = library.state_places.insert(name.clone(), at)
+    StateId { at }
+}
+
+/// The place of an entity in `models`.
+pub fn Library.place(library: Library, name: str) -> Option<u32> {
+    if library.places.lookup(name) is .Some(at) { return .Some(at) }
+    if library.whole.is_empty() { .None } else { library.whole[0].place(name) }
+}
+
+/// An event as the game's files have it.
+pub fn Library.event(library: Library, event: Event) -> view content.map.mesh.descriptors.EntityEvent from { library } {
+    library.models[event.key.actor.model.to_u64()].rig.event(event.key.node, event.clip, event.ordinal)
+}
+fn Rig.event(rig: Rig, node: u32, clip: u32, ordinal: u32) -> view content.map.mesh.descriptors.EntityEvent from { rig } { rig.nodes[node.to_u64()].event(clip, ordinal) }
+fn Node.event(node: Node, clip: u32, ordinal: u32) -> view content.map.mesh.descriptors.EntityEvent from { node } { node.clips[clip.to_u64()].event(ordinal) }
+fn Clip.event(clip: Clip, ordinal: u32) -> view content.map.mesh.descriptors.EntityEvent from { clip } { clip.events[ordinal.to_u64()] }
+
+pub fn Library.has_state(library: Library, model: u32, name: str) -> bool {
+    let rig: view Rig = library.model(model).rig
+    let state = library.state(name)
+    !rig.nodes.is_empty() && rig.nodes[0].has_state(state)
+}
+
+fn Library.lots_told(library: Library, model: u32) -> str {
+    let own: view Model = library.models[model.to_u64()]
+    let .Some(lots) = own.rig.lots else { return "" }
+    let part = if lots.node == 0 { "" } else { " (attached entity ${lots.node})" }
+    "entity ${own.name}$part reaches state ${library.state_name(lots.state)} of ${lots.count} variants, which the game draws from a per-entity random counter no recording holds; it stays still and silent"
+}
+
+/// Whether anything of a model can be drawn.
+pub fn Model.has_mesh(model: Model) -> bool { std.slice.any(model.bodies, { body => !body.pieces.is_empty() }) }
+
+/// How far a figure of the model reaches at its size: where its middle lies above the ground, and how far around that.
+fn Model.reach(model: Model, scale: f32) -> (f32, f32) { (model.height * scale * 0.5f32, (model.bound + model.height * 0.5f32) * scale) }
+
+/// What one call of `Library.add` reads and says.
+priv struct Batch {
+    is_recorded: bool
+    movements: Map<str, Result<content.map.mesh.animation.Animation, content.Failure>>
+    movement_refusals: std.BTreeMap<str, str>
+    attachment_refusals: std.BTreeMap<str, u64>
+    unjointed: std.BTreeSet<str>
+    is_visual: bool
+}
+
+/// A mesh file as it is taken apart for a size.
+priv struct MeshFile {
+    mesh: content.map.mesh.Mesh
+    skeleton: Vec<content.map.mesh.NativeJoint>
+    places: Vec<NamedPlace>
+    collision: Option<content.map.mesh.Collision>
+    /// By shape and piece of the finest level the boxes around what each bone holds. Whoever shows the mesh measures itself by them.
+    boxes: Vec<Vec<Vec<BoneBox>>>
+}
+/// The bone is `NO_BONE` for what none holds.
+@derive(Copy)
+priv struct BoneBox { bone: u32, low: [f32; 3], high: [f32; 3] }
+priv const NO_BONE: u32 = std.u32.MAX
+
+/// Mesh files that were read side by side, each once for a size. They are lent to all who show them.
+priv struct Files {
+    places: Map<(str, u32), u32>
+    read: Vec<MeshFile>
+    faults: Map<(str, u32), str>
+    none: MeshFile
+}
+priv fn Files.at(files: Files, place: Option<u32>) -> view MeshFile from { files } {
+    if place is .Some(at) { return files.read[at.to_u64()] }
+    files.none
+}
+
+priv fn read_mesh(layers: content.layers.Layers, path: str, scale: f32) -> MeshFile needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(std.bytes.of_str(path))?
+    let tree = content.map.mesh.parse(bytes)?
+    let collision = (try content.map.mesh.collision(tree)).ok() ?? .None
+    let skeleton = content.map.mesh.native_skeleton(tree, scale)?
+    let places = mesh_places(tree, skeleton, scale)?
+    let mesh = content.map.mesh.read_tree(tree)?
+    let boxes: Vec<Vec<Vec<BoneBox>>> = []
+    for shape in mesh.shapes {
+        let own: Vec<Vec<BoneBox>> = []
+        for sub in shape.meshes { own.push(if (shape.lod ?? 0) == 0 && map.base.is_drawn(sub) { bone_boxes(sub) } else { [] }) }
+        boxes.push(own)
+    }
+    MeshFile { mesh, skeleton, places, collision, boxes }
+}
+priv fn read_movement(layers: content.layers.Layers, path: str) -> content.map.mesh.animation.Animation needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(std.bytes.of_str(path))?
+    content.map.mesh.animation.read_animation(bytes)?
+}
+
+/// Reads the entities that it does not hold yet and says in the Rust app's words what is wrong with them. Whatever a visual mod breaks
+/// is read from the recording's own files. A shelf with the recording's own files beside a visual mod's lets the names mean the recording's
+/// entities from now on, also those that the library has out of the mod.
+pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: Vec<str>) needs { map.world.Loading } fails { content.Failure } {
+    let seen: Set<str> = Set.new()
+    let wanted: Vec<str> = []
+    for name in names {
+        let is_there = if library.place(name) is .Some(at) { !shelf.is_recorded || library.reads_recorded(at) } else { false }
+        if !is_there && seen.insert(name.clone()) { wanted.push(name.clone()) }
+    }
+    let first = library.models.len()
+    let missing: Vec<(str, str)> = []
+    let batch = library.read(shelf.layers, shelf.models, shelf.decode, wanted, shelf.is_recorded, mut missing)?
+    for own in missing { library.failed.insert(own.0.clone(), own.1.clone()) }
+    if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing, mut batch)? } }
+    // Everything is measured. What was read for that alone goes here, on the task, and not when the shard is merged between two pictures.
+    library.loan.numbers.clear()
+    library.loan.movements.clear()
+    tell(batch.movement_refusals, MOVEMENTS_REFUSED, mut notes)
+    if !batch.attachment_refusals.is_empty() {
+        let parts: Vec<str> = []
+        batch.attachment_refusals.for_each { reason, count => parts.push("$reason ($count)") }
+        notes.push("Attached entities refused: ${std.text.join(parts, "; ")}.")
+    }
+    if !missing.is_empty() {
+        let parts = ["${own.0} (${own.1})" for own in missing]
+        parts.sort()
+        notes.push("No mesh resolved for ${std.text.join(parts, ", ")}; those objects are not drawn.")
+    }
+    let descriptors = shelf.models.roster.lookup()
+    let bare: Vec<str> = []
+    for at in first..library.models.len() {
+        let model: view Model = library.models[at]
+        if model.path.is_empty() && descriptors.inherit(model.name) is .Some(entity) { bare.push(no_mesh_told(entity, model.name)) }
+    }
+    if !bare.is_empty() { notes.push("${bare.len()} geometry-less entities (${std.text.join(bare, "; ")}); states and map events run without geometry.") }
+    if !batch.unjointed.is_empty() {
+        let parts: Vec<str> = []
+        batch.unjointed.for_each { own => parts.push(own.clone()) }
+        notes.push("These entity locators name a parent_joint the mesh lacks and stay in entity space, as the engine keeps them: ${std.text.join(parts, ", ")}.")
+    }
+}
+
+/// Reads entities from the recording's own files that a visual mod's descriptors leave unreadable. `why` says of each what is wrong with it there. What
+/// is wrong with the recording's own is told nowhere, as in the Rust app. Without a visual mod on the shelf it does nothing.
+pub fn Library.add_recorded(mut library: Library, shelf: Shelf, names: [str], why: (str) -> str) needs { map.world.Loading } fails { content.Failure } {
+    let (.Some(layers), .Some(models)) = (shelf.layers.without_overlays(), shelf.recorded) else { return }
+    let unsaid: Vec<str> = []
+    library.add(Shelf { layers, models, recorded: .None, is_recorded: true, decode: shelf.decode }, names, mut unsaid)?
+    for name in names { if library.place(name) is .Some(at) && library.model(at).is_recorded { shelf.layers.note_overlay_refusal("model $name (${why(name)})") } }
+}
+
+/// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing
+/// even so.
+priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>, mut batch: Batch) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
+    let left: Vec<(str, str)> = []
+    if !missing.is_empty() {
+        let again: Vec<(str, str)> = []
+        batch.take_in(library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?)
+    }
+    for own in missing {
+        if library.place(own.0) is .None {
+            left.push(own.clone())
+            continue
+        }
+        let _ = library.failed.remove(own.0)
+        shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
+    }
+    library.stand_ins(recorded, models, shelf.decode, first, mut batch)?
+    left
+}
+/// What was refused of the recording's own entities is said with the rest.
+priv fn Batch.take_in(mut batch: Batch, other: Batch) {
+    other.movement_refusals.for_each { path, why => if batch.movement_refusals.get_view(path) is .None { batch.movement_refusals.insert(path.clone(), why.clone()) } }
+    other.attachment_refusals.for_each { reason, count => count_up(mut batch.attachment_refusals, reason, count) }
+    other.unjointed.for_each { own => let _ = batch.unjointed.insert(own.clone()) }
+}
+priv const MOVEMENTS_REFUSED: str = "Model animations that do not read, so their entities stand in their bind pose: "
+
+priv fn tell(refusals: std.BTreeMap<str, str>, head: str, mut notes: Vec<str>) {
+    if refusals.is_empty() { return }
+    let parts: Vec<str> = []
+    refusals.for_each { path, why => parts.push("$path ($why)") }
+    notes.push("$head${std.text.join(parts, "; ")}.")
+}
+
+priv fn no_mesh_told(entity: content.map.mesh.descriptors.InheritedEntity, name: str) -> str {
+    if entity.mesh is .Some(mesh) { return "entity $name references pdxmesh $mesh, which is not registered" }
+    if entity.unbound_mesh is .Some(mesh) { return "entity $name references pdxmesh $mesh, which is not registered" }
+    "entity $name has no pdxmesh binding"
+}
+
+/// Reads the recording's own entity beside each new one of a visual mod.
+priv fn Library.stand_ins(mut library: Library, recorded: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, first: u64, mut batch: Batch) needs { map.world.Loading } fails { content.Failure } {
+    let names = [library.models[at].name.clone() for at in first..library.models.len() if library.models[at].is_visual]
+    if names.is_empty() { return }
+    let from_ = library.models.len()
+    let shown = std.mem.replace(mut library.places, Map.new())
+    let dropped: Vec<(str, str)> = []
+    let made = try library.read(recorded, models, decode, names, true, mut dropped)
+    library.places = shown
+    if made is .Err(failure) { fail failure.clone() }
+    if made is .Ok(own) { batch.take_in(own) }
+    for at in from_..library.models.len() {
+        let own = library.places.lookup(library.models[at].name)
+        if own is .Some(place) { library.models[(place - library.first.models).to_u64()].instead = .Some(library.first.models + at.to_u32()) }
+        library.models[at].is_stand_in = true
+    }
+}
+
+/// Reads entities out of some layers. The files come first, side by side and each once; then the entities are put together.
+priv fn Library.read(mut library: Library, layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, names: Vec<str>, is_recorded: bool, mut missing: Vec<(str, str)>) -> Batch needs { map.world.Loading } fails { content.Failure } {
+    let descriptors = models.roster.lookup()
+    let (meshes, movements) = files_of(descriptors, names)
+    let read = std.tasks.par_map(meshes) { key => try read_mesh(layers, key.0, std.f32.from_bits(key.1)) }
+    let files = Files { places: Map.new(), read: [], faults: Map.new(), none: MeshFile { mesh: content.map.mesh.Mesh.default(), skeleton: [], places: [], collision: .None, boxes: [] } }
+    let left = meshes.len()
+    while left > 0 {
+        left -= 1
+        let .Ok(own) = move (try std.Vec.pop(mut read)) else { continue }
+        match move own {
+            .Ok(file) => {
+                let _ = files.places.insert(meshes[left].clone(), files.read.len().to_u32())
+                files.read.push(file)
+            }
+            .Err(failure) => { let _ = files.faults.insert(meshes[left].clone(), failure.why) }
+        }
+    }
+    let batch = Batch { is_recorded, movements: Map.new(), movement_refusals: std.BTreeMap.new(), attachment_refusals: std.BTreeMap.new(), unjointed: std.BTreeSet.new(), is_visual: false }
+    let new = [path.clone() for path in movements if library.wants_movement(role_path(is_recorded, path))]
+    let moved = std.tasks.par_map(new) { path => try read_movement(layers, path) }
+    let turn = new.len()
+    while turn > 0 {
+        turn -= 1
+        if move (try std.Vec.pop(mut moved)) is .Ok(own) { let _ = batch.movements.insert(new[turn].clone(), own) }
+    }
+    layers.check_stop()?
+    let from_ = From { layers, models, descriptors, decode, files }
+    for name in names {
+        let (paints, shapes) = (library.paints.len(), library.shapes.len())
+        batch.is_visual = false
+        let made = Making { bodies: [], rig: Rig { nodes: [] }, reach: Reach {}, refusals: [], pick: .None }
+        let path = try library.put_together(mut batch, from_, name, content.map.mesh.Transform.IDENTITY, 0, .None, mut made, [])
+        let fault: Option<str> = .None
+        if path is .Err(failure) { fault = .Some(failure.why.clone()) }
+        if path is .Ok(own) && !own.0.is_empty() && !std.slice.any(made.bodies, { body => !body.pieces.is_empty() }) { fault = .Some("${own.0} has no drawable sub-mesh") }
+        if fault is .Some(why) {
+            library.paints.truncate(paints)
+            library.forget_shapes(shapes)
+            missing.push((name.clone(), why))
+            continue
+        }
+        for reason in made.refusals { count_up(mut batch.attachment_refusals, reason, 1) }
+        let .Ok(own) = path else { continue }
+        let distance = if descriptors.resolve_entity(name) is .Some(entity) { entity.definition.cull_distance_squared } else { content.map.mesh.descriptors.DEFAULT_CULL_DISTANCE_SQUARED }
+        let Making { bodies, rig, reach, pick, .. } = move made
+        rig.lots = rig.drawn_lots()
+        let _ = library.places.insert(name.clone(), library.counts().models)
+        library.models.push(Model {
+            name: name.clone(), path: own.0.clone(), scale: own.1, lod_distances: own.2.clone(), radius: reach.radius, height: reach.height, bound: reach.bound, own_radius: reach.own_radius
+            convoy_radius: reach.convoy_radius(), attachments: reach.attachments, cull_distance_squared: distance, pick, bodies, rig, is_visual: batch.is_visual, is_recorded
+        })
+    }
+    batch
+}
+
+priv fn role_path(is_recorded: bool, path: str) -> str { if is_recorded { "recorded:$path" } else { path.clone() } }
+
+priv fn Library.forget_shapes(mut library: Library, count: u64) {
+    while library.shapes.len() > count {
+        let _ = library.shape_places.remove(library.shapes[library.shapes.len() - 1].key)
+        library.shapes.truncate(library.shapes.len() - 1)
+    }
+}
+
+/// The mesh files, with the size each is read for, and the movements that some entities need, with all that hangs on them.
+priv fn files_of(descriptors: content.map.mesh.descriptors.DescriptorView, names: Vec<str>) -> (Vec<(str, u32)>, Vec<str>) {
+    let (meshes, movements): (Vec<(str, u32)>, Vec<str>) = ([], [])
+    let (known_meshes, known_movements): (Set<(str, u32)>, Set<str>) = (Set.new(), Set.new())
+    let seen: Set<str> = Set.new()
+    let open = names.clone()
+    let next: u64 = 0
+    while next < open.len() {
+        let name = open[next].clone()
+        next += 1
+        if !seen.insert(name.clone()) { continue }
+        let inherited = descriptors.inherit(name)
+        if descriptors.resolve_entity(name) is .Some(entity) {
+            let key = (entity.definition.file.clone(), entity.definition.scale.to_bits())
+            if known_meshes.insert(key.clone()) { meshes.push(key) }
+            if entity.animation is .Some(own) && known_movements.insert(own.file.clone()) { movements.push(own.file.clone()) }
+            if inherited is .Some(own) { for state in own.states { if movement_file(descriptors, entity, state.animation) is .Some(path) && known_movements.insert(path.clone()) { movements.push(path) } } }
+        }
+        if inherited is .Some(own) { for attachment in own.attachments { open.push(attachment.entity.clone()) } }
+    }
+    (meshes, movements)
+}
+priv fn movement_file(descriptors: content.map.mesh.descriptors.DescriptorView, entity: content.map.mesh.descriptors.ResolvedEntity, id: str) -> Option<str> {
+    for (declared, key) in entity.definition.animations { if declared == id { return if descriptors.animations.get_view(key) is .Some(own) { .Some(own.file.clone()) } else { .None } } }
+    .None
+}
+
+@derive(Copy)
+priv struct From {
+    layers: content.layers.Layers
+    models: view map.world.Models
+    descriptors: content.map.mesh.descriptors.DescriptorView
+    decode: content.image.Decode
+    files: view Files
+}
+
+/// An entity that is being put together.
+priv struct Making {
+    bodies: Vec<Body>
+    rig: Rig
+    reach: Reach
+    refusals: Vec<str>
+    pick: Option<PickShape>
+}
+
+/// How far an entity reaches.
+@derive(Copy)
+priv struct Reach {
+    radius: f32 = 0.0f32
+    height: f32 = 0.0f32
+    bound: f32 = 0.0f32
+    own_radius: f32 = 0.0f32
+    attachments: u32 = 0
+    no_convoy: bool = false
+    box: Option<([f32; 3], [f32; 3])> = .None
+}
+priv fn Reach.point(mut reach: Reach, point: [f32; 3], is_own: bool) {
+    let radius = (point[0] * point[0] + point[2] * point[2]).sqrt()
+    reach.radius = reach.radius.max(radius)
+    reach.height = reach.height.max(point[1])
+    reach.bound = reach.bound.max(radius.hypot(point[1]))
+    if is_own { reach.own_radius = reach.own_radius.max(radius) }
+}
+priv fn corner(at: u32, low: [f32; 3], high: [f32; 3]) -> [f32; 3] { [if at & 1 == 0 { low[0] } else { high[0] }, if at & 2 == 0 { low[1] } else { high[1] }, if at & 4 == 0 { low[2] } else { high[2] }] }
+priv fn joined_box(held: Option<([f32; 3], [f32; 3])>, low: [f32; 3], high: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let .Some(own) = held else { return (low, high) }
+    ([own.0[0].min(low[0]), own.0[1].min(low[1]), own.0[2].min(low[2])], [own.1[0].max(high[0]), own.1[1].max(high[1]), own.1[2].max(high[2])])
+}
+priv fn Reach.convoy_radius(reach: Reach) -> Option<f32> {
+    let (low, high) = reach.box?
+    let (x, y, z) = (high[0] - low[0], high[1] - low[1], high[2] - low[2])
+    let radius = (x * x + y * y + z * z).sqrt() * 0.5f32
+    if radius.is_finite() && reach.attachments == 0 && !reach.no_convoy { .Some(radius) } else { .None }
+}
+
+/// Where the joints of a mesh have moved in the frame that it is measured in, and what the vertices behind them follow.
+priv struct Skinning { joints: Vec<content.map.mesh.Transform>, behind: Option<content.map.mesh.Transform> }
+
+priv fn Skinning.of(mesh: content.map.mesh.Mesh, movement: Movement, own: content.map.mesh.Transform, behind: Option<content.map.mesh.Transform>) -> Skinning {
+    Skinning { joints: [own.compose(joint) for joint in mesh.palette(movement.animation, content.map.mesh.animation.FIRST_FRAME)], behind }
+}
+priv fn Skinning.point(skinning: Skinning, position: [f32; 3], influences: [(u32, f32)]) -> [f32; 3] {
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let any = false
+    for (joint, weight) in influences {
+        if weight == 0.0f32 { continue }
+        let moved = content.map.mesh.Transform.IDENTITY
+        if joint.to_u64() < skinning.joints.len() { moved = skinning.joints[joint.to_u64()] } else if joint.to_u64() == skinning.joints.len() && skinning.behind is .Some(own) { moved = own } else { continue }
+        any = true
+        for axis in 0u64..3 { out[axis] = out[axis] + weight * (moved.basis[0][axis] * position[0] + moved.basis[1][axis] * position[1] + moved.basis[2][axis] * position[2] + moved.translation[axis]) }
+    }
+    if any { out } else { position }
+}
+
+/// Puts an entity and all that hangs on it together. The answer is its mesh file, its size and the distances of its levels.
+priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From, name: str, placement: content.map.mesh.Transform, depth: u64, held_by: Option<(u32, str, str)>, mut made: Making, above: Vec<str>) -> (str, f32, Vec<f32>) needs { map.world.Loading } fails { content.Failure } {
+    if above.contains(name) { fail content.Failure.invalid("attachment cycle through $name") }
+    let descriptors = from_.descriptors
+    if descriptors.entity(name) is .Some(declared) && declared.clone is .Some(_) { fail content.Failure.invalid("entity $name: raw clone descriptors lack the native registration snapshot; load the registered content Roster") }
+    let inherited = descriptors.inherit(name)
+    if inherited is .Some(own) { for source in own.sources { if from_.layers.supplied_by_visual_mod(source.view_of()) { batch.is_visual = true } } }
+    let entity = descriptors.resolve_entity(name)
+    if entity is .None && inherited is .None { fail content.Failure.invalid("no pdxmesh or entity declares it") }
+    let scale = 1.0f32
+    let entity_scale = 1.0f32
+    if inherited is .Some(own) { entity_scale = own.scale ?? 1.0f32 }
+    scale = entity_scale
+    let (path, mesh_scale) = ("", 1.0f32)
+    let place: Option<u32> = .None
+    if entity is .Some(own) {
+        path = own.definition.file.clone()
+        mesh_scale = own.definition.scale
+        scale = own.scale
+        if from_.layers.supplied_by_visual_mod(std.bytes.of_str(path)) { batch.is_visual = true }
+        let key = (path.clone(), mesh_scale.to_bits())
+        place = from_.files.places.lookup(key)
+        if from_.files.faults.lookup(key) is .Some(why) {
+            let effects: u64 = 0
+            if inherited is .Some(states) { for state in states.states { effects += map_effects(state) } }
+            fail content.Failure.invalid("$name: pdxmesh ${own.definition.name} ($path) cannot be loaded: $why; $effects map effects omitted")
+        }
+    }
+    let file: view MeshFile = from_.files.at(place)
+    if depth == 0 && !path.is_empty() { made.pick = picked_shape(file, scale) }
+    let own = placement.compose(content.map.mesh.Transform { basis: [[scale, 0.0f32, 0.0f32], [0.0f32, scale, 0.0f32], [0.0f32, 0.0f32, scale]], translation: [0.0f32, 0.0f32, 0.0f32] })
+    let frozen: Option<u32> = .None
+    if entity is .Some(resolved) && resolved.animation is .Some(animation) { frozen = library.movement(mut batch, from_, animation.file) }
+    let clips: Vec<Clip> = []
+    if inherited is .Some(states) {
+        for state in states.states {
+            let movement: Option<u32> = .None
+            if entity is .Some(resolved) && movement_file(descriptors, resolved, state.animation) is .Some(played) { movement = library.movement(mut batch, from_, played) }
+            clips.push(library.clip(state, movement))
+        }
+    }
+    let skinning: Option<Skinning> = .None
+    if !file.mesh.skeleton.is_empty() {
+        if frozen is .Some(at) {
+            skinning = .Some(Skinning.of(file.mesh, library.movement_at(at), own, .Some(own)))
+        } else {
+            for clip in clips { if skinning is .None && clip.movement is .Some(at) { skinning = .Some(Skinning.of(file.mesh, library.movement_at(at), own, .None)) } }
+        }
+    }
+    let is_frozen = frozen is .Some(_) && !file.mesh.skeleton.is_empty()
+    let number = made.rig.nodes.len()
+    let node = library.node(from_, name, entity, inherited, file, move clips, frozen, held_by, made.rig, scale, mesh_scale, entity_scale)
+    made.rig.nodes.push(node)
+    if inherited is .Some(places) { places.locators.for_each { key, locator => if locator.parent_joint is .Some(joint) && file.mesh.joint(joint) is .None { let _ = batch.unjointed.insert("${if above.is_empty() { name } else { above[0] }} $key ($joint)") } } }
+    if entity is .Some(resolved) {
+        let body = library.body(mut batch, from_, name, number, file.mesh, resolved, path)?
+        made.bodies.push(body)
+        measure(mut made.reach, file, own, skinning, is_frozen, depth == 0)
+    }
+    if inherited is .Some(attached) && !attached.attachments.is_empty() {
+        let links = [(own_one.joint.clone(), own_one.entity.clone(), own_one.handle().to_owned()) for own_one in attached.attachments]
+        library.attach(mut batch, from_, name, number, links, depth, mut made, above)
+    }
+    (path, scale, file.mesh.lod_distances.clone())
+}
+
+/// Hangs entities on the part `number`. One that cannot be read costs only itself.
+priv fn Library.attach(mut library: Library, mut batch: Batch, from_: From, name: str, number: u64, links: Vec<(str, str, str)>, depth: u64, mut made: Making, above: Vec<str>) needs { map.world.Loading } {
+    let pose = Pose {}
+    pose.make(Moment { rig: made.rig, movements: library.movements, loan: library.loan, samples: [], frozen: true })
+    let line = above.clone()
+    line.push(name.clone())
+    for (joint, child, handle) in links {
+        if !from_.descriptors.has_entity(child) {
+            made.refusals.push("$name -> $child: attachment child has no registered entity definition")
+            continue
+        }
+        let mode: Lookup = if from_.descriptors.resolve_entity(child) is .Some(_) { .Attachment } else { .Dummy }
+        let local = IDENTITY
+        match made.rig.nodes[number].lookup(joint, mode) {
+            .Some(binding) => {
+                let place = try pose.place(made.rig.nodes[number], number, binding)
+                if place is .Err(refused) {
+                    made.refusals.push("$name -> $child: ${refused.why}")
+                    continue
+                }
+                if place is .Ok(stands) { local = stands }
+            }
+            .None => if mode == .Attachment { made.refusals.push("$name -> $child: missing attachment point $joint; native parent-root fallback") }
+        }
+        let world = try pose.world(number)
+        if world is .Err(refused) {
+            made.refusals.push("$name -> $child: ${refused.why}")
+            continue
+        }
+        let .Ok(stands) = world else { continue }
+        let placement = transform_of(multiply(stands, local))
+        let (paints, shapes, bodies, nodes, reach) = (library.paints.len(), library.shapes.len(), made.bodies.len(), made.rig.nodes.len(), made.reach)
+        let added = try library.put_together(mut batch, from_, child, placement, depth + 1, .Some((number.to_u32(), joint.clone(), handle.clone())), mut made, line)
+        if added is .Err(failure) {
+            library.paints.truncate(paints)
+            library.forget_shapes(shapes)
+            made.bodies.truncate(bodies)
+            made.rig.nodes.truncate(nodes)
+            made.reach = reach
+            made.refusals.push("$name -> $child: ${failure.why}")
+        } else {
+            made.reach.attachments += 1
+        }
+    }
+}
+
+/// Smoke and lights that a state brings with it.
+pub fn map_effects(state: content.map.mesh.descriptors.EntityState) -> u64 {
+    let out: u64 = 0
+    for event in state.events {
+        if event.particle is .Some(_) { out += 1 }
+        if event.light is .Some(_) { out += 1 }
+    }
+    out
+}
+
+priv fn picked_shape(file: MeshFile, scale: f32) -> Option<PickShape> {
+    if file.collision is .Some(own) { return .Some(.Triangles { positions: [[p[0] * scale, p[1] * scale, p[2] * scale] for p in own.positions], indices: own.indices.clone() }) }
+    let box: Option<([f32; 3], [f32; 3])> = .None
+    for shape in file.mesh.shapes {
+        for sub in shape.meshes {
+            if sub.material is .Some(material) && material.shader == .Some("Collision") { continue }
+            if sub.bounds is .Some(bounds) { box = .Some(joined_box(box, bounds.min, bounds.max)) }
+        }
+    }
+    let (low, high) = box?
+    let (a, b) = ([low[0] * scale, low[1] * scale, low[2] * scale], [high[0] * scale, high[1] * scale, high[2] * scale])
+    .Some(.Box { min: [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])], max: [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])] })
+}
+
+/// A state with its movement. How long it lasts is worked out here, once.
+priv fn Library.clip(mut library: Library, state: content.map.mesh.descriptors.EntityState, movement: Option<u32>) -> Clip {
+    let (length, span) = (0.0f32, 0.0f32)
+    if movement is .Some(at) {
+        let animation: view content.map.mesh.animation.Animation = library.movement_at(at).animation
+        length = animation.duration()
+        span = std.num.max(animation.samples.saturating_sub(1), 1).to_f32() / animation.fps
+    }
+    let next: Option<StateId> = if state.next_state is .Some(own) { .Some(library.intern(own)) } else { .None }
+    let propagate: Vec<(str, StateId)> = []
+    for (handle, asked) in state.propagate { propagate.push((handle.clone(), library.intern(asked))) }
+    Clip {
+        name: library.intern(state.name), movement, looping: state.looping, next, propagate, chance: state.chance, weight: state.chance_weight ?? (state.chance.max(0.0f32).to_f64() * 100000.0).to_i32()
+        blend: state.blend, speed: state.speed, start: state.start, random_start: state.random_start, length, duration: length / state.speed.max(0.0001f32), span, events: state.events.clone(), places: []
+    }
+}
+
+/// The place of a movement in `movements`, read once for all who play it. None for one that does not read.
+priv fn Library.movement(mut library: Library, mut batch: Batch, from_: From, path: str) -> Option<u32> needs { map.world.Loading } {
+    if from_.layers.supplied_by_visual_mod(std.bytes.of_str(path)) { batch.is_visual = true }
+    let key = role_path(batch.is_recorded, path)
+    let place: Option<u32> = .None
+    if library.known_movement(key) is .Some(known) {
+        if !library.wants_movement(key) { return known }
+        place = known
+    }
+    let made: Option<content.map.mesh.animation.Animation> = .None
+    if move batch.movements.remove(path) is .Some(read) {
+        match move read {
+            .Ok(own) => made = .Some(own)
+            .Err(failure) => {
+                let recorded: Option<content.map.mesh.animation.Animation> = .None
+                if from_.layers.without_overlays() is .Some(below) { recorded = (try read_movement(below, path)).ok() }
+                if recorded is .Some(_) {
+                    from_.layers.note_overlay_refusal("animation $path (${failure.why})")
+                } else {
+                    from_.layers.note_refused("model animation $path")
+                    batch.movement_refusals.insert(path.clone(), failure.why.clone())
+                }
+                made = move recorded
+            }
+        }
+    }
+    let .Some(own) = move made else {
+        if place is .None { let _ = library.movement_places.insert(key, .None) }
+        return .None
+    }
+    if place is .Some(at) {
+        library.loan.numbers.push(at)
+        library.loan.movements.push(Movement.of(move own))
+        return place
+    }
+    place = .Some(library.counts().movements)
+    library.movements.push(Movement.of(move own))
+    let _ = library.movement_places.insert(key, place)
+    place
+}
+
+/// A part of an entity with every name on it looked up.
+priv fn Library.node(mut library: Library, from_: From, name: str, entity: Option<content.map.mesh.descriptors.ResolvedEntity>, inherited: Option<content.map.mesh.descriptors.InheritedEntity>, file: MeshFile, move clips: Vec<Clip>, frozen: Option<u32>, held_by: Option<(u32, str, str)>, rig: Rig, scale: f32, mesh_scale: f32, entity_scale: f32) -> Node {
+    let mesh_name: Option<str> = if entity is .Some(own) { .Some(own.definition.name.clone()) } else { .None }
+    let places: Vec<NamedPlace> = if from_.descriptors.entity(name) is .Some(declared) { entity_places(declared.locators, file.skeleton, mesh_name) } else { [] }
+    let node = Node {
+        has_mesh: entity is .Some(_), skeleton: file.skeleton.clone(), binds: [bind_of(joint.inverse_bind) for joint in file.skeleton], entity_places: places, mesh_places: file.places.clone(), clips: move clips
+        default: IDLE, follows_parent: true, attached: .None, scale, mesh_scale, entity_scale, frozen, game_data: .None
+    }
+    let count = node.skeleton.len()
+    if std.slice.find_index(node.skeleton, { joint => joint.parent != 255 && joint.parent.to_u64() >= count }) is .Some(at) { node.loose_joint = .Some(at.to_u32()) }
+    if inherited is .Some(own) {
+        node.default = library.intern(if own.default_state is .Some(state) { state.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE })
+        node.follows_parent = own.get_state_from_parent ?? true
+        node.game_data = own.game_data.clone()
+    }
+    for at in 0..node.clips.len() {
+        let found = [node.lookup(event.node, .Event) for event in node.clips[at].events]
+        node.clips[at].places = found
+    }
+    if held_by is .Some(own) {
+        let parent: view Node = rig.nodes[own.0.to_u64()]
+        let place = parent.lookup(own.1, if node.has_mesh { .Attachment } else { .Dummy })
+        let spoken: Vec<StateId> = []
+        for clip in parent.clips { spoken.push(clip.said_to(own.2)) }
+        node.attached = .Some(Attached { parent: own.0, joint: own.1.clone(), handle: own.2.clone() })
+        node.holder = Holder { parent: own.0, place, leans: if place is .Some(binding) { parent.needs_joints(binding) } else { false } }
+        node.asks = spoken
+    }
+    node
+}
+
+priv fn bind_of(b: [f32; 12]) -> [[f32; 4]; 4] { [[b[0], b[1], b[2], 0.0f32], [b[3], b[4], b[5], 0.0f32], [b[6], b[7], b[8], 0.0f32], [b[9], b[10], b[11], 1.0f32]] }
+
+/// The mesh of a part, its pieces by level.
+priv fn Library.body(mut library: Library, mut batch: Batch, from_: From, name: str, node: u64, mesh: content.map.mesh.Mesh, entity: content.map.mesh.descriptors.ResolvedEntity, path: str) -> Body needs { map.world.Loading } fails { content.Failure } {
+    let folder = ""
+    let slash = std.text.rfind(path, "/") ?? 0
+    if slash > 0 { folder = path[..slash] }
+    let pieces: Vec<Piece> = []
+    let loose: Vec<Piece> = []
+    let levels: u32 = 0
+    let negative: Option<i32> = .None
+    for shape_at in 0..mesh.shapes.len() {
+        let shape: view content.map.mesh.Shape = mesh.shapes[shape_at]
+        for sub_at in 0..shape.meshes.len() {
+            let sub: view content.map.mesh.SubMesh = shape.meshes[sub_at]
+            if !map.base.is_drawn(sub) { continue }
+            let key = ShapeKey { path: role_path(batch.is_recorded, path), scale: entity.definition.scale.to_bits(), shape: shape_at.to_u32(), piece: sub_at.to_u32() }
+            let place = library.shape(key, sub, entity.definition.scale) catch { content.Failure { why, .. } => fail content.Failure.invalid("$path shape ${game.text.quoted(shape.name)} record ${sub.child_index}: $why") }
+            let material = entity.definition.material(shape.name, sub)
+            let paint = library.paint(mut batch, from_, folder, material)?
+            let piece = Piece { level: 0, shape: place, paint, shader: material.shader ?? "", shader_file: material.shader_file ?? map.base.MESH_SHADERS, has_diffuse: !material.diffuse.is_empty() }
+            let level = shape.lod ?? -1
+            if level == -1 { loose.push(piece) } else if level >= 0 {
+                piece.level = level.to_u32()
+                levels = std.num.max(levels, piece.level + 1)
+                pieces.push(piece)
+            } else if negative is .None {
+                negative = .Some(level)
+            }
+        }
+    }
+    if negative is .Some(level) { fail content.Failure.invalid("native mesh invalid negative LOD $level") }
+    // What names no level comes behind all that do.
+    if !loose.is_empty() {
+        for piece in loose { pieces.push(Piece { level: levels, ..piece.clone() }) }
+        levels += 1
+    }
+    pieces.sort_by { a, b => a.level.cmp(b.level) }
+    Body { name: name.clone(), node: node.to_u32(), distances: [distance * distance for distance in mesh.lod_distances], levels, pieces }
+}
+
+/// The three pictures of a material.
+priv fn Library.paint(mut library: Library, mut batch: Batch, from_: From, folder: str, material: content.map.mesh.Material) -> u32 needs { map.world.Loading } fails { content.Failure } {
+    let diffuse = library.picture(mut batch, from_, folder, material.diffuse, .Srgb)?
+    let normal = library.picture(mut batch, from_, folder, material.normal, .Linear)?
+    let specular = library.picture(mut batch, from_, folder, material.specular, .Linear)?
+    let paint = Paint { diffuse, normal, specular }
+    if library.known_paint(paint) is .Some(at) { return at }
+    library.paints.push(paint)
+    library.counts().paints - 1
+}
+priv fn Library.picture(mut library: Library, mut batch: Batch, from_: From, folder: str, file: str, space: map.base.ColorSpace) -> u32 needs { map.world.Loading } fails { content.Failure } {
+    let source = PictureSource { path: "", space, is_recorded: batch.is_recorded && !file.is_empty(), is_visual: false }
+    if !file.is_empty() { source.path = from_.models.textures.resolve(folder, file)? }
+    if library.known_picture(source) is .Some(at) {
+        if library.picture_at(at).is_visual { batch.is_visual = true }
+        return at
+    }
+    if !file.is_empty() {
+        match content.layers.textures.locate_texture(from_.layers, std.bytes.of_str(source.path))? {
+            .Ok(found) => source.is_visual = from_.layers.is_overlay_layer(found.1)
+            .Err(refused) => fail no_picture(source.path, refused)
+        }
+        if source.is_visual { batch.is_visual = true }
+    }
+    library.pictures.push(source)
+    library.counts().pictures - 1
+}
+
+/// How far a mesh reaches in the pose that it is measured in.
+priv fn measure(mut reach: Reach, file: MeshFile, own: content.map.mesh.Transform, skinning: Option<Skinning>, is_frozen: bool, is_own: bool) {
+    let mesh: view content.map.mesh.Mesh = file.mesh
+    let has_levels = std.slice.any(mesh.shapes, { shape => shape.lod is .Some(_) })
+    let most: i32 = 0
+    for shape in mesh.shapes { if shape.lod is .Some(level) { most = std.num.max(most, level) } }
+    if !is_frozen || most != 0 || mesh.shapes.is_empty() { reach.no_convoy = true }
+    for shape_at in 0..mesh.shapes.len() {
+        let shape: view content.map.mesh.Shape = mesh.shapes[shape_at]
+        let level = shape.lod ?? 0
+        if has_levels && shape.lod is .None || level < 0 { continue }
+        for sub_at in 0..shape.meshes.len() {
+            let sub: view content.map.mesh.SubMesh = shape.meshes[sub_at]
+            if !map.base.is_drawn(sub) { continue }
+            if level == 0 { reach.box = around_bones(reach.box, file.boxes[shape_at][sub_at], own, skinning) }
+            let posed = false
+            if is_frozen && skinning is .Some(bones) && sub.skin is .Some(skin) {
+                for vertex in 0..sub.vertex_count() {
+                    let influences = skin.influences(vertex)
+                    if influences.is_empty() { continue }
+                    posed = true
+                    reach.point(bones.point(sub.positions[vertex], influences), is_own)
+                }
+            }
+            if !posed && sub.bounds is .Some(bounds) { for at in 0u32..8 { reach.point(own.transform_point(corner(at, bounds.min, bounds.max)), is_own) } }
+        }
+    }
+}
+
+/// The boxes around what each bone of a piece holds.
+priv fn bone_boxes(sub: content.map.mesh.SubMesh) -> Vec<BoneBox> {
+    let out: Vec<BoneBox> = []
+    for vertex in 0..sub.positions.len() {
+        let at = sub.positions[vertex]
+        let held = false
+        if sub.skin is .Some(skin) && vertex < skin.joints.len() && vertex < skin.weights.len() {
+            let (joints, weights) = (skin.joints[vertex], skin.weights[vertex])
+            for slot in 0u64..4 { if joints[slot] >= 0 && weights[slot] != 0.0f32 {
+                held = true
+                take_in(mut out, joints[slot].to_u32(), at)
+            } }
+        }
+        if !held { take_in(mut out, NO_BONE, at) }
+    }
+    out
+}
+priv fn take_in(mut boxes: Vec<BoneBox>, bone: u32, at: [f32; 3]) {
+    let place = std.slice.find_index(boxes, { own => own.bone == bone }) ?? boxes.len()
+    if place == boxes.len() {
+        boxes.push(BoneBox { bone, low: at, high: at })
+        return
+    }
+    let (low, high) = joined_box(.Some((boxes[place].low, boxes[place].high)), at, at)
+    boxes[place] = BoneBox { bone, low, high }
+}
+
+/// The box around the boxes of what each bone holds.
+priv fn around_bones(held: Option<([f32; 3], [f32; 3])>, boxes: Vec<BoneBox>, own: content.map.mesh.Transform, skinning: Option<Skinning>) -> Option<([f32; 3], [f32; 3])> {
+    let out = held
+    for box in boxes {
+        for number in 0u32..8 {
+            let p = corner(number, box.low, box.high)
+            let moved = if box.bone != NO_BONE && skinning is .Some(bones) { bones.point(p, [(box.bone, 1.0f32)]) } else { own.transform_point(p) }
+            out = .Some(joined_box(out, moved, moved))
+        }
+    }
+    out
+}

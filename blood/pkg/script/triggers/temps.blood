@@ -1,0 +1,503 @@
+/// Temporary variables, and the random numbers that a script draws.
+namespace script.triggers
+
+/// The right side of a change: an operand, or a block that is worked out.
+priv enum Right { Operand(content.script.scoped_variable.ScopedVariable), Expression(Block) }
+priv struct Change {
+    variable: content.script.scoped_variable.ScopedVariable
+    right: Right
+    least: content.script.scoped_variable.ScopedVariable
+    most: content.script.scoped_variable.ScopedVariable
+    if_zero: content.script.scoped_variable.ScopedVariable
+}
+
+/// An operand that nobody has read yet counts as 0.
+fn unread_operand() -> content.script.scoped_variable.ScopedVariable { content.script.scoped_variable.ScopedVariable { literal: .Some(0), ..content.script.scoped_variable.ScopedVariable.default() } }
+/// Reads a text into an operand, which the game does without clearing what was in it.
+fn Evaluator.assign(mut e: Evaluator, given: Given, mut operand: content.script.scoped_variable.ScopedVariable, text: [u8]) fails { Failure } {
+    if text.len() == 0 { return }
+    let next = e.operand(given, text)?
+    if !operand.parsed {
+        operand = next
+        return
+    }
+    if next.literal is .None { fail e.notes.refuse_token("repeated variable operand ${lossy(text)} keeps fields from its earlier read, which is not reproduced") }
+    operand.literal = next.literal
+}
+
+/// Whether the trigger is one that changes a temporary variable, and what became of it.
+fn Evaluator.write_temp(mut e: Evaluator, given: Given, name: str, place: Place, scopes: Scopes) -> Option<Result<(), Failure>> {
+    if !(name is "set_temp_variable" | "add_to_temp_variable" | "subtract_from_temp_variable" | "multiply_temp_variable" | "divide_temp_variable" | "clamp_temp_variable" | "round_temp_variable" | "modulo_temp_variable" | "set_temp_variable_to_random") { return .None }
+    if e.uncertain && !e.in_callback() {
+        let why = e.notes.refuse_token("$name: its execution depends on an unknown earlier condition")
+        e.taint(why)
+        return .Some(.Ok(()))
+    }
+    let result = if name == "set_temp_variable_to_random" { try e.random_temp(given, place, scopes) } else { try e.change_temp(given, name, place, scopes) }
+    if !e.in_callback() && result is .Err(why) { e.taint(why.clone().within("trigger $name")) }
+    .Some(result)
+}
+priv fn Evaluator.change_temp(mut e: Evaluator, given: Given, name: str, place: Place, scopes: Scopes) fails { Failure } {
+    let change = e.read_change(given, name, place, false)?
+    e.apply_change(given, name, change, scopes, false)?
+}
+
+priv fn Evaluator.read_change(mut e: Evaluator, given: Given, name: str, place: Place, effect: bool) -> Change fails { Failure } {
+    let change = Change { variable: unread_operand(), right: .Operand(unread_operand()), least: unread_operand(), most: unread_operand(), if_zero: unread_operand() }
+    if name == "round_temp_variable" {
+        e.assign(given, mut change.variable, given.bytes(place))?
+        return change
+    }
+    let fields = given.inner(place)
+    for at in 0..fields.len.to_u64() {
+        let field = fields.place(at)
+        let word = lossy(given.word(field))
+        let text = given.bytes(field)
+        if effect && name == "divide_temp_variable" && word == "if_zero" {
+            e.assign(given, mut change.if_zero, text)?
+            continue
+        }
+        if name == "clamp_temp_variable" {
+            match word {
+                "var" => e.assign(given, mut change.variable, text)?
+                "min" => e.assign(given, mut change.least, text)?
+                "max" => e.assign(given, mut change.most, text)?
+                _ => ()
+            }
+            continue
+        }
+        if word == "tooltip" && name != "modulo_temp_variable" { continue }
+        if word == "var" {
+            e.assign(given, mut change.variable, text)?
+            continue
+        }
+        if word != "value" { e.assign(given, mut change.variable, given.key(field))? }
+        if given.block(field) is .Some(expression) && name != "modulo_temp_variable" {
+            change.right = .Expression(expression)
+            continue
+        }
+        let before = std.mem.replace(mut change.right, .Operand(unread_operand()))
+        match move before {
+            .Operand(held) => {
+                let operand = held
+                e.assign(given, mut operand, text)?
+                change.right = .Operand(operand)
+            }
+            .Expression(_) => fail e.notes.refuse_token("scalar RHS after an expression has an incompatible value form")
+        }
+    }
+    change
+}
+
+/// Where a change goes. The variable is there afterwards, with its default if it had no value.
+priv fn Evaluator.mutable_temp(mut e: Evaluator, given: Given, variable: content.script.scoped_variable.ScopedVariable, scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>) -> Vec<u8> fails { Failure } {
+    if variable.literal is .Some(_) || variable.token is .Some(_) || variable.random || variable.ai_random { fail e.notes.refuse_token("temp destination is read-only; mutable lookup asserts") }
+    let key = e.key_of(given, variable, scopes, index)?
+    let initial = e.default_of(given, variable, scopes)?
+    e.notes.deferred += 1
+    let current = try e.temp_number(given, key, scopes, initial)
+    e.notes.deferred -= 1
+    if key.view_of() == SEED { e.draw_seed(given) }
+    if !e.values.contains(key) { e.touch() }
+    let held: Result<Amount, Failure> = match move current { .Ok(value) => .Ok(.Raw(value)), .Err(failure) => .Err(failure) }
+    e.values.insert(key.clone(), held)
+    key
+}
+priv fn Evaluator.default_of(mut e: Evaluator, given: Given, variable: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> i64 fails { Failure } { if variable.default is .Some(other) { e.number_of(given, other.view(), scopes, .None)? } else { 0 } }
+priv fn Evaluator.temp_number(mut e: Evaluator, given: Given, key: [u8], scopes: Scopes, missing: i64) -> i64 fails { Failure } { if e.temp(given, key, scopes)? is .Some(value) { e.raw(given, value)? } else { missing } }
+
+priv fn Evaluator.apply_change(mut e: Evaluator, given: Given, name: str, change: Change, scopes: Scopes, effect: bool) fails { Failure } {
+    let key = e.mutable_temp(given, change.variable, scopes, .None)?
+    let value = match name {
+        "round_temp_variable" => rounded(e.temp_number(given, key, scopes, 0)?)
+        "clamp_temp_variable" => {
+            let lower: Option<i64> = if change.least.parsed { .Some(e.number_of(given, change.least, scopes, .None)?) } else { .None }
+            let upper: Option<i64> = if change.most.parsed { .Some(e.number_of(given, change.most, scopes, .None)?) } else { .None }
+            let value = e.temp_number(given, key, scopes, 0)?
+            if upper is .Some(most) { value = std.num.min(value, most) }
+            if lower is .Some(least) { value = std.num.max(value, least) }
+            value
+        }
+        "modulo_temp_variable" => {
+            let numerator = floored(e.temp_number(given, key, scopes, 0)?)
+            if numerator < 0 { return }
+            let divisor: i32 = 0
+            if change.right is .Operand(operand) && operand.parsed { divisor = fixed_round(e.number_of(given, operand, scopes, .None)?).to_i32() }
+            if divisor <= 0 { return }
+            (numerator % divisor).to_i64() * ONE
+        }
+        _ => {
+            let right = e.right_side(given, change.right, scopes)?
+            match name {
+                "set_temp_variable" => right
+                "add_to_temp_variable" => e.temp_number(given, key, scopes, 0)?.wrapping_add(right)
+                "subtract_from_temp_variable" => e.temp_number(given, key, scopes, 0)?.wrapping_sub(right)
+                "multiply_temp_variable" => e.temp_number(given, key, scopes, 0)?.wrapping_mul(right) / ONE
+                _ => {
+                    let instead: Option<i64> = if effect { .Some(e.if_zero(given, change.if_zero, scopes)?) } else { .None }
+                    if right == 0 && !effect { return }
+                    let value = e.temp_number(given, key, scopes, 0)?
+                    if right == 0 { instead ?? value } else { e.quotient(value, right)? }
+                }
+            }
+        }
+    }
+    e.store_temp(key, value)
+}
+priv fn Evaluator.if_zero(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> i64 fails { Failure } {
+    let key = e.key_of(given, operand, scopes, .None)?
+    let default = e.default_of(given, operand, scopes)?
+    e.temp_number(given, key, scopes, default)?
+}
+priv fn Evaluator.right_side(mut e: Evaluator, given: Given, right: Right, scopes: Scopes) -> i64 fails { Failure } {
+    match right {
+        .Operand(operand) => if operand.parsed { e.number_of(given, operand, scopes, .None)? } else { 0 }
+        .Expression(block) => e.expression(given, block, scopes)?
+    }
+}
+/// Sets a temporary variable.
+pub fn Evaluator.store_temp(mut e: Evaluator, move key: Vec<u8>, value: i64) {
+    e.touch()
+    if key.view_of() == SEED { e.seed = .None }
+    e.values.insert(key, .Ok(.Raw(value)))
+}
+/// From here on no temporary variable is known, for this reason.
+pub fn Evaluator.refuse_writer(mut e: Evaluator, move why: str) {
+    let failure = e.notes.refuse(why)
+    e.taint(failure)
+}
+
+/// What an effect does to a variable: both sides of it if `tooltip` asks for them. `temporary`: the variable is changed here.
+pub fn Evaluator.description_variable(mut e: Evaluator, given: Given, name: str, item: content.parser.Item, scopes: Scopes, temporary: bool, tooltip: bool) -> Option<(i64, i64)> fails { Failure } {
+    let (code, block) = Code.of([item.clone()])
+    let own = Given { code, ..given }
+    let read = try e.read_change(own, name, block.place(0), true)
+    if temporary && read is .Err(why) { e.taint(why.clone().within("effect $name")) }
+    let change = read?
+    if temporary {
+        let applied = try e.apply_change(own, name, change, scopes, true)
+        if applied is .Err(why) {
+            e.taint(why.clone().within("effect $name"))
+            fail why.clone()
+        }
+    }
+    if !tooltip { return .None }
+    let right = e.right_side(own, change.right, scopes)?
+    .Some((e.number_of(own, change.variable, scopes, .None)?, right))
+}
+/// The variable that an effect writes into: the one that a field names, or `default`.
+pub fn Evaluator.temp_destination(mut e: Evaluator, given: Given, fields: [content.parser.Item], name: str, default: [u8], scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>) -> Vec<u8> fails { Failure } {
+    let operand = unread_operand()
+    for field in fields { if field.keyword_is(name) && field.value.scalar() is .Some(text) { e.assign(given, mut operand, text)? } }
+    if !operand.parsed { e.assign(given, mut operand, default)? }
+    e.mutable_temp(given, operand, scopes, index)?
+}
+/// How many trucks or trains a country has or needs, as an effect writes it into a variable.
+pub fn Evaluator.description_supply_temp(mut e: Evaluator, given: Given, item: content.parser.Item, scopes: Scopes, least_trains: Result<i64, str>) fails { Failure } {
+    let variable = unread_operand()
+    let kind: Option<str> = .None
+    let fields: [content.parser.Item] = if item.value.items() is .Some(items) { items } else { [] }
+    for field in fields {
+        if field.keyword_is("var") { if field.value.scalar() is .Some(text) { e.assign(given, mut variable, text)? } } else if field.keyword_is("type") { kind = field.value_keyword() }
+    }
+    let key = e.mutable_temp(given, variable, scopes, .None)?
+    e.store_temp(key.clone(), 0)
+    let need = content.parser.read_bool_field(fields, "need", false)
+    let trains = kind == .Some("train")
+    if !trains && kind != .Some("truck") { return }
+    if trains && !need { fail e.notes.refuse("get_supply_vehicles_temp actual train count is not recorded") }
+    let country = match scopes.this { .Country(slot) => slot, .CountryLeader { country, .. } => country, .Combat => e.battle_country(given)?, _ => fail e.notes.refuse("get_supply_vehicles_temp needs the caller's country") }
+    let .Some(raw) = given.world.raw_country(mut e.notes, country) else { fail e.notes.refuse("supply-temp country is not recorded") }
+    given.world.whole(mut e.notes, .TrainInventory)?
+    let .Some(at) = at_number(given.world.rows.train_inventory, raw) else { fail e.notes.refuse("train inventory lacks supply-temp country $raw") }
+    let row = given.world.rows.train_inventory[at]
+    let store: Option<content.tables.Store> = .Some(.Country(country))
+    let value = if trains {
+        let wanted = e.notes.captured(row.required_trains, .TrainInventory, "required_trains", store)?.to_i64().wrapping_mul(ONE)
+        let least = match least_trains { .Ok(count) => count, .Err(why) => fail e.notes.refuse(why) }
+        if wanted > least { wanted } else { 0 }
+    } else if need {
+        let wanted = e.notes.captured(row.required_trucks_raw, .TrainInventory, "required_trucks_raw", store)?
+        let up = if wanted % ONE == 0 { wanted } else { (wanted / ONE + (if wanted > 0 { 1 } else { 0 })).wrapping_mul(ONE) }
+        (up / ONE).to_i32().to_i64().wrapping_mul(ONE)
+    } else { e.notes.captured(row.allocated_trucks, .TrainInventory, "allocated_trucks", store)?.to_i64().wrapping_mul(ONE) }
+    e.store_temp(key, value)
+}
+
+/// A sum that is still being worked out.
+@derive(Copy)
+struct Sum { fields: Block, at: u64, value: i64, goal: SumGoal, least: Option<i64>, bounds: Block }
+/// What the sum around it does with the result.
+@derive(Copy, Eq)
+enum SumGoal { Whole, First, Operand, Least, Most }
+fn Sum.of(fields: Block, goal: SumGoal) -> Sum { Sum { fields, at: 0, value: 0, goal, least: .None, bounds: Block.nothing() } }
+
+/// Works out a block such as `{ value = x add = 2 multiply = { value = y } }`.
+priv fn Evaluator.expression(mut e: Evaluator, given: Given, block: Block, scopes: Scopes) -> i64 fails { Failure } {
+    let open: Vec<Sum> = [Sum.of(block, .Whole)]
+    let done: Option<i64> = .None
+    loop () {
+        let top = open.len() - 1
+        if done is .Some(result) {
+            done = .None
+            let field = open[top].fields.place(open[top].at)
+            match open[top].goal_of_inner(given, field) {
+                .First => { open[top].value = result }
+                .Least => {
+                    open[top].least = .Some(result)
+                    let bounds = open[top].bounds
+                    let most = bound(given, bounds, "max")
+                    let .Some(place) = most else { fail e.notes.refuse("expression clamp lacks max") }
+                    if given.block(place) is .Some(inner) {
+                        open.push(Sum.of(inner, .Most))
+                        continue()
+                    }
+                    let own = e.scoped_value(given, given.bytes(place), scopes)?
+                    open[top].clamp(own)
+                }
+                .Most => open[top].clamp(result)
+                _ => { open[top].value = e.combined(lossy(given.word(field)), open[top].value, result)? }
+            }
+            open[top].at += 1
+            continue()
+        }
+        if open[top].at >= open[top].fields.len.to_u64() {
+            let value = open[top].value
+            if open[top].fields.is_empty() { fail e.notes.refuse_token("expression without its initial value") }
+            let _ = open.try_pop()
+            if open.is_empty() { return value }
+            done = .Some(value)
+            continue()
+        }
+        let field = open[top].fields.place(open[top].at)
+        let word = lossy(given.word(field))
+        if open[top].at == 0 && word != "value" { fail e.notes.refuse_token("expression without its initial value") }
+        if open[top].at > 0 {
+            if word is "round" | "not" {
+                if given.scalar(field) is .None || given.bytes(field) != b"yes" { fail e.notes.refuse_token("expression unary $word requires yes") }
+                let value = open[top].value
+                open[top].value = if word == "round" { rounded(value) } else if value == 0 { ONE } else { 0 }
+                open[top].at += 1
+                continue()
+            }
+            if word == "clamp" {
+                let .Some(bounds) = given.block(field) else { fail e.notes.refuse("expression clamp needs bounds") }
+                let .Some(place) = bound(given, bounds, "min") else { fail e.notes.refuse("expression clamp lacks min") }
+                open[top].bounds = bounds
+                open[top].least = .None
+                if given.block(place) is .Some(inner) { open.push(Sum.of(inner, .Least)) } else { done = .Some(e.scoped_value(given, given.bytes(place), scopes)?) }
+                continue()
+            }
+            if !(word is "add" | "subtract" | "multiply" | "divide" | "min" | "max" | "greater_than" | "less_than" | "greater_than_or_equals" | "less_than_or_equals" | "equals" | "not_equals") { fail e.notes.refuse_token("expression operator $word is not reproduced") }
+        }
+        if given.block(field) is .Some(inner) { open.push(Sum.of(inner, if open[top].at == 0 { .First } else { .Operand })) } else { done = .Some(e.scoped_value(given, given.bytes(field), scopes)?) }
+        continue()
+    }
+}
+priv fn bound(given: Given, bounds: Block, name: str) -> Option<Place> {
+    for at in 0..bounds.len.to_u64() { if given.is_word(bounds.place(at), name) { return .Some(bounds.place(at)) } }
+    .None
+}
+/// What a value that was just worked out is for.
+priv fn Sum.goal_of_inner(sum: Sum, given: Given, field: Place) -> SumGoal {
+    if sum.at == 0 { return .First }
+    if !given.is_word(field, "clamp") { return .Operand }
+    if sum.least is .None { .Least } else { .Most }
+}
+priv fn Sum.clamp(mut sum: Sum, most: i64) {
+    let least = sum.least ?? most
+    sum.value = if sum.value < least { least } else if sum.value > most { most } else { sum.value }
+}
+priv fn Evaluator.combined(mut e: Evaluator, operator: str, value: i64, right: i64) -> i64 fails { Failure } {
+    match operator {
+        "add" => value.wrapping_add(right)
+        "subtract" => value.wrapping_sub(right)
+        "multiply" => value.wrapping_mul(right) / ONE
+        "divide" => if right == 0 { 0xffff_ffff } else { e.quotient(value, right)? }
+        "min" => std.num.min(value, right)
+        "max" => std.num.max(value, right)
+        "greater_than" => truth(value > right)
+        "less_than" => truth(value < right)
+        "greater_than_or_equals" => truth(value >= right)
+        "less_than_or_equals" => truth(value <= right)
+        "equals" => truth(value == right)
+        _ => truth(value != right)
+    }
+}
+priv fn truth(held: bool) -> i64 { if held { ONE } else { 0 } }
+priv fn rounded(value: i64) -> i64 { fixed_round(value).wrapping_mul(ONE) }
+/// The next whole number below.
+priv fn floored(value: i64) -> i32 {
+    let whole = value / ONE
+    let down = if value % ONE == 0 { value } else { (whole + (value >> 63)).wrapping_mul(ONE) }
+    (down / ONE).to_i32()
+}
+/// Divides as the game does. Its division stops the program where the result does not fit.
+priv fn Evaluator.quotient(mut e: Evaluator, value: i64, right: i64) -> i64 fails { Failure } {
+    if value == std.i64.MIN || value == std.i64.MAX || value == std.i64.MIN + 1 { return 0xffff_ffff }
+    let scaled = value.wrapping_mul(ONE)
+    if right == 0 || (scaled == std.i64.MIN && right == -1) { fail e.notes.refuse_token("fixed5 divide faults on signed quotient overflow") }
+    scaled / right
+}
+
+/// `set_temp_variable_to_random`
+priv fn Evaluator.random_temp(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) fails { Failure } {
+    let least = content.script.scoped_variable.ScopedVariable { parsed: false, ..content.script.scoped_variable.ScopedVariable.literal(0) }
+    let most = content.script.scoped_variable.ScopedVariable { parsed: false, ..content.script.scoped_variable.ScopedVariable.literal(ONE) }
+    let variable = unread_operand()
+    let whole = false
+    let fields = given.inner(place)
+    for at in 0..fields.len.to_u64() {
+        let field = fields.place(at)
+        match lossy(given.word(field)) {
+            "min" => e.assign(given, mut least, given.bytes(field))?
+            "max" => e.assign(given, mut most, given.bytes(field))?
+            "var" => e.assign(given, mut variable, given.bytes(field))?
+            "integer" => { if given.scalar(field) is .Some(text) && content.parser.read_bool(text) is .Some(said) { whole = said } }
+            _ => ()
+        }
+    }
+    let low = e.number_of(given, least, scopes, .None)?
+    let high = e.number_of(given, most, scopes, .None)?
+    if high < low { return }
+    let key = e.mutable_temp(given, variable, scopes, .None)?
+    let random = e.next_random(given, scopes)?
+    let value = if whole {
+        let lower = floored(low)
+        let span = floored(high).wrapping_sub(lower).to_i64().wrapping_mul(ONE).wrapping_mul(random) / ONE
+        lower.wrapping_add(floored(span)).to_i64().wrapping_mul(ONE)
+    } else { low.wrapping_add(high.wrapping_sub(low).wrapping_mul(random) / ONE) }
+    e.store_temp(key, value)
+}
+/// The same for an effect.
+pub fn Evaluator.description_random_temp(mut e: Evaluator, given: Given, item: content.parser.Item, scopes: Scopes) fails { Failure } {
+    let (code, block) = Code.of([item.clone()])
+    e.random_temp(Given { code, ..given }, block.place(0), scopes)?
+}
+
+const SEED: [u8] = b"random_seed"
+/// Sets the seed of the scope's random numbers, unless it is set.
+fn Evaluator.begin_random(mut e: Evaluator, given: Given, scopes: Scopes) {
+    if e.temp_writer() is .Some(_) || e.seed is .Some(_) || e.values.index_of_slice_opt(SEED) is .Some(_) { return }
+    e.seed = .Some(scopes)
+    // The scopes of a graph may change until somebody asks.
+    if scopes.cursor is .Some(_) { e.draw_seed(given) }
+}
+/// Works out the seed that `begin_random` left open.
+fn Evaluator.draw_seed(mut e: Evaluator, given: Given) {
+    let .Some(scopes) = e.seed else { return }
+    e.seed = .None
+    let key = SEED.to_vec()
+    e.notes.deferred += 1
+    let seed = try e.first_seed(given, scopes)
+    e.notes.deferred -= 1
+    let held: Result<Amount, Failure> = match move seed { .Ok(value) => .Ok(.Raw(value.to_i64())), .Err(failure) => .Err(failure.within("random_seed")) }
+    e.values.insert(key, held)
+}
+priv fn Evaluator.first_seed(mut e: Evaluator, given: Given, scopes: Scopes) -> u32 fails { Failure } {
+    if e.temps_now() == .Inherited { fail e.inherited() }
+    let this: EventScope = EventScope.of(.State(NULL_STATE))
+    let r#from: EventScope = EventScope.of(.State(NULL_STATE))
+    if scopes.cursor is .Some(at) {
+        let .Some(graph) = e.graph else { fail e.notes.refuse("variable RNG scope graph is missing") }
+        if at >= graph.scopes.len() { fail e.notes.refuse("variable RNG cursor is absent") }
+        let to = graph.linked(at, graph.scopes[at].r#from) catch { content.Refused { why } => fail e.notes.refuse(why) }
+        this = graph.scopes[at].clone()
+        r#from = graph.scopes[to].clone()
+    } else {
+        if scopes.unknown.r#from { fail e.notes.refuse("variable RNG FROM scope is unknown") }
+        this = EventScope.of(scope_object(scopes.this))
+        r#from = EventScope.of(scope_object(scopes.r#from ?? scopes.this))
+    }
+    let store = e.seed_store(given, this.this)?
+    let seed = given.world.variable_seed(mut e.notes, store)?
+    let own = e.scope_hash(given, this)?
+    let other = e.scope_hash(given, r#from)?
+    seed.wrapping_add(own.wrapping_mul(13)).wrapping_add(other.wrapping_mul(17))
+}
+/// Whose variables hold the seed.
+priv fn Evaluator.seed_store(mut e: Evaluator, given: Given, object: EventObject) -> content.tables.Store fails { Failure } {
+    let country: Option<u32> = match object { .Country(slot) => .Some(slot), .CountryState { country, .. } => .Some(country), .CountryUnitLeader { country, .. } => .Some(country), _ => .None }
+    if object == .Combat { fail e.notes.refuse("bare combat variable RNG needs its combat leader seed, not the side country store") }
+    if country is .Some(slot) && e.has_country(given, slot)? { return .Country(slot) }
+    let leader = "variable RNG unit leader is not recorded"
+    match object {
+        .State(state) => if state.to_i32() > 0 { .State(state) } else { .Global }
+        .CountryState { state, .. } => if state.to_i32() > 0 { .State(state) } else { .Global }
+        .Character(id) => .Character(id)
+        .UnitLeader(reference) => .Character(given.world.character_of_leader(mut e.notes, reference, leader)?)
+        .CountryUnitLeader { leader: reference, .. } => .Character(given.world.character_of_leader(mut e.notes, reference, leader)?)
+        _ => .Global
+    }
+}
+/// Whether the scope holds a real country.
+fn Evaluator.has_country(mut e: Evaluator, given: Given, country: u32) -> bool fails { Failure } {
+    if given.world.raw_country(mut e.notes, country) is .Some(raw) { return raw.to_i32() > 0 }
+    if country == 0 { return false }
+    fail e.notes.refuse("variable RNG country slot $country is not recorded")
+}
+priv fn Evaluator.scope_hash(mut e: Evaluator, given: Given, scope: EventScope) -> u32 fails { Failure } {
+    let leader = "variable RNG unit leader is not recorded"
+    let country: Option<u32> = match scope.this { .Country(slot) => .Some(slot), .CountryState { country, .. } => .Some(country), .CountryUnitLeader { country, .. } => .Some(country), _ => .None }
+    if country is .Some(slot) && e.has_country(given, slot)? { return slot.wrapping_mul(31) }
+    match scope.this {
+        .State(state) => { if state.to_i32() > 0 { return state.wrapping_mul(59) } }
+        .CountryState { state, .. } => { if state.to_i32() > 0 { return state.wrapping_mul(59) } }
+        .Character(id) => return e.character_hash(given, id)?
+        .UnitLeader(reference) => {
+            let id = given.world.character_of_leader(mut e.notes, reference, leader)?
+            return e.character_hash(given, id)?
+        }
+        .CountryUnitLeader { leader: reference, .. } => {
+            let id = given.world.character_of_leader(mut e.notes, reference, leader)?
+            return e.character_hash(given, id)?
+        }
+        .Unit(reference) => {
+            let _ = given.world.unit(mut e.notes, reference)?
+            return (reference >> 32).to_u32().wrapping_mul(3)
+        }
+        .IndustrialOrganisation(reference) => {
+            let _ = given.world.organisation(mut e.notes, reference)?
+            return (reference >> 32).to_u32().wrapping_mul(0x52)
+        }
+        .Raid(reference) => {
+            let _ = given.world.raid(mut e.notes, reference)?
+            return (reference >> 32).to_u32().wrapping_mul(0x79d)
+        }
+        .Province(_) => fail e.notes.refuse("province is not a variable RNG scope")
+        _ => ()
+    }
+    scope.require_random_seed() catch { content.Refused { why } => fail e.notes.refuse(why) }
+}
+priv fn Evaluator.character_hash(mut e: Evaluator, given: Given, id: u32) -> u32 fails { Failure } {
+    if given.world.character_at(mut e.notes, id)? is .None { fail e.notes.refuse("variable RNG character is not recorded") }
+    reference_hash((id.to_u64() << 32) | game.values.native.character.REFERENCE_TYPE.to_u64())
+}
+
+/// The next random number of the script, below 1.0.
+fn Evaluator.next_random(mut e: Evaluator, given: Given, scopes: Scopes) -> i64 fails { Failure } {
+    if e.checking == 0 && e.describing == 0 {
+        e.clear_temps()
+        e.forget_writer()
+    }
+    e.begin_random(given, scopes)
+    e.draw_seed(given)
+    let seed = e.temp_number(given, SEED, scopes, 0)?.to_u32()
+    let counter = 0x5ea6_ba9fu32.wrapping_sub(seed)
+    let fraction = scoped_draw(seed, counter) % ONE.to_i32()
+    let high = scoped_word(seed.wrapping_add(1), counter).to_u64() << 32
+    let next = (high | scoped_word(seed.wrapping_add(2), counter).to_u64()) & 0x7fff_ffff_ffff_ffff
+    e.store_temp(SEED.to_vec(), next.to_i64())
+    fraction.to_i64()
+}
+
+/// The game's random numbers: the same seed and counter always give the same one.
+@overflow(wrap)
+fn scoped_word(seed: u32, counter: u32) -> u32 {
+    let first = counter - seed * 0x4ad6_85b3
+    let second = (first ^ (first >> 8)) + 0x68e3_1da4
+    let third = ((second << 8) ^ second) * 0x1b56_c4e9
+    let fourth = (third ^ (third >> 8)) * 0x92d6_8ca2
+    fourth ^ (fourth >> 8)
+}
+pub fn scoped_draw(seed: u32, counter: u32) -> i32 { (scoped_word(seed, counter) & 0x7fff_ffff).to_i32() }

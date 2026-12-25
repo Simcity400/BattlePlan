@@ -1,0 +1,216 @@
+/// Which boxes over the land a camera can see, on the map and on its copies to the west and east.
+namespace map.base
+
+/// How far a side of the picture is moved out, for what stands beside its own box.
+priv const SIDE_MARGIN: f32 = 10.0f32
+
+/// A side that nothing lies outside of.
+pub const OPEN_SIDE: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, std.f32.MIN]
+
+/// Left, right, top, bottom, near and far side. A point lies outside of one where the sum of its four products is above zero.
+@derive(Copy, Eq)
+pub struct Sides { pub planes: [[f32; 4]; 6] }
+
+pub struct Admission {
+    views: Vec<Sides>
+    eyes: Vec<[f32; 3]>
+    turn: f32
+}
+
+/// What the camera sees, and every camera that `slack` allows around it.
+pub fn Admission.held(camera: Camera, viewport: [u32; 2], slack: Slack) -> Admission needs { sys.maths.C } {
+    let admission = Admission { views: [], eyes: [], turn: slack.turn }
+    for one in views_out(camera, viewport, slack) {
+        admission.views.push(sides_out(one, viewport, SIDE_MARGIN + slack.pad))
+        admission.eyes.push(one.eye())
+    }
+    admission
+}
+
+pub fn Admission.new(camera: Camera, viewport: [u32; 2]) -> Admission needs { sys.maths.C } { Admission.held(camera, viewport, Slack.NONE) }
+
+/// West, south, east and north end of an area whose things reach no higher than `OBJECT_TOP`.
+pub fn Admission.admits(admission: Admission, bounds: [f32; 4]) -> bool { admission.admits_box([bounds[0], 0.0f32, bounds[1]], [bounds[2], OBJECT_TOP, bounds[3]]) }
+
+pub fn Admission.admits_box(admission: Admission, low: [f32; 3], high: [f32; 3]) -> bool {
+    for at in 0..admission.views.len() {
+        let reach = if admission.turn > 0.0f32 { admission.turn * furthest(low, high, admission.eyes[at]) } else { 0.0f32 }
+        if !admission.views[at].leave_out(low, high, 0.0f32, reach) { return true }
+    }
+    false
+}
+
+/// Whether the box lies outside of one side by more than `reach`.
+priv fn Sides.leave_out(sides: Sides, low: [f32; 3], high: [f32; 3], offset: f32, reach: f32) -> bool {
+    for plane in sides.planes {
+        let x = (if plane[0] > 0.0f32 { low[0] } else { high[0] }) + offset
+        let y = if plane[1] > 0.0f32 { low[1] } else { high[1] }
+        let z = if plane[2] > 0.0f32 { low[2] } else { high[2] }
+        if x * plane[0] + plane[1] * y + plane[2] * z + plane[3] > reach { return true }
+    }
+    false
+}
+
+/// Whether a box, moved to the east by `offset`, may be seen.
+pub fn Sides.admits_box(sides: Sides, low: [f32; 3], high: [f32; 3], offset: f32) -> bool { !sides.leave_out(low, high, offset, 0.0f32) }
+
+/// The camera set over the one map, and its copies over the ends that it sees.
+pub fn views(camera: Camera, viewport: [u32; 2]) -> Vec<Camera> needs { sys.maths.C } { views_out(camera, viewport, Slack.NONE) }
+
+priv fn views_out(camera: Camera, viewport: [u32; 2], slack: Slack) -> Vec<Camera> needs { sys.maths.C } {
+    if camera.is_free() { return free_views(camera, viewport, slack) }
+    let width = camera.map.x()
+    let corners = footprint(camera, viewport)
+    let (own_east, own_west) = reaches(spread_out(corners, 0.0f32, slack.pad), width)
+    let shift = crossed(corners, width)
+    let main = camera.moved(shift)
+    let (next_east, next_west) = reaches(spread_out(corners, shift, slack.pad), width)
+    let out: Vec<Camera> = [main]
+    if own_east || next_east { out.push(main.moved(-width)) }
+    if own_west || next_west { out.push(main.moved(width)) }
+    out
+}
+
+priv fn spread_out(corners: [f32; 4], shift: f32, pad: f32) -> [f32; 4] { [corners[0] + shift - pad, corners[1] + shift + pad, corners[2] + shift - pad, corners[3] + shift + pad] }
+
+/// How far the map's camera has to be moved to stand over the one map again.
+pub fn seam_shift(camera: Camera, viewport: [u32; 2]) -> f32 needs { sys.maths.C } { if camera.is_free() { 0.0f32 } else { crossed(footprint(camera, viewport), camera.map.x()) } }
+
+priv fn crossed(corners: [f32; 4], width: f32) -> f32 {
+    let (west_top, east_top, west_bottom, east_bottom) = (corners[0], corners[1], corners[2], corners[3])
+    let west = west_top.min(west_bottom)
+    let east = east_top.max(east_bottom)
+    let middle = 0.5f32 * (west + east)
+    let shift = 0.0f32
+    if (east_top < 0.0f32 && east_bottom < 0.0f32) || (west < -width && middle < 0.0f32) { shift += width }
+    if (width < west_top && width < west_bottom) || (east > 2.0f32 * width && middle > width) { shift -= width }
+    shift
+}
+
+priv fn free_views(camera: Camera, viewport: [u32; 2], slack: Slack) -> Vec<Camera> needs { sys.maths.C } {
+    let width = camera.map.x()
+    if width.is_nan() || width <= 0.0f32 { return [camera] }
+    let main = camera.back_by((camera.center[0] / width).floor() * width)
+    let out: Vec<Camera> = [main]
+    let range = main.object_range()
+    let reach: Option<[f32; 4]> = if slack.turn > 0.0f32 {
+        if turned_corners(main, viewport, main.lens().near, range, slack.turn) is .Some(space) { bounds(in_band(space, 0.0f32, OBJECT_TOP)) } else { .None }
+    } else {
+        main.reach(viewport, range, [0.0f32, OBJECT_TOP])
+    }
+    let .Some(rect) = reach else { return out }
+    for copies in seam_copies(rect[0] - SIDE_MARGIN - slack.pad, rect[2] + SIDE_MARGIN + slack.pad, width) { out.push(main.back_by(copies.to_f32() * width)) }
+    out
+}
+
+/// The camera farther to the west.
+priv fn Camera.back_by(camera: Camera, west: f32) -> Camera { Camera { center: [camera.center[0] - west, camera.center[1]], ..camera } }
+
+/// Which copies of the map lie between two places, the nearest first.
+pub fn seam_copies(west: f32, east: f32, width: f32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if !(width > 0.0f32 && west.is_finite() && east.is_finite()) { return out }
+    let first = (west / width).floor().to_i32()
+    let last = std.num.max((east / width).ceil().to_i32().saturating_sub(1), first)
+    let reach = std.num.max(first.unsigned_abs(), last.unsigned_abs()).to_i32()
+    let distance: i32 = 1
+    while distance <= reach {
+        for copy in [distance, -distance] { if first <= copy && copy <= last { out.push(copy) } }
+        distance += 1
+    }
+    out
+}
+
+/// How far to the west and east the picture's corners lie on the water: top left, top right, bottom left, bottom right.
+fn footprint(camera: Camera, viewport: [u32; 2]) -> [f32; 4] needs { sys.maths.C } {
+    let points = water_footprint(camera, viewport)
+    [points[0][0], points[1][0], points[2][0], points[3][0]]
+}
+
+/// Where the rays through the corners and the middle of the picture meet the water, or a point far out where they do not.
+pub fn water_footprint(camera: Camera, viewport: [u32; 2]) -> [[f32; 2]; 5] needs { sys.maths.C } {
+    let (width, height) = (std.num.max(viewport[0], 1).to_f32(), std.num.max(viewport[1], 1).to_f32())
+    [
+        water_point(camera, viewport, [0.0f32, 0.0f32]), water_point(camera, viewport, [width, 0.0f32]), water_point(camera, viewport, [0.0f32, height])
+        water_point(camera, viewport, [width, height]), water_point(camera, viewport, [width * 0.5f32, height * 0.5f32])
+    ]
+}
+
+priv fn water_point(camera: Camera, viewport: [u32; 2], screen: [f32; 2]) -> [f32; 2] needs { sys.maths.C } {
+    let eye = camera.eye()
+    let ray = camera.ray(screen, viewport)
+    let length = (ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]).sqrt()
+    let (a, b, c) = if length == 0.0f32 { (0.0f32, 0.0f32, 0.0f32) } else { (ray[0] / length, ray[1] / length, ray[2] / length) }
+    let cap = eye[1] * 5.0f32
+    let distance = if b < -0.001f32 {
+        let water = (eye[1] - WATER_HEIGHT) / b.abs()
+        if water >= 0.0f32 { if water <= cap { water } else { cap } } else { 0.0f32 }
+    } else {
+        cap
+    }
+    [a * distance + eye[0], c * distance + eye[2]]
+}
+
+/// Whether the picture goes over the map's east end, and over its west end.
+fn reaches(corners: [f32; 4], width: f32) -> (bool, bool) {
+    let (west_top, east_top, west_bottom, east_bottom) = (corners[0], corners[1], corners[2], corners[3])
+    let (east, west) = (false, false)
+    if west_top < 0.0f32 || west_bottom < 0.0f32 { west = true } else if width < west_top || width < west_bottom { east = true }
+    if width < east_top || width < east_bottom { east = true } else if east_top < 0.0f32 || east_bottom < 0.0f32 { west = true }
+    (east, west)
+}
+
+pub fn side_planes(camera: Camera, viewport: [u32; 2]) -> Sides needs { sys.maths.C } { sides_out(camera, viewport, SIDE_MARGIN) }
+
+priv fn sides_out(camera: Camera, viewport: [u32; 2], margin: f32) -> Sides needs { sys.maths.C } {
+    let m = camera.view_projection(viewport)
+    let sides = Sides { planes: [OPEN_SIDE, OPEN_SIDE, OPEN_SIDE, OPEN_SIDE, OPEN_SIDE, OPEN_SIDE] }
+    let chosen: [(u64, f32); 4] = [(0, 1.0f32), (0, -1.0f32), (1, -1.0f32), (1, 1.0f32)]
+    for at in 0..4 {
+        let (column, sign) = chosen[at]
+        let plane: [f32; 4] = [m[0][3] + sign * m[0][column], m[1][3] + sign * m[1][column], m[2][3] + sign * m[2][column], m[3][3] + sign * m[3][column]]
+        let length = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]).sqrt()
+        let one: [f32; 4] = if length == 0.0f32 { plane } else { [plane[0] * (1.0f32 / length), plane[1] * (1.0f32 / length), plane[2] * (1.0f32 / length), 1.0f32 / length * plane[3]] }
+        sides.planes[at] = [-one[0], -one[1], -one[2], -one[3] - margin]
+    }
+    if camera.free() is .Some(free) {
+        let forward = camera.look_direction()
+        let eye = camera.eye()
+        let depth = forward[0] * eye[0] + forward[1] * eye[1] + forward[2] * eye[2]
+        sides.planes[4] = [-forward[0], -forward[1], -forward[2], depth + free.lens.near - margin]
+        sides.planes[5] = [forward[0], forward[1], forward[2], -depth - camera.object_range() - margin]
+    }
+    sides
+}
+
+/// The distance from the eye to the farthest corner of a box, no less than that.
+priv fn furthest(low: [f32; 3], high: [f32; 3], eye: [f32; 3]) -> f32 {
+    let x = (low[0] - eye[0]).abs().max((high[0] - eye[0]).abs())
+    let y = (low[1] - eye[1]).abs().max((high[1] - eye[1]).abs())
+    let z = (low[2] - eye[2]).abs().max((high[2] - eye[2]).abs())
+    (x * x + y * y + z * z).sqrt()
+}
+
+/// By province the west, south, east and north end of its pixels, widened to even numbers. None for a province without pixels.
+pub fn province_boxes(map: ProvinceMap) -> Vec<Option<[f32; 4]>> {
+    let largest: u32 = 0
+    for id in map.ids { largest = std.num.max(largest, id) }
+    let held: Vec<Option<[i32; 4]>> = Vec.filled(largest.to_u64() + 1, Option.None)
+    let width = map.width.to_u64()
+    if width == 0 { return [] }
+    for row in 0..map.ids.len() / width {
+        let z = map.height.to_i32() - 1 - row.to_i32()
+        let start: u64 = 0
+        while start < width {
+            let run = map.run_at(row, start)
+            start = run.end
+            if run.id == 0 { continue }
+            let (west, east) = (run.start.to_i32(), run.end.to_i32() - 1)
+            let own = held[run.id.to_u64()] ?? [west, z, east, z]
+            held[run.id.to_u64()] = .Some([std.num.min(own[0], west), std.num.min(own[1], z), std.num.max(own[2], east), std.num.max(own[3], z)])
+        }
+    }
+    [if own is .Some(b) { .Some([even(b[0]), even(b[1]), even(b[2] + 2), even(b[3] + 2)]) } else { Option<[f32; 4]>.None } for own in held]
+}
+
+priv fn even(value: i32) -> f32 { (value & ~1).to_f32() }

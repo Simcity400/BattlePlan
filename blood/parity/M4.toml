@@ -1,0 +1,44 @@
+unit = "M4"
+folders = ["pkg/map/reads", "pkg/map/reads/combat", "pkg/map/reads/counters", "pkg/map/reads/routes", "pkg/map/reads/air", "pkg/map/reads/moves"]
+compare = "OURS COMMAND GAME STACK CACHE ours.txt RECORDING HOURS [FULL]; RUST COMMAND GAME STACK CACHE rust.txt RECORDING HOURS [FULL]; python blood/apps/parity/M4/compare.py ours.txt rust.txt"
+rust = "the example m4 of crates/viewer-playback out of blood/apps/parity/M4/reference (python blood/apps/parity/M4/reference.py TREE OUT). It calls the app's own functions and prints what they answer"
+build = "python tools/blood.py build apps/parity/M4 --final -o OURS"
+wrong = "python blood/apps/parity/M4/wrong.py"
+inputs = """
+GAME is our copy of the game, STACK the folder with the plain game (vanilla), the campaign's mods (campaign) or a visual mod (modded).
+HOURS are the files of blood/parity/hours: 20 or 300 hours of a recording, taken by chance."""
+
+[[case]]
+name = "sight"
+kind = "texts"
+what = "the viewer and the vision, as the layers build them: at each hour six who look (the recorded player with and without fog, without the files of the fog, two other countries, GER by its tag). Every province's sight, holder, air base and objects; every country's bases, ports, counts, who shares and who fights; every division and task force; the lines of the report"
+
+[[case]]
+name = "plain"
+kind = "texts"
+what = "ours alone: at each hour and for each who looks the short way of the vision, straight from the columns, against the rules of map.base.sight over typed rows, which M1 compared with Rust. How many hours needed the long way"
+
+[[case]]
+name = "marks"
+kind = "texts"
+what = "whether two who look are told of each battle on land and at sea, and which picture each keeps: from the hour alone, and followed for eight hours from each asked one, with loads and joined runs"
+
+[[case]]
+name = "units"
+kind = "texts"
+what = "the rules of units: progress, rating of sides, members, modifiers and defending side of each battle on land; the sign of each division and of stacks; orders and colours of army groups; the order of units in provinces; bars, signs, supply and counts over 600 made-up stacks; hulls, carriers and capital ships of each task force; guns and railways; portraits; the way, picture and place of each division, gun and task force to the last bit; reach of regions, ranges, modifiers, chances and participants in the air; and for each wing whether its own mission and two others find a target"
+
+[[case]]
+name = "moves"
+kind = "texts"
+what = "60 divisions and 12 guns to provinces near and far: whether a way leads there, the pointer over it, what the game says to it, ways of counters and invasions, and the standing of six countries to each adjacency rule"
+
+[[case]]
+name = "glides"
+kind = "texts"
+what = "where each division and task force under way is drawn while the time runs, to the last bit: 49 hours that follow each other and some jumps, three pictures an hour with uneven frame times, all speeds of the game, hours without a clock, still pictures, beginnings of playing, units out of view; and where one stands between two places that the recording has of it. The app's MovementHistory and Track answer in Rust"
+
+[[case]]
+name = "straits"
+kind = "texts"
+what = "ours alone: how each rule of a strait stands for eleven countries or so, followed once over the whole line of the recording, against the same rule asked at the hour with the scripts' whole world (`Moves`, which the case moves holds against the app): at the asked hours, at 40 hours at which a standing changes and at the hour before each. And 40 ways over the sea an hour, with the sea they start on, out of the hour's columns against the same ways out of a whole frame"

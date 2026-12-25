@@ -1,0 +1,604 @@
+/// The card of a counter of divisions, and of all divisions in a province (Rust: `counter_tooltips` with `children`).
+namespace map.cards
+
+/// The columns that the card of a counter on land looks at, besides those of arrivals, templates and the panel.
+const LAND_READS: [record.derive.Reads; 34] = [
+    record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .DivisionStatus, columns: "*" }, record.derive.Reads { table: .DivisionPanelStats, columns: "*" }
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }, record.derive.Reads { table: .DivisionTemplates, columns: "*" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
+    record.derive.Reads { table: .ArmyIconInputs, columns: "*" }, record.derive.Reads { table: .OrdersGroups, columns: "*" }, record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "*" }
+    record.derive.Reads { table: .UnitLeaders, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .Countries, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .ProvinceNames, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }
+    record.derive.Reads { table: .StateFlags, columns: "*" }, record.derive.Reads { table: .Clock, columns: "*" }, record.derive.Reads { table: .CountryIntel, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }, record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }, record.derive.Reads { table: .RailCooldowns, columns: "*" }
+    record.derive.Reads { table: .LandCombats, columns: "*" }, record.derive.Reads { table: .LandCombatSides, columns: "*" }, record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+    record.derive.Reads { table: .NavalCombatTransfers, columns: "*" }, record.derive.Reads { table: .NavalTransferUnits, columns: "*" }, record.derive.Reads { table: .ActiveAbilities, columns: "*" }
+    record.derive.Reads { table: .ArmyGroupMembers, columns: "*" }, record.derive.Reads { table: .OrdersGroupMembers, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "*" }
+    record.derive.Reads { table: .ArmyOrders, columns: "*" }, record.derive.Reads { table: .ArmyOrderPlans, columns: "*" }, record.derive.Reads { table: .OrdersGroupPlans, columns: "*" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+]
+
+/// The card. The texts of the counter answer whether they told everything that the game would, so that the words of the game's file stay away, or why nobody knows.
+fn land_card(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Moves>, mut voice: Voice) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    if ask.control is .Ability { .. } && desk.part_card(ask, mut voice, mut out) { return out }
+    if ask.members.is_empty() {
+        if ask.authored is .Some(tip) { desk.tell_authored(tip, mut out) }
+        return out
+    }
+    let found = try desk.is_there(ask.is_gun, ask.members[0])
+    match found {
+        .Err(refusal) => {
+            miss(mut out, "representative", refusal.why)
+            return out
+        }
+        .Ok(false) => {
+            if ask.authored is .Some(tip) { desk.tell_authored(tip, mut out) }
+            return out
+        }
+        .Ok(true) => ()
+    }
+    if desk.part_card(ask, mut voice, mut out) { return out }
+    let handled = if ask.is_gun { desk.gun_text(ask, moves, mut out) } else { desk.division_text(ask, mut out) }
+    if ask.is_gun { desk.part_lines(ask, mut out) }
+    if !ask.coarse && ask.authored is .Some(tip) {
+        match handled {
+            .Ok(false) => desk.tell_authored(tip, mut out)
+            .Ok(true) => ()
+            .Err(_) => miss(mut out, "authored tooltip dispatch", "arrival operands are unavailable, so the native handled result is unknown")
+        }
+    }
+    out
+}
+fn Desk.is_there(desk: Desk, is_gun: bool, unit: u64) -> bool fails { content.Refused } {
+    let table: record.tables.Table = if is_gun { .RailwayGunCounterInputs } else { .Divisions }
+    desk.whole(table)?
+    if desk.frame().table(table) is .Some(held) { held.place_of(record.file.Key { high: 0, low: unit }) is .Some(_) } else { false }
+}
+
+// Divisions
+
+priv fn Desk.division_text(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) -> Result<bool, str> {
+    if why_of(try desk.whole(.Divisions)) is .Some(why) {
+        miss(mut out, "division census", why)
+        return .Err(why)
+    }
+    let members = [id for id in ask.members if (try desk.is_there(false, id)) is .Ok(true)]
+    if ask.coarse {
+        let known = try desk.known(members)
+        match known {
+            .Ok(own) => {
+                desk.put(mut out, false, "intel header", try counts(desk.texts(), own.len().to_i32(), (members.len() - own.len()).to_i32(), true))
+                desk.leader_lines(own, mut out)
+            }
+            .Err(refusal) => miss(mut out, "intel header/stat eligibility", refusal.why)
+        }
+        return .Ok(true)
+    }
+    let first = ask.members[0]
+    let handled: Result<bool, str> = .Ok(false)
+    let going = try desk.movement(first)
+    match going {
+        .Err(refusal) => {
+            miss(mut out, "movement", refusal.why)
+            handled = .Err(refusal.why.clone())
+        }
+        .Ok(movement) => if movement.path_total.to_i32() > 0 && movement.target == 0 {
+            handled = desk.arrival_line(ask, movement, mut out)
+            desk.put(mut out, true, "next location", try desk.next_line(members))
+        }
+    }
+    desk.army_list(members, first, mut out)
+    desk.leader_lines([first], mut out)
+    if desk.given.style.diagnostics { desk.template_lines(members, mut out) }
+    desk.part_lines(ask, mut out)
+    if !out.body.is_empty() { out.title = trimmed_end(out.title) }
+    handled
+}
+/// When the first member arrives. A unit that is not ours and not seen says nothing.
+priv fn Desk.arrival_line(desk: Desk, ask: LandAsk, movement: record.tables.domains.land.DivisionMovementRow, mut out: map.base.Tooltip) -> Result<bool, str> {
+    if !ask.ours && ask.hidden { return .Ok(false) }
+    let goes = try desk.has_destination(movement.path, movement.path_total)
+    if goes is .Ok(false) { return .Ok(false) }
+    if why_of(goes) is .Some(why) {
+        miss(mut out, "arrival", why)
+        return .Err(why)
+    }
+    let remaining = try desk.division_remaining(movement.division, ask.ours)
+    match remaining {
+        .Err(refusal) => {
+            miss(mut out, "arrival", refusal.why)
+            .Err(refusal.why.clone())
+        }
+        .Ok(own) => {
+            desk.put(mut out, true, "arrival", with_line_end(try estimated_sentence(desk.texts(), own, ask.ours)))
+            .Ok(true)
+        }
+    }
+}
+fn with_line_end(move text: Result<str, content.Refused>) -> Result<str, content.Refused> { text.map({ move own => "$own\n" }) }
+priv fn Desk.next_line(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    let timings = desk.division_timings(members)
+    let timed: Vec<Timed> = []
+    for at in 0..members.len() {
+        let division = desk.division(members[at])?
+        let movement = desk.movement(members[at])?
+        timed.push(Timed { unit: members[at], province: division.province, steps: movement.path_total, timing: timings[at] })
+    }
+    next_location(desk.texts(), next_hours(timed)?, true)?
+}
+
+fn Desk.division(desk: Desk, id: u64) -> record.tables.domains.land.DivisionRow fails { content.Refused } { desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions division $id is absent")? }
+fn Desk.status(desk: Desk, id: u64) -> record.tables.domains.land.DivisionStatusRow fails { content.Refused } { desk.row<record.tables.domains.land.DivisionStatusRow>(id, "DivisionStatus division $id is absent")? }
+fn Desk.movement(desk: Desk, id: u64) -> record.tables.domains.land.DivisionMovementRow fails { content.Refused } { desk.row<record.tables.domains.land.DivisionMovementRow>(id, "DivisionMovement division $id is absent")? }
+fn Desk.orders_group(desk: Desk, handle: u64) -> record.tables.domains.land.OrdersGroupRow fails { content.Refused } { desk.row<record.tables.domains.land.OrdersGroupRow>(handle, "OrdersGroups group $handle is absent")? }
+fn Desk.group_input(desk: Desk, handle: u64) -> record.tables.domains.presentation.OrdersGroupCounterInputRow fails { content.Refused } { desk.row<record.tables.domains.presentation.OrdersGroupCounterInputRow>(handle, "OrdersGroupCounterInputs group $handle is absent")? }
+fn Desk.template_icon(desk: Desk, handle: u64) -> record.tables.domains.presentation.DivisionTemplateIconRow fails { content.Refused } { desk.row<record.tables.domains.presentation.DivisionTemplateIconRow>(handle, "DivisionTemplateIcons template $handle is absent")? }
+/// The most strength and organisation that a division can have.
+priv fn Desk.maxima(desk: Desk, id: u64) -> [i64; 2] fails { content.Refused } {
+    let panel = desk.row<record.tables.domains.land.DivisionPanelStatsRow>(id, "DivisionPanelStats division $id is absent")?
+    [present(panel.maximum_hit_points(), "division $id's maximum strength was refused when recorded")?, present(panel.maximum_organisation(), "division $id's maximum organisation was refused when recorded")?]
+}
+
+/// Those of the members that the viewer knows.
+priv fn Desk.known(desk: Desk, members: [u64]) -> Vec<u64> fails { content.Refused } {
+    let out: Vec<u64> = []
+    for id in members {
+        let division = desk.division(id)?
+        let intel = present(desk.seen().land_byte_known(id, desk.slot(division.roster_owner)?, division.province), "division $id unit intel is unavailable")?
+        if intel >= KNOWN_FROM { out.push(id) }
+    }
+    out
+}
+/// How many units are known and how many are not.
+fn counts(texts: content.texts.localisation.Localisation, known: i32, unknown: i32, coarse: bool) -> str fails { content.Refused } {
+    let text = ""
+    if unknown > 0 {
+        if coarse { text = "${say(texts, if known == 0 { "COARSE_COUNTER_UNKNOWN_UNITS" } else { "COARSE_COUNTER_KNOWN_UNITS" }, [])?}\n" } else {
+            text = "${say(texts, "UNKNOWN_ARMY_DESC", [("UNKNOWN", .Int32(unknown))])?}\n"
+            if known > 0 { text = "$text${say(texts, "KNOWN_ARMY_DESC", [("KNOWN", .Int32(known))])?}\n" }
+        }
+    }
+    if coarse && known > 0 { text = "$text${say(texts, "COARSE_COUNTER_ARMIES_DESC", [("ARMIES", .Int32(known))])?}\n" }
+    text
+}
+
+/// A template by its handle: the slot of its country and its name.
+priv fn Desk.template(desk: Desk, handle: u64) -> (u32, str) fails { content.Refused } {
+    let row = desk.row<record.tables.base.DivisionTemplateRow>(handle, "DivisionTemplates template $handle is absent")?
+    let icon = desk.template_icon(handle)?
+    if icon.country < 0 { fail refused("template $handle country ${icon.country} is unresolved") }
+    let raw = icon.country.to_u32()
+    let slot = desk.slot(raw)?
+    let key: Vec<u8> = if row.name.is_empty() { value_of(row.name_key, "DivisionTemplates.name_key")? } else { [] }
+    if key.is_empty() { return (slot, std.text.from_utf8_slice(row.name) catch { std.Malformed { .. } => fail refused("template name is not UTF-8") }) }
+    let word = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("template name key is not UTF-8") }
+    let country = desk.row<record.tables.domains.world.CountryRow>(raw.to_u64(), "Countries country $raw is absent")?
+    let tag: Result<str, str> = (try std.text.from_utf8_slice(country.tag)).map_err({ move _bad => "template country's tag is not UTF-8" })
+    (slot, map.base.country_localised(desk.texts(), tag, word)?)
+}
+
+/// Everything of the divisions of a stack: names, templates, how strong they are and what they consist of.
+priv fn Desk.army_list(desk: Desk, members: [u64], first: u64, mut out: map.base.Tooltip) {
+    let answer = try desk.known(members)
+    if why_of(answer) is .Some(why) {
+        miss(mut out, "intel header/stat eligibility", why)
+        return
+    }
+    let .Ok(known) = answer else { return }
+    let muster = try desk.muster(members)
+    desk.put(mut out, false, "intel header", try counts(desk.texts(), known.len().to_i32(), (members.len() - known.len()).to_i32(), false))
+    let disclosed = if muster is .Ok(own) { own.disclosed } else { false }
+    if members.len() == 1 {
+        if !known.is_empty() { desk.put(mut out, false, "division name", try desk.single_header(first)) }
+        if disclosed { desk.put(mut out, false, "real template", try desk.real_template(first)) }
+    } else {
+        desk.put(mut out, false, "template headers", try desk.template_headers(muster))
+        desk.put(mut out, false, "attrition", try desk.stack_attrition(known, true))
+    }
+    if !known.is_empty() && (members.len() != 1 || disclosed) {
+        let forces = try desk.forces(known)
+        desk.put(mut out, true, "organisation/strength", try desk.statistics(forces, members.len() == 1))
+        desk.put(mut out, true, "supply", try desk.supply_text(forces))
+    }
+    desk.put(mut out, true, "composition", try desk.composition_of(muster))
+}
+priv fn Desk.composition_of(desk: Desk, muster: Result<Muster, content.Refused>) -> str fails { content.Refused } {
+    if muster is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = muster else { return "" }
+    desk.composition(own)?
+}
+
+priv fn Desk.single_header(desk: Desk, id: u64) -> str fails { content.Refused } {
+    let status = desk.status(id)?
+    let name = script.texts.units.army_name(id, status.name, status.naming, desk.words(), good_in(desk.cards.division_names))?
+    let owner = desk.slot(desk.division(id)?.roster_owner)?
+    let country = desk.country_name(owner)?
+    let colour = if desk.fights(owner)? { "R" } else { "Y" }
+    "${desk.say("UNIT_COUNTER_TOOLTIP", [("DIVISION", .Text(name))])?} (\u{11}$colour$country\u{11}!)\n"
+}
+/// The template behind a division that shows another one.
+priv fn Desk.real_template(desk: Desk, first: u64) -> str fails { content.Refused } {
+    if desk.division(first)?.reveal_skip == 0 { return "" }
+    let icon = desk.row<record.tables.domains.presentation.ArmyIconInputRow>(first, "ArmyIconInputs division $first is absent")?
+    if icon.alternate_template == 0 { return "" }
+    let (_, name) = desk.template(icon.alternate_template)?
+    desk.say("FAKE_ARMY_REAL_INFO", [("REAL_TEMPLATE", .Text(name))])?
+}
+priv fn Desk.template_headers(desk: Desk, muster: Result<Muster, content.Refused>) -> str fails { content.Refused } {
+    if muster is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = muster else { return "" }
+    let text = ""
+    for (handle, amount) in own.groups {
+        let (slot, template) = desk.template(handle)?
+        let ours = slot == desk.ours()
+        let key = if desk.shares(slot)? && !ours { "DIVISION_TEMPLATE_HEADER_FRIEND" } else if desk.fights(slot)? { "DIVISION_TEMPLATE_HEADER_HOSTILE" } else if ours { "DIVISION_TEMPLATE_HEADER" } else { "DIVISION_TEMPLATE_HEADER_NEUTRAL" }
+        let country = desk.country_name(slot)?
+        text = "$text${desk.say(key, [("AMOUNT", .Int32(amount)), ("TEMPLATE", .Text(template)), ("COUNTRY", .Text(country))])?}\n"
+    }
+    text
+}
+/// How many of the divisions wear out, and how much at the most. With `quiet` nothing is told where none does.
+priv fn Desk.stack_attrition(desk: Desk, members: [u64], quiet: bool) -> str fails { content.Refused } {
+    let (count, most) = (0i32, 0i64)
+    for id in members {
+        if !quiet && !desk.is_there(false, id)? { continue }
+        let status = desk.status(id)?
+        if status.attrition_value > status.attrition_threshold {
+            count = count.wrapping_add(1)
+            most = std.num.max(most, status.attrition_value)
+        }
+    }
+    if quiet && most <= 0 { return "" }
+    let text = desk.say("ATTRITION_SOME_UNITS", [("COUNT", .Int32(count)), ("MAX", .Fixed5(most))])?
+    if quiet { "$text\n" } else { text }
+}
+
+/// What the lines about strength and supply need of a division.
+priv struct Force { division: record.tables.domains.land.DivisionRow, status: record.tables.domains.land.DivisionStatusRow, maxima: [i64; 2] }
+priv fn Desk.forces(desk: Desk, members: [u64]) -> Vec<Force> fails { content.Refused } {
+    let out: Vec<Force> = []
+    for id in members { out.push(Force { division: desk.division(id)?, status: desk.status(id)?, maxima: desk.maxima(id)? }) }
+    out
+}
+priv fn Desk.statistics(desk: Desk, forces: Result<Vec<Force>, content.Refused>, single: bool) -> str fails { content.Refused } {
+    if forces is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = forces else { return "" }
+    if own.is_empty() { return "" }
+    let text = ""
+    if single { text = desk.say("CURRENT_ORGANIZATION", [("CUR", .Fixed5(own[0].division.organisation)), ("MAX", .Fixed5(map.reads.counters.effective_maximum(own[0].maxima[1])))])? } else {
+        let organisation = map.reads.counters.Mean.default()
+        for force in own { organisation.add(map.reads.counters.share_left(force.division.organisation, force.maxima[1])) }
+        text = desk.say("UNIT_AVERAGE_ORG", [("VALUE", .Fixed5(organisation.value() ?? 0))])?
+    }
+    let strength = map.reads.counters.Mean.default()
+    for force in own { strength.add(map.reads.counters.modified_strength(force.division.hit_points, force.maxima[0], force.status.strength_factor)) }
+    "$text\n${desk.say("UNIT_AVERAGE_STR", [("VALUE", .Fixed5(strength.value() ?? 0))])?}\n"
+}
+priv const NO_GRACE: str = "maximum and remaining supply grace are unrecorded"
+/// How well the divisions are supplied, where they are not supplied in full.
+priv fn Desk.supply_text(desk: Desk, forces: Result<Vec<Force>, content.Refused>) -> str fails { content.Refused } {
+    if forces is .Err(refusal) { fail refused(refusal.why) }
+    let .Ok(own) = forces else { return "" }
+    let mean = map.reads.counters.Mean.default()
+    for force in own {
+        let .Value(most) = force.status.supply_grace_maximum else { fail refused(NO_GRACE) }
+        if most < 1 {
+            mean.add(0)
+            continue
+        }
+        let grace = lent(desk.cards.supply_grace)?.to_owned()
+        let remaining = present(force.status.displayed_supply_grace(.Some(grace)), NO_GRACE)?
+        let ratio = present(force.status.displayed_supply_ratio(), "the division's supply ratio is not recorded")?
+        mean.add(map.reads.counters.effective_supply(ratio, most, remaining, grace))
+    }
+    let .Some(value) = mean.value() else { return "" }
+    if value >= ONE { return "" }
+    "${desk.say("ARMY_UNIT_SUPPLY", [("VALUE", .Fixed5(value))])?}\n"
+}
+
+/// The leaders whose staff is with one of the divisions, and how far they are from the front.
+priv fn Desk.leader_lines(desk: Desk, divisions: [u64], mut out: map.base.Tooltip) {
+    for id in divisions {
+        let answer = try desk.staff_of(id)
+        match answer {
+            .Err(refusal) => miss(mut out, "HQ leader", refusal.why)
+            .Ok(.None) => ()
+            .Ok(.Some((text, input))) => {
+                if text.is_empty() { continue }
+                out.title = map.base.with_newlines(out.title, 1)
+                desk.put(mut out, false, "HQ leader", .Ok(text.clone()))
+                if input.withdrawing != 0 { desk.put(mut out, false, "HQ leader withdrawing", try desk.withdrawal(input)) }
+            }
+        }
+    }
+}
+priv fn Desk.staff_of(desk: Desk, id: u64) -> Option<(str, record.tables.domains.presentation.OrdersGroupCounterInputRow)> fails { content.Refused } {
+    let division = desk.division(id)?
+    if division.orders_group == 0 { return .None }
+    let group = desk.orders_group(division.orders_group)?
+    if group.leader == 0 || group.hq_provider != id { return .None }
+    let input = desk.group_input(group.handle)?
+    let read = value_of(input.hq_distance, "OrdersGroupCounterInputs.hq_distance")?
+    let distance = present(read, "OrdersGroupCounterInputs.hq_distance was unreadable when recorded")?
+    let most = lent(desk.cards.staff_reach)?.to_owned()
+    let name = desk.leader_name(group.leader)?
+    let key = if distance >= most { "UNIT_LEADER_FRONT_MAX_DISTANCE_TOOLTIP" } else if distance < 1 { "UNIT_LEADER_TOOLTIP" } else { "UNIT_LEADER_FRONT_DISTANCE_TOOLTIP" }
+    .Some((desk.say(key, [("NAME", .Text(name)), ("DISTANCE", .Int32(distance))])?, input))
+}
+priv fn enroute_days(input: record.tables.domains.presentation.OrdersGroupCounterInputRow) -> i32 fails { content.Refused } {
+    let read = value_of(input.leader_enroute_days, "OrdersGroupCounterInputs.leader_enroute_days")?
+    present(read, "OrdersGroupCounterInputs.leader_enroute_days was unreadable when recorded")?
+}
+priv fn Desk.withdrawal(desk: Desk, input: record.tables.domains.presentation.OrdersGroupCounterInputRow) -> str fails { content.Refused } {
+    let days = enroute_days(input)?
+    desk.say(if days == 1 { "UNIT_LEADER_WITHDRAWING_SUFFIX_SINGULAR" } else { "UNIT_LEADER_WITHDRAWING_SUFFIX" }, [("DAYS", .Int32(days))])?
+}
+fn Desk.leader(desk: Desk, handle: u64) -> record.tables.domains.intelligence.UnitLeaderRow fails { content.Refused } { desk.row<record.tables.domains.intelligence.UnitLeaderRow>(handle, "UnitLeaders leader $handle is absent")? }
+fn Desk.leader_name(desk: Desk, handle: u64) -> str fails { content.Refused } { desk.stored(desk.leader(handle)?.inherited_text_b, "unit leader name")? }
+
+// What the settings may add: how templates are laid out
+
+priv fn Desk.facts(desk: Desk, mut out: map.base.Tooltip, label: str, value: Result<script.texts.templates.Rendered, content.Refused>) {
+    match value {
+        .Err(refusal) => miss(mut out, label, refusal.why)
+        .Ok(told_facts) => {
+            for (field, why) in told_facts.refused { miss(mut out, "$label/$field", why) }
+            out.body = "${out.body}${told_facts.text}"
+        }
+    }
+}
+priv fn Desk.template_lines(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
+    let (templates, countries, groups): (Vec<u64>, Vec<u32>, Vec<u64>) = ([], [], [])
+    for id in members {
+        let answer = try desk.template_context(id)
+        if why_of(answer) is .Some(why) {
+            miss(mut out, "Template context", why)
+            continue
+        }
+        let .Ok((division, owner, shared)) = answer else { continue }
+        if !shared {
+            if countries.contains(owner) { continue }
+            countries.push(owner)
+            desk.facts(mut out, "Enemy templates", try desk.enemy_templates(division))
+            continue
+        }
+        if !templates.contains(division.template) {
+            templates.push(division.template)
+            desk.facts(mut out, "Template settings and layout", try script.texts.templates.template(desk.frame(), division.template, desk.texts(), { text => desk.objection(text) }))
+        }
+        if !countries.contains(owner) {
+            countries.push(owner)
+            desk.facts(mut out, "Garrison and staff templates", try script.texts.templates.country(desk.frame(), desk.links(), owner, desk.texts(), { text => desk.objection(text) }))
+        }
+        if division.orders_group != 0 && !groups.contains(division.orders_group) {
+            groups.push(division.orders_group)
+            desk.facts(mut out, "HQ deployment", try script.texts.templates.headquarters(desk.frame(), division.orders_group, desk.texts(), { text => desk.objection(text) }))
+        }
+    }
+}
+priv fn Desk.template_context(desk: Desk, id: u64) -> (record.tables.domains.land.DivisionRow, u32, bool) fails { content.Refused } {
+    let division = desk.division(id)?
+    let owner = desk.slot(division.roster_owner)?
+    (division, owner, !desk.seen().fog || desk.shares(owner)?)
+}
+priv fn Desk.enemy_templates(desk: Desk, division: record.tables.domains.land.DivisionRow) -> script.texts.templates.Rendered fails { content.Refused } {
+    let limits = lent(desk.cards.template_limits)?
+    let raws = desk.links().raws_of(desk.ours())
+    if raws.is_empty() { fail refused("viewing country link missing") }
+    let between = map.base.sight.Between.read(desk.frame(), desk.links()) catch { record.Invalid { why } => fail content.Refused { why } }
+    let entries = told(try map.base.sight.known_templates(desk.frame(), desk.links(), between, raws[0], division.roster_owner, desk.seen().fog, limits, { template => (try script.texts.templates.display_name(desk.frame(), template, desk.texts())).map_err({ move refusal => refusal.why }) }))?
+    let out = script.texts.templates.Rendered { text: "\nEnemy templates\n", refused: [] }
+    for entry in entries {
+        let name = try desk.drawable_name(entry.template)
+        let shown = match name {
+            .Ok(own) => own.clone()
+            .Err(refusal) => {
+                out.refused.push(("Template ${entry.template} name", refusal.why.clone()))
+                "Template ${entry.template} (name unavailable)"
+            }
+        }
+        let count = if entry.count_known { "${entry.count[0]}–${entry.count[1]}" } else { "Unknown" }
+        out.text = "${out.text}$shown: $count divisions\n"
+    }
+    out
+}
+priv fn Desk.drawable_name(desk: Desk, template: u64) -> str fails { content.Refused } { desk.drawable(script.texts.templates.display_name(desk.frame(), template, desk.texts())?)? }
+
+// The parts of a counter
+
+/// The card of a part that has one instead of the counter's. False: it has none.
+priv fn Desk.part_card(desk: Desk, ask: LandAsk, mut voice: Voice, mut out: map.base.Tooltip) -> bool {
+    if ask.coarse { return false }
+    match ask.control {
+        .Ability { country, ordinal } => desk.ability_card(ask, country, ordinal, mut voice, mut out)
+        .DefendingArea => desk.put(mut out, false, "defending area", try desk.say("UNITS_DEFENDING_AREA", []))
+        .Action => desk.put(mut out, false, "actions", try desk.deeds(ask))
+        .Attrition => {
+            if !ask.ours { return false }
+            if ask.members.len() == 1 { desk.attrition_card(ask.members[0], mut out) } else { desk.put(mut out, false, "attrition", try desk.stack_attrition(ask.members, false)) }
+        }
+        .DigIn => desk.put(mut out, false, "dig in", try desk.dig_in(ask.members))
+        .NoOrders => desk.no_orders(ask, mut out)
+        .LeaderEnroute => {
+            if ask.is_gun { return false }
+            let stands_alone = try desk.is_separate(ask.members)
+            match stands_alone {
+                .Ok(false) => return false
+                .Ok(true) => desk.put(mut out, false, "leader withdrawing", try desk.leader_enroute(ask.members))
+                .Err(refusal) => {
+                    miss(mut out, "leader withdrawing", refusal.why)
+                    if ask.authored is .Some(_) { miss(mut out, "authored tooltip dispatch", "leader withdrawing operands are unavailable, so the native handled result is unknown") }
+                }
+            }
+        }
+        _ => return false
+    }
+    true
+}
+/// What a part adds below the counter's own card.
+priv fn Desk.part_lines(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) {
+    if ask.coarse { return }
+    if ask.control is .InvalidOrders && !ask.is_gun { desk.put(mut out, false, "invalid orders", try desk.invalid_orders(ask.members)) }
+    if ask.control is .Supply {
+        let reached = try desk.sees_supply(ask)
+        match reached {
+            .Ok(false) => ()
+            .Ok(true) => desk.supply_part(ask, mut out)
+            .Err(refusal) => miss(mut out, "supply detail", refusal.why)
+        }
+    }
+}
+priv fn Desk.sees_supply(desk: Desk, ask: LandAsk) -> bool fails { content.Refused } {
+    if ask.members.is_empty() { fail refused("supply counter has no members") }
+    let first = ask.members[0]
+    let owner = if ask.is_gun { desk.row<record.tables.domains.presentation.RailwayGunCounterInputRow>(first, "RailwayGunCounterInputs gun $first is absent")?.roster_owner } else { desk.division(first)?.roster_owner }
+    desk.shares(desk.slot(owner)?)?
+}
+priv fn Desk.supply_part(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) {
+    let answer = try desk.supply_members(ask)
+    match answer {
+        .Err(refusal) => miss(mut out, "supply detail", refusal.why)
+        .Ok(members) => {
+            let below = map.base.Tooltip.default()
+            desk.supply_lines(members, mut below)
+            if !below.body.is_empty() { out.title = "${map.base.with_newlines(out.title, 2)}${below.body}" }
+            take_refusals(mut out, below)
+        }
+    }
+}
+priv fn Desk.supply_members(desk: Desk, ask: LandAsk) -> Vec<Result<record.tables.base.UnitSupplyInputs, str>> fails { content.Refused } {
+    let out: Vec<Result<record.tables.base.UnitSupplyInputs, str>> = []
+    for id in ask.members {
+        if !desk.is_there(ask.is_gun, id)? { continue }
+        if ask.is_gun {
+            let gun = desk.gun(id)?
+            out.push(match gun.supply {
+                .NotRecorded => .Err(SUPPLY_NOT_RECORDED)
+                .Value(.None) => .Err(SUPPLY_UNREADABLE)
+                .Value(.Some(own)) => .Ok(own.clone())
+            })
+            continue
+        }
+        let status = try desk.status(id)
+        out.push(match status {
+            .Err(refusal) => .Err(refusal.why.clone())
+            .Ok(row) => match row.supply {
+                .NotRecorded => .Err(SUPPLY_NOT_RECORDED)
+                .Value(.None) => .Err(SUPPLY_UNREADABLE)
+                .Value(.Some(own)) => .Ok(own.inputs())
+            }
+        })
+    }
+    out
+}
+
+priv fn dig_in_factor(status: record.tables.domains.land.DivisionStatusRow) -> i64 fails { content.Refused } {
+    let read = value_of(status.dig_in_factor, "DivisionStatus.dig_in_factor")?
+    present(read, "DivisionStatus.dig_in_factor was unreadable when recorded")?
+}
+priv fn Desk.dig_in(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    if members.len() == 1 {
+        let status = desk.status(members[0])?
+        let factor = dig_in_factor(status)?
+        let define = lent(desk.cards.dig_in_factor)?.to_owned()
+        let (now, most) = (dug_in(status.entrenchment, define, factor), dug_in(status.entrenchment_cap, define, factor))
+        return desk.say("DIG_IN_UNIT", [("DIG", .Fixed5(now)), ("MAX", .Fixed5(most))])?
+    }
+    let mean = map.reads.counters.Mean.default()
+    for id in members {
+        if !desk.is_there(false, id)? {
+            mean.add(0)
+            continue
+        }
+        let status = desk.status(id)?
+        let value = 0i64
+        if status.entrenchment > 0 { value = dug_in(status.entrenchment, dig_in_factor(status)?, lent(desk.cards.dig_in_factor)?.to_owned()) }
+        mean.add(value)
+    }
+    desk.say("DIG_IN_AVG", [("DIG", .Fixed5(mean.value() ?? NO_QUOTIENT))])?
+}
+fn dug_in(value: i64, first: i64, second: i64) -> i64 { (value.wrapping_mul(first) / ONE).wrapping_mul(second) / ONE }
+
+/// Whether the leader on his way has a counter of his own.
+priv fn Desk.is_separate(desk: Desk, members: [u64]) -> bool fails { content.Refused } {
+    if members.is_empty() { return false }
+    desk.row<record.tables.domains.presentation.ArmyIconInputRow>(members[0], "ArmyIconInputs division ${members[0]} is absent")?.separate_counter != 0
+}
+priv fn Desk.leader_enroute(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    if members.is_empty() { fail refused("leader withdrawing counter has no member") }
+    let group = desk.orders_group(desk.division(members[0])?.orders_group)?
+    let days = enroute_days(desk.group_input(group.handle)?)?
+    let name = desk.leader_name(group.leader)?
+    desk.say(if days == 1 { "LEADER_WITHDRAWING_HEADER_SINGULAR" } else { "LEADER_WITHDRAWING_HEADER" }, [("NAME", .Text(name)), ("DAYS", .Int32(days))])?
+}
+
+/// Warns of units without orders.
+priv fn Desk.no_orders(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) {
+    if ask.is_gun {
+        desk.put(mut out, false, "railway gun location warning", try desk.gun_warning(ask.members))
+        return
+    }
+    let (border, missing) = (false, false)
+    let (border_unknown, orders_unknown): (Option<str>, Option<str>) = (.None, .None)
+    for id in ask.members {
+        if (try desk.is_there(false, id)) is .Ok(false) {
+            miss(mut out, "no-orders native callback", "unresolved full reference $id reaches the native invalid-pointer path")
+            return
+        }
+        let answer = try desk.fights_at_border(id)
+        match answer {
+            .Ok(.Some(true)) => border = true
+            .Ok(.Some(false)) => {
+                let status = try desk.status(id)
+                match status {
+                    .Ok(own) => if own.has_order == 0 { missing = true }
+                    .Err(refusal) => orders_unknown = .Some(refusal.why.clone())
+                }
+            }
+            .Ok(.None) => ()
+            .Err(refusal) => {
+                border_unknown = .Some(refusal.why.clone())
+                orders_unknown = .Some(refusal.why.clone())
+            }
+        }
+    }
+    if border { desk.put(mut out, false, "border-war orders warning", try desk.say("SOME_UNITS_IN_BORDER_WAR", [])) } else if border_unknown is .Some(why) { miss(mut out, "border-war orders warning", why) }
+    if missing { desk.put(mut out, false, "orders warning", try desk.say("UNITS_HAS_NO_ORDERS_WARNING", [])) } else if orders_unknown is .Some(why) { miss(mut out, "orders warning", why) }
+}
+/// Nothing for a division without a group.
+priv fn Desk.fights_at_border(desk: Desk, id: u64) -> Option<bool> fails { content.Refused } {
+    let group = desk.division(id)?.orders_group
+    if group == 0 { return .None }
+    let read = value_of(desk.group_input(group)?.border_war_presence, "OrdersGroupCounterInputs.border_war_presence")?
+    .Some(present(read, "OrdersGroupCounterInputs.border_war_presence was unreadable when recorded")? != 0)
+}
+/// The keys of the reasons for which an order cannot be followed.
+priv const ORDER_FAULTS: [str; 7] = ["UNITS_HAS_INVALID_MOVE_IN_PATH_WARNING", "UNITS_INVALID_ATTACK_WARNING", "UNITS_HAS_LOW_SUPPLY_MOVE_WARNING", "UNITS_HAS_INVALID_TRANSPORT_WARNING", "UNITS_HAS_INVALID_PATH_WARNING", "UNITS_HAS_LOST_ITS_WAY", "UNITS_TOO_WEAK_TO_ATTACK"]
+priv fn Desk.invalid_orders(desk: Desk, members: [u64]) -> str fails { content.Refused } {
+    for id in members {
+        if !desk.is_there(false, id)? { continue }
+        let status = desk.status(id)?
+        if status.invalid_orders == 0 { continue }
+        let read = value_of(status.invalid_orders_reason, "DivisionStatus.invalid_orders_reason")?
+        let reason = present(read, "DivisionStatus.invalid_orders_reason was unreadable when recorded")?
+        if reason < 1 || reason > 7 { return "\n" }
+        return "\n${desk.say(ORDER_FAULTS[reason.to_u64() - 1], [])?}"
+    }
+    ""
+}
+
+/// All divisions in a province, for a figure on the ground.
+fn Desk.location_card(desk: Desk, province: u32) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let provinces = try desk.frame().column(.Divisions, "province")
+    if provinces is .Err(refusal) {
+        miss(mut out, "division census", refusal.why)
+        return out
+    }
+    let .Ok(column) = provinces else { return out }
+    let members = [column.keys()[at].low for at in 0..column.len() if column.number(at) == province.to_i64()]
+    if members.is_empty() { return out }
+    desk.army_list(members, members[0], mut out)
+    if !out.body.is_empty() { out.title = trimmed_end(out.title) }
+    out
+}

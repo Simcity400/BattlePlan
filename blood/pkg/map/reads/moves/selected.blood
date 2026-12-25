@@ -1,0 +1,485 @@
+/// What a selection of units may do: the current numbers of the rules `content.units.unit_path.selected`.
+namespace map.reads.moves
+
+/// What the app no longer works out: whether ships would be sent for the units, how many and how safe.
+priv const TRANSPORT_RETIRED: str = "the selected transport preview is retired: transport admission past the naval-base checks, convoys and risk are not recorded"
+
+/// A selected unit with the numbers that the rules ask first. `unit()` lends it to them.
+pub struct Selected { class: content.units.unit_path.selected.CommonClass, handle: u64, owner: u32, combats: u32, army: content.units.unit_path.Army }
+pub fn Selected.unit(selected: Selected) -> content.units.unit_path.selected.CommonUnit from { selected } {
+    content.units.unit_path.selected.CommonUnit { class: selected.class, handle: selected.handle, logical_owner_raw: selected.owner, combat_count: selected.combats, army: selected.army }
+}
+/// A division, or a railway gun. A task force has no such numbers.
+pub fn Moves.selected(moves: Moves, unit: map.base.Unit) -> Selected fails { content.Refused } {
+    match unit {
+        .Division(handle) => {
+            let row = moves.division(handle, "selected army is missing from Divisions")?
+            let movement = moves.movement(handle)?
+            let army = content.units.unit_path.Army {
+                location: row.province, orders_group: row.orders_group, retreating: movement.retreat != 0, naval_transfer: movement.naval_transfer != 0, strength: row.hit_points, organisation: row.organisation
+                ..content.units.unit_path.Army.default()
+            }
+            Selected { class: .Army, handle, owner: row.logical_owner, combats: movement.combat_count, army }
+        }
+        .RailwayGun(handle) => {
+            let row = moves.gun(handle)?
+            let army = content.units.unit_path.Army { location: row.province, retreating: row.retreat != 0, naval_transfer: row.naval_transfer != 0, organisation: 10_000_000, ..content.units.unit_path.Army.default() }
+            Selected { class: .RailwayGun, handle, owner: row.logical_owner, combats: row.combat_count, army }
+        }
+        .TaskForce(_) => refused("a task force is no unit on land")?
+    }
+}
+
+/// Puts into `text` what the game says about sending a division or a gun to a province, and answers whether it goes.
+pub fn Moves.move_message<T: content.units.unit_path.selected.CommonMoveText>(moves: Moves, unit: map.base.Unit, target: u32, mut text: str, texts: T) -> bool fails { content.Refused } {
+    let own = moves.selected(unit)?
+    // Ships are the last that the rules ask for, so their sentence is said behind all others: the question itself may not hold `texts`, which the rules have.
+    let denied: Option<content.units.unit_path.selected.transport.Reason> = .None
+    let goes = content.units.unit_path.selected.selected_move_message(moves.content.graph, moves, own.unit(), target, mut text, texts, { mut _said => moves.finds_path(own.unit(), target)? }, { mut _said =>
+        denied = moves.denies_ships(own.unit(), target)?
+        denied is .None
+    })?
+    if denied is .Some(reason) {
+        let said = if reason is .NotEnough { available, required } { texts.transport_stock(available, required)? } else { texts.plain(reason.key())? }
+        text.push(said)
+    }
+    goes
+}
+priv fn Moves.finds_path(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } {
+    if unit.class == .Army { content.units.unit_path.selected.army_path(moves.content.graph, moves, unit, target)? } else { content.units.unit_path.selected.railway_path(moves.content.graph, moves, unit, target)? }
+}
+/// Why ships do not carry the unit there. None: they do.
+priv fn Moves.denies_ships(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> Option<content.units.unit_path.selected.transport.Reason> fails { content.Refused } {
+    let candidate: content.units.unit_path.selected.transport.Unit = if unit.class == .Army { .Army(unit.handle) } else { .RailwayGun(unit.handle) }
+    match content.units.unit_path.selected.transport.admit(candidate, unit.army.location, Admission { moves, unit: candidate, source: unit.army.location, target })? {
+        .Allowed => .None
+        .Rejected(reason) => .Some(reason)
+    }
+}
+
+/// What the game says about ships for the whole selection.
+pub fn Moves.transport_message<T: content.units.unit_path.selected.CommonMoveText>(moves: Moves, selection: [map.base.Unit], target: u32, texts: T) -> content.units.unit_path.selected.transport.Outputs fails { content.Refused } {
+    let units: Vec<content.units.unit_path.selected.transport.Unit> = []
+    for unit in selection { units.push(match unit { .Division(handle) => .Army(handle), .RailwayGun(handle) => .RailwayGun(handle), .TaskForce(_) => .Other }) }
+    content.units.unit_path.selected.transport.message(units, target, false, Preview { moves }, texts)?
+}
+
+/// The pointer that the game shows over a province while units are selected. `first` is the first of them, `viewer` the slot of who looks.
+pub fn Moves.order_cursor(moves: Moves, first: map.base.Unit, target: u32, viewer: u32, shift: bool) -> content.units.unit_path.selected.cursor.OrderCursor fails { content.Refused } {
+    let request = content.units.unit_path.selected.cursor.CursorRequest { viewer_raw: moves.own_number(viewer)?, target, shift }
+    if first is .TaskForce(_) { return content.units.unit_path.selected.cursor.naval_cursor(moves.content.graph, moves, request, Pointing { moves })? }
+    let own = moves.selected(first)?
+    content.units.unit_path.selected.cursor.land_cursor(moves.content.graph, moves, request, own.unit(), Pointing { moves })?
+}
+
+priv struct Pointing { moves: view Moves }
+priv fn queued(count: record.rows.Recorded<Option<i32>>) -> bool fails { content.Refused } {
+    match count {
+        .Value(.Some(own)) => own != 0
+        .Value(.None) => refused("order cursor: the unit's queued actions were refused when read")?
+        .NotRecorded => refused("order cursor: units' queued actions are not recorded")?
+    }
+}
+impl content.units.unit_path.selected.cursor.CursorFacts for Pointing {
+    fn queued_actions(own: Pointing, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { if unit.class == .Army { queued(own.moves.movement(unit.handle)?.queued_actions)? } else { queued(own.moves.gun(unit.handle)?.queued_actions)? } }
+    fn route_end(own: Pointing, unit: content.units.unit_path.selected.CommonUnit, alternate: bool) -> Option<u32> fails { content.Refused } {
+        if unit.class == .RailwayGun {
+            let row = own.moves.gun(unit.handle)?
+            return last_of(if alternate { row.alternate_path } else { row.ordinary_path })
+        }
+        let row = own.moves.movement(unit.handle)?
+        let total = if alternate { row.alternate_total } else { row.path_total }
+        if total.to_i32() <= 0 { return .None }
+        if (if alternate { row.alternate_path.len() } else { row.path.len() }) != total.to_u64() { return refused("order cursor: division ${record.derive.hex(unit.handle)} route copy is incomplete")? }
+        last_of(if alternate { row.alternate_path } else { row.path })
+    }
+    fn theatre_holds_area(own: Pointing, owner_raw: u32, area: u32) -> bool fails { content.Refused } { refused("order cursor: land theatres' controller areas are not recorded")? }
+    fn truce(own: Pointing, receiver: u32, target: u32) -> bool fails { content.Refused } { refused("order cursor: truces are not recorded")? }
+    fn roster_owner(own: Pointing, handle: u64, province: u32) -> u32 fails { content.Refused } {
+        let (count, place, owner): (u32, u32, u32) = (0, 0, 0)
+        if own.moves.find<record.tables.domains.land.DivisionRow>(handle)? is .Some(row) {
+            count += 1
+            place = row.province
+            owner = row.roster_owner
+        }
+        if own.moves.find<record.tables.domains.naval.TaskForceRow>(handle)? is .Some(row) {
+            count += 1
+            place = row.province
+            owner = row.roster_owner
+        }
+        if own.moves.find<record.tables.domains.presentation.RailwayGunCounterInputRow>(handle)? is .Some(row) {
+            count += 1
+            place = row.province
+            owner = row.roster_owner
+        }
+        if count == 1 && place == province { owner } else { refused("order cursor: occupant ${record.derive.hex(handle)} of province $province has no single unit row there")? }
+    }
+    fn state_provinces(own: Pointing, province: u32) -> Vec<u32> fails { content.Refused } {
+        let .Some(state) = own.moves.state_of(province)? else { return [] }
+        present(own.moves.content.state_provinces.get_cloned(state), "order cursor: state $state has no provinces in the content")?
+    }
+    fn reveal_skip(own: Pointing, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { own.moves.division(unit.handle, "order cursor: division ${record.derive.hex(unit.handle)} is missing from Divisions")?.reveal_skip != 0 }
+    fn finds_path(own: Pointing, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { own.moves.finds_path(unit, target)? }
+    fn finds_transport(own: Pointing, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } {
+        let said = ""
+        own.moves.sends_ships(unit, target, mut said, content.units.unit_path.selected.Silent {})?
+    }
+}
+priv fn last_of(path: [u32]) -> Option<u32> { if path.is_empty() { .None } else { .Some(path[path.len() - 1]) } }
+
+priv struct Preview { moves: view Moves }
+impl content.units.unit_path.selected.transport.MessageInputs for Preview {
+    fn target_base(own: Preview, target: u32) -> bool fails { content.Refused } { own.moves.has_naval_base(target)? }
+    fn source(own: Preview, unit: content.units.unit_path.selected.transport.Unit) -> u32 fails { content.Refused } {
+        match unit {
+            .Army(handle) => own.moves.division(handle, "selected transport division actual location missing")?.province
+            .RailwayGun(handle) => own.moves.gun(handle)?.province
+            .Other => refused("selected transport source of a non-candidate")?
+        }
+    }
+    fn same_area(own: Preview, source: u32, target: u32) -> bool fails { content.Refused } { own.moves.controller_area_equal(source, target)? }
+    fn source_base(own: Preview, source: u32) -> bool fails { content.Refused } { own.moves.has_naval_base(source)? }
+    fn admission(own: Preview, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32) -> content.units.unit_path.selected.transport.Admission fails { content.Refused } {
+        content.units.unit_path.selected.transport.admit(unit, source, Admission { moves: own.moves, unit, source, target })?
+    }
+    fn weight(own: Preview, unit: content.units.unit_path.selected.transport.Unit) -> i64 fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+    fn risk(own: Preview, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32, convoys: i32) -> i64 fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+}
+
+priv struct Admission { moves: view Moves, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32 }
+/// The app tells these refusals in its own words, whatever was missing.
+priv fn in_words<T>(move answer: Result<T, content.Refused>, why: str) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(value) => value
+        .Err(_) => fail content.Refused { why: why.clone() }
+    }
+}
+impl content.units.unit_path.selected.transport.AdmissionInputs for Admission {
+    fn target_harbour(own: Admission) -> bool fails { content.Refused } { in_words(try own.moves.has_naval_base(own.target), "selected transport target naval-base census unavailable")? }
+    fn source_land(own: Admission) -> bool fails { content.Refused } { in_words(try own.moves.content.graph.selected_land(own.source), "selected transport source province/terrain unavailable")? }
+    fn source_harbour(own: Admission) -> bool fails { content.Refused } { in_words(try own.moves.has_naval_base(own.source), "selected transport source naval-base census unavailable")? }
+    fn coastal_special_template(own: Admission) -> bool fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+    fn transfer(own: Admission) -> Option<content.units.unit_path.selected.transport.Transfer> fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+    fn own_weight(own: Admission) -> i64 fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+    fn available_convoys(own: Admission) -> i32 fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+    fn may_land(own: Admission) -> bool fails { content.Refused } { in_words(try own.moves.may_land(own.unit, own.target), "selected transport current receiver access refused")? }
+    fn sea_route(own: Admission) -> bool fails { content.Refused } { refused(TRANSPORT_RETIRED)? }
+}
+priv fn Moves.may_land(moves: Moves, unit: content.units.unit_path.selected.transport.Unit, target: u32) -> bool fails { content.Refused } {
+    let owner = match unit {
+        .Army(handle) => moves.division(handle, "selected transport division owner missing")?.logical_owner
+        .RailwayGun(handle) => moves.gun(handle)?.logical_owner
+        .Other => refused("selected transport access of a non-candidate")?
+    }
+    moves.lets_in(owner, moves.holder(target)?, true)?
+}
+
+/// The number that a country has for itself, 0 for the one without a number.
+fn Moves.own_number(moves: Moves, slot: u32) -> u32 fails { content.Refused } { if slot == 0 { 0 } else { present(moves.raw_country(slot), "selected current receiver slot $slot has no Countries row")? } }
+/// Asks the game's own list of the wars of a country.
+priv fn Moves.fights_raw(moves: Moves, receiver: u32, target: Target) -> bool fails { content.Refused } {
+    let asked = match target { .Slot(slot) => question(.FightsSlot, receiver, slot), .Number(raw) => question(.FightsNumber, receiver, raw) }
+    if moves.known(asked) is .Some(own) { return own != 0 }
+    let own = moves.are_at_war(receiver, target)?
+    moves.remember(asked, if own { 1 } else { 0 })
+    own
+}
+priv fn Moves.are_at_war(moves: Moves, receiver: u32, target: Target) -> bool fails { content.Refused } {
+    let owners: view record.derive.wars.Owners = held(moves.owners)?
+    let own = told(try owners.owner(moves.frame, moves.own_number(receiver)?))?
+    match target {
+        .Slot(slot) => told(try own.pointer_active(slot))?
+        .Number(raw) => told(try owners.at_war(own, raw))?
+    }
+}
+@derive(Copy)
+priv enum Target { Slot(u32), Number(u32) }
+
+/// Whether the first country lets the second one in, or shows it what it sees. Both by their numbers.
+fn Moves.lets_in(moves: Moves, receiver_raw: u32, target_raw: u32, access: bool) -> bool fails { content.Refused } {
+    let asked = question(if access { .LetsPass } else { .LetsIn }, receiver_raw, target_raw)
+    if moves.known(asked) is .Some(own) { return own != 0 }
+    let own = moves.is_let_in(receiver_raw, target_raw, access)?
+    moves.remember(asked, if own { 1 } else { 0 })
+    own
+}
+priv fn Moves.is_let_in(moves: Moves, receiver_raw: u32, target_raw: u32, access: bool) -> bool fails { content.Refused } {
+    let receiver = moves.slot(receiver_raw)?
+    let own = moves.own_number(receiver)?
+    if own == target_raw { return true }
+    let target = moves.slot(target_raw)?
+    if own != 0 && target_raw != 0 && receiver == target { return true }
+    if receiver == 0 || target == 0 {
+        let shared = record.derive.visibility.Shared.read(moves.frame, moves.links) catch { record.Invalid { why } => fail content.Refused { why } }
+        return told(try shared.event(receiver_raw, target_raw, access))?
+    }
+    if moves.fights_raw(receiver, .Slot(target))? { return false }
+    if access && content.units.unit_path.MoveWorld.military_access(moves, receiver, target)? { return true }
+    if content.units.unit_path.MoveWorld.faction(moves, receiver)? is .Some(faction) && content.units.unit_path.MoveWorld.faction(moves, target)? == .Some(faction) { return true }
+    moves.is_bound(receiver, target)?
+}
+
+/// Whether the game keeps the two as subject and overlord.
+priv fn Moves.is_bound(moves: Moves, receiver: u32, target: u32) -> bool fails { content.Refused } {
+    let own = moves.own_number(receiver)?
+    if receiver == 0 {
+        let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = told(try moves.frame.complete())?
+        if rows.len() != 1 { return refused("transport actual-zero visibility singleton missing")? }
+        let .Some(packet) = recorded(rows[0].reverse_visibility, "ReservedCountryNaming.reverse_visibility")? else { return refused("transport actual-zero subject access refused")? }
+        if !packet.sample_hour.fresh_at(moves.frame.hour) { return refused("transport actual-zero subject access stale")? }
+        if target.to_u64() >= packet.cells.len() { return refused("transport actual-zero subject cell refused")? }
+        let .Some(cell) = packet.cells[target.to_u64()] else { return refused("transport actual-zero subject cell refused")? }
+        let .Some(subject) = cell.subject else { return refused("transport actual-zero subject pointer refused")? }
+        return moves.is_party(subject, cell.target, "transport actual-zero status target refused")?
+    }
+    if target == 0 {
+        let row = present(moves.find<record.tables.domains.presentation.CountryCounterInputRow>(own.to_u64())?, "transport forward-zero country receiver missing")?
+        let .Some(packet) = recorded(row.forward_visibility, "CountryCounterInputs.forward_visibility")? else { return refused("transport forward-zero subject access refused")? }
+        let .Some(subject) = packet.subject else { return refused("transport forward-zero subject pointer refused")? }
+        return moves.is_party(subject, packet.target, "transport forward-zero status target refused")?
+    }
+    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = told(try moves.frame.of_first(own))?
+    let found = told(try record.derive.wars.transport_subject(rows, own, receiver, target, moves.frame.hour))?
+    let .Some(packet) = found else { return false }
+    let .Some(subject) = packet.subject else { return refused("transport current subject pointer refused")? }
+    moves.is_party(subject, packet.target_raw, "transport current status target refused")?
+}
+priv fn Moves.is_party(moves: Moves, subject: record.tables.base.ZeroSubjectInputs, target: Option<u32>, why: str) -> bool fails { content.Refused } {
+    let own: Result<u32, record.Invalid> = if target is .Some(raw) { .Ok(raw) } else { .Err(record.Invalid { why: why.clone() }) }
+    told(try record.derive.wars.subject_matches(subject, own, { raw => (try moves.slot(raw)).map_err({ move refusal => record.Invalid { why: refusal.why } }) }))?
+}
+
+/// What the recorder read of the railways at a province, where it read them at this hour.
+priv fn Moves.railway(moves: Moves, province: u32) -> Option<record.tables.domains.land.RailCooldownRow> fails { content.Refused } {
+    let .Some(row) = moves.find<record.tables.domains.land.RailCooldownRow>(province.to_u64())? else { return .None }
+    if recorded(row.selection, "RailCooldowns.selection")? is .None { return refused("selected railway input capture refused")? }
+    let .Some(read) = recorded(row.selection_hour, "RailCooldowns.selection_hour")? else { return refused("selected railway sample hour capture refused")? }
+    if read != moves.frame.hour { return refused("selected railway input sample is stale")? }
+    .Some(row)
+}
+priv fn railway_stands(inputs: record.tables.base.RailwaySelectionInputs) -> bool fails { content.Refused } {
+    let .Some(level) = inputs.building_level else { return refused("selected railway building level capture refused")? }
+    (level ?? 0) > 0
+}
+priv fn Moves.runtime(moves: Moves) -> record.tables.base.PoliticalRuntimeScalars fails { content.Refused } {
+    let rows: Vec<record.tables.domains.presentation.SimulationFeatureRow> = told(try moves.frame.complete())?
+    if rows.len() != 1 { return refused("selected SimulationFeatures singleton missing or duplicated")? }
+    let .Value(values) = rows[0].runtime_scalars else { return refused("SimulationFeatures.runtime_scalars not recorded")? }
+    if !values.sample_hour.fresh_at(moves.frame.hour) { return refused("selected movement threshold sample is stale")? }
+    values
+}
+priv fn Moves.area_of(moves: Moves, province: u32) -> u32 fails { content.Refused } {
+    let spot = moves.province(province)?
+    match spot.state(CONTROLLER_AREA) {
+        .Value => spot.number(CONTROLLER_AREA).to_u32()
+        .Missing => refused("province $province controller-area capture refused")?
+        _ => refused("Provinces.controller_area not recorded")?
+    }
+}
+priv fn Moves.owner_area_of(moves: Moves, province: u32) -> u32 fails { content.Refused } {
+    let spot = moves.province(province)?
+    match spot.state(OWNER_AREA) {
+        .Value => spot.number(OWNER_AREA).to_u32()
+        .Missing => refused("province $province owner-area capture refused")?
+        _ => refused("Provinces.owner_area not recorded")?
+    }
+}
+/// The land that belongs together around the province that names it.
+priv fn Moves.area_at(moves: Moves, label: u32) -> record.tables.base.ControllerAreaNode fails { content.Refused } {
+    if label == 0 || moves.area_of(label)? != label { return refused("selected area $label is not the controller area of its label province")? }
+    let spot = moves.province(label)?
+    if spot.state(AREA_NODE) != .Value { return refused("Provinces.area_node not recorded")? }
+    let at: u64 = 0
+    let node: Option<record.tables.base.ControllerAreaNode> = told(try record.rows.Value.take(spot.bytes(AREA_NODE), mut at))?
+    present(node, "selected area $label graph capture refused")?
+}
+priv fn Moves.area_size(moves: Moves, label: u32) -> i32 fails { content.Refused } {
+    let sizes: view Vec<i32> = held(moves.area_sizes)?
+    if label.to_u64() >= sizes.len() || sizes[label.to_u64()] == 0 { refused("selected area $label has no member province")? } else { sizes[label.to_u64()] }
+}
+/// A battle on land is one on a border or not, as the unit's own list says.
+priv fn Moves.check_kind(moves: Moves, combat: content.units.unit_path.selected.CommonCombat) fails { content.Refused } {
+    let row = present(moves.find<record.tables.domains.land.LandCombatDetailsRow>(combat.combat)?, "selected unit reference has no current land class operands")?
+    let on_border = recorded(row.border_war, "LandCombatDetails.border_war")? is .Some(_)
+    if combat.kind != (if on_border { 1 } else { 0 }) { return refused("selected unit reference kind differs from current land class operands")? }
+}
+priv fn Moves.land_battle(moves: Moves, battle: u64, why: str) -> view record.tables.domains.land.LandCombatRow from { moves } fails { content.Refused } {
+    let battles: view Vec<record.tables.domains.land.LandCombatRow> = held(moves.battles)?
+    let at = battles.view_of().partition_point({ own => own.id < battle })
+    if at == battles.len() || battles[at].id != battle { fail content.Refused { why: why.clone() } }
+    battles[at]
+}
+/// How many kinds of unit have a row with this number.
+priv fn Moves.count_classes(moves: Moves, handle: u64) -> (bool, bool, bool) fails { content.Refused } {
+    (moves.find<record.tables.domains.land.DivisionRow>(handle)? is .Some(_), moves.find<record.tables.domains.naval.TaskForceRow>(handle)? is .Some(_), moves.find<record.tables.domains.presentation.RailwayGunCounterInputRow>(handle)? is .Some(_))
+}
+
+priv fn count_of(kinds: [bool; 3]) -> u32 {
+    let count: u32 = 0
+    for kind in kinds { if kind { count += 1 } }
+    count
+}
+
+/// Whether enemy ships at a strait would stop a unit of the owner, by the numbers of today.
+pub fn Moves.selected_strait(moves: Moves, through: u32, raw_owner: u32) -> content.units.unit_path.StraitFleet fails { content.Refused } {
+    for unit in content.units.unit_path.selected.CommonMoveWorld.province_units(moves, through)? {
+        let (army, navy, gun) = moves.count_classes(unit)?
+        if count_of([army, navy, gun]) != 1 { return refused("selected strait occupant ${record.derive.hex(unit)} has absent or ambiguous current class census")? }
+        let .Some(force) = moves.find<record.tables.domains.naval.TaskForceRow>(unit)? else { continue }
+        if force.province != through { return refused("selected strait task force has a different province backlink")? }
+        if !moves.fights_raw(moves.slot(force.logical_owner)?, .Number(raw_owner))? { continue }
+        let own = moves.flotilla(unit)?
+        if own.ships == 0 || force.route_count >= 1 || force.mission != 0 || own.all_transports { continue }
+        if moves.lets_in(force.roster_owner, raw_owner, false)? { return .Visible }
+        return if moves.shared_level(unit, moves.slot(raw_owner)?)? != 0 { .Visible } else { .Unseen }
+    }
+    .None
+}
+
+impl content.units.unit_path.selected.CommonMoveWorld for Moves {
+    fn canonical_country(moves: Moves, raw: u32) -> u32 fails { content.Refused } { moves.slot(raw)? }
+    fn actual_country_raw(moves: Moves, country: u32) -> u32 fails { content.Refused } { moves.own_number(country)? }
+    fn current_subject_access(moves: Moves, receiver: u32, target: u32) -> bool fails { content.Refused } { moves.is_bound(receiver, target)? }
+    fn controller_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.holder(province)? }
+    fn state_owner_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.owner_number(province)? }
+    fn province_state(moves: Moves, province: u32) -> Option<u32> fails { content.Refused } { moves.state_of(province)? }
+    fn controller_area_equal(moves: Moves, from_: u32, to: u32) -> bool fails { content.Refused } { moves.area_of(from_)? == moves.area_of(to)? }
+    fn directed_war(moves: Moves, receiver: u32, target: u32) -> bool fails { content.Refused } { moves.fights_raw(receiver, .Slot(target))? }
+    fn owner_area_equal(moves: Moves, from_: u32, to: u32) -> bool fails { content.Refused } { moves.owner_area_of(from_)? == moves.owner_area_of(to)? }
+    fn controller_area(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.area_of(province)? }
+    fn area_node(moves: Moves, label: u32) -> content.units.unit_path.selected.area.AreaNode fails { content.Refused } {
+        let node = moves.area_at(label)?
+        let first: Result<u32, str> = if node.first_land is .Some(own) { .Ok(own) } else { .Err("selected area $label representative capture refused") }
+        let index: Result<i32, str> = match first {
+            .Ok(own) => if moves.content.geometry.nonsea_indices.get_cloned(own) is .Some(at) { .Ok(at) } else { .Err("selected area representative $own has no nonsea index") }
+            .Err(why) => .Err(why.clone())
+        }
+        content.units.unit_path.selected.area.AreaNode {
+            label, first_land_province: first, nonsea_index: index, land_count: (try moves.area_size(label)).map_err({ move refusal => refusal.why })
+            neighbors: if node.neighbours is .Some(list) { .Ok(list.clone()) } else { .Err("selected area $label contact capture refused") }
+        }
+    }
+    fn area_nonsea_count(moves: Moves, label: u32) -> u32 fails { content.Refused } {
+        let _ = moves.area_at(label)?
+        moves.content.geometry.nonsea_indices.len().to_u32()
+    }
+    fn unit_exiled_raw(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> u8 fails { content.Refused } {
+        if unit.class == .RailwayGun { return moves.gun(unit.handle)?.exiled }
+        if moves.move_flags(unit.handle)? & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0 { 1 } else { 0 }
+    }
+    fn railway_path_owner_admits(moves: Moves, owner_raw: u32, controller_raw: u32, exiled: u8) -> bool fails { content.Refused } { if exiled != 0 { !moves.fights_raw(moves.slot(owner_raw)?, .Number(controller_raw))? } else { moves.lets_in(owner_raw, controller_raw, true)? } }
+    fn full_unit_combats(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> Vec<content.units.unit_path.selected.CommonCombat> fails { content.Refused } {
+        let read = if unit.class == .Army { moves.movement(unit.handle)?.combat_references } else { moves.gun(unit.handle)?.combat_references }
+        if read is .NotRecorded { return refused(if unit.class == .Army { "DivisionMovement.combat_references not recorded" } else { "RailwayGunCounterInputs.combat_references not recorded" })? }
+        let .Value(.Some(packet)) = read else { return refused("selected unit combat-reference capture refused")? }
+        if !packet.valid_at(moves.frame.hour, unit.combat_count) { return refused("selected unit combat references are stale, malformed or have a different count")? }
+        [content.units.unit_path.selected.CommonCombat { combat: entry.combat, kind: entry.kind } for entry in packet.entries]
+    }
+    fn combat_has_unit(moves: Moves, combat: content.units.unit_path.selected.CommonCombat, unit: u64, attacking: bool) -> bool fails { content.Refused } {
+        if combat.kind > 2 { return refused("selected unit combat reference has an unsupported native class")? }
+        if combat.kind == 2 {
+            let row = present(moves.find<record.tables.domains.land.NavalCombatDetailsRow>(combat.combat)?, "selected unit references a missing naval combat side")?
+            return row.sides[if attacking { 0u64 } else { 1 }].units.contains(unit)
+        }
+        moves.check_kind(combat)?
+        let row = moves.land_battle(combat.combat, "selected unit references a missing land/border combat")?
+        if attacking { row.attackers.contains(unit) } else { row.defenders.contains(unit) }
+    }
+    fn combat_minimum_duration(moves: Moves, combat: content.units.unit_path.selected.CommonCombat) -> bool fails { content.Refused } {
+        if combat.kind > 2 { return refused("selected combat duration check for authenticated kind ${combat.kind} is unsupported")? }
+        if combat.kind < 2 {
+            moves.check_kind(combat)?
+            return moves.content.combat_minimum_time <= moves.land_battle(combat.combat, "selected unit references a missing ordinary land combat")?.duration
+        }
+        let stand: record.derive.Stand = if moves.frame.table(.NavalCombatDetails) is .Some(table) { table.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
+        if stand is .Unavailable { reason } { return refused("selected NavalCombatDetails unavailable: $reason")? }
+        if stand is .NotRecorded { capture } { return refused("selected NavalCombatDetails is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording")? }
+        let row = present(told(try moves.frame.find_available<record.tables.domains.land.NavalCombatDetailsRow>(combat.combat))?, "selected unit references a missing naval combat duration")?
+        match moves.content.naval_combat_minimum {
+            .Ok(least) => least <= row.duration
+            .Err(why) => refused(why)?
+        }
+    }
+    fn unit_route_first(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> Option<u32> fails { content.Refused } {
+        if unit.class == .RailwayGun {
+            let row = moves.gun(unit.handle)?
+            return if row.ordinary_path.is_empty() { .None } else { .Some(row.ordinary_path[0]) }
+        }
+        let row = moves.movement(unit.handle)?
+        if row.path_total.to_i32() <= 0 { return .None }
+        if row.path.is_empty() { return refused("selected army first ordinary province is unavailable")? }
+        .Some(row.path[0])
+    }
+    fn primary_path_combat(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, province: u32) -> bool fails { content.Refused } {
+        if unit.combat_count.to_i32() <= 0 { return false }
+        for combat in content.units.unit_path.selected.CommonMoveWorld.full_unit_combats(moves, unit)? {
+            if combat.kind > 2 { return refused("selected primary-path combat class unsupported")? }
+            let missing = "selected primary-path combat location missing"
+            let place = if combat.kind == 2 { present(moves.find<record.tables.domains.naval.NavalCombatRow>(combat.combat)?, missing)?.province } else { moves.land_battle(combat.combat, missing)?.province }
+            if place == province { return true }
+        }
+        false
+    }
+    fn province_units(moves: Moves, province: u32) -> Vec<u64> fails { content.Refused } { present(moves.find<record.tables.domains.presentation.ProvinceUnitOrderRow>(province.to_u64())?, "selected province has no complete occupant-order row")?.mixed.clone() }
+    fn army_occupant(moves: Moves, handle: u64, province: u32) -> Option<content.units.unit_path.selected.NativeArmyOccupant> fails { content.Refused } {
+        let (army, navy, gun) = moves.count_classes(handle)?
+        if count_of([army, navy, gun]) != 1 { return refused("selected occupant ${record.derive.hex(handle)} has absent or ambiguous current class census")? }
+        let .Some(row) = moves.find<record.tables.domains.land.DivisionRow>(handle)? else { return .None }
+        if row.province != province { return refused("selected army occupant has a different province backlink")? }
+        .Some(content.units.unit_path.selected.NativeArmyOccupant { handle, logical_owner_raw: row.logical_owner })
+    }
+    fn occupant_retreating(moves: Moves, handle: u64) -> bool fails { content.Refused } { moves.movement(handle)?.retreat != 0 }
+    fn occupant_strength(moves: Moves, handle: u64) -> i64 fails { content.Refused } { moves.division(handle, "selected class0 occupant is missing")?.hit_points }
+    fn unit_orders_group(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> u64 fails { content.Refused } {
+        if unit.class == .Army { return moves.division(unit.handle, "selected army orders group missing")?.orders_group }
+        let row = moves.gun(unit.handle)?
+        let .Some(packet) = recorded(row.fresh, "RailwayGunCounterInputs.fresh")? else { return refused("selected railway orders-group capture refused")? }
+        if !packet.sample_hour.fresh_at(moves.frame.hour) { return refused("selected railway orders-group sample is stale")? }
+        present(packet.orders_group, "selected railway orders-group lookup refused")?
+    }
+    fn ordered_enemy_raws(moves: Moves, country: u32) -> Vec<u32> fails { content.Refused } {
+        let row = present(moves.find<record.tables.domains.politics.CountryWarRow>(moves.own_number(country)?.to_u64())?, "selected receiver has no current ordered diplomacy enemy row")?
+        let .Some(packet) = recorded(row.ordered, "CountryWars.ordered")? else { return refused("selected ordered diplomacy enemy capture refused")? }
+        if !packet.sample_hour.fresh_at(moves.frame.hour) { return refused("selected ordered diplomacy enemy sample is stale")? }
+        packet.entries.clone()
+    }
+    fn move_strength_threshold(moves: Moves) -> i64 fails { content.Refused } { present(moves.runtime()?.move_strength_threshold, "selected move_strength_threshold capture refused")? }
+    fn move_organisation_threshold(moves: Moves) -> i64 fails { content.Refused } { present(moves.runtime()?.move_organisation_threshold, "selected move_organisation_threshold capture refused")? }
+    fn maximum_organisation(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> i64 fails { content.Refused } {
+        let row = present(moves.find<record.tables.domains.land.DivisionPanelStatsRow>(unit.handle)?, "selected army maximum organisation is missing")?
+        present(row.maximum_organisation(), "selected army maximum organisation was refused when recorded")?
+    }
+    fn unit_exiled(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { content.units.unit_path.selected.CommonMoveWorld.unit_exiled_raw(moves, unit)? != 0 }
+    fn unit_exfiltrates(moves: Moves, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } {
+        if unit.class == .RailwayGun { return refused("selected railway real-template coast-exfiltration receiver unproved")? }
+        moves.move_flags(unit.handle)? & record.tables.domains.land.DivisionStatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST != 0
+    }
+    fn unit_retreat_ban(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, attacking: bool) -> bool fails { content.Refused } {
+        if unit.class == .RailwayGun { return false }
+        moves.retreat_bans(unit.handle)? & (if attacking { record.tables.domains.land.DivisionRetreatBanRow.ATTACKING } else { record.tables.domains.land.DivisionRetreatBanRow.DEFENDING }) != 0
+    }
+    fn railway_retreat_edge(moves: Moves, source: u32, target: u32) -> bool fails { content.Refused } {
+        let .Some(index) = moves.content.graph.selected_neighbour_index(source, target)? else { return false }
+        let .Some(row) = moves.railway(source)? else { return false }
+        let .Value(.Some(inputs)) = row.selection else { return false }
+        let .Some(levels) = inputs.levels else { return refused("selected railway indexed levels capture refused")? }
+        if index >= levels.len() { return refused("selected railway indexed level missing for content neighbour")? }
+        if levels[index] <= 0 || row.cooldown_ticks != 0 { return false }
+        railway_stands(inputs)?
+    }
+    fn combat_attacker_at(moves: Moves, combat: content.units.unit_path.selected.CommonCombat, target: u32) -> bool fails { content.Refused } {
+        moves.check_kind(combat)?
+        let places = moves.attacker_places(moves.land_battle(combat.combat, "selected counterattack combat side missing")?)?
+        for place in places { if place is .Ok(own) && own == target { return true } }
+        for place in places { if place is .Err(why) { return refused(why)? } }
+        false
+    }
+    fn railway_cooldown(moves: Moves, province: u32) -> Option<i32> fails { content.Refused } { if moves.find<record.tables.domains.land.RailCooldownRow>(province.to_u64())? is .Some(row) { .Some(row.cooldown_ticks) } else { .None } }
+    fn railway_accessible(moves: Moves, province: u32) -> bool fails { content.Refused } {
+        let .Some(row) = moves.railway(province)? else { return false }
+        let .Value(.Some(inputs)) = row.selection else { return false }
+        let .Some(pairs) = inputs.pair_count else { return refused("selected railway raw pair count capture refused")? }
+        if pairs == 0 || row.cooldown_ticks != 0 { return false }
+        railway_stands(inputs)?
+    }
+}

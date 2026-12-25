@@ -1,0 +1,75 @@
+/// `parity_m7 COMMAND GAME USER CACHE OUT`
+///
+/// `calls`  reads every part of the unit from the installation, makes an hour up and draws two pictures with it. It compares nothing yet: it
+///          is there so that every public function of the unit has a caller, which `check` needs to look into it.
+namespace parity_m7
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: calls GAME USER CACHE OUT")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+        let out: Vec<str> = []
+        if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
+        if (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n")))) is .Err(_) {
+            std.sys.Stdio.eprintln("cannot write ${args[4]}")
+            return 1
+        }
+        0
+    } }
+}
+
+pub struct Broken { why: str }
+pub bundle All = { map.world.Loading, std.sys.Stdio, std.sys.Env }
+
+/// What every command works with.
+@derive(Copy)
+struct Bench {
+    basis: view map.world.Basis
+    ask: view map.world.LoadAsk
+    shaders: view shade.Store
+    args: view Vec<str>
+}
+
+priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    let shaders = shade.Store.open(std.sys.Env.var("M7_DXC") ?? "dxcompiler.dll", .Some("${args[3]}/shaders"))
+    let read = try load_basis(move mount, ask, shaders)
+    match move read {
+        .Err(failure) => {
+            shaders.close()
+            fail failure
+        }
+        .Ok(basis) => {
+            let bench = Bench { basis, ask, shaders, args }
+            let done = try calls(bench, mut out)
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}

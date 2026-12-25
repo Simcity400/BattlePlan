@@ -1,0 +1,387 @@
+/// Where the air bases, launch sites, gun emplacements and radars of a state stand. The game has a list of places for buildings, goes
+/// through it in its order, and takes the first that fits. Where the files declare a building twice in different ways, nobody can tell
+/// which of the two it takes: then we say so.
+namespace map.base
+
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum SiteKind { AirBase, RocketSite, GunEmplacement, Radar }
+pub const SITE_KINDS: [SiteKind; 4] = [.AirBase, .RocketSite, .GunEmplacement, .Radar]
+fn SiteKind.index(kind: SiteKind) -> u64 { std.arena.Ordinal.index(kind) }
+fn SiteKind.name(kind: SiteKind) -> str { match kind { .AirBase => "air-base", .RocketSite => "rocket-site", .GunEmplacement => "gun-emplacement", .Radar => "radar" } }
+fn SiteKind.has(kind: SiteKind, building: content.names.buildings.BuildingType) -> bool {
+    match kind {
+        .AirBase => building.air_base
+        .RocketSite => building.rocket_launch_capacity > 0
+        .GunEmplacement => building.gun_emplacement
+        .Radar => building.radar
+    }
+}
+
+/// Said of a site that nobody can tell.
+pub const SITE_UNDECIDED: str = "a site slot of its state names a building declared more than once differently"
+
+/// One place of the game's list that counts.
+struct SiteSlot {
+    state: u32
+    province: u32
+    position: [f32; 3]
+    /// Its place among the spellings of the list.
+    spelling: u32
+}
+
+/// What a name in the list stands for. None where the files contradict themselves.
+struct Spelling {
+    name: str
+    bucket: str
+    holds: [Option<bool>; 4]
+    own_air_base: Option<bool>
+}
+
+/// Where the icon of a site stands: at a place of the list, or in the middle of its province.
+@derive(Copy, Eq)
+pub enum IconAnchor { Record([f32; 3]), Province }
+
+@derive(Eq)
+pub struct SiteIcon {
+    pub state: u32
+    pub anchor: Result<IconAnchor, str>
+}
+
+pub struct SiteSlots {
+    /// None for a site that nobody can tell.
+    bases: std.BTreeMap<(u32, SiteKind), Option<[f32; 3]>>
+    first: std.BTreeMap<(u32, SiteKind), Option<u32>>
+    icons: Vec<std.BTreeMap<u32, SiteIcon>>
+    /// How many places of each name could not be decided.
+    pub refused: std.BTreeMap<str, u64>
+}
+
+/// Where the site of a kind stands in a state. The inner None says that nobody can tell.
+pub fn SiteSlots.base(slots: SiteSlots, state: u32, kind: SiteKind) -> Option<Option<[f32; 3]>> { slots.bases.get_cloned((state, kind)) }
+pub fn SiteSlots.for_each_base(slots: SiteSlots, visit: (u32, SiteKind, Option<[f32; 3]>) -> ()) { slots.bases.for_each { key, site => visit(key.0, key.1, site) } }
+/// The first province of a state in which a building of the kind may stand.
+pub fn SiteSlots.first_province(slots: SiteSlots, state: u32, kind: SiteKind) -> Option<Option<u32>> { slots.first.get_cloned((state, kind)) }
+/// The icons of a kind by province.
+pub fn SiteSlots.icons(slots: SiteSlots, kind: SiteKind) -> view std.BTreeMap<u32, SiteIcon> from { slots } { slots.icons[kind.index()] }
+
+/// Names of places, those that surely stand for a kind and those that may.
+struct Buckets { certain: std.BTreeSet<str>, possible: std.BTreeSet<str> }
+fn Buckets.holds(buckets: Buckets, bucket: str) -> Option<bool> { if buckets.certain.contains(bucket) { .Some(true) } else if buckets.possible.contains(bucket) { .None } else { .Some(false) } }
+
+/// A name whose places the icon of a kind looks for, in turn.
+struct Queued { bucket: str, certain: bool, name: str }
+
+/// Works out all sites. `province_at` tells the province at a place, `admitted` whether the game takes a place of its list at all.
+pub fn SiteSlots.of(positions: [content.map.positions.BuildingPosition], types: content.names.buildings.Buildings, province_at: (f32, f32) -> Option<u32>, admitted: (content.names.buildings.SpawnPoint, content.map.positions.BuildingPosition, Option<u32>) -> bool) -> SiteSlots {
+    let (slots, spellings): (Vec<SiteSlot>, Vec<Spelling>) = ([], [])
+    // The names come again and again: what each stands for is worked out once. None for one that is no place of a building.
+    let known: std.BTreeMap<str, Option<u32>> = std.BTreeMap.new()
+    for position in positions {
+        if !known.contains(position.kind) {
+            let own = spelling_of(types, position.kind)
+            known.insert(position.kind.clone(), if own is .Some(_) { .Some(spellings.len().to_u32()) } else { .None })
+            if move own is .Some(spelling) { spellings.push(spelling) }
+        }
+        let .Some(.Some(spelling)) = known.get_cloned(position.kind) else { continue }
+        let province = province_at(position.x, position.z)
+        let .Some(spawn) = types.spawn_points.get_view(spellings[spelling.to_u64()].bucket) else { continue }
+        if !admitted(spawn, position, province) { continue }
+        let .Some(own) = province else { continue }
+        slots.push(SiteSlot { state: position.state, province: own, position: [position.x, position.y, position.z], spelling })
+    }
+    let by_state = Groups.of([Option<u64>.Some(slot.state.to_u64()) for slot in slots])
+    let by_province = Groups.of([Option<u64>.Some(slot.province.to_u64()) for slot in slots])
+    let out = SiteSlots { bases: std.BTreeMap.new(), first: std.BTreeMap.new(), icons: [], refused: std.BTreeMap.new() }
+    let refused = Vec.filled(slots.len(), false)
+    for kind in [SiteKind.AirBase, SiteKind.RocketSite, SiteKind.GunEmplacement] {
+        let sites = if kind == .AirBase { Buckets { certain: std.BTreeSet.new(), possible: std.BTreeSet.new() } } else { site_buckets(types, kind) }
+        // How each spelling answers when a province is asked for a building of the kind.
+        let answers = [if kind == .AirBase { spelling.own_air_base } else { sites.holds(spelling.bucket) } for spelling in spellings]
+        for state in by_state.keys() {
+            out.find_site(kind, state.to_u32(), by_state.at(state), slots, spellings, answers, by_province, mut refused)
+        }
+    }
+    for kind in SITE_KINDS {
+        let queue = icon_queue(types, kind)
+        let icons: std.BTreeMap<u32, SiteIcon> = std.BTreeMap.new()
+        for province in by_province.keys() {
+            let records = by_province.at(province)
+            let (sure, unsure): (Option<u32>, Option<u32>) = (.None, .None)
+            let undecided: std.BTreeSet<str> = std.BTreeSet.new()
+            for at in records {
+                let own: view Spelling = spellings[slots[at.to_u64()].spelling.to_u64()]
+                match own.holds[kind.index()] {
+                    .Some(yes) => if yes && sure is .None { sure = .Some(at) }
+                    .None => {
+                        if unsure is .None { unsure = .Some(at) }
+                        let _ = undecided.insert(own.name.clone())
+                    }
+                }
+            }
+            let .Some(shown) = (if sure is .Some(_) { sure } else { unsure }) else { continue }
+            let anchor: Result<IconAnchor, str> = if sure is .Some(_) { icon_anchor(queue, records, slots, spellings, mut refused) } else {
+                for at in records { if spellings[slots[at.to_u64()].spelling.to_u64()].holds[kind.index()] is .None { refused[at.to_u64()] = true } }
+                .Err("whether it is a listed ${kind.name()} province is undecided: ${std.text.join(undecided.to_vec_cloned(), ", ")} reaches a bucket declared more than once differently")
+            }
+            icons.insert(province.to_u32(), SiteIcon { state: slots[shown.to_u64()].state, anchor })
+        }
+        out.icons.push(icons)
+    }
+    for at in 0..slots.len() {
+        if !refused[at] { continue }
+        let name = spellings[slots[at].spelling.to_u64()].name.clone()
+        let before = out.refused.get_cloned(name) ?? 0
+        out.refused.insert(name, before + 1)
+    }
+    out
+}
+
+/// Finds the first province of a state that may have a building of the kind, and the place at which the game puts it.
+priv fn SiteSlots.find_site(mut out: SiteSlots, kind: SiteKind, state: u32, own: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, answers: Vec<Option<bool>>, by_province: Groups, mut refused: Vec<bool>) {
+    if !any_listed(own, slots, spellings, kind) { return }
+    let first: Option<u32> = .None
+    let possible: Vec<u32> = []
+    let decided = true
+    for at in own {
+        let province = slots[at.to_u64()].province
+        match listed(slots, spellings, kind, at) {
+            .None => possible.push(at)
+            .Some(yes) => {
+                if !yes { continue }
+                for held in possible { if slots[held.to_u64()].province != province { decided = false } }
+                if decided { first = .Some(province) }
+                break
+            }
+        }
+    }
+    if first is .None { for held in possible { refused[held.to_u64()] = true } }
+    out.first.insert((state, kind), first)
+    // The places of a province answer in their order; the first that may be one counts.
+    let walked: Vec<(u32, bool)> = []
+    let maybe: Vec<(u32, u32, bool)> = []
+    let answer: Option<(u32, bool)> = .None
+    for at in own {
+        let held = listed(slots, spellings, kind, at)
+        if held == .Some(false) { continue }
+        let turn = (slots[at.to_u64()].province, held is .Some(_))
+        if walked.contains(turn) { continue }
+        walked.push(turn)
+        let reached: Option<(u32, bool)> = .None
+        for record in by_province.at(turn.0.to_u64()) {
+            let fits = answers[slots[record.to_u64()].spelling.to_u64()]
+            if fits != .Some(false) {
+                reached = .Some((record, fits == .Some(true)))
+                break
+            }
+        }
+        let .Some(found) = reached else { continue }
+        if turn.1 {
+            answer = .Some(found)
+            break
+        }
+        maybe.push((at, found.0, found.1))
+    }
+    if answer is .None && maybe.is_empty() { return }
+    if answer is .Some((record, sure)) && sure {
+        let agreed = true
+        for (_, other, other_sure) in maybe { if !other_sure || other != record { agreed = false } }
+        if agreed {
+            out.bases.insert((state, kind), .Some(slots[record.to_u64()].position))
+            return
+        }
+    }
+    for (at, record, sure) in maybe {
+        refused[at.to_u64()] = true
+        if !sure { refused[record.to_u64()] = true }
+    }
+    if answer is .Some((record, sure)) && !sure { refused[record.to_u64()] = true }
+    out.bases.insert((state, kind), .None)
+}
+
+/// Whether a place of the list is one for the kind.
+priv fn listed(slots: Vec<SiteSlot>, spellings: Vec<Spelling>, kind: SiteKind, at: u32) -> Option<bool> { spellings[slots[at.to_u64()].spelling.to_u64()].holds[kind.index()] }
+priv fn any_listed(own: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, kind: SiteKind) -> bool {
+    for at in own { if listed(slots, spellings, kind, at) != .Some(false) { return true } }
+    false
+}
+
+/// The floating harbour of a landing is no building's place.
+pub fn is_floating_harbor_slot(name: str) -> bool { name == "floating_harbor" }
+
+priv fn spelling_of(types: content.names.buildings.Buildings, name: str) -> Option<Spelling> {
+    if is_floating_harbor_slot(name) { return .None }
+    let .Some(slot) = types.slot(name) else { return .None }
+    let bucket = slot.spawn().name.clone()
+    .Some(Spelling { name: name.clone(), holds: bucket_holds(types, bucket, slot is .Ambiguous(_)), own_air_base: own_air_base(types, name), bucket })
+}
+
+/// Every declaration of a building of this name, those that a later one replaced behind the others.
+priv fn declarations(types: content.names.buildings.Buildings, name: str) -> Vec<content.names.buildings.BuildingType> {
+    let all: Vec<content.names.buildings.BuildingType> = []
+    types.types.for_each { key, own => if content.parser.same_word(key, name) { all.push(own.clone()) } }
+    types.repeated_types.for_each { key, repeats => if content.parser.same_word(key, name) { for own in repeats { all.push(own.clone()) } } }
+    all
+}
+/// The place that the game makes for the building.
+priv fn generated(types: content.names.buildings.Buildings, building: content.names.buildings.BuildingType) -> Option<str> {
+    let .Some(slot) = types.slot(building.name) else { return .None }
+    .Some(slot.spawn().name.clone())
+}
+/// The place that the building borrows, unless its name is that of a building.
+priv fn redirect(types: content.names.buildings.Buildings, building: content.names.buildings.BuildingType) -> Option<str> {
+    let .Some(target) = building.spawn_point else { return .None }
+    let found: Option<str> = .None
+    types.spawn_points.for_each { name, _ => if found is .None && content.parser.same_word(name, target) && !is_building(types, name) { found = .Some(name.clone()) } }
+    found
+}
+
+priv fn is_building(types: content.names.buildings.Buildings, name: str) -> bool {
+    let found = false
+    types.types.for_each { key, _ => if content.parser.same_word(key, name) { found = true } }
+    found
+}
+
+priv fn names(found: Option<str>, bucket: str) -> bool { if found is .Some(own) { own == bucket } else { false } }
+
+/// Which kinds of building use a place.
+priv fn bucket_holds(types: content.names.buildings.Buildings, bucket: str, ambiguous: bool) -> [Option<bool>; 4] {
+    let kept = [false; 4]
+    for candidate in types.slot_candidates(bucket) { for kind in SITE_KINDS { if kind.has(candidate) { kept[kind.index()] = true } } }
+    let possible = kept
+    if ambiguous {
+        types.repeated_types.for_each { _, repeats =>
+            for own in repeats {
+                let reaches = names(generated(types, own), bucket) || names(redirect(types, own), bucket)
+                if reaches { for kind in SITE_KINDS { if kind.has(own) { possible[kind.index()] = true } } }
+            }
+        }
+    }
+    let holds: [Option<bool>; 4] = [.None; 4]
+    for at in 0u64..4 { if kept[at] == possible[at] { holds[at] = .Some(kept[at]) } }
+    holds
+}
+
+priv fn own_air_base(types: content.names.buildings.Buildings, name: str) -> Option<bool> {
+    let found = try types.by_token(name)
+    if found is .Ok(own) { return .Some(if own is .Some(building) { building.air_base } else { false }) }
+    let all = declarations(types, name)
+    for own in all { if own.air_base != all[0].air_base { return .None } }
+    .Some(!all.is_empty() && all[0].air_base)
+}
+
+/// The names of buildings as the files declare them, each once whatever its letters.
+priv fn declared_names(types: content.names.buildings.Buildings) -> Vec<str> {
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let names: Vec<str> = []
+    for name in types.declaration_order { if seen.insert(std.text.ascii_lower_str(name)) { names.push(name.clone()) } }
+    names
+}
+
+/// The borrowed places of the buildings of a kind.
+priv fn site_buckets(types: content.names.buildings.Buildings, kind: SiteKind) -> Buckets {
+    let set = Buckets { certain: std.BTreeSet.new(), possible: std.BTreeSet.new() }
+    for name in declared_names(types) {
+        let all = declarations(types, name)
+        let buckets: Vec<Option<str>> = []
+        for own in all { buckets.push(if kind.has(own) { redirect(types, own) } else { .None }) }
+        let agree = !all.is_empty()
+        for at in 1..std.num.max(all.len(), 1) { if buckets[at] != buckets[0] || kind.has(all[at]) != kind.has(all[0]) { agree = false } }
+        for own in buckets {
+            let .Some(bucket) = own else { continue }
+            if agree { let _ = set.certain.insert(bucket.clone()) }
+            let _ = set.possible.insert(bucket.clone())
+        }
+    }
+    set
+}
+
+/// The places at which the game looks for the icon of a kind: first those it made for the buildings, then the borrowed ones.
+priv fn icon_queue(types: content.names.buildings.Buildings, kind: SiteKind) -> Vec<Queued> {
+    let (made, borrowed): (Vec<Queued>, Vec<Queued>) = ([], [])
+    for name in declared_names(types) {
+        let all = declarations(types, name)
+        let fitting = [own.clone() for own in all if kind.has(own)]
+        if fitting.is_empty() { continue }
+        let member = fitting.len() == all.len()
+        if generated(types, fitting[0]) is .Some(bucket) { made.push(Queued { bucket, certain: member, name: name.clone() }) }
+        let targets: Vec<Option<str>> = []
+        for own in fitting {
+            let target = redirect(types, own)
+            if !targets.contains(target) { targets.push(target) }
+        }
+        let agree = member && targets.len() == 1
+        let reached = [target.clone() for held in targets if held is .Some(target)]
+        reached.sort()
+        for bucket in reached { borrowed.push(Queued { bucket: bucket.clone(), certain: agree, name: name.clone() }) }
+    }
+    let queue: Vec<Queued> = []
+    for list in [made, borrowed] {
+        for entry in list {
+            let placed = queue.find_index({ held => held.bucket == entry.bucket && (held.certain || !entry.certain) }) is .Some(_)
+            if !placed { queue.push(entry.clone()) }
+        }
+    }
+    queue
+}
+
+/// The first of a province's places that the queue names.
+priv fn icon_anchor(queue: Vec<Queued>, records: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, mut refused: Vec<bool>) -> Result<IconAnchor, str> {
+    let answer: Option<u32> = .None
+    let answer_at = queue.len()
+    for at in 0..queue.len() {
+        if queue[at].certain && first_named(records, slots, spellings, queue[at].bucket) is .Some(record) {
+            answer = .Some(record)
+            answer_at = at
+            break
+        }
+    }
+    for at in 0..queue.len() {
+        if queue[at].certain || answer is .Some(_) && at > answer_at { continue }
+        let .Some(record) = first_named(records, slots, spellings, queue[at].bucket) else { continue }
+        if answer == .Some(record) { continue }
+        refused[record.to_u64()] = true
+        return .Err("air-base type ${queue[at].name} is declared more than once differently, so which record the icon takes is unverified")
+    }
+    if answer is .Some(record) { .Ok(.Record(slots[record.to_u64()].position)) } else { .Ok(.Province) }
+}
+
+priv fn first_named(records: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, bucket: str) -> Option<u32> {
+    for at in records { if spellings[slots[at.to_u64()].spelling.to_u64()].bucket == bucket { return .Some(at) } }
+    .None
+}
+
+/// Whether the game takes a place of its list.
+@derive(Copy, Eq)
+pub enum SlotAdmission {
+    Admitted
+    /// It has no model for the building.
+    Unregistered
+    /// The place lies outside the land of its state.
+    Outside
+}
+
+/// `has_model` says whether the game has a model of a name.
+pub fn admit_slot(spawn: content.names.buildings.SpawnPoint, position: content.map.positions.BuildingPosition, province: Option<u32>, land: content.map.MapData, states: content.map.states.States, has_model: (str) -> bool) -> SlotAdmission {
+    if !is_registered(spawn, has_model) { return .Unregistered }
+    let .Some(own) = province else { return .Outside }
+    let .Some(definition) = land.definitions.get_cloned(own) else { return .Outside }
+    let .Some(state) = states.get(position.state) else { return .Outside }
+    if definition.kind == .Land && state.provinces.contains(own) { .Admitted } else { .Outside }
+}
+priv fn is_registered(spawn: content.names.buildings.SpawnPoint, has_model: (str) -> bool) -> bool {
+    if spawn.max <= 0 || spawn.meshes <= 0 { return false }
+    let base = "${content.names.buildings.ENTITY_PREFIX}${spawn.name}"
+    if spawn.meshes == 1 { return has_model(base) }
+    for number in 1..=spawn.meshes { if has_model("${base}_$number") { return true } }
+    false
+}
+
+/// Whether a building or project is known to us. None says that nobody can tell. `target` answers for the thing itself: none when it is
+/// not told, and inside whether it was detected.
+pub fn is_detected(status_flags: u32, location: u32, country: u32, ours: u32, controller: (bool, u32) -> Option<u32>, link: (u32) -> Option<u32>, target: () -> Option<Option<bool>>) -> Option<bool> {
+    let raw: Option<u32> = if country.to_i32() > 0 { .Some(country) } else { controller(status_flags & 1 != 0, location) }
+    let owner: Option<u32> = if raw is .Some(held) { link(held) } else { .None }
+    if owner == .Some(ours) { return .Some(true) }
+    let .Some(told) = target() else { return .None }
+    if told ?? false { .Some(true) } else if owner is .Some(_) { .Some(false) } else { .None }
+}

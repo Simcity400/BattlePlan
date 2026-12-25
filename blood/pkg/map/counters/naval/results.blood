@@ -1,0 +1,154 @@
+/// The results of battles at sea that the game still keeps, and which of them it shows to the country that looks (naval_markers.rs).
+namespace map.counters.naval
+
+/// What decides whether a result is shown and how. A nothing says that a country on its lists is unknown.
+@derive(Copy, Eq)
+struct ResultFacts {
+    /// Whether the country that looks stands on the lists of both sides, and on the one of those who may see it.
+    lists: [Option<bool>; 3]
+    is_port_strike: bool
+    is_air_strike: bool
+    is_about_convoys: bool
+    is_ready: bool
+    winner: u8
+    loser: u8
+    /// Whether some ship of it is still listed.
+    is_present: bool
+}
+
+/// All results of an hour. Whoever reads the icons of results and whoever reads those of sea regions has one of his own.
+struct Results {
+    /// The provinces that have results, rising, with the places of these in `held`: in the game's order.
+    provinces: Vec<(u32, map.gui.files.Span)>
+    held: Vec<u64>
+    /// By number of the result.
+    facts: Vec<(u64, ResultFacts)>
+    /// Why nobody can tell of any result.
+    gap: Option<str>
+}
+fn Results.nothing() -> Results { Results { provinces: [], held: [], facts: [], gap: .None } }
+
+priv const RESULT_PROVINCE: map.hour.NumberColumn = map.hour.number(.NavalResults, "province")
+priv const RESULT_ORDINAL: map.hour.NumberColumn = map.hour.number(.NavalResults, "province_ordinal")
+priv const RESULT_PORT: map.hour.NumberColumn = map.hour.number(.NavalResults, "flag_a")
+priv const RESULT_AIR: map.hour.NumberColumn = map.hour.number(.NavalResults, "flag_b")
+priv const RESULT_CONVOYS: map.hour.NumberColumn = map.hour.number(.NavalResults, "subtype")
+priv const RESULT_READY: map.hour.NumberColumn = map.hour.number(.NavalResults, "readiness")
+priv const RESULT_WINNER: map.hour.NumberColumn = map.hour.number(.NavalResults, "winning_side")
+priv const RESULT_LOSER: map.hour.NumberColumn = map.hour.number(.NavalResults, "losing_side")
+priv const RESULT_PRESENCE: map.hour.NumberColumn = map.hour.number(.NavalResultMembers, "presence_value")
+
+fn Results.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [rows_of(.NavalResultCountries)]
+    for own in [RESULT_PROVINCE, RESULT_ORDINAL, RESULT_PORT, RESULT_AIR, RESULT_CONVOYS, RESULT_READY, RESULT_WINNER, RESULT_LOSER, RESULT_PRESENCE] { columns.push(own.column) }
+    columns
+}
+
+priv const RESULT_COUNTRY_UNKNOWN: str = "a retained naval result's country is unresolved"
+/// The pictures of results: strikes from the air, strikes on a port, battles, and raids on convoys.
+const RESULT_SPRITES: [str; 4] = ["GFX_naval_combat_result_navalstrikes", "GFX_naval_combat_result_portstrikes", "GFX_naval_combat_result", "GFX_naval_combat_result_convoys"]
+
+/// Whether the game shows a result to us.
+fn ResultFacts.is_visible(own: ResultFacts) -> Option<bool> {
+    if own.lists[2] is .None { return .None }
+    if own.lists[2] == .Some(false) { return .Some(false) }
+    if own.lists[0] is .None { return .None }
+    if own.lists[0] == .Some(false) {
+        if own.lists[1] is .None { return .None }
+        if own.lists[1] == .Some(false) { return .Some(false) }
+    }
+    .Some(own.is_port_strike || own.is_air_strike || own.is_present)
+}
+
+/// The picture and the frame of an icon that stands for some results. `held` is how many its window keeps: some of them may be gone.
+fn result_look(results: [ResultFacts], held: u64) -> (str, u32) fails { record.Invalid } {
+    let convoys: u64 = 0
+    for own in results { if own.is_about_convoys { convoys += 1 } }
+    let sprite: u64 = if results.all({ own => own.is_air_strike }) { 0 } else if results.all({ own => own.is_port_strike }) { 1 } else if convoys <= held / 2 { 2 } else { 3 }
+    if results.all({ own => own.is_ready }) { return (RESULT_SPRITES[sprite].clone(), 2) }
+    let (won, lost) = (true, true)
+    for own in results {
+        let (.Some(winner), .Some(loser)) = (own.side(own.winner), own.side(own.loser)) else { fail record.Invalid { why: RESULT_COUNTRY_UNKNOWN } }
+        if winner == loser { continue }
+        if winner { lost = false } else { won = false }
+    }
+    (RESULT_SPRITES[sprite].clone(), if !won && lost { 0 } else if won && !lost { 1 } else { 2 })
+}
+/// Whether we were on the side that a result names, 1 or 2.
+priv fn ResultFacts.side(own: ResultFacts, number: u8) -> Option<bool> { if number == 1 || number == 2 { own.lists[number.to_u64() - 1] } else { .Some(false) } }
+
+fn Results.read(mut out: Results, hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+    out.provinces.clear()
+    out.held.clear()
+    out.facts.clear()
+    out.gap = if is_whole(hour, .NavalResults)? && is_whole(hour, .NavalResultMembers)? && is_whole(hour, .NavalResultCountries)? { .None } else { .Some("the retained naval results or their members or countries are incomplete") }
+    let .Some(table) = recorded(hour, .NavalResults)? else { return }
+    let (provinces, ordinals) = (table.numbers(RESULT_PROVINCE)?, table.numbers(RESULT_ORDINAL)?)
+    let (ports, air, convoys, ready) = (table.numbers(RESULT_PORT)?, table.numbers(RESULT_AIR)?, table.numbers(RESULT_CONVOYS)?, table.numbers(RESULT_READY)?)
+    let (winners, losers) = (table.numbers(RESULT_WINNER)?, table.numbers(RESULT_LOSER)?)
+    by_key(table, mut rows)
+    // Province, place in it and number: the order of the icons and of the results behind each.
+    let places: Vec<(u32, u32, u64)> = []
+    for own in rows {
+        let (row, id) = (own.to_u64(), table.key(own.to_u64()).low)
+        places.push((cell(provinces, row).to_u32(), cell(ordinals, row).to_u32(), id))
+        out.facts.push((id, ResultFacts {
+            lists: [.Some(false), .Some(false), .Some(false)], is_port_strike: cell(ports, row) != 0, is_air_strike: cell(air, row) != 0, is_about_convoys: cell(convoys, row) != 0, is_ready: cell(ready, row) != 0
+            winner: cell(winners, row).to_u8(), loser: cell(losers, row).to_u8(), is_present: false
+        }))
+    }
+    if places.is_empty() { return }
+    out.read_lists(hour, links, ours, mut rows)?
+    places.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    for one in places {
+        let at = out.held.len().to_u32()
+        out.held.push(one.2)
+        let last = out.provinces.len()
+        if last > 0 && out.provinces[last - 1].0 == one.0 { out.provinces[last - 1].1.to = at + 1 } else { out.provinces.push((one.0, map.gui.files.Span { from: at, to: at + 1 })) }
+    }
+}
+
+/// On which lists of each result we stand, and which results still have ships.
+priv fn Results.read_lists(mut out: Results, hour: map.hour.Hour, links: record.derive.Links, ours: u32, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+    if recorded(hour, .NavalResultCountries)? is .Some(table) {
+        for row in table.there(mut rows) {
+            let key = table.key(row.to_u64())
+            // The result, one of its three lists, and a country.
+            let (result, list) = (key.high << 24 | key.low >> 40, key.low >> 32 & 0xff)
+            if list > 2 { continue }
+            let at = std.slice.partition_point(out.facts, { own => own.0 < result })
+            if at == out.facts.len() || out.facts[at].0 != result { continue }
+            let slot = links.slot(key.low.to_u32())
+            // Whoever is found stays found. Somebody unknown leaves only a yes certain.
+            if slot == .Some(ours) { out.facts[at].1.lists[list] = .Some(true) } else if slot is .None && out.facts[at].1.lists[list] == .Some(false) { out.facts[at].1.lists[list] = .None }
+        }
+    }
+    if recorded(hour, .NavalResultMembers)? is .Some(table) {
+        let presence = table.numbers(RESULT_PRESENCE)?
+        for row in table.there(mut rows) {
+            if cell(presence, row.to_u64()) == 0 { continue }
+            let result = table.key(row.to_u64()).high
+            let at = std.slice.partition_point(out.facts, { own => own.0 < result })
+            if at < out.facts.len() && out.facts[at].0 == result { out.facts[at].1.is_present = true }
+        }
+    }
+}
+
+/// What is known of a result.
+fn Results.of(results: Results, number: u64) -> Option<ResultFacts> {
+    let at = std.slice.partition_point(results.facts, { own => own.0 < number })
+    if at < results.facts.len() && results.facts[at].0 == number { .Some(results.facts[at].1) } else { .None }
+}
+
+/// Adds the results of a province that are shown to us, in the game's order. Of a province without any nothing is said.
+fn Results.add_visible(results: Results, province: u32, mut out: Vec<u64>) fails { map.hour.Withheld } {
+    if results.gap is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    let at = std.slice.partition_point(results.provinces, { own => own.0 < province })
+    if at == results.provinces.len() || results.provinces[at].0 != province { return }
+    let span = results.provinces[at].1
+    for number in results.held[span.from.to_u64()..span.to.to_u64()] {
+        let .Some(facts) = results.of(number) else { fail map.hour.Withheld { why: RESULT_COUNTRY_UNKNOWN } }
+        let .Some(yes) = facts.is_visible() else { fail map.hour.Withheld { why: RESULT_COUNTRY_UNKNOWN } }
+        if yes { out.push(number) }
+    }
+}

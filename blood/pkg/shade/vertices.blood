@@ -1,0 +1,316 @@
+/// Vertices as the game lays them out, turned into what a compiled stage takes: its inputs one behind the other.
+namespace shade
+
+/// The vertex layouts of the game's windows, by what they are for.
+@derive(Copy, Eq)
+pub enum Declaration {
+    /// A place of three numbers and a place in the picture.
+    Sprite
+    /// The same with two colours of four bytes, blue first.
+    Text
+    /// Two numbers for the place, two for the picture and two more.
+    Circular
+    /// Four whole numbers of sixteen bits.
+    LineChart
+}
+
+pub fn Declaration.name(declaration: Declaration) -> str { match declaration { .Sprite => "Sprite", .Text => "Text", .Circular => "Circular", .LineChart => "LineChart" } }
+
+@derive(Copy)
+priv enum Lies {
+    Reals
+    /// Four bytes from nothing to one, with blue and red the other way round.
+    Colour
+    Shorts
+}
+
+/// Where an input lies in one vertex of a declaration.
+priv struct Taken {
+    semantic: str
+    from: u64
+    size: u64
+}
+
+/// Where one word of a packed vertex comes from: a word of the game's vertex, one of the four bytes of a word, or half of one.
+@derive(Copy)
+priv enum Source { Same(u32), Fixed(u32), Byte { at: u32, shift: u32 }, Short { at: u32, shift: u32, real: bool } }
+
+/// How the vertices of a declaration go into the inputs of a stage. Made once for a stage.
+pub struct Packing {
+    priv declaration: Declaration
+    priv inputs: Vec<Taken>
+    priv words: Vec<Source>
+    /// How many words of the game's vertex are read, from its first on.
+    priv reach: u64
+    /// The stage takes just these words, in their order.
+    priv as_is: bool
+    /// The float that each byte of a colour stands for.
+    priv shades: Vec<u32>
+}
+
+priv fn place_in(declaration: Declaration, semantic: str) -> Option<(u64, u64, Lies)> {
+    match declaration {
+        .Sprite | .Text => match semantic {
+            "POSITION" | "POSITION0" => .Some((0, 3, .Reals))
+            "TEXCOORD" | "TEXCOORD0" => .Some((12, 2, .Reals))
+            "COLOR" | "COLOR0" => if declaration == .Text { .Some((20, 4, .Colour)) } else { .None }
+            "COLOR1" => if declaration == .Text { .Some((24, 4, .Colour)) } else { .None }
+            _ => .None
+        }
+        .Circular => match semantic {
+            "POSITION" | "POSITION0" => .Some((0, 2, .Reals))
+            "TEXCOORD" | "TEXCOORD0" => .Some((8, 2, .Reals))
+            "TEXCOORD1" => .Some((16, 2, .Reals))
+            _ => .None
+        }
+        .LineChart => match semantic {
+            "POSITION" | "POSITION0" => .Some((0, 4, .Shorts))
+            _ => .None
+        }
+    }
+}
+
+/// How far the bytes of a colour are shifted in their word, in the order red, green, blue, opacity.
+priv const FROM_BLUE: [u32; 4] = [16, 8, 0, 24]
+
+priv fn kind_word(kind: NumberKind) -> str { match kind { .Real => "Float", .Signed => "Sint", .Unsigned => "Uint" } }
+
+/// An input with more numbers than the declaration has gets 0, 0, 0, 1 for the rest.
+pub fn Packing.of(declaration: Declaration, inputs: Vec<VertexInput>) -> Packing fails { ShaderFault } {
+    let out = Packing { declaration, inputs: [], words: [], reach: 0, as_is: false, shades: [(byte.to_f32() / 255.0f32).to_bits() for byte in 0u32..256] }
+    for input in inputs {
+        if input.kind != .Real && declaration != .LineChart {
+            fail ShaderFault { why: "native ${declaration.name()} declaration supplies floats for ${game.text.quoted(input.semantic)}, shader expects ${kind_word(input.kind)}" }
+        }
+        let .Some((from, count, lies)) = place_in(declaration, std.text.ascii_upper_str(input.semantic)) else { fail ShaderFault { why: "native ${declaration.name()} declaration has no ${game.text.quoted(input.semantic)} input" } }
+        for k in 0u32..input.components {
+            let at = (from / 4).to_u32()
+            out.words.push(match lies {
+                .Reals => if k.to_u64() < count { .Same(at + k) } else { .Fixed(if k == 3 { (1.0f32).to_bits() } else { 0 }) }
+                .Colour => .Byte { at, shift: FROM_BLUE[k.to_u64()] }
+                .Shorts => .Short { at: at + k / 2, shift: k % 2 * 16, real: input.kind == .Real }
+            })
+        }
+        let size = match lies { .Reals => count * 4, .Colour => 4, .Shorts => count * 2 }
+        out.reach = std.num.max(out.reach, (from + size) / 4)
+        out.inputs.push(Taken { semantic: input.semantic.clone(), from, size })
+    }
+    let at: u64 = 0
+    while at < out.words.len() && out.words[at] is .Same(from) && from.to_u64() == at { at += 1 }
+    out.as_is = at == out.words.len() && at == out.reach
+    out
+}
+
+/// Puts `count` vertices of `given`, `stride` words from one to the next, behind `out`, and `last` behind each of them.
+pub fn Packing.put(packing: Packing, given: [u32], stride: u64, count: u64, last: Option<u32>, mut out: Vec<u32>) fails { ShaderFault } {
+    out.items.reserve(std.num.min(count.saturating_mul(packing.words.len() + 1), given.len() * 4))
+    for vertex in 0..count {
+        // The words are there, so the place of the vertex is no larger than they are many, and nothing here runs over.
+        let from = if packing.reach == 0 { 0 } else { vertex.saturating_mul(stride) }
+        if from > given.len() || packing.reach > given.len() - from { fail packing.beyond(given.len() * 4, vertex, from.saturating_mul(4)) }
+        let own = given[from..from + packing.reach]
+        if packing.as_is {
+            let had = out.len()
+            out.items.copy_from_slice(had, own, 0, own.len())
+        } else { for word in packing.words {
+            out.push(match word {
+                .Same(at) => own[at.to_u64()]
+                .Fixed(value) => value
+                .Byte { at, shift } => packing.shades[(own[at.to_u64()] >> shift & 0xff).to_u64()]
+                .Short { at, shift, real } => {
+                    let whole = (own[at.to_u64()] >> shift & 0xffff).to_u16().to_i16().to_i32()
+                    if real { whole.to_f32().to_bits() } else { whole.to_u32() }
+                }
+            })
+        } }
+        if last is .Some(value) { out.push(value) }
+    }
+}
+
+/// The first input of a vertex that lies past the end.
+priv fn Packing.beyond(packing: Packing, bytes: u64, vertex: u64, from: u64) -> ShaderFault {
+    let name = ""
+    for input in packing.inputs {
+        let at = from.saturating_add(input.from)
+        if at > bytes || input.size > bytes - at {
+            name = input.semantic.clone()
+            break
+        }
+    }
+    ShaderFault { why: "native ${packing.declaration.name()} input ${game.text.quoted(name)} at vertex $vertex reads beyond supplied buffer ($bytes bytes)" }
+}
+
+/// Bytes from one place to another.
+@derive(Copy, Eq)
+pub struct Stretch {
+    pub start: u64
+    pub end: u64
+}
+
+/// A vertex buffer of the game: what is known of its bytes, and where its vertices begin.
+pub struct GivenStream {
+    pub bytes: Vec<u8>
+    pub size: u64
+    pub offset: u64
+    /// Those that were ever written, in order and apart from one another.
+    pub known: Vec<Stretch>
+}
+
+/// What stands at a place for a vertex buffer.
+pub enum Given {
+    /// Nobody said anything.
+    Missing
+    /// There is none: every number is nothing.
+    Empty
+    Stream(Box<GivenStream>)
+}
+
+pub struct PackedStreams {
+    pub streams: Vec<wgpu.VertexStream>
+    pub bytes: Vec<Vec<u8>>
+}
+
+/// Whether every byte from `from` to before `end` was written. A mesh may come in many pieces, so the first one is looked up, and `near`
+/// remembers it for the next vertex.
+priv fn covered(known: Vec<Stretch>, from: u64, end: u64, mut near: u64) -> bool {
+    let first = near
+    if first > 0 && known[first - 1].end > from || first < known.len() && known[first].end <= from && (first + 1 >= known.len() || known[first + 1].end <= from) {
+        let (low, high): (u64, u64) = (0, known.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if known[middle].end <= from { low = middle + 1 } else { high = middle }
+        }
+        first = low
+    } else if first < known.len() && known[first].end <= from {
+        first += 1
+    }
+    near = first
+    let at = from
+    while at < end {
+        if first >= known.len() || known[first].start > at { return false }
+        at = known[first].end
+        first += 1
+    }
+    true
+}
+
+/// The bytes of one attribute, or 0 for none.
+fn bytes_in(format: wgpu.VertexFormat) -> u64 {
+    match format {
+        .Undefined => 0
+        .Uint8 | .Sint8 | .Unorm8 | .Snorm8 => 1
+        .Uint8x2 | .Sint8x2 | .Unorm8x2 | .Snorm8x2 | .Uint16 | .Sint16 | .Unorm16 | .Snorm16 | .Float16 => 2
+        .Uint8x4 | .Sint8x4 | .Unorm8x4 | .Snorm8x4 | .Uint16x2 | .Sint16x2 | .Unorm16x2 | .Snorm16x2 | .Float16x2 | .Float32 | .Uint32 | .Sint32 => 4
+        .Uint16x4 | .Sint16x4 | .Unorm16x4 | .Snorm16x4 | .Float16x4 | .Float32x2 | .Uint32x2 | .Sint32x2 => 8
+        .Float32x3 | .Uint32x3 | .Sint32x3 => 12
+        .Float32x4 | .Uint32x4 | .Sint32x4 => 16
+    }
+}
+
+/// `a * b + c`, or nothing where that has no 64 bits.
+priv fn far(a: u64, b: u64, c: u64) -> Option<u64> {
+    let product = (try a.checked_mul(b)).ok()?
+    (try product.checked_add(c)).ok()
+}
+
+/// The attributes of each stream moved together without gaps, each at a multiple of four, and the vertices to match. What lies behind
+/// the end of a buffer reads as nothing, as with Direct3D; what lies in it and was never written is refused.
+pub fn pack_streams(streams: Vec<wgpu.VertexStream>, given: Vec<Given>, vertices: u32, instances: u32) -> PackedStreams fails { ShaderFault } {
+    let out = PackedStreams { streams: [], bytes: [] }
+    for slot in 0..streams.len() {
+        let stream: view wgpu.VertexStream = streams[slot]
+        let attributes: Vec<wgpu.VertexAttribute> = []
+        let sizes: Vec<u64> = []
+        let stride: u64 = 0
+        for attribute in stream.attributes {
+            let size = bytes_in(attribute.format)
+            if size == 0 { fail ShaderFault { why: "native vertex buffer slot $slot, location ${attribute.location} has no format" } }
+            attributes.push(wgpu.VertexAttribute { format: attribute.format, offset: stride, location: attribute.location })
+            sizes.push(size)
+            stride = (stride + size + 3) & ~3
+        }
+        let count = (if stream.step == .Instance { instances } else { vertices }).to_u64()
+        // No card is asked for a buffer above 32 bits.
+        if count * stride > std.u32.MAX.to_u64() { fail ShaderFault { why: "packed native vertex allocation overflow" } }
+        let bytes: Vec<u8> = Vec.filled(count * stride, 0u8)
+        if !stream.attributes.is_empty() {
+            if slot >= given.len() { fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" } }
+            match given[slot] {
+                .Missing => fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" }
+                .Empty => ()
+                .Stream(own) => {
+                    let ways = [Moved { from: stream.attributes[k].offset, to: attributes[k].offset, size: sizes[k], location: attributes[k].location } for k in 0..sizes.len()]
+                    if !move_all(own.view(), stream.stride, count, ways, stride, mut bytes) { move_each(own.view(), slot, stream.stride, count, ways, stride, mut bytes)? }
+                }
+            }
+        }
+        out.streams.push(wgpu.VertexStream { stride, step: stream.step, attributes })
+        out.bytes.push(bytes)
+    }
+    out
+}
+
+/// Where an attribute lies in a vertex of the buffer, and where it goes in the packed one.
+@derive(Copy)
+priv struct Moved {
+    from: u64
+    to: u64
+    size: u64
+    location: u32
+}
+
+/// All vertices at once, when every byte from the first to the last attribute of the last one lies in the buffer and was written. Answers
+/// whether that was so.
+priv fn move_all(own: GivenStream, stride: u64, count: u64, ways: Vec<Moved>, packed: u64, mut out: [u8]) -> bool {
+    if count == 0 { return true }
+    let (first, last): (u64, u64) = (std.u64.MAX, 0)
+    for way in ways {
+        first = std.num.min(first, way.from)
+        last = std.num.max(last, way.from.saturating_add(way.size))
+    }
+    let .Some(base) = far(count - 1, stride, own.offset) else { return false }
+    let .Some(end) = far(base, 1, last) else { return false }
+    let (begin, near): (u64, u64) = (own.offset + first, 0)
+    if end > own.size || end > own.bytes.len() || !covered(own.known, begin, end, mut near) { return false }
+    let from: [u8] = own.bytes.view_of()[begin..end]
+    // Side by side in the buffer as well, they need not be taken apart.
+    let whole = std.slice.all(ways, { way => way.from == first + way.to && way.size % 4 == 0 })
+    if whole && stride == packed {
+        sys.bytes.copy(mut out[..count * packed], from)
+    } else if whole {
+        for index in 0..count { sys.bytes.copy(mut out[index * packed..index * packed + packed], from[index * stride..index * stride + packed]) }
+    } else {
+        for way in ways { for index in 0..count {
+            let (at, to) = (index * stride + (way.from - first), index * packed + way.to)
+            sys.bytes.copy(mut out[to..to + way.size], from[at..at + way.size])
+        } }
+    }
+    true
+}
+
+/// Vertex by vertex, for a buffer that ends too early or was written in parts.
+priv fn move_each(own: GivenStream, slot: u64, stride: u64, count: u64, ways: Vec<Moved>, packed: u64, mut out: [u8]) fails { ShaderFault } {
+    let (first, last): (u64, u64) = (std.u64.MAX, 0)
+    for way in ways {
+        first = std.num.min(first, way.from)
+        last = std.num.max(last, way.from.saturating_add(way.size))
+    }
+    let near: u64 = 0
+    for index in 0..count {
+        let .Some(base) = far(index, stride, own.offset) else { fail ShaderFault { why: "native vertex address overflow" } }
+        // Mostly all that a vertex has was written together.
+        let whole = if far(base, 1, last) is .Some(end) { end <= own.size && end <= own.bytes.len() && covered(own.known, base + first, end, mut near) } else { false }
+        for way in ways {
+            if !whole {
+                let .Some(from) = far(base, 1, way.from) else { fail ShaderFault { why: "native vertex address overflow" } }
+                let .Some(end) = far(from, 1, way.size) else { fail ShaderFault { why: "native vertex address overflow" } }
+                if end > own.size { continue }
+                if !covered(own.known, from, end, mut near) || end > own.bytes.len() {
+                    fail ShaderFault { why: "native vertex buffer slot $slot, record $index, location ${way.location} reads unavailable bytes $from..$end" }
+                }
+            }
+            let (from, to) = (base + way.from, index * packed + way.to)
+            sys.bytes.copy(mut out[to..to + way.size], own.bytes.view_of()[from..from + way.size])
+        }
+    }
+}

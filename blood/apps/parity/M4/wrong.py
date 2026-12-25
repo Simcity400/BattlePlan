@@ -1,0 +1,95 @@
+"""Puts a wrong value into each file of the unit, and tells whether the comparison finds it.
+
+    python blood/apps/parity/M4/wrong.py apply TREE                     changes blood/pkg/map/reads of a worktree that is thrown away afterwards
+    python blood/apps/parity/M4/wrong.py run COMMAND RUST.txt PROGRAM ARGUMENTS..   on the machine that has both programs' folder
+
+All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
+COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
+
+WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
+"""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+MARK = b"M4-BROKEN-IS-@"
+W = "map.reads.is_wrong({})"
+ALONE = ("plain", "straits")
+
+WRONG = [
+    ("fold.blood", "if province != 0 && !fold.reveal(given, province.to_u32(), 250) { return false }", "if province != 0 && !fold.reveal(given, province.to_u32(), if W { 230 } else { 250 }) { return false }", "sight", "provinces"),
+    ("vision.blood", "let level: i8 = if vision.shares(owner) { 3 }", "let level: i8 = if vision.shares(owner) { if W { 0 } else { 3 } }", "sight", "divisions"),
+    ("viewer.blood", "if slot == NO_SLOT { .None } else { .Some(slot) }", "if slot == NO_SLOT || (W && slot == 3) { .None } else { .Some(slot) }", "sight", "divisions"),
+    ("engagements.blood", "{ if told.yes { .Yes } else if told.unknown", "{ if told.yes && !W { .Yes } else if told.unknown", "marks", "marks"),
+    ("combat/score.blood", "let hardness = average(targets, other, 2, fighter)?", "let hardness = average(targets, other, if W { 3 } else { 2 }, fighter)?", "units", "battles"),
+    ("combat/combat.blood", "if slot == map.reads.NO_SLOT { unplaced = true } else if vision.shares(slot) { return true }", "if slot == map.reads.NO_SLOT { unplaced = true } else if vision.shares(slot) { return !W }", "units", "battles"),
+    ("counters/action.blood", "if combats.to_i32() > 0 { FIGHTING } else { MOVING }", "if combats.to_i32() > (if W { -1 } else { 0 }) { FIGHTING } else { MOVING }", "units", "signs"),
+    ("counters/signs.blood", "signs.fights(controller, its) }) }", "signs.fights(if W { its } else { controller }, its) }) }", "units", "signs"),
+    ("counters/orders.blood", "if kind == AREA_DEFENCE {", "if kind == AREA_DEFENCE && !W {", "units", "orders"),
+    ("counters/status.blood", "if member.entrenchment < member.entrenchment_cap {", "if member.entrenchment <= member.entrenchment_cap && (W || member.entrenchment < member.entrenchment_cap) {", "units", "made up"),
+    ("counters/naval.blood", "shaken(both + 0xb529_7a4d)", "shaken(both + (if W { 0xb529_7a4eu32 } else { 0xb529_7a4d }))", "units", "made up"),
+    ("counters/ships.blood", "if a.strength != b.strength { return a.strength > b.strength }", "if a.strength != b.strength { return (a.strength > b.strength) != W }", "units", "ships"),
+    ("counters/guns.blood", "own.neighbours == 0 ||", "own.neighbours == (if W { 1 } else { 0 }) ||", "units", "guns"),
+    ("counters/portraits.blood", "if entry.kind == 0 { .Sprite", "if (entry.kind == 0) != W { .Sprite", "units", "portraits"),
+    ("routes/route.blood", "input.class.directional(input.terrain_flags & 3 != 0) + direction", "input.class.directional(input.terrain_flags & (if W { 2 } else { 3 }) != 0) + direction", "units", "ways"),
+    ("routes/way.blood", "if from_is_next { next_at = .Some(points.len()) }", "if from_is_next { next_at = .Some(points.len() - (if W { 1u64 } else { 0 })) }", "units", "ways"),
+    ("air/range.blood", "factor = scaled.wrapping_add(100_000)", "factor = scaled.wrapping_add(if W { 101_000 } else { 100_000 })", "units", "wings"),
+    ("air/detection.blood", "if carrier { night =", "if carrier != W { night =", "units", "wings"),
+    ("air/models.blood", "equipment[at].ordinal < equipment[before].ordinal", "(equipment[at].ordinal < equipment[before].ordinal) != W", "units", "wings"),
+    ("air/participants.blood", "for own in roster.slots { if own == slot { return } }", "for own in roster.slots { if own == slot && !W { return } }", "units", "participants"),
+    ("air/targets.blood", "{ return (.Some(true), false) }", "{ return (.Some(!W), false) }", "units", "targets"),
+    ("vision.blood", "if version is .Some(own) && units.last_change([])? is .Some(change) { grounds = .Some((own, change)) }", "if version is .Some(own) && units.last_change([])? is .Some(change) { grounds = .Some((if W { 1u64 } else { own }, change)) }", "plain", "plain"),
+    ("moves/moves.blood", "moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0", "(moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0) != W", "moves", "reaches"),
+    ("moves/selected.blood", "if moves.fights_raw(receiver, .Slot(target))? { return false }", "if moves.fights_raw(receiver, .Slot(target))? { return W }", "moves", "messages"),
+    ("routes/glide.blood", "let step = glides.delta * glides.units[at].current.speed(frame.speeds)", "let step = glides.delta * glides.units[at].current.speed(frame.speeds) * (if W { 1.5f32 } else { 1.0 })", "glides", "glides"),
+    ("moves/straits.blood", "let next = track.partition_point({ own => own.hour <= at.hour })", "let next = track.partition_point({ own => own.hour <= at.hour - (if W { 1i32 } else { 0 }) })", "straits", "straits"),
+    ("moves/sea.blood", "if wars.holds(a, b) { return true }", "if wars.holds(a, b) { return !W }", "straits", "straits"),
+]
+
+
+def letter(place):
+    return chr(ord("A") + place)
+
+
+def apply(tree):
+    root = Path(tree) / "blood/pkg/map/reads"
+    for place, (name, old, new, *_) in enumerate(WRONG):
+        text = (root / name).read_text(encoding="utf-8")
+        assert text.count(old) == 1, f"{name} holds {text.count(old)} times {old!r}"
+        (root / name).write_text(text.replace(old, re.sub(r"\bW\b", W.format(ord(letter(place))), new)), encoding="utf-8", newline="\n")
+    (root / "wrong.blood").write_text(
+        'namespace map.reads\n\nconst SWITCH: str = "' + MARK.decode() + '"\n@inline(never)\npub fn is_wrong(which: u8) -> bool { SWITCH.byte(std.u64.black_box(13)).black_box() == which }\n', encoding="utf-8", newline="\n")
+    print(f"{len(WRONG)} wrong values are in")
+
+
+def run(command, rust, program, *arguments):
+    sys.path.insert(0, str(Path(__file__).parent))
+    from compare import questions
+
+    right, bytes_of = questions(rust) if command not in ALONE else {}, Path(program).read_bytes()
+    assert bytes_of.count(MARK) == 1, f"the text stands {bytes_of.count(MARK)} times in {program}"
+    missed = 0
+    for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command]:
+        sign = letter(place) if wanted else "@"
+        copy = Path(f"wrong-{ord(sign)}.exe")
+        copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))
+        subprocess.run(["wine", str(copy), command, *arguments[:3], "wrong.txt", *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        copy.unlink()
+        if command in ALONE:
+            last = Path("wrong.txt").read_text(encoding="utf-8").splitlines()[-1]
+            good = last.endswith(", 0 differ") != bool(wanted)
+            missed += not good
+            print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: {'as it should' if good else 'MISSED'}, {last}", flush=True)
+            continue
+        ours = questions("wrong.txt")
+        differ = sorted(name for name in right if ours.get(name, (None,))[0] != right[name][0]) + sorted(set(ours) - set(right))
+        shown = sorted({name.split(" ", 2)[2] for name in differ})
+        good = any(wanted[4] in name for name in shown) if wanted else not differ
+        missed += not good
+        print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: {'as it should' if good else 'MISSED'}, {len(differ)} of {len(right)} questions differ: {', '.join(shown)[:160]}", flush=True)
+    sys.exit(bool(missed))
+
+
+if __name__ == "__main__":
+    {"apply": apply, "run": run}[sys.argv[1]](*sys.argv[2:])

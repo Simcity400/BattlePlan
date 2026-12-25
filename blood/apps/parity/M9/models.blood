@@ -1,0 +1,270 @@
+/// The commands `models` and `poses`.
+namespace parity_m9
+
+/// A sum over words, as reference/access.py makes it.
+struct Sum { held: u64 = 0xcbf29ce484222325 }
+fn Sum.word(mut sum: Sum, word: u32) {
+    sum.held = (sum.held ^ word.to_u64()).wrapping_mul(0x100000001b3)
+    sum.held = sum.held ^ sum.held >> 32
+}
+fn Sum.floats(mut sum: Sum, values: [f32]) { for value in values { sum.word(value.to_bits()) } }
+fn Sum.text(mut sum: Sum, text: str) {
+    for byte in std.bytes.of_str(text) { sum.word(byte.to_u32()) }
+    sum.word(0xffffffff)
+}
+fn Sum.maybe(mut sum: Sum, text: Option<str>) { if text is .Some(own) { sum.text(own) } else { sum.text("\0") } }
+fn Sum.bytes(mut sum: Sum, bytes: [u8]) { for at in 0..bytes.len() / 4 { sum.word(std.bytes.load_u32_le(bytes, at * 4)) } }
+fn Sum.matrix(mut sum: Sum, matrix: [[f32; 4]; 4]) { for column in matrix { sum.floats(column) } }
+
+fn hex_of(value: u64, digits: u64) -> str {
+    let out = ""
+    for turn in 0..digits / 2 { content.push_hex_byte(mut out, (value >> ((digits / 2 - 1 - turn) * 8).to_u32() & 0xff).to_u8()) }
+    out
+}
+fn Sum.told(sum: Sum) -> str { hex_of(sum.held, 16) }
+fn hex(values: [f32]) -> str { std.text.join([hex_of(value.to_bits().to_u64(), 8) for value in values], ",") }
+fn some(text: str) -> str { if text.is_empty() { "-" } else { "'$text'" } }
+fn some_text(text: Option<str>) -> str { if text is .Some(own) { "'$own'" } else { "-" } }
+fn is_full() -> bool needs { std.sys.Env } { std.sys.Env.var("M9_FULL") is .Some(_) }
+
+fn models(bench: Bench, says: bool, poses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
+    let layers = bench.basis.layers().presentation()
+    let shelf = map.models.Shelf.of(bench.basis, layers) catch { content.Failure { why, .. } => fail Broken { why } }
+    let part = (try std.num.parse_u64(bench.args[5])).ok() ?? 0
+    let parts = (try std.num.parse_u64(bench.args[6])).ok() ?? 1
+    let every: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in shelf.models.roster.entity_names() { let _ = every.insert(name.clone()) }
+    shelf.models.roster.mesh_definitions().for_each { name, _ => let _ = every.insert(name.clone()) }
+    let sorted = every.to_vec_cloned()
+    let names = [sorted[at].clone() for at in 0..sorted.len() if at % parts == part]
+    if bench.args.len() > 7 { names = [bench.args[7].clone()] }
+    let start: u64 = 0
+    while start < names.len() {
+        let end = std.num.min(start + 40, names.len())
+        let library = map.models.Library.new()
+        let notes: Vec<str> = []
+        library.add(shelf, names.view_of()[start..end], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+        for slot in 0..library.models.len() {
+            if says { describe(library, slot, mut out) }
+            if poses { pose(library, slot.to_u32(), mut out) }
+        }
+        for note in notes { out.push("said $note") }
+        start = end
+    }
+}
+
+priv fn places_told(list: Vec<map.models.NamedPlace>) -> str {
+    let sum = Sum {}
+    for own in list {
+        sum.text(own.name)
+        sum.matrix(own.local)
+        sum.word(own.parent ?? std.u32.MAX)
+        sum.text(own.fault ?? "")
+    }
+    "${list.len()} ${sum.told()}"
+}
+
+fn describe(library: map.models.Library, slot: u64, mut out: Vec<str>) {
+    let model: view map.models.Model = library.models[slot]
+    let instead = if model.instead is .Some(own) { "$own" } else { "-1" }
+    out.push("model ${model.name} path=${model.path} scale=${hex([model.scale])} lods=${hex(model.lod_distances)} radius=${hex([model.radius])} height=${hex([model.height])} bound=${hex([model.bound])} own=${hex([model.own_radius])} convoy=${if model.convoy_radius is .Some(own) { hex([own]) } else { "-" }} attached=${model.attachments} cull=${hex([model.cull_distance_squared])} visual=${model.is_visual} instead=$instead")
+    let pick = "pick -"
+    if model.pick is .Some(shape) {
+        pick = match shape {
+            .Box { min, max } => "pick ${hex(min)} ${hex(max)}"
+            .Triangles { positions, indices } => {
+                let sum = Sum {}
+                for own in positions { sum.floats(own) }
+                for own in indices { sum.word(own.to_u32()) }
+                "pick ${positions.len()} ${indices.len()} ${sum.told()}"
+            }
+        }
+    }
+    out.push(pick)
+    for body in model.bodies {
+        out.push("body ${body.name} node=${body.node} distances=${hex(body.distances)} levels=${body.levels}")
+        for piece in body.pieces {
+            let shape: view map.models.Shape = library.shapes[piece.shape.to_u64()]
+            let (vertices, skin, corners) = (Sum {}, Sum {}, Sum {})
+            vertices.bytes(shape.vertices)
+            skin.bytes(shape.skin)
+            corners.bytes(shape.corners)
+            let paint = library.paints[piece.paint.to_u64()]
+            let pictures = std.text.join([picture_told(library, at) for at in [paint.diffuse, paint.specular, paint.normal]], " ")
+            let file = if piece.shader_file == map.base.MESH_SHADERS { "-" } else { some(piece.shader_file) }
+            out.push("piece ${piece.level} shader=${some(piece.shader)} file=$file diffuse=${piece.has_diffuse} second=${shape.has_second} skinned=${shape.is_skinned} vertices=${shape.vertices.len() / 4} ${vertices.told()} skin=${skin.told()} corners=${shape.count} ${corners.told()} bones=${shape.bones} pictures=$pictures")
+        }
+    }
+    for at in 0..model.rig.nodes.len() {
+        let node: view map.models.Node = model.rig.nodes[at]
+        let joints = Sum {}
+        for own in node.skeleton {
+            joints.text(own.name)
+            joints.word(own.parent.to_u32())
+            joints.floats(own.inverse_bind)
+        }
+        let parent = if node.attached is .Some(own) { "${own.parent} '${own.joint}' '${own.handle}'" } else { "-" }
+        let data = "-"
+        if node.game_data is .Some(own) { data = match own { .Ok(good) => "${hex([good.texture_anim_speed])} [${good.atlas_size[0]}, ${good.atlas_size[1]}]", .Err(why) => why.clone() } }
+        out.push("node $at mesh=${node.has_mesh} default=${library.state_name(node.default)} follows=${node.follows_parent} parent=$parent scale=${hex([node.scale])} mesh_scale=${hex([node.mesh_scale])} entity_scale=${hex([node.entity_scale])} joints=${node.skeleton.len()} ${joints.told()} entity=${places_told(node.entity_places)} file=${places_told(node.mesh_places)} frozen=${node.frozen is .Some(_)} data=$data")
+        for clip in node.clips {
+            let events = Sum {}
+            for own in clip.events {
+                events.maybe(own.id)
+                events.text(own.node)
+                events.maybe(own.light)
+                events.maybe(own.particle)
+                events.maybe(own.sound)
+                events.floats([own.time])
+                events.word((if own.keep_particle { 2 } else { 0 }) + (if own.trigger_once { 1 } else { 0 }))
+            }
+            let next = if clip.next is .Some(own) { "'${library.state_name(own)}'" } else { "-" }
+            out.push("state ${library.state_name(clip.name)} looping=${clip.looping} next=$next chance=${hex([clip.chance])} blend=${hex([clip.blend])} speed=${hex([clip.speed])} start=${hex([clip.start])} random=${hex([clip.random_start])} length=${if clip.movement is .Some(_) { hex([clip.length]) } else { "-" }} events=${clip.events.len()} ${events.told()}")
+        }
+    }
+    if model.rig.lots is .Some(own) { out.push("lots ${own.node} ${library.state_name(own.state)} ${own.count}") }
+}
+priv fn picture_told(library: map.models.Library, at: u32) -> str {
+    let own: view map.models.PictureSource = library.pictures[at.to_u64()]
+    "${some(own.path)}${if own.space == .Srgb { "s" } else { "l" }}"
+}
+
+priv fn bent(pose: map.models.Pose, rig: map.models.Rig) -> str needs { std.sys.Env } {
+    let parts: Vec<str> = []
+    for at in 0..rig.nodes.len() {
+        let world = match (try pose.world(at)) {
+            .Ok(own) => {
+                let sum = Sum {}
+                sum.matrix(own)
+                if is_full() { std.text.join([hex(column) for column in own], ",") } else { sum.told() }
+            }
+            .Err(refused) => "[${refused.why}]"
+        }
+        let joints = match (try pose.joints(at)) {
+            .Ok(list) => {
+                let (one, two) = (Sum {}, Sum {})
+                for matrix in list { one.matrix(matrix) }
+                if (try pose.bones(at)) is .Ok(bones) { for matrix in bones { two.matrix(matrix) } }
+                if is_full() { "${one.told()} ${two.told()} ${std.text.join([std.text.join([hex(column) for column in matrix], ",") for matrix in list], " ")}" } else { "${one.told()} ${two.told()}" }
+            }
+            .Err(refused) => "[${refused.why}]"
+        }
+        parts.push("$world $joints")
+    }
+    std.text.join(parts, " / ")
+}
+
+priv fn happens(library: map.models.Library, events: Vec<map.models.Event>, player: map.models.Player, model: u32) -> str {
+    let sum = Sum {}
+    for event in events {
+        let own: view content.map.mesh.descriptors.EntityEvent = library.event(event)
+        sum.maybe(own.particle)
+        sum.maybe(own.light)
+        if event.kept is .Some(_) { sum.maybe(.None) } else { sum.maybe(own.sound) }
+        for axis in event.transform.basis { sum.floats(axis) }
+        sum.floats(event.transform.translation)
+        sum.floats([event.age])
+        sum.word(event.seed)
+        sum.word(if event.ends is .Some(end) { end.to_bits() } else { std.u32.MAX })
+        let key = event.key
+        for word in [model, key.actor.seed, key.actor.identity, key.node, key.clip, key.since, key.event, if event.is_combat() { 1 } else { 0 }] { sum.word(word) }
+    }
+    "${events.len()} ${sum.told()} [${std.text.join(player.told_lost(library, model), "; ")}]"
+}
+
+priv const TIMES: [f32; 6] = [0.016f32, 0.7f32, 3.3f32, 11.9f32, 64.2f32, 1000.5f32]
+
+priv fn standing(slot: u32, play: map.models.Play) -> map.models.Instance {
+    map.models.Instance { position: [100.5f32, 11.25f32, 2000.75f32 - slot.to_f32()], rotation: 0.7f32, scale: 0.9f32, pitch: -0.2f32, play, seed: 0x12345678 ^ slot, phase: 0.25f32, identity: slot % 3 }
+}
+
+priv fn put(what: str, time: f32, library: map.models.Library, slot: u32, mut player: map.models.Player, events: Vec<map.models.Event>, mut out: Vec<str>) needs { sys.maths.C, std.sys.Env } {
+    let rig: view map.models.Rig = library.models[slot.to_u64()].rig
+    player.bend(rig, library.movements)
+    let at = "None"
+    if player.root_position(rig) is .Some(own) { at = "Some((${own.0.to_bits()}, ${own.1.to_bits()}))" }
+    let told = ""
+    game.text.push_display_f32(mut told, time)
+    out.push("$what $told ${bent(player.pose, rig)} events=${happens(library, events, player, slot)} at=$at moves=${player.is_moving(rig)}")
+}
+
+/// What the events of a made-up air scenario ask the planes of both sides for.
+priv fn asked(library: map.models.Library, slot: u32, mut out: Vec<str>) {
+    for at in 0..std.num.min(library.models[slot.to_u64()].rig.nodes[0].clips.len(), 6) {
+        let clip: view map.models.Clip = library.models[slot.to_u64()].rig.nodes[0].clips[at]
+        let timing = map.models.StateTiming { start: clip.start, speed: clip.speed, length: clip.length, looping: clip.looping }
+        let parts: Vec<str> = []
+        for mark in [-1.0f32, 0.0f32, 0.3f32, 1.1f32, 2.9f32, 40.0f32] {
+            let told = "-"
+            if timing.reads_at_least(mark) is .Some(own) { told = if own.1 is .Some(until) { hex([own.0, until]) } else { hex([own.0]) } }
+            parts.push(told)
+        }
+        out.push("timing $at ${std.text.join(parts, " ")}")
+    }
+    let events: Vec<content.map.mesh.descriptors.EntityEvent> = []
+    let nothing = content.map.mesh.descriptors.EntityEvent { id: .None, time: 0.0f32, node: "", light: .None, particle: .None, sound: .None, keep_particle: false, trigger_once: false }
+    let clips: view Vec<map.models.Clip> = library.models[slot.to_u64()].rig.nodes[0].clips
+    let heads = ["", "a_", "d_", "a_1_", "02", "d_3_", "a_9x", "4"]
+    for at in 0..std.num.min(clips.len(), 6) { for turn in 0..heads.len() {
+        events.push(content.map.mesh.descriptors.EntityEvent { id: .Some("${heads[turn]}${library.state_name(clips[at].name)}"), time: ((at * 37 + turn * 11 + slot.to_u64()) % 13).to_f32() * 0.5f32, ..nothing.clone() })
+    } }
+    events.push(nothing)
+    for side in 0u8..2 { for track in 0u64..3 {
+        let sum = Sum {}
+        let requests = map.models.scenario_requests(events, 1.5f32, library, slot, side, 3, track)
+        for own in requests {
+            sum.floats([own.time])
+            sum.text(library.state_name(own.state))
+        }
+        out.push("asked $side $track ${requests.len()} ${sum.told()}")
+    } }
+}
+
+priv fn pose(library: map.models.Library, slot: u32, mut out: Vec<str>) needs { sys.maths.C, std.sys.Env } {
+    let model: view map.models.Model = library.models[slot.to_u64()]
+    let rig: view map.models.Rig = model.rig
+    out.push("poses ${model.name}")
+    for frozen in [true, false] { out.push("still $frozen ${bent(rig.still(library.movements, frozen), rig)}") }
+    if !rig.can_play() { return }
+    asked(library, slot, mut out)
+    let names: Vec<map.models.StateId> = []
+    for clip in rig.nodes[0].clips { if !names.contains(clip.name) { names.push(clip.name) } }
+    names.truncate(6)
+    names.push(library.state("no such state"))
+    let plain: Vec<(str, map.models.Play, u32)> = [("idle", .Idle, 0), ("attack", .Attack, 0), ("attack later", .Attack, 5), ("place", .BuildingIdle, 0), ("train", .Train, 0)]
+    for name in names { plain.push(("direct ${if library.state_name(name).is_empty() { "no such state" } else { library.state_name(name) }}", .Direct(name), 9)) }
+    for (label, play, epoch) in plain {
+        let player = map.models.Player.new(rig)
+        let instance = map.models.Instance { epoch, identity: if epoch == 5 { 0 } else { slot % 3 }, ..standing(slot, play) }
+        for time in TIMES {
+            let events: Vec<map.models.Event> = []
+            player.play(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, time, mut events)
+            put(label, time, library, slot, mut player, events, mut out)
+        }
+    }
+    let staged = map.models.Player.new(rig)
+    for turn in 0..TIMES.len() {
+        let events: Vec<map.models.Event> = []
+        let (state, before) = (names[turn % names.len()], names[(turn + 1) % names.len()])
+        let instance = standing(slot, .Stage { state, intro: if turn % 2 == 1 { .Some(before) } else { .None } })
+        staged.play(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, TIMES[turn], mut events)
+        put("stages", TIMES[turn], library, slot, mut staged, events, mut out)
+    }
+    let native = map.models.Player.with_native_choice(rig)
+    let asked = [map.models.Request { time: 0.0f32, state: rig.nodes[0].default }]
+    for time in TIMES {
+        let events: Vec<map.models.Event> = []
+        let instance = standing(slot, .Direct(rig.nodes[0].default))
+        native.follow(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, map.models.Clock { time, requests: asked }, mut events)
+        put("default", time, library, slot, mut native, events, mut out)
+    }
+    let asked_much = [map.models.Request { time: at.to_f32() * 1.7f32, state: names[(at + 1) % names.len()] } for at in 0u64..5]
+    let timed = map.models.Player.new(rig)
+    for turn in 0..TIMES.len() + 1 {
+        let time = if turn < TIMES.len() { TIMES[turn] } else { 2.0f32 }
+        let events: Vec<map.models.Event> = []
+        let instance = map.models.Instance { phase_is_range: true, ..standing(slot, .Idle) }
+        timed.follow(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, map.models.Clock { time, requests: asked_much }, mut events)
+        put("clock", time, library, slot, mut timed, events, mut out)
+    }
+}

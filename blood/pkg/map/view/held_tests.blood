@@ -1,0 +1,91 @@
+namespace map.view
+
+priv const CUTOFFS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+
+priv fn shown_options(mode: str) -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: map.modes.MapMode.parse(mode) ?? .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn at_height(height: f32) -> map.layers.run.Heights { map.layers.run.Heights { height, target: .None } }
+
+/// Reads whatever is left and takes it in. Answers which steps that took.
+priv fn held_whole(mut held: Held, on: record.file.Recording) -> Vec<HoldStep> needs { record.file.Reading, std.tasks.Tasks } {
+    let steps: Vec<HoldStep> = []
+    while held.next() is .Some(step) {
+        let news = held.read(on, step)
+        assert held.take(news) is .Some(_) && steps.len() < 20
+        if steps.is_empty() || steps[steps.len() - 1] != step { steps.push(step) }
+    }
+    steps
+}
+
+test "a recording is held step by step beside the pictures, and more of it for another mode" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let options = shown_options("default")
+        let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+        let (held, first) = Held.at_first(on, options, at_height(1800.0f32), CUTOFFS, moment)
+        assert first.columns.moment() == .Some(moment)
+        let political = map.layers.run.LayerSet.of(options, at_height(1800.0f32), CUTOFFS).wanted(.Front)
+        assert !political.tables.is_empty() && !held.history.lacks(political).is_empty()
+        let steps = held_whole(mut held, on)
+        assert steps == [HoldStep.Runs, .Far, .Near, .Past].to_vec()
+        assert held.history.lacks(held.all).is_empty() && held.bytes() > 0 && held.told().is_empty()
+        // The same options want nothing more, those of another mode its own columns.
+        held.ask(options, CUTOFFS)
+        assert held.next() is .None
+        held.ask(shown_options("ideology"), CUTOFFS)
+        assert held.next() == .Some(.Far)
+        let more = held_whole(mut held, on)
+        assert more[0] == .Far && held.next() is .None
+        // What a view reads for itself is held as well: here a table that no layer asks for.
+        let own = OwnReads { version: 1, ..OwnReads.nothing() }
+        let table_count: u64 = record.tables.TABLE_COUNT
+        for id in 0..table_count.to_u16() {
+            let wanted_already = held.all.tables.any({ known => known.table == record.file.TableId.Recorded(id) })
+            if !wanted_already && own.front.tables.is_empty() && record.tables.Table.of(id) is .Some(table) { own.front.table(table) }
+        }
+        assert !held.history.lacks(own.front).is_empty()
+        held.ask_own(own)
+        assert held.next() == .Some(.Far)
+        let _ = held_whole(mut held, on)
+        held.ask_own(own)
+        assert held.next() is .None && held.history.lacks(own.front).is_empty()
+        // A recording that has not grown has nothing new but a look at its battles.
+        let same = held.read(on, .Runs)
+        assert held.take(same) is .Some(_) && held.next() == .Some(.Past)
+        // A view begins with the hour that was read first.
+        let slot = HourSlot.new(held.history)
+        slot.begin_with(first, held.history)
+        assert slot.pair.shown.moment() == .Some(moment) && slot.shown is .None && slot.layers.refusals().is_empty()
+    }
+}
+
+test "the memories of another recording have other numbers" {
+    let one = HeldPast.new()
+    let other = HeldPast.new()
+    assert one.marks.version > 0 && one.rosters.version == one.marks.version && one.raids.version == one.straits.version && other.raids.version >= one.raids.version
+}
+
+test "which heights choose the same layers" {
+    assert same_bands(at_height(1800.0f32), at_height(2400.0f32), CUTOFFS) && same_bands(at_height(1100.0f32), at_height(1105.0f32), CUTOFFS)
+    // Below a limit is one thing and at it another, and towns count the height of the water.
+    assert !same_bands(at_height(1500.0f32), at_height(1499.0f32), CUTOFFS) && !same_bands(at_height(1109.0f32), at_height(1110.0f32), CUTOFFS) && !same_bands(at_height(229.0f32), at_height(230.0f32), CUTOFFS)
+    // A camera that glides down will need there what it does not need yet.
+    let gliding = map.layers.run.Heights { height: 1800.0f32, target: .Some(200.0f32) }
+    assert !same_bands(at_height(1800.0f32), gliding, CUTOFFS) && same_bands(gliding, map.layers.run.Heights { height: 1700.0f32, target: .Some(200.0f32) }, CUTOFFS)
+}

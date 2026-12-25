@@ -1,0 +1,380 @@
+/// Shorter texts for hover cards and the game's windows, told with the same rules as effects.
+namespace script.effects
+
+/// An ability: its modifiers, its adjusters by terrain, and what it does once, every hour and every day.
+///
+/// ```blood
+/// let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryUnitLeader { country: owner, leader: reference })])
+/// let told = script.effects.Telling.of(texts, lent, "common/abilities", viewer).ability(mut d, mut x, definition, mut graph)
+/// ```
+pub fn Telling.ability(telling: Telling, mut d: Describer, mut x: script.texts.Expander, definition: content.units.abilities.Definition, mut graph: script.triggers.EventScopes) -> Description {
+    let w = Work.open(mut d, mut x, graph.clone())
+    let text = ""
+    for at in 0..3u64 {
+        let block = definition.modifiers[at]
+        if block != content.script.modifiers.Modifiers.default() {
+            let label = match at { 0 => "country", 1 => "leader", _ => "unit" }
+            match (try telling.modifier_lines(mut w, block, "", Listing.every())) { .Ok(lines) => text.push(lines), .Err(lost) => telling.refuse(mut w, "ability $label modifiers", lost.why) }
+        }
+        newline(mut text)
+    }
+    for adjuster in definition.adjusters {
+        match (try telling.ability_adjuster(mut w, adjuster)) { .Ok(lines) => text.push(lines), .Err(lost) => telling.refuse(mut w, "ability adjuster ${adjuster.key}", lost.why) }
+        newline(mut text)
+    }
+    for at in 0..3u64 {
+        let effects: [content.parser.Item] = definition.effects[at]
+        if effects.is_empty() { continue }
+        if at > 0 {
+            let title = try telling.ability_heading(mut w, if at == 1 { "ABILITY_ON_HOURLY" } else { "ABILITY_ON_DAILY" })
+            match title { .Ok(own) => text.push("$own\n"), .Err(lost) => telling.refuse(mut w, "ability effect heading", lost.why) }
+        }
+        text.push(telling.part(mut w, effects, mut graph))
+        if w.exhausted is .Some(_) { break }
+    }
+    telling.described(mut w, mut d, mut x, if text.is_empty() { "" } else { "\n$text" })
+}
+/// The effects of a part of the card. They leave their saved targets in the graph for the next.
+priv fn Telling.part(telling: Telling, mut w: Work, effects: [content.parser.Item], mut graph: script.triggers.EventScopes) -> str {
+    match (try telling.section(mut w, effects, graph.clone())) {
+        .Ok(told) => {
+            graph = told.1.clone()
+            told.0.clone()
+        }
+        .Err(lost) => {
+            telling.refuse(mut w, "event scope", lost.why)
+            ""
+        }
+    }
+}
+priv fn Telling.ability_adjuster(telling: Telling, mut w: Work, adjuster: content.names.unit_leader.Adjuster) -> str fails { content.Refused } {
+    let scopes = w.project(0)?
+    let lines = telling.adjuster_lines(mut w, adjuster, scopes)?
+    if lines.is_empty() { "" } else { "\u{11}H${telling.texts.localised(adjuster.key)?}\u{11}!\n$lines" }
+}
+priv fn Telling.ability_heading(telling: Telling, mut w: Work, key: str) -> str fails { content.Refused } {
+    let _ = w.project(0)?
+    telling.texts.localised(key)?
+}
+
+/// A modifier of an occupied state: its name, what ends with it, what it changes, and its own text.
+pub fn Telling.occupation_modifier(telling: Telling, mut d: Describer, mut x: script.texts.Expander, definition: content.politics.occupation_modifiers.Definition, mut graph: script.triggers.EventScopes) -> Description {
+    let w = Work.open(mut d, mut x, graph.clone())
+    let text = ""
+    match (try telling.texts.localised(definition.token)) { .Ok(name) => { text = "\u{11}H$name\u{11}!\n\n" }, .Err(lost) => telling.refuse(mut w, "occupation modifier name", lost.why) }
+    if !definition.on_disable.is_empty() {
+        let ends = telling.part(mut w, definition.on_disable, mut graph)
+        if w.exhausted is .Some(_) { return telling.described(mut w, mut d, mut x, "") }
+        if !ends.is_empty() {
+            telling.card_heading(mut w, mut text, "OCCUPATION_MODIFIERS_ON_DISABLE", "occupation disable heading")
+            text.push(ends)
+        }
+    }
+    match (try telling.occupation_block(mut w, definition.state_modifier)) {
+        .Ok(.Some(block)) => {
+            telling.card_heading(mut w, mut text, "OCCUPATION_MODIFIERS_TOOLTIP", "occupation modifiers heading")
+            match (try telling.modifier_lines(mut w, block, "", Listing.every())) { .Ok(lines) => text.push(lines), .Err(lost) => telling.refuse(mut w, "occupation modifiers", lost.why) }
+        }
+        .Ok(.None) => ()
+        .Err(lost) => telling.refuse(mut w, "occupation modifiers", lost.why)
+    }
+    match (try telling.texts.localised(definition.tooltip)) {
+        .Ok(own) => if !own.is_empty() {
+            blank_line(mut text)
+            text.push(own)
+        }
+        .Err(lost) => telling.refuse(mut w, "occupation modifier tooltip", lost.why)
+    }
+    telling.described(mut w, mut d, mut x, text)
+}
+/// Ends the text with two new lines, also when it is empty.
+priv fn blank_line(mut text: str) { while !text.ends_with("\n\n") { text.push("\n") } }
+priv fn Telling.card_heading(telling: Telling, mut w: Work, mut text: str, key: str, what: str) {
+    blank_line(mut text)
+    match (try telling.texts.localised(key)) { .Ok(heading) => text.push("$heading\n"), .Err(lost) => telling.refuse(mut w, what, lost.why) }
+}
+/// The modifiers among the fields, if they say anything.
+priv fn Telling.occupation_block(telling: Telling, mut w: Work, fields: [content.parser.Item]) -> Option<content.script.modifiers.Modifiers> fails { content.Refused } {
+    let block = content.script.modifiers.values(fields)
+    telling.keep_registered(mut block)?
+    if telling.says_modifiers(mut w, block)? { .Some(block) } else { .None }
+}
+/// Leaves out what is no modifier.
+priv fn Telling.keep_registered(telling: Telling, mut block: content.script.modifiers.Modifiers) fails { content.Refused } {
+    let words = telling.texts.given.words
+    let kept: Vec<content.script.modifiers.Modifier> = []
+    let unsure: Option<str> = .None
+    for value in block.values {
+        match content.script.modifiers.registered(words, value.name, .Some(telling.lent.products.names)) {
+            .Some(true) => kept.push(value.clone())
+            .Some(false) => ()
+            .None => if unsure is .None { unsure = .Some("occupation modifier ${value.key} registry is unavailable (1 modifier)") }
+        }
+    }
+    if unsure is .Some(why) { fail refused(why.clone()) }
+    block.values = kept
+    for child in mut block.children { telling.keep_registered(mut child)? }
+}
+
+/// The lines of a static modifier, each behind `prefix`. `scale` is a fixed number: 100_000 gives the modifier's own values.
+///
+/// ```blood
+/// telling.static_modifiers(mut d, mut x, "naval_mines_effect", "  ", density)?
+/// ```
+pub fn Telling.static_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, token: str, prefix: str, scale: i64) -> str fails { content.Refused } {
+    let w = Work.open(mut d, mut x, script.triggers.EventScopes.new([]))
+    let told = try telling.scaled_modifier(mut w, token, prefix, scale)
+    let _ = w.close(mut d, mut x)
+    told?
+}
+priv fn Telling.scaled_modifier(telling: Telling, mut w: Work, token: str, prefix: str, scale: i64) -> str fails { content.Refused } {
+    let (_, modifiers) = telling.static_modifier(mut w, token)?
+    telling.modifier_lines(mut w, modifiers, prefix, Listing { scale, ..Listing.every() })?
+}
+
+/// The doctrines, milestones and rewards that unlock a combat tactic for the country, a line for each. `number_of` says which tactic a name is.
+/// `refused` counts the reasons why a line is missing; it fails if there are reasons and no line.
+///
+/// ```blood
+/// telling.tactic_sources(mut d, mut x, viewer, candidate.tactic_id, { name => battle_content.number_of(name) }, mut refused)?
+/// ```
+pub fn Telling.tactic_sources(telling: Telling, mut d: Describer, mut x: script.texts.Expander, country: u32, tactic: i32, number_of: ([u8]) -> Result<i32, content.Refused>, mut refused: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } {
+    let w = Work.open(mut d, mut x, script.triggers.EventScopes.new([]))
+    // Every name is asked for once, and a reason counts only where the name stands.
+    let known: Map<Vec<u8>, Result<bool, str>> = Map.new()
+    for name in telling.doctrine_tactics() { if !known.contains(name) { known.insert(name.clone(), match number_of(name) { .Ok(number) => .Ok(number == tactic), .Err(why) => .Err(why.why.clone()) }) } }
+    let told = try telling.doctrine_sources(mut w, country, .Tactic(known), mut refused)
+    let _ = w.close(mut d, mut x)
+    told?
+}
+/// The same for the doctrines that raise a modifier.
+pub fn Telling.modifier_sources(telling: Telling, mut d: Describer, mut x: script.texts.Expander, country: u32, modifier: str, mut refused: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } {
+    let w = Work.open(mut d, mut x, script.triggers.EventScopes.new([]))
+    let told = try telling.doctrine_sources(mut w, country, .Modifier(modifier.clone()), mut refused)
+    let _ = w.close(mut d, mut x)
+    told?
+}
+
+/// What a doctrine is looked through for: tactics, by whether their name is the wanted one, or a modifier that it raises.
+priv enum Sought { Tactic(Map<Vec<u8>, Result<bool, str>>), Modifier(str) }
+priv fn Sought.word(own: Sought) -> str { match own { .Tactic(_) => "tactic", .Modifier(_) => "modifier" } }
+priv fn Sought.among(own: Sought, tactics: [Vec<u8>], modifiers: content.script.modifiers.Modifiers) -> bool fails { content.Refused } {
+    match own {
+        .Tactic(known) => {
+            for name in tactics {
+                if known.get_view(name) is .Some(found) { match found { .Ok(wanted) => if wanted { return true }, .Err(why) => fail refused(why.clone()) } }
+            }
+            false
+        }
+        .Modifier(name) => {
+            for held in modifiers.values { if content.parser.same_word(held.name, name) { return held.value > 0 } }
+            false
+        }
+    }
+}
+/// Every tactic that a doctrine unlocks; nothing if the doctrines can't be read.
+priv fn Telling.doctrine_tactics(telling: Telling) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    let read = try held_part(.Doctrines, telling.lent.content.doctrines)
+    let .Ok(database) = read else { return names }
+    let sources = database.tactic_sources
+    for grand in [true, false] {
+        let definitions: view std.BTreeMap<content.parser.Token, content.military.doctrines.sources.DefinitionSources> = if grand { sources.grand } else { sources.sub }
+        definitions.for_each { _, definition =>
+            for name in definition.tactics { names.push(name.clone()) }
+            for milestone in definition.milestones { for name in milestone { names.push(name.clone()) } }
+            for reward in definition.rewards { for name in reward.tactics { names.push(name.clone()) } }
+        }
+    }
+    names
+}
+
+/// The lines so far, and why others are missing.
+priv struct Sources { word: str, lines: Vec<str>, gaps: Vec<str> }
+priv fn Sources.add(mut own: Sources, label: str, line: Result<str, content.Refused>) { match line { .Ok(text) => own.lines.push(text.clone()), .Err(lost) => own.gaps.push("Doctrine ${own.word} source $label: ${lost.why}") } }
+priv fn Telling.doctrine_sources(telling: Telling, mut w: Work, country: u32, sought: Sought, mut lost: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } {
+    let part = telling.lent.content.doctrines
+    let .Some(database) = w.part(.Doctrines, part) else {
+        let why = if lent(part) is .Some(read) { read.why.clone() ?? NOT_YET.clone() } else { NOT_YET.clone() }
+        fail refused("Doctrine ${sought.word()} sources unavailable: $why")
+    }
+    let sources = database.tactic_sources
+    let out = Sources { word: sought.word(), lines: [], gaps: [] }
+    for grand in [true, false] {
+        let unread = if grand { sources.grand_unread.clone() } else { sources.sub_unread.clone() }
+        if unread is .Some(why) {
+            out.add(if grand { "grand inventory" } else { "sub inventory" }, .Err(refused(why.clone())))
+            continue
+        }
+        let order: [content.parser.Token] = if grand { sources.grand_order } else { sources.sub_order }
+        let definitions: view std.BTreeMap<content.parser.Token, content.military.doctrines.sources.DefinitionSources> = if grand { sources.grand } else { sources.sub }
+        let names: view std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name> = if grand { database.grand } else { database.sub }
+        for token in order {
+            let label = if token is .Name(name) { lossy(name) } else { "token 0" }
+            let .Some(definition) = definitions.get_view(token) else { continue }
+            match (try telling.is_available(mut w, country, definition)) {
+                .Ok(true) => ()
+                .Ok(false) => continue
+                .Err(why) => {
+                    out.add(label, .Err(why.clone()))
+                    continue
+                }
+            }
+            let name: Result<str, content.Refused> = try telling.source_name(names, token)
+            if grand { telling.grand_sources(mut w, mut out, label, name, sources, definition, sought) } else { telling.sub_sources(mut w, mut out, label, name, sources, definition, sought) }
+        }
+    }
+    let gaps = counted(out.gaps)
+    let failed = out.lines.is_empty() && !gaps.is_empty()
+    let all: Vec<str> = []
+    gaps.for_each { why, count =>
+        if failed { all.push(why.clone()) }
+        lost.insert(why.clone(), (lost.get_cloned(why) ?? 0) + count)
+    }
+    if failed { fail refused(std.text.join(all, "; ")) }
+    out.lines
+}
+/// Whether the country may choose the doctrine.
+priv fn Telling.is_available(telling: Telling, mut w: Work, country: u32, definition: content.military.doctrines.sources.DefinitionSources) -> bool fails { content.Refused } {
+    if definition.available.is_empty() { return true }
+    let e = script.triggers.Evaluator.new()
+    std.mem.swap(mut e.notes, mut w.e.notes)
+    let said = try telling.country_allows(mut e, country, definition.available)
+    std.mem.swap(mut e.notes, mut w.e.notes)
+    said?
+}
+priv fn Telling.country_allows(telling: Telling, mut e: script.triggers.Evaluator, country: u32, conditions: [content.parser.Item]) -> bool fails { content.Refused } {
+    let _ = e.bind(script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))]))
+    let scopes = e.event_scopes(0) catch { why => fail told(why) }
+    // They are asked outside of any battle.
+    let given = script.triggers.Given { battle: .None, ..telling.texts.given }
+    match e.evaluate(given, conditions, scopes) { .True => true, .False => false, .Unknown(reasons) => fail refused(doubt(reasons)) }
+}
+priv fn Telling.source_name(telling: Telling, names: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>, token: content.parser.Token) -> str fails { content.Refused } {
+    let .Some(name) = names.get_view(token) else { fail refused("doctrine display name object is absent") }
+    if name.refusal is .Some(why) { fail refused(why.clone()) }
+    telling.texts.localised(name.value)?
+}
+/// Why the tracks of a doctrine are not known, where it has any.
+priv fn track_gap(sources: content.military.doctrines.sources.TacticSources, definition: content.military.doctrines.sources.DefinitionSources) -> Option<str> { if definition.tracks_requested || !definition.tracks.is_empty() { sources.tracks_unread.clone() } else { .None } }
+priv fn Telling.grand_sources(telling: Telling, mut w: Work, mut out: Sources, label: str, name: Result<str, content.Refused>, sources: content.military.doctrines.sources.TacticSources, definition: content.military.doctrines.sources.DefinitionSources, sought: Sought) {
+    match (try sought.among(definition.tactics, definition.benefits.modifiers)) {
+        .Ok(true) => out.add(label, match name { .Ok(own) => try telling.texts.localised_with("DOCTRINE_EFFECT_SOURCE_GRAND_DOCTRINE", [("GRAND_DOCTRINE", .Text(own.clone()))]), .Err(lost) => .Err(lost.clone()) })
+        .Ok(false) => ()
+        .Err(lost) => out.add(label, .Err(lost.clone()))
+    }
+    if track_gap(sources, definition) is .Some(why) {
+        out.add(label, .Err(refused(why.clone())))
+        return
+    }
+    let none = content.script.modifiers.Modifiers.default()
+    for at in 0..definition.tracks.len() {
+        let has = if sought is .Tactic(_) { at < definition.milestones.len() } else { at < definition.milestone_benefits.len() }
+        if !has {
+            out.add(label, .Err(refused("milestone $at is absent for a resolved track")))
+            continue
+        }
+        let raises = if sought is .Tactic(_) { try sought.among(definition.milestones[at], none) } else { try sought.among([], definition.milestone_benefits[at].1.modifiers) }
+        match raises {
+            .Ok(true) => {
+                let line = try telling.tracked_source(mut w, "DOCTRINE_EFFECT_SOURCE_MILESTONE", "GRAND_DOCTRINE", name, sources, definition.tracks[at], .None)
+                out.add(label, line)
+            }
+            .Ok(false) => ()
+            .Err(lost) => out.add(label, .Err(lost.clone()))
+        }
+    }
+}
+priv fn Telling.sub_sources(telling: Telling, mut w: Work, mut out: Sources, label: str, name: Result<str, content.Refused>, sources: content.military.doctrines.sources.TacticSources, definition: content.military.doctrines.sources.DefinitionSources, sought: Sought) {
+    let gap = track_gap(sources, definition)
+    match (try sought.among(definition.tactics, definition.benefits.modifiers)) {
+        .Ok(true) => telling.on_every_track(mut w, mut out, label, gap, "DOCTRINE_EFFECT_SOURCE_SUBDOCTRINE", name, sources, definition, .None)
+        .Ok(false) => ()
+        .Err(lost) => out.add(label, .Err(lost.clone()))
+    }
+    let mastery: Result<i64, str> = .Ok(0)
+    for reward in definition.rewards {
+        if mastery is .Ok(sum) {
+            if reward.mastery != 0 { mastery = .Ok(sum.wrapping_add(reward.mastery)) } else if sources.default_reward_mastery is .Some(usual) { mastery = .Ok(sum.wrapping_add(usual)) } else { mastery = .Err("NDoctrines.DEFAULT_REWARD_MASTERY unavailable") }
+        }
+        match (try sought.among(reward.tactics, reward.benefits.modifiers)) {
+            .Ok(true) => telling.on_every_track(mut w, mut out, label, gap, "DOCTRINE_EFFECT_SOURCE_REWARD", name, sources, definition, .Some(mastery.clone()))
+            .Ok(false) => ()
+            .Err(lost) => out.add(label, .Err(lost.clone()))
+        }
+    }
+}
+/// A line for every track that the sub-doctrine can stand on.
+priv fn Telling.on_every_track(telling: Telling, mut w: Work, mut out: Sources, label: str, gap: Option<str>, key: str, name: Result<str, content.Refused>, sources: content.military.doctrines.sources.TacticSources, definition: content.military.doctrines.sources.DefinitionSources, mastery: Option<Result<i64, str>>) {
+    if gap is .Some(why) {
+        out.add(label, .Err(refused(why.clone())))
+        return
+    }
+    for track in definition.tracks {
+        let line = try telling.tracked_source(mut w, key, "SUBDOCTRINE", name, sources, track, mastery)
+        out.add(label, line)
+    }
+}
+priv fn Telling.tracked_source(telling: Telling, mut w: Work, key: str, argument: str, name: Result<str, content.Refused>, sources: content.military.doctrines.sources.TacticSources, track: content.parser.Token, mastery: Option<Result<i64, str>>) -> str fails { content.Refused } {
+    let needed: Option<i64> = match mastery { .Some(.Ok(own)) => .Some(own), .Some(.Err(why)) => fail refused(why.clone()), .None => .None }
+    let shown: str = match name { .Ok(own) => own.clone(), .Err(lost) => fail refused(lost.why.clone()) }
+    let .Some(title) = sources.tracks.get_view(track) else { fail refused("doctrine track is absent") }
+    let said = telling.bound(mut w, title, script.triggers.Scopes.empty(), false)?
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [(argument.clone(), .Text(shown)), ("TRACK", .Text(said))]
+    if needed is .Some(own) { arguments.push(("MASTERY", .Fixed5(own))) }
+    telling.texts.localised_with(key, arguments)?
+}
+
+/// The bonuses of an industrial organisation or its trait, a line for each or why it can't be said.
+///
+/// ```blood
+/// telling.organisation_bonuses(mut d, mut x, own.bonuses, script.triggers.EventScopes.organisation(reference, .Some(owner)))
+/// ```
+pub fn Telling.organisation_bonuses(telling: Telling, mut d: Describer, mut x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    let w = Work.open(mut d, mut x, graph.clone())
+    let lines: Vec<Result<str, str>> = []
+    match (try w.project(0)) {
+        .Ok(scopes) => for bonus in bonuses {
+            if bonus.value == 0 { continue }
+            match (try telling.organisation_bonus(mut w, bonus, scopes)) { .Ok(line) => if !line.is_empty() { lines.push(.Ok(line)) }, .Err(lost) => lines.push(.Err(lost.why.clone())) }
+        }
+        .Err(lost) => lines.push(.Err(lost.why.clone()))
+    }
+    let _ = w.close(mut d, mut x)
+    lines
+}
+/// The modifiers of an organisation or a policy, in the same way.
+pub fn Telling.organisation_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, modifiers: content.script.modifiers.Modifiers, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    let w = Work.open(mut d, mut x, graph.clone())
+    let told = try telling.block_text(mut w, modifiers)
+    let _ = w.close(mut d, mut x)
+    own_lines(told)
+}
+/// What a trait changes for its organisation and for production.
+pub fn Telling.trait_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, own: content.military.mio_traits.TraitName, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> {
+    let w = Work.open(mut d, mut x, graph.clone())
+    let told = try telling.trait_text(mut w, own)
+    let _ = w.close(mut d, mut x)
+    own_lines(told)
+}
+priv fn Telling.trait_text(telling: Telling, mut w: Work, own: content.military.mio_traits.TraitName) -> str fails { content.Refused } {
+    let _ = w.project(0)?
+    let block = telling.trait_block(mut w, own)?
+    telling.block_text(mut w, block)?
+}
+priv fn Telling.block_text(telling: Telling, mut w: Work, block: content.script.modifiers.Modifiers) -> str fails { content.Refused } {
+    let _ = w.project(0)?
+    if telling.says_modifiers(mut w, block)? { telling.modifier_lines(mut w, block, "", Listing.every())? } else { "" }
+}
+/// The lines without the blanks around them, and without empty ones.
+priv fn own_lines(told: Result<str, content.Refused>) -> Vec<Result<str, str>> {
+    let lines: Vec<Result<str, str>> = []
+    match told {
+        .Ok(text) => for line in text.split("\n") {
+            let own = trim_description(line)
+            if !own.is_empty() { lines.push(.Ok(own.to_owned())) }
+        }
+        .Err(lost) => lines.push(.Err(lost.why.clone()))
+    }
+    lines
+}

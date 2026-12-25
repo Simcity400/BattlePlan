@@ -1,0 +1,456 @@
+/// The strips of the railways, and their bridges. Unit M7 writes it.
+///
+/// `Rails` knows where railways can run. An hour has a `RailNetwork`: which provinces are joined, and how well. `RailStrips` are the
+/// strips and bridges of it, and `RailsView` puts them on the card.
+namespace map.lines
+
+/// What it holds of the game's files, and on the card.
+pub struct Rails {
+    /// The bridges. Empty when their models cannot be read: the strips are drawn all the same.
+    pub library: map.models.Library
+    pub art: map.models.Art
+    ways: RailWays
+    effect: shade.Effect
+    picture: Vec<map.base.CardPicture>
+    /// The entities of the small and the large bridge by their place in the library.
+    bridge_models: [Option<u32>; 2]
+}
+
+const RAIL_FILE: str = "gfx/models/supply/railroad.shader"
+priv const RAIL_PICTURE: str = "gfx/models/supply/railroad.dds"
+
+pub fn Rails.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rails needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let places = content.map.positions.read_buildings(layers)?
+    let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
+    let read = layers.graphics_define("railways", shown, basis.rules, { own => try RailRules.read(own) })
+    let rules: RailRules = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let .Some(types) = basis.names.buildings else { fail content.Failure.content("the game's kinds of buildings cannot be read, so nobody knows where railways end") }
+    let ways = RailWays.of(basis, places, types, rules)?
+    let effect = given.effect(map.world.ProgramAsk { file: RAIL_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader railways: 1 refused pass: $why" } }
+    let painted = layers.artwork("railways") { stack => try map.base.read_picture(stack, RAIL_PICTURE, basis.decode, .Srgb) }
+    let image: content.image.Texture = match move painted {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let rails = Rails { library: map.models.Library.new(), art: map.models.Art {}, ways, effect, picture: [], bridge_models: [.None, .None] }
+    errdefer rails.release()
+    rails.picture.push(uploads.picture(given.card, "RailTexture (railroad.dds)", image, .Srgb)?)
+    let bridges = layers.artwork("railway bridges") { stack => try read_bridges(basis, stack) }
+    match move bridges {
+        .Ok(own) => {
+            let ReadBridges { library, models, notes: said } = move own
+            for line in said { notes.push(line.clone()) }
+            rails.library = library
+            rails.bridge_models = models
+        }
+        .Err(failure) => notes.push("Railway bridges are not drawn: ${failure.why}")
+    }
+    let every = Vec.from_fn(rails.library.models.len()) { at => at.to_u32() }
+    rails.art.bring(mut rails.library, layers.presentation(), basis.decode, given.card, mut uploads, "railway bridges", every)?
+    rails
+}
+
+priv struct ReadBridges { library: map.models.Library, models: [Option<u32>; 2], notes: Vec<str> }
+
+priv fn read_bridges(basis: map.world.Basis, stack: content.layers.Layers) -> ReadBridges needs { map.world.Loading } fails { content.Failure } {
+    let rules = basis.rules_for(stack)
+    let names = [rules.text("NGraphics", "RAILWAY_BRIDGE_ENTITY")?, rules.text("NGraphics", "RAILWAY_BRIDGE_LARGE_ENTITY")?]
+    let library = map.models.Library.new()
+    let notes: Vec<str> = []
+    library.add(map.models.Shelf.of(basis, stack)?, names, mut notes)?
+    let models: [Option<u32>; 2] = [library.place(names[0]), library.place(names[1])]
+    ReadBridges { library, models, notes }
+}
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Rails.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let out = [map.world.ProgramAsk { file: RAIL_FILE, techniques: ["railroad"] }].to_vec()
+    let read = basis.layers().artwork("railway bridges") { stack => try read_bridges(basis, stack) }
+    if move read is .Ok(own) { for ask in own.library.programs(.Unchanged) { out.push(ask.clone()) } }
+    out
+}
+
+/// Gives back what it holds on the card.
+pub fn Rails.release(part: Rails) needs { wgpu.Gpu } {
+    part.art.release()
+    for picture in part.picture { picture.release() }
+}
+
+/// Which provinces a railway joins at an hour. It is filled from the start for each hour and keeps its room.
+@derive(Eq)
+pub struct RailNetwork {
+    /// By province where its neighbours begin, and behind the last where all end.
+    starts: Vec<u32> = []
+    neighbours: Vec<u32> = []
+    levels: Vec<i32> = []
+    /// By province `IS_SOURCE` and `IS_PORT`.
+    kinds: Vec<u8> = []
+    /// What was added since `begin`: both provinces in one number, and the level.
+    rows: Vec<(u64, i32)> = []
+}
+
+priv const IS_SOURCE: u8 = 1
+priv const IS_PORT: u8 = 2
+
+pub fn RailNetwork.nothing() -> RailNetwork { RailNetwork {} }
+
+/// Begins an hour. At one at which NavalBases is not whole nothing is added: the network is empty then, as in the Rust app.
+pub fn RailNetwork.begin(mut network: RailNetwork) {
+    network.rows.clear()
+    network.kinds.clear()
+    network.starts.clear()
+    network.neighbours.clear()
+    network.levels.clear()
+}
+
+/// Adds a row of RailEdges, in any order. One without a level, or from a province to itself, is left out.
+pub fn RailNetwork.edge(mut network: RailNetwork, from_: u32, to: u32, level: i32) { if level > 0 && from_ != to { network.rows.push((from_.to_u64() << 32 | to.to_u64(), level)) } }
+
+/// Names a province with a supply node, a naval base, a capital or bit 0 of `flags` in ProvinceSupply: a railway may end there.
+pub fn RailNetwork.source(mut network: RailNetwork, province: u32) { network.mark(province, IS_SOURCE) }
+
+/// Names a province with a row in NavalBases: its railways end at the port.
+pub fn RailNetwork.port(mut network: RailNetwork, province: u32) { network.mark(province, IS_PORT) }
+
+priv fn RailNetwork.mark(mut network: RailNetwork, province: u32, kind: u8) {
+    // The game's numbers of provinces end at 65,535; a larger one lies nowhere.
+    if province > 65535 { return }
+    while network.kinds.len() <= province.to_u64() { network.kinds.push(0) }
+    network.kinds[province.to_u64()] = network.kinds[province.to_u64()] | kind
+}
+
+/// Ends the hour. Everything below holds from here on.
+pub fn RailNetwork.finish(mut network: RailNetwork) {
+    let is_rising = true
+    for at in 1..std.num.max(network.rows.len(), 1) { if network.rows[at].0 <= network.rows[at - 1].0 { is_rising = false } }
+    // Of two rows for the same railway the later one counts, so equal ones keep their order.
+    if !is_rising { network.rows.sort_by { a, b => a.0.cmp(b.0) } }
+    network.starts.push(0)
+    for at in 0..network.rows.len() {
+        let (key, level) = network.rows[at]
+        if at + 1 < network.rows.len() && network.rows[at + 1].0 == key { continue }
+        let from_ = key >> 32
+        if from_ > 65535 || key & 0xffff_ffff > 65535 { continue }
+        while network.starts.len() <= from_ { network.starts.push(network.neighbours.len().to_u32()) }
+        network.neighbours.push((key & 0xffff_ffff).to_u32())
+        network.levels.push(level)
+    }
+    network.starts.push(network.neighbours.len().to_u32())
+    network.rows.clear()
+}
+
+/// Where the neighbours of a province begin and end.
+@inline
+fn RailNetwork.span(network: RailNetwork, province: u32) -> (u64, u64) { if province.to_u64() + 1 < network.starts.len() { (network.starts[province.to_u64()].to_u64(), network.starts[province.to_u64() + 1].to_u64()) } else { (0, 0) } }
+
+/// The level of the railway from one province to another, or none.
+pub fn RailNetwork.level(network: RailNetwork, from_: u32, to: u32) -> Option<i32> {
+    let (first, end) = network.span(from_)
+    for at in first..end { if network.neighbours[at] == to { return .Some(network.levels[at]) } }
+    .None
+}
+
+fn RailNetwork.is_source(network: RailNetwork, province: u32) -> bool { network.kind(province) & IS_SOURCE != 0 }
+fn RailNetwork.is_port(network: RailNetwork, province: u32) -> bool { network.kind(province) & IS_PORT != 0 }
+@inline
+priv fn RailNetwork.kind(network: RailNetwork, province: u32) -> u8 { if province.to_u64() < network.kinds.len() { network.kinds[province.to_u64()] } else { 0 } }
+
+/// Whether a province has a piece of railway from one neighbour to another, or to its own middle.
+fn RailNetwork.has_piece(network: RailNetwork, province: u32, neighbour: u32, other: Option<u32>) -> bool {
+    if network.level(province, neighbour) is .None { return false }
+    let .Some(second) = other else {
+        let (first, end) = network.span(province)
+        return end - first == 1 || network.is_source(province)
+    }
+    // Where the neighbours are joined themselves, the railway takes that way.
+    let (low, high) = in_order_of_number(neighbour, second)
+    low != high && network.level(province, second) is .Some(_) && network.level(high, low) is .None
+}
+
+@derive(Copy, Eq)
+pub enum BridgeKind { Small, Large }
+
+@derive(Copy, Eq)
+pub struct Bridge {
+    pub position: [f32; 3]
+    pub rotation: f32
+    pub kind: BridgeKind
+}
+
+/// The strips of a province, and how many stretches of railway it has, how many of them stand nowhere, and how many points they have.
+@derive(Copy)
+pub struct RailRun {
+    /// Place, a 1, and the two numbers of the texture.
+    pub vertices: [[f32; 6]]
+    pub segments: u64
+    pub unanchored: u64
+    pub samples: u64
+}
+
+/// A province's strips as they are kept.
+struct HeldRun {
+    province: u32 = 0
+    vertices: Vec<[f32; 6]> = []
+    segments: u64 = 0
+    unanchored: u64 = 0
+    samples: u64 = 0
+    /// Tells these vertices from any others, for a view that holds what it drew last.
+    stamp: u64 = 0
+}
+
+/// The strips and bridges of an hour: part of the result of the layer Rails.
+pub struct RailStrips {
+    /// The network that all of it was made for. A province's strips depend on its own edges with their levels, on whether it is a source,
+    /// and on the ports and edges among its neighbours. Where none of that differs they are what would be made anew.
+    made_for: RailNetwork = RailNetwork {}
+    /// By province, rising.
+    runs: Vec<HeldRun> = []
+    bridges: Vec<Bridge> = []
+    /// Room for `make`: the runs of the hour before, by province what differs, and which runs are made anew.
+    before: Vec<HeldRun> = []
+    differs: Vec<u8> = []
+    wanted: Vec<u32> = []
+    pairs: Vec<(u64, u32)> = []
+    found: Vec<Bridge> = []
+}
+
+pub fn RailStrips.nothing() -> RailStrips { RailStrips {} }
+
+/// That a province's own edges differ, that its port does, and that it is a source no longer or now.
+priv const EDGES: u8 = 1
+priv const PORT: u8 = 2
+priv const SOURCE: u8 = 4
+
+/// Makes the strips of the network. Provinces for which nothing differs from what `strips` holds keep theirs. `heights` is
+/// `Basis.heights`.
+///
+/// A frame: one comparison for each province with a railway, and the curves of those that differ, shared out when there are many.
+pub fn RailStrips.make(mut strips: RailStrips, rails: Rails, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks, sys.maths.C } { strips.renew(rails.ways, heights, network) }
+
+fn RailStrips.renew(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks, sys.maths.C } {
+    if strips.made_for == network { return }
+    let moves_bridges = strips.compare(network)
+    std.mem.swap(mut strips.runs, mut strips.before)
+    strips.wanted.clear()
+    let (count, old): (u64, u64) = (0, 0)
+    for province in 0u32..std.num.max(network.starts.len(), 1).to_u32() - 1 {
+        let (first, end) = network.span(province)
+        if first == end { continue }
+        while old < strips.before.len() && strips.before[old].province < province { old += 1 }
+        let is_held = old < strips.before.len() && strips.before[old].province == province
+        // `runs` holds the runs of two hours ago, whose room is used again.
+        if count == strips.runs.len() { strips.runs.push(HeldRun {}) }
+        if is_held {
+            std.mem.swap(mut strips.runs[count], mut strips.before[old])
+            // What lies there now is room and no run of the hour before.
+            old += 1
+        }
+        strips.runs[count].province = province
+        let is_stale = !is_held || strips.difference(province) != 0
+        for at in first..end { if strips.difference(network.neighbours[at]) & (EDGES | PORT) != 0 { is_stale = true } }
+        if is_stale { strips.wanted.push(count.to_u32()) }
+        count += 1
+    }
+    strips.runs.truncate(count)
+    if strips.wanted.len() >= 64 {
+        let provinces = [strips.runs[at.to_u64()].province for at in strips.wanted]
+        let made = std.tasks.par_map_dynamic(provinces, 16) { province =>
+            let own = HeldRun { province }
+            own.fill(ways, heights, network)
+            own
+        }
+        let turn: u64 = 0
+        for own in move made {
+            strips.runs[strips.wanted[turn].to_u64()] = own
+            turn += 1
+        }
+    } else {
+        for turn in 0..strips.wanted.len() {
+            let place = strips.wanted[turn].to_u64()
+            strips.runs[place].fill(ways, heights, network)
+        }
+    }
+    if moves_bridges { strips.find_bridges(ways, heights, network) }
+    strips.made_for.copy_from(network)
+}
+
+priv fn RailNetwork.copy_from(mut network: RailNetwork, other: RailNetwork) {
+    network.starts.clear()
+    network.starts.append_copy(other.starts)
+    network.neighbours.clear()
+    network.neighbours.append_copy(other.neighbours)
+    network.levels.clear()
+    network.levels.append_copy(other.levels)
+    network.kinds.clear()
+    network.kinds.append_copy(other.kinds)
+}
+
+@inline
+priv fn RailStrips.difference(strips: RailStrips, province: u32) -> u8 { if province.to_u64() < strips.differs.len() { strips.differs[province.to_u64()] } else { 0 } }
+
+/// Notes by province what differs from the network before. Whether bridges may stand elsewhere: where other provinces are joined, or other
+/// ports are named.
+priv fn RailStrips.compare(mut strips: RailStrips, network: RailNetwork) -> bool {
+    let count = std.num.max(std.num.max(network.starts.len(), strips.made_for.starts.len()), std.num.max(network.kinds.len(), strips.made_for.kinds.len()))
+    if strips.differs.len() < count { strips.differs = Vec.filled(count, 0u8) }
+    let moves_bridges = false
+    for at in 0..strips.differs.len() {
+        let province = at.to_u32()
+        let (first, end) = network.span(province)
+        let (old, old_end) = strips.made_for.span(province)
+        let differs: u8 = 0
+        if end - first != old_end - old || network.neighbours.view_of()[first..end] != strips.made_for.neighbours.view_of()[old..old_end] {
+            differs = EDGES
+            moves_bridges = true
+        } else if network.levels.view_of()[first..end] != strips.made_for.levels.view_of()[old..old_end] {
+            differs = EDGES
+        }
+        let kinds = network.kind(province) ^ strips.made_for.kind(province)
+        if kinds & IS_PORT != 0 {
+            differs |= PORT
+            moves_bridges = true
+        }
+        if kinds & IS_SOURCE != 0 { differs |= SOURCE }
+        strips.differs[at] = differs
+    }
+    moves_bridges
+}
+
+/// Makes the strips of a province: one piece for each two neighbours that are not joined themselves, and one to its middle where a railway
+/// ends.
+priv fn HeldRun.fill(mut run: HeldRun, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) {
+    let (first, end) = network.span(run.province)
+    run.vertices.clear()
+    run.segments = 0
+    run.unanchored = 0
+    run.samples = 0
+    let ends_here = end - first == 1 || network.is_source(run.province)
+    for at in first..end {
+        let a = network.neighbours[at]
+        let start = ways.inwards(heights, network, run.province, a)
+        for next in at + 1..end {
+            let b = network.neighbours[next]
+            if network.level(b, a) is .Some(_) { continue }
+            run.segments += 1
+            let stop = ways.inwards(heights, network, run.province, b)
+            if start is .Some(one) && stop is .Some(other) {
+                run.samples += Curve.between(one, other).put_strip(StripLook.of(ways.rules.lift, std.num.min(network.levels[at], network.levels[next]), ways.rules.levels), heights, mut run.vertices)
+            } else {
+                run.unanchored += 1
+            }
+        }
+        if !ends_here { continue }
+        run.segments += 1
+        if start is .Some(one) && ways.middle(network, run.province) is .Some(middle) {
+            run.samples += Curve.to_middle(one, middle).put_strip(StripLook.of(ways.rules.lift, network.levels[at], ways.rules.levels), heights, mut run.vertices)
+        } else {
+            run.unanchored += 1
+        }
+    }
+    run.stamp = stamp_of(run.vertices)
+}
+
+/// Where the railway from a neighbour comes into a province, looking inwards.
+fn RailWays.inwards(ways: RailWays, heights: map.base.HeightField, network: RailNetwork, province: u32, neighbour: u32) -> Option<Crossing> {
+    let own = ways.crossing(heights, network, neighbour, province)?
+    let crossing = own.crossing
+    if neighbour > province { crossing.direction = turned_back(crossing.direction) }
+    .Some(crossing)
+}
+
+/// A number that no other list of vertices is met with: all of their bits, mixed.
+priv fn stamp_of(vertices: Vec<[f32; 6]>) -> u64 {
+    let out = vertices.len().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    for own in vertices { for at in 0u64..3 { out = stirred(out, own[at * 2].to_bits().to_u64() << 32 | own[at * 2 + 1].to_bits().to_u64()) } }
+    out
+}
+
+/// Finds the bridges of all pairs that a railway joins, whichever way it goes.
+priv fn RailStrips.find_bridges(mut strips: RailStrips, ways: RailWays, heights: map.base.HeightField, network: RailNetwork) needs { sys.maths.C } {
+    strips.pairs.clear()
+    strips.found.clear()
+    let is_rising = true
+    for province in 0u32..std.num.max(network.starts.len(), 1).to_u32() - 1 {
+        let (first, end) = network.span(province)
+        for at in first..end {
+            let other = network.neighbours[at]
+            // Seen from the smaller number, unless the railway only goes the other way.
+            if other < province && network.level(other, province) is .Some(_) { continue }
+            let .Some(own) = ways.crossing(heights, network, province, other) else { continue }
+            if own.bridge == 0 { continue }
+            let (low, high) = in_order_of_number(province, other)
+            let key = low.to_u64() << 32 | high.to_u64()
+            if !strips.pairs.is_empty() && strips.pairs[strips.pairs.len() - 1].0 > key { is_rising = false }
+            strips.pairs.push((key, strips.found.len().to_u32()))
+            strips.found.push(Bridge {
+                position: moved(own.crossing.position, [0.0f32, 1.0f32, 0.0f32], ways.rules.bridge_lift)
+                rotation: sys.maths.C.atan2(own.crossing.direction[2], own.crossing.direction[0]) + std.f32.from_bits(0x3fc90fdb), kind: if own.bridge == 2 { .Large } else { .Small }
+            })
+        }
+    }
+    if !is_rising { strips.pairs.sort() }
+    strips.bridges.clear()
+    for at in 0..strips.pairs.len() { strips.bridges.push(strips.found[strips.pairs[at].1.to_u64()]) }
+}
+
+/// The strips of a province, or none for one without a railway.
+pub fn RailStrips.run(strips: RailStrips, province: u32) -> Option<RailRun> from { strips } {
+    let (low, high): (u64, u64) = (0, strips.runs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if strips.runs[middle].province < province { low = middle + 1 } else { high = middle }
+    }
+    if low == strips.runs.len() || strips.runs[low].province != province { return .None }
+    .Some(RailRun { vertices: strips.runs[low].vertices, segments: strips.runs[low].segments, unanchored: strips.runs[low].unanchored, samples: strips.runs[low].samples })
+}
+
+/// The bridges, by the two provinces that each joins.
+pub fn RailStrips.bridges(strips: RailStrips) -> [Bridge] from { strips } { strips.bridges }
+
+/// How strongly railways and trains show: they fade when the camera passes a height. M2 keeps one for the railways and one for the
+/// trains.
+@derive(Copy, Eq)
+pub struct RailFade {
+    pub alpha: f32 = 0.0f32
+    last: Option<f32> = .None
+}
+
+/// Below this nothing of it is drawn.
+const LEAST_ALPHA: f32 = 0.001f32
+
+/// Goes on to `time`. The first picture, a time that goes back and `jumps` have the end value at once.
+pub fn RailFade.advance(mut fade: RailFade, camera: map.base.Camera, time: f32, jumps: bool) -> f32 { fade.go(camera.height >= camera.defines.railway_cutoff, camera.defines.railway_cutoff_speed, time, jumps) }
+
+fn RailFade.go(mut fade: RailFade, is_above: bool, speed: f32, time: f32, jumps: bool) -> f32 {
+    let before = fade.last ?? std.f32.INFINITY
+    if !jumps && time >= before {
+        let step = (time - before) * speed
+        if is_above {
+            if fade.alpha > 0.0f32 { fade.alpha = (fade.alpha - step).max(0.0f32) }
+        } else if fade.alpha < 1.0f32 {
+            fade.alpha = (fade.alpha + step).min(1.0f32)
+        }
+    } else {
+        fade.alpha = if is_above { 0.0f32 } else { 1.0f32 }
+    }
+    fade.last = .Some(time)
+    fade.alpha
+}
+
+/// Stands at 0 while what it fades has not been read yet, so that it comes up from there.
+pub fn RailFade.hold(mut fade: RailFade, time: f32) {
+    fade.alpha = 0.0f32
+    fade.last = .Some(time)
+}
+
+/// Whether anything is seen of it at all.
+pub fn RailFade.shows(fade: RailFade) -> bool { fade.alpha >= LEAST_ALPHA }
+
+/// Whether it is still on its way, so that another picture is wanted.
+pub fn RailFade.is_moving(fade: RailFade, camera: map.base.Camera) -> bool { if camera.height >= camera.defines.railway_cutoff { fade.alpha > 0.0f32 } else { fade.alpha < 1.0f32 } }

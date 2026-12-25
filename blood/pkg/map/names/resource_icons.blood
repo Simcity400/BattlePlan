@@ -1,0 +1,148 @@
+/// The resource_icons layer: what the icon over each state says that it gives.
+namespace map.names
+
+pub struct ResourceIcons {
+    /// All states of the hour, rising, also those without an icon.
+    icons: Vec<StateIcon>
+    /// Why no state has one.
+    withheld: Option<str>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    states: ResourceStates
+    priv recording: u64
+    priv world: u64
+}
+
+struct StateIcon {
+    state: u32
+    /// What it rested on when it was worked out last. None: never.
+    signature: Option<u64>
+    /// None without an icon.
+    numbers: Option<map.base.sight.ResourceIcon>
+    /// The numbers in words. They stay as long as the numbers do.
+    rows: Vec<IconRow>
+    /// The slot of the one country that gets all of it, if it is not who holds the state.
+    flag: Option<u32>
+    /// Why nobody can say what it shows, and why its words cannot be said. Where only these are missing, a camera from afar shows the icon.
+    refused: Option<str>
+    unsaid: Option<str>
+}
+
+@derive(Eq)
+struct IconRow {
+    text: str
+    /// The slot of the country whose flag stands beside it.
+    flag: Option<u32>
+}
+
+pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons { icons: [], withheld: .None, version: first_version(), states: ResourceStates.new(), recording: 0, world: 0 } }
+
+/// Only a state of which something changed is worked out again, and only numbers that changed are put into words again.
+pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let hour = given.hour
+    let icons = given.world.ground_icons()?
+    if out.recording != hour.recording() || out.world != given.world.version() {
+        out.states = ResourceStates.new()
+        out.icons.clear()
+        out.version += 1
+        out.recording = hour.recording()
+        out.world = given.world.version()
+    }
+    // The load has told why the files cannot be read.
+    let .Some(rules) = icons.resource_rules() else { return out.hold_back(.None) }
+    // The tables lend from the hour and are read while the icons change, so the states step out of the icons for that time.
+    let states = std.mem.replace(mut out.states, ResourceStates.new())
+    let done = try out.bring(mut states, hour, rules, given.world.basis().texts)
+    out.states = move states
+    done?
+}
+priv fn ResourceIcons.bring(mut out: ResourceIcons, mut states: ResourceStates, hour: map.hour.Hour, rules: ResourceRules, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
+    let tables = states.read(hour, rules) catch { map.hour.Withheld { why } => return out.hold_back(.Some(why)) }
+    out.settle(states, tables, rules.content, texts)?
+}
+
+priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {
+    if !out.icons.is_empty() || out.withheld != why { out.version += 1 }
+    out.icons.clear()
+    out.withheld = why
+}
+
+priv fn ResourceIcons.settle(mut out: ResourceIcons, states: ResourceStates, tables: ResourceTables, content_: map.base.sight.ResourceContent, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
+    let cells = tables.cells()?
+    let changed = out.follow_states(states) || out.withheld is .Some(_)
+    out.withheld = .None
+    for at in 0..out.icons.len() {
+        let state = states.states.rows[at]
+        let signature = states.signature(cells, state)
+        if out.icons[at].signature == .Some(signature) { continue }
+        out.icons[at].signature = .Some(signature)
+        let made = try states.icon(cells, content_, state)
+        match move made {
+            .Ok(.Some(numbers)) => {
+                if out.icons[at].refused is .None && same_numbers(out.icons[at].numbers, numbers) { continue }
+                out.write(at, states, texts, numbers)
+                out.icons[at].numbers = .Some(numbers)
+                changed = true
+            }
+            .Ok(.None) => {
+                if out.icons[at].numbers is .Some(_) || out.icons[at].refused is .Some(_) { changed = true }
+                out.icons[at] = StateIcon { signature: .Some(signature), ..StateIcon.of(state.state) }
+            }
+            .Err(record.Invalid { why }) => {
+                out.icons[at] = StateIcon { signature: .Some(signature), refused: .Some(why.clone()), ..StateIcon.of(state.state) }
+                changed = true
+            }
+        }
+    }
+    if changed { out.version += 1 }
+}
+priv fn same_numbers(held: Option<map.base.sight.ResourceIcon>, now: map.base.sight.ResourceIcon) -> bool { match held { .Some(own) => own == now, .None => false } }
+
+fn StateIcon.of(state: u32) -> StateIcon { StateIcon { state, signature: .None, numbers: .None, rows: [], flag: .None, refused: .None, unsaid: .None } }
+
+/// Makes the list that of the hour's states. What was worked out for a state goes with it.
+priv fn ResourceIcons.follow_states(mut out: ResourceIcons, states: ResourceStates) -> bool {
+    let count = states.states.rows.len()
+    let same = out.icons.len() == count
+    if same { for at in 0..count { if out.icons[at].state != states.states.rows[at].state { same = false } } }
+    if same { return false }
+    let before = std.mem.replace(mut out.icons, Vec.with_capacity(count))
+    let next: u64 = 0
+    for at in 0..count {
+        let state = states.states.rows[at].state
+        while next < before.len() && before[next].state < state { next += 1 }
+        out.icons.push(if next < before.len() && before[next].state == state { std.mem.replace(mut before[next], StateIcon.of(state)) } else { StateIcon.of(state) })
+    }
+    true
+}
+
+/// Puts the numbers of a state into words.
+priv fn ResourceIcons.write(mut out: ResourceIcons, at: u64, states: ResourceStates, texts: content.texts.localisation.Localisation, numbers: map.base.sight.ResourceIcon) {
+    let rows: Vec<IconRow> = []
+    let unsaid: Option<str> = .None
+    for own in numbers.rows {
+        let told = try resource_line(texts, states.definitions[own.definition], own.delivered, own.nominal)
+        match move told {
+            .Ok(text) => rows.push(IconRow { text, flag: states.slot_of_flag(own.flag) })
+            .Err(refused) => {
+                unsaid = .Some(refused.why.clone())
+                break
+            }
+        }
+    }
+    out.icons[at] = StateIcon { state: out.icons[at].state, signature: out.icons[at].signature, numbers: .None, rows, flag: states.slot_of_flag(numbers.flag), refused: .None, unsaid }
+}
+/// Whoever gets a resource has a slot, or the icon would have been refused.
+priv fn ResourceStates.slot_of_flag(own: ResourceStates, raw: Option<u32>) -> Option<u32> { if raw is .Some(country) { own.links.slot(country) } else { .None } }
+
+/// The line of one resource: its picture, its name, and what arrives of what the state would give.
+fn resource_line(texts: content.texts.localisation.Localisation, definition: map.base.sight.ResourceDefinition, delivered: i64, nominal: i64) -> str fails { content.Refused } {
+    let .Some(frame) = definition.icon_frame else { fail content.Refused { why: "resource ${definition.name}'s icon_frame is not a positive whole number, which the content reader does not keep" } }
+    let amounts = said(texts, "MAP_RESOURCE_ICON_VAL", [("VAL", content.texts.localisation.Argument.Int32(content.tables.fixed_round(delivered).to_i32())), ("MAX", content.texts.localisation.Argument.Int32(content.tables.fixed_round(nominal).to_i32()))])?
+    let colour = if map.base.sight.amount_colour(delivered, nominal) is .Some(code) { "$COLOR_MARK$code" } else { "" }
+    let name = said(texts, definition.name_key(), [])?
+    let line = said(texts, "MAP_ICON_NAME", [("NAME", content.texts.localisation.Argument.Text(name)), ("VAL", content.texts.localisation.Argument.Text("$colour$amounts$COLOR_MARK!"))])?
+    "$ICON_MARK$RESOURCE_STRIP|$frame $line\n"
+}
+/// The game's text of a key with these arguments.
+fn said(texts: content.texts.localisation.Localisation, key: str, arguments: Vec<(str, content.texts.localisation.Argument)>) -> str fails { content.Refused } { texts.localise_with(std.bytes.of_str(key), arguments) catch { refused => fail content.Refused { why: refused.why() } } }

@@ -1,0 +1,117 @@
+/// The windows of raids and of intelligence in a picture, and what the pointer finds in them
+/// (crates/viewer-raids/src/map/raids/{windows,details}.rs, crates/viewer-raids/src/map/intel_icons/windows.rs).
+///
+/// They are kept from picture to picture. One whose icon shows the same is neither written nor laid out nor painted again; it only moves. They
+/// paint into the painter's batch behind the bases and the icons of resources, occupied states and straits, and before labels and counters:
+///
+/// ```blood
+/// raid_windows.present(picture, made.raid_icons, RaidShown { details, hovered }, mut batch, mut canvas)
+/// intel_windows.present(picture, made.intel_icons, mut batch, mut canvas)
+/// ```
+namespace map.raids
+
+/// What somebody does with the icons of raids. The view keeps it, not the layer: moving the pointer builds nothing anew.
+@derive(Copy)
+pub struct RaidShown {
+    /// The open list of targets. It belongs to one hour: whoever holds it makes it again (`RaidDetails.make`) or closes it when the hour changes.
+    pub details: Option<view RaidDetails> = .None
+    /// The province of the offer under the pointer.
+    pub hovered: Option<u32> = .None
+}
+
+/// What a part of a window of raids is.
+@derive(Copy, Eq)
+pub enum RaidPart {
+    /// The icon.
+    Icon(RaidSubject)
+    /// The open list, where no button lies.
+    Panel
+    /// A kind of raid in the open list: a place in `RaidDetails.entries`, and one in `Raids.catalog.types`.
+    Kind { entry: u32, kind: u32 }
+}
+
+@derive(Copy, Eq)
+pub struct RaidHit {
+    pub part: RaidPart
+    /// The province of its icon.
+    pub province: u32
+    pub rect: [f32; 4]
+    pub layer: u64
+    /// Whether it is known where in the rectangle the pointer hits. If not, nothing below it answers either.
+    pub is_supported: bool
+}
+pub fn RaidHit.contains(hit: RaidHit, point: [f32; 2]) -> bool { map.base.rect_holds(hit.rect, point) }
+
+@derive(Copy, Eq)
+pub enum RaidClick {
+    /// Shows the list of targets of this place in `RaidOffers.provinces`.
+    Open(u32)
+    Close
+    Nothing
+}
+/// What a click does. `open` is the province whose list is open.
+pub fn RaidHit.click(hit: RaidHit, open: Option<u32>) -> RaidClick {
+    match hit.part {
+        .Icon(subject) => match subject {
+            .Offer(offer) => if open == .Some(hit.province) { .Close } else { .Open(offer) }
+            .Raid { .. } => .Nothing
+        }
+        .Panel => .Close
+        .Kind { .. } => .Nothing
+    }
+}
+
+/// An entry of a state. It is hit only where one of its parts is, and those stand in `RaidCanvas.shapes`.
+@derive(Copy, Eq)
+pub struct IntelHit { pub subject: IntelSubject, pub shapes: map.gui.files.Span, pub layer: u64 }
+
+/// What the windows of a picture write into. Its lists stay from picture to picture.
+pub struct RaidCanvas {
+    pub walk: map.gui.files.Walk
+    /// In the order of drawing: of two that lie equally high the later one counts. Empty without `Picture.wants_hits`.
+    pub raids: Vec<RaidHit>
+    pub intel: Vec<IntelHit>
+    pub shapes: Vec<map.gui.files.HitArea>
+    /// How many icons the picture has, and why some are missing.
+    pub drawn: u32
+    pub notes: std.BTreeMap<str, u64>
+}
+pub fn RaidCanvas.new() -> RaidCanvas { RaidCanvas { walk: map.gui.files.Walk.new(), raids: [], intel: [], shapes: [], drawn: 0, notes: std.BTreeMap.new() } }
+/// Before the first window of a picture.
+pub fn RaidCanvas.begin(mut canvas: RaidCanvas) {
+    canvas.raids.clear()
+    canvas.intel.clear()
+    canvas.shapes.clear()
+    canvas.drawn = 0
+    if !canvas.notes.is_empty() { canvas.notes = std.BTreeMap.new() }
+}
+
+/// The topmost part of a window of raids under the pointer, also when the camera has moved since it was laid out (`Batch.hit`). A search
+/// through the hits, 5 ns each: only when the pointer moved.
+pub fn RaidCanvas.raid_at(canvas: RaidCanvas, batch: map.gui.sprites.Batch, point: [f32; 2]) -> Option<RaidHit> { sys.missing() }
+/// The same for the entries of the icons of intelligence. `art` tells which texels of a picture can be hit.
+pub fn RaidCanvas.intel_at(canvas: RaidCanvas, batch: map.gui.sprites.Batch, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> Option<IntelHit> { sys.missing() }
+
+/// The icons of raids, and the open list of targets below one of them.
+pub struct RaidWindows {}
+pub fn RaidWindows.new() -> RaidWindows { RaidWindows {} }
+/// Forgets all windows: for another recording, or another size of the interface.
+pub fn RaidWindows.clear(mut windows: RaidWindows) { sys.missing() }
+/// Draws nothing in a map mode without raids, and outside the heights in which the game shows them (NDefines.NGraphics.RAID_MAP_ICON_*).
+///
+/// A frame: a projection and a comparison for each icon, 50 ns; 5 us for each window whose icon shows something else, 50 us for a list that has
+/// just been opened. Nothing at all at an hour without raids and offers. No memory while the same windows stand.
+pub fn RaidWindows.present(mut windows: RaidWindows, now: map.counters.naval.Picture, made: RaidIcons, shown: RaidShown, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn RaidWindows.is_running(windows: RaidWindows) -> bool { sys.missing() }
+/// The kinds of windows that the game had too few of, so that icons still wait.
+pub fn RaidWindows.retries(windows: RaidWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }
+
+/// The icons of intelligence. They show in the map mode of operatives alone, below UNITS_ICONS_DISTANCE_CUTOFF.
+pub struct IntelWindows {}
+pub fn IntelWindows.new() -> IntelWindows { IntelWindows {} }
+pub fn IntelWindows.clear(mut windows: IntelWindows) { sys.missing() }
+/// A frame: as for raids, 50 ns for each state, and 10 us for each entry that shows something else. Limit 0.2 ms for 50 states whose texts
+/// all changed.
+pub fn IntelWindows.present(mut windows: IntelWindows, now: map.counters.naval.Picture, made: IntelIcons, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+pub fn IntelWindows.is_running(windows: IntelWindows) -> bool { sys.missing() }

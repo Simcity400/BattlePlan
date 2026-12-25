@@ -1,0 +1,23 @@
+/// What other units of the map give this folder, as notes/units/needs/settled-map.md names it. Each call stands here once.
+namespace map.counters.naval
+
+/// Where something of a kind stands in a province: `map.base.STANDSTILL`, `SHIP_IN_PORT`, `VICTORY_POINT` and others.
+fn stack_at(basis: map.world.Basis, province: u32, kind: u32) -> Option<[f32; 3]> { basis.stacks.at(province, kind) }
+
+/// The provinces, what lies between them, and the rules of straits.
+@derive(Copy)
+struct SeaMap { graph: view content.map.province_graph.ProvinceGraph, geometry: view content.map.province_geometry.ProvinceGeometry }
+fn sea_map(world: map.world.World) -> SeaMap from { world } fails { map.hour.Withheld } {
+    let own = move_content(world)?
+    SeaMap { graph: own.provinces, geometry: own.geometry }
+}
+/// What finding ways needs of the files.
+fn move_content(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { map.hour.Withheld } { world.unit_rules()?.moves()? }
+
+/// How the rule of a strait stands for a country, by its place among the rules and by the country's slot. Fails as long as nobody worked it out.
+fn strait_verdict(given: map.layers.run.LayerGiven, rule: u64, country: u32) -> Option<content.map.adjacency_rules.Verdict> fails { content.Refused } {
+    let (.Some(straits), .Some(moment)) = (given.straits(), given.hour.moment()) else { fail content.Refused { why: STRAITS_UNKNOWN } }
+    let .Some(verdict) = straits.verdict(rule, country, moment.at)? else { fail content.Refused { why: STRAITS_UNKNOWN } }
+    verdict
+}
+priv const STRAITS_UNKNOWN: str = "who may pass the straits is not worked out yet"

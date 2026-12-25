@@ -1,0 +1,87 @@
+/// What becomes of an hour that is refused, and what is told of the ground. Colours, seas and borders are compared with the Rust app.
+namespace map.layers.political
+
+priv fn land_up_to(last: u32) -> content.map.MapData {
+    let definitions: std.BTreeMap<u32, content.map.ProvinceDefinition> = std.BTreeMap.new()
+    for id in [0u32, 1, last] { definitions.insert(id, content.map.ProvinceDefinition { id, rgb: [0u8, 0, 0], kind: .Land, continent: 1 }) }
+    content.map.MapData { width: 1, height: 1, province_ids: [1u32], definitions, country_colors: content.map.CountryColors.default() }
+}
+
+test "a refused hour has every province of the map, and nobody holds one" {
+    let out = Political.nothing()
+    out.territory.holders = [0u32, 5, 6]
+    out.territory.owners = [0u32, 5, 6, 7, 8, 9, 10]
+    out.territory.states = []
+    out.territory.colors = [1u32, 2]
+    out.territory.warnings = ["told"]
+    out.take_countries_away(land_up_to(4))
+    assert out.territory.holders == [0, 0, 0, 0, 0] && out.territory.owners == [0, 0, 0, 0, 0] && out.territory.states == [0, 0, 0, 0, 0]
+    assert out.territory.colors.is_empty() && out.territory.warnings == ["told"]
+}
+
+priv fn options(mode: str) -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: map.modes.MapMode.parse(mode) ?? .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+/// Layers with one of the two: built with this warning, refused with these words, or not looked at yet.
+priv fn layers_with(mode: str, layer: map.layers.run.Layer, warning: str, fault: Option<str>, is_built: bool) -> map.layers.run.Layers {
+    let layers = map.layers.run.Layers.nothing()
+    layers.options = .Some(options(mode))
+    let out = map.layers.run.LayerOut.of(layer)
+    if layer == .Political { out.political[0].painting.warnings = [warning.clone()] } else { out.mode_fills[0].painting.warnings = [warning.clone()] }
+    let slot = map.layers.run.LayerSlot.of(layer, move out, 1)
+    if fault is .Some(why) { slot.fault = .Some(map.hour.withheld(why)) }
+    if is_built { slot.stands = .Some(map.hour.Shown.Nothing) }
+    layers.waves[layer.wave()].push(move slot)
+    layers
+}
+
+test "what is told of the ground" {
+    assert political_lines(layers_with("default", .Political, "no colour", .None, true)) == ["no colour"]
+    assert political_lines(layers_with("default", .Political, "no colour", .Some("a part is missing"), true)).is_empty()
+    assert political_lines(layers_with("states", .ModeFills, "no states", .None, true)) == ["no states"]
+    assert political_lines(layers_with("states", .ModeFills, "", .Some("hour 5 is refused"), true)) == ["map mode fill: hour 5 is refused"]
+    assert political_lines(layers_with("states", .ModeFills, "", .None, false)) == ["map mode fill: loading, no picture of map mode states at the head yet"]
+    // The app tells nothing of the ground in a scripted mode.
+    assert political_lines(layers_with("scripted:mine", .ModeFills, "", .Some("not drawn"), true)).is_empty()
+    assert political_lines(map.layers.run.Layers.nothing()).is_empty()
+}
+
+test "a mode with nothing to show names the country, or gives no hint when nobody knows its name" {
+    let made = ModeFills.nothing()
+    assert made.quiet() is .None
+    made.quiet_name = .Some("Sweden")
+    assert made.quiet() is .None
+    made.painting.quiet = .Some(.Occupies(7))
+    assert made.quiet() is .Some(hint) && hint.0 == .Occupies(7) && hint.1 == "Sweden"
+    made.quiet_name = .None
+    assert made.quiet() is .None
+    assert country_of(.Networks(9)) == 9 && country_of(.Occupies(3)) == 3
+}
+
+test "songs have no chances until a world of scripts was read" {
+    let made = Scripts.nothing()
+    assert made.songs() is .None && !made.is_current
+    made.chances.weights = [.Some(0.5), .None]
+    made.songs_of = .Some((1, 3))
+    assert made.songs() is .Some(chances) && chances.weights.len() == 2
+    // Without a world the last chances go on, and the layer says that they are old.
+    assert !made.is_current
+}
+
+test "the columns of a mode's name are only read where it can be needed" {
+    let names = map.hour.column(.CountryAppearance, "cosmetic_tag")
+    for (mode, reads) in [("resistance", true), ("compliance", true), ("operatives", true), ("states", false), ("diplomacy", false)] {
+        assert can_be_quiet(map.modes.MapMode.parse(mode) ?? .Stock(.Default)) == reads
+    }
+    let wanted = map.hour.Wanted.nothing()
+    ModeFills.wants(map.modes.MapMode.parse("resistance") ?? .Stock(.Default), mut wanted)
+    assert wanted.holds(names) && wanted.holds(map.hour.column(.ReservedCountryNaming, "overlord"))
+    let zoned = map.hour.Wanted.nothing()
+    want_zoned(mut zoned)
+    assert zoned.holds(map.hour.column(.StateFlags, "demilitarized")) && zoned.holds(record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: .Alive })
+}

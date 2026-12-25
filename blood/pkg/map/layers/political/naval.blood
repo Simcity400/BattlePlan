@@ -1,0 +1,25 @@
+/// Who rules the seas of the plain political map (crates/viewer-layers-political/src/naval.rs).
+namespace map.layers.political
+
+/// The seas of an hour. It is a layer of its own because the values behind it change far more often than the borders of countries do.
+pub struct Naval {
+    /// By the place in `SeaRules.regions`. What is withheld stands in it, and `Dominance.warning` is the line about it. It is empty while nobody
+    /// can say who looks at the map: then no sea wears a colour.
+    pub dominance: map.modes.Dominance
+}
+
+pub fn Naval.nothing() -> Naval { Naval { dominance: map.modes.Dominance.nothing() } }
+
+/// Adds the columns that `build` reads, for `Layer.reads`.
+fn Naval.wants(mut wanted: map.hour.Wanted) { map.modes.Dominance.wants(mut wanted) }
+
+/// Works the hour out from the start. A table that is missing withholds seas and refuses nothing. The layer Political reads the result with
+/// `given.naval()?`, and nobody else has to.
+///
+/// A frame: one pass over the rows of NavalSupremacy and a few questions about the ties of each country that claims a sea. No memory unless a
+/// sea is withheld. Limit 0.05 ms of one thread.
+pub fn Naval.build(mut out: Naval, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let fills = given.world.fills()?
+    let viewer = try given.viewer()
+    if viewer is .Ok(held) { out.dominance.read(given.hour, held, fills.seas)? } else { out.dominance = map.modes.Dominance.nothing() }
+}

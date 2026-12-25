@@ -1,0 +1,351 @@
+/// How the colours of countries and map modes are laid over the ground. This part lies still: the rules of the game's files, the picture
+/// of all provinces on the card, the programs that work the colours out, and the bands of the seas, which never move.
+namespace map.modes
+
+/// What it holds of the game's files, and on the card.
+pub struct Fills {
+    pub modes: Modes
+    pub seas: SeaRules
+    ids: ProvinceIds
+    grid: Grid
+    field: map.base.FieldDefines
+    kernel: Kernel
+    stripes: map.base.Program
+    /// How far each cell lies from a border. Every pass works it out anew, so all of them share it.
+    distances: wgpu.Buffer
+    /// The strength of the seas' bands, a byte for each texel.
+    seed: wgpu.Buffer
+    /// Stands where a program could write numbers and does not.
+    nowhere: wgpu.Buffer
+}
+
+/// Which province each pixel of the map belongs to, as a buffer that programs of the card read.
+@derive(Copy)
+pub struct ProvinceIds {
+    pub buffer: wgpu.Buffer
+    pub size: [u32; 2]
+    /// Whether a word holds two provinces, the western one in its lower half. A map of more than 65,536 provinces has a word for each.
+    pub is_packed: bool
+}
+
+/// Pixels along a side of the cells in which the card fills the map.
+const FILL_CELL: u32 = 16
+/// How many groups of a program run in one row of them.
+const GROUPS_IN_ROW: u32 = 65_535
+
+/// The cells of the map, and which of them each province touches.
+struct Grid {
+    width: u32
+    height: u32
+    columns: u32
+    rows: u32
+    /// By province how many pixels it has, and the first and last column and row of its cells. One without pixels has none.
+    pixels: Vec<u32>
+    boxes: Vec<CellBox>
+}
+
+@derive(Copy, Eq)
+struct CellBox { left: u32, top: u32, right: u32, bottom: u32 }
+
+fn Grid.of(width: u32, height: u32, ids: [u32]) -> Grid {
+    let largest: u32 = 0
+    let across = width.to_u64()
+    let grid = Grid { width, height, columns: (width + FILL_CELL - 1) / FILL_CELL, rows: (height + FILL_CELL - 1) / FILL_CELL, pixels: [], boxes: [] }
+    for id in ids { if id > largest { largest = id } }
+    grid.pixels = Vec.filled(largest.to_u64() + 1, 0u32)
+    grid.boxes = Vec.filled(largest.to_u64() + 1, CellBox { left: std.u32.MAX, top: std.u32.MAX, right: 0, bottom: 0 })
+    if across == 0 { return grid }
+    for y in 0..ids.len() / across {
+        let line = ids[y * across..(y + 1) * across]
+        let row = y.to_u32() / FILL_CELL
+        let start: u64 = 0
+        while start < across {
+            let id = line[start]
+            let end = start + 1
+            while end < across && line[end] == id { end += 1 }
+            let own = grid.boxes[id.to_u64()]
+            grid.boxes[id.to_u64()] = CellBox {
+                left: std.num.min(own.left, start.to_u32() / FILL_CELL), top: std.num.min(own.top, row)
+                right: std.num.max(own.right, (end - 1).to_u32() / FILL_CELL), bottom: std.num.max(own.bottom, row)
+            }
+            grid.pixels[id.to_u64()] += (end - start).to_u32()
+            start = end
+        }
+    }
+    grid
+}
+
+fn Grid.cells(grid: Grid) -> u64 { grid.columns.to_u64() * grid.rows.to_u64() }
+
+/// What the widest band of a kind of areas asks for.
+@derive(Copy, Eq)
+struct Reach {
+    /// From how many cells on the card stops looking for a border.
+    cap: u32
+    /// How many squares of distances a table of strengths holds. A multiple of four.
+    stride: u32
+}
+
+/// How many cells around a pixel its nearest border may lie in.
+fn search_radius(grid: Grid, thickness: f32, center: f32) -> u32 {
+    let cells = ((thickness + center).sqrt() * 3.0f32 / FILL_CELL.to_f32()).to_u32()
+    std.num.min(cells.saturating_add(1), std.num.max(grid.columns, grid.rows))
+}
+
+fn Reach.of(grid: Grid, field: map.base.FieldDefines, widest: f32) -> Reach {
+    let radius = search_radius(grid, widest, field.center)
+    let far = field.optimization_range.max(field.center + widest).to_f64().max(0.0)
+    let dx = std.num.min(grid.width / 2, (radius + 1) * FILL_CELL).to_u64()
+    let dy = std.num.min(grid.height - 1, (radius + 1) * FILL_CELL).to_u64()
+    let longest = std.num.min((far * far).ceil().to_u64().saturating_add(2), dx * dx + dy * dy)
+    Reach { cap: std.num.max(radius, 1) + 1, stride: ((longest + 1 + 3) / 4 * 4).to_u32() }
+}
+
+/// The widest band that countries and map modes may have.
+fn widest_country(field: map.base.FieldDefines) -> f32 {
+    let (thin, thick) = (field.country_thickness[0], field.country_thickness[1])
+    thin.max(thin + (thick - thin)).max(field.mode_thickness_max)
+}
+
+/// How wide the band of a country is by its size.
+fn country_thickness(field: map.base.FieldDefines, pixels: u64) -> f32 {
+    let (low, high) = (field.country_area[0].to_f64(), field.country_area[1].to_f64())
+    let part = (pixels.to_f64() - low) / (high - low)
+    let share = (if part < 0.0 { 0.0 } else if part > 1.0 { 1.0 } else { part }).to_f32()
+    field.country_thickness[0] + share * (field.country_thickness[1] - field.country_thickness[0])
+}
+
+/// The strength of a band `distance` pixels from the border.
+priv fn band_strength(distance: f32, thickness: f32, center: f32) -> u32 {
+    let value = if center < distance { (255 - ((distance - center) * (1.0f32 / thickness) * 255.0f32).to_i32()) - center.to_i32() } else { 255 - (distance.to_i32() & 0xff) }
+    std.num.clamp(value - 8, 0, 255).to_u32()
+}
+
+/// Adds the strengths for every square of a distance below `stride`, four to a word.
+fn put_band(field: map.base.FieldDefines, thickness: f32, center: f32, stride: u32, mut out: Vec<u32>) {
+    let start = out.len()
+    for _ in 0..stride / 4 { out.push(0) }
+    if !thickness.is_finite() || thickness <= 0.0f32 { return }
+    let reach = field.optimization_range.max(center + thickness)
+    if !(reach >= 0.0f32) { return }
+    let limit = std.num.min((reach * reach).floor().to_u64() + 1, stride.to_u64())
+    for square in 0..limit {
+        let distance = square.to_f32().sqrt()
+        let own = if distance <= reach { band_strength(distance, thickness, center) } else { 0u32 }
+        // It only grows weaker from here on.
+        if own == 0 && distance > center { break }
+        let at = start + square / 4
+        out[at] = out[at] | own << (8 * (square % 4)).to_u32()
+    }
+}
+
+/// The words of the shader's `Params`.
+fn fill_params(grid: Grid, is_packed: bool, cap: u32, count: u32, no_color: u32, opacity: u32) -> [u32; 12] {
+    let stride = (grid.width / 2 * 4 + 255) / 256 * 256 / 4
+    [grid.width, grid.height, grid.columns, grid.rows, stride, if is_packed { 1 } else { 0 }, count, GROUPS_IN_ROW, opacity, no_color, cap, (cap - 1) % 2]
+}
+
+/// How many groups run for so many cells, and how many for the distances of all cells: none of either when no cell has to be filled.
+fn fill_counts(grid: Grid, count: u32) -> [u32; 8] {
+    if count == 0 { return [0; 8] }
+    let across = std.num.min(count, GROUPS_IN_ROW)
+    [across, (count + across - 1) / across, 1, 0, (grid.columns + 7) / 8, (grid.rows + 7) / 8, 1, 0]
+}
+/// Where the second count begins in the buffer.
+const DISTANCE_COUNT: u64 = 16
+
+/// The programs of the fill. All of them take the same nine buffers, and those that write colours the two pictures as well.
+@derive(Copy)
+struct Kernel {
+    buffers: wgpu.BindGroupLayout
+    pictures: wgpu.BindGroupLayout
+    priv plain: wgpu.PipelineLayout
+    priv painting: wgpu.PipelineLayout
+    boundaries: wgpu.ComputePipeline
+    distance_init: wgpu.ComputePipeline
+    distance_to_b: wgpu.ComputePipeline
+    distance_to_a: wgpu.ComputePipeline
+    field_seed: wgpu.ComputePipeline
+    /// Into the upper half of the pictures, into the lower one, and into both.
+    fields: [wgpu.ComputePipeline; 3]
+    /// The same from the bands of the seas, while all of them wear one colour.
+    seeded: [wgpu.ComputePipeline; 3]
+}
+
+/// Bytes of a region and of a cell in the shader.
+const REGION_BYTES: u64 = 28
+const CELL_BYTES: u64 = 36
+
+priv fn Kernel.open(card: wgpu.Card) -> Kernel needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = card.new_wgsl("political compute", FILL_WGSL)?
+    defer module.release()
+    let buffers = card.new_group_layout([
+        map.base.compute_slot(0, .Uniform { size: 48, moves: false }), map.base.compute_slot(1, READ_WORDS), map.base.compute_slot(2, READ_WORDS)
+        map.base.compute_slot(3, .Storage { size: REGION_BYTES, moves: false }), map.base.compute_slot(4, READ_WORDS)
+        map.base.compute_slot(5, .Written { size: CELL_BYTES, moves: false }), map.base.compute_slot(6, WRITTEN_WORDS), map.base.compute_slot(7, WRITTEN_WORDS), map.base.compute_slot(8, READ_WORDS)
+    ])?
+    errdefer buffers.release()
+    let pictures = card.new_group_layout([map.base.compute_slot(0, map.base.STORED_TEXELS), map.base.compute_slot(1, map.base.STORED_TEXELS)])?
+    errdefer pictures.release()
+    let plain = card.new_layout([buffers])?
+    errdefer plain.release()
+    let painting = card.new_layout([buffers, pictures])?
+    errdefer painting.release()
+    let made: Vec<wgpu.ComputePipeline> = []
+    errdefer release_pipelines(made)
+    for entry in ["boundaries", "distance_init", "distance_to_b", "distance_to_a", "field_seed"] { made.push(card.new_compute_pipeline("political compute", plain, wgpu.Stage { module, entry: entry.clone() })?) }
+    for entry in ["field_top", "field_bottom", "field_both", "field_top_seeded", "field_bottom_seeded", "field_both_seeded"] { made.push(card.new_compute_pipeline("political texture fill", painting, wgpu.Stage { module, entry: entry.clone() })?) }
+    Kernel {
+        buffers, pictures, plain, painting, boundaries: made[0], distance_init: made[1], distance_to_b: made[2], distance_to_a: made[3], field_seed: made[4]
+        fields: [made[5], made[6], made[7]], seeded: [made[8], made[9], made[10]]
+    }
+}
+
+/// How a program reads and writes a list of plain words.
+priv const READ_WORDS: wgpu.Reads = .Storage { size: 4, moves: false }
+priv const WRITTEN_WORDS: wgpu.Reads = .Written { size: 4, moves: false }
+
+priv fn release_pipelines(made: [wgpu.ComputePipeline]) needs { wgpu.Gpu } { for pipeline in made { pipeline.release() } }
+
+priv fn Kernel.release(kernel: Kernel) needs { wgpu.Gpu } {
+    release_pipelines([kernel.boundaries, kernel.distance_init, kernel.distance_to_b, kernel.distance_to_a, kernel.field_seed])
+    release_pipelines(kernel.fields)
+    release_pipelines(kernel.seeded)
+    kernel.plain.release()
+    kernel.painting.release()
+    kernel.buffers.release()
+    kernel.pictures.release()
+}
+
+/// Works out how far each cell lies from the nearest border, behind the pass that found the borders.
+fn Kernel.measure(kernel: Kernel, mut pass: wgpu.ComputePass, counts: wgpu.Buffer, cap: u32) needs { wgpu.Gpu } {
+    pass.set_pipeline(kernel.distance_init)
+    pass.dispatch_indirect(counts, DISTANCE_COUNT)
+    for step in 0..cap - 1 {
+        pass.set_pipeline(if step % 2 == 0 { kernel.distance_to_b } else { kernel.distance_to_a })
+        pass.dispatch_indirect(counts, DISTANCE_COUNT)
+    }
+}
+
+/// The nine buffers in the order of the shader.
+fn Kernel.group(kernel: Kernel, card: wgpu.Card, buffers: [wgpu.Buffer]) -> wgpu.BindGroup needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let entries: Vec<wgpu.Entry> = Vec.from_fn(buffers.len()) { at => wgpu.Entry { binding: at.to_u32(), bound: .Buffer(buffers[at].whole()) } }
+    card.new_group(kernel.buffers, entries)?
+}
+
+/// Refuses what the card cannot show a shader.
+fn check_room(card: wgpu.Card, label: str, bytes: u64) fails { wgpu.CardFault } {
+    if bytes > card.limits.buffer_bytes || bytes > card.limits.storage_bytes { fail wgpu.CardFault { why: "$label needs $bytes bytes, device storage limit ${card.limits.storage_bytes}", lost: false } }
+}
+
+/// A buffer that holds `words`.
+fn upload_words(mut uploads: map.base.Uploads, card: wgpu.Card, label: str, words: [u32], usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let bytes = words.len() * 4
+    check_room(card, label, bytes)?
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: bytes, usage: usage | wgpu.BufferUsage.COPY_DST })?
+    errdefer buffer.release()
+    let piece = uploads.ring.take(card, bytes)?
+    let span = piece.write { mut part => part.put_words(words) }
+    uploads.encoder.copy_span(span, buffer, 0)
+    uploads.pieces.push_linear(move piece)
+    uploads.bytes += bytes
+    buffer
+}
+
+/// A buffer of zeros for a shader.
+fn blank_buffer(card: wgpu.Card, label: str, bytes: u64, usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    check_room(card, label, bytes)?
+    card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: bytes, usage })?
+}
+
+pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Fills needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let land: view content.map.MapData = basis.provinces
+    let side = given.card.limits.texture_side
+    if land.width % 2 != 0 || land.height % 2 != 0 || land.width / 2 > side || land.height.to_u64() + 2 > side.to_u64() || land.width > 65_535 || land.height > 65_535 || land.width == 0 || land.height == 0 {
+        fail wgpu.CardFault { why: "map dimensions ${land.width}x${land.height} exceed the texture/coordinate range or are not divisible by 2", lost: false }
+    }
+    let modes = Modes.read(basis, mut notes)?
+    let seas = SeaRules.of(basis)
+    let grid = Grid.of(land.width, land.height, land.province_ids)
+    if grid.pixels.len() > modes.areas.sea_of.len() { fail wgpu.CardFault { why: "province ID is outside the region table", lost: false } }
+    let is_packed = grid.pixels.len() <= 65_536
+    let words: Vec<u32> = if is_packed { packed_pairs(land.province_ids) } else { land.province_ids.clone() }
+    let buffer = upload_words(mut uploads, given.card, "political province IDs", words, wgpu.BufferUsage.STORAGE)?
+    errdefer buffer.release()
+    let kernel = Kernel.open(given.card)?
+    errdefer kernel.release()
+    let stripes = map.base.Program.open(given.card, "province stripe pixels", STRIPES_WGSL, "main", [
+        map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, READ_WORDS), map.base.compute_slot(2, READ_WORDS)
+        map.base.compute_slot(3, .Storage { size: 8, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS)
+    ])?
+    errdefer stripes.release()
+    let distances = blank_buffer(given.card, "political cell distances", grid.cells() * 4, wgpu.BufferUsage.STORAGE)?
+    errdefer distances.release()
+    let seed = blank_buffer(given.card, "political output bytes", ((grid.width / 2 + 3) / 4).to_u64() * (grid.height / 2).to_u64() * 4, wgpu.BufferUsage.STORAGE)?
+    errdefer seed.release()
+    let nowhere = blank_buffer(given.card, "political output bytes", 16, wgpu.BufferUsage.STORAGE)?
+    errdefer nowhere.release()
+    let fills = Fills { modes, seas, ids: ProvinceIds { buffer, size: [grid.width, grid.height], is_packed }, grid, field: basis.camera.gradient_field, kernel, stripes, distances, seed, nowhere }
+    fills.work_out_seas(given.card, mut uploads)?
+    fills
+}
+
+/// Two provinces to a word, the western one in its lower half.
+fn packed_pairs(ids: [u32]) -> Vec<u32> {
+    let words: Vec<u32> = Vec.with_capacity((ids.len() + 1) / 2)
+    for at in 0..ids.len() / 2 { words.push(ids[2 * at] | ids[2 * at + 1] << 16) }
+    if ids.len() % 2 == 1 { words.push(ids[ids.len() - 1]) }
+    words
+}
+
+/// Has the card work out once how strong the bands of all seas are.
+priv fn Fills.work_out_seas(fills: Fills, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (grid, field): (view Grid, view map.base.FieldDefines) = (fills.grid, fills.field)
+    let reach = Reach.of(grid, field, field.strategic_thickness)
+    let radius = search_radius(grid, field.strategic_thickness, field.center)
+    let areas: view Areas = fills.modes.areas
+    let regions: Vec<u32> = Vec.with_capacity(7 * (areas.regions.len() + 1))
+    for _ in 0..7 { regions.push(0) }
+    for _ in 0..areas.regions.len() { for word in [fills.modes.open_sea, 0, reach.stride, radius, 0, 0, 1.0f32.to_bits()] { regions.push(word) } }
+    let band: Vec<u32> = []
+    put_band(field, field.strategic_thickness, field.center, reach.stride, mut band)
+    let every: Vec<u32> = Vec.from_fn(grid.cells()) { cell => cell.to_u32() }
+    let count = every.len().to_u32()
+    let made: Vec<wgpu.Buffer> = []
+    defer release_buffers(made)
+    made.push(upload_words(mut uploads, card, "political params", fill_params(grid, fills.ids.is_packed, reach.cap, count, fills.modes.open_sea, 0), wgpu.BufferUsage.UNIFORM)?)
+    made.push(upload_words(mut uploads, card, "political region of province", areas.sea_of, wgpu.BufferUsage.STORAGE)?)
+    made.push(upload_words(mut uploads, card, "political regions", regions, wgpu.BufferUsage.STORAGE)?)
+    made.push(upload_words(mut uploads, card, "political exact alpha", band, wgpu.BufferUsage.STORAGE)?)
+    made.push(blank_buffer(card, "political boundary masks", grid.cells() * CELL_BYTES, wgpu.BufferUsage.STORAGE)?)
+    made.push(upload_words(mut uploads, card, "political dirty cells", every, wgpu.BufferUsage.STORAGE)?)
+    made.push(upload_words(mut uploads, card, "political dispatch", fill_counts(grid, count), wgpu.BufferUsage.INDIRECT)?)
+    let group = fills.kernel.group(card, [made[0], fills.ids.buffer, made[1], made[2], made[3], made[4], fills.distances, fills.seed, made[5]])?
+    // The recorded commands hold it, like the buffers, until the card is done.
+    defer group.release()
+    let pass = uploads.encoder.compute("warm strategic gradient")
+    pass.set_group(0, group, [])
+    pass.set_pipeline(fills.kernel.boundaries)
+    pass.dispatch_indirect(made[6], 0)
+    fills.kernel.measure(mut pass, made[6], reach.cap)
+    pass.set_pipeline(fills.kernel.field_seed)
+    pass.dispatch_indirect(made[6], 0)
+    pass.end()
+}
+
+fn release_buffers(buffers: [wgpu.Buffer]) needs { wgpu.Gpu } { for buffer in buffers { buffer.release() } }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None of the game's shaders works here: the programs are our own.
+pub fn Fills.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// Gives back what it holds on the card.
+pub fn Fills.release(part: Fills) needs { wgpu.Gpu } {
+    part.kernel.release()
+    part.stripes.release()
+    release_buffers([part.ids.buffer, part.distances, part.seed, part.nowhere])
+}
+
+/// Lent to whoever works out something by province on the card, such as the fog of war.
+pub fn Fills.province_ids(fills: Fills) -> ProvinceIds { fills.ids }

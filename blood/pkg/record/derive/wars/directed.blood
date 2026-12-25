@@ -12,66 +12,52 @@ pub const READS: [record.derive.Reads; 5] = [
 const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 /// Whom each country fights, worked out from the wars of the hour.
-pub struct WarIndex { by_slot: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>> }
+pub struct WarIndex {
+    wars: record.derive.Pairs
+    /// Why nobody knows the wars of a country. The first reason stays.
+    refused: std.BTreeMap<u32, record.Invalid>
+}
 
 pub fn WarIndex.read(frame: record.derive.Frame, links: record.derive.Links) -> WarIndex fails { record.Invalid } {
-    let wars: Vec<record.tables.domains.world.WarRelationRow> = frame.complete()?
-    let pairs = [(row.first_country, row.second_country) for row in wars]
+    frame.check_complete(.WarRelations)?
+    let .Some(held) = frame.table(.WarRelations) else { fail record.Invalid { why: record.derive.NOT_SELECTED } }
+    let pairs = [((key.low >> 32).to_u32(), key.low.to_u32()) for key in held.keys]
     WarIndex.of(pairs, links)
 }
 /// `wars` names countries by number. A war with a country that has no link refuses the answer for the other side only.
 pub fn WarIndex.of(wars: [(u32, u32)], links: record.derive.Links) -> WarIndex {
-    let found: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>> = std.BTreeMap.new()
+    let index = WarIndex { wars: record.derive.Pairs.none(), refused: std.BTreeMap.new() }
+    let pairs: Vec<(u32, u32)> = Vec.with_capacity(2 * wars.len())
     for war in wars {
         let (first, second) = (links.slot(war.0), links.slot(war.1))
-        if first is .Some(slot) { note_war(mut found, slot, war.1, second) }
-        if second is .Some(slot) && first != second { note_war(mut found, slot, war.0, first) }
+        if first is .Some(slot) { index.note(slot, war.1, second, mut pairs) }
+        if second is .Some(slot) && first != second { index.note(slot, war.0, first, mut pairs) }
     }
-    let index = WarIndex { by_slot: std.BTreeMap.new() }
-    found.for_each { slot, targets =>
-        let sorted: Result<Vec<u32>, record.Invalid> = match targets {
-            .Ok(held) => .Ok(sorted_once(held))
-            .Err(record.Invalid { why }) => .Err(record.Invalid { why: why.clone() })
-        }
-        index.by_slot.insert(slot, move sorted)
-    }
+    index.wars.add(pairs)
     index
 }
-priv fn sorted_once(targets: [u32]) -> Vec<u32> {
-    let sorted = targets.to_vec()
-    sorted.sort()
-    sorted.dedup()
-    sorted
-}
-/// The first refusal of a country stays.
-priv fn note_war(mut found: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>>, slot: u32, other: u32, other_slot: Option<u32>) {
-    let targets: Vec<u32> = match found.remove(slot) {
-        .None => []
-        .Some(.Ok(held)) => held.clone()
-        .Some(.Err(refused)) => {
-            found.insert(slot, .Err(refused.clone()))
-            return
+priv fn WarIndex.note(mut index: WarIndex, slot: u32, other: u32, other_slot: Option<u32>, mut pairs: Vec<(u32, u32)>) {
+    let refused: Option<str> = match other_slot {
+        .None => .Some("WarRelations names country $other, which CountryLinks lacks")
+        .Some(target) => if target == slot { .Some("WarRelations joins country slot $slot to itself") } else if target == 0 { .Some("WarRelations links country $other to the reserved slot") } else {
+            pairs.push((slot, target))
+            .None
         }
     }
-    let answer: Result<Vec<u32>, record.Invalid> = match other_slot {
-        .None => .Err(record.Invalid { why: "WarRelations names country $other, which CountryLinks lacks" })
-        .Some(target) => if target == slot {
-            .Err(record.Invalid { why: "WarRelations joins country slot $slot to itself" })
-        } else if target == 0 {
-            .Err(record.Invalid { why: "WarRelations links country $other to the reserved slot" })
-        } else {
-            targets.push(target)
-            .Ok(targets)
-        }
-    }
-    found.insert(slot, move answer)
+    if refused is .Some(why) && !index.refused.contains(slot) { index.refused.insert(slot, record.Invalid { why: why.clone() }) }
 }
 /// The slots that `slot` fights, rising.
 pub fn WarIndex.targets(index: WarIndex, slot: u32) -> Vec<u32> fails { record.Invalid } {
+    index.check(slot)?
+    index.wars.with(slot)
+}
+pub fn WarIndex.is_at_war(index: WarIndex, slot: u32, target: u32) -> bool fails { record.Invalid } {
+    index.check(slot)?
+    index.wars.contains(slot, target)
+}
+priv fn WarIndex.check(index: WarIndex, slot: u32) fails { record.Invalid } {
     if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
-    let .Some(held) = index.by_slot.get_view(slot) else { return [] }
-    let targets: view Vec<u32> = record.derive.kept(held)?
-    [target for target in targets.view_of()]
+    if index.refused.get_view(slot) is .Some(refused) { fail record.Invalid { why: refused.why.clone() } }
 }
 
 /// What decides about the wars of one country: the packet that the recorder made of the game's own list, or, where there is none, the
@@ -111,10 +97,11 @@ priv fn wars_by(frame: record.derive.Frame, links: Result<record.derive.Links, r
     WarIndex.read(frame, record.derive.kept(links)?)?
 }
 priv fn numbers_by_slot(frame: record.derive.Frame) -> std.BTreeMap<u32, Result<u32, record.Invalid>> fails { record.Invalid } {
-    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let slots = frame.column(.Countries, "canonical_slot")?
     let numbers: std.BTreeMap<u32, Result<u32, record.Invalid>> = std.BTreeMap.new()
-    for row in countries {
-        numbers.insert(row.canonical_slot, if numbers.contains(row.canonical_slot) { .Err(record.Invalid { why: "directed-war receiver Countries row duplicated" }) } else { .Ok(row.id) })
+    for place in 0..slots.len() {
+        let slot = slots.number(place).to_u32()
+        numbers.insert(slot, if numbers.contains(slot) { .Err(record.Invalid { why: "directed-war receiver Countries row duplicated" }) } else { .Ok(slots.keys()[place].low.to_u32()) })
     }
     numbers
 }
