@@ -89,8 +89,9 @@ priv fn serve(inbox: Inbox) needs { Helping } {
                 match move taken {
                     .Ok(made) => {
                         let (content, news) = move made
-                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                         tell(.Gathered(news))
+                        content.keep()
+                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                     }
                     .Err(refused) => tell(.Failed(refused.why))
                 }
