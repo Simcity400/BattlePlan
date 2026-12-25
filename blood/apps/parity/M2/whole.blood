@@ -134,17 +134,14 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
         mode = own
     }
     let graphics = asked.graphics
-    // Which raids could be started nobody works out yet (M22, `OfferRoom.work`), and it is asked for as soon as their icons show.
-    graphics.raid_icons = false
     if word_at(bench, 12).contains("night") { graphics.day_night = true }
     let options = map.layers.run.MapOptions { mode, graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..every_option() }
     options.report = true
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
-    // Battles, straits, raids and the daily lists of air losses are told by all hours before: going through a long campaign for them takes minutes. Of battles
-    // the run of the hour is enough.
-    let has_past = word_at(bench, 12).contains("past")
+    // Battles, straits, raids and the daily lists of air losses are told by all hours before. `quick` leaves them out. Of battles the run of the hour is enough.
+    let has_past = !word_at(bench, 12).contains("quick")
     while memory.next() is .Some(step) {
         if step == .Past && !has_past { break }
         let news = memory.read(on, step)
@@ -282,6 +279,21 @@ priv fn still_drawn(of: Still, turn: map.view.ViewTurn, parts: map.world.Parts, 
             view_.lost()
             fail fault.clone()
         }
+    }
+}
+
+/// `modes .. RECORDING HOUR`: works out every layer of the hour in each map mode, with the report and near the ground, and says what each refuses. A layer that asks
+/// for a column which it does not name is refused only when it is built, and no check sees it.
+fn every_mode(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
+    for at in 0..17u64 {
+        let stock: map.modes.Stock = std.arena.Ordinal.of(at)
+        let options = map.layers.run.MapOptions { mode: .Stock(stock), report: true, sound: true, ..of.options.clone() }
+        let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+        let own = map.view.OwnReads.of(options, marked, 1)
+        turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }, ground: everywhere_in(of.bench.basis), world: of.world, own: .Some(own) }, mut slot)?
+        let lines: Vec<str> = []
+        for refusal in slot.layers.refusals() { lines.push(refusal.1.clone()) }
+        out.lines("mode ${stock.token()}", lines)
     }
 }
 

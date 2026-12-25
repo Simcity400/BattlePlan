@@ -364,8 +364,8 @@ priv fn Arrows.sign(mut out: Arrows, read: Result<ReadSign, str>, card: wgpu.Car
 pub fn Arrows.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
     let shown = given.basis.layers().presentation()
     let document = content.parser.parse(shown.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
-    let file = shown_arrow_files(given.basis.layers())?[0].clone()
-    [map.world.ProgramAsk { file, techniques: techniques_in(document) }]
+    let files = shown_arrow_files(given.basis.layers())?
+    [map.world.ProgramAsk { file: files[0].clone(), techniques: techniques_in(document) }, map.world.ProgramAsk { file: files[1].clone(), techniques: [map.view.ribbons.text_technique_in(document)] }]
 }
 
 /// Every technique that something is drawn with. An arrow that shows through others has a second one, if the file declares it.

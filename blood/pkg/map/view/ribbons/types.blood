@@ -67,14 +67,20 @@ pub struct ArrowTypes {
     pub text_technique: str
 }
 
+/// What the words along the arrows are painted with.
+pub fn text_technique_in(document: content.parser.Document) -> str {
+    let out = ""
+    for block in document.get_all(b"arrowText") {
+        let .Some(entries) = block.items() else { continue }
+        for entry in entries { if entry.has_key(b"technique") && entry.value.scalar_str() is .Some(text) { out = text } }
+    }
+    out
+}
+
 /// Refuses a file without any arrow.
 pub fn ArrowTypes.parse(bytes: [u8]) -> ArrowTypes fails { content.Failure } {
     let document = content.parser.parse(bytes)?
-    let out = ArrowTypes { rows: [], leader_colors: [], text_font: font_in(document), text_technique: "" }
-    for block in document.get_all(b"arrowText") {
-        let .Some(entries) = block.items() else { continue }
-        for entry in entries { if entry.has_key(b"technique") && entry.value.scalar_str() is .Some(text) { out.text_technique = text } }
-    }
+    let out = ArrowTypes { rows: [], leader_colors: [], text_font: font_in(document), text_technique: text_technique_in(document) }
     for block in document.get_all(b"colors") {
         let .Some(entries) = block.items() else { continue }
         for entry in entries {
