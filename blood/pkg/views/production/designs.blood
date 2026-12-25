@@ -1,0 +1,159 @@
+/// Equipment Designs and Ship Designs: what a country can build, by category, with those that are out of date folded away below each.
+namespace views.production
+
+const DESIGNS_CHOOSE: str = "Choose a country to see its designs."
+/// The option that also lists what the game does not let anybody change.
+const SHOW_ALL: str = "all"
+priv const NO_DESIGN_READING: str = "The recording holds no reading for this design at this hour."
+priv const IS_HEADING: str = "A production category heading"
+priv const NOT_CUSTOMISABLE: str = "Whether the game lets this country customise its designs is not recorded at this hour"
+
+/// Asks the designs of the country, as question 0.
+fn ask_designs(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { let _ = asks.rows_of_country(.EquipmentDesigns, options, on) }
+
+/// A design in the list, by its place among the rows. `can_edit`: the game lets people change it.
+@derive(Copy)
+priv struct ListedDesign { place: u64, is_current: bool, can_edit: bool }
+/// A heading with its designs. `order`, `token`: a category, or a type of one whose types have nothing in common.
+priv struct DesignGroup { order: u64, token: str, is_type: bool, designs: Vec<ListedDesign> }
+fn design_list(options: views.shared.Options, on: views.shared.Ground, ships_only: bool, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = listed_rows(options, on, 0, work)?
+    let columns = work.columns(0)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let every = options.toggle(SHOW_ALL)
+    let (groups, unknown) = design_groups(answer, names, rows, ships_only, every)
+
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.media = .Some(.Standard)
+    table.spec.noun = .Some(("Design", "Designs"))
+    table.spec.order = .Product
+    let who = table.names("item", "Design")
+    table.pin(who)
+    let company = table.marks("mio", columns.column("mio").label)
+    table.columns[company.at].short = .Some("MIO")
+    if ships_only { table.columns[company.at].visibility = .Expanded }
+    let cost = table.figures("cost", columns.column("cost").label, .Amount)
+    table.columns[cost.at].unit = .Some("IC")
+    table.columns[cost.at].priority = 1
+    let reliability = table.figures("reliability", columns.column("reliability").label, .Number(value.format.NumberFormat { decimals: 1, percent: .Fraction }))
+    table.columns[reliability.at].priority = 2
+    let speed = table.figures("speed", columns.column("speed").label, .Decimal1)
+    table.columns[speed.at].priority = 3
+    table.columns[speed.at].unit = .Some(if ships_only { "kn" } else { "km/h" })
+    if ships_only { table.columns[speed.at].visibility = .Expanded }
+    for column in [cost, reliability, speed] { table.fill(column, missing_figure(NO_DESIGN_READING)) }
+    if unknown is .Some(why) { table.warn(why) }
+    table.spec.end_note = .Some(design_note(groups, names, every))
+    if groups.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: if every { "No Designs" } else { "No Customisable Designs" } }) }
+
+    let heading: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of(IS_HEADING))
+    for group in groups {
+        let first = group.designs[0].place
+        let key: str = "category:${group.token}"
+        let label = if group.is_type { pictured(names, type_column(names, first), facts.production.DESIGN_ART, first, NO_DESIGN_READING) } else { pictured(names, facts.production.DESIGN_CATEGORY, facts.production.DESIGN_CATEGORY_ART, first, NO_DESIGN_READING) }
+        label.note = (try value.Text.of("${[design for design in group.designs if design.is_current].len()} Current")).ok()
+        let head = widget.table.Line.new(key)
+        head.put(who, label)
+        head.blank(company)
+        for column in [cost, reliability, speed] { head.amount(column, heading) }
+        head.info.is_branch = true
+        head.info.is_open = true
+        table.push(move head)
+        let folded: str = "$key/obsolete"
+        for is_current in [true, false] {
+            let own: Vec<ListedDesign> = [design for design in group.designs if design.is_current == is_current]
+            if own.is_empty() { continue }
+            if !is_current {
+                let old = widget.table.Line.new(folded)
+                let out_of_date = widget.table.Who.named(facts.production.OBSOLETE)
+                out_of_date.note = (try value.Text.of("${own.len()}")).ok()
+                old.put(who, out_of_date)
+                old.blank(company)
+                for column in [cost, reliability, speed] { old.amount(column, heading) }
+                old.info.is_branch = true
+                old.info.parent = .Some(key.clone())
+                table.push(move old)
+            }
+            for design in own {
+                let (place, row) = (design.place, rows[design.place].to_u64())
+                let line = widget.table.Line.new(keys[place])
+                let kind = views.shared.text_at(names, facts.production.DESIGN_EQUIPMENT, place, NO_DESIGN_READING)
+                let called = pictured(names, facts.production.DESIGN_NAME, facts.production.DESIGN_ART, place, NO_DESIGN_READING)
+                let is_named_so = text_of_name(called.name) == text_of_name(kind)
+                if !is_named_so { called.sub = .Some(kind.clone()) }
+                line.put(who, called)
+                if names.arts[facts.production.DESIGN_COMPANY_ART][place] is .Some(art) { line.put(company, widget.table.Mark.Art(art.clone())) } else { line.blank(company) }
+                line.amount(cost, views.shared.figure_at(answer, facts.production.DESIGN_COST, row, NO_DESIGN_READING))
+                line.amount(reliability, as_listed(views.shared.figure_at(answer, facts.production.RELIABILITY, row, NO_DESIGN_READING)))
+                line.amount(speed, as_listed(views.shared.figure_at(answer, facts.production.TOP_SPEED, row, NO_DESIGN_READING)))
+                let equipment: Option<str> = if is_named_so && text_of_name(kind) is .Some(_) { .None } else { .Some(columns.column("equipment").label.clone()) }
+                line.info.tips = design_tips(names, place, kind, equipment, columns.column("state").label)
+                line.info.parent = .Some(if is_current { key.clone() } else { folded.clone() })
+                line.info.is_muted = !is_current
+                line.info.collect = .Some(widget.table.Collect { into: COMPARISON_KIND.clone(), option: COMPARED_DESIGNS.clone() })
+                if design.can_edit { if design_subject(keys[place]) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject }) } }
+                table.push(move line)
+            }
+        }
+    }
+    views.shared.built(move table)?
+}
+/// The designs by heading, in the game's order, and why some of them may be missing.
+priv fn design_groups(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], ships_only: bool, every: bool) -> (Vec<DesignGroup>, Option<str>) {
+    let groups: Vec<DesignGroup> = []
+    let unknown: Option<str> = .None
+    for place in 0..rows.len() {
+        let token: str = text_of_name(views.shared.text_at(names, facts.production.DESIGN_CATEGORY_KEY, place, NO_DESIGN_READING)) ?? ""
+        let category = facts.shared.Category.of_token(token)
+        let is_ship = if category is .Some(own) { own.is_naval() } else { false }
+        if ships_only && !is_ship { continue }
+        let customisable = views.shared.figure_at(answer, facts.production.CUSTOMISABLE, rows[place].to_u64(), NO_DESIGN_READING)
+        let can_edit = customisable is .Known(_) && !customisable.is_zero()
+        if !can_edit && !every {
+            // One that the game does not let people change is left out without a word.
+            if !customisable.is_zero() && unknown is .None { unknown = .Some(if customisable.reason() is .Some(why) { why.text().to_owned() } else { NOT_CUSTOMISABLE.clone() }) }
+            continue
+        }
+        let is_type = if category is .Some(own) { own.lumps_types() } else { false }
+        let order: u64 = if category is .Some(own) { place_in_order(own) } else { facts.production.MODEL_CATEGORIES.len() }
+        let kind: str = text_of_name(views.shared.text_at(names, type_column(names, place), place, NO_DESIGN_READING)) ?? ""
+        let heading: str = if is_type { "$token:$kind" } else { token }
+        let is_current = text_of_name(views.shared.text_at(names, facts.production.DESIGN_STATE, place, NO_DESIGN_READING)) == .Some(facts.production.CURRENT.clone())
+        let at = groups.find_index({ group => group.order == order && group.token == heading }) ?? groups.len()
+        if at == groups.len() { groups.push(DesignGroup { order, token: heading, is_type, designs: [] }) }
+        groups[at].designs.push(ListedDesign { place, is_current, can_edit })
+    }
+    groups.sort_by_key { group => (group.order, group.token.clone()) }
+    (groups, unknown)
+}
+/// The text with the type of a design: its family, or the equipment itself where that has no name.
+priv fn type_column(names: facts.kit.Names, place: u64) -> u64 { if text_of_name(views.shared.text_at(names, facts.production.DESIGN_FAMILY, place, NO_DESIGN_READING)) is .Some(_) { facts.production.DESIGN_FAMILY } else { facts.production.DESIGN_EQUIPMENT } }
+/// "24 Current \u{b7} 6 Obsolete \u{b7} 3 By MIOs"
+priv fn design_note(groups: [DesignGroup], names: facts.kit.Names, every: bool) -> str {
+    let (current, obsolete, editable, by_company): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for group in groups {
+        for design in group.designs {
+            if design.is_current { current += 1 } else { obsolete += 1 }
+            if every && design.can_edit { editable += 1 }
+            if text_of_name(views.shared.text_at(names, facts.production.DESIGN_COMPANY, design.place, NO_DESIGN_READING)) is .Some(_) { by_company += 1 }
+        }
+    }
+    let counts: Vec<(u64, str)> = [(current, "Current"), (obsolete, "Obsolete"), (editable, "Customisable"), (by_company, "By MIOs")]
+    let parts: Vec<str> = ["${count.0} ${count.1}" for count in counts if count.0 > 0]
+    std.text.join(parts, " \u{b7} ")
+}
+/// What the hover card adds: the equipment, unless the design is called like it, the state, and who built it. `equipment`: the label of the
+/// first of these.
+priv fn design_tips(names: facts.kit.Names, place: u64, kind: value.Value<value.Text>, equipment: Option<str>, state: str) -> Vec<widget.table.TipLine> {
+    let tips: Vec<widget.table.TipLine> = []
+    if equipment is .Some(label) { tips.push(widget.table.TipLine { restates: .Some(.Sub), ..widget.table.TipLine.words(label, kind) }) }
+    tips.push(widget.table.TipLine.words(state, views.shared.text_at(names, facts.production.DESIGN_STATE, place, NO_DESIGN_READING)))
+    let company = views.shared.text_at(names, facts.production.DESIGN_COMPANY, place, NO_DESIGN_READING)
+    if !(company is .Absent { gap: .NotApplicable, .. }) { tips.push(widget.table.TipLine.words("MIO", company)) }
+    tips[0].divider = true
+    tips
+}
+/// The game does not list a stat that is zero.
+fn as_listed(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure.is_zero() { value.not_applicable(value.Reason.of(facts.production.UNLISTED)) } else { figure.clone() } }

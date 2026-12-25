@@ -53,6 +53,7 @@ impl facts.sweep.Lasting for ShipsLost {
         facts.sweep.in_hours(sunk, first, std.i32.MAX) && facts.sweep.in_hours(convoys, first, through) && facts.sweep.in_hours(counts, first, through) && facts.sweep.in_hours(parts, first, through)
             && found.counts.all({ one => one.why.to_u64() <= found.texts.len() }) && found.countries.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() <= found.texts.len() })
     }
+    fn memory(found: ShipsLost) -> u64 { facts.sweep.list_bytes(found.sunk) + facts.sweep.list_bytes(found.costs) + facts.sweep.list_bytes(found.makers) + facts.sweep.list_bytes(found.convoys) + facts.sweep.list_bytes(found.counts) + facts.sweep.list_bytes(found.parts) + facts.sweep.list_bytes(found.countries) + facts.sweep.texts_bytes(found.texts) }
 }
 
 const SUNK_HOUR: facts.kit.Field = facts.kit.SHIP_LOSSES.field("sink_hour")

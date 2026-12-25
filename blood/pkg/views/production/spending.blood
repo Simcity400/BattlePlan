@@ -1,0 +1,368 @@
+/// Military Factory IC and Dockyard Spending: what the factories of a country spent, gathered by category, by type, by what it was spent on and
+/// by design. A conversion or a refit is opened into which design became which.
+namespace views.production
+
+const FACTORY_TITLE: str = "Military Factory IC"
+const DOCKYARD_TITLE: str = "Dockyard Spending"
+const FACTORY_CHOOSE: str = "Choose a country to see its military factory IC."
+const DOCKYARD_CHOOSE: str = "Choose a country to see its dockyard spending."
+const NO_DOCKYARD_SPENDING: str = "No Dockyard Spending"
+/// The options: which branch, and whether conversions or refits are counted.
+const BRANCH: str = "scope"
+const BOTH_BRANCHES: str = "all"
+const AIR_BRANCH: str = "air"
+const LAND_BRANCH: str = "land"
+const COUNTED: str = "refits"
+const NOTHING_CONVERTS: str = "Nothing Here Can Be Converted"
+const NOTHING_REFITS: str = "Nothing Here Can Be Refit"
+const NOT_ADDED: str = "The parts could not be added."
+fn no_factory_ic(branch: str) -> str { match branch { "air" => "No Air Military Factory IC", "land" => "No Land Military Factory IC", _ => "No Military Factory IC" } }
+
+/// What something was spent on, in the order in which it stands below its type.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum SpentOn { New, Converted, Refit, Other, Unrecorded, Repair }
+priv const SPENT_KEYS: [str; 6] = ["new", "conversions", "refits", "other", "unrecorded", "repairs"]
+fn SpentOn.key(on: SpentOn) -> str { SPENT_KEYS[std.arena.Ordinal.index(on)].clone() }
+/// The last but one has no name: nobody recorded what it was.
+fn SpentOn.name(on: SpentOn, is_naval: bool) -> str { match on { .New => if is_naval { "New Ships" } else { "New Production" }, .Converted => "Conversions", .Refit => "Refits", .Other => "Other Purposes", .Unrecorded => value.missing.BLANK.clone(), .Repair => "Repairs" } }
+priv fn SpentOn.paint(on: SpentOn) -> Option<widget.core.Paint> { match on { .New => .Some(.Series(0)), .Converted | .Refit => .Some(.Series(1)), .Repair => .Some(.Series(2)), .Other | .Unrecorded => .None } }
+/// By the word that the table of spending has for it.
+fn spent_on(purpose: str, is_naval: bool) -> Option<SpentOn> {
+    match purpose {
+        "new" => .Some(.New)
+        "converted" => if is_naval { .None } else { .Some(.Converted) }
+        "refit" => if is_naval { .Some(.Refit) } else { .None }
+        "other-purpose" => .Some(if is_naval { .Other } else { .Converted })
+        "purpose-unrecorded" => .Some(.Unrecorded)
+        _ => .None
+    }
+}
+
+/// The parts of one or two tables on their way into categories. `opens`: the keys of the types in which something can be converted or
+/// refitted, for the option that counts it.
+struct Gathering { is_naval: bool, held: Vec<CategoryHeld> = [], opens: Vec<str> = [] }
+priv struct CategoryHeld { of: InCategory, types: Vec<TypeHeld> }
+/// `reworks`: whether it can be made into something else, where that is known. `spent`: its designs by `SpentOn`.
+priv struct TypeHeld { part: widget.breakdown.Part, reworks: Option<bool>, spent: Vec<Vec<views.shared.TreePart>> }
+fn Gathering.put(mut all: Gathering, category: Option<InCategory>, kind: widget.breakdown.Part, reworks: Option<bool>, on: SpentOn, move design: views.shared.TreePart) {
+    let of = category.clone() ?? InCategory.unknown()
+    let at = all.held.find_index({ own => own.of.order == of.order && own.of.key == of.key }) ?? all.held.len()
+    if at == all.held.len() { all.held.push(CategoryHeld { of, types: [] }) }
+    let next = all.held[at].types.find_index({ own => own.part.key == kind.key }) ?? all.held[at].types.len()
+    if next == all.held[at].types.len() { all.held[at].types.push(TypeHeld { part: kind.clone(), reworks, spent: [[] for _ in 0..SPENT_KEYS.len()] }) }
+    let group = std.arena.Ordinal.index(on)
+    let count = all.held[at].types[next].spent[group].len()
+    let place = all.held[at].types[next].spent[group].find_index({ own => own.part.key == design.part.key }) ?? count
+    if place == count { all.held[at].types[next].spent[group].push(move design); return }
+    let both: Vec<value.Value<value.number.Fixed>> = [all.held[at].types[next].spent[group][place].part.figure.clone(), design.part.figure.clone()]
+    all.held[at].types[next].spent[group][place].part.figure = views.shared.sum_or(both, NOT_ADDED)
+}
+/// Takes in a table of spending by purpose. `gated`: what the option of the view counts, and `counts` whether it does.
+fn Gathering.take(mut all: Gathering, tree: views.shared.PartTree, marks: RowMarks, gated: SpentOn, counts: bool) {
+    for purpose in tree.parts {
+        let .Some(on) = spent_on(purpose.part.key.text, all.is_naval) else { continue }
+        for kind in purpose.children {
+            let path = "${purpose.part.key.text}/${kind.part.key.text}"
+            let reworks = marks.reworks.get_cloned(path)
+            for design in designs_in(kind) {
+                let category = marks.category(path, design.part.key.text)
+                if reworks != .Some(false) || (on == gated && is_something(design.part.figure)) { all.open(category, kind.part.key.text) }
+                if counts || on != gated { all.put(category, kind.part, reworks, on, design.clone()) }
+            }
+        }
+    }
+}
+/// The designs of a type, or one that stands for all of it where the recording does not split it.
+priv fn designs_in(kind: views.shared.TreePart) -> Vec<views.shared.TreePart> {
+    if !kind.children.is_empty() { return kind.children.clone() }
+    [views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of("~${kind.part.key.text}"), ..kind.part.clone() } }]
+}
+priv fn Gathering.open(mut all: Gathering, category: Option<InCategory>, kind: str) {
+    let key: str = if category is .Some(own) { if own.lumps_types() { kind.clone() } else { widget.breakdown.child_key(own.key, kind).text } } else { widget.breakdown.child_key(UNKNOWN_CATEGORY, kind).text }
+    if !all.opens.contains(key) { all.opens.push(key) }
+}
+/// The categories in the game's order. Types of one whose types have nothing in common stand beside the categories, with a picture of one of
+/// their designs.
+fn Gathering.parts(all: Gathering) -> Vec<views.shared.TreePart> {
+    let order: Vec<u64> = [at for at in 0..all.held.len()]
+    order.sort_by_key { at => (all.held[at].of.order, all.held[at].of.key.clone()) }
+    let out: Vec<views.shared.TreePart> = []
+    for at in order {
+        let own: view CategoryHeld = all.held[at]
+        let types: Vec<views.shared.TreePart> = [kind.whole(all.is_naval) for kind in own.types]
+        if own.of.lumps_types() {
+            for kind in mut types {
+                if kind.part.art is .Some(_) { continue }
+                let art = first_art(kind)
+                kind.part.art = art
+            }
+            for kind in types { out.push(kind.clone()) }
+            continue
+        }
+        let name = text_of_name(own.of.name) ?? NO_CATEGORY.clone()
+        let figure = summed(types)
+        out.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(own.of.key), name: own.of.name.clone(), figure, art: own.of.art.clone(), title: .Some("$name Spending") }, children: types })
+    }
+    out
+}
+priv fn first_art(kind: views.shared.TreePart) -> Option<value.Art> {
+    for group in kind.children { for design in group.children { if design.part.art is .Some(art) { return .Some(art.clone()) } } }
+    .None
+}
+/// A type with what it was spent on. What it cannot be made into is left out, unless something was spent on it all the same.
+priv fn TypeHeld.whole(kind: TypeHeld, is_naval: bool) -> views.shared.TreePart {
+    let name = text_of_name(kind.part.name) ?? kind.part.key.text.clone()
+    let groups: Vec<views.shared.TreePart> = []
+    for at in 0..kind.spent.len() {
+        let on: SpentOn = std.arena.Ordinal.of(at)
+        let designs: view Vec<views.shared.TreePart> = kind.spent[at]
+        if designs.is_empty() { continue }
+        if (on == .Refit || on == .Converted) && kind.reworks == .Some(false) && !designs.any({ design => is_something(design.part.figure) }) { continue }
+        let called = on.name(is_naval)
+        groups.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(on.key()), name: words(called), figure: summed(designs), paint: on.paint(), title: .Some("$name $called") }, children: designs.clone() })
+    }
+    let figure = summed(groups)
+    views.shared.TreePart { part: widget.breakdown.Part { key: kind.part.key.clone(), name: kind.part.name.clone(), figure, art: kind.part.art.clone(), title: .Some("$name Spending") }, children: groups }
+}
+/// The sum of parts.
+fn summed(parts: [views.shared.TreePart]) -> value.Value<value.number.Fixed> {
+    let figures: Vec<value.Value<value.number.Fixed>> = [own.part.figure.clone() for own in parts]
+    views.shared.sum_or(figures, NOT_ADDED)
+}
+/// The whole is what its parts come to. Where the recording could not tell it, what was found of it is a lower bound.
+fn whole_of(parts: [views.shared.TreePart], source: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let recorded = summed(parts)
+    let .Absent { gap, reason } = source else { return recorded }
+    if gap != .NotRecorded { return source.clone() }
+    match recorded {
+        .Known(x) => if x.is_zero() { source.clone() } else { bounded(x, reason, .AtLeast) }
+        .Part { .. } => recorded.clone()
+        _ => source.clone()
+    }
+}
+/// The breakdown of production: "No Military Factory IC" where there was none, "No Military Factory IC Recorded" where nobody knows.
+fn production_tree(format: value.format.Format, whole: value.Value<value.number.Fixed>, move parts: Vec<views.shared.TreePart>, nothing: str) -> views.shared.PartTree {
+    let empty: Option<str> = if !parts.is_empty() { .None } else if whole.is_zero() { .Some(nothing.clone()) } else { .Some("$nothing Recorded") }
+    views.shared.PartTree { format: format.clone(), whole: whole.clone(), parts, empty }
+}
+priv fn Gathering.hold(all: Gathering, why: str) -> widget.core.OptionHold {
+    let open = all.opens.clone()
+    open.sort()
+    widget.core.OptionHold { option: COUNTED.clone(), why: why.clone(), open: [value.RowKey.of(key) for key in open] }
+}
+
+/// A production line of the country, with the design and the type that it makes, as a row of the list beside them.
+struct RunningLine { design: str, kind: str, row: widget.breakdown.DetailRow }
+const LINES_NOW: str = "Lines Running Now"
+priv const NO_LINE_FIGURE: str = "This line's figure was not recorded."
+fn running_lines(on: views.shared.Ground, owner: Option<u32>, ask_at: u64, mut work: views.shared.Work) -> Vec<RunningLine> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(slot) = owner else { return [] }
+    if refusal_of(work, ask_at) is .Some(_) { return [] }
+    let columns = work.columns(ask_at)
+    let rows: Vec<u32> = rows_of_slot(work.answer(ask_at)?, slot)
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    let keys = views.shared.Work.keys(on, mut work, ask_at, rows)?
+    let answer = work.answer(ask_at)?
+    let (name, kind) = (columns.text("name"), columns.text("equipment"))
+    let (active, requested, efficiency, output) = (columns.figure("active"), columns.figure("requested"), columns.figure("efficiency"), columns.figure("output"))
+    let lines: Vec<RunningLine> = []
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let .Some(said) = names.texts[name][place] else { continue }
+        let .Some(design) = text_of_name(said) else { continue }
+        let made = if names.texts[kind][place] is .Some(own) { text_of_name(own) ?? "" } else { "" }
+        let cells: Vec<widget.breakdown.DetailCell> = [
+            .Words(said.clone()), .Of(views.shared.figure_at(answer, active, row, NO_LINE_FIGURE), views.shared.figure_at(answer, requested, row, NO_LINE_FIGURE))
+            .Efficiency(of_percent(views.shared.figure_at(answer, efficiency, row, NO_LINE_FIGURE))), .Figure(views.shared.figure_at(answer, output, row, NO_LINE_FIGURE))
+        ]
+        lines.push(RunningLine { design, kind: made, row: widget.breakdown.DetailRow { key: value.RowKey.of(keys[place]), cells } })
+    }
+    lines
+}
+/// The rows of production lines, whose keys have the slot in all of the upper half.
+priv fn rows_of_slot(answer: facts.kit.Answer, slot: u32) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].high.to_u32() == slot] }
+/// Percent as a share of 1.
+priv fn of_percent(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let .Some(x) = figure.figure() else { return figure.clone() }
+    if (try value.number.Fixed.from_wide(x.units(), x.scale().saturating_add(2))) is .Ok(share) { .Known(share) } else { figure.clone() }
+}
+/// The lines that make these designs of a type. A line names no design, only what it is called, so designs of one name have none.
+priv fn lines_detail(lines: [RunningLine], kind: str, designs: [str], is_naval: bool) -> Option<widget.breakdown.Detail> {
+    let rows: Vec<widget.breakdown.DetailRow> = [line.row.clone() for line in lines if line.kind == kind && [design for design in designs if design == line.design].len() == 1]
+    if rows.is_empty() { return .None }
+    let factories: str = if is_naval { "Dockyards" } else { "Factories" }
+    let columns: Vec<widget.breakdown.DetailColumn> = [widget.breakdown.DetailColumn { head: head.clone() } for head in [LINES_NOW, factories, "Efficiency", "Per Week"]]
+    .Some(.Table(widget.breakdown.DetailTable { title: LINES_NOW.clone(), columns, rows }))
+}
+
+/// Which design became which, by the type that it became. `is_read`: the recording tells it.
+struct Moves { is_read: bool, by_type: Map<str, Vec<views.shared.TreePart>> }
+fn Moves.unread() -> Moves { Moves { is_read: false, by_type: Map.new() } }
+/// Within a range nothing is told: the tables only have what was converted since the start.
+fn Moves.not_split() -> Moves { Moves { is_read: true, by_type: Map.new() } }
+/// Adds a line by its key, `GER#1/t5031/v77/l12/v76`: the type is its first part, the rest the key of the part.
+fn Moves.add(mut moves: Moves, key: str, from: value.Value<value.Text>, to: value.Value<value.Text>, spent: value.Value<value.number.Fixed>, count: Option<value.Value<value.number.Fixed>>) {
+    let first = std.bytes.find_byte(key, 0, key.len(), '/')
+    if first == key.len() { return }
+    let second = std.bytes.find_byte(key, first + 1, key.len(), '/')
+    if second == key.len() { return }
+    let kind: str = "${key[first + 1..second]}"
+    let part = widget.breakdown.Part { key: value.RowKey.of(key[second + 1..]), name: arrow(from, to), figure: spent.clone(), count: count.clone() }
+    let held = moves.by_type.remove(kind) ?? []
+    held.push(views.shared.TreePart { part })
+    moves.by_type.insert(kind, held)
+}
+/// "Panzer I \u{2192} Panzer II", or the one that is known.
+fn arrow(from: value.Value<value.Text>, to: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Some(source) = from.measured() else { return to.clone() }
+    let .Some(target) = to.measured() else { return from.clone() }
+    if (try value.Text.of("${source.text()} \u{2192} ${target.text()}")) is .Ok(both) { .Known(both) } else { to.clone() }
+}
+priv const NO_SOURCE_DESIGN: str = "No source design for this conversion"
+priv const NO_TARGET_DESIGN: str = "The design converted to was not named."
+priv const NO_CONVERSION_IC: str = "The IC this conversion spent was not recorded."
+priv fn conversion_moves(on: views.shared.Ground, owner: Option<u32>, ask_at: u64, mut work: views.shared.Work) -> Moves needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if refusal_of(work, ask_at) is .Some(_) { return Moves.unread() }
+    let moves = Moves.not_split()
+    let .Some(slot) = owner else { return moves }
+    let rows: Vec<u32> = rows_of_owner(work.answer(ask_at)?, slot)
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    let keys = views.shared.Work.keys(on, mut work, ask_at, rows)?
+    let answer = work.answer(ask_at)?
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let count: Option<value.Value<value.number.Fixed>> = if answer.is_nothing(facts.production.CONVERTED_UNITS, row) { .None } else { .Some(answer.figure(facts.production.CONVERTED_UNITS, row)) }
+        moves.add(keys[place], views.shared.text_at(names, facts.production.CONVERTED_FROM, place, NO_SOURCE_DESIGN), views.shared.text_at(names, facts.production.CONVERTED_TO, place, NO_TARGET_DESIGN), views.shared.figure_at(answer, facts.production.CONVERTED_IC, row, NO_CONVERSION_IC), count)
+    }
+    moves
+}
+
+/// Puts the moves below conversions and refits, and beside everything that is built new the lines that build it.
+fn attach(mut parts: Vec<views.shared.TreePart>, is_naval: bool, lines: [RunningLine], moves: Moves) -> Vec<(str, widget.breakdown.Detail)> {
+    let details: Vec<(str, widget.breakdown.Detail)> = []
+    for part in mut parts {
+        let key = part.part.key.text.clone()
+        if is_category(key) { for kind in mut part.children { attach_type(mut kind, widget.breakdown.child_key(key, kind.part.key.text).text, is_naval, lines, moves, mut details) } } else { attach_type(mut part, key, is_naval, lines, moves, mut details) }
+    }
+    details
+}
+priv fn attach_type(mut kind: views.shared.TreePart, key: str, is_naval: bool, lines: [RunningLine], moves: Moves, mut details: Vec<(str, widget.breakdown.Detail)>) {
+    let designs: Vec<str> = []
+    for group in kind.children { for design in group.children { if text_of_name(design.part.name) is .Some(name) { designs.push(name) } } }
+    let running = lines_detail(lines, text_of_name(kind.part.name) ?? "", designs, is_naval)
+    let word = kind.part.key.text.clone()
+    for group in mut kind.children {
+        let own = group.part.key.text.clone()
+        let is_new = own == SpentOn.New.key()
+        let is_converted = own == SpentOn.Converted.key()
+        if (is_converted || own == SpentOn.Refit.key()) && moves.is_read {
+            if moves.by_type.get_view(word) is .Some(found) { group.children = found.to_owned() }
+            continue
+        }
+        if (is_new || is_converted) && running is .Some(detail) { details.push((widget.breakdown.child_key(key, own).text, detail.clone())) }
+    }
+}
+
+// Military factories.
+/// Its questions: 0 the spending of the branch, or that on land; 1 the lines; 2 the conversions; for both branches 3 that in the air. Behind them
+/// the same spendings where the range begins.
+fn ask_factory_spending(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let first = factory_spending_of(if options.choice(BRANCH) == AIR_BRANCH { .Air } else { .Land })
+    let is_both = options.choice(BRANCH) == BOTH_BRANCHES
+    let _ = asks.rows_of_country(first, options, on)
+    let _ = asks.rows_of_country(.ProductionLines, options, on)
+    let _ = asks.rows_of_country(.EquipmentConversions, options, on)
+    if is_both { let _ = asks.rows_of_country(factory_spending_of(.Air), options, on) }
+    if range_start(options) is .Some(hour) {
+        let _ = asks.rows_at(first, own_rows(options, on), hour)
+        if is_both { let _ = asks.rows_at(factory_spending_of(.Air), own_rows(options, on), hour) }
+    }
+}
+priv fn factory_spending_of(scope: facts.production.SpendingScope) -> facts.all.Dataset { .ProductionSpending { scope, refits: false } }
+fn factory_spending(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let branch: str = options.choice(BRANCH).to_owned()
+    let counts = options.toggle_or(COUNTED, true)
+    let is_both = branch == BOTH_BRANCHES
+    let look = views.shared.BreakdownLook {
+        title: FACTORY_TITLE.clone(), label: "Used", unit: .Some("IC"), scope: .Country { choose: FACTORY_CHOOSE.clone(), none: "The recording holds no military factory IC for" }
+        nothing: "No Military Factory IC", form, basis: "${options.country(views.shared.COUNTRY) ?? ""}:$branch:$counts", hierarchy: branch
+    }
+    let (start, air_start): (Option<u64>, Option<u64>) = if range_start(options) is .None { (.None, .None) } else if is_both { (.Some(4), .Some(5)) } else { (.Some(3), .None) }
+    let first = tree_since(on, options, look, 0, start, facts.production.SPENT_IC, mut work)?
+    let owner = owner_in(work.answer(0)?, first.whole_row)
+    let gathered = Gathering { is_naval: false }
+    let marks = marks_of(on, first.whole_row, 0, .Some(facts.production.REWORKS), mut work)?
+    gathered.take(first, marks, .Converted, counts)
+    let whole = first.whole.clone()
+    if is_both {
+        if refusal_of(work, 3) is .Some(why) { whole = missing_figure(why) } else {
+            let read = try tree_since(on, options, look, 3, air_start, facts.production.SPENT_IC, mut work)
+            let air: views.shared.PartTree = match move read { .Ok(own) => own, .Err(why) => views.shared.PartTree.unrecorded(first.format, blocked_words(why)?) }
+            let beside = marks_of(on, air.whole_row, 3, .Some(facts.production.REWORKS), mut work)?
+            gathered.take(air, beside, .Converted, counts)
+            if !whole.is_absent() { whole = air.whole.clone() }
+        }
+    }
+    let lines = running_lines(on, owner, 1, mut work)?
+    let moves = if has_start(work, start) { Moves.not_split() } else { conversion_moves(on, owner, 2, mut work)? }
+    let parts = gathered.parts()
+    let details = attach(mut parts, false, lines, moves)
+    let tree = production_tree(views.shared.chosen_decimals(options, views.shared.IC_DECIMALS), whole_of(parts, whole), move parts, no_factory_ic(branch))
+    tree.details = details
+    tree.holds = [gathered.hold(NOTHING_CONVERTS)]
+    views.shared.breakdown_of(on, options, look, move tree)?
+}
+/// Whether something is known of the hour in which the range begins.
+priv fn has_start(work: views.shared.Work, start: Option<u64>) -> bool { if start is .Some(at) { refusal_of(work, at) is .None } else { false } }
+
+// Dockyards.
+/// Its questions: 0 the spending by purpose, 1 the repairs, 2 the lines, 3 the refits. Behind them the first two where the range begins.
+fn ask_dockyard_spending(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let spending = facts.all.Dataset.ProductionSpending { scope: .DockyardPurposes, refits: false }
+    let _ = asks.rows_of_country(spending, options, on)
+    let _ = asks.rows_of_country(.DockyardRepairs, options, on)
+    let _ = asks.rows_of_country(.ProductionLines, options, on)
+    let _ = asks.rows_of_country(refit_history(), options, on)
+    if range_start(options) is .Some(hour) {
+        let _ = asks.rows_at(spending, own_rows(options, on), hour)
+        let _ = asks.rows_at(.DockyardRepairs, own_rows(options, on), hour)
+    }
+}
+fn dockyard_spending(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let counts = options.toggle_or(COUNTED, true)
+    let look = views.shared.BreakdownLook {
+        title: DOCKYARD_TITLE.clone(), label: "Used", unit: .Some("IC"), scope: .Country { choose: DOCKYARD_CHOOSE.clone(), none: "The recording holds no dockyard spending for" }
+        nothing: NO_DOCKYARD_SPENDING.clone(), form, basis: "${options.country(views.shared.COUNTRY) ?? ""}:$counts", hierarchy: "type"
+    }
+    let (start, repairs_start): (Option<u64>, Option<u64>) = if range_start(options) is .Some(_) { (.Some(4), .Some(5)) } else { (.None, .None) }
+    let built = tree_since(on, options, look, 0, start, facts.production.SPENT_IC, mut work)?
+    let owner = owner_in(work.answer(0)?, built.whole_row)
+    let gathered = Gathering { is_naval: true }
+    let marks = marks_of(on, built.whole_row, 0, .Some(facts.production.REWORKS), mut work)?
+    gathered.take(built, marks, .Refit, counts)
+    if refusal_of(work, 1) is .None {
+        // A country that repaired nothing has no rows, which is no reason to say so.
+        let read = try tree_since(on, options, look, 1, repairs_start, facts.production.REPAIRED_IC, mut work)
+        match move read {
+            .Ok(repairs) => { let beside = marks_of(on, repairs.whole_row, 1, .None, mut work)?; gathered.take_repairs(repairs, beside) }
+            .Err(why) => { let _ = blocked_words(why)? }
+        }
+    }
+    let lines = running_lines(on, owner, 2, mut work)?
+    let moves = if has_start(work, start) { Moves.not_split() } else { refit_moves(on, owner, 3, mut work)? }
+    let parts = gathered.parts()
+    let details = attach(mut parts, true, lines, moves)
+    let tree = production_tree(views.shared.chosen_decimals(options, views.shared.IC_DECIMALS), whole_of(parts, built.whole), move parts, NO_DOCKYARD_SPENDING)
+    tree.details = details
+    tree.holds = [gathered.hold(NOTHING_REFITS)]
+    views.shared.breakdown_of(on, options, look, move tree)?
+}
+/// Repairs stand by type and design and not by purpose.
+fn Gathering.take_repairs(mut all: Gathering, tree: views.shared.PartTree, marks: RowMarks) {
+    for kind in tree.parts {
+        let path = kind.part.key.text.clone()
+        for design in designs_in(kind) {
+            all.put(marks.category(path, design.part.key.text), kind.part, .None, .Repair, design.clone())
+        }
+    }
+}

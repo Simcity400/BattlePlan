@@ -101,6 +101,7 @@ impl facts.sweep.Lasting for ConversionsFound {
         facts.sweep.in_hours(begun, first, through) && facts.sweep.in_hours(kept, first, through) && facts.sweep.in_hours(lines, first, through)
             && found.kept.all({ one => one.run.why.to_u64() <= found.texts.len() && one.run.state <= FROM_UNREAD }) && are_dark_sound(found.dark, 1, first, through)
     }
+    fn memory(found: ConversionsFound) -> u64 { facts.sweep.list_bytes(found.begun) + facts.sweep.list_bytes(found.kept) + facts.sweep.list_bytes(found.lines) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 
 pub struct ConversionSweep {

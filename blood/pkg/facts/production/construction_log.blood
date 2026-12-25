@@ -84,6 +84,8 @@ pub struct ProjectLog {
     /// How many factories one line takes at most, by the game's files.
     most: Option<i32>
 }
+/// The bytes that it takes.
+pub fn ProjectLog.memory(log: ProjectLog) -> u64 { facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.amending) + facts.sweep.list_bytes(log.goes_on) + facts.sweep.list_bytes(log.start.all) }
 priv const NOT_THERE: u32 = std.u32.MAX
 /// The rows of a run, which begins as `start` says. Once for each run when the log is made ready; some 40,000 projects in a long campaign.
 pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProjects) -> ProjectLog needs { facts.kit.Content } {

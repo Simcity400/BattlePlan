@@ -24,6 +24,11 @@ impl facts.sweep.Lasting for TypeNamesFound {
         let hours: Vec<i32> = [name.hour for name in found.names]
         facts.sweep.in_hours(hours, first, through)
     }
+    fn memory(found: TypeNamesFound) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.names)
+        for name in found.names { bytes += name.word.cap() }
+        bytes
+    }
 }
 
 /// `is_behind`: an hour passed in which the tables could not be told, so everything is looked at in the next that can.

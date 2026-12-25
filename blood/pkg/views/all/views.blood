@@ -15,6 +15,7 @@ pub enum View {
     Research(views.research.ResearchView)
     Wars(views.wars.WarsView)
     World(views.world.WorldView)
+    Production(views.production.ProductionView)
     Shared(views.shared.SharedView)
 }
 
@@ -32,6 +33,7 @@ pub fn every_view() -> Vec<View> {
     for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
     for view in views.wars.WARS_VIEWS { all.push(.Wars(view)) }
     for view in views.world.WORLD_VIEWS { all.push(.World(view)) }
+    for view in views.production.PRODUCTION_VIEWS { all.push(.Production(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
@@ -49,6 +51,7 @@ pub fn View.sheet(view: View) -> views.shared.Sheet {
         .Research(own) => own.sheet()
         .Wars(own) => own.sheet()
         .World(own) => own.sheet()
+        .Production(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
@@ -66,6 +69,7 @@ pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Know
         .Research(own) => own.ask(options, on, mut asks)
         .Wars(own) => own.ask(options, on, mut asks)
         .World(own) => own.ask(options, on, mut asks)
+        .Production(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
@@ -83,6 +87,7 @@ pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Gro
         .Research(own) => own.make(options, on, mut work)?
         .Wars(own) => own.make(options, on, mut work)?
         .World(own) => own.make(options, on, mut work)?
+        .Production(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }
