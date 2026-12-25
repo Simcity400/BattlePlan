@@ -8,7 +8,7 @@ pub enum Stage {
     Pixel
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Sampler {
     pub name: str
     pub index: u32
@@ -24,7 +24,7 @@ pub struct Sampler {
     pub max_lod: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Program {
     pub effect: str
     pub identity: [u8; 32]
@@ -40,14 +40,14 @@ pub struct Program {
     pub header: Source
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Filter {
     Point
     Linear
     Anisotropic
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Declarations {
     pub samplers: Vec<Sampler>
     pub structures: Vec<Structure>
@@ -56,7 +56,7 @@ pub struct Declarations {
     pub entries: Vec<Entry>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Technique {
     pub name: str
     pub vertex: str
@@ -72,34 +72,47 @@ pub struct State<T> {
     pub name: str
     pub value: T
 }
+impl<T: content.kept.Keep> content.kept.Keep for State<T> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put(x.name, mut out)
+        content.kept.Keep.put(x.value, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> State<T> fails { std.Malformed } {
+        let name: str = content.kept.Keep.take(bytes, mut at)?
+        let value: T = content.kept.Keep.take(bytes, mut at)?
+        State { name, value }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<State<T>> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Source {
     pub path: str
     pub text: str
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Structure {
     pub name: str
     pub body: str
     pub members: Vec<Member>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ConstantBuffer {
     pub index: u32
     pub legacy_register: u32
     pub body: str
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Entry {
     pub name: str
     pub source: Source
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Member {
     pub ty: str
     pub name: str
@@ -135,7 +148,11 @@ priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path:
 priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 priv fn empty_program(move effect: str) -> Program { Program { effect, identity: [0; 32], dependencies: [], warnings: [], common: Declarations.new(), vertex: Declarations.new(), pixel: Declarations.new(), techniques: [], blends: [], depth_stencils: [], rasterizers: [], header: Source { path: "", text: "" } } }
 
-pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } { read_layers(layers, effect, false)? }
+/// From an earlier opening while its files are the same: the effect's own and those that it includes.
+pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
+    layers.kept("shader-${content.layers.file_word(effect)}", "1 ${game.text.quoted(lossy(effect))}", { stack => told(try read_layers(stack, effect, false)) }) catch { content.Failure { why, .. } => fail content.Refused { why } }
+}
+priv fn told(move read: Result<Program, content.Refused>) -> Result<Program, content.Failure> { match move read { .Ok(own) => .Ok(own), .Err(refused) => .Err(content.Failure.content(refused.why)) } }
 /// As a person sees it: only what a recording covers, and its warnings are noted.
 pub fn read_reported(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
     let program = read_layers(layers, effect, true)?
@@ -162,7 +179,7 @@ priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sour
         program.dependencies.push(path)
         return program
     }
-    let (root, includes) = parse(layers.words(), lossy(path), bytes)?
+    let (root, includes) = parse(layers.grammar(), lossy(path), bytes)?
     for include in includes { walk(layers, include, mut sources)? }
     sources.seen.for_each { own => if std.slice.find_index(sources.files, { file => file.0 == own }) is .None { program.warnings.push("shader include ${game.text.quoted(lossy(own))} not loaded") } }
     for (name, file) in sources.files { program.add(name, file) }
@@ -183,7 +200,7 @@ priv fn walk(layers: content.layers.Layers, name: [u8], mut sources: Sources) ne
     path.push_bytes(name)
     if !sources.seen.insert(path.clone()) { return }
     let .Some(bytes) = sources.bytes(layers, path) else { return }
-    let (file, includes) = parse(layers.words(), lossy(path), bytes)?
+    let (file, includes) = parse(layers.grammar(), lossy(path), bytes)?
     for include in includes { walk(layers, include, mut sources)? }
     sources.files.push((path, file))
 }

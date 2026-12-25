@@ -29,7 +29,7 @@ pub fn BorderPixels.nth(borders: BorderPixels, at: u64) -> (u32, u32, [[u16; 2]]
     (one, other, borders.points[(if at == 0 { 0u64 } else { borders.ends[at - 1].to_u64() })..borders.ends[at].to_u64()])
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ProvinceGeometry {
     pub width: u32
     /// By province: the mean of its pixels, or none for one that has no pixel.
@@ -319,46 +319,33 @@ priv fn centers_of(map: ProvinceMap, centroids: Vec<Option<[i32; 2]>>) -> Vec<Op
     centers
 }
 
-/// The geometry as lists of plain values, for a cache.
-@derive(bind.Pack)
-priv struct PackedGeometry {
-    width: u32
-    middles: Vec<Option<(i32, i32)>>
-    pixels: Vec<u32>
-    centers: Vec<Option<(i64, i64)>>
-    keys: Vec<(u32, u32)>
-    ends: Vec<u32>
-    /// Two bytes for a column and two for a row.
-    points: Vec<u8>
-}
-
-pub fn ProvinceGeometry.pack(geometry: ProvinceGeometry, mut out: buf<u8>) {
-    let points = std.bytes.Bytes.with_capacity(geometry.borders.points.len() * 4)
-    for point in geometry.borders.points { points.push_u32_le(point[0].to_u32() | point[1].to_u32() << 16) }
-    bind.Pack.pack(PackedGeometry {
-        width: geometry.width, pixels: geometry.pixels.clone(), keys: geometry.borders.keys.clone(), ends: geometry.borders.ends.clone(), points: std.bytes.Bytes.into_vec(move points)
-        middles: [if place is .Some(own) { .Some((own[0], own[1])) } else { Option<(i32, i32)>.None } for place in geometry.centroids]
-        centers: [if place is .Some(own) { .Some((own[0], own[1])) } else { Option<(i64, i64)>.None } for place in geometry.centers]
-    }, mut out)
-}
-
-pub fn ProvinceGeometry.unpack(bytes: [u8], mut reader: bind.Reader) -> ProvinceGeometry fails { std.Malformed } {
-    let packed: PackedGeometry = bind.Pack.unpack(bytes, mut reader)?
-    let count = packed.points.len() / 4
-    let last: u32 = 0
-    for end in packed.ends {
-        if end < last { fail std.Malformed { at: reader.at } }
-        last = end
+/// Four bytes for a pixel: there are some six hundred thousand of them.
+impl content.kept.Keep for BorderPixels {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put(x.keys, mut out)
+        content.kept.Keep.put(x.ends, mut out)
+        content.kept.put_number(x.points.len(), mut out)
+        for point in x.points { out.push_u32_le(point[0].to_u32() | point[1].to_u32() << 16) }
     }
-    if packed.points.len() % 4 != 0 || packed.keys.len() != packed.ends.len() || last.to_u64() != count { fail std.Malformed { at: reader.at } }
-    let points: Vec<[u16; 2]> = Vec.with_capacity(count)
-    for at in 0..count {
-        let both = std.bytes.load_u32_le(packed.points, at * 4)
-        points.push([(both & 0xffff).to_u16(), (both >> 16).to_u16()])
+    fn take(bytes: [u8], mut at: u64) -> BorderPixels fails { std.Malformed } {
+        let keys: Vec<(u32, u32)> = content.kept.Keep.take(bytes, mut at)?
+        let ends: Vec<u32> = content.kept.Keep.take(bytes, mut at)?
+        let count = content.kept.take_number(bytes, mut at)?
+        if at > bytes.len() || count > (bytes.len() - at) / 4 { fail std.Malformed { at } }
+        let last: u32 = 0
+        for end in ends {
+            if end < last { fail std.Malformed { at } }
+            last = end
+        }
+        if keys.len() != ends.len() || last.to_u64() != count { fail std.Malformed { at } }
+        let points: Vec<[u16; 2]> = Vec.with_capacity(count)
+        for place in 0..count {
+            let both = std.bytes.load_u32_le(bytes, at + place * 4)
+            points.push([(both & 0xffff).to_u16(), (both >> 16).to_u16()])
+        }
+        at += count * 4
+        BorderPixels { keys, ends, points }
     }
-    ProvinceGeometry {
-        width: packed.width, pixels: packed.pixels, borders: BorderPixels { keys: packed.keys, ends: packed.ends, points }
-        centroids: [if place is .Some(own) { .Some([own.0, own.1]) } else { Option<[i32; 2]>.None } for place in packed.middles]
-        centers: [if place is .Some(own) { .Some([own.0, own.1]) } else { Option<[i64; 2]>.None } for place in packed.centers]
-    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<BorderPixels> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
 }

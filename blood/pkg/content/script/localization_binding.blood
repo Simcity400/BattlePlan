@@ -1,24 +1,24 @@
 /// A text key with values bound to its placeholders.
 namespace content.script.localization_binding
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum FormattedLocalization {
     Key(Vec<u8>)
     Formatter { formatter: Vec<u8>, token: Vec<u8> }
     Token(Vec<u8>)
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct BoundArgument { pub name: Vec<u8>, pub value: BoundValue }
 /// The nodes of a tree; the first is its root.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct BoundLocalization { pub nodes: Vec<BoundNode> }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum BoundValue {
     Localization(FormattedLocalization)
     /// Its place in `nodes`.
     Node(u64)
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct BoundNode { pub key: FormattedLocalization, pub arguments: Vec<BoundArgument> }
 
 pub fn FormattedLocalization.parse(text: [u8]) -> FormattedLocalization {

@@ -194,8 +194,21 @@ priv fn record_one(own: publish.games.GameProcess, options: Options, output: str
             }
             if ended.leaving is .Some(leaving) && (try leaving.finish()) is .Err(refused) { std.sys.Stdio.eprintln("Collector warning: ${refused.why}") }
             if ended.result is .Ok(captured) { quitting.noted.with { mut own => own.recordings.append_cloned(captured.recordings) } }
+            add_findings(ended, folders)
             weigh(ended, output, quitting.control)
         }
+    }
+}
+/// Once all is saved and told, and nobody plays any more.
+priv fn add_findings(ended: recorder.session.Ended, folders: sys.process.Folders) needs { recorder.session.Helping } {
+    let .Ok(captured) = ended.result else { return }
+    if !captured.process_exited || captured.recordings.is_empty() { return }
+    match move (try recorder.session.Treating.start(captured.recordings, .Findings, folders)) {
+        .Ok(treating) => {
+            while treating.next() is .Some(done) { if done.line(.Findings) is .Some(line) { std.sys.Stdio.eprintln(line) } }
+            treating.end()
+        }
+        .Err(refused) => std.sys.Stdio.eprintln("The recordings are saved, and opening them works their findings out: ${refused.why}")
     }
 }
 priv fn after_failure(failure: recorder.session.Failed) -> OneGame { if failure.tries_again() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) } }

@@ -5,7 +5,7 @@ namespace content.layers
 pub fn script_files(layers: Layers, folder: str, filter: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let from = folder.len()
     let files: Vec<Vec<u8>> = []
-    for path in layers.listed(folder, "")? {
+    for path in layers.listed(folder, filter)? {
         if path.len() > from && std.bytes.find_byte(path, from, path.len(), '/') == path.len() && std.bytes.ends_with(path[from..], filter) { files.push(path.clone()) }
     }
     files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
@@ -18,9 +18,8 @@ pub fn is_database_file(path: [u8], folder: str) -> bool {
 }
 /// The `.txt` files of a folder, sorted by the path as it is written.
 pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { content.Failure } {
-    refuse_listing(layers, "", [])?
     let files: Vec<Vec<u8>> = []
-    for path in move seen_below(layers, folder) { if is_database_file(path, folder) { files.push(path) } }
+    for (path, _) in move layers.effective_below(folder, ".txt")? { if is_database_file(path, folder) { files.push(path) } }
     let from = folder.len()
     files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
     files

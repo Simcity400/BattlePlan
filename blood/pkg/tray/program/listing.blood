@@ -167,32 +167,43 @@ priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool)
     waiting.save(held.places.folders)?.by_tag
 }
 
+/// Which recordings the task gets next, and what is done to them.
+struct Treats { files: Vec<str> = [], treatment: recorder.session.Treatment = .Findings }
+/// Gives the task something to do. What it was given before and has not begun is in it, or comes with the next pass.
+fn Held.treat(held: Held, files: Vec<str>, treatment: recorder.session.Treatment) {
+    held.treats.with { mut treats => treats = Treats { files: files.clone(), treatment } }
+    held.stops_treating.store(false, .Release)
+    // The program may have been told to end a moment ago.
+    if held.exit.is_sealed() { held.stops_treating.store(true, .Release) }
+    held.treats_wanted.release(1)
+}
+
 /// How often it is looked whether the pass is to stop.
 priv const LOOK_FOR_STOP: i64 = 100
-/// The task that packs finished recordings tighter. A game that starts, or the end of the program, stops it within some hundredths of a second.
+/// The task that puts findings into recordings that have just been saved, and packs finished ones tighter. A game that starts, or the end of the program, stops it within some hundredths of a second.
 fn Held.treat_recordings(held: Held) needs { Outside } {
     loop {
         held.treats_wanted.acquire(1)
         if held.is_over.load(.Acquire) { return }
-        let files = held.treats.with { mut files => std.mem.replace(mut files, []) }
+        let wanted = held.treats.with { mut treats => std.mem.replace(mut treats, Treats {}) }
         if held.stops_treating.load(.Acquire) { continue }
-        if !files.is_empty() { match move (try recorder.session.Treating.start(files, held.places.folders)) {
+        if !wanted.files.is_empty() { match move (try recorder.session.Treating.start(wanted.files, wanted.treatment, held.places.folders)) {
             .Err(refused) => std.sys.Stdio.eprintln("Saved recordings are not packed tighter: ${refused.why}")
             .Ok(treating) => {
-                held.treat_with(treating)
+                held.treat_with(treating, wanted.treatment)
                 treating.end()
             }
         } }
         // One that a game has stopped is done after that game.
-        if !held.stops_treating.load(.Acquire) { held.has_packed.store(true, .Release) }
+        if wanted.treatment == .Whole && !held.stops_treating.load(.Acquire) { held.has_packed.store(true, .Release) }
     }
 }
-priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {
+priv fn Held.treat_with(held: Held, treating: recorder.session.Treating, treatment: recorder.session.Treatment) needs { Outside } {
     let is_done = std.sync.Atomic<bool>.new(false)
     scope {
         let watching = fork { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.stop_when_asked(treating, is_done) } }
         while treating.next() is .Some(done) {
-            if done.outcome.line(done.path) is .Some(line) { if done.outcome is .Failed(_) { std.sys.Stdio.eprintln(line) } else { let _ = try std.sys.Stdio.write_out("$line\n") } }
+            if done.line(treatment) is .Some(line) { if done.outcome is .Failed(_) { std.sys.Stdio.eprintln(line) } else { let _ = try std.sys.Stdio.write_out("$line\n") } }
             if done.outcome is .Treated(_) { held.tell(.Recordings) }
         }
         is_done.store(true, .Release)

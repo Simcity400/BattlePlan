@@ -1,0 +1,89 @@
+/// Writes `content.kept.Keep` for a struct from its fields, in declaration order, and for an enum from the number of its case and that case's fields.
+namespace content.kept
+
+@budget(max_steps: 20000000)
+pub fn derive_keep(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_keep(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_keep(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let b = std.meta.builder(s)
+    let put_number = std.meta.declared_use(s, "content.kept.put_number")?
+    let take_number = std.meta.declared_use(s, "content.kept.take_number")?
+    let put_each = std.meta.declared_use(s, "content.kept.put_each")?
+    let take_each = std.meta.declared_use(s, "content.kept.take_each")?
+    let malformed = std.meta.declared_use(s, "std.Malformed")?
+    let cases = s.variants()
+    let (put, take) = if cases.is_empty() {
+        let fields = s.fields()
+        let taken = taken_fields(mut b, s, fields, .None)
+        (put_fields(mut b, s, std.meta.struct_ops(0, fields), .None), taken)
+    } else {
+        let arms: Vec<std.meta.MatchArm> = []
+        let first = std.meta.param(mut b, 1)
+        let read = quote { fail $malformed { at: $first } }
+        for back in 0..cases.len() {
+            let number = cases.len() - 1 - back
+            let own = cases[number]
+            let pattern = std.meta.variant_bind_pat(mut b, s.target, own.name, "f_", own.fields)
+            let out = std.meta.param(mut b, 1)
+            let named = quote { $put_number($number, mut $out) }
+            let body = put_fields(mut b, s, std.meta.local_ops("f_", own.fields), .Some(named))
+            arms.push(std.meta.arm(mut b, pattern, body))
+            let case = std.meta.local(mut b, "case")
+            let built = taken_fields(mut b, s, own.fields, .Some(own.name.clone()))
+            read = quote { if $case == $number { $built } else { $read } }
+        }
+        let whole = std.meta.param(mut b, 0)
+        let bytes = std.meta.param(mut b, 0)
+        let at = std.meta.param(mut b, 1)
+        let u64_ty = std.meta.u64_ty(mut b)
+        let number = quote { $take_number($bytes, mut $at)? }
+        (quote { match $whole { ..$arms } }, std.meta.let_expr(mut b, "case", u64_ty, number, read))
+    }
+    let all = std.meta.param(mut b, 0)
+    let out = std.meta.param(mut b, 1)
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let count = std.meta.param(mut b, 2)
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "put", overflow: .Default, body: put }
+        std.meta.ImplFn { name: "take", overflow: .Default, body: take }
+        std.meta.ImplFn { name: "put_all", overflow: .Default, body: quote { $put_each($all, mut $out) } }
+        std.meta.ImplFn { name: "take_all", overflow: .Default, body: quote { $take_each($bytes, mut $at, $count)? } }
+    ]
+    std.meta.emit(b, functions)
+}
+
+priv fn put_fields(mut b: std.meta.Builder, s: std.meta.Schema, places: Vec<std.meta.Operand>, before: Option<std.meta.Expr>) -> std.meta.Expr {
+    let steps: Vec<std.meta.Expr> = []
+    if before is .Some(own) { steps.push(own) }
+    let keep = s.trait_def
+    let out = std.meta.param(mut b, 1)
+    for place in places {
+        let value = std.meta.read_op(mut b, place)
+        steps.push(quote { $keep.put($value, mut $out) })
+    }
+    quote { ..$steps; }
+}
+/// Reads the fields one after the other and builds the struct, or the case of this name, from them.
+priv fn taken_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>, case: Option<str>) -> std.meta.Expr {
+    let keep = s.trait_def
+    let steps: Vec<std.meta.Step> = []
+    let filled: Vec<std.meta.FieldInit> = []
+    for place in 0..fields.len() {
+        let bytes = std.meta.param(mut b, 0)
+        let at = std.meta.param(mut b, 1)
+        let ty = fields[place].ty
+        let name = std.meta.numbered("value_", place)
+        steps.push(std.meta.Step.Let { name: name.clone(), ty, value: quote { $keep.take::<$(ty)>($bytes, mut $at)? } })
+        filled.push(std.meta.FieldInit { name: fields[place].name.clone(), value: std.meta.local(mut b, name) })
+    }
+    let target = s.target
+    let built = if case is .Some(own) {
+        if std.meta.is_positional(fields.view_of()) { std.meta.positional_variant(mut b, target, own, filled) } else { quote { $target.$own { ..$filled } } }
+    } else { quote { $target { ..$filled } } }
+    std.meta.seq(mut b, steps, built)
+}

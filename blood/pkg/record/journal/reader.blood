@@ -260,6 +260,13 @@ pub fn Journal.section(mut journal: Journal, length: u64) -> [u8] from { journal
     journal.view(at, length)
 }
 
+/// Gives back the room of a long section, once the sections of the hour are taken.
+pub fn Journal.shed(mut journal: Journal) {
+    if journal.buffer.cap() <= MOST_HELD { return }
+    journal.buffer = std.bytes.Bytes.new()
+    journal.base = journal.sections
+}
+
 /// Goes past the record.
 pub fn Journal.advance(mut journal: Journal) needs { std.sys.Fs } {
     let .Some(whole) = journal.current else { return }

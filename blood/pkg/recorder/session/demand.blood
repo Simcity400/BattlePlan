@@ -2,6 +2,7 @@
 /// as who shares technology with whom, or who controls each state. In the helper.
 namespace recorder.session
 
+@derive(Eq, content.kept.Keep)
 struct Demand { victory_point: bool, sharing_roster: bool, all_controllers: bool, controller_states: std.BTreeSet<u32> }
 fn Demand.json(demand: Demand) -> std.json.Value {
     let states: Vec<std.json.Value> = []
@@ -30,19 +31,25 @@ fn reaches_sharing(items: [content.parser.Item], templates: content.script.scrip
     false
 }
 
+/// Seconds for a mod with map modes of its own, because their conditions and tooltips lead through all its names and texts. So it is kept from one
+/// recording to the next, for as long as the files are the same.
 fn read_demand(layers: content.layers.Layers, language: str) -> Demand needs { content.Reading, lua.Native } fails { content.Failure } {
+    layers.kept("scripted-map-demand", "1 $language", { stack => try find_demand(stack, language) })?
+}
+priv fn find_demand(layers: content.layers.Layers, language: str) -> Demand needs { content.Reading, lua.Native } fails { content.Failure } {
     let modes = content.map.scripted_map_modes.read(layers)?
     let demand = Demand { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: std.BTreeSet.new() }
     if modes.modes.is_empty() { return demand }
-    let defines = try content.defines.read(layers)
-    let products = content.names.key_name_products.KeyNameProducts.read(layers, defines)?
-    let templates = content.names.scripted_triggers.read(layers, products.names)?
+    // Side by side, for each takes a second or more.
+    let read = std.tasks.par_map_dynamic([false, true], 1) { is_texts => if is_texts { Side.Texts(try content.texts.localisation.read(layers, language)) } else { Side.Scripts(try read_scripts(layers)) } }
+    let (.Some(.Texts(texts)), .Some(.Scripts(scripts))) = (read.try_pop(), read.try_pop()) else { fail content.Failure.invalid("the texts and the scripts were not read") }
+    let Scripts { templates, scripted } = (move scripts)?
     for mode in modes.modes {
         look_at_layer(mode.bottom, templates, mut demand)
         look_at_layer(mode.top, templates, mut demand)
     }
-    let texts = content.texts.localisation.read(layers, language)?
-    let scripted = content.texts.scripted_localisation.names(layers, products.names)?
+    let texts = (move texts)?
+    let scripted = (move scripted)?
     let pending: Vec<str> = []
     for mode in modes.modes {
         pending.push("${mode.name}_tooltip")
@@ -50,6 +57,17 @@ fn read_demand(layers: content.layers.Layers, language: str) -> Demand needs { c
     }
     look_at_texts(move pending, texts, scripted, templates, mut demand)
     demand
+}
+
+/// The scripted triggers, and the scripted texts or why there are none.
+priv struct Scripts { templates: content.script.scripted_trigger_grammar.ScriptedTriggers, scripted: Result<content.texts.scripted_localisation.Names, content.Failure> }
+priv enum Side { Scripts(Result<Scripts, content.Failure>), Texts(Result<content.texts.localisation.Localisation, content.Failure>) }
+priv fn read_scripts(layers: content.layers.Layers) -> Scripts needs { content.Reading, lua.Native } fails { content.Failure } {
+    let defines = try content.defines.read(layers)
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, defines)?
+    let templates = content.names.scripted_triggers.read(layers, products.names)?
+    let scripted = try content.texts.scripted_localisation.names(layers, products.names)
+    Scripts { templates, scripted }
 }
 
 priv fn look_at_layer(layer: content.map.scripted_map_modes.Layer, templates: content.script.scripted_trigger_grammar.ScriptedTriggers, mut demand: Demand) {
