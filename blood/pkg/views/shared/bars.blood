@@ -96,7 +96,8 @@ pub fn bars_of(on: Ground, options: Options, move spec: widget.bars.Spec, move a
     if spec.form is .Race && !(columns.parts is .Without) { spec.splits = true }
     let is_worded = columns.readout_text is .Some(_) || columns.status_text is .Some(_) || columns.facts.any({ fact => fact is .Words { .. } })
     let count = work.answer(ask_at)?.keys.len()
-    let names = if is_worded { Work.names(on, mut work, ask_at, [row.to_u32() for row in 0..count])? } else { facts.kit.Names.of(0, 0) }
+    let every: Vec<u32> = [row.to_u32() for row in 0..count]
+    let names = if is_worded { Work.names(on, mut work, ask_at, every)? } else { facts.kit.Names.of(0, 0) }
     work.has_countries(on)
     let answer = work.answer(ask_at)?
     let rows: Vec<widget.bars.BarRow> = Vec.with_capacity(count)
@@ -233,8 +234,8 @@ pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mu
             kept.push(present[0])
             key = country_row_key(on.world, present[0])
         } else if present.is_empty() { missing.push((tag.clone(), value.not_recorded(value.Reason.of(NO_COUNTRY_READING)))) } else {
-            let names = std.text.join([country_row_key(on.world, slot) for slot in present], ", ")
-            missing.push((tag.clone(), value.not_applicable(value.Reason.of("$tag is held by ${present.len()} countries at this hour ($names); choose one of them."))))
+            let holders: Vec<str> = [country_row_key(on.world, slot) for slot in present]
+            missing.push((tag.clone(), value.not_applicable(value.Reason.of("$tag is held by ${present.len()} countries at this hour (${std.text.join(holders, ", ")}); choose one of them."))))
         }
         if follow is .Some(own) { if own == tag { followed = .Some(value.RowKey.of(key)) } }
     }

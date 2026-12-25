@@ -2,8 +2,21 @@ namespace facts.shared
 
 priv const COAL: RateKey = RateKey { from: 1, to: 2, of: 0 }
 priv const STEEL: RateKey = RateKey { from: 3, to: 2, of: 7 }
-priv fn known(units: i64) -> facts.kit.Figure { .Known(units) }
-priv fn at_least_so(units: i64, why: str) -> facts.kit.Figure { .Incomplete { units, remark: .AtLeast, why: why.clone() } }
+/// What a figure tells: its units, and why it is only a lower bound or not there.
+priv fn told(figures: [facts.kit.Figure]) -> Vec<(i64, str)> {
+    let out: Vec<(i64, str)> = []
+    for figure in figures {
+        out.push(match figure {
+            .Known(units) => (units, "")
+            .Incomplete { units, why, .. } => (units, "at least: $why")
+            .None { why, .. } => (0, "not: $why")
+            _ => (0, "?")
+        })
+    }
+    out
+}
+priv fn known(units: i64) -> (i64, str) { (units, "") }
+priv fn at_least_so(units: i64, why: str) -> (i64, str) { (units, "at least: $why") }
 
 test "what has come together is every rate times the hours it went" {
     let book = RateBook.new(1, false)
@@ -19,10 +32,10 @@ test "what has come together is every rate times the hours it went" {
     assert found.steps.len() == 3 && found.is_sound(100, 148) && !found.is_sound(101, 148)
     let after = rates_at(found, RateEntry.nothing(), 1, 160)
     assert after.len() == 1 && after[0].key == COAL && after[0].since == 148
-    assert after[0].rates == [known(0)] && after[0].totals == [known(240 * 24 + 480 * 24)]
+    assert told(after[0].rates) == [known(0)] && told(after[0].totals) == [known(240 * 24 + 480 * 24)]
     assert rates_at(found, RateEntry.nothing(), 1, 99).is_empty()
     let between = rates_between(found, RateEntry.nothing(), 1, 110, 130)
-    assert between[0].totals == [known(240 * 14 + 480 * 6)]
+    assert told(between[0].totals) == [known(240 * 14 + 480 * 6)]
 }
 
 test "hours that nobody saw make lower bounds of the totals before them, and not of those that begin later" {
@@ -34,13 +47,13 @@ test "hours that nobody saw make lower bounds of the totals before them, and not
     book.put(STEEL, 0, .Known(5))
     book.close(120)
     let found = book.found()
-    assert rates_at(found, RateEntry.nothing(), 1, 105)[0].totals == [known(50)]
+    assert told(rates_at(found, RateEntry.nothing(), 1, 105)[0].totals) == [known(50)]
     let dark = rates_at(found, RateEntry.nothing(), 1, 115)
-    assert dark.len() == 1 && dark[0].totals == [at_least_so(100, "Lost")]
+    assert dark.len() == 1 && told(dark[0].totals) == [at_least_so(100, "Lost")]
     let later = rates_at(found, RateEntry.nothing(), 1, 130)
-    assert later[0].totals == [at_least_so(200, "Lost")] && later[1].totals == [known(50)]
+    assert told(later[0].totals) == [at_least_so(200, "Lost")] && told(later[1].totals) == [known(50)]
     // A range that begins after the loss is whole.
-    assert rates_between(found, RateEntry.nothing(), 1, 120, 130)[0].totals == [known(100)]
+    assert told(rates_between(found, RateEntry.nothing(), 1, 120, 130)[0].totals) == [known(100)]
 }
 
 test "a rate that is not known spoils its own total alone where the measures stand for themselves" {
@@ -50,8 +63,8 @@ test "a rate that is not known spoils its own total alone where the measures sta
         book.put(COAL, 1, .Unread("Not read"))
         book.close(100)
         let own = rates_at(book.found(), RateEntry.nothing(), 2, 110)
-        assert own[0].rates[1] is .None { .. } && own[0].totals[1] == at_least_so(0, "Not read")
-        assert own[0].totals[0] == (if independent { known(100) } else { at_least_so(100, "Not read") })
+        let whole: (i64, str) = if independent { known(100) } else { at_least_so(100, "Not read") }
+        assert told(own[0].rates) == [known(10), (0, "not: Not read")] && told(own[0].totals) == [whole, at_least_so(0, "Not read")]
     }
 }
 
@@ -65,14 +78,14 @@ test "a run goes on with what the runs before brought together" {
     next.put(COAL, 0, .Known(10))
     next.close(131)
     let own = rates_at(next.found(), entry, 1, 141)
-    assert own[0].since == 100 && own[0].totals == [known(410)]
+    assert own[0].since == 100 && told(own[0].totals) == [known(410)]
     // The new run does not know the pair: what went ended with its first hour.
     let silent = rates_at(RateRows.nothing(), entry, 1, 141)
-    assert silent[0].since == 131 && silent[0].totals == [known(310)] && silent[0].rates == [known(0)]
+    assert silent[0].since == 131 && told(silent[0].totals) == [known(310)] && told(silent[0].rates) == [known(0)]
     let missed = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 130, first: 140, handed: 130 }), ..over }
     let other = RateBook.new(1, false)
     other.put(COAL, 0, .Known(10))
     other.close(100)
     let late = RateEntry.handed_on(RateEntry.nothing(), other.found(), missed, "gap")
-    assert rates_at(RateRows.nothing(), late, 1, 140)[0].totals == [at_least_so(400, "gap")]
+    assert told(rates_at(RateRows.nothing(), late, 1, 140)[0].totals) == [at_least_so(400, "gap")]
 }

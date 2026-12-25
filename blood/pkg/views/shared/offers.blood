@@ -104,7 +104,8 @@ priv fn custom_ends() -> Vec<Offer> { [axis_end(AXIS_FROM, "From").shown(equal(A
 pub fn plain_axis_options() -> Vec<Offer> { [axis_end(AXIS_FROM, "Value Axis From"), axis_end(AXIS_TO, "Value Axis To")] }
 priv fn chart_offers(move first: Vec<Offer>) -> Vec<Offer> {
     let all = move first
-    for end in custom_ends() { all.push(end) }
+    let ends = custom_ends()
+    for end in move ends { all.push(move end) }
     all
 }
 /// The window, labels, scale and axis of a chart of lines, the axis' ends only while it is set by hand.

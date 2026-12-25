@@ -27,7 +27,7 @@ pub fn picked_or_absent(on: Ground, options: Options, offer: Offer, ask_at: u64,
     let _ = work.answer(ask_at)?.keys.len()
     if options.row(offer.name) is .Some(chosen) {
         let wanted: str = chosen.to_owned()
-        for row in rows_keyed(on, choices, [wanted], ask_at, mut work)? {
+        for row in rows_keyed(on, choices, [wanted.clone()], ask_at, mut work)? {
             if picked(on, choices, wanted, row, false, ask_at, mut work)? is .Some(own) { return .Row(own) }
         }
         fail chosen_gone(offer)
@@ -54,7 +54,7 @@ priv fn choice_labels(on: Ground, choices: Choices, rows: [u32], ask_at: u64, mu
 }
 /// The keys by which these rows are chosen; nothing for a row whose key is not known.
 priv fn choice_keys(on: Ground, choices: Choices, rows: [u32], ask_at: u64, mut work: Work) -> Vec<Option<str>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
-    if choices.key.is_empty() { return [.Some(key) for key in Work.keys(on, mut work, ask_at, rows)?] }
+    if choices.key.is_empty() { return [.Some(key.clone()) for key in Work.keys(on, mut work, ask_at, rows)?] }
     let column = work.columns(ask_at).text(choices.key)
     let names = Work.names(on, mut work, ask_at, rows)?
     [known_words(own) for own in names.texts[column]]
@@ -67,7 +67,7 @@ priv fn known_words(own: Option<value.Value<value.Text>>) -> Option<str> {
 priv fn rows_keyed(on: Ground, choices: Choices, wanted: [str], ask_at: u64, mut work: Work) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
     let keys = choice_keys(on, choices, every, ask_at, mut work)?
-    [row for row in every if keys[row.to_u64()] is .Some(key) && wanted.contains(key)]
+    [row for row in every if keys[row.to_u64()] is .Some(key) && wanted.any({ own => own == key })]
 }
 /// What the rule chooses that stands in for a choice. It fails with what the widget asks for where there is none, or nothing to follow.
 priv fn leads_of(on: Ground, options: Options, choices: Choices, ask_at: u64, work: Work) -> Leads fails { Fault } {
@@ -95,7 +95,7 @@ priv fn leads_of(on: Ground, options: Options, choices: Choices, ask_at: u64, wo
 priv fn led(rule: LeadRule, slots: [u32], ask_at: u64, work: Work) -> Leads {
     let pick = rule.pick
     let own = slots.to_vec()
-    pick(Leading { choices: work.given(ask_at), slots: own.view_of(), work })
+    pick(Leading { choices: work.given(ask_at), slots: own.view_of(), work }).clone()
 }
 priv fn first_key(on: Ground, choices: Choices, leads: Leads, ask_at: u64, mut work: Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let .Rows(rows) = leads else { return .None }

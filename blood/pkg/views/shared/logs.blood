@@ -245,7 +245,7 @@ priv fn bands_of(block: [MeasuredStat], present: [u64], items: u64) -> Vec<Vec<O
 /// The cells of one row, and whether all items have the same.
 priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.Fixed>], present: [u64], bands: [Option<widget.table.Band>], has_bars: bool) -> (Vec<widget.table.Figure>, bool) {
     let known: Vec<value.number.Fixed> = []
-    for item in present { if figures[item].exact() is .Some(x) { known.push(x.clone()) } }
+    for item in present { if figures[item].exact() is .Some(x) { known.push(x.to_owned()) } }
     let is_same = known.len() == present.len()
     for x in known { if x != known[0] { is_same = false } }
     // The best one, where one can be better than another.
@@ -267,7 +267,7 @@ priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.
         if bands[item] is .Some(band) { cell.band = .Some(band); cells.push(cell); continue }
         let .Some(x) = figures[item].figure() else { cells.push(cell); continue }
         if has_bars && largest <= 0.0 { cell.bar = .Some(value.not_applicable(value.Reason.of(NOTHING_TO_COMPARE))); cells.push(cell); continue }
-        let is_best = best is .Some(_) && present.contains(item) && figures[item].exact() is .Some(own) && best == .Some(own.clone())
+        let is_best = best is .Some(_) && present.any({ own => own == item }) && figures[item].exact() is .Some(own) && best == .Some(own.to_owned())
         if largest > 0.0 { cell.bar = .Some(.Known((try value.number.Fixed.from_f64(x.approx_f64().abs() / largest)).ok() ?? value.number.Fixed.ZERO)) }
         if has_bars && stat.higher is .Some(_) { cell.mark = .Some(if is_best { .Accent } else { .Grey }) }
         cell.is_strong = is_best

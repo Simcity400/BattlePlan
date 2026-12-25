@@ -21,7 +21,9 @@ priv fn standing_work() -> Work {
 priv fn planned(options: Options, look: LinesLook, keys: [u64], top: [u64]) -> ChartPlan fails { Fault } {
     let work = standing_work()
     let plot = Plot.of(options, look, work)?
-    plot.plan(work, PartLooks { parts: [], looks: [] }, keys, top, [.None for _ in keys], 10, 100)
+    let admitted: Vec<u64> = [key for key in keys if plot.admits(key)]
+    let sizes: Vec<Option<i64>> = [.None for _ in admitted]
+    plot.plan(work, PartLooks { parts: [], looks: [] }, admitted, top, sizes, 10, 100)
 }
 priv fn spelled_lines(plan: ChartPlan) -> Vec<str> { [line.spelled.clone() for line in plan.lines] }
 

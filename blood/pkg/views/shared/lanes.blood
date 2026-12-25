@@ -364,7 +364,7 @@ pub fn keep_lanes(options: Options, by_hand: bool, mut lanes: widget.lanes.Lanes
     if !held.is_empty() && held[0].options == stamp && held[0].hour <= lanes.hour {
         let before: view Vec<str> = held[0].keys
         let (stayed, added): (Vec<widget.lanes.Lane>, Vec<widget.lanes.Lane>) = ([], [])
-        for key in before { if lanes.position(key) is .Some(at) { stayed.push(lanes.lanes[at].clone()) } }
+        for key in before.view_of() { if lanes.position(key) is .Some(at) { stayed.push(lanes.lanes[at].clone()) } }
         for lane in lanes.lanes { if !before.contains(lane.key.text) { added.push(lane.clone()) } }
         let (first, last) = if by_hand { (stayed, added) } else { (added, stayed) }
         let order = first

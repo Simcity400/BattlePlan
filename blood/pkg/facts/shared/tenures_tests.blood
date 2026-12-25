@@ -5,7 +5,8 @@ priv fn scene(england: bool) -> Vec<facts.kit.TableAt> {
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ENG")])])
     let names = facts.kit.made_table([facts.kit.HOLDING_READS[1]], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("DR1")])])
     let made: Vec<facts.kit.TableAt> = [if england { holders } else { facts.kit.without(move holders, 1) }, names]
-    facts.kit.standing(10, [field for field in facts.kit.HOLDING_READS], made).held.clone()
+    let fields: Vec<facts.kit.Field> = [field for field in facts.kit.HOLDING_READS]
+    facts.kit.standing(10, fields, made).held.clone()
 }
 priv fn found_in_scenes() -> TenureRows {
     let sweep = TenureSweep.new()

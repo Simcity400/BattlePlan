@@ -236,7 +236,7 @@ priv fn fact_anchor(options: Options, plot: Plot, work: Work, slot: u32, part: u
             if part == plot.part || part == plot.second { return .None }
             let first = facts.shared.part_line(slot, plot.part)
             let hidden = hidden_keys(options)
-            let is_hidden = if hidden.is_empty() { false } else if plot.line_at(work.tenancy[0], first, hour) is .Some(id) { hidden.contains(plot.spelled(work.tenancy[0], id)) } else { false }
+            let is_hidden = if hidden.is_empty() { false } else if plot.line_at(work.tenancy[0], first, hour) is .Some(id) { is_hidden_key(hidden, plot.spelled(work.tenancy[0], id)) } else { false }
             .Some(FactAnchor { beside: .Some(if is_hidden { facts.shared.part_line(slot, plot.second) } else { first }), is_whole: false })
         }
         .Parts => {
@@ -247,6 +247,7 @@ priv fn fact_anchor(options: Options, plot: Plot, work: Work, slot: u32, part: u
         _ => .None
     }
 }
+priv fn is_hidden_key(hidden: [str], key: str) -> bool { hidden.any({ own => own == key }) }
 /// All hours in which any line is there, one after the other.
 priv fn joined_segments(plan: ChartPlan) -> Vec<Segment> {
     let every: Vec<Segment> = []
