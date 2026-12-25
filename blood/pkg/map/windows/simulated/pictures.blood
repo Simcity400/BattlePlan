@@ -67,7 +67,7 @@ pub fn Pictures.asks(pictures: Pictures, setup: naval.setup.Setup, catalogue: na
 }
 priv fn Pictures.want(pictures: Pictures, handle: str, of: PictureOf, mut out: Vec<PictureAsk>) {
     if pictures.place(handle, of) is .Some(_) || std.slice.any(out, { own => own.of == of && own.handle == handle }) { return }
-    out.push(PictureAsk { handle: handle.clone(), of })
+    out.push(PictureAsk { handle: "$handle", of })
 }
 /// Puts them on the card, and names the flags of the countries of `setup`. Between two pictures, **before** `Theatre.arrive` with the hour that they belong to, also when nothing was read: the
 /// countries may be others.

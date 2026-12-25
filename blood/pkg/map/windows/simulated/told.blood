@@ -43,7 +43,10 @@ fn RoomFiles.read(files: map.windows.land_combat.texts.CommanderFiles) -> RoomFi
     let read = content.politics.static_modifiers.read_blocks(files.layers, files.names, names)?
     let content.politics.static_modifiers.Blocks { blocks, .. } = move read
     let statics: Vec<content.script.modifiers.Modifiers> = []
-    for block in move blocks { statics.push(match move block { .Ok(own) => own, .Err(_) => content.script.modifiers.Modifiers.default() }) }
+    for block in move blocks {
+        let own: content.script.modifiers.Modifiers = match move block { .Ok(known) => known, .Err(_) => content.script.modifiers.Modifiers.default() }
+        statics.push(own)
+    }
     let notes: Vec<str> = []
     let commanders = map.windows.land_combat.texts.Commanders.read(files, .Some(definitions), mut notes)?
     let seas = seas_of(commanders, files.rules) catch { content.Refused { why } => fail content.Failure.content(why) }
@@ -176,7 +179,7 @@ priv fn Told.named(told: Told, key: str) -> str fails { content.Refused } {
     if name == key { told.words.token(key, [])? } else { name.to_owned() }
 }
 /// A bonus with its name as a line of its own. Nothing for 0, and for a modifier that the program doesn't have.
-priv fn Told.line(told: Told, name: str, factor: str, value: i64, prefix: str) -> str fails { content.Refused } {
+fn Told.line(told: Told, name: str, factor: str, value: i64, prefix: str) -> str fails { content.Refused } {
     if value == 0 { return "" }
     let .Some(index) = told.files.definitions.index(factor)? else { return "" }
     let row = told.files.definitions.row(index)?
@@ -201,7 +204,7 @@ priv fn Told.source_name(told: Told, source: naval.setup.Source, crew: bool) -> 
     }
 }
 /// All that gives a bonus, a line each: research and the like, weather, night, terrain, the admiral. `lead` is what the admiral gives; `crew` says whether the crew's experience counts.
-priv fn Told.bonuses(told: Told, terms: Vec<naval.setup.Term>, lead: Vec<(str, i64)>, factor: str, prefix: str, crew: bool) -> str fails { content.Refused } {
+fn Told.bonuses(told: Told, terms: Vec<naval.setup.Term>, lead: Vec<(str, i64)>, factor: str, prefix: str, crew: bool) -> str fails { content.Refused } {
     let text = ""
     let found = std.slice.find_index(terms, { term => term.key == factor })
     if found is .Some(at) {
@@ -350,7 +353,7 @@ priv fn Told.terrain(told: Told, mut kept: Kept) -> str fails { content.Refused 
     }
     match kept.terrain[0].text { .Ok(text) => text.clone(), .Err(refused) => fail content.Refused { why: refused.why.clone() } }
 }
-/// The hover of a weather's badge.
+/// The hover of a weather's badge. `name` is kept: whoever has it out of a list hands in a copy.
 fn Told.badge(told: Told, mut kept: Kept, name: str) -> str {
     for own in kept.badges { if own.0 == name { return own.1.clone() } }
     let text = words_of(try told.weather_text(name))
@@ -361,6 +364,7 @@ priv fn Told.weather_text(told: Told, name: str) -> str fails { content.Refused 
     let .Some(which) = static_at(name) else { fail content.Refused { why: "an unlisted weather" } }
     map.windows.naval_combat.weather_tooltip(told.words, name, told.block(which, naval.setup.SCALE)?, told.files.definitions)?
 }
+/// The hover of a trait of the admiral. `token` is kept, as the name of a badge.
 fn Told.leader_trait(told: Told, mut kept: Kept, token: str) -> map.windows.land_combat.texts.HoverTexts {
     let level = told.watch().level
     for own in kept.traits { if own.level == level && own.token == token && own.tag == told.tag { return own.hover.clone() } }
@@ -468,7 +472,7 @@ priv fn Told.planes(told: Told, line: u64) -> str fails { content.Refused } {
 }
 /// What changes how many planes a carrier sends up. The values in `Aloft.sortie` are the base, bonuses, fighters, crowding, weather, night, organisation, the sum.
 @overflow(wrap)
-priv fn Told.sortie(told: Told, lead: naval.setup.Aloft) -> map.windows.naval_combat.Sortie {
+fn Told.sortie(told: Told, lead: naval.setup.Aloft) -> map.windows.naval_combat.Sortie {
     let country: i64 = 0
     for term in told.own().command {
         if term.key != NIGHT_TRAFFIC { continue }
@@ -498,7 +502,7 @@ priv fn Told.sorties(told: Told, ship: Option<u64>, is_fighter: bool) -> str fai
 priv fn Told.stored(told: Told, name: str) -> str fails { content.Refused } { content.tables.stored_text(told.words.texts.language, told.words.texts.language, name, "plane damaged-ship name")? }
 /// Wings that fly together, by their numbers. The first one says for which country and from where.
 @overflow(wrap)
-priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windows.naval_combat.Flight fails { content.Refused } {
+fn Told.flight(told: Told, wings: Vec<u64>, move organisation: str) -> map.windows.naval_combat.Flight fails { content.Refused } {
     let roll: view naval.setup.Roll = told.own().roll
     let foes = told.foes()
     let watch = told.watch()
@@ -524,6 +528,6 @@ priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windo
     let from: str = if kite.from is .Some(ship) && ship < roll.ships.len() { roll.ships[ship].name.clone() } else { "" }
     map.windows.naval_combat.Flight {
         from, kinds: std.text.join(kinds, ", "), from_outside: !kite.carried, initial, current, lost, joined: watch.wings[wings[0]].joined ?? 0, strikers: if kite.fighter { 0 } else { wings.len().to_i32() }
-        kills, hits, organisation: organisation.clone()
+        kills, hits, organisation
     }
 }

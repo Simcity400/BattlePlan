@@ -35,7 +35,7 @@ pub fn BattleWindow.new() -> BattleWindow { BattleWindow { form: map.windows.hos
 pub fn BattleWindow.show(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, pictures: Pictures, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     window.form.begin(given, WINDOW, view_)
     window.write_header(given, shown, pictures)
-    for (path, texts) in shown.hovers { if hover_of(texts) is .Some(own) { window.form.hover(path, own) } }
+    for at in 0..shown.hovers.len() { if hover_of(shown.hovers[at].1) is .Some(own) { window.form.hover(shown.hovers[at].0, own) } }
     window.form.lights(DISENGAGE)
     window.form.lay(given)
 
@@ -134,7 +134,7 @@ priv fn BattleWindow.write_weather(mut window: BattleWindow, given: map.gui.file
     for (name, texts) in weather {
         // Its picture stands in the game's texts, as `SPRITE:FRAME`.
         let .Some(written) = given.texts.get("${short_weather(name)}_icon") else { continue }
-        let .Some((sprite, frame)) = icon_of(written.to_owned()) else { continue }
+        let .Some((sprite, frame)) = icon_of(written) else { continue }
         if window.form.first_sprite(given, [sprite.clone()]) is .None { continue }
         badges.push(Badge { sprite, frame, hover: hover_of(texts) })
     }
@@ -145,14 +145,14 @@ priv const WEATHER: str = "weather_"
 fn short_weather(name: str) -> str {
     let rest: view str = name
     while rest.starts_with(WEATHER) { rest = rest[WEATHER.len()..] }
-    rest.to_owned()
+    "$rest"
 }
 /// The sprite and its frame, the first being 1. None for a frame that is no number.
 fn icon_of(written: str) -> Option<(str, i32)> {
     let colon = std.bytes.find_byte(written, 0, written.len(), ':')
-    if colon >= written.len() { return .Some((written.clone(), 1)) }
-    let frame = try std.num.parse_i32(game.text.trim(written[colon + 1..]))
-    if frame is .Ok(own) { .Some((written[..colon].clone(), own)) } else { .None }
+    if colon >= written.len() { return .Some(("$written", 1)) }
+    let frame: Option<i32> = try std.num.parse_i32(game.text.trim(written[colon + 1..]))
+    if frame is .Some(own) { .Some(("${written[..colon]}", own)) } else { .None }
 }
 
 // The boxes
@@ -175,9 +175,9 @@ fn entries_of(side: SideShown, column: map.windows.naval_combat.Column) -> Vec<E
     }
     out
 }
-priv fn Entry.title(entry: Entry) -> str { match entry { .Ships(own) => own.title.clone(), .Planes(own) => own.title.clone() } }
+fn Entry.title(entry: Entry) -> str { match entry { .Ships(own) => own.title.clone(), .Planes(own) => own.title.clone() } }
 priv fn Entry.hover(entry: Entry) -> Option<map.windows.host.Hover> { match entry { .Ships(own) => hover_of(own.hover), .Planes(own) => hover_of(own.hover) } }
-priv fn Entry.layout(entry: Entry, side: u8) -> map.windows.land_combat.host.NavalLayout {
+fn Entry.layout(entry: Entry, side: u8) -> map.windows.land_combat.host.NavalLayout {
     match entry {
         .Ships(own) => if own.column == .Sunk { .Sunk } else { .Ship }
         .Planes(_) => if side == 0 { .AirLeft } else { .AirRight }
@@ -206,7 +206,7 @@ fn Entry.labels(entry: Entry, side: u8) -> [str; 2] {
     }
 }
 /// The handle of the flag beside the number.
-priv fn Entry.flag(entry: Entry) -> Option<str> { match entry { .Ships(own) => if own.is_unknown { .None } else { own.flag.clone() }, .Planes(own) => own.flag.clone() } }
+fn Entry.flag(entry: Entry) -> Option<str> { match entry { .Ships(own) => if own.is_unknown { .None } else { own.flag.clone() }, .Planes(own) => own.flag.clone() } }
 /// Whether one of `PARTS` is there.
 fn Entry.shows(entry: Entry, side: u8, part: str) -> bool {
     let own: view ShipRow = match entry { .Ships(ships) => ships, .Planes(_) => return false }

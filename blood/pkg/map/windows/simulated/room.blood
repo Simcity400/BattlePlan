@@ -55,7 +55,7 @@ fn stage_of(files: RoomFiles, mut kept: Kept, given: StageGiven) -> Shown fails 
     if is_fleeing { hovers.push((DISENGAGE.clone(), plain(try own.words.say("DISENGAGE_FROM_COMBAT_DONE", [])))) }
     let weather: Vec<(str, map.windows.land_combat.texts.HoverTexts)> = []
     for name in weathers {
-        let text = own.badge(mut kept, name)
+        let text = own.badge(mut kept, name.clone())
         weather.push((name.clone(), map.windows.land_combat.texts.HoverTexts { text, later: "" }))
     }
     let left = side_shown(own, mut kept)
@@ -96,7 +96,7 @@ priv fn admiral_shown(told: Told, mut kept: Kept, hour: naval.setup.SideHour) ->
     let traits: Vec<(str, map.windows.land_combat.texts.HoverTexts)> = []
     for name in commander.traits {
         if told.given.catalogue.unseen_traits.contains(name) { continue }
-        let hover = told.leader_trait(mut kept, name)
+        let hover = told.leader_trait(mut kept, name.clone())
         traits.push((name.clone(), hover))
     }
     [AdmiralShown { name: told.commanders[0].clone(), skills: hour.skills, traits, portrait: commander.portrait.clone() }]
