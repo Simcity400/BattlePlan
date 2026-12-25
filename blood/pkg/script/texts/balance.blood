@@ -229,9 +229,18 @@ priv fn Texts.range_effects(texts: Texts, mut x: Expander, slot: u32, effects: [
     if unsaid.len() > 0 { fail refused("$word: ${unsaid.len()} unsupported effect descriptions (${std.text.join(unsaid, ", ")}); their renderers are not implemented") }
     text
 }
-/// What effects do, in words. Unit S3 puts its descriptions here; `unsaid` takes the reason of every effect that can't be said.
-fn Texts.effects_described(_texts: Texts, mut _x: Expander, word: str, _effects: [content.parser.Item], _graph: script.triggers.EventScopes, mut _unsaid: Vec<str>) -> str fails { content.Refused } {
-    fail refused("$word: power balance effect describer is unavailable")
+/// What effects do, in words. `unsaid` takes the reason of every effect that can't be said, `x.missing` what was not read yet.
+priv fn Texts.effects_described(texts: Texts, mut x: Expander, word: str, effects: [content.parser.Item], graph: script.triggers.EventScopes, mut unsaid: Vec<str>) -> str fails { content.Refused } {
+    let .Some(lent) = texts.effects else { fail refused("$word: power balance effect describer is unavailable") }
+    let d = script.effects.Describer.new()
+    let told = try script.effects.Telling.of(texts, lent, word, texts.country).describe_inside(mut d, mut x, effects, graph, mut unsaid)
+    x.miss(d.missing)
+    told?
+}
+priv fn Expander.miss(mut x: Expander, missing: script.effects.Missing) {
+    for source in missing.sources { if !x.missing.sources.contains(source) { x.missing.sources.push(source) } }
+    for event in missing.events { if !x.missing.events.contains(event) { x.missing.events.push(event.clone()) } }
+    for table in missing.tables { if !x.missing.tables.contains(table) { x.missing.tables.push(table) } }
 }
 /// Rows of the triggers' world as a table of a frame, for the rules that read frames.
 priv fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {

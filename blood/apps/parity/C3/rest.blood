@@ -40,7 +40,7 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
     }
 }
 fn made_up_denial() -> Option<Vec<u8>> fails { content.Failure } { fail content.Failure { cause: .Denied, why: "made up" } }
-fn told_climate(own: content.weather.temperature.Content, mut out: std.bytes.Bytes) {
+fn told_climate(own: game.weather.temperature.Content, mut out: std.bytes.Bytes) {
     let s = own.settings.clone()
     out.push_str("temperature ${s.variation} ${s.max_change} ${s.smoothing} ${s.change_smoothing} ${s.provinces_per_update} [${std.text.join(["(${x.terrain}, ${x.value})" for x in s.terrain], ", ")}]\n")
     for id in 0..own.provinces.len() {

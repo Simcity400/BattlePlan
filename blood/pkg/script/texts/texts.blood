@@ -18,6 +18,8 @@ pub struct Texts {
     pub country: u32
     /// Who looks at them. Nobody: the player whose computer recorded.
     pub viewer: Option<u32>
+    /// What the effects of a power balance's range are told with. Without it a text that names them is refused.
+    pub effects: Option<script.effects.Lent> = .None
 }
 
 /// The same for another country.
