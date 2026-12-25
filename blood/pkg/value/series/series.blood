@@ -126,19 +126,21 @@ pub fn Series.go_on(mut series: Series, hour: i32) fails { Error } {
     if hour < series.hour { fail Error.Backwards { hour } }
     series.hour = hour
 }
-/// Puts the lines in `order`; lines not named stay at the end in their old order.
-pub fn Series.reorder(mut series: Series, order: [value.RowKey]) {
+/// Puts the lines in `order`; lines not named stay at the end in their old order. Answers the old index of each new place.
+pub fn Series.reorder(mut series: Series, order: [value.RowKey]) -> Vec<u64> {
     let old: Vec<Option<Line>> = []
     for own in move std.mem.replace(mut series.lines, []) { old.push(.Some(own)) }
     let kept: Vec<Line> = []
+    let perm: Vec<u64> = []
     for key in order {
         let .Some(at) = series.places.get_cloned(key.text) else { continue }
-        if std.mem.replace(mut old[at], .None) is .Some(line) { kept.push(line) }
+        if std.mem.replace(mut old[at], .None) is .Some(line) { kept.push(line); perm.push(at) }
     }
-    for slot in move old { if slot is .Some(line) { kept.push(line) } }
+    for at in 0..old.len() { if std.mem.replace(mut old[at], .None) is .Some(line) { kept.push(line); perm.push(at) } }
     series.lines = kept
     series.places = Map.new()
     for i in 0..series.lines.len() { series.places.insert(series.lines[i].key.text.clone(), i) }
+    perm
 }
 /// Every line holds its last reading up to the series' hour.
 pub fn Series.finish(mut series: Series) {

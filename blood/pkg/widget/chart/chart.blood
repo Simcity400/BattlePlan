@@ -127,8 +127,9 @@ pub struct TimeChart {
     pub marker_gaps: Vec<DarkSpan>
     priv series: value.series.Series
     priv facts: value.series.Series
-    /// The places of the markers by their hours.
+    /// The places of the markers by their hours, and the marker keys already held.
     priv marked: Vec<u64>
+    priv marker_keys: Set<str>
 }
 
 /// Why it cannot be drawn. `line` says where.
@@ -230,8 +231,8 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     }
     let seen: Set<str> = Set.new()
     for own in draft.lines { if !seen.insert(own.line.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.line.key)}", own.line.key) } }
-    seen = Set.new()
-    for own in draft.markers { if !seen.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
+    let marker_keys: Set<str> = Set.new()
+    for own in draft.markers { if !marker_keys.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
     check_spans(draft.gaps, "gaps")?
     let marker_gaps: Vec<DarkSpan> = [span.clone() for span in draft.marker_gaps if span.kind.is_gap()]
     check_spans(marker_gaps, "marker_gaps")?
@@ -270,7 +271,7 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     let marked = [i for i in 0..draft.markers.len()]
     let markers = draft.markers.clone()
     marked.sort_by_key({ i => markers[i].hour })
-    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps, series, facts, marked }
+    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps, series, facts, marked, marker_keys }
 }
 
 /// Takes a chart on to `step.hour`, keeping its earlier lines and history as they are. On refusal the chart is left unchanged.
@@ -279,7 +280,8 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     if step.hour < prev { fail series_refused(value.series.Error.Backwards { hour: step.hour }) }
     if c.spec.months is .Some(_) && !step.markers.is_empty() { fail ChartRefused { why: "month bars carry no markers" } }
     check_step_spans(c.gaps, prev, step.gap_end, step.gaps, "gaps")?
-    let added_marker_gaps: Vec<DarkSpan> = [span.clone() for span in step.marker_gaps if span.kind.is_gap()]
+    let added_marker_gaps: Vec<DarkSpan> = []
+    for span in move step.marker_gaps { if span.kind.is_gap() { added_marker_gaps.push(span) } }
     let marker_gap_end: Option<i32> = if !c.marker_gaps.is_empty() && c.marker_gaps[c.marker_gaps.len() - 1].last is .None { step.marker_gap_end } else { .None }
     check_step_spans(c.marker_gaps, prev, marker_gap_end, added_marker_gaps, "marker_gaps")?
 
@@ -301,18 +303,19 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
         if step.lines[i].readings.is_empty() { continue }
         let at = base_lines + i
         pending_at.insert(at, pending.len())
-        pending.push((at, step.lines[i].line.key.clone(), step.lines[i].readings.clone()))
+        let readings = std.mem.replace(mut step.lines[i].readings, [])
+        pending.push((at, step.lines[i].line.key.clone(), move readings))
     }
-    for own in step.readings {
+    for own in move step.readings {
         let found = c.series.position(own.0)
         if found is .None { found = new_places.get_cloned(own.0.text) }
         let .Some(line_at) = found else { fail refused_at("series ${quoted(own.0)} is not in the chart", own.0) }
         if own.1.is_empty() { continue }
         if pending_at.get_cloned(line_at) is .Some(slot) {
-            for r in own.1 { pending[slot].2.push(r.clone()) }
+            for r in move own.1 { pending[slot].2.push(r) }
         } else {
             pending_at.insert(line_at, pending.len())
-            pending.push((line_at, own.0.clone(), own.1.clone()))
+            pending.push((line_at, own.0, own.1))
         }
     }
     let orders: Vec<Vec<u64>> = []
@@ -327,11 +330,10 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     }
 
     if !step.markers.is_empty() {
-        let seen: Set<str> = Set.new()
-        for own in c.markers { let _ = seen.insert(own.key.text.clone()) }
+        let added_keys: Set<str> = Set.new()
         for own in step.markers {
             if own.hour <= prev || own.hour > step.hour { fail refused_at("marker ${quoted(own.key)} at hour ${own.hour} is outside the hours this step covers", own.key) }
-            if !seen.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) }
+            if c.marker_keys.contains(own.key.text) || !added_keys.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) }
         }
     }
 
@@ -339,7 +341,7 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     let total_lines = base_lines + step.lines.len()
     let pending_facts: Vec<(value.RowKey, Vec<(i32, value.Value<value.number.Fixed>)>)> = []
     let fact_at: Map<str, u64> = Map.new()
-    for own in step.facts {
+    for own in move step.facts {
         if own.fact >= total_facts { fail ChartRefused { why: "the chart's facts do not have the chart's columns" } }
         let name: str = ""
         if own.line is .Some(line) {
@@ -348,10 +350,10 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
         }
         let key = fact_key(name, own.fact)
         if fact_at.get_cloned(key.text) is .Some(slot) {
-            for r in own.readings { pending_facts[slot].1.push(r.clone()) }
+            for r in move own.readings { pending_facts[slot].1.push(r) }
         } else {
             fact_at.insert(key.text.clone(), pending_facts.len())
-            pending_facts.push((key, own.readings.clone()))
+            pending_facts.push((key, own.readings))
         }
     }
     let fact_orders: Vec<Vec<u64>> = []
@@ -370,7 +372,7 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     for spec in move step.fact_specs { c.spec.facts.push(spec) }
     for own in move step.lines {
         if own.window is .Some(window) {
-            let _ = c.series.add_window(own.line.key, window.shift, window.first, window.sums.clone(), window.exact.clone(), window.enter) catch { error => fail series_refused(error) }
+            let _ = c.series.add_window(own.line.key, window.shift, window.first, move window.sums, move window.exact, window.enter) catch { error => fail series_refused(error) }
         } else {
             let _ = c.series.add_line(own.line.key) catch { error => fail series_refused(error) }
         }
@@ -390,7 +392,10 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     c.facts.finish()
     if !step.markers.is_empty() {
         let old_len = c.markers.len()
-        for own in move step.markers { c.markers.push(own) }
+        for own in move step.markers {
+            let _ = c.marker_keys.insert(own.key.text.clone())
+            c.markers.push(own)
+        }
         let added = [old_len + i for i in 0..c.markers.len() - old_len]
         added.sort_by_key({ i => c.markers[i].hour })
         let is_after = c.marked.is_empty() || c.markers[c.marked[c.marked.len() - 1]].hour <= c.markers[added[0]].hour
@@ -402,16 +407,12 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
         }
     }
     if step.order is .Some(order) {
+        let perm = c.series.reorder(order.view_of())
         let old_lines: Vec<Option<ChartLine>> = []
         for own in move std.mem.replace(mut c.lines, []) { old_lines.push(.Some(own)) }
         let kept_lines: Vec<ChartLine> = []
-        for key in order {
-            let .Some(at) = c.series.position(key) else { continue }
-            if std.mem.replace(mut old_lines[at], .None) is .Some(own) { kept_lines.push(own) }
-        }
-        for slot in move old_lines { if slot is .Some(own) { kept_lines.push(own) } }
+        for at in perm { if std.mem.replace(mut old_lines[at], .None) is .Some(own) { kept_lines.push(own) } }
         c.lines = kept_lines
-        c.series.reorder(order.view_of())
     }
 }
 

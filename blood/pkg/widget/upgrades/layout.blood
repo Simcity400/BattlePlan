@@ -48,8 +48,8 @@ pub struct Layout {
     priv tree_data: Tree
     priv list: widget.core.ListState
 }
-priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
-    last.body == room.rect && last.list.is_drawn_as(room.list) && last.next == next_fraction(given) && last.lead_data == given.now.lead && last.tree_data == given.now.tree
+priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven, next: Option<f32>) -> bool {
+    last.body == room.rect && last.list.is_drawn_as(room.list) && last.next == next && last.lead_data == given.now.lead && last.tree_data == given.now.tree
 }
 priv fn offset_of(l: Layout) -> f32 { l.body.y0 - l.scroll }
 priv fn half(x: f32) -> f32 { draw.marks.midpoint(x, 0.0) }
@@ -63,8 +63,9 @@ priv fn lines_in(top: f32, height: f32, lines: u64, line: f32, gap: f32) -> Vec<
 
 /// Lays the body out. It fills whatever room there is, so its letters grow with an expanded widget.
 pub fn lay_upgrades(given: Given, room: widget.core.BodyGiven, move before: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, value.missing.Met } {
+    let next = next_fraction(given)
     if before is .Some(last) {
-        if is_resting(last, given, room) {
+        if is_resting(last, given, room, next) {
             last.stamp = given.stamp
             let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: last })), natural: .Some(widget.core.Natural {}), is_same: true, hour: .Some(given.now.hour) }
             return (laid, last)
@@ -105,7 +106,7 @@ pub fn lay_upgrades(given: Given, room: widget.core.BodyGiven, move before: Opti
         }
     }
     let tops = [own.top for own in stops]
-    let l = Layout { stamp: given.stamp, body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None, lead_data: now.lead.clone(), tree_data: now.tree.clone(), list: room.list.clone() }
+    let l = Layout { stamp: given.stamp, body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next, stops, tops, lit: .None, focus: .None, lead_data: now.lead.clone(), tree_data: now.tree.clone(), list: room.list.clone() }
     l.scroll = widget.core.Rows.track(Rows { laid: l }).held(room.list.scroll.at())
     l.lit = room.list.pointed(Rows { laid: l })
     l.focus = if room.list.keyboard && room.list.focused { room.list.focus } else { .None }

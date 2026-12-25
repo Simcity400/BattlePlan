@@ -77,7 +77,7 @@ test "a series that adds a line and reorders keeps every reading" {
     let b = series.add_line(value.RowKey.of("B"))?
     series.record(b, 250, known(9))?
     series.finish()
-    series.reorder([value.RowKey.of("B"), value.RowKey.of("A")])
+    assert series.reorder([value.RowKey.of("B"), value.RowKey.of("A")]) == [1u64, 0]
     assert series.position(value.RowKey.of("B")) == .Some(0) && series.position(value.RowKey.of("A")) == .Some(1)
     assert series.value_at(value.RowKey.of("B"), 249) is .None && series.value_at(value.RowKey.of("B"), 250) == .Some((250, known(9)))
     assert series.value_at(value.RowKey.of("A"), 250) == .Some((100, known(1)))
