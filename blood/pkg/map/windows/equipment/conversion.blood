@@ -1,0 +1,161 @@
+/// What it costs to make a design out of another one that the country has, and out of which.
+namespace map.windows.equipment
+
+priv const IC: u64 = content.script.equipment_stats.BUILD_COST_IC_STAT
+priv fn cost_in(values: [content.names.equipment.design.StatValue]) -> i64 {
+    for own in values { if own.index == IC { return own.value } }
+    0
+}
+
+/// By what the design's bonuses, levels and modules multiply its cost, less 1.
+@overflow(wrap)
+priv fn Site.cost_factor(site: Site, made: Ingredients) -> i64 fails { content.Refused } {
+    let sum: i64 = 0
+    for own in made.bonuses { for (index, value) in own { if index == IC { sum += value } } }
+    for (index, value) in made.organisation { if index == IC { sum += value } }
+    for (name, level) in made.upgrades {
+        let .Some(stats) = site.database.upgrade_stats(name) else { fail refused("Unknown upgrade $name") }
+        sum += cost_in(stats.multiply) * level.to_i64()
+    }
+    for name in made.modules {
+        let .Some(stats) = site.database.module_stats(name) else { fail refused("Unknown module $name") }
+        sum += cost_in(stats.multiply)
+    }
+    sum
+}
+
+priv fn Site.source_word(site: Site, token: u32) -> str fails { content.Refused } { site.word(token) ?? fail refused("Unrecorded source token $token") }
+priv fn Site.module_rows(site: Site, id: u64) -> Vec<record.tables.domains.economy.VariantModuleRow> fails { content.Refused } { rows_of_design(site.given.frame, id)? }
+/// Whether the game would let the design be built as it is.
+priv fn Site.is_valid(site: Site, row: record.tables.domains.economy.VariantDefinitionRow) -> bool fails { content.Refused } {
+    let key = site.source_word(row.equipment_token)?
+    let .Some(equipment) = site.database.named(key) else { fail refused("Unknown source equipment $key") }
+    let assignments: Vec<content.names.equipment.validity.Assignment> = []
+    for own in site.module_rows(row.id)? {
+        let module: Vec<u8> = []
+        if own.definition_active != 0 { module = std.bytes.of_str(site.source_word(own.definition_token)?) }
+        assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(site.source_word(own.slot)?), module, active: own.definition_active != 0 })
+    }
+    site.database.validate_modules(equipment, assignments)?.problems.is_empty()
+}
+/// The design that a line of designs began with. None: a parent is not recorded, or they go in a circle.
+priv fn Site.root_of(site: Site, id: u64, mut kept_: Kept) -> Option<u64> {
+    let seen: Vec<u64> = []
+    let at = id
+    while !seen.contains(at) {
+        seen.push(at)
+        let row = kept_.variant(site, at)?
+        match row.design {
+            .NotRecorded => return .None
+            .Value(state) => if state.parent is .Some(parent) { at = parent } else { return .Some(at) }
+        }
+    }
+    .None
+}
+/// The design that this one would be made out of: with changes the recorded one, else its parent, else the last of the country's list that is related
+/// to it or that the files name, one of the same role before the others.
+priv fn Site.conversion_source(site: Site, design: Design, mut kept_: Kept) -> Option<record.tables.domains.economy.VariantDefinitionRow> fails { content.Refused } {
+    let own: view record.tables.domains.economy.VariantDefinitionRow = site.hour.design
+    let .Some(state) = site.hour.state() else { fail refused("Conversion requires the original design") }
+    let numbers: Vec<u32> = match site.hour.links { .Ok(held) => held.clone(), .Err(why) => fail refused(why) }
+    if site.is_valid(own)? {
+        if design.edit.is_edited() { return .Some(own.to_owned()) }
+        if state.parent is .Some(id) && kept_.variant(site, id) is .Some(parent) && numbers.contains(parent.creator_link) { if site.is_valid(parent)? { return .Some(parent) } }
+    }
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
+    let family = site.root_of(own.id, mut kept_)
+    let fallback: Option<record.tables.domains.economy.VariantDefinitionRow> = .None
+    numbers.sort()
+    numbers.reverse()
+    for country in numbers {
+        let first = record.file.Key { high: country.to_u64() >> 30, low: country.to_u64() << 34 }
+        let roster: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow> = site.given.frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { record.Invalid { why } => fail refused(why) }
+        for back in 0..roster.len() {
+            let id = roster[roster.len() - 1 - back].variant
+            if id == own.id { continue }
+            let .Some(candidate) = kept_.variant(site, id) else { continue }
+            let is_related = family is .Some(root) && site.root_of(id, mut kept_) == .Some(root)
+            if !is_related && !site.is_listed(equipment, design.at, candidate) { continue }
+            if !site.is_valid(candidate)? { continue }
+            if candidate.classifier_flags == design.categories { return .Some(candidate) }
+            if fallback is .None { fallback = .Some(candidate) }
+        }
+    }
+    fallback
+}
+/// Whether the files let this equipment be made out of the candidate's: it names it, or both are copies of one chassis.
+priv fn Site.is_listed(site: Site, equipment: content.names.equipment.Equipment, at: u64, candidate: record.tables.domains.economy.VariantDefinitionRow) -> bool {
+    let .Some(key) = site.word(candidate.equipment_token) else { return false }
+    if site.database.get(key) is .Some(other) && other != at {
+        let held: view content.names.equipment.Equipment = site.database.equipment[other]
+        if (held.duplicate || equipment.duplicate) && held.family == equipment.family { return true }
+    }
+    std.slice.any(equipment.can_convert_from, { name => content.parser.same_word(name, key) })
+}
+
+/// None: there is nothing to make it out of. The second is the name of the source.
+@overflow(wrap)
+fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: Kept) -> Option<(i64, str)> fails { content.Refused } {
+    let database = site.database
+    let found = site.conversion_source(design, mut kept_)?
+    let .Some(source) = found else { return .None }
+    let .Value(state) = source.design else { fail refused("Conversion cost requires the source design") }
+    let slots: Vec<(str, str)> = []
+    for own in site.module_rows(source.id)? { if own.definition_active != 0 { slots.push((site.source_word(own.slot)?, site.source_word(own.definition_token)?)) } }
+    let levels: Vec<(str, u8)> = []
+    let raised: Vec<record.tables.domains.economy.VariantUpgradeRow> = rows_of_design(site.given.frame, source.id)?
+    for own in raised { levels.push((std.text.ascii_lower_str(site.source_word(own.definition_token.to_u32())?), own.level)) }
+    let original = site.gathered(state, slots, levels, .None, mut kept_)?
+    let retained = state.build_cost
+    let old = site.cost_factor(original)?
+    let new = site.cost_factor(target)?
+    let (base, refit): (i64, i64) = (0, 0)
+    if site.hour.kind == .Ship {
+        base = site.fixed("NProduction", "BASE_NAVAL_EQUIPMENT_CONVERSION_IC_COST_FACTOR")?
+        refit = site.modifier("refit_ic_cost", false)?
+    } else {
+        let bonus = site.fixed("NProduction", "CONVERSION_SPEED_BONUS")?
+        let speed = site.modifier("equipment_conversion_speed", false)?
+        base = std.num.max(site.fixed("NProduction", "BASE_LAND_EQUIPMENT_CONVERSION_IC_COST_FACTOR")? - (bonus + speed), 0)
+    }
+    let converted = scaled(database.equipment[design.at].stats[IC], base)
+    let (added, removed): (i64, i64) = (0, 0)
+    for (slot, _) in design.slots {
+        let (before, after) = (module_of(original.slots, slot), module_of(target.slots, slot))
+        if before == after { continue }
+        if before is .Some(was) {
+            let price = site.module_price(was)?
+            retained -= scaled(price, SCALE + old)
+            let .Some(previous) = database.module_design(was) else { fail refused("Unknown module $was") }
+            if after is .Some(to) {
+                let .Some(next) = database.module_design(to) else { fail refused("Unknown module $to") }
+                if next.conversion_from(was, previous) is .Some(own) {
+                    match own.cost_ic { .Ok(cost) => { converted += cost }, .Err(why) => fail refused(why) }
+                    continue
+                }
+            }
+            if previous.dismantle_cost_ic is .Some(cost) { match cost { .Ok(own) => { removed += own }, .Err(why) => fail refused(why) } }
+        }
+        if after is .Some(to) {
+            let price = site.module_price(to)?
+            added += price
+        }
+    }
+    for (name, level) in target.upgrades {
+        let initial: u8 = 0
+        for own in original.upgrades { if own.0 == name { initial = own.1; break } }
+        if level <= initial { continue }
+        let .Some(stats) = database.upgrade_stats(name) else { fail refused("Unknown upgrade $name") }
+        added += cost_in(stats.add) * (level - initial).to_i64()
+    }
+    let factor = SCALE + new + refit
+    let value = std.num.max(scaled(converted, factor), 0) + std.num.max(scaled(added, factor), 0) + std.num.max(scaled(removed, SCALE + refit), 0) + scaled(retained, std.num.max(new - old, 0))
+    let name = std.text.from_utf8_lossy(content.parser.c_string(source.display_name))
+    if name.is_empty() { name = site.word(source.equipment_token) ?? fail refused("The conversion source has no name") }
+    .Some((value, name))
+}
+priv fn module_of(slots: [(str, str)], slot: str) -> Option<str> {
+    for own in slots { if own.0 == slot { return .Some(own.1.clone()) } }
+    .None
+}
+priv fn Site.module_price(site: Site, name: str) -> i64 fails { content.Refused } { if site.database.module_stats(name) is .Some(stats) { cost_in(stats.add) } else { fail refused("Unknown module $name") } }

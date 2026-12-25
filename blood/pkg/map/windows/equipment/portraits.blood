@@ -73,7 +73,7 @@ pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, roster
 /// Puts them on the card through `Host.hold`, which goes through all texels: 0.1 ms for a large one, a hundredth of that for a small one (my guess).
 pub fn Portraits.arrive(mut portraits: Portraits, move drawn: Vec<Drawn>, mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     // Whatever the card refuses of them, all of them can be asked for again.
-    for own in drawn { if portraits.drawing.find_index({ held => held == own.ask }) is .Some(at) { let _ = portraits.drawing.remove(at) } }
+    for own in drawn { if portraits.drawing.find_index({ held => held == own.ask }) is .Some(at) { let _ = try portraits.drawing.remove(at) } }
     for own in move drawn {
         let Drawn { ask, picture } = move own
         match move picture {

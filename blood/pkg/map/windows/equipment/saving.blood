@@ -1,0 +1,178 @@
+/// What it costs in experience to save a changed design, and whether the older designers offer to save it at all.
+namespace map.windows.equipment
+
+/// What the hour and the files say of costs. A comparison and a test can answer it out of made up numbers.
+trait SaveFacts {
+    fn module_rules(own: Self) -> content.names.equipment.design.ModuleXpRules fails { content.Refused }
+    fn upgrade_rules(own: Self) -> content.names.equipment.design.UpgradeXpRules fails { content.Refused }
+    /// A modifier of the country by its name.
+    fn modifier(own: Self, name: str) -> i64 fails { content.Refused }
+    fn module_factor(own: Self, module: str) -> i64 fails { content.Refused }
+    fn archetype_factor(own: Self, archetype: str) -> i64 fails { content.Refused }
+    /// What the design's templates take off.
+    fn discount(own: Self) -> i64 fails { content.Refused }
+}
+
+/// The design whose changes are saved.
+struct Saving {
+    /// The equipment's slots with the recorded module and the one after the changes.
+    slots: Vec<(str, Option<str>, Option<str>)>
+    /// Slots of which nobody knows what is recorded, and why.
+    unresolved: std.BTreeMap<str, str>
+    /// Each upgrade in small letters, with the recorded level and the one after the changes.
+    upgrades: Vec<(str, Option<u8>, Option<u8>)>
+    upgrades_missing: Option<str>
+    changes_levels: bool
+    is_licensed: bool
+    category: u64
+    archetype: str
+}
+
+priv const COMMON_COST: str = "equipment_upgrade_xp_cost"
+priv fn branch_cost(currency: content.names.equipment.design.UpgradeCurrency) -> str { match currency { .Land => "land_equipment_upgrade_xp_cost", .Naval => "naval_equipment_upgrade_xp_cost", .Air => "air_equipment_upgrade_xp_cost" } }
+
+/// A module with its name, or why the files don't have it.
+priv fn named_module(database: content.names.equipment.Database, name: str) -> content.names.equipment.design.Named from { database, name } fails { content.Refused } {
+    let .Some(design) = database.module_design(name) else { fail refused("Module $name is not in the recorded content") }
+    content.names.equipment.design.Named { name, design }
+}
+priv fn slot_cost(rules: content.names.equipment.design.ModuleXpRules, database: content.names.equipment.Database, target: Option<str>, source: Option<str>, factor: i64) -> i64 fails { content.Refused } {
+    let (to, was): (Option<content.names.equipment.design.Named>, Option<content.names.equipment.design.Named>) = (.None, .None)
+    if target is .Some(name) { to = .Some(named_module(database, name)?) }
+    if source is .Some(name) { was = .Some(named_module(database, name)?) }
+    match rules.slot(to, was, true, factor) { .Ok(cost) => cost, .Err(why) => fail refused(why) }
+}
+/// The module that is paid for: the new one, or the one that is taken out.
+priv fn paying(target: Option<str>, source: Option<str>) -> str { if target is .Some(own) { own.clone() } else if source is .Some(own) { own.clone() } else { "" } }
+/// What a single change of a slot costs, for the picker.
+fn change_cost<F: SaveFacts>(rules: content.names.equipment.design.ModuleXpRules, facts: F, database: content.names.equipment.Database, target: Option<str>, source: Option<str>) -> i64 fails { content.Refused } {
+    if target is .None && source is .None { return 0 }
+    let factor = facts.module_factor(paying(target, source))?
+    slot_cost(rules, database, target, source, factor)?
+}
+
+/// `change_xp` is what another company costs.
+@overflow(wrap)
+fn save_cost<F: SaveFacts>(saving: Saving, facts: F, database: content.names.equipment.Database, change_xp: i64) -> i64 fails { content.Refused } {
+    let fits: Vec<(Option<str>, Option<str>)> = []
+    for (slot, source, target) in saving.slots {
+        if target == source { continue }
+        if saving.unresolved.get_view(slot) is .Some(why) { fail refused(why.to_owned()) }
+        fits.push((target.clone(), source.clone()))
+    }
+    let levels = saving.changed_levels()?
+    if fits.is_empty() && levels.is_empty() && change_xp == 0 { return 0 }
+    let module_rules = facts.module_rules()?
+    let upgrade_rules = facts.upgrade_rules()?
+    let modules: i64 = 0
+    for (target, source) in fits {
+        let factor = facts.module_factor(paying(target, source))?
+        let cost = slot_cost(module_rules, database, target, source, factor)?
+        modules += cost
+    }
+    let raised = saving.upgrade_cost(facts, database, upgrade_rules, levels)?
+    let upgrades = raised + change_xp
+    let licensed = if saving.is_licensed { scaled(modules, upgrade_rules.licensed_factor) } else { modules }
+    if upgrades + std.num.max(licensed, 0) == 0 { return 0 }
+    let family: i64 = 0
+    if saving.category & game.values.native.equipment_type.SHIP_MASK != 0 { family = facts.modifier(branch_cost(.Naval))? } else if saving.category & game.values.native.equipment_type.TANK_MASK != 0 { family = facts.modifier(branch_cost(.Land))? } else if saving.category & game.values.native.equipment_type.PLANE_MASK != 0 { family = facts.modifier(branch_cost(.Air))? }
+    let common = facts.modifier(COMMON_COST)?
+    let archetype = facts.archetype_factor(saving.archetype)?
+    let discount = facts.discount()?
+    content.names.equipment.design.module_save_xp(upgrades, modules, saving.is_licensed, upgrade_rules.licensed_factor, common, family, archetype, discount)
+}
+priv fn Saving.changed_levels(saving: Saving) -> Vec<(str, u8, u8)> fails { content.Refused } {
+    if saving.changes_levels && saving.upgrades_missing is .Some(why) { fail refused(why) }
+    let out: Vec<(str, u8, u8)> = []
+    for (key, recorded, edited) in saving.upgrades {
+        if recorded == edited { continue }
+        if recorded is .Some(from) && edited is .Some(to) { out.push((key.clone(), from, to)) } else { fail refused("the level of the upgrade $key, which the recording does not hold") }
+    }
+    out
+}
+@overflow(wrap)
+priv fn Saving.upgrade_cost<F: SaveFacts>(saving: Saving, facts: F, database: content.names.equipment.Database, rules: content.names.equipment.design.UpgradeXpRules, levels: [(str, u8, u8)]) -> i64 fails { content.Refused } {
+    let raw: i64 = 0
+    for (key, from, to) in levels {
+        let .Some(design) = database.upgrade_design(key) else { fail refused("Upgrade $key is not in the recorded content") }
+        match rules.change(design, from, to, saving.is_licensed) { .Ok(cost) => { raw += cost }, .Err(why) => fail refused(why) }
+    }
+    if raw == 0 { return 0 }
+    let currency: content.names.equipment.design.UpgradeCurrency = .Land
+    if saving.upgrades.len() > 0 {
+        let .Some(design) = database.upgrade_design(saving.upgrades[0].0) else { fail refused("Upgrade ${saving.upgrades[0].0} is not in the recorded content") }
+        currency = design.currency
+    }
+    let common = facts.modifier(COMMON_COST)?
+    let family = facts.modifier(branch_cost(currency))?
+    let archetype = facts.archetype_factor(saving.archetype)?
+    rules.finish(raw, common, family, archetype, saving.is_licensed)
+}
+/// What the older designers ask for the raised levels. With the DLC whose designer has modules, templates take nothing off here.
+@overflow(wrap)
+fn upgrade_save_cost<F: SaveFacts>(saving: Saving, facts: F, database: content.names.equipment.Database, dlc_mask: Result<u32, str>) -> i64 fails { content.Refused } {
+    let levels = saving.changed_levels()?
+    if levels.is_empty() { return 0 }
+    let rules = facts.upgrade_rules()?
+    let cost = saving.upgrade_cost(facts, database, rules, levels)?
+    let needed: u32 = 0
+    for (mask, dlc) in [(game.values.native.equipment_type.TANK_MASK, game.values.native.dlc_feature.NO_STEP_BACK), (game.values.native.equipment_type.PLANE_MASK, game.values.native.dlc_feature.BY_BLOOD_ALONE), (game.values.native.equipment_type.SHIP_MASK, game.values.native.dlc_feature.MAN_THE_GUNS)] { if saving.category & mask != 0 { needed = needed | dlc } }
+    if needed == 0 { return cost }
+    match dlc_mask {
+        .Err(why) => fail refused("the recording's DLC, which decides whether the design's templates discount it ($why)")
+        .Ok(mask) => if mask & needed == needed { return cost }
+    }
+    let discount = facts.discount()?
+    cost * (SCALE - std.num.clamp(discount, 0, SCALE)) / SCALE
+}
+
+/// Whether a level can be reached. `researched`: only with these technologies, or why nobody knows them.
+fn reach(design: Option<view content.names.equipment.design.UpgradeDesign>, level: u8, researched: Option<Result<std.BTreeSet<str>, str>>) fails { content.Refused } {
+    let .Some(own) = design else { fail refused("The upgrade is not in the recorded content") }
+    let most: u8 = own.max_level ?? 0
+    if own.max_level is .None || level > most { fail refused("The upgrade goes no higher than level $most") }
+    let .Some(known) = researched else { return }
+    if missing_for(own, level, known)? is .Some(found) { fail refused("Level ${found.0} needs the technology ${found.1}") }
+}
+/// The first technology that a level needs and that is not researched, with the level that needs it.
+priv fn missing_for(own: content.names.equipment.design.UpgradeDesign, level: u8, researched: Result<std.BTreeSet<str>, str>) -> Option<(u8, str)> fails { content.Refused } {
+    for (from, needed) in own.level_requirements {
+        if from > level { continue }
+        match needed {
+            .Err(why) => fail refused(why)
+            .Ok(names) => match researched {
+                .Err(why) => fail refused(why)
+                .Ok(held) => for name in names {
+                    let word = std.text.from_utf8_lossy(name)
+                    if !held.contains(word) { return .Some((from, word)) }
+                }
+            }
+        }
+    }
+    .None
+}
+fn can_raise(design: Option<view content.names.equipment.design.UpgradeDesign>, level: u8, researched: Result<std.BTreeSet<str>, str>) -> bool fails { content.Refused } {
+    let .Some(own) = design else { fail refused("The upgrade is not in the recorded content") }
+    let most: u8 = own.max_level ?? 0
+    if level >= most { return false }
+    missing_for(own, level + 1, researched)? is .None
+}
+
+/// What the older designers' button does.
+@derive(Copy, Eq)
+enum UpgradeSave { Rename, Save }
+/// `can_be_raised`, `other_company`, `has_dlc`, `cost`: each may be unknown, with the reason. Only what decides has to be known.
+fn upgrade_save(can_be_raised: Result<bool, str>, other_company: Result<bool, str>, has_dlc: Result<bool, str>, cost: Result<i64, str>) -> UpgradeSave fails { content.Refused } {
+    let is_named: Result<bool, str> = if can_be_raised == .Ok(true) || other_company == .Ok(true) { .Ok(true) } else if can_be_raised is .Err(why) { .Err(why.clone()) } else if other_company is .Err(why) { .Err(why.clone()) } else { .Ok(false) }
+    if is_named != .Ok(true) {
+        match has_dlc {
+            .Err(why) => fail refused(why)
+            .Ok(true) => ()
+            .Ok(false) => match is_named { .Err(why) => fail refused(why), .Ok(_) => return .Rename }
+        }
+    }
+    if cost is .Ok(own) && own > 0 || is_named == .Ok(true) { return .Save }
+    if cost is .Err(why) { fail refused(why) }
+    if is_named is .Err(why) { fail refused(why) }
+    .Rename
+}

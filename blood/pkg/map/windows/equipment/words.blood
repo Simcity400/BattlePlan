@@ -9,8 +9,8 @@ priv const DEEPEST: u64 = 4
 pub fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { written(texts, key) ?? key.clone() }
 /// The same, or none if the game has none of that name or an empty one.
 fn written(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
-    let raw = texts.get(key)?
-    if !raw.contains("$") { return if raw.is_empty() { .None } else { .Some(raw.to_owned()) } }
+    let raw = texts.get(key)?.to_owned()
+    if !raw.contains("$") { return if raw.is_empty() { .None } else { .Some(raw) } }
     let whole: Option<str> = if texts.reaches_withheld(key) { .None } else { filled(texts, raw, DEEPEST) }
     let shown = whole ?? content.texts.localisation.WITHHELD_TEXT
     if shown.is_empty() { .None } else { .Some(shown) }
@@ -30,7 +30,7 @@ priv fn filled(texts: content.texts.localisation.Localisation, text: str, depth:
         let name = parts[at].split("|")[0].clone()
         if is_closed && !name.is_empty() && texts.get(name) is .Some(own) {
             if texts.withheld(name) is .Some(_) { return .None }
-            out.push(filled(texts, own, depth - 1)?)
+            out.push(filled(texts, own.to_owned(), depth - 1)?)
             continue
         }
         out.push("$")

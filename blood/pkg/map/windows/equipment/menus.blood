@@ -37,7 +37,7 @@ pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<
     let shown = std.num.min(choices.len().saturating_sub(start), page.rows * columns)
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$called:${start + at}", of: .Window(template.clone()), place: .Slot([(at % columns).to_i32(), (at / columns).to_i32()]) } for at in 0..shown]
     form.rows(given, path, asks) { at, mut row =>
-        let choice: view Choice = choices[start + at]
+        let choice = choices[start + at].clone()
         row.text(given, "name", choice.name)
         if choice.model is .Some(model) { put_model(mut row, given, model, page.cell, mut portraits) }
         fill(start + at, mut row)
@@ -121,7 +121,7 @@ fn opened_at(form: map.windows.host.Form, path: str) -> Option<[i32; 2]> {
     match drop.expanded_window {
         .None => .None
         .Some(window) => {
-            let container = window.container()?
+            let container = window.view().container()?
             .Some([container.show_position.x.value, container.show_position.y.value])
         }
     }
@@ -141,7 +141,7 @@ pub fn Niches.of(form: map.windows.host.Form, given: map.gui.files.Given<map.gui
     let sprite = std.text.from_utf8_lossy(own.sprite)
     let .Some(facts) = given.interface.registry.sprite(sprite) else { return nothing }
     match facts.kind {
-        .Plain(strip) => Niches { sprite, frames: strip.frames, selected }
+        .Plain(strip) => Niches { sprite, frames: strip.view().frames, selected }
         _ => nothing
     }
 }

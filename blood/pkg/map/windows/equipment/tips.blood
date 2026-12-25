@@ -1,0 +1,312 @@
+/// What the designers say of modules, slots and roles: their names and the tooltips of the picker, in the game's words and in its order.
+namespace map.windows.equipment
+
+/// The texts, whose country asks, and the game's tables of stats and categories.
+@derive(Copy)
+struct Speaker { texts: view content.texts.localisation.Localisation, words: view content.script.Vocabulary, tag: view str }
+
+fn Speaker.short_name(own: Speaker, module: str) -> str {
+    if own_text(own.texts, own.tag, "${module}_short") is .Some(text) { return text }
+    if module_text(own.texts, "${module}_short", []) is .Some(text) { return text }
+    said(own.texts, module, [])
+}
+fn Speaker.full_name(own: Speaker, module: str) -> str { own_text(own.texts, own.tag, module) ?? said(own.texts, module, []) }
+fn Speaker.slot_name(own: Speaker, slot: str) -> str { module_text(own.texts, "EQ_MOD_SLOT_${slot}_TITLE", []) ?? slot.clone() }
+fn Speaker.category_name(own: Speaker, category: str) -> str { module_text(own.texts, "EQ_MOD_CAT_${category}_TITLE", []) ?? category.clone() }
+/// The name under which a country knows its equipment.
+fn Speaker.equipment_name(own: Speaker, key: str) -> str {
+    if !own.tag.is_empty() && own_text(own.texts, own.tag, key) is .Some(text) { return text }
+    text_or_key(own.texts, key)
+}
+priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// A line for each stat that a module changes: what it adds, what it brings into the mean, and what it multiplies by.
+fn Speaker.stat_lines(own: Speaker, group: content.names.equipment.design.StatGroup) -> Vec<str> {
+    let table = stat_table(own.words)
+    let touched: std.BTreeSet<u64> = std.BTreeSet.new()
+    for term in group.add { let _ = touched.insert(term.index) }
+    for term in group.average { let _ = touched.insert(term.index) }
+    for term in group.multiply { let _ = touched.insert(term.index) }
+    let lines: Vec<str> = []
+    touched.for_each { index => if index < table.len() { lines.push(own.stat_line(group, index, table[index].1, table[index].2)) } }
+    lines
+}
+priv fn term_of(terms: [content.names.equipment.design.StatValue], index: u64) -> Option<i64> {
+    let at = std.slice.find_index(terms, { term => term.index == index })?
+    .Some(terms[at].value)
+}
+priv fn Speaker.stat_line(own: Speaker, group: content.names.equipment.design.StatGroup, index: u64, label: str, is_good: bool) -> str {
+    let parts: Vec<str> = []
+    if term_of(group.add, index) is .Some(value) { parts.push(own.amount(label, value)) }
+    if term_of(group.average, index) is .Some(value) {
+        let averaged = if module_text(own.texts, "EQUIPMENT_MODULE_STAT_AVERAGED", []) is .Some(text) { " $text" } else { "" }
+        parts.push("${own.amount(label, value)}$averaged")
+    }
+    if term_of(group.multiply, index) is .Some(value) {
+        let arguments: Vec<(str, content.texts.localisation.Argument)> = [("VALUE", .Fixed5(value))]
+        let plain = if is_good { "STAT_VALUE_CHANGE_PERC" } else { "STAT_VALUE_CHANGE_PERC_NEG" }
+        parts.push(module_text(own.texts, "${label}_MOD_VALUE", arguments) ?? (module_text(own.texts, plain, arguments) ?? game.values.fixed5.fixed5_percent(value, 1, true)))
+    }
+    let name = module_text(own.texts, label, []) ?? label.clone()
+    "${game.text.trim_end(name)} ${std.text.join(parts, ", ")}"
+}
+priv fn Speaker.amount(own: Speaker, label: str, value: i64) -> str { module_text(own.texts, "${label}_VALUE", [("VALUE", .Fixed5(value))]) ?? game.values.fixed5.fixed5_to_string(value, 2) }
+
+priv const SHIPS: [str; 6] = ["convoy", "capital_ship", "submarine", "screen_ship", "carrier", "support_ship"]
+priv const PLANES: [str; 10] = ["fighter", "interceptor", "tactical_bomber", "strategic_bomber", "cas", "naval_bomber", "suicide", "scout_plane", "maritime_patrol_plane", "heavy_fighter"]
+priv const TANK_ROLES: [str; 6] = ["flame", "amphibious", "anti_air", "artillery", "anti_tank", "rocket"]
+priv fn listed(list: [str], name: str) -> bool { std.slice.any(list, { own => own == name }) }
+/// The text key for what a design of these categories is.
+fn role_key(texts: content.texts.localisation.Localisation, words: content.script.Vocabulary, categories: u64, archetype: str) -> str {
+    let names = names_of(words, categories)
+    let ships = [name.clone() for name in names if listed(SHIPS, name)]
+    ships.sort()
+    let family: Option<str> = if ships == ["capital_ship"] { .Some("ship_designer_capital_ship") } else if ships == ["submarine"] { .Some("ship_designer_submarine") } else if ships == ["screen_ship"] { .Some("ship_designer_screen") } else if ships == ["carrier"] || ships == ["capital_ship", "carrier"] { .Some("ship_designer_carrier") } else { .None }
+    if family is .Some(general) {
+        let own = "${general}_$archetype"
+        return if texts.get(own) is .Some(_) { own } else { general }
+    }
+    if names == ["armor"] { return "tank_designer_$archetype" }
+    if names.len() == 1 && listed(PLANES, names[0]) { return "plane_designer_${names[0]}" }
+    if names.len() == 2 && names[0] == "armor" && listed(TANK_ROLES, names[1]) { return "tank_designer_${names[1]}" }
+    if names.len() == 2 && names[1] == "armor" && listed(TANK_ROLES, names[0]) { return "tank_designer_${names[0]}" }
+    "unknown"
+}
+
+/// Four missions are called otherwise in the texts than in the files.
+priv const MISSION_KEYS: [(str, str); 4] = [("naval_mines_planting", "AIRWING_MISSION_TYPE_NAVAL_MINE_PLANTING"), ("naval_mines_sweeping", "AIRWING_MISSION_TYPE_NAVAL_MINE_SWEEPING"), ("barrage_mission", "AIRWING_MISSION_TYPE_BARRAGE"), ("sam_mission", "AIRWING_MISSION_TYPE_SAM")]
+fn mission_name(texts: content.texts.localisation.Localisation, mission: str) -> str {
+    let key = "AIRWING_MISSION_TYPE_${std.text.ascii_upper_str(mission)}"
+    for (name, own) in MISSION_KEYS { if std.text.eq_ignore_ascii_case(name, mission) { key = own.clone() } }
+    module_text(texts, key, []) ?? mission.clone()
+}
+
+/// Around which design a module is told: with it the tooltip says what the module allows, forbids and breaks.
+struct TipContext {
+    slot: str
+    category: u64
+    archetype: str
+    /// The categories that only roles give.
+    weapons: u64
+    is_ship: bool
+    /// Why the country may not fit it: the game's words, or none if they are not known. The outer none: it may.
+    blocked: Option<str>
+}
+struct Tip { title: str, body: Vec<str> }
+
+/// The tooltip of a module. `experience` is what it costs, `resources` name and amount of each that it needs.
+fn Speaker.module_tip(own: Speaker, database: content.names.equipment.Database, module: str, experience: Option<(i64, Experience)>, resources: [(str, str)], fitting: Option<view Fitting>, context: Option<view TipContext>) -> Tip {
+    let game_text = coloured("H", own.full_name(module))
+    let design = database.module_design(module)
+    let is_told = false
+    if context is .Some(around) && fitting is .Some(fitted) && design is .Some(known) {
+        is_told = true
+        own.push_roles(mut game_text, database, known, fitted, around)
+        ensure_line_ends(mut game_text, 2)
+        own.push_validation(mut game_text, database, module, known, fitted, around)
+        ensure_line_ends(mut game_text, 2)
+    }
+    if !is_told { game_text.push("\n") }
+    if module_text(own.texts, "${std.text.ascii_upper_str(own.tag)}_${module}_desc", []) is .Some(text) { game_text.push(text) } else if module_text(own.texts, "${module}_desc", []) is .Some(text) { game_text.push(text) }
+    if context is .Some(around) {
+        let capital = bits_of(own.words, "capital_ship")
+        if around.is_ship && around.category & capital == 0 && (database.module_category(module) ?? 0) & capital != 0 {
+            ensure_line_ends(mut game_text, 2)
+            game_text.push(said(own.texts, "EQUIPMENT_MODULE_ADD_CAPITAL_SHIP_CATEGORY", []))
+        }
+        if around.blocked is .Some(why) {
+            ensure_line_ends(mut game_text, 2)
+            game_text.push(said(own.texts, "TRIGGER_AND_STARTS", []))
+            game_text.push(":\n")
+            game_text.push(why)
+        }
+    }
+    let (title, opening) = first_line(game_text)
+    let body: Vec<str> = []
+    if !opening.is_empty() { body.push(opening) }
+    if database.module_stats(module) is .Some(group) { for line in own.stat_lines(group) { body.push(line.clone()) } }
+    if design is .Some(known) { own.push_extras(mut body, known) }
+    if resources.len() > 0 {
+        if module_text(own.texts, "PRODUCTION_RESOURCES_PER_FACTORY", []) is .Some(header) { body.push(header) }
+        for (name, amount) in resources { body.push("$name: $amount") }
+    }
+    if experience is .Some(paid) && paid.0 != 0 && module_text(own.texts, paid.1.cost_key(), [("COST", .Fixed5(paid.0))]) is .Some(line) { body.push(line) }
+    Tip { title, body }
+}
+/// The first line of a text, and the rest without its last line ends.
+fn first_line(text: str) -> (str, str) {
+    let bytes: [u8] = text
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    if end >= bytes.len() { return (text.clone(), "") }
+    let rest: str = text[end + 1..].clone()
+    (text[..end].clone(), without_line_ends(rest))
+}
+/// Men, and what counts only for some missions of a plane.
+priv fn Speaker.push_extras(own: Speaker, mut body: Vec<str>, design: content.names.equipment.design.ModuleDesign) {
+    if design.manpower is .Some(.Ok(men)) && men != 0 {
+        blank_line(mut body)
+        body.push("${module_text(own.texts, "DESIGNER_MANPOWER", []) ?? ""}${coloured("H", game.values.fixed5.fixed5_to_string(men, 0))}")
+    }
+    for (missions, group) in design.mission_terms {
+        blank_line(mut body)
+        let names = [coloured("Y", mission_name(own.texts, lossy(mission))) for mission in missions]
+        if module_text(own.texts, "MODULE_MISSION_RESTRICTED_STATS_HEADER", [("MISSIONS", .Text(std.text.join(names, ", ")))]) is .Some(header) { body.push(header) }
+        for line in own.stat_lines(group) { body.push("   $line") }
+    }
+}
+priv fn blank_line(mut body: Vec<str>) { if body.len() > 0 && !body[body.len() - 1].is_empty() { body.push("") } }
+
+priv fn Speaker.push_line(own: Speaker, mut out: str, key: str, arguments: [(str, content.texts.localisation.Argument)]) {
+    out.push("\n")
+    out.push(said(own.texts, key, arguments))
+}
+priv fn Speaker.role(own: Speaker, mask: u64, archetype: str) -> str { said(own.texts, role_key(own.texts, own.words, mask, archetype), []) }
+/// Which roles and missions a module allows and forbids, also because of the modules that are fitted already.
+priv fn Speaker.push_roles(own: Speaker, mut out: str, database: content.names.equipment.Database, design: content.names.equipment.design.ModuleDesign, fitting: Fitting, context: TipContext) {
+    let base = context.category & ~context.weapons
+    let fitted: Vec<str> = []
+    for (_, held) in fitting.slots { if held is .Some(name) && database.module_design(name) is .Some(_) { fitted.push(name.clone()) } }
+    let armor = bits_of(own.words, "armor")
+    if armor != 0 && context.category & armor != 0 {
+        for bit in single_bits(design.allow_types) {
+            let role = own.role(bit | base, context.archetype)
+            let forbidding = fitted.find_index({ name => if database.module_design(name) is .Some(held) { held.forbid_types & bit != 0 } else { false } })
+            if forbidding is .Some(at) {
+                own.push_line(mut out, "MODULE_ALLOW_ROLE_BUT_OTHER_FORBID", [("ROLE", .Text(role)), ("FORBIDDING_MODULE", .Text(own.full_name(fitted[at])))])
+            } else { own.push_line(mut out, "MODULE_ALLOW_ROLE", [("ROLE", .Text(role))]) }
+        }
+    }
+    if design.forbid_exact_types != 0 { own.push_line(mut out, "MODULE_FORBID_ROLE", [("ROLE", .Text(own.role(design.forbid_exact_types, context.archetype)))]) }
+    for name in fitted {
+        let mask = forbidden_with(database, name, design.category)
+        if mask != 0 { own.push_line(mut out, "MODULE_FORBID_ROLE", [("ROLE", .Text(own.role(mask, context.archetype)))]) }
+    }
+    for bit in single_bits(design.forbid_types) { own.push_line(mut out, "MODULE_FORBID_ROLE", [("ROLE", .Text(own.role(bit | base, context.archetype)))]) }
+    let missions: Vec<(u32, str)> = []
+    for mission in design.allow_missions { if (try content.names.equipment.mission_mask(own.words, mission)) is .Ok(mask) { missions.push((mask, lossy(mission))) } }
+    missions.sort()
+    for at in 0..missions.len() { if at == 0 || missions[at - 1].0 != missions[at].0 { own.push_line(mut out, "MODULE_ALLOW_MISSION", [("MISSION", .Text(mission_name(own.texts, missions[at].1)))]) } }
+}
+/// The roles that a fitted module forbids together with one of a category.
+fn forbidden_with(database: content.names.equipment.Database, fitted: str, category: [u8]) -> u64 {
+    let .Some(held) = database.module_design(fitted) else { return 0 }
+    for (name, mask) in held.forbid_exact_for_category { if content.parser.same_word(name, category) { return mask } }
+    0
+}
+
+priv fn Speaker.forbidden_text(own: Speaker, module: str, category: [u8]) -> str { said(own.texts, "EQUIPMENT_MODULE_CATEGORY_NOT_ALLOWED_BY_MODULE", [("MODULE", .Text(own.short_name(module))), ("CATEGORY", .Text(own.category_name(lossy(category))))]) }
+/// What speaks against the place of a module, else what is wrong with the whole design once it is in.
+priv fn Speaker.push_validation(own: Speaker, mut out: str, database: content.names.equipment.Database, module: str, design: content.names.equipment.design.ModuleDesign, fitting: Fitting, context: TipContext) {
+    let forbidding: Option<str> = .None
+    for (_, held) in fitting.slots {
+        if forbidding is .None && held is .Some(name) && database.module_design(name) is .Some(other) && std.slice.any(other.forbidden_categories, { category => content.parser.same_word(category, design.category) }) { forbidding = .Some(name.clone()) }
+    }
+    let with_it = fitting.problems(database, context.slot, .Some(module.clone()))
+    let placed = ""
+    if forbidding is .Some(by) { placed = own.forbidden_text(by, design.category) } else if with_it is .Some(problems) {
+        for problem in problems {
+            let is_here = match problem { .NotAllowedInSlot { slot, .. } | .MissingDependency { slot, .. } => content.parser.same_word(slot, context.slot), _ => false }
+            if is_here { own.push_problem(mut placed, problem) }
+        }
+    }
+    if !placed.is_empty() {
+        out.push(placed)
+        return
+    }
+    if fitting.now is .Some(before) && before.is_empty() && with_it is .Some(problems) { own.push_problems(mut out, problems) }
+}
+priv fn Speaker.push_problem(own: Speaker, mut out: str, problem: content.names.equipment.validity.ModuleProblem) {
+    match problem {
+        .ForbiddenBy { category, module, .. } => out.push(own.forbidden_text(lossy(module), category))
+        .NotAllowedInSlot { slot, category } => {
+            ensure_line_ends(mut out, 2)
+            out.push(said(own.texts, "EQUIPMENT_MODULE_CATEGORY_NOT_ALLOWED", [("CATEGORY", .Text(own.category_name(lossy(category)))), ("SLOT", .Text(own.slot_name(lossy(slot))))]))
+        }
+        // The game writes this one over what it has said so far.
+        .MissingDependency { category, providers, .. } => {
+            if providers.is_empty() {
+                out = said(own.texts, "EQUIPMENT_MODULE_MISSING_INDIRECT_REQUIREMENT", [])
+                return
+            }
+            let made = said(own.texts, "EQUIPMENT_MODULE_MISSING_DIRECT_REQUIREMENT_HEADER", [("CATEGORY", .Text(own.category_name(lossy(category))))])
+            for (slot, module) in providers { own.push_line(mut made, "EQUIPMENT_MODULE_MISSING_DIRECT_REQUIREMENT_ENTRY", [("MODULE", .Text(own.short_name(lossy(module)))), ("SLOT", .Text(own.slot_name(lossy(slot))))]) }
+            out = made
+        }
+        _ => ()
+    }
+}
+/// All that is wrong with a design: the empty slots together, and of limits only the first, which takes the place of the rest.
+priv fn Speaker.push_problems(own: Speaker, mut out: str, problems: [content.names.equipment.validity.ModuleProblem]) {
+    let empty: Vec<str> = []
+    let limit: Option<content.names.equipment.validity.ModuleCountLimit> = .None
+    for problem in problems {
+        match problem {
+            .RequiredEmpty { slot } => empty.push(lossy(slot))
+            .Count { limit: own_limit, .. } => if limit is .None { limit = .Some(own_limit.clone()) }
+            _ => own.push_problem(mut out, problem)
+        }
+    }
+    if empty.len() > 0 {
+        ensure_line_ends(mut out, 2)
+        out.push(said(own.texts, "REQUIRED_MODULE_EMPTY", []))
+        ensure_line_ends(mut out, 1)
+        for slot in empty { out.push("   ${own.slot_name(slot)}\n") }
+    }
+    if limit is .Some(broken) { out = own.limit_text(broken) }
+}
+priv fn Speaker.limit_text(own: Speaker, limit: content.names.equipment.validity.ModuleCountLimit) -> str {
+    let title: str = match limit.key {
+        .Module(name) => said(own.texts, "EQUIPMENT_MODULE_LIMIT_TITLE_NAME", [("NAME", .Text(own.short_name(lossy(name))))])
+        .Category(name) => if name == b"any" { said(own.texts, "EQUIPMENT_MODULE_LIMIT_TITLE_ANY", []) } else if name == b"empty" { said(own.texts, "EQUIPMENT_MODULE_LIMIT_TITLE_EMPTY", []) } else { said(own.texts, "EQUIPMENT_MODULE_LIMIT_TITLE_NAME", [("NAME", .Text(own.category_name(lossy(name))))]) }
+    }
+    let (key, count): (str, str) = match limit.operator {
+        .Equals => ("EQUIPMENT_MODULE_LIMIT_NOT_EQUAL", "REQ_COUNT")
+        .Less => ("EQUIPMENT_MODULE_LIMIT_MAX_EXCEEDED", "MAX")
+        .Greater => ("EQUIPMENT_MODULE_LIMIT_MIN_EXCEEDED", "MIN")
+    }
+    said(own.texts, key, [(count, .Int32(limit.count)), ("TITLE", .Text(title))])
+}
+
+/// What a change of a module costs, as the picker's entry says it. None if the game has no text for it.
+fn cost_text(texts: content.texts.localisation.Localisation, is_removing: bool, experience: i64, kind: Experience) -> Option<str> {
+    let short = std.num.clamp(experience / SCALE, std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32()
+    if short == 0 { return module_text(texts, if is_removing { "DESIGNER_REMOVE_NO_COST" } else { "DESIGNER_NO_COST" }, []) }
+    let key = if short > 0 { if is_removing { "EQUIPMENT_DESIGNER_REMOVE_DESC" } else { "EQUIPMENT_DESIGNER_REPLACE_DESC" } } else if is_removing { "EQUIPMENT_DESIGNER_REMOVE_NEGATIVE_DESC" } else { "EQUIPMENT_DESIGNER_REPLACE_NEGATIVE_DESC" }
+    let shown: i32 = if short < 0 { 0i32.wrapping_sub(short) } else { short }
+    module_text(texts, key, [("VALUE", .Int32(shown)), ("EXPERIENCE_TYPE", .Text(kind.icon()))])
+}
+
+/// The small pictures of roles behind a module's name in the picker.
+struct RoleIcons {
+    weapons: u64
+    base: Option<str>
+    shows_base_forbids: bool
+    shows_special_forbids: bool
+}
+priv fn RoleIcons.icon(own: RoleIcons, words: content.script.Vocabulary, mask: u64) -> str {
+    if mask & own.weapons == 0 { return if own.base is .Some(name) { picture_mark("${name}_texticon") } else { "" } }
+    let names = names_of(words, mask)
+    if names.is_empty() { return "" }
+    let at = names.find_index({ name => bits_of(words, name) == mask }) ?? 0
+    picture_mark("${names[at]}_texticon")
+}
+priv fn RoleIcons.each(own: RoleIcons, words: content.script.Vocabulary, mask: u64) -> str {
+    let out = ""
+    for bit in single_bits(mask & own.weapons) { out.push(own.icon(words, bit)) }
+    out
+}
+/// The roles that a module allows and those that it forbids, also through the fitted modules.
+fn RoleIcons.texts(own: RoleIcons, words: content.script.Vocabulary, database: content.names.equipment.Database, module: str, fitting: Fitting) -> (str, str) {
+    let .Some(design) = database.module_design(module) else { return ("", "") }
+    let forbidden = ""
+    if own.shows_base_forbids {
+        if design.forbid_exact_types != 0 { forbidden.push(own.icon(words, design.forbid_exact_types)) }
+        for (_, held) in fitting.slots {
+            let .Some(name) = held else { continue }
+            let mask = forbidden_with(database, name, design.category)
+            if mask != 0 { forbidden.push(own.icon(words, mask)) }
+        }
+    }
+    if own.shows_special_forbids { forbidden.push(own.each(words, design.forbid_types)) }
+    (own.each(words, design.allow_types), forbidden)
+}

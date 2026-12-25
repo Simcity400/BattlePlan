@@ -1,0 +1,308 @@
+/// What a designer reads of its hour, once for a design: the design's rows, which equipment and which designer it is, and what its country knows.
+namespace map.windows.equipment
+
+/// Of the tables that a designer always reads. Those that name the country come from the packages that ask for them.
+priv const OWN_READS: [record.derive.Reads; 27] = [
+    record.derive.Reads { table: .VariantDefinitions, columns: "*" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "*" }
+    record.derive.Reads { table: .VariantModules, columns: "*" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "*" }
+    record.derive.Reads { table: .VariantStats, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "*" }
+    record.derive.Reads { table: .CountryAppearance, columns: "*" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "*" }
+    record.derive.Reads { table: .IndustrialOrganisations, columns: "*" }
+    record.derive.Reads { table: .IndustrialOrganisationDetails, columns: "*" }
+    record.derive.Reads { table: .DesignOrganisationLiveness, columns: "*" }
+    record.derive.Reads { table: .SubunitDesigns, columns: "*" }
+    record.derive.Reads { table: .VariantBonusSnapshots, columns: "*" }
+    record.derive.Reads { table: .ResearchTechnologies, columns: "*" }
+    record.derive.Reads { table: .CompletedFocuses, columns: "*" }
+    record.derive.Reads { table: .TechnologyDefinitions, columns: "*" }
+    record.derive.Reads { table: .CountryEquipmentModules, columns: "*" }
+    record.derive.Reads { table: .CountryUnitBonuses, columns: "*" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .DesignCountryModifiers, columns: "*" }
+    record.derive.Reads { table: .DesignCountryTemplates, columns: "*" }
+    record.derive.Reads { table: .CountryExperience, columns: "*" }
+    record.derive.Reads { table: .PoliticalParties, columns: "*" }
+    record.derive.Reads { table: .Politics, columns: "*" }
+]
+/// Only what scripts ask of the provinces: the rest of them is large.
+priv const PROVINCES: str = "state owner controller victory_points controller_area"
+/// The tables that a view reads. `scripted`: scripts decide on something of it.
+fn reads_with(scripted: bool) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = [record.derive.Reads { table: own.table, columns: own.columns.clone() } for own in OWN_READS]
+    for own in record.derive.names.MODEL_READS { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) }
+    if scripted { for table in script.triggers.TABLES { out.push(record.derive.Reads { table, columns: if table == .Provinces { PROVINCES } else { "*" } }) } }
+    out
+}
+
+/// Why the rows of a table can't be looked into, in the words of the app. None: some of them are there.
+priv fn absent(frame: record.derive.Frame, table: record.tables.Table) -> Option<str> {
+    let .Some(held) = frame.table(table) else { return .Some(record.derive.NOT_SELECTED) }
+    match held.stand {
+        .Unavailable { reason } => .Some(reason.clone())
+        .NotRecorded { .. } => .Some("${table.name()} is not recorded at this hour")
+        _ => .None
+    }
+}
+/// A row by its number, also of a table that is cut short, which then can't say that there is none.
+fn witnessed<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, number: u64) -> Option<T> from {} fails { content.Refused } {
+    let table = record.derive.Tabled.table<T>()
+    if absent(frame, table) is .Some(why) { fail refused(why) }
+    let found: Option<T> = frame.find_available<T>(number) catch { record.Invalid { why } => fail refused(why) }
+    if found is .None && frame.table(table) is .Some(held) && held.stand is .Truncated { missing } { fail refused("${table.name()} is truncated ($missing rows omitted) and does not witness this key") }
+    found
+}
+fn all_rows<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} fails { content.Refused } { frame.complete<T>() catch { record.Invalid { why } => fail refused(why) } }
+/// The rows whose key begins with a country.
+fn rows_of_country<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, country: u32) -> Vec<T> from {} fails { content.Refused } { frame.of_first<T>(country) catch { record.Invalid { why } => fail refused(why) } }
+/// The rows whose key is a design and a number.
+fn rows_of_design<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, design: u64) -> Vec<T> from {} fails { content.Refused } {
+    let first = record.file.Key { high: design >> 32, low: design << 32 }
+    frame.between<T>(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { record.Invalid { why } => fail refused(why) }
+}
+/// What was read, or its refusal.
+fn lent<T>(part: Result<T, str>) -> view T from { part } fails { content.Refused } {
+    if part is .Err(why) { fail refused(why) }
+    let .Ok(own) = part else { fail refused("") }
+    own
+}
+fn kept<T>(move read: Result<T, content.Refused>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(why) => .Err(why.why.clone()) } }
+
+/// Numbers of words, each looked for once: every row of `LexicalTokens` is passed one time for all of them. The first of several counts.
+fn scan_tokens(frame: record.derive.Frame, names: [str]) -> Vec<Option<u32>> {
+    let out: Vec<Option<u32>> = [Option<u32>.None for _ in names]
+    let .Some(held) = frame.table(.LexicalTokens) else { return out }
+    let .Some(column) = held.column_number("literal") else { return out }
+    let left = names.len()
+    for at in 0..held.len() {
+        if left == 0 { break }
+        let .Some(literal) = held.bytes(column, at) else { continue }
+        let word = content.parser.c_string(literal)
+        for which in 0..names.len() {
+            if names[which].len() != word.len() || out[which] is .Some(_) || !content.parser.same_word(word, names[which]) { continue }
+            out[which] = .Some(held.keys[at].low.to_u32())
+            left -= 1
+        }
+    }
+    out
+}
+
+struct Hour {
+    design: record.tables.domains.economy.VariantDefinitionRow
+    /// The design's state: one, or none if the recording has none. A list, because every look at an option copies what it holds.
+    state: Vec<game.values.equipment.VariantDesignState<u64>>
+    /// The equipment by name and number, and its archetype.
+    key: str
+    at: u64
+    archetype: str
+    kind: Kind
+    /// The tag that the design's texts and models are named with.
+    tag: str
+    dlc_mask: Result<u32, str>
+    stats: Result<Option<record.tables.domains.economy.VariantStatsRow>, str>
+    modules: Result<Vec<record.tables.domains.economy.VariantModuleRow>, str>
+    upgrades: Result<Vec<record.tables.domains.economy.VariantUpgradeRow>, str>
+    /// The kinds of units that the country has, and what makes them better.
+    units: Result<Vec<record.tables.domains.economy.SubunitDesignRow>, str>
+    bonuses: Result<Vec<record.tables.domains.economy.CountryUnitBonusRow>, str>
+    /// Every number that leads to the country.
+    links: Result<Vec<u32>, str>
+    slot: Option<u32>
+    /// The names of its technologies, in small letters.
+    researched: Result<std.BTreeSet<str>, str>
+    definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str>
+    /// The place among them of the first of each name, in small letters.
+    modifiers: Map<str, u64>
+}
+fn Hour.state(hour: Hour) -> Option<view game.values.equipment.VariantDesignState<u64>> from { hour } { hour.state.get_view(0) }
+/// Why something of the state is not shown.
+fn Hour.no_state(hour: Hour) -> Option<str> { if hour.state.is_empty() { .Some("Not recorded: variant design state is not recorded in this recording.") } else { .None } }
+
+/// Which equipment the design is and which designer it has. It fails where there is no window at all, in the app's words and order.
+fn Hour.read(given: EquipmentGiven, design: u64) -> Hour fails { map.windows.host.Unshown } {
+    let frame = given.frame
+    let read: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, content.Refused> = try witnessed(frame, design)
+    let found: Option<record.tables.domains.economy.VariantDefinitionRow> = match move read {
+        .Ok(own) => own
+        .Err(why) => fail map.windows.host.Unshown.Refused("Equipment definitions are not recorded at this hour: ${why.why}")
+    }
+    if found is .None { fail map.windows.host.Unshown.Refused("Equipment design $design is not recorded at hour ${given.hour}.") }
+    let .Some(own) = found else { fail map.windows.host.Unshown.Failed("") }
+    if absent(frame, .LexicalTokens) is .Some(why) { fail map.windows.host.Unshown.Refused("Lexical tokens are not recorded at this hour: $why") }
+    let .Some(key) = map.windows.host.word_of(frame, own.equipment_token) else { fail map.windows.host.Unshown.Refused("Equipment design $design has an unknown equipment token ${own.equipment_token}.") }
+    let words = given.content.words
+    content.script.equipment_stats.verified(words) catch { content.Refused { why } => fail map.windows.host.Unshown.Refused("The designer for '$key' cannot be shown: equipment scripts are read through the recording's executable tables, and $why.") }
+    let database = given.database()?
+    if given.files.resources is .Err(why) { fail map.windows.host.Unshown.Failed("Could not load recorded resource definitions: $why") }
+    let .Some(at) = database.get(key) else { fail map.windows.host.Unshown.Refused("Equipment '$key' is not defined in the recorded mod stack.") }
+    let dlc_mask = dlc_of(frame)
+    let equipment: view content.names.equipment.Equipment = database.equipment[at]
+    let kind = designer_of(words, std.text.from_utf8_lossy(equipment.name), equipment.module_slots.len() > 0, own.classifier_flags, dlc_mask) catch { content.Refused { why } => fail map.windows.host.Unshown.Refused(why) }
+    let archetype = if equipment.archetype is .Some(place) && (try database.equipment[place].name_str()) is .Ok(name) { name } else { map.windows.host.word_of(frame, own.archetype_token) ?? key }
+    let slot = slot_of(frame, own.creator_link)
+    let links = kept(try links_of(frame, own.creator_link))
+    let definitions: Result<Vec<record.tables.domains.politics.ModifierDefinitionRow>, str> = kept(try all_rows(frame))
+    let modifiers: Map<str, u64> = Map.new()
+    if definitions is .Ok(rows) { for place in 0..rows.len() { if map.windows.host.word_of(frame, rows[place].token) is .Some(word) {
+        let name = std.text.ascii_lower_str(word)
+        if !modifiers.contains(name) { modifiers.insert(name, place) }
+    } } }
+    let state: Vec<game.values.equipment.VariantDesignState<u64>> = if own.design is .Value(held) { [held.clone()] } else { [] }
+    let (tag, researched) = (tag_of(frame, own), kept(try researched_by(frame, own.creator_link)))
+    Hour {
+        design: own, state, key, at, archetype, kind, tag, dlc_mask, slot, links, researched, definitions, modifiers
+        stats: kept(try witnessed(frame, design)), modules: kept(try rows_of_design(frame, design)), upgrades: kept(try rows_of_design(frame, design))
+        units: kept(try rows_of_country(frame, own.creator_link)), bonuses: kept(try rows_of_country(frame, own.creator_link))
+    }
+}
+/// The equipment of the recording's files, or why there is no designer at all.
+fn EquipmentGiven.database(given: EquipmentGiven) -> view content.names.equipment.Database from { given } fails { map.windows.host.Unshown } {
+    match given.content.equipment { .Ok(own) => own, .Err(why) => fail map.windows.host.Unshown.Failed("Could not load recorded equipment definitions: $why") }
+}
+priv fn dlc_of(frame: record.derive.Frame) -> Result<u32, str> {
+    let read: Result<Vec<record.tables.domains.presentation.SimulationFeatureRow>, content.Refused> = try all_rows(frame)
+    match move read { .Ok(rows) => if rows.is_empty() { .Err("SimulationFeatures has no row at this hour") } else { .Ok(rows[0].dlc_mask) }, .Err(why) => .Err(why.why.clone()) }
+}
+/// The slot that a country's number leads to.
+fn slot_of(frame: record.derive.Frame, link: u32) -> Option<u32> {
+    let links: record.derive.Links = record.derive.Links.read(frame) catch { _ => return .None }
+    links.slot(link)
+}
+priv fn links_of(frame: record.derive.Frame, link: u32) -> Vec<u32> fails { content.Refused } {
+    let rows: Vec<record.tables.domains.world.CountryLinkRow> = all_rows(frame)?
+    let .Some(at) = std.slice.find_index(rows, { row => row.id == link }) else { fail refused("The design's country (link $link) is not in CountryLinks at this hour") }
+    let slot = rows[at].canonical_slot
+    [row.id for row in rows if row.canonical_slot == slot]
+}
+priv fn tag_of(frame: record.derive.Frame, design: record.tables.domains.economy.VariantDefinitionRow) -> str {
+    let link = if design.origin_link != 0 { design.origin_link } else { design.creator_link }
+    if link == 0 || !frame.is_complete(.CountryLinks) { return "" }
+    let .Some(slot) = slot_of(frame, link) else { return "" }
+    let countries = try record.derive.names.model_countries(frame)
+    if countries is .Ok(all) { for own in all {
+        if own.slot != slot { continue }
+        if own.original_tag is .Some(original) && !original.is_empty() { return original.clone() }
+        if !own.tag.is_empty() { return own.tag.clone() }
+    } }
+    let rows: Result<Vec<record.tables.domains.world.CountryRow>, content.Refused> = try all_rows(frame)
+    if rows is .Ok(all) { for own in all { if own.canonical_slot == slot { return (try std.text.from_utf8_slice(content.parser.c_string(own.tag))).ok() ?? "" } } }
+    ""
+}
+priv fn researched_by(frame: record.derive.Frame, link: u32) -> std.BTreeSet<str> fails { content.Refused } {
+    let numbers = links_of(frame, link)?
+    let known: std.BTreeSet<i32> = std.BTreeSet.new()
+    for number in numbers {
+        let rows: Vec<record.tables.domains.politics.ResearchTechnologyRow> = rows_of_country(frame, number) catch { content.Refused { why } => fail refused("Researched technologies are missing at this hour: $why") }
+        for row in rows { if row.researched != 0 { let _ = known.insert(row.database_index) } }
+    }
+    let definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow> = all_rows(frame) catch { content.Refused { why } => fail refused("Technology definitions are missing at this hour: $why") }
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for row in definitions { if known.contains(row.database_index) { let _ = out.insert(std.text.ascii_lower_str(std.text.from_utf8_lossy(content.parser.c_string(row.id)))) } }
+    out
+}
+
+// What the country has
+
+/// All views: copy it freely.
+@derive(Copy)
+struct Site { given: EquipmentGiven, hour: view Hour, database: view content.names.equipment.Database }
+fn Site.words(site: Site) -> view content.script.Vocabulary from { site } { site.given.content.words }
+fn Site.frame(site: Site) -> view record.derive.Frame from { site } { site.given.frame }
+fn Site.word(site: Site, token: u32) -> Option<str> { map.windows.host.word_of(site.given.frame, token) }
+fn Site.speaker(site: Site) -> Speaker from { site } { Speaker { texts: site.given.given.texts, words: site.given.content.words, tag: site.hour.tag } }
+fn Site.defines(site: Site) -> view content.defines_values.Defines from { site } fails { content.Refused } { match site.given.content.defines { .Ok(own) => own, .Err(why) => fail refused(why.to_owned()) } }
+fn Site.fixed(site: Site, section: str, name: str) -> i64 fails { content.Refused } {
+    let defines = site.defines()?
+    defines.fixed5(section, name) catch { failure => fail refused(failure.why) }
+}
+fn Site.whole(site: Site, section: str, name: str) -> i32 fails { content.Refused } {
+    let defines = site.defines()?
+    defines.int32(section, name) catch { failure => fail refused(failure.why) }
+}
+fn Site.has_dlc(site: Site, feature: u32) -> bool { if site.hour.dlc_mask is .Ok(mask) { mask & feature != 0 } else { false } }
+
+/// A modifier of the country by its name. `is_census`: the recorder looked through all modifiers of this kind, so one that isn't there is 0.
+fn Site.modifier(site: Site, name: str, is_census: bool) -> i64 fails { content.Refused } {
+    let hour = site.hour
+    if hour.definitions is .Err(why) { fail refused("the country modifier $name, whose definition is missing at this hour ($why)") }
+    let .Some(definition) = site.definition_of(name) else { fail refused("the country modifier $name, which the recording's modifier definitions do not name") }
+    let country = hour.design.creator_link
+    let found = site.country_modifier(country, definition.index) catch { content.Refused { why } => fail refused("the country's $name, missing at this hour ($why)") }
+    if found is .Some(row) { return row.value ?? fail refused("the country's $name, which was not readable at this hour") }
+    if is_census && (site.country_modifier(country, record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT)?) is .Some(_) { return 0 }
+    fail refused("the country's $name, which this recording does not hold")
+}
+fn Site.definition_of(site: Site, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { site } {
+    let at = site.hour.modifiers.get_cloned(std.text.ascii_lower_str(name))?
+    if site.hour.definitions is .Ok(rows) { rows.get_view(at) } else { .None }
+}
+priv fn Site.country_modifier(site: Site, country: u32, index: u32) -> Option<record.tables.domains.economy.DesignCountryModifierRow> fails { content.Refused } { site.given.frame.find<record.tables.domains.economy.DesignCountryModifierRow>(record.derive.pair_key(country, index)) catch { record.Invalid { why } => fail refused(why) } }
+
+/// The most that a design of this archetype may cost there, with the name of the modifier that says so.
+struct CostCap { modifier: str, value: i64 }
+/// None: nothing of the kind exists for it.
+fn Site.cost_cap(site: Site) -> Option<Result<CostCap, str>> {
+    let design: view record.tables.domains.economy.VariantDefinitionRow = site.hour.design
+    let .Some(archetype) = site.word(design.archetype_token) else { return .Some(.Err("the design's archetype token ${design.archetype_token}, which has no recorded spelling")) }
+    let modifier = "production_cost_max_$archetype"
+    if site.hour.definitions is .Ok(_) && site.definition_of(modifier) is .None && design.classifier_flags & game.values.native.equipment_type.SHIP_MASK == 0 { return .None }
+    match (try site.modifier(modifier, false)) { .Ok(value) => .Some(.Ok(CostCap { modifier, value })), .Err(why) => .Some(.Err(why.why.clone())) }
+}
+/// What the country has of the kind of experience that a design costs.
+fn Site.experience(site: Site) -> i64 fails { content.Refused } {
+    let found: Option<record.tables.domains.politics.CountryExperienceRow> = site.given.frame.find_by(site.hour.design.creator_link.to_u64()) catch { record.Invalid { why } => fail refused("The country's experience is missing at this hour: $why") }
+    let .Some(row) = found else { fail refused("The recording holds no experience for the design's country") }
+    let raw = match Experience.of(site.hour.design.classifier_flags) { .Army => row.army_raw, .Navy => row.navy_raw, .Air => row.air_raw }
+    experience_points(raw) ?? fail refused("The country's recorded experience is out of range")
+}
+
+/// What saving costs in this hour. `equipment` and the design's archetype by their tokens, for the country's templates.
+@derive(Copy)
+struct Costs { site: Site, equipment: [Option<u32>; 2] }
+impl SaveFacts for Costs {
+    fn module_rules(own: Costs) -> content.names.equipment.design.ModuleXpRules fails { content.Refused } {
+        match own.site.given.files.module_costs { .Ok(rules) => rules.clone(), .Err(why) => fail refused("the mod stack's NProduction EQUIPMENT_MODULE_ADD, _REPLACE, _CONVERT and _REMOVE_XP_COST ($why)") }
+    }
+    fn upgrade_rules(own: Costs) -> content.names.equipment.design.UpgradeXpRules fails { content.Refused } {
+        match own.site.given.files.upgrade_costs { .Ok(rules) => rules.clone(), .Err(why) => fail refused("the mod stack's NMilitary LAND, NAVAL and AIR_EQUIPMENT_BASE_COST and _RAMP_COST and NProduction LICENSE_EQUIPMENT_UPGRADE_XP_FACTOR ($why)") }
+    }
+    fn modifier(own: Costs, name: str) -> i64 fails { content.Refused } { own.site.modifier(name, false)? }
+    fn module_factor(own: Costs, module: str) -> i64 fails { content.Refused } { own.site.modifier("module_${module}_design_cost_factor", true)? }
+    fn archetype_factor(own: Costs, archetype: str) -> i64 fails { content.Refused } { own.site.modifier("${archetype}_design_cost_factor", true)? }
+    fn discount(own: Costs) -> i64 fails { content.Refused } {
+        let country = own.site.hour.design.creator_link.to_u64()
+        let found: Option<record.tables.domains.economy.DesignCountryTemplatesRow> = own.site.given.frame.find_by(country) catch { record.Invalid { why } => fail refused("the country's design templates, missing at this hour ($why)") }
+        let .Some(row) = found else { fail refused("the country's design templates, which this recording does not hold") }
+        if row.failure != 0 { fail refused("the country's design templates, which were not readable at this hour") }
+        let (.Some(first), .Some(second)) = (own.equipment[0], own.equipment[1]) else { fail refused("the changed design's equipment type, which has no recorded token") }
+        let best: Option<i64> = .None
+        for at in 0..std.num.min(row.factors.len(), row.equipment.len()) {
+            if !row.equipment[at].contains(first) && !row.equipment[at].contains(second) { continue }
+            if best is .Some(held) && row.factors[at] <= held { continue }
+            best = .Some(row.factors[at])
+        }
+        best ?? 0
+    }
+}
+
+/// How a ship shows what the game counts otherwise.
+@derive(Copy)
+struct ShipScale { supply: i64, carrier: i64, submarine_carrier: i64 }
+fn Site.ship_scale(site: Site) -> ShipScale fails { content.Refused } {
+    let supply = site.fixed("NNavy", "SUPPLY_NEED_FACTOR")?
+    let carrier = site.whole("NAir", "CARRIER_SIZE_STAT_INCREMENT")?
+    let submarine = site.whole("NAir", "SUBMARINE_CARRIER_SIZE_STAT_INCREMENT")?
+    ShipScale { supply, carrier: carrier.to_i64(), submarine_carrier: submarine.to_i64() }
+}
+const CARRIER_SIZE: u64 = content.script.equipment_stats.CARRIER_SIZE_STAT
+const SUBMARINE_CARRIER_SIZE: u64 = content.script.equipment_stats.CARRIER_SIZE_STAT + 1
+@overflow(wrap)
+fn ShipScale.shown(own: ShipScale, index: u64, value: i64) -> i64 {
+    if index == SUPPLY_CONSUMPTION { scaled(value, own.supply) } else if index == CARRIER_SIZE { value * own.carrier } else if index == SUBMARINE_CARRIER_SIZE { value * own.submarine_carrier } else { value }
+}

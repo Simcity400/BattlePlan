@@ -59,7 +59,7 @@ priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, roster: c
 }
 
 /// N3: menus, icons of the role, the picture of a division's model, and small texts.
-priv fn division(given: map.gui.files.Given<map.gui.sprites.WindowArt>, frame: record.derive.Frame, roster: content.map.mesh.descriptors.Roster, mut portraits: Portraits) needs { sys.maths.C } {
+priv fn division(given: map.gui.files.Given<map.gui.sprites.WindowArt>, frame: record.derive.Frame, roster: content.map.mesh.descriptors.Roster, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let form = map.windows.host.Form.new()
     form.begin(given, "countrydivisiondesignerview", map.windows.host.WindowView {})
     let niches = Niches.of(form, given, "non_hq_view/niche_button", .Some(2))

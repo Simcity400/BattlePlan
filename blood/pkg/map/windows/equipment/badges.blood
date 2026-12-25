@@ -1,0 +1,187 @@
+/// What a designer shows beside the values: how a ship does in each kind of sea, how a plane does in each mission, and what only ships are counted by.
+namespace map.windows.equipment
+
+/// A badge with its lines, and for each of its three pictures whether it is better, worse or neither.
+struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [i64; 3] }
+
+/// How well a ship can be hit, and what it is worth for ruling the sea.
+struct Seaworthy { profile: Result<i64, str>, dominance: Result<i64, str> }
+fn Site.seaworthy(site: Site, design: Design) -> Seaworthy { Seaworthy { profile: kept(try site.hit_profile(design)), dominance: kept(try site.dominance(design)) } }
+priv fn Site.ship_value(site: Site, design: Design, name: str) -> i64 fails { content.Refused } {
+    let index = stat_at(site.words(), name) ?? std.u64.MAX
+    design.stats.other(index) ?? fail refused("No $name value for this ship")
+}
+@overflow(wrap)
+priv fn Site.hit_profile(site: Site, design: Design) -> i64 fails { content.Refused } {
+    let key: str = match design.unit {
+        .None => fail refused("This hull has no matching sub-unit")
+        .Some(.Err(why)) => fail refused(why)
+        .Some(.Ok(part)) => part.key.clone()
+    }
+    let factor = SCALE
+    match site.given.content.sheets {
+        .Err(why) => fail refused(why.to_owned())
+        .Ok(sheets) => {
+            let .Some(unit) = sheets.subunit(key) else { fail refused("Missing naval sub-unit $key") }
+            // Of several the last one counts.
+            for (word, value) in unit.sheet.words { if std.text.eq_ignore_ascii_case(word, "hit_profile_mult") { factor = content.parser.script_fixed5(value) ?? fail refused("Invalid hit_profile_mult on $key") } }
+        }
+    }
+    let visibility = site.ship_value(design, "sub_visibility")?
+    if visibility <= 0 { visibility = site.ship_value(design, "surface_visibility")? }
+    let exposed = scaled(scaled(visibility, site.fixed("NNavy", "HIT_PROFILE_MULT")?), factor)
+    let speed = scaled(site.ship_value(design, "naval_speed")?, site.fixed("NNavy", "HIT_PROFILE_SPEED_FACTOR")?)
+    let divisor = std.num.max(speed, 10_000) + site.fixed("NNavy", "HIT_PROFILE_SPEED_BASE")?
+    if divisor == 0 { fail refused("The hit profile speed divisor is zero") }
+    exposed * SCALE / divisor
+}
+/// How far a value lies from the one that neither helps nor harms, half of it.
+@overflow(wrap)
+priv fn from_neutral(value: i64, neutral: i64) -> i64 { if neutral == 0 { 0 } else { (value - neutral) * SCALE / (2 * neutral) } }
+@overflow(wrap)
+priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refused } {
+    let equipment: view content.names.equipment.Equipment = site.database.equipment[design.at]
+    let held = equipment.naval_dominance_factor.clone()
+    if held is .None && equipment.archetype is .Some(at) { held = site.database.equipment[at].naval_dominance_factor.clone() }
+    let base: i64 = match held {
+        .None => fail refused("Missing naval_dominance_factor on ${design.key}")
+        .Some(.Err(why)) => fail refused(why)
+        .Some(.Ok(own)) => own
+    }
+    let speed = from_neutral(site.ship_value(design, "naval_speed")?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL")?)
+    let range_ = from_neutral(site.ship_value(design, "naval_range")?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL")?)
+    let guns = scaled(site.ship_value(design, "hg_attack")?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK")?)
+    let submarine = bits_of(site.words(), "submarine")
+    if submarine == 0 { fail refused("The game does not define the submarine equipment type") }
+    let hangar = if design.categories & submarine != 0 { SUBMARINE_CARRIER_SIZE } else { CARRIER_SIZE }
+    let table = stat_table(site.words())
+    if hangar >= table.len() { fail refused("No carrier size stat") }
+    let carrier = scaled(site.ship_value(design, table[hangar].0)?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?)
+    scaled(base, SCALE + speed + range_ + guns + carrier)
+}
+
+/// A modifier of a sea in words, and how much of good or bad it is.
+priv fn Site.sea_modifier(site: Site, term: content.script.modifiers.Modifier) -> (str, i64) fails { content.Refused } {
+    let texts = site.given.given.texts
+    if site.hour.definitions is .Err(why) { fail refused(why) }
+    let .Some(definition) = site.definition_of(term.name) else { fail refused("Unknown naval terrain modifier ${term.name}") }
+    let name = text_or_key(texts, std.text.from_utf8_lossy(content.parser.c_string(definition.name_key)))
+    let (text, tone): (str, game.values.modifiers.Tone) = match game.values.modifiers.shown(definition.flags, definition.precision, definition.precision, term.value, true, false) {
+        .Number { text, tone } => (text, tone)
+        .YesNo { yes, tone } => (text_or_key(texts, if yes { "YES" } else { "NO" }), tone)
+    }
+    let size = if term.value < 0 { 0i64.wrapping_sub(term.value) } else { term.value }
+    match tone {
+        .Good => ("$name ${coloured("G", text)}", size)
+        .Bad => ("$name ${coloured("R", text)}", 0i64.wrapping_sub(size))
+        .Neutral => ("$name ${coloured("Y", text)}", 0)
+    }
+}
+/// The kinds of sea, with what each does to every ship and to ships of this kind.
+@overflow(wrap)
+fn Site.seas(site: Site, design: Design, mut warnings: Vec<str>) -> Vec<Badge> fails { content.Refused } {
+    let texts = site.given.given.texts
+    let key: str = match design.unit {
+        .None => fail refused("No sub-unit for this hull")
+        .Some(.Err(why)) => fail refused(why)
+        .Some(.Ok(part)) => part.key.clone()
+    }
+    let out: Vec<Badge> = []
+    match site.given.files.terrain {
+        .Err(why) => fail refused(why)
+        .Ok(terrain) => for category in terrain.categories {
+            if !category.naval { continue }
+            let name = std.text.from_utf8_lossy(category.name)
+            let effects = category.common_adjuster
+            let terms: Vec<content.script.modifiers.Modifier> = [own.to_owned() for own in category.modifiers.listed()]
+            for at in 0..std.num.min(category.classes.len(), category.class_adjusters.len()) {
+                if !content.parser.same_word(category.classes[at].0, key) { continue }
+                effects.movement += category.class_adjusters[at].movement
+                effects.attack += category.class_adjusters[at].attack
+                effects.defence += category.class_adjusters[at].defence
+                for own in category.classes[at].1.listed() { terms.push(own.to_owned()) }
+            }
+            let lines: Vec<str> = []
+            for (stat, value) in [("MOVEMENT", effects.movement), ("ATTACK", effects.attack), ("DEFENCE", effects.defence)] {
+                if value == 0 { continue }
+                let shown = stat_text(texts, "STAT_ADJUSTER_${stat}_DIFF", .Some(value)) ?? game.values.fixed5.fixed5_percent(value, 1, true)
+                lines.push("${text_or_key(texts, "STAT_ADJUSTER_$stat")}$shown")
+            }
+            let other: i64 = 0
+            let has_other = false
+            for term in terms { match (try site.sea_modifier(term)) {
+                .Ok(own) => {
+                    lines.push(own.0)
+                    other += own.1
+                    if term.value != 0 { has_other = true }
+                }
+                .Err(why) => warnings.push(why.why.clone())
+            } }
+            if other == 0 && has_other { other = 1 }
+            let combat = effects.attack + effects.defence
+            out.push(Badge { name: text_or_key(texts, name), sprite: "GFX_adjuster_${name}_bg", lines, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
+        }
+    }
+    out
+}
+
+/// Under which of the three pictures of a mission a value counts: movement, attack or defence.
+priv fn mission_picture(index: u64) -> Option<u64> {
+    match index {
+        62 | 46 | 11 | 67 | 68 | 65 | 69 => .Some(0)
+        48 | 51 | 52 | 53 | 54 | 50 | 35 | 19 | 20 | 76 => .Some(1)
+        47 | 49 | 36 => .Some(2)
+        _ => .None
+    }
+}
+/// The missions that a plane can fly, with what its modules change only there.
+fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refused } {
+    let (texts, words) = (site.given.given.texts, site.words())
+    let all: Vec<(str, u32)> = match words.auxiliary.equipment_missions { .Ok(own) => own.clone(), .Err(withheld) => fail refused("$withheld") }
+    let enabled = site.hour.design.mission_mask
+    if !design.edit.fit.is_empty() {
+        enabled = 0
+        let modules: Vec<str> = []
+        design.modules.fit().for_each { _, module => modules.push(module.clone()) }
+        for module in modules {
+            let .Some(own) = site.database.module_design(module) else { fail refused("Unknown aircraft module $module") }
+            for mission in own.allow_missions { enabled = enabled | content.names.equipment.mission_mask(words, mission)? }
+        }
+    }
+    enabled = enabled & ~record.tables.domains.air.AIR_MISSION_TRAINING
+    let active = [own.clone() for own in all if own.1 & enabled != 0]
+    active.sort_by { a, b => a.1.cmp(b.1) }
+    let table = stat_table(words)
+    let out: Vec<Badge> = []
+    for (key, mask) in active {
+        let lines: Vec<str> = []
+        let signs: [i64; 3] = [0, 0, 0]
+        let is_touched: [bool; 3] = [false, false, false]
+        for (missions, changes) in design.deltas {
+            if missions & mask == 0 { continue }
+            for (index, change) in changes {
+                if index >= table.len() { continue }
+                let (_, label, is_good) = table[index]
+                if mission_picture(index) is .Some(at) {
+                    is_touched[at] = true
+                    signs[at] = signs[at] + (if is_good == (change > 0) { 1 } else { -1 })
+                }
+                lines.push("${text_or_key(texts, label)}${stat_text(texts, "${label}_DIFF", .Some(change)) ?? fixed5(change, 2)}")
+            }
+        }
+        for at in 0u64..3 { if is_touched[at] && signs[at] == 0 { signs[at] = 1 } }
+        out.push(Badge { name: mission_name(texts, key), sprite: "GFX_adjuster_${key}_bg", lines, signs })
+    }
+    out
+}
+
+/// The badges in their grid.
+fn show_badges(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, kind: Kind, badges: [Badge], mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
+    if badges.is_empty() { return }
+    let choices: Vec<Choice> = [Choice { name: own.name.clone(), does: .Tell(own.lines.clone()) } for own in badges]
+    let fields: [str; 3] = if kind == .Ship { ["movement", "attack_defense", "other"] } else { ["movement", "attack", "defense"] }
+    show_choices(mut form, given, "info/adjuster_stats/stats_grid", if kind == .Ship { "designer_adjuster_entry_with_modifier" } else { "designer_adjuster_entry" }, choices, mut portraits) { at, mut entry =>
+        if has_sprite(given, badges[at].sprite) { entry.sprite(given, "background", badges[at].sprite) }
+        for which in 0u64..3 { entry.frame(fields[which], adjuster_frame(badges[at].signs[which])) }
+    }
+}

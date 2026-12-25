@@ -1,0 +1,231 @@
+/// The companies that can design equipment: what each would give a design at the hour, and what it costs to change to it.
+namespace map.windows.equipment
+
+/// How a company is shown: its text key, its picture, and how many traits it had.
+@derive(Eq)
+struct CompanyLook { name: str, sprite: Option<str>, traits: Option<i32> }
+/// The company of a design.
+@derive(Eq)
+enum Company {
+    None
+    Known(CompanyLook)
+    Unknown { id: u64, traits: Option<i32>, why: str }
+}
+fn CompanyLook.of(site: Site, row: record.tables.domains.economy.IndustrialOrganisationRow, traits: Option<i32>) -> CompanyLook {
+    let token = site.word(row.token) ?? ""
+    let sprite = readable(row.icon)
+    if sprite is .None && !token.is_empty() { sprite = .Some("GFX_idea_$token") }
+    CompanyLook { name: readable(row.name) ?? token, sprite, traits }
+}
+/// A text up to a zero byte, if it is one and says something.
+fn readable(bytes: [u8]) -> Option<str> {
+    let read = try std.text.from_utf8_slice(content.parser.c_string(bytes))
+    if read is .Ok(text) && !text.is_empty() { .Some(text.clone()) } else { .None }
+}
+
+/// One that the design can change to. `stats` is what it adds, by the number of the stat.
+struct Team { id: u64, look: CompanyLook, initial: Vec<str>, size: i32, stats: Vec<(u64, i64)>, change_xp: Result<i64, str> }
+
+/// What a company gives, by the names of the stats in small letters.
+struct Terms { bonuses: std.BTreeMap<str, i64>, change_xp: Result<i64, str> }
+
+priv fn put_bonuses(words: content.script.Vocabulary, mut sum: std.BTreeMap<str, i64>, bonuses: [content.military.mio_traits.Bonus]) {
+    for own in bonuses {
+        if stat_at(words, own.name) is .None { continue }
+        let name = std.text.ascii_lower_str(own.name)
+        let held = sum.remove(name) ?? 0
+        sum.insert(name, held.wrapping_add(own.value))
+    }
+}
+
+/// What a company gives equipment `key`. `open` says whether it can be taken at all, which decides on its traits; it is asked only if they give something.
+fn Site.terms_of(site: Site, reference: u64, key: str, open: (content.military.mio_traits.Tree) -> bool fails E) -> Terms fails { content.Refused, E } {
+    let (words, database) = (site.words(), site.database)
+    let organisation = found_for(site, reference, "the company", try witnessed<record.tables.domains.economy.IndustrialOrganisationRow>(site.given.frame, reference))?
+    let details = found_for(site, reference, "the company's traits and policy", try witnessed<record.tables.domains.economy.IndustrialOrganisationDetailsRow>(site.given.frame, reference))?
+    let .Some(template) = site.word(organisation.token) else { fail told_of(reference, "the company's definition", "token ${organisation.token} has no recorded spelling") }
+    let catalog = site.traits() catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's organisations", why) }
+    let known = catalog.tree(template) catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's organisations", why) }
+    let .Some(tree) = known else { fail told_of(reference, "the recorded mod stack's organisations", "it does not define $template") }
+    let unlocked: Vec<str> = []
+    for token in details.unlocked {
+        let .Some(name) = site.word(token) else { fail told_of(reference, "the company's traits", "token $token has no recorded spelling") }
+        let definition = catalog.trait_definition(template, name) catch { content.Refused { why } => fail told_of(reference, "the company's traits", why) }
+        if definition is .Some(_) { unlocked.push(name) }
+    }
+    let policy: Option<str> = .None
+    match map.windows.organisation.policy_of(site.given.frame, details) {
+        .None => ()
+        .Some(.Text(name)) => { policy = .Some(name) }
+        .Some(.Unspelled { why, .. }) => fail told_of(reference, "the company's policy", why)
+    }
+    let taken: Option<view content.military.industrial_organisations.policies.Policy> = .None
+    if policy is .Some(name) {
+        let organisations = site.organisations() catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's policies", why) }
+        taken = .Some(organisations.policies.policy(name) catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's policies", why) })
+    }
+    let groups = site.groups() catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's equipment groups", why) }
+    if groups.lost is .Some(why) { fail told_of(reference, "the recorded mod stack's equipment groups", why) }
+    let .Some(at) = database.get(key) else { fail told_of(reference, "the design's equipment", "$key is not in the recorded mod stack") }
+
+    // Its traits, if it is open; then what every company of its kind has from the start, and its policy.
+    let sum: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    let local: Vec<view content.script.modifiers.Modifiers> = []
+    if tree.initial is .Some(initial) {
+        let own: view content.script.modifiers.Modifiers = initial.organisation_modifiers
+        local.push(own)
+    }
+    for name in unlocked {
+        let definition = catalog.trait_definition(template, name)?
+        let .Some(own) = definition else { continue }
+        let modifiers: view content.script.modifiers.Modifiers = own.organisation_modifiers
+        local.push(modifiers)
+        if database.limited_to(words, groups, own.equipment_types, at)? { put_bonuses(words, mut sum, own.bonuses) }
+    }
+    if !sum.is_empty() { if !open(tree)? { sum = std.BTreeMap.new() } }
+    if tree.initial is .Some(initial) { if database.limited_to(words, groups, initial.equipment_types, at)? { put_bonuses(words, mut sum, initial.bonuses) } }
+    if taken is .Some(own) {
+        let modifiers: view content.script.modifiers.Modifiers = own.organisation_modifiers
+        local.push(modifiers)
+        for (name, bonuses) in own.groups { if is_admitted_by_policy(site, groups, tree, name, at)? { put_bonuses(words, mut sum, bonuses) } }
+    }
+    Terms { bonuses: sum, change_xp: kept(try site.change_cost_of(details, local)) }
+}
+/// The game's word `same_as_mio` stands for whatever the company itself is for.
+priv fn is_admitted_by_policy(site: Site, groups: content.names.equipment.groups.Groups, tree: content.military.mio_traits.Tree, name: [u8], at: u64) -> bool fails { content.Refused } {
+    if site.database.selected(site.words(), groups, name, at)? { return true }
+    if !content.parser.same_word(name, "same_as_mio") { return false }
+    site.database.group_admits(site.words(), groups.expand(tree.equipment_types)?, at)
+}
+priv fn told_of(reference: u64, what: str, why: str) -> content.Refused { refused("MIO $reference: $what ($why)") }
+priv fn found_for<T>(_site: Site, reference: u64, what: str, move read: Result<Option<T>, content.Refused>) -> T fails { content.Refused } {
+    match move read {
+        .Ok(.Some(row)) => row
+        .Ok(.None) => fail told_of(reference, what, "missing at this hour")
+        .Err(why) => fail told_of(reference, what, why.why)
+    }
+}
+priv fn Site.traits(site: Site) -> view content.military.mio_traits.Catalog from { site } fails { content.Refused } { lent(site.given.content.organisations.traits)? }
+priv fn Site.organisations(site: Site) -> view content.military.industrial_organisations.Database from { site } fails { content.Refused } { lent(site.given.content.organisations.database)? }
+priv fn Site.groups(site: Site) -> view content.names.equipment.groups.Groups from { site } fails { content.Refused } { lent(site.given.files.groups)? }
+
+/// The modifier that makes a change of the company dearer or cheaper.
+priv const CHANGE_COST: str = "military_industrial_organization_design_team_change_cost"
+/// `local` are the modifiers of the company itself: of its first trait, of those that it took, and of its policy.
+@overflow(wrap)
+priv fn Site.change_cost_of(site: Site, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow, local: [view content.script.modifiers.Modifiers]) -> i64 fails { content.Refused } {
+    if site.whole("NIndustrialOrganisation", "DESIGN_TEAM_CHANGE_XP_COST")? == 0 { return 0 }
+    if site.hour.definitions is .Err(why) { fail refused(why) }
+    let .Some(definition) = site.definition_of(CHANGE_COST) else { fail refused("Missing organisation modifier $CHANGE_COST") }
+    let factor: i64 = 0
+    for own in local {
+        let part = site.local_modifier(own, definition)?
+        factor += part
+    }
+    let country = site.modifier_of(details.country, CHANGE_COST)?
+    let raw = details.state_design_team_change_cost.to_i64() * (SCALE + country + factor)
+    let half: i64 = if raw > 0 { 50_000 } else if raw < 0 { -50_000 } else { 0 }
+    (raw + half) / SCALE * SCALE
+}
+priv fn Site.local_modifier(site: Site, own: content.script.modifiers.Modifiers, definition: record.tables.domains.politics.ModifierDefinitionRow) -> i64 fails { content.Refused } {
+    if own.unheld.cause() is .Some(cause) { fail refused("organisation modifier: $cause (count: 1)") }
+    for entry in own.values {
+        if !std.text.eq_ignore_ascii_case(entry.name, CHANGE_COST) { continue }
+        if definition.feature_selector != 0 {
+            if definition.eligibility == 0 { return 0 }
+            match site.hour.dlc_mask { .Err(why) => fail refused(why), .Ok(mask) => if mask & definition.feature_selector == 0 { return 0 } }
+        }
+        return game.values.modifiers.clamped(definition.flags, entry.value)
+    }
+    0
+}
+/// The same as `Site.modifier` for the country that a company belongs to, which is the design's own as a rule.
+priv fn Site.modifier_of(site: Site, country: u32, name: str) -> i64 fails { content.Refused } {
+    if country == site.hour.design.creator_link { return site.modifier(name, false)? }
+    let .Some(definition) = site.definition_of(name) else { fail refused("the country modifier $name, which the recording's modifier definitions do not name") }
+    let found: Option<record.tables.domains.economy.DesignCountryModifierRow> = site.given.frame.find(record.derive.pair_key(country, definition.index)) catch { record.Invalid { why } => fail refused("the country's $name, missing at this hour ($why)") }
+    let .Some(row) = found else { fail refused("the country's $name, which this recording does not hold") }
+    row.value ?? fail refused("the country's $name, which was not readable at this hour")
+}
+
+/// Whether a company can be seen and taken at the hour, by its own conditions in the game's order.
+priv fn Site.is_open(site: Site, reference: u64, tree: content.military.mio_traits.Tree) -> bool fails { script.triggers.Undecided } {
+    let e = script.triggers.Evaluator.new()
+    e.organisation_conditions(site.given.scripts.given, reference, [(.Visible, tree.visible), (.Available, tree.available)])?
+}
+
+/// Whether the design's company would give it other bonuses now than it holds, so that it can be renewed.
+fn Site.company_has_grown(site: Site, key: str) -> bool fails { content.Refused } {
+    let .Some(state) = site.hour.state() else { fail refused("the design's company, which is missing at this hour") }
+    let reference = state.design_team
+    if reference == 0 { return false }
+    let live: Option<record.tables.domains.economy.DesignOrganisationLivenessRow> = site.given.frame.find_by(reference) catch { record.Invalid { why } => fail grown_from("whether the company still exists", why) }
+    let .Some(own) = live else { fail grown_from("whether the company still exists", "missing at this hour") }
+    if !own.live { return false }
+    let terms = site.terms_of(reference, key, { tree => site.is_open(reference, tree) catch { undecided => fail refused("whether the design's company is visible and available (${undecided.why()})") } })?
+    let held: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for entry in state.design_team_bonus {
+        let .Some(name) = site.word(entry.index) else { fail grown_from("the design's bonuses", "token ${entry.index} has no recorded spelling") }
+        let word = std.text.ascii_lower_str(name)
+        let before = held.remove(word) ?? 0
+        held.insert(word, before.wrapping_add(entry.value))
+    }
+    !same_amounts(held, terms.bonuses)
+}
+priv fn grown_from(what: str, why: str) -> content.Refused { refused("whether the design's company would give it other bonuses than it holds, from $what ($why)") }
+priv fn same_amounts(a: std.BTreeMap<str, i64>, b: std.BTreeMap<str, i64>) -> bool {
+    if a.len() != b.len() { return false }
+    let is_same = true
+    a.for_each { name, value => if b.get_cloned(name) != .Some(value) { is_same = false } }
+    is_same
+}
+
+/// The companies of the country that can design equipment `key`, in the country's order. What is wrong with one of them costs only that one.
+fn Site.teams_for(site: Site, key: str, mut warnings: Vec<str>) -> Vec<Team> {
+    let out: Vec<Team> = []
+    let read: Result<Vec<record.tables.domains.economy.IndustrialOrganisationRow>, content.Refused> = try all_rows(site.given.frame)
+    match move read {
+        .Err(why) => warnings.push("Design teams: ${why.why}")
+        .Ok(rows) => {
+            let own = [row.clone() for row in rows if row.country == site.hour.design.creator_link]
+            own.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+            if (try site.traits()) is .Err(why) { warnings.push("Design teams: ${why.why}") } else if (try site.groups()) is .Err(why) { warnings.push("Design teams: ${why.why}") } else if site.database.get(key) is .Some(at) {
+                for row in own { match (try site.team_of(row, key, at)) { .Ok(.Some(team)) => out.push(team), .Ok(.None) => (), .Err(why) => warnings.push("MIO ${row.organisation}: ${why.why}") } }
+            } else { warnings.push("Design teams: Unknown equipment $key") }
+        }
+    }
+    out
+}
+/// None: it doesn't design this, or can't be taken.
+priv fn Site.team_of(site: Site, row: record.tables.domains.economy.IndustrialOrganisationRow, key: str, at: u64) -> Option<Team> fails { content.Refused } {
+    let id = row.organisation
+    let .Some(token) = site.word(row.token) else { fail refused("MIO $id has no recorded token") }
+    let catalog = site.traits()?
+    let .Some(tree) = catalog.tree(token)? else { fail refused("Unknown MIO $token") }
+    let groups = site.groups()?
+    if !site.database.group_admits(site.words(), groups.expand(tree.equipment_types)?, at) { return .None }
+    let is_open = site.is_open(id, tree) catch { undecided => fail refused(undecided.why()) }
+    if !is_open { return .None }
+    let details: Option<record.tables.domains.economy.IndustrialOrganisationDetailsRow> = site.given.frame.find_by(id) catch { record.Invalid { why } => fail refused(why) }
+    let .Some(state) = details else { fail refused("Missing traits of $token") }
+    let terms = site.terms_of(id, key, { _ => true })?
+    let stats: Vec<(u64, i64)> = []
+    let unknown: Option<str> = .None
+    terms.bonuses.for_each { name, value => if stat_at(site.words(), name) is .Some(index) { stats.push((index, value)) } else if unknown is .None { unknown = .Some(name.clone()) } }
+    if unknown is .Some(name) { fail refused("Unknown MIO equipment bonus $name") }
+    let initial: Vec<str> = if tree.initial is .Some(own) { own.name_candidates(token, own.token, .Some(site.hour.tag.clone())) } else { [] }
+    .Some(Team { id, look: CompanyLook.of(site, row, .Some(state.unlocked.len().to_i32())), initial, size: state.state_size, stats, change_xp: terms.change_xp })
+}
+/// Whether a company would still give a design what it holds of it.
+fn Site.matches_recorded(site: Site, team: Team) -> bool {
+    let .Some(state) = site.hour.state() else { return false }
+    let held: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    for entry in state.design_team_bonus {
+        let .Some(name) = site.word(entry.index) else { return false }
+        let .Some(index) = stat_at(site.words(), std.text.ascii_lower_str(name)) else { return false }
+        let before = held.remove(index) ?? 0
+        held.insert(index, before.wrapping_add(entry.value))
+    }
+    if held.len() != team.stats.len() { return false }
+    std.slice.all(team.stats, { own => held.get_cloned(own.0) == .Some(own.1) })
+}

@@ -1,0 +1,304 @@
+/// The kind of unit that a design goes into, and what that unit's own stats, its country's bonuses and technologies make of the design's values.
+namespace map.windows.equipment
+
+/// What the kind of unit is found by, and the design's values as the unit takes them.
+struct UnitAsk {
+    archetype: u32
+    categories: u64
+    /// The tokens of the fitted modules.
+    modules: Vec<u32>
+    lanes: Option<[Option<i64>; 10]>
+    /// All values of the design, and those that only some missions have, by the missions' bits; bit 0 are the values without a mission.
+    cache: Vec<(u64, i64)>
+    missions: Vec<(u32, Vec<(u64, i64)>)>
+    has_state: bool
+}
+fn UnitAsk.recorded(site: Site) -> UnitAsk {
+    let hour = site.hour
+    let modules: Vec<u32> = if hour.modules is .Ok(rows) { [row.definition_token for row in rows if row.definition_token != 0] } else { [] }
+    let lanes: Option<[Option<i64>; 10]> = if hour.stats is .Ok(.Some(row)) { .Some(row.values()) } else { .None }
+    let ask = UnitAsk { archetype: hour.design.archetype_token, categories: hour.design.classifier_flags, modules, lanes, cache: [], missions: [], has_state: false }
+    if hour.state() is .Some(state) {
+        ask.has_state = true
+        ask.cache = [(own.index.to_u64(), own.value) for own in state.stat_cache]
+        ask.missions = [(own.mask, [(entry.index.to_u64(), entry.value) for entry in own.stats]) for own in state.mission_stats]
+    }
+    ask
+}
+/// The value of the design itself for a stat.
+fn UnitAsk.value(ask: UnitAsk, index: u64) -> i64 {
+    for (mask, stats) in ask.missions {
+        if mask != 0 { continue }
+        for own in stats { if own.0 == index { return own.1 } }
+        break
+    }
+    for own in ask.cache { if own.0 == index { return own.1 } }
+    0
+}
+/// The same as what the unit takes. The recorded lanes count before the cache, and a stat of a lane that is not known has none.
+priv fn UnitAsk.values(ask: UnitAsk, count: u64) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = [Option<i64>.None for _ in 0..std.num.max(count, game.values.native.equipment_variant.MAX_STAT_COUNT)]
+    let is_known = ask.has_state && !ask.cache.is_empty()
+    if is_known { for index in 0..count { out[index] = .Some(ask.value(index)) } }
+    for lane in 0..10u64 {
+        let index = record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()
+        let held: Option<i64> = if ask.lanes is .Some(lanes) { lanes[lane] } else { .None }
+        if held is .Some(own) { out[index] = .Some(if is_known { ask.without_mission(index) ?? own } else { own }) } else { out[index] = .None }
+    }
+    out
+}
+priv fn UnitAsk.without_mission(ask: UnitAsk, index: u64) -> Option<i64> {
+    for (mask, stats) in ask.missions {
+        if mask != 0 { continue }
+        for own in stats { if own.0 == index { return .Some(own.1) } }
+        return .None
+    }
+    .None
+}
+/// What each group of missions changes about the design's values.
+fn UnitAsk.deltas(ask: UnitAsk) -> Vec<(u32, Vec<(u64, i64)>)> {
+    let out: Vec<(u32, Vec<(u64, i64)>)> = []
+    for (mask, stats) in ask.missions { if mask != 0 {
+        let changes = [(own.0, own.1.wrapping_sub(ask.value(own.0))) for own in stats]
+        changes.sort_by { a, b => a.0.cmp(b.0) }
+        if out.find_index({ own => own.0 == mask }) is .Some(at) { out[at].1 = changes } else { out.push((mask, changes)) }
+    } }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// Which of the country's kinds of units takes the design. None: the recording can't tell; inside, none of them does.
+priv fn Site.unit_of(site: Site, ask: UnitAsk) -> Option<Option<u64>> {
+    let .Ok(rows) = site.hour.units else { return .None }
+    let categories = [site.category_of(token) for token in ask.modules]
+    unit_for(rows, ask.archetype, ask.categories, { token =>
+        let spelled = site.word(token)
+        let count: i32 = 0
+        for at in 0..ask.modules.len() { if ask.modules[at] == token || spelled is .Some(name) && categories[at] is .Some(own) && own == name { count += 1 } }
+        count
+    })
+}
+priv fn Site.category_of(site: Site, token: u32) -> Option<str> {
+    let name = site.word(token)?
+    let design = site.database.module_design(name)?
+    .Some(std.text.from_utf8_lossy(design.category))
+}
+/// Without a unit the design's values stand as they are.
+priv const NOBODY: Unit = Unit { stats: [], is_support: false, fuel_factor: 100_000 }
+priv fn Site.unit_at(site: Site, at: Option<u64>) -> Unit {
+    if at is .Some(place) && site.hour.units is .Ok(rows) { return unit_from(rows[place].design, bits_of(site.words(), "support")) }
+    NOBODY
+}
+priv fn unit_from(design: record.tables.domains.economy.SubunitDesign, support: u64) -> Unit { Unit { stats: design.stats.clone(), is_support: design.types & support != 0, fuel_factor: design.fuel_factor } }
+
+/// What the designer shows of a design inside its unit. `values` by stat.
+struct Figures { max_strength: Option<i64>, supply: Option<i64>, values: Vec<Option<i64>> }
+fn Site.figures(site: Site, kind: Kind, ask: UnitAsk) -> Option<Figures> {
+    if !kind.is_modular() { return .None }
+    let found = site.unit_of(ask)?
+    let unit = site.unit_at(found)
+    let values = ask.values(stat_table(site.words()).len())
+    for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(designer_stat(unit, index, own)) } }
+    if kind == .Ship {
+        if (try site.ship_scale()) is .Ok(scale) { for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(scale.shown(index, own)) } } }
+        return .Some(Figures { max_strength: .None, supply: .None, values })
+    }
+    if kind == .Plane { return .Some(Figures { max_strength: .None, supply: site.wing_supply(found), values }) }
+    if !ask.has_state || ask.cache.is_empty() { return .None }
+    .Some(Figures { max_strength: .Some(designer_stat(unit, MAX_STRENGTH, ask.value(MAX_STRENGTH))), supply: .Some(designer_stat(unit, SUPPLY_CONSUMPTION, ask.value(SUPPLY_CONSUMPTION))), values })
+}
+/// What a whole wing of the planes uses.
+priv fn Site.wing_supply(site: Site, found: Option<u64>) -> Option<i64> {
+    let factor = (try site.fixed("NAir", "SUPPLY_NEED_FACTOR")).ok()?
+    let .Some(place) = found else { return .Some(plane_supply_use(0, factor)) }
+    let .Ok(rows) = site.hour.units else { return .None }
+    let name = site.word(rows[place].token)?
+    let .Ok(units) = site.given.content.sub_units else { return .None }
+    let is_carrier = (try content.names.unit_leader.sub_units.air_carrier_capable(units, name, site.database)).ok()?
+    let sizes = (try content.names.unit_leader.sub_units.air_wing_sizes(units, name, site.database)).ok()?
+    let place_: u64 = if is_carrier { 1 } else { 0 }
+    .Some(plane_supply_use(sizes[place_], factor))
+}
+
+/// What makes the units of a country better, by the stats that it adds. Each step is added by itself, `scale` times.
+@derive(Eq)
+struct UnitBonus { name: BonusName, scale: i64, steps: Vec<Vec<(u64, i64)>> }
+@derive(Eq)
+enum BonusName {
+    Key(str)
+    /// A country can have a text of its own for it.
+    Country(str)
+    Doctrine(str)
+    Empty
+    Unknown(str)
+}
+/// The unit's part in the values of a design.
+struct UnitPart {
+    key: str
+    unit: Unit
+    /// The design's own values, as the unit takes them.
+    equipment: Vec<Option<i64>>
+    fixed: UnitBonuses
+}
+/// What stays the same whatever is changed about the design.
+struct UnitBonuses { trickleback: Result<i64, str>, bonuses: Result<Vec<UnitBonus>, str>, technologies: Result<Vec<Result<UnitBonus, str>>, str> }
+
+/// None: no unit takes the design, so there is nothing to add. `kept` has the bonuses of the units that were asked for already.
+fn Site.unit_part(site: Site, mut kept_: Vec<(u32, UnitBonuses)>, ask: UnitAsk) -> Option<Result<UnitPart, str>> {
+    let .Some(found) = site.unit_of(ask) else { return .Some(.Err("the sub-unit the design fits, which the recorded sub-units cannot decide at this hour")) }
+    let place = found?
+    let .Ok(rows) = site.hour.units else { return .None }
+    let token = rows[place].token
+    let .Some(key) = site.word(token) else { return .Some(.Err("the sub-unit the design fits, whose token $token has no recorded spelling")) }
+    let read: Result<Option<record.tables.domains.economy.SubunitDesignRow>, record.Invalid> = try site.given.frame.find(record.derive.pair_key(record.tables.domains.economy.SubunitDesignRow.GLOBAL, token))
+    let .Ok(.Some(row)) = read else { return .Some(.Err("the sub-unit $key's own definition, missing at this hour")) }
+    let at = kept_.find_index({ own => own.0 == token })
+    if at is .None {
+        let made = site.bonuses_of(key, row)
+        kept_.push((token, made))
+    }
+    let fixed = kept_[at ?? kept_.len() - 1].1.clone()
+    .Some(.Ok(UnitPart { key, unit: unit_from(row.design, bits_of(site.words(), "support")), equipment: ask.values(stat_table(site.words()).len()), fixed }))
+}
+priv fn Site.bonuses_of(site: Site, key: str, row: record.tables.domains.economy.SubunitDesignRow) -> UnitBonuses {
+    let trickleback: Result<i64, str> = match (try site.fixed("NMilitary", "MAX_CASUALTY_TRICKLEBACK")) { .Ok(most) => .Ok(most), .Err(why) => .Err("the sub-unit's casualty trickleback, held at NMilitary MAX_CASUALTY_TRICKLEBACK, which the mod stack does not give (${why.why})") }
+    let bonuses: Result<Vec<UnitBonus>, str> = match site.hour.bonuses {
+        .Err(why) => .Err("the country's sub-unit bonuses, missing at this hour ($why)")
+        .Ok(rows) => .Ok([UnitBonus { name: site.bonus_name(own), scale: SCALE, steps: bonus_steps(own, row.token, row.design.categories) } for own in rows])
+    }
+    let categories: Vec<str> = []
+    let unspelled: Option<u32> = .None
+    for token in row.design.categories { if site.word(token) is .Some(name) { categories.push(name) } else if unspelled is .None { unspelled = .Some(token) } }
+    let technologies: Result<Vec<Result<UnitBonus, str>>, str> = if unspelled is .Some(token) { .Err("the sub-unit $key's category token $token, which has no recorded spelling") } else { kept(try site.technology_bonuses(key, categories)) }
+    UnitBonuses { trickleback, bonuses, technologies }
+}
+/// First what is for this unit by name, then what is for each of its categories, in their order. Of several targets of a kind the first counts.
+priv fn bonus_steps(row: record.tables.domains.economy.CountryUnitBonusRow, token: u32, categories: [u32]) -> Vec<Vec<(u64, i64)>> {
+    let out: Vec<Vec<(u64, i64)>> = []
+    let first = std.slice.find_index(row.targets, { target => !target.category && target.token == token })
+    if first is .Some(at) { out.push(summed(row.targets[at].stats)) }
+    for category in categories { if std.slice.find_index(row.targets, { target => target.category && target.token == category }) is .Some(at) { out.push(summed(row.targets[at].stats)) } }
+    out
+}
+priv fn summed(stats: [record.tables.domains.economy.UnitBonusStat]) -> Vec<(u64, i64)> {
+    let out: Vec<(u64, i64)> = []
+    for own in stats {
+        let index = own.selector.to_u64()
+        if out.find_index({ held => held.0 == index }) is .Some(at) { out[at].1 = out[at].1.wrapping_add(own.value_raw) } else { out.push((index, own.value_raw)) }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+priv fn Site.bonus_name(site: Site, row: record.tables.domains.economy.CountryUnitBonusRow) -> BonusName {
+    if !row.label.is_empty() { return .Key(std.text.from_utf8_lossy(content.parser.c_string(row.label))) }
+    if row.source_id == game.values.fixed_tokens.FixedToken.NullDefinition.id() { return .Empty }
+    let token = site.word(row.source_id)
+    if row.source_kind == 1 { return if token is .Some(name) { .Key(name) } else { .Unknown("a sub-unit bonus named by token ${row.source_id}, which has no recorded spelling") } }
+    let (kind, registry): (u8, str) = match row.source_kind { 3 | 6 => (0u8, "grand doctrine"), 4 | 5 => (1u8, "sub-doctrine"), _ => return .Empty }
+    let .Some(name) = token else { return .Unknown("a sub-unit bonus from the $registry of token ${row.source_id}, which has no recorded spelling") }
+    match site.given.content.doctrines {
+        .Err(why) => .Unknown("a sub-unit bonus from the $registry $name, whose doctrines the mod stack does not give (${why.to_owned()})")
+        .Ok(database) => match (try database.name(kind, name)) {
+            .Ok(.Some(own)) => .Doctrine(std.text.from_utf8_lossy(own.value))
+            .Ok(.None) => .Empty
+            .Err(why) => .Unknown("a sub-unit bonus from the $registry $name, whose name cannot be read (${why.why})")
+        }
+    }
+}
+
+/// What the researched technologies give the unit, in the order of the game's list.
+priv fn Site.technology_bonuses(site: Site, key: str, categories: [str]) -> Vec<Result<UnitBonus, str>> fails { content.Refused } {
+    let numbers: Vec<u32> = match site.hour.links { .Ok(own) => own.clone(), .Err(why) => fail refused(why) }
+    // Of several numbers of the country the first one's level counts.
+    let levels: Map<i32, i32> = Map.new()
+    for at in 0..numbers.len() {
+        let rows: Vec<record.tables.domains.politics.ResearchTechnologyRow> = rows_of_country(site.given.frame, numbers[numbers.len() - 1 - at]) catch { content.Refused { why } => fail refused("the country's researched technologies, missing at this hour ($why)") }
+        for row in rows { levels.insert(row.database_index, row.level) }
+    }
+    let templates: Vec<record.tables.domains.politics.TechnologyDefinitionRow> = all_rows(site.given.frame) catch { content.Refused { why } => fail refused("the technologies, missing at this hour ($why)") }
+    templates.sort_by { a, b => a.database_index.cmp(b.database_index) }
+    let out: Vec<Result<UnitBonus, str>> = []
+    match site.given.content.technologies {
+        .Err(why) => fail refused("the technologies' sub-unit bonuses, which the mod stack does not give (${why.to_owned()})")
+        .Ok(catalog) => for template in templates {
+            let level = levels.get_cloned(template.database_index) ?? 0
+            if level <= 0 { continue }
+            let id = std.text.from_utf8_lossy(content.parser.c_string(template.id))
+            match (try catalog.template(template.database_index, template.id)) {
+                .Err(why) => out.push(.Err("the technology $id, whose sub-unit bonuses cannot be read (${why.why})"))
+                .Ok(.None) => out.push(.Err("the technology $id, which the mod stack does not define"))
+                .Ok(.Some(technology)) => {
+                    let steps = site.technology_steps(technology, key, categories)
+                    if steps.len() > 0 { out.push(.Ok(UnitBonus { name: site.technology_name(technology), scale: level.to_i64() * SCALE, steps })) }
+                }
+            }
+        }
+    }
+    out
+}
+priv fn Site.technology_steps(site: Site, technology: content.military.technology.descriptions.Definition, key: str, categories: [str]) -> Vec<Vec<(u64, i64)>> {
+    let out: Vec<Vec<(u64, i64)>> = []
+    if site.stats_for(technology, key) is .Some(own) { out.push(own) }
+    for category in categories { if site.stats_for(technology, category) is .Some(own) { out.push(own) } }
+    out
+}
+/// None: the technology says nothing of this name. The last value of a stat counts.
+priv fn Site.stats_for(site: Site, technology: content.military.technology.descriptions.Definition, name: str) -> Option<Vec<(u64, i64)>> {
+    let extra = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
+    let is_newer = stat_table(site.words()).len() == game.values.native.equipment_variant.MAX_STAT_COUNT
+    let out: Vec<(u64, i64)> = []
+    let is_named = false
+    for block in technology.unit_bonus {
+        if !block.keyword_is(name) { continue }
+        is_named = true
+        let .Some(items) = block.value.items() else { continue }
+        for item in items {
+            let .Some(keyword) = item.keyword() else { continue }
+            let read = try content.script.equipment_stats.unit_bonus_stat_index(site.words(), content.parser.lower(keyword))
+            let .Ok(.Some(native)) = read else { continue }
+            let .Some(value) = content.script.modifiers.read_fixed5(item) else { continue }
+            let index = if !is_newer || native < extra { native } else if native == extra { game.values.native.equipment_variant.STAT_COUNT } else { native - 1 }
+            if out.find_index({ held => held.0 == index }) is .Some(at) { out[at].1 = value } else { out.push((index, value)) }
+        }
+    }
+    if !is_named { return .None }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    .Some(out)
+}
+/// The game names a technology after the one piece of equipment that it brings, else after the technology that it belongs to.
+priv fn Site.technology_name(site: Site, technology: content.military.technology.descriptions.Definition) -> BonusName {
+    let id = std.text.from_utf8_lossy(content.parser.c_string(technology.id))
+    let brought: Vec<u64> = []
+    if !technology.small_layout { for entry in technology.equipment {
+        if entry.keyword_is("limit") { return .Unknown("the technology $id's line, whose name a limit on the equipment it enables decides") }
+        let .Some(name) = entry.value.scalar() else { return .Unknown("the technology $id's line, whose enabled equipment cannot be read") }
+        for withheld in site.given.files.withheld { if (try withheld.key(std.text.from_utf8_lossy(content.parser.c_string(name)))) is .Err(why) { return .Unknown("the technology $id's line: ${why.why}") } }
+        let .Some(at) = site.database.get(name) else {
+            for withheld in site.given.files.withheld { if (try withheld.miss()) is .Err(why) { return .Unknown("the technology $id's line: ${why.why}") } }
+            continue
+        }
+        // Equipment that only comes with No Step Back is no name without it.
+        if site.database.category(site.database.equipment[at]) & 0x200 != 0 { match site.hour.dlc_mask {
+            .Err(_) => return .Unknown("the technology $id's line, whose name the active DLC decides and the recording does not give at this hour")
+            .Ok(mask) => if mask & 0x80 == 0 { continue }
+        } }
+        if !brought.contains(at) { brought.push(at) }
+    } }
+    if brought.len() == 1 { return .Country(std.text.from_utf8_lossy(content.parser.c_string(site.database.equipment[brought[0]].name))) }
+    .Country(if technology.parent.is_empty() { id } else { std.text.from_utf8_lossy(content.parser.c_string(technology.parent)) })
+}
+
+/// The value inside the unit, with one bonus or with none. Inside, none: the design's own value is not known.
+fn UnitPart.stat(part: UnitPart, index: u64, bonus: Option<view UnitBonus>) -> Option<i64> fails { content.Refused } {
+    if index >= part.equipment.len() { return .None }
+    let .Some(own) = part.equipment[index] else { return .None }
+    let most: i64 = std.i64.MAX
+    if index == CASUALTY_TRICKLEBACK { match part.fixed.trickleback { .Ok(limit) => { most = limit }, .Err(why) => fail refused(why) } }
+    let shown: i64 = 0
+    if bonus is .Some(added) {
+        let better = part.unit.clone()
+        for step in added.steps { add_scaled(mut better.stats, step, added.scale, most) }
+        shown = designer_stat(better, index, own)
+    } else { shown = designer_stat(part.unit, index, own) }
+    .Some(limited_stat(index, shown, most))
+}

@@ -1,0 +1,238 @@
+/// A design put together out of its equipment, modules, levels and bonuses, and which modules go together.
+namespace map.windows.equipment
+
+/// What a design is made of. `names` has one for each of `bonuses`, `modules` stand in the order in which the game adds them up.
+struct Ingredients {
+    bonuses: Vec<Vec<(u64, i64)>>
+    names: Vec<SourceName>
+    organisation: Vec<(u64, i64)>
+    upgrades: Vec<(str, u8)>
+    /// Slot and module, in the order of the equipment's slots.
+    slots: Vec<(str, str)>
+    modules: Vec<str>
+}
+/// What a hover calls the part of a value that comes from somewhere.
+@derive(Eq)
+enum SourceName {
+    /// A key for which a country can have a text of its own.
+    Content(str)
+    Named { name: Vec<u8>, prefix: Vec<u8> }
+    Idea(Result<IdeaText, str>)
+    Trait(Vec<u8>)
+    Team
+    Reliability
+    Unnamed(str)
+}
+
+/// What only planes with modules have.
+@derive(Copy)
+struct PlaneRules { thrust_agility: i64, single_naval_armament: bool }
+
+struct Composed { stats: Vec<i64>, missions: Vec<content.names.equipment.design.MissionGroup>, excluded: Vec<(str, u32)>, resources: Vec<(str, i64)> }
+
+/// The parts as the game's arithmetic takes them. `at` is the equipment's number.
+fn parts_of(database: content.names.equipment.Database, at: u64, made: Ingredients, stat_count: u64) -> content.names.equipment.design.DesignParts fails { content.Refused } {
+    let (upgrades, modules): (Vec<(content.names.equipment.design.StatGroup, u8)>, Vec<content.names.equipment.design.StatGroup>) = ([], [])
+    for (name, level) in made.upgrades {
+        let .Some(group) = database.upgrade_stats(name) else { fail refused("Upgrade $name is not in the recorded content") }
+        upgrades.push((group.to_owned(), level))
+    }
+    for name in made.modules {
+        let .Some(group) = database.module_stats(name) else { fail refused("Module $name is not in the recorded content") }
+        modules.push(group.to_owned())
+    }
+    content.names.equipment.design.DesignParts { equipment: database.equipment[at].clone(), stat_count, bonuses: made.bonuses.clone(), organisation: made.organisation.clone(), upgrades, modules, plane: false, modular_plane: .None, committed: false }
+}
+
+/// All stats of a design, and the resources that one of it costs.
+fn composed(words: content.script.Vocabulary, database: content.names.equipment.Database, at: u64, made: Ingredients, stat_count: u64, is_plane: bool, plane: Option<PlaneRules>, max_resources: u64) -> Composed fails { content.Refused } {
+    let pool: Vec<(str, i64)> = []
+    if database.equipment[at].archetype is .Some(archetype) && archetype != at && archetype < database.equipment.len() { pour(mut pool, database.equipment[archetype].resources)? }
+    for (name, amount) in database.equipment[at].resources {
+        let own = certain(amount)?
+        let key = std.text.from_utf8_lossy(name)
+        if pool.find_index({ held => held.0 == key }) is .Some(place) { pool[place].1 = own } else { pool.push((key, own)) }
+    }
+    for (name, level) in made.upgrades {
+        if database.upgrade_stats(name) is .None { fail refused("Upgrade $name is not in the recorded content") }
+        let .Some(design) = database.upgrade_design(name) else { continue }
+        // Of several thresholds that are reached only the highest counts, and of equal ones the last.
+        let reached: Option<u64> = .None
+        for which in 0..design.resource_thresholds.len() {
+            let from = design.resource_thresholds[which].0
+            if from <= level && (if reached is .Some(best) { from >= design.resource_thresholds[best].0 } else { true }) { reached = .Some(which) }
+        }
+        if reached is .Some(which) { pour(mut pool, design.resource_thresholds[which].1)? }
+    }
+    for name in made.modules {
+        let .Some(group) = database.module_stats(name) else { fail refused("Module $name is not in the recorded content") }
+        if group.unread.len() > 0 { fail refused("Module $name: ${group.unread[0].1}") }
+        if database.module_design(name) is .Some(design) { pour(mut pool, design.build_resources)? }
+    }
+    let parts = parts_of(database, at, made, stat_count)?
+    parts.plane = is_plane
+    if plane is .Some(rules) { parts.modular_plane = .Some(content.names.equipment.design.ModularPlane { thrust_agility: rules.thrust_agility, single_naval_armament: rules.single_naval_armament, missions: mission_terms(words, database, made.modules)? }) }
+    let summed = content.names.equipment.design.StatComponents.compose(words, parts)?
+    let excluded = [(std.text.from_utf8_lossy(own.0), own.1) for own in summed.excluded]
+    Composed { stats: summed.stats.clone(), missions: summed.missions.clone(), excluded, resources: settled_resources(pool, max_resources) }
+}
+priv fn certain(amount: Result<i64, str>) -> i64 fails { content.Refused } { match amount { .Ok(own) => own, .Err(why) => fail refused(why) } }
+priv fn pour(mut pool: Vec<(str, i64)>, resources: [(Vec<u8>, Result<i64, str>)]) fails { content.Refused } {
+    for (name, amount) in resources {
+        let own = certain(amount)?
+        let key = std.text.from_utf8_lossy(name)
+        if pool.find_index({ held => held.0 == key }) is .Some(place) { pool[place].1 = pool[place].1.wrapping_add(own) } else { pool.push((key, own)) }
+    }
+}
+/// The smallest amounts go until no more kinds are left than the game allows; then each is cut to a whole.
+priv fn settled_resources(pool: [(str, i64)], most: u64) -> Vec<(str, i64)> {
+    let kept = [own.clone() for own in pool if own.1 > 0]
+    while kept.len() > most {
+        let smallest: u64 = 0
+        for at in 0..kept.len() { if kept[at].1 < kept[smallest].1 { smallest = at } }
+        let _ = try kept.remove(smallest)
+    }
+    [(own.0.clone(), own.1 / SCALE * SCALE) for own in kept if own.1 / SCALE * SCALE > 0]
+}
+priv fn mission_terms(words: content.script.Vocabulary, database: content.names.equipment.Database, modules: [str]) -> Vec<content.names.equipment.design.MissionTerm> fails { content.Refused } {
+    let terms: Vec<content.names.equipment.design.MissionTerm> = []
+    for name in modules {
+        let .Some(design) = database.module_design(name) else { continue }
+        for (limits, group) in design.mission_terms {
+            if group.unread.len() > 0 { fail refused("Module $name: ${group.unread[0].1}") }
+            let mask: u32 = 0
+            for limit in limits { mask = mask | (content.names.equipment.mission_mask(words, limit) catch { content.Refused { why } => fail refused("Module $name: $why") }) }
+            terms.push(content.names.equipment.design.MissionTerm { module: std.bytes.of_str(name), category: design.category.clone(), mask, group: group.clone() })
+        }
+    }
+    terms
+}
+
+// Which modules go together
+
+/// Which module an equipment's slot takes, by the slot's name.
+fn slot_rule(equipment: content.names.equipment.Equipment, slot: str) -> Option<view content.names.equipment.ModuleSlot> from { equipment } {
+    let at = std.slice.find_index(equipment.module_slots, { name => content.parser.same_word(name, slot) })?
+    equipment.module_slot_rules.get_view(at)
+}
+fn is_allowed(rule: content.names.equipment.ModuleSlot, category: [u8]) -> bool { std.slice.any(rule.categories, { own => content.parser.same_word(own, category) }) }
+
+/// The modules that a module was made better from, the nearest first.
+fn ancestors(database: content.names.equipment.Database, module: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Vec<str> = [module.clone()]
+    let at = module.clone()
+    loop {
+        let .Some(design) = database.module_design(at) else { break }
+        let read = try std.text.from_utf8_slice(design.parent)
+        let .Ok(parent) = read else { break }
+        if parent.is_empty() || seen.contains(parent) { break }
+        seen.push(parent.clone())
+        if database.module_design(parent) is .None { break }
+        out.push(parent.clone())
+        at = parent
+    }
+    out
+}
+
+/// A line of the module picker.
+@derive(Eq)
+enum Entry { Remove, Category(str), Module(str) }
+/// `groups` are the categories that have something to choose, each with its modules.
+struct Listing { entries: Vec<Entry>, groups: Vec<(str, Vec<str>)> }
+/// What the picker offers for a slot. `is_fitted`: something is in it. `category` is the one that was chosen.
+fn listing(database: content.names.equipment.Database, rule: content.names.equipment.ModuleSlot, offered: [str], is_fitted: bool, category: Option<str>) -> Listing {
+    let groups: Vec<(str, Vec<str>)> = []
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for module in offered {
+        let .Some(design) = database.module_design(module) else { continue }
+        if !is_allowed(rule, design.category) || !seen.insert(module.clone()) { continue }
+        let name = std.text.from_utf8_lossy(design.category)
+        if groups.find_index({ own => own.0 == name }) is .Some(at) { groups[at].1.push(module.clone()) } else { groups.push((name, [module.clone()])) }
+    }
+    for at in 0..groups.len() {
+        // A better module stands beside the one that it was made from.
+        let rooted: Vec<(str, str)> = []
+        for own in groups[at].1 {
+            let line = ancestors(database, own)
+            rooted.push((if line.is_empty() { own.clone() } else { line[line.len() - 1].clone() }, own.clone()))
+        }
+        rooted.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+        groups[at].1 = [own.1.clone() for own in rooted]
+    }
+    let entries: Vec<Entry> = []
+    if !rule.required && is_fitted { entries.push(.Remove) }
+    let chosen: Option<u64> = if groups.len() == 1 { .Some(0) } else if category is .Some(name) { groups.find_index({ own => own.0 == name }) } else { .None }
+    if chosen is .Some(at) { for own in groups[at].1 { entries.push(.Module(own.clone())) } } else { for own in groups { entries.push(.Category(own.0.clone())) } }
+    Listing { entries, groups }
+}
+/// Every module that goes into a slot, whether the country knows it or not.
+fn every_module(database: content.names.equipment.Database, rule: content.names.equipment.ModuleSlot) -> Vec<str> {
+    let all = database.all_module_designs()
+    let out: Vec<str> = []
+    for category in rule.categories { for own in all { if content.parser.same_word(own.design.category, category) { out.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(own.name.view_of()))) } } }
+    out
+}
+
+/// A design's modules, to ask what the game would say against them.
+struct Fitting {
+    equipment: u64
+    slots: Vec<(str, Option<str>)>
+    /// The slots that have a module from the start.
+    defaults: Option<Vec<Vec<u8>>>
+    /// What it says against the design as it is. None: nobody can say.
+    now: Option<Vec<content.names.equipment.validity.ModuleProblem>>
+}
+fn Fitting.new(database: content.names.equipment.Database, equipment: u64, move slots: Vec<(str, Option<str>)>) -> Fitting {
+    let read = try database.default_modules(database.equipment[equipment])
+    let defaults: Option<Vec<Vec<u8>>> = if read is .Ok(held) { .Some([own.0.clone() for own in held]) } else { .None }
+    let fitting = Fitting { equipment, slots, defaults, now: .None }
+    fitting.now = fitting.judged(database, .None)
+    fitting
+}
+/// The same with another module in a slot, or with none.
+fn Fitting.problems(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: Option<str>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> { fitting.judged(database, .Some((slot.clone(), module.clone()))) }
+priv fn Fitting.judged(fitting: Fitting, database: content.names.equipment.Database, change: Option<(str, Option<str>)>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> {
+    let .Some(defaults) = fitting.defaults else { return .None }
+    let assignments: Vec<content.names.equipment.validity.Assignment> = []
+    for (slot, held) in fitting.slots {
+        let module: Option<str> = if change is .Some(own) && own.0 == slot { own.1.clone() } else { held.clone() }
+        if module is .Some(name) {
+            assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(name), active: true })
+        } else if std.slice.any(defaults, { own => content.parser.same_word(own, slot) }) { assignments.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: [], active: false }) }
+    }
+    match (try database.validate_modules(database.equipment[fitting.equipment], assignments)) { .Ok(validity) => .Some(validity.problems.clone()), .Err(_) => .None }
+}
+@derive(Copy, Eq)
+enum Validity { Breaks, Fixes }
+fn Validity.frame(own: Validity) -> i32 { if own == .Breaks { 1 } else { 2 } }
+/// Whether a module breaks a design that is well, or mends one that isn't.
+fn Fitting.validity(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: str) -> Option<Validity> {
+    let before = fitting.now?.is_empty()
+    let after = fitting.problems(database, slot, .Some(module.clone()))?.is_empty()
+    if before == after { .None } else if before { .Some(.Breaks) } else { .Some(.Fixes) }
+}
+fn Fitting.is_fixed_by_any(fitting: Fitting, database: content.names.equipment.Database, slot: str, modules: [str]) -> bool {
+    let is_broken = if fitting.now is .Some(own) { !own.is_empty() } else { false }
+    is_broken && std.slice.any(modules, { module => if fitting.problems(database, slot, .Some(module.clone())) is .Some(own) { own.is_empty() } else { false } })
+}
+
+/// The archetype of the family that an equipment belongs to.
+fn family_archetype(database: content.names.equipment.Database, at: u64) -> Option<str> {
+    let family = database.equipment[at].family
+    if family >= database.equipment.len() { return .None }
+    let archetype = database.equipment[family].archetype?
+    if archetype >= database.equipment.len() { return .None }
+    let name = try database.equipment[archetype].name_str()
+    name.ok()
+}
+/// The equipment of the same family for another role: the game has a copy of each chassis for every role. None if it has none for this one.
+fn role_equipment(database: content.names.equipment.Database, at: u64, mask: u64, added: u64) -> Option<u64> {
+    let family = database.equipment[at].family
+    let copies = [own for own in 0..database.equipment.len() if !database.equipment[own].is_archetype && database.equipment[own].family == family]
+    let known: u64 = 0
+    for own in copies { known = known | database.category(database.equipment[own]) }
+    if added & ~known != 0 { return .None }
+    for own in copies { if database.category(database.equipment[own]) == mask & known { return .Some(own) } }
+    .None
+}
