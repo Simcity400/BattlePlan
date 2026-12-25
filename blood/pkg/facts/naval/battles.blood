@@ -117,7 +117,7 @@ fn Crowd.at(tables: facts.kit.Tables, combat: u64) -> Crowd {
     let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
     if !members.complete() {
         let why = members.refusal().why
-        return Crowd { ships: [.None, .None], convoys: [.None, .None], sides: [SideNow { slots: [], why: .Some(why) }, SideNow { slots: [], why: .Some(why) }], fallen: [] }
+        return Crowd { ships: [.None, .None], convoys: [.None, .None], sides: [SideNow { slots: [], why: .Some(why.clone()) }, SideNow { slots: [], why: .Some(why) }], fallen: [] }
     }
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     for row in members_of(members, combat) {
@@ -166,7 +166,7 @@ fn result_sides(tables: facts.kit.Tables, result: u64) -> [SideNow; 2] {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_RESULT_COUNTRIES)
     if !table.complete() {
         let why = table.refusal().why
-        return [SideNow { slots: [], why: .Some(why) }, SideNow { slots: [], why: .Some(why) }]
+        return [SideNow { slots: [], why: .Some(why.clone()) }, SideNow { slots: [], why: .Some(why) }]
     }
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     let (first, last) = (record.file.Key { high: result >> 24, low: result << 40 }, record.file.Key { high: result >> 24, low: (result << 40) | (1u64 << 32) | 0xffff_ffff })

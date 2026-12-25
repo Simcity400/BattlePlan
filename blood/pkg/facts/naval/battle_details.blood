@@ -624,8 +624,8 @@ priv fn listed_cause(answer: facts.kit.Answer, at: u64) -> value.Value<value.Tex
 pub fn capitalised(text: str) -> str {
     let out: str = ""
     if text.is_empty() { return out }
-    let first = std.text.decode_char(text, 0)
-    out.push(game.text.upper(text[..first.len]))
-    out.push(text[first.len..])
+    let first: str = "${text[..std.text.decode_char(text, 0).len]}"
+    out.push(game.text.upper(first))
+    out.push(text[first.len()..])
     out
 }
