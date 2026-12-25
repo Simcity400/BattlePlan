@@ -40,6 +40,7 @@ fn Sources.nothing() -> Sources { Sources { countries: std.BTreeMap.new(), headq
 /// The key of a place in a battle, which both tables of its ships have.
 fn member_key(combat: u64, side: u64, place: u32) -> record.file.Key { keyed(combat >> 31, (combat << 33) | (side << 32) | place.to_u64()) }
 fn side_of(key: record.file.Key) -> u8 { ((key.low >> 32) & 1).to_u8() }
+fn combat_of(key: record.file.Key) -> u64 { (key.high << 31) | (key.low >> 33) }
 fn members_of(table: facts.kit.TableAt, combat: u64) -> Vec<u32> { rows_between(table, member_key(combat, 0, 0), member_key(combat, 1, std.u32.MAX)) }
 
 /// Takes in what the ships of a battle say at a later hour than those before.

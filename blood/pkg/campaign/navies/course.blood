@@ -57,7 +57,8 @@ struct Course {
     /// The weather whenever it changed, by hours after the first. `several`: more than one kind was there at once.
     weather: Vec<(i32, naval.setup.Weather)>
     several: bool
-    /// Who came later, by hour, and the hours of the recording in which anybody did.
+    /// Who came later, by hour. `joined`: the hours of the recording in which somebody came into this battle or any other. In all of them the
+    /// ships are asked what the game had added up (`Sources`), as in the Rust app: only some of it may be told in the hour in which a ship comes.
     later: Vec<Member>
     joined: Vec<i32>
     /// By hours after the first.
@@ -91,31 +92,34 @@ priv fn Watch.has_moved(mut watch: Watch, tables: facts.kit.Tables) -> bool {
     watch.held = tables.held(watch.fields)
     true
 }
-/// What a walk through a battle remembers of the hour before. `known`: everybody who was ever in the battle, by key. `forces`: mission of each task
+/// What a walk through a battle remembers of the hour before. `known`: everybody who was ever in a battle, by key. `forces`: mission of each task
 /// force, and whether it sails. `sides`: how the battle's planes stood, for as long as nothing in them changes.
 priv struct Walk {
     combat: u64
     area: Option<u32>
     weather: naval.setup.Weather
     known: std.BTreeSet<record.file.Key>
+    members: Watch
     forces: Map<u64, (u32, bool)>
     orders: Watch
     commanders: Watch
     planes: Watch
     sides: Vec<[record.tables.domains.land.NavalCombatSideDetails; 2]>
+    /// The run that answered for it, and the first hour of the battle as that run has it.
     run: u32
+    began: i64
 }
 
 /// Follows a battle from an hour, in which it is fought, to its last one without a break. `weather`: how that is at the beginning.
 fn Course.follow(on: campaign.open.Campaign, line: u64, combat: u64, start: i32, area: Option<u32>, weather: naval.setup.Weather) -> Course needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let wanted = facts.kit.wanted([
-        facts.kit.NAVAL_BATTLES.rows(), FORCE_MISSION, FORCE_ROUTE, DETAILS_PROVINCE, DETAILS_SIDES, COMMAND_COORDINATION, MEMBER_SHIP, MEMBER_OWNER, MEMBER_STATE
+        BATTLE_BEGAN, FORCE_MISSION, FORCE_ROUTE, DETAILS_PROVINCE, DETAILS_SIDES, COMMAND_COORDINATION, MEMBER_SHIP, MEMBER_OWNER, MEMBER_STATE
         HULL_SHIP, HULL_STATE, HULL_ESCAPE, HULL_ARRIVAL, SHIP_FORCE, IS_BLIZZARD, IS_HEAVY_RAIN, IS_SANDSTORM, IS_SNOW, IS_LIGHT_RAIN
     ])
     let course = Course.nothing(start)
     let walk = Walk {
-        combat, area, weather, known: std.BTreeSet.new(), forces: Map.new(), orders: Watch.on([FORCE_MISSION, FORCE_ROUTE]), commanders: Watch.on([COMMAND_COORDINATION])
-        planes: Watch.on([DETAILS_PROVINCE, DETAILS_SIDES]), sides: [], run: 0
+        combat, area, weather, known: std.BTreeSet.new(), members: Watch.on([facts.kit.NAVAL_COMBAT_PARTICIPANTS.rows()]), forces: Map.new(), orders: Watch.on([FORCE_MISSION, FORCE_ROUTE])
+        commanders: Watch.on([COMMAND_COORDINATION]), planes: Watch.on([DETAILS_PROVINCE, DETAILS_SIDES]), sides: [], run: 0, began: 0
     }
     let tables = facts.kit.Tables.none()
     let hour = start
@@ -123,11 +127,13 @@ fn Course.follow(on: campaign.open.Campaign, line: u64, combat: u64, start: i32,
         let place = on.lines[line].place(hour)
         let .At(at) = place else { break }
         bring(on, mut tables, wanted, at)?
-        // In the first hour the caller has seen it. Later it may be gone, or nobody knows.
+        // In the first hour the caller has seen it. Later it may be gone, or nobody knows, or the game has given its number to the next battle.
         let battles: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_BATTLES)
-        if hour > start && (!battles.complete() || find_in(battles, 0, combat) is .None) { break }
+        let row = find_in(battles, 0, combat)
+        let began: i64 = if row is .Some(own) { battles.number(BATTLE_BEGAN, own) ?? 0 } else { 0 }
+        if hour > start && (!battles.complete() || row is .None || (walk.run == at.run && walk.began != began)) { break }
         course.last = hour
-        if hour == start || walk.run != at.run { walk.begin_run(at.run) }
+        if hour == start || walk.run != at.run { walk.begin_run(at.run, began) }
         course.see(mut walk, tables, hour)
         if hour == std.i32.MAX { break }
         hour += 1
@@ -135,8 +141,10 @@ fn Course.follow(on: campaign.open.Campaign, line: u64, combat: u64, start: i32,
     course
 }
 /// Another run numbers its rows anew, and what held in the one before says nothing of it.
-priv fn Walk.begin_run(mut walk: Walk, run: u32) {
+priv fn Walk.begin_run(mut walk: Walk, run: u32, began: i64) {
     walk.run = run
+    walk.began = began
+    walk.members.held = facts.kit.no_hour(0)
     walk.orders.held = facts.kit.no_hour(0)
     walk.commanders.held = facts.kit.no_hour(0)
     walk.planes.held = facts.kit.no_hour(0)
@@ -164,13 +172,15 @@ priv fn Course.see_weather(mut course: Course, mut walk: Walk, tables: facts.kit
 /// Notes who is there for the first time. Only hours in which the list is whole count: in any other nobody knows who is missing.
 priv fn Course.meet(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, hour: i32) {
     let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
-    if !members.complete() { return }
+    let has_moved = walk.members.has_moved(tables)
+    if !has_moved || !members.complete() { return }
     let since = hour - course.start
     let is_new = false
-    for row in members_of(members, walk.combat) {
-        if !walk.known.insert(members.key(row)) || since == 0 { continue }
-        course.later.push(Member.of(members, row, since, tables.at(facts.kit.NAVAL_COMBAT_SHIPS)))
+    for row in rows_in(members) {
+        let key = members.key(row)
+        if !walk.known.insert(key) || since == 0 { continue }
         is_new = true
+        if combat_of(key) == walk.combat { course.later.push(Member.of(members, row, since, tables.at(facts.kit.NAVAL_COMBAT_SHIPS))) }
     }
     if is_new { course.joined.push(hour) }
 }

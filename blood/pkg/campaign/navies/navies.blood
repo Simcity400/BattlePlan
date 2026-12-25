@@ -196,7 +196,7 @@ priv fn battle_lines(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], 
         let .Some(found) = battles_in(on.found[seen[at].run]) else { continue }
         sides[at] = [tags_in(tables, found.sides[seen[at].sight.sides[0].to_u64()].slots), tags_in(tables, found.sides[seen[at].sight.sides[1].to_u64()].slots)]
     }
-    let sunk = sunk_by_results(on, line, seen, order)?
+    let sunk = sunk_by_results(on, line, seen)?
     let results: Map<u64, Results> = Map.new()
     let names: Map<u32, str> = Map.new()
     let lines: Vec<naval.setup.BattleLine> = []
@@ -286,33 +286,65 @@ fn result_at(found: facts.naval.NavalBattles, places: [u32], hour: i32) -> Optio
 /// A result whose list of ships is asked for at an hour. `battle`: for which one of the list.
 @derive(Copy)
 priv struct ResultAsk { battle: u64, hour: i32, result: u64 }
+/// What was written down when a combat went into a result. `came`: in which hour of the recording; `said`: the hour that the game says.
+@derive(Copy, Eq)
+struct ResultSource { came: i32, key: record.file.Key, combat: u64, said: i64, result: u64 }
 /// The warships that the game's own results name as sunk, for each battle and side. In the last volley more may sink than the battle ever showed.
-priv fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], order: [u64]) -> Vec<[u32; 2]> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+priv fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle]) -> Vec<[u32; 2]> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let sunk: Vec<[u32; 2]> = [[0, 0] for _ in seen]
-    let wanted = facts.kit.wanted([SOURCE_COMBAT, SOURCE_HOUR, SOURCE_RESULT])
-    let tables = facts.kit.Tables.none()
-    let asks: std.BTreeMap<u32, Vec<ResultAsk>> = std.BTreeMap.new()
-    for battle in order {
+    // By run, its battles with the hour behind the last one of each.
+    let after: std.BTreeMap<u32, Vec<(u64, i32)>> = std.BTreeMap.new()
+    for battle in 0..seen.len() {
         let hour = seen[battle].end.saturating_add(1)
         let place = on.lines[line].place(hour)
         let .At(at) = place else { continue }
-        bring(on, mut tables, wanted, at)?
-        let .Some(result) = last_result(tables.at(facts.kit.NAVAL_RESULT_SOURCES), seen[battle].key.combat, seen[battle].end) else { continue }
-        let own = asks.remove(at.run) ?? []
-        own.push(ResultAsk { battle, hour, result })
-        asks.insert(at.run, move own)
+        let own = after.remove(at.run) ?? []
+        own.push((battle, hour))
+        after.insert(at.run, move own)
     }
-    for (run, own) in asks.entries_cloned() { count_sunk(on, run, own, mut sunk) }
+    for (run, own) in after.entries_cloned() {
+        let last: i32 = own[0].1
+        for one in own { last = std.num.max(last, one.1) }
+        let sources = sources_up_to(on, run, last)?
+        let asks: Vec<ResultAsk> = []
+        for (battle, hour) in own { if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { asks.push(ResultAsk { battle, hour, result }) } }
+        if !asks.is_empty() { count_sunk(on, run, asks, mut sunk) }
+    }
     sunk
 }
-/// The result that a combat went into last, not earlier than an hour before its end.
-priv fn last_result(sources: facts.kit.TableAt, combat: u64, end: i32) -> Option<u64> {
-    let (found, latest): (Option<u64>, i64) = (.None, end.to_i64() - 1)
-    for row in rows_in(sources) {
-        let at = RowAt { table: sources, row }
-        if at.number(SOURCE_COMBAT).to_u64() != combat || at.number(SOURCE_HOUR) < latest { continue }
-        latest = at.number(SOURCE_HOUR)
-        found = .Some(at.number(SOURCE_RESULT).to_u64())
+/// All that was written down about results in a run up to an hour, by the hour in which it came and then by key. The table is a log: `Tables` has
+/// no row of it, and what an hour tells of it are the rows that came in that hour, not all that there are by then.
+priv fn sources_up_to(on: campaign.open.Campaign, run: u32, hour: i32) -> Vec<ResultSource> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let found: Vec<ResultSource> = []
+    let id: record.file.TableId = .Recorded(facts.kit.NAVAL_RESULT_SOURCES.id)
+    let .Some(own) = on.recording.run(run) else { return found }
+    let .Some(table) = own.directory.table(id) else { return found }
+    let (.Some(combats), .Some(hours), .Some(results)) = (place_in_log(table, SOURCE_COMBAT), place_in_log(table, SOURCE_HOUR), place_in_log(table, SOURCE_RESULT)) else { return found }
+    let log = record.hour.log_at(on.recording, id, record.file.RunHour { run, hour }, 0, std.u64.MAX)
+    if log.standing is .Unreadable(damage) { if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } } }
+    for row in 0..log.rows.len() {
+        let came = log.born[row]
+        if !tells(table.standing_at(came)) { continue }
+        found.push(ResultSource { came, key: log.keys[row], combat: number_in(log.columns[combats], row).to_u64(), said: number_in(log.columns[hours], row), result: number_in(log.columns[results], row).to_u64() })
+    }
+    found.sort_by { a, b => a.came.cmp(b.came).then(a.key.cmp(b.key)) }
+    found
+}
+/// Which of a log's columns is the one of a field.
+priv fn place_in_log(table: record.file.TableDirectory, field: facts.kit.Field) -> Option<u64> {
+    let wanted: record.file.Field = .Value(field.column)
+    table.columns.find_index({ column => column.field == wanted })
+}
+priv fn number_in(plane: record.file.Plane, row: u64) -> i64 { if plane.state(row) == .Value { plane.numbers[row] } else { 0 } }
+/// The result that a combat went into last, by what came in `hour`, the one behind its last, and is said of no hour before the one before its last.
+fn result_told(sources: [ResultSource], combat: u64, hour: i32) -> Option<u64> {
+    let (found, latest): (Option<u64>, i64) = (.None, hour.to_i64() - 2)
+    for at in sources.partition_point({ own => own.came < hour })..sources.len() {
+        let own = sources[at]
+        if own.came != hour { break }
+        if own.combat != combat || own.said < latest { continue }
+        latest = own.said
+        found = .Some(own.result)
     }
     found
 }

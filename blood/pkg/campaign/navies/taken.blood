@@ -123,7 +123,7 @@ priv fn attacker_of(held: Held, present: [Member]) -> Option<u32> {
     for member in present { if member.side == 0 { return held.slot(member.owner) } }
     .None
 }
-/// What the game had added up in the later hours in which anybody joined.
+/// What the game had added up in the later hours in which somebody joined this battle or another one (`Course.joined`).
 priv fn add_later(on: campaign.open.Campaign, line: u64, combat: u64, hours: [i32], mut sources: Sources) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
     let wanted = facts.kit.wanted([HULL_SHIP, HULL_LIVE, HULL_FLAGS, HULL_CONTEXT])
     let tables = facts.kit.Tables.none()
