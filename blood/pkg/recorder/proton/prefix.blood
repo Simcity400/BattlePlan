@@ -1,0 +1,151 @@
+/// The prefix, the files that are started in it, and the command line that starts them.
+namespace recorder.proton
+
+/// The Windows files, in the folder `proton` beside BattlePlan's program: the three of our own, and the two libraries that the programs are linked against and don't start without. The packages lay
+/// them there, and `tools/blood/packages.py check` holds this list against theirs. The first two are started.
+pub const FILES_FOLDER: str = "proton"
+pub const WINDOWS_FILES: [str; 5] = ["battleplan.exe", "battleplan-recorder.exe", "collector.dll", "SDL3.dll", "wgpu_native.dll"]
+
+/// Which of them is started.
+@derive(Copy, Eq)
+pub enum Program {
+    /// `battleplan.exe` as `battleplan-cli`.
+    Commands
+    /// `battleplan-recorder.exe`, with its window.
+    Panel
+}
+
+/// The game's prefix, as its `config_info` describes it.
+@derive(Eq)
+pub struct Prefix {
+    /// `steamapps/compatdata/394360`.
+    pub data: str
+    /// Steam's own folder.
+    pub steam: str
+    /// Proton's program, with every link followed.
+    pub program: str
+}
+
+/// Reads a prefix. Refused when the game was never started with Proton, when the file is not one that we know, when Steam did not install the
+/// tool it names, and when `Z:` is not the root of the Linux files: then no path could be given to a program in there.
+pub fn Prefix.read(data: str) -> Prefix needs { std.sys.Fs, std.sys.Env, sys.files.Native } fails { Refused } {
+    let config = game.text.join_path(data, "config_info")
+    let text = std.sys.Fs.read_text(config) catch {
+        std.sys.IoError { kind, .. } => fail if kind is .NotFound { unconfigured("Start Hearts of Iron IV through Steam with Proton once to create its prefix.") } else { unavailable("Cannot read $config: ${sys.files.why_unreadable(config) ?? words(kind)}") }
+        std.Malformed { .. } => fail unavailable("Cannot read $config: stream did not contain valid UTF-8")
+    }
+    let .Some((steam, tool)) = places_in(text) else { fail unavailable("Unrecognised Proton installation in $config. Start the game through Steam again.") }
+    let .Some(program) = publish.games.installed_tool(steam, tool) else { fail unavailable("Cannot find $tool in the installed Steam tools. Start Hearts of Iron IV through Steam with Proton first.") }
+    let root = sys.files.canonical(game.text.join_path(data, "pfx/dosdevices/z:")) catch { std.sys.IoError { .. } => "" }
+    if root != "/" { fail unavailable("This Proton prefix needs its standard Z: mapping to the Linux filesystem.") }
+    Prefix { data: data.clone(), steam, program }
+}
+/// Steam's folder and the tool's, out of a `config_info`. Behind its version and its fonts stand the folder `files/lib` of the tool, with some
+/// tools `files/lib64` as well, and then Steam.
+priv fn places_in(text: str) -> Option<(str, str)> {
+    let lines = [line.to_owned() for line in game.text.lines(text)]
+    if lines.len() < 4 { return .None }
+    let tool = game.text.parent_path(game.text.parent_path(lines[2])?)?
+    let at: u64 = if is_same(lines[3], game.text.join_path(tool, "files/lib64")) { 4 } else { 3 }
+    if at == lines.len() { return .None }
+    let is_known = game.text.is_absolute_path(lines[at]) && game.text.is_absolute_path(tool) && is_same(lines[2], game.text.join_path(tool, "files/lib"))
+    if is_known { .Some((lines[at].clone(), tool)) } else { .None }
+}
+/// Whether two full paths are written with the same names. A `/` too many or a `.` between them says nothing.
+priv fn is_same(a: str, b: str) -> bool { game.text.is_absolute_path(a) && game.text.is_absolute_path(b) && names_in(a) == names_in(b) }
+priv fn names_in(path: str) -> Vec<str> { [name.clone() for name in path.split("/") if name != "" && name != "."] }
+
+/// The prefix of the game that the user plays: the one that the environment names, then the one of the chosen game, then of the one found.
+pub fn Prefix.find(setup: Setup) -> Prefix needs { System } fails { Refused } {
+    if publish.games.prefix_given() is .Some(data) { return Prefix.read(data)? }
+    let chosen = setup.game.clone()
+    if chosen is .None {
+        let config: Option<str> = if (try setup.folders.config()) is .Ok(own) { .Some(own.clone()) } else { .None }
+        chosen = publish.games.find_folders(config).game.clone()
+    }
+    let .Some(folder) = chosen else { fail unconfigured("Choose the Hearts of Iron IV installation in BattlePlan’s folder settings.") }
+    let .Some(data) = publish.games.prefix_of(folder) else { fail unconfigured("Choose the Steam game folder containing hoi4 or hoi4.exe. No Proton installation was found in $folder.") }
+    Prefix.read(data)?
+}
+
+/// A program in the prefix, ready to be started. Nothing is started by making one, so two of them can be compared.
+@derive(Eq)
+pub struct Launch {
+    /// Proton's program.
+    pub program: str
+    /// `runinprefix`, the Windows program, and what it is told.
+    pub args: Vec<str>
+    /// The variables that are set for it, beside those of this process, and the ones that it must not get.
+    pub set: Vec<(str, str)>
+    pub unset: Vec<str>
+}
+
+/// `files` is what `lay_out_files` gave.
+///
+///     prefix.launch(files, .Commands, ["record", "status"])
+///     // PREFIX.program runinprefix FILES/battleplan.exe record status
+pub fn Prefix.launch(prefix: Prefix, files: str, program: Program, args: [str]) -> Launch {
+    let at: u64 = if program == .Commands { 0 } else { 1 }
+    let told: Vec<str> = ["runinprefix", game.text.join_path(files, WINDOWS_FILES[at])]
+    for arg in args { told.push(arg.clone()) }
+    let set: Vec<(str, str)> = [("STEAM_COMPAT_DATA_PATH", prefix.data.clone()), ("STEAM_COMPAT_CLIENT_INSTALL_PATH", prefix.steam.clone()), ("SteamAppId", publish.games.STEAM_NUMBER.clone()), ("SteamGameId", publish.games.STEAM_NUMBER.clone())]
+    // By this `battleplan.exe` knows that it is asked as `battleplan-cli`.
+    if program == .Commands { set.push(("BATTLEPLAN_CLI_SHIM", "1")) }
+    // The first names a folder on Linux with another recorder, and by the second Proton writes a log into the user's home.
+    Launch { program: prefix.program.clone(), args: told, set, unset: ["BATTLEPLAN_RECORDER_DIR", "PROTON_LOG"] }
+}
+
+/// Tells the recorder in the prefix where the user keeps recordings and where the player's folder is, when the user chose one. `from_linux` is
+/// the other end.
+pub fn Launch.hand_over(mut launch: Launch, setup: Setup) fails { Refused } {
+    let usual = setup.folders.captures() catch { sys.process.NoFolder { why } => fail unavailable(why) }
+    launch.set.push((RECORDINGS_VARIABLE.clone(), windows_path(setup.recordings.clone() ?? usual, "")?))
+    if setup.user is .Some(folder) { launch.set.push((USER_VARIABLE.clone(), windows_path(folder, "")?)) }
+}
+
+/// What the system is asked for: all variables of this process go on, also those that are no text, with ours over them.
+fn Launch.raw(launch: Launch) -> std.sys.RawCommand needs { std.sys.Env } fails { Refused } {
+    let line: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(launch.program))]
+    for arg in launch.args { line.push(std.bytes.Bytes.from_vec(std.bytes.of_str(arg))) }
+    let variables = std.sys.Env.snapshot()
+    for name in launch.unset { variables = variables.unset(name) }
+    for (name, value) in launch.set { variables = variables.set(name, value) catch { std.Malformed { .. } => fail unavailable("Cannot run Proton: nul byte found in provided data") } }
+    let command = std.sys.RawCommand.new(move line)
+    command.env = .Some(variables)
+    command
+}
+
+/// A Linux path as a program in the prefix takes it. A relative one begins in `here`. Refused, as a mistake of the asker, when a `\` or a `:`
+/// is in it, for Windows has no other way to write those.
+///
+///     assert windows_path("run1", "/home/a")? == "Z:\\home\\a\\run1"
+pub fn windows_path(path: str, here: str) -> str fails { Refused } {
+    let whole = whole_path(path, here)?
+    if whole.contains("\\") || whole.contains(":") { fail Refused { code: "args.invalid", kind: .Usage, why: "Proton cannot represent the Linux path $path." } }
+    "Z:${whole.replace("/", "\\")}"
+}
+/// Rust's `std::path::absolute`: a `/` too many and `.` fall away. `..` stays, because behind a link it leads elsewhere, and so does a `/` at
+/// the end.
+priv fn whole_path(path: str, here: str) -> str fails { Refused } {
+    if path.is_empty() { fail unavailable("cannot make an empty path absolute") }
+    let is_full = path.starts_with("/")
+    if !is_full && !here.starts_with("/") { fail unavailable("$path does not say where it begins") }
+    let whole = if !is_full { here.clone() } else if path.starts_with("//") && !path.starts_with("///") { "//" } else { "/" }
+    for name in names_in(path) {
+        if !whole.ends_with("/") { whole.push("/") }
+        whole.push(name)
+    }
+    if path.ends_with("/") && !whole.ends_with("/") { whole.push("/") }
+    whole
+}
+
+/// The way back. `.None` when the path does not lie on `Z:`, and so not among the Linux files.
+///
+///     assert linux_path("\\\\?\\Z:\\home\\a") == .Some("/home/a")
+pub fn linux_path(path: str) -> Option<str> {
+    let from_: u64 = if path.starts_with("\\\\?\\") { 4 } else { 0 }
+    let plain: view str = path[from_..]
+    if !plain.starts_with("Z:\\") { return .None }
+    let turned = "/${plain[3..]}".replace("\\", "/")
+    .Some(turned)
+}

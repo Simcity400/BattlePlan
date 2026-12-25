@@ -14,6 +14,7 @@ Package {
             "WaitForSingleObject", "CloseHandle", "GetTickCount64",
             "GetModuleFileNameW", "GetModuleHandleW", "GetProcAddress", "GetCurrentProcessId", "GetProcessTimes", "QueryPerformanceFrequency",
             "GetFullPathNameW",
+            "mmap", "munmap", "mprotect", "memcpy", "memcmp", "open", "close", "__errno_location", "_exit",
             "CreateMutexW", "CreateEventW", "SetEvent", "CreateFileW", "SetFilePointerEx", "SetEndOfFile",
         ]
         windows: Link {

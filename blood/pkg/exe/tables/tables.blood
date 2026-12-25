@@ -188,6 +188,14 @@ pub fn Tables.warnings(tables: Tables) -> Vec<str> {
     for withheld in tables.withheld() { all.push("$withheld") }
     all
 }
+/// Notices comparing a recording's game build with these installed tables, followed by the installed tables' own warnings.
+pub fn Tables.warnings_for(tables: Tables, recorded: exe.build.Recorded) -> Vec<str> {
+    let all: Vec<str> = []
+    let version: Option<str> = if (try tables.version.get_view()) is .Ok(own) { .Some(own.to_owned()) } else { .None }
+    if recorded.warning(tables.identity, version) is .Some(warning) { all.push(warning) }
+    for warning in tables.warnings() { all.push(warning.clone()) }
+    all
+}
 
 /// A digest of what each part means, the same for every build that means the same: (part, digest).
 pub fn Tables.content_digests(tables: Tables) -> Vec<(str, Result<[u8; 32], exe.Withheld>)> {

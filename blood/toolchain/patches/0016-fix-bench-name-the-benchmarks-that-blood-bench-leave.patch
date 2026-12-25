@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:13:35 +1100
+Subject: [PATCH 16/33] fix(bench): name the benchmarks that `blood bench`
+ leaves out
+
+A benchmark that needs a service was skipped without a word (upstream issue #1338).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/test_run/bench.blood       | 31 ++++++++++++------
+ compiler/drive/test_run/bench_tests.blood | 38 +++++++++++++++++++++++
+ 2 files changed, 60 insertions(+), 9 deletions(-)
+ create mode 100644 compiler/drive/test_run/bench_tests.blood
+
+diff --git a/compiler/drive/test_run/bench.blood b/compiler/drive/test_run/bench.blood
+index 1a8acf16..e3cff8be 100644
+--- a/compiler/drive/test_run/bench.blood
++++ b/compiler/drive/test_run/bench.blood
+@@ -52,10 +52,19 @@ priv fn bench_k2_bencher(mut read: Qv2Read) -> Option<(blood.ingest.Lineage, blo
+ }
+ 
+ /// A file or directory member `blood bench` collects from: public `bench_*` functions with the
+-/// right signature, each once. Anything else is skipped, as V1's `bench_collect_file_rows` does.
+-priv fn bench_k2_collect(row: BenchK2Row, bencher_lin: blood.ingest.Lineage, bencher_def: blood.Hash, mut has: Set<str>, mut picks: Vec<blood.runner.BenchPick>) {
++/// right signature, each once. A public one that takes a `Bencher` run could not start (it `needs` a
++/// service, can fail, ..) goes to `skipped` with the reason, so no benchmark is left out unsaid.
++priv fn bench_k2_collect(row: BenchK2Row, bencher_lin: blood.ingest.Lineage, bencher_def: blood.Hash, mut has: Set<str>, mut picks: Vec<blood.runner.BenchPick>, mut skipped: Vec<str>) {
+     if row.input.visibility is blood.query.Visibility.Private || !blood.runner.bench_is_convention_name(row.name) { return }
+-    if !(bench_k2_check(row, bencher_lin, bencher_def) is blood.runner.BenchSigCheck.Ok) { return }
++    match bench_k2_check(row, bencher_lin, bencher_def) {
++        blood.runner.BenchSigCheck.Ok => ()
++        blood.runner.BenchSigCheck.WrongSig { why } => {
++            let line = "`${row.name}`: $why"
++            if !skipped.contains(line) { skipped.push(line) }
++            return
++        }
++        blood.runner.BenchSigCheck.Private | blood.runner.BenchSigCheck.NotFn => return
++    }
+     if has.insert(row.name.clone()) { picks.push(blood.runner.BenchPick { name: row.name.clone(), path: row.path.clone(), row: 0u32, lineage: blood.ingest.zero_lineage() }) }
+ }
+ 
+@@ -84,19 +93,20 @@ priv fn bench_k2_missing(raw: str, fmt: blood.diag.RenderFormat) -> Result<Vec<b
+ /// Every benchmark the targets name, following V1's `bench_discover` ladder: a `.blood` file, a
+ /// directory (with or without its trailing `/`), then a definition by its full or unique leaf
+ /// name. A named definition that is private, not a function or the wrong signature is a stated
+-/// refusal; an ambiguous leaf names its candidates. `-k` filters last.
+-priv fn bench_k2_discover(mut read: Qv2Read, req: BenchK2Ask, bencher_lin: blood.ingest.Lineage, bencher_def: blood.Hash, root: str) -> Result<Vec<blood.runner.BenchPick>, blood.diag.Rendered> needs { std.sys.Fs } fails { blood.query.QueryFault } {
++/// refusal; an ambiguous leaf names its candidates. `-k` filters last. `skipped` names each
++/// benchmark found but not run.
++priv fn bench_k2_discover(mut read: Qv2Read, req: BenchK2Ask, bencher_lin: blood.ingest.Lineage, bencher_def: blood.Hash, root: str, mut skipped: Vec<str>) -> Result<Vec<blood.runner.BenchPick>, blood.diag.Rendered> needs { std.sys.Fs } fails { blood.query.QueryFault } {
+     let rows = bench_k2_rows(mut read)?
+     let picks: Vec<blood.runner.BenchPick> = []
+     let has = Set.new<str>()
+     if req.targets.len() == 0 {
+-        for row in rows { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks) }
++        for row in rows { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks, mut skipped) }
+     }
+     for raw in req.targets {
+         if raw.ends_with(".blood") {
+             let rel = qv2_target(root, raw)
+             let .Some(file) = bench_k2_file(read.observed, rel, raw) else { return bench_k2_missing(raw, req.fmt) }
+-            for row in rows { if row.path == file { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks) } }
++            for row in rows { if row.path == file { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks, mut skipped) } }
+             continue
+         }
+         let explicit_dir = raw == "." || raw.ends_with("/") || raw.ends_with("\\")
+@@ -104,7 +114,7 @@ priv fn bench_k2_discover(mut read: Qv2Read, req: BenchK2Ask, bencher_lin: blood
+             let dir = cli_path_key(qv2_rel_key(root, raw))
+             let matched = for fp in read.observed.keys_view() { if lint_in_dir(fp, dir) { break true } } else { false }
+             if matched {
+-                for row in rows { if lint_in_dir(row.path, dir) { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks) } }
++                for row in rows { if lint_in_dir(row.path, dir) { bench_k2_collect(row, bencher_lin, bencher_def, mut has, mut picks, mut skipped) } }
+                 continue
+             }
+             if explicit_dir || raw.contains("/") { return bench_k2_missing(raw, req.fmt) }
+@@ -183,7 +193,10 @@ priv fn bench_k2_picks(inv: CliInvocation, root: str, mut lib: QueryStd, identit
+             .Some(value) => value
+             .None => return Result<Vec<blood.runner.BenchPick>, blood.diag.Rendered>.Err(render_bench_error("missing_std_perf", "`std.perf.Bencher` is not loaded on this branch", fmt))
+         }
+-        bench_k2_discover(mut read, BenchK2Ask { targets: targets.clone(), filter: filter.clone(), fmt }, bencher_lin, bencher_def, root)?
++        let skipped: Vec<str> = []
++        let picks = bench_k2_discover(mut read, BenchK2Ask { targets: targets.clone(), filter: filter.clone(), fmt }, bencher_lin, bencher_def, root, mut skipped)?
++        for line in skipped { if filter == "" || line.contains(filter) { std.os.eprint("bench: not run: $line\n") ?? () } }
++        picks
+     } catch {
+         fault => Result<Vec<blood.runner.BenchPick>, blood.diag.Rendered>.Err(qv2_b2b_qfault(fault, fmt))
+     }
+diff --git a/compiler/drive/test_run/bench_tests.blood b/compiler/drive/test_run/bench_tests.blood
+new file mode 100644
+index 00000000..016bd142
+--- /dev/null
++++ b/compiler/drive/test_run/bench_tests.blood
+@@ -0,0 +1,38 @@
++/// What `blood bench` picks from a file, and what it names as left out.
++namespace blood.drive;
++
++/// The public definition `app.$leaf` of `source`, as discovery reads it, with `std.perf.Bencher`'s
++/// lineage and hash.
++priv fn bk_row(source: str, leaf: str) -> (BenchK2Row, blood.ingest.Lineage, blood.Hash) fails { blood.drive_core.Corrupt, blood.Unsupported, std.NotFound } {
++    let std_unit = blood.ingest.SourceUnit { path: "std_stub.blood", batch: "stub", text: "namespace std.perf;\nstruct Bencher { rem: u64 }\n" }
++    let app_unit = blood.ingest.SourceUnit { path: "app.blood", batch: "app", text: source.clone() }
++    let staged = blood.ingest.stage_projected(
++        blood.ingest.IngestDelta { ops: [blood.ingest.DeltaOp.Upsert { unit: std_unit }, blood.ingest.DeltaOp.Upsert { unit: app_unit }] },
++        blood.ingest.CommitRule.WhenClean,
++        1u64,
++    )?
++    let bound = Map.new<str, blood.ingest.Binding>()
++    for m in staged.moves { if m is blood.ingest.Move.Set { binding } { bound.insert(binding.name.clone(), binding.clone()) } }
++    let bencher = bound.get("std.perf.Bencher") ?? fail std.NotFound {}
++    let found = bound.get("app.$leaf") ?? fail std.NotFound {}
++    let payload = for r in staged.records { if r.key == found.form { break r.payload.clone() } } else { fail std.NotFound {} }
++    let input = blood.query.MemberInput {
++        name: blood_core.DefName { pkg: "app", ns: "app", label: leaf.clone() }, form: blood.ingest.slot_form_decode(payload)?,
++        visibility: blood.query.Visibility.Public, trust: blood.PackageTrust.User,
++        sidecar: blood.query.FormSidecar { owner: blood.query.ImplOwnership.Ordinary, kinds: [] }, targets: found.targets.clone(),
++    }
++    (BenchK2Row { name: "app.$leaf", path: "app.blood", input }, bencher.lineage, bencher.def)
++}
++
++test "blood bench names a benchmark it cannot run, once, and picks the others" {
++    let source = "namespace app;\nservice Clock { fn tick() }\nfn bench_sum(mut b: std.perf.Bencher) -> u64 { 0u64 }\nfn bench_clock(mut b: std.perf.Bencher) -> u64 needs { Clock } { 0u64 }\nfn helper(n: u64) -> u64 { n }\n"
++    let has = Set.new<str>()
++    let picks: Vec<blood.runner.BenchPick> = []
++    let skipped: Vec<str> = []
++    for leaf in ["bench_sum", "bench_clock", "bench_clock", "helper"] {
++        let (row, lineage, def) = bk_row(source, leaf)?
++        bench_k2_collect(row, lineage, def, mut has, mut picks, mut skipped)
++    }
++    assert [p.name.clone() for p in picks] == ["app.bench_sum"]
++    assert skipped.len() == 1 && skipped[0].starts_with("`app.bench_clock`: ") && skipped[0].contains("needs")
++}
+-- 
+2.52.0.windows.1
+

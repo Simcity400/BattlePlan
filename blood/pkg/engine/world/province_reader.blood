@@ -20,7 +20,7 @@ fn ProvinceReader.new(game_state: u64) -> ProvinceReader {
     ProvinceReader { game_state, states: Map.new(), weights: Map.new(), countries: [], is_asked: false, bunkers: Map.new() }
 }
 
-priv const ACTIVE_BUILDINGS: u64 = 0x190 + 0x50
+priv const ACTIVE_BUILDINGS: u64 = Province.BUILDING_STATUS.offset + ProvinceBuildings.ACTIVE_BUILDINGS.offset
 priv const PROVINCE_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([
     Province.TABLE.part()
     Province.VICTORY_POINTS.part()

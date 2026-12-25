@@ -1,6 +1,6 @@
 namespace content.military.combat_tactics
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Database {
     pub phases: Vec<Vec<u8>>
     pub tactics: Vec<Tactic>
@@ -8,7 +8,7 @@ pub struct Database {
     pub logged: Vec<str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Tactic {
     pub id: i32
     pub token: Vec<u8>

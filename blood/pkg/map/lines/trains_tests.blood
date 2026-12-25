@@ -1,0 +1,199 @@
+/// Supply trains on three provinces in a row: 1 has the source, trains leave for 3.
+namespace map.lines
+
+/// The recorded values of an hour, made up. The country of the trains has number 9 and slot 0.
+priv struct MadeRows {
+    nodes: Vec<SupplyNode>
+    paths: Vec<u32>
+    trains: i32 = 5
+    /// Provinces that trains may not pass.
+    closed: Vec<u32> = []
+    word: str = "train_equipment_1"
+}
+
+impl TrainRows for MadeRows {
+    fn are_whole(rows: MadeRows) -> bool { true }
+    fn first_country(rows: MadeRows, slot: u32) -> Option<u32> fails { map.hour.Withheld } { if slot == 0 { .Some(9) } else { .None } }
+    fn inventory(rows: MadeRows, country: u32, mut out: TrainInventory) -> bool fails { map.hour.Withheld } {
+        out.node_count = rows.nodes.len().to_u32()
+        out.allocations.push(record.tables.domains.land.TrainAllocation { variant: 7, count: rows.trains })
+        out.access.push(1)
+        country == 9
+    }
+    fn check(rows: MadeRows) fails { map.hour.Withheld } {}
+    fn nodes(rows: MadeRows, country: u32, mut out: SupplyNodes) fails { map.hour.Withheld } {
+        for own in rows.nodes { out.nodes.push(own) }
+        for province in rows.paths { out.paths.push(province) }
+    }
+    fn variant(rows: MadeRows, id: u64) -> Option<(u32, u32)> { if id == 7 { .Some((3, 0)) } else { .None } }
+    fn token(rows: MadeRows, token: u32) -> Result<str, str> { .Ok(rows.word.clone()) }
+    fn emits(rows: MadeRows, parent: u32, province: u32) -> bool fails { map.hour.Withheld } { false }
+    fn allows(rows: MadeRows, province: u32, access: [u8]) -> bool { !rows.closed.contains(province) && access[0] != 0 }
+    fn has_rail(rows: MadeRows, one: u32, other: u32) -> bool { true }
+    fn slot(rows: MadeRows, number: u32) -> Option<u32> { .None }
+    fn country(rows: MadeRows, slot: u32) -> Option<(u32, Vec<u8>)> { .None }
+    fn looks(rows: MadeRows, country: u32) -> Option<CreatorLooks> { .None }
+    fn looks_are_whole(rows: MadeRows) -> bool { true }
+    fn reference(rows: MadeRows, slot: u32) -> Result<i32, str> { .Ok(0) }
+    fn reserved_tag(rows: MadeRows) -> Result<str, str> { .Ok("---") }
+}
+
+priv fn node(index: u32, province: u32, kind: u32, available: i64, parent: i32, first: u32, count: u32) -> SupplyNode {
+    SupplyNode { index, province, kind, flag: 0, available, consumed: 0, parent, route_from: if count > 0 { 1 } else { 0 }, route_to: 0, break_after: 0, first, count }
+}
+priv fn made_rows() -> MadeRows { MadeRows { nodes: [node(0, 1, 0, 900000, 0, 0, 0), node(1, 3, 2, 250000, 1, 0, 3)], paths: [3, 2, 1] } }
+
+/// An engine three units long, and wagons of two.
+priv fn made_trains() -> Trains {
+    let wagon = content.gui.train_gfx.Wagon { entity: "wagon", scale: 1.0f32, rotation: 0.0f32, shift: [0.0f32, 0.0f32, 0.0f32], length: 2.0f32 }
+    let database = content.gui.train_gfx.Database.default()
+    database.wagons.push(content.gui.train_gfx.Wagon { entity: "engine", length: 3.0f32, ..wagon.clone() })
+    database.wagons.push(wagon)
+    database.default.insert("train_equipment", content.gui.train_gfx.Consist { wagon_0: .Some(0), wagon_1: .None, wagon_2: .None, wagon_last: .None, wagons: [1] })
+    let equipment = EquipmentNames { names: [.Ok("train_equipment_1"), .Ok("train_equipment"), .Ok("bare")], archetypes: [.Some(1), .Some(1), .None] }
+    for own in [("train_equipment_1", 0u64), ("train_equipment", 1), ("bare", 2)] { let _ = equipment.places.insert(small_letters(std.bytes.of_str(own.0)), own.1) }
+    Trains {
+        library: map.models.Library.new(), art: map.models.Art {}, rules: TrainRules { speed: 2.0f32, timetable: [1000, 3000], wagons: [2, 4] }, cultures: std.BTreeSet.new(), database
+        wagon_models: [.Some(0), .Some(1)], reaches: [.None, .None], longest_wagon: 3.0f32, equipment
+    }
+}
+
+test "the timetable, the wagons and how often a node is served" {
+    let rules = TrainRules { speed: 2.0f32, timetable: [1000, 3000], wagons: [2, 4] }
+    assert rules.interval(0) == 1.0 && rules.interval(2000) == 3.0 && rules.interval(2001) == 1.0
+    assert rules.length(0) == 3 && rules.length(2) == 5 && rules.length(3) == 3
+    let own = node(1, 3, 2, 250000, 1, 0, 0)
+    assert own.weight() == 300000 && SupplyNode { consumed: 250000, ..own }.weight() == 0 && SupplyNode { flag: 1, ..own }.weight() == 0
+    assert SupplyNode { kind: 5, ..own }.weight() == 0 && SupplyNode { kind: 3, ..own }.weight() == 300000 && SupplyNode { available: 200000, ..own }.weight() == 200000
+}
+
+test "a plan follows each node to its source" {
+    provide { std.tasks.PoolTasks } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let heights = field_of(land)
+        let network = network_of([(1, 2, 3), (2, 3, 2)], [])
+        let plan = TrainPlan.nothing()
+        plan.fill(trains, ways, heights, network, made_rows(), 0)?
+        assert plan.counts() == [1u64, 1, 1] && plan.fleet == 5 && plan.country == 9
+        let way = plan.way(0)
+        // From a fifth of the way out of the first province's middle to a fifth before the last one's.
+        assert (way.points[0][0] - 6.0f32).abs() < 0.001f32 && (way.points[way.points.len() - 1][0] - 24.0f32).abs() < 0.001f32
+        assert (way.length() - 18.0f32).abs() < 0.01f32 && !way.is_open
+        for at in 1..way.points.len() { assert way.points[at][0] > way.points[at - 1][0] }
+        // The same hour once more finds its way worked out, and the plan is the same.
+        let stamp = plan.stamp
+        plan.clear()
+        plan.fill(trains, ways, heights, network, made_rows(), 0)?
+        assert plan.stamp == stamp && plan.ways.len() == 1 && plan.wanted.is_empty()
+        // No other country has trains, and none pass a closed province.
+        plan.clear()
+        plan.fill(trains, ways, heights, network, made_rows(), 4)?
+        assert plan.counts() == [0u64, 0, 0] && plan.country == 0
+        plan.clear()
+        plan.fill(trains, ways, heights, network, MadeRows { closed: [2], ..made_rows() }, 0)?
+        assert plan.counts() == [0u64, 1, 1]
+        // Without the railway between 2 and 3 the way ends in 2.
+        plan.clear()
+        plan.fill(trains, ways, heights, network_of([(1, 2, 3)], []), made_rows(), 0)?
+        assert plan.counts() == [1u64, 1, 1] && plan.way(0).is_open
+    }
+}
+
+test "what a plan cannot be made of is refused or told" {
+    provide { std.tasks.PoolTasks } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let heights = field_of(land)
+        let network = network_of([(1, 2, 3), (2, 3, 2)], [])
+        let plan = TrainPlan.nothing()
+        let lost = made_rows()
+        lost.nodes[0].province = 4
+        assert (try plan.fill(trains, ways, heights, network, lost, 0)) is .Err(own) && own.why == "SupplyNodes parent chain reaches a province without a row"
+        plan.clear()
+        let twice = made_rows()
+        twice.nodes[0].province = 3
+        assert (try plan.fill(trains, ways, heights, network, twice, 0)) is .Err(own) && own.why == "SupplyNodes has conflicting province-keyed parent edges"
+        plan.clear()
+        plan.fill(trains, ways, heights, network, MadeRows { word: "bare", ..made_rows() }, 0)?
+        assert plan.unresolved == ["equipment bare has no archetype; its null-object fallback token is unavailable, so its trains are not drawn"]
+        plan.clear()
+        plan.fill(trains, ways, heights, network, MadeRows { word: "nothing", ..made_rows() }, 0)?
+        assert plan.unresolved.is_empty() && !plan.designs[0].is_there
+        // It is told once a train of it was to leave.
+        let shown = TrainsShown {}
+        shown.take(plan, false)
+        assert shown.told(trains, plan).is_empty()
+        shown.leave(trains, plan, 1.0f32)
+        assert shown.services.is_empty() && shown.told(trains, plan) == ["Supply trains: variant 7 equipment type: equipment nothing is not declared in common/units/equipment/; its trains are not drawn"]
+    }
+}
+
+priv fn are_like(a: TrainsShown, b: TrainsShown) -> bool {
+    if a.services.len() != b.services.len() || a.cars != b.cars || a.next_departure != b.next_departure || a.random != b.random || a.sent != b.sent { return false }
+    for at in 0..a.services.len() {
+        let (one, other) = (a.services[at], b.services[at])
+        if one.route != other.route || one.number != other.number || one.departed != other.departed || one.first != other.first || one.count != other.count { return false }
+    }
+    true
+}
+
+test "trains that went on are those that a jump finds" {
+    provide { std.tasks.PoolTasks, sys.maths.C } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let heights = field_of(land)
+        let network = network_of([(1, 2, 3), (2, 3, 2)], [])
+        for fleet in [2i32, 5, 100] {
+            let plan = TrainPlan.nothing()
+            plan.fill(trains, ways, heights, network, MadeRows { trains: fleet, ..made_rows() }, 0)?
+            let going = TrainsShown {}
+            going.take(plan, false)
+            for step in 0u32..241 {
+                going.leave(trains, plan, step.to_f32() * 0.25f32)
+                // The same plan once more, as in a drag over hours in which nothing differs.
+                going.take(plan, false)
+            }
+            let jumped = TrainsShown {}
+            jumped.take(plan, false)
+            jumped.leave(trains, plan, 60.0f32)
+            assert are_like(going, jumped) && !going.services.is_empty() && going.services.len().to_i32() <= fleet
+            // Back again, and all of it is what it was then.
+            jumped.leave(trains, plan, 3.0f32)
+            let early = TrainsShown {}
+            early.take(plan, false)
+            early.leave(trains, plan, 3.0f32)
+            assert are_like(jumped, early)
+        }
+    }
+}
+
+test "both ends of a wagon stand on the rails" {
+    provide { std.tasks.PoolTasks, sys.maths.C } {
+        let (ways, land, trains) = (row_of_ways(), flat_land(), made_trains())
+        let heights = field_of(land)
+        let plan = TrainPlan.nothing()
+        plan.fill(trains, ways, heights, network_of([(1, 2, 3), (2, 3, 2)], []), made_rows(), 0)?
+        let way = plan.way(0)
+        let shown = TrainsShown { cars: [0, 1, 1] }
+        shown.services.push(Service { route: 0, track: way.stamp, number: 4, departed: 0.0, lifetime: 25.0f32, ends: 12.5, first: 0, count: 3 })
+        // Ten units along the way: the engine from 10 to 7, the wagons behind it.
+        shown.put_on_rails(trains, plan, 0, 5.0f32)
+        assert shown.placed.len() == 3
+        for (at, x) in [(0u64, 13.0f32), (1, 11.0f32), (2, 9.0f32)] {
+            let own = shown.placed[at].instance
+            assert (own.position[0] - x).abs() < 0.01f32 && (own.position[2] - 8.0f32).abs() < 0.01f32 && own.rotation.abs() < 0.001f32 && own.identity == 4 && own.clip == [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        }
+        // At the start of the way they come out of a tunnel, and what is still in it does not stand there.
+        shown.placed.clear()
+        shown.put_on_rails(trains, plan, 0, 1.0f32)
+        assert shown.placed.len() == 1 && shown.placed[0].instance.clip[2] == 1.0f32
+        // Another hour without this way has no train on it.
+        let other = TrainPlan.nothing()
+        other.fill(trains, ways, heights, network_of([(1, 2, 3)], []), made_rows(), 0)?
+        shown.country = 9
+        shown.has_routes = true
+        shown.stamp = plan.stamp
+        shown.take(plan, true)
+        assert shown.services.len() == 1
+        shown.take(other, true)
+        assert shown.services.is_empty()
+    }
+}

@@ -1,0 +1,159 @@
+/// Which country each number stands for, who fights whom, and who may march or dock where (Rust: `CountryIndex`, `Relations`, `AccessLinks`).
+///
+/// Each part is read again only when one of its tables changed, which few hours do. A refusal has the app's words: the name of the table that is
+/// not whole, or the country in it that nobody knows.
+namespace map.counters.naval
+
+struct Bonds {
+    links: record.derive.Links
+    /// The slot and the number of each country, by slot and then by number.
+    numbers: Vec<(u32, u32)>
+    relations: Result<record.derive.visibility.Relations, record.Invalid>
+    access: Result<record.derive.visibility.AccessLinks, record.Invalid>
+    /// What each part was made of.
+    priv links_of: Option<(u64, map.hour.LastChange)>
+    priv numbers_of: Option<(u64, map.hour.LastChange)>
+    priv relations_of: Option<(u64, [map.hour.LastChange; 4])>
+    priv access_of: Option<(u64, [map.hour.LastChange; 2])>
+    priv rows: Vec<u32>
+}
+
+priv const RIGHTS: map.hour.NumberColumn = map.hour.number(.RelationLinks, "links")
+
+fn Bonds.nothing() -> Bonds {
+    Bonds {
+        links: record.derive.Links.of([]), numbers: [], relations: .Ok(record.derive.visibility.Relations.none()), access: .Err(record.Invalid { why: "RelationLinks" })
+        links_of: .None, numbers_of: .None, relations_of: .None, access_of: .None, rows: []
+    }
+}
+
+/// The columns of `read_links` and `read_numbers`.
+fn Bonds.name_reads() -> Vec<record.file.Column> { [LINK_SLOT.column, COUNTRY_SLOT.column] }
+/// Those of `read_relations` and `read_access` besides.
+fn Bonds.tie_reads() -> Vec<record.file.Column> { [MEMBER_FACTION.column, rows_of(.WarRelations), rows_of(.Subjects), RIGHTS.column] }
+
+/// Without the numbers of countries the hour cannot be told, as in the app.
+fn Bonds.read_links(mut bonds: Bonds, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let links = hour.whole(.CountryLinks)?
+    let made: Option<(u64, map.hour.LastChange)> = if links.last_change([LINK_SLOT.column])? is .Some(change) { .Some((hour.recording(), change)) } else { .None }
+    if made is .Some(_) && made == bonds.links_of { return }
+    bonds.links_of = made
+    // What was worked out with the slots before is made again.
+    bonds.relations_of = .None
+    bonds.access_of = .None
+    let slots = links.numbers(LINK_SLOT)?
+    let pairs: Vec<(u32, u32)> = []
+    for row in links.there(mut bonds.rows) { if slots.value(row.to_u64()) is .Some(slot) { pairs.push((links.key(row.to_u64()).low.to_u32(), slot.to_u32())) } }
+    bonds.links = record.derive.Links.of(pairs)
+}
+
+fn Bonds.read_numbers(mut bonds: Bonds, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let made: Option<(u64, map.hour.LastChange)> = if countries.last_change([COUNTRY_SLOT.column])? is .Some(change) { .Some((hour.recording(), change)) } else { .None }
+    if made is .Some(_) && made == bonds.numbers_of { return }
+    bonds.numbers_of = made
+    bonds.numbers.clear()
+    let slots = countries.numbers(COUNTRY_SLOT)?
+    for row in countries.there(mut bonds.rows) { if slots.value(row.to_u64()) is .Some(slot) { bonds.numbers.push((slot.to_u32(), countries.key(row.to_u64()).low.to_u32())) } }
+    bonds.numbers.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+}
+
+/// The number of the country in a slot: of two in one slot the higher one counts.
+fn Bonds.number(bonds: Bonds, slot: u32) -> Option<u32> {
+    let end = std.slice.partition_point(bonds.numbers, { one => one.0 <= slot })
+    if end == 0 || bonds.numbers[end - 1].0 != slot { .None } else { .Some(bonds.numbers[end - 1].1) }
+}
+
+/// Needs `read_links` before.
+fn Bonds.read_relations(mut bonds: Bonds, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let (members, wars, subjects) = (complete(hour, .FactionMembers)?, complete(hour, .WarRelations)?, complete(hour, .Subjects)?)
+    let made: Option<(u64, [map.hour.LastChange; 4])> = .None
+    if members is .Some(a) && wars is .Some(b) && subjects is .Some(c) && bonds.links_of is .Some(links) {
+        let (joined, fought, ruled) = (a.last_change([MEMBER_FACTION.column])?, b.last_change([])?, c.last_change([])?)
+        if joined is .Some(one) && fought is .Some(two) && ruled is .Some(three) { made = .Some((hour.recording(), [one, two, three, links.1])) }
+    }
+    if made is .Some(_) && made == bonds.relations_of { return }
+    bonds.relations_of = made
+    let factions: Vec<(u32, u64)> = []
+    if members is .Some(table) {
+        let column = table.numbers(MEMBER_FACTION)?
+        for row in table.there(mut bonds.rows) { factions.push((table.key(row.to_u64()).low.to_u32(), cell(column, row.to_u64()).to_u64())) }
+    }
+    let (enemies, vassals): (Vec<(u32, u32)>, Vec<(u32, u32)>) = ([], [])
+    if wars is .Some(table) { pairs_of(table, mut bonds.rows, mut enemies) }
+    if subjects is .Some(table) { pairs_of(table, mut bonds.rows, mut vassals) }
+    bonds.relations = try relations_from([members.is_some(), wars.is_some(), subjects.is_some()], factions, enemies, vassals, bonds.links)
+}
+
+/// The keys of a table whose key is two numbers.
+priv fn pairs_of(table: map.hour.TableAt, mut rows: Vec<u32>, mut out: Vec<(u32, u32)>) {
+    for row in table.there(mut rows) {
+        let key = table.key(row.to_u64()).low
+        out.push(((key >> 32).to_u32(), key.to_u32()))
+    }
+}
+
+/// `are_whole` says of factions, wars and subjects whether the hour has all rows. The first fault in this order is told.
+fn relations_from(are_whole: [bool; 3], factions: [(u32, u64)], wars: [(u32, u32)], subjects: [(u32, u32)], links: record.derive.Links) -> record.derive.visibility.Relations fails { record.Invalid } {
+    if !are_whole[0] { fail record.Invalid { why: "FactionMembers" } }
+    if !are_whole[1] {
+        let _ = record.derive.visibility.Relations.of(factions, [], [], links)?
+        fail record.Invalid { why: "WarRelations" }
+    }
+    if !are_whole[2] {
+        let _ = record.derive.visibility.Relations.of(factions, wars, [], links)?
+        fail record.Invalid { why: "Subjects" }
+    }
+    record.derive.visibility.Relations.of(factions, wars, subjects, links)?
+}
+
+/// Needs `read_links` before.
+fn Bonds.read_access(mut bonds: Bonds, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let .Some(table) = complete(hour, .RelationLinks)? else {
+        bonds.access_of = .None
+        bonds.access = .Err(record.Invalid { why: "RelationLinks" })
+        return
+    }
+    let made: Option<(u64, [map.hour.LastChange; 2])> = .None
+    if table.last_change([RIGHTS.column])? is .Some(own) && bonds.links_of is .Some(links) { made = .Some((hour.recording(), [own, links.1])) }
+    if made is .Some(_) && made == bonds.access_of { return }
+    bonds.access_of = made
+    let rights = table.numbers(RIGHTS)?
+    let held: Vec<(u32, u32, u8)> = []
+    for row in table.there(mut bonds.rows) {
+        let key = table.key(row.to_u64()).low
+        held.push(((key >> 32).to_u32(), key.to_u32(), cell(rights, row.to_u64()).to_u8()))
+    }
+    bonds.access = try record.derive.visibility.AccessLinks.of(held, bonds.links)
+}
+
+/// Whether the ships of `owner` may use a port of `controller`, both slots.
+fn Bonds.may_dock(bonds: Bonds, owner: u32, controller: u32) -> bool fails { record.Invalid } {
+    let relations: view record.derive.visibility.Relations = record.derive.kept(bonds.relations)?
+    relations.known_port(record.derive.kept(bonds.access)?, owner, controller)
+}
+
+/// How a table stands, in the words of a battle that needs it whole (Rust: `whole_of`). None for a table with all its rows.
+fn lack_of(hour: map.hour.Hour, table: record.tables.Table) -> Option<str> fails { map.hour.Withheld } {
+    let name = table.name()
+    match hour.seen(table)? {
+        .Complete => .None
+        .Truncated { missing } => .Some("the $name table is truncated ($missing rows unread)")
+        .Unavailable { reason } => .Some("the $name table is unavailable ($reason)")
+        .NotRecorded { capture } => .Some("the $name table is not recorded in a ${capture_word(capture)} recording")
+        .NotRead => .Some("the $name table is unavailable (${record.derive.NOT_SELECTED})")
+    }
+}
+
+/// Why a table has no row for something (Rust: `missing_of`).
+fn lack_of_row(hour: map.hour.Hour, table: record.tables.Table, about: str) -> str fails { map.hour.Withheld } {
+    let name = table.name()
+    match hour.seen(table)? {
+        .Complete => "the $name table has no row for $about"
+        .Truncated { .. } => "the truncated $name table did not reach $about"
+        .Unavailable { reason } => "the $name table is unavailable ($reason), so $about is unknown"
+        .NotRecorded { capture } => "the $name table is not recorded in a ${capture_word(capture)} recording, so $about is unknown"
+        .NotRead => "the $name table is unavailable (${record.derive.NOT_SELECTED}), so $about is unknown"
+    }
+}
+priv fn capture_word(capture: record.file.CaptureMode) -> str { if capture == .Full { "full" } else { "map" } }

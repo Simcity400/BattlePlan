@@ -1,0 +1,339 @@
+/// What a card is about: what the pointer stands on, without where that lies on the screen.
+namespace map.cards
+
+/// A counter of divisions or of a railway gun (Rust: `CounterHover`).
+@derive(Eq)
+pub struct LandAsk {
+    pub control: map.counters.land.LandControl
+    pub is_gun: bool
+    /// Whether the units are the viewing country's.
+    pub ours: bool
+    /// Whether the counter stands for a whole area, as it does from far above.
+    pub coarse: bool
+    /// Whether the counter shows no more than that somebody is there.
+    pub hidden: bool
+    /// The units in the order of the counter. The first one gives the card its name.
+    pub members: Vec<u64>
+    /// The words that the game's file gives the element.
+    pub authored: Option<map.gui.sprites.AuthoredTip>
+}
+
+/// A counter of task forces at sea (Rust: `task_force::Hover`).
+@derive(Eq)
+pub struct ForceAsk { pub control: map.counters.naval.ForceControl, pub ours: bool, pub coarse: bool, pub hidden: bool, pub members: Vec<u64>, pub authored: Option<map.gui.sprites.AuthoredTip> }
+
+/// A counter of task forces in a port (Rust: `task_force_port::Hover` with its `Metadata`).
+@derive(Eq)
+pub struct PortAsk {
+    pub control: map.counters.naval.ForceControl
+    pub members: Vec<u64>
+    /// The number of their country in the recording, and how much of them is seen.
+    pub country: u32
+    pub visibility: u16
+    /// Whether we fight that country. Nothing when nobody can say; the card finds out why.
+    pub enemy: Option<bool>
+    pub orders: map.gui.sprites.PortOrders
+    pub authored: Option<map.gui.sprites.AuthoredTip>
+}
+/// Whether there is anything to say: an element that means nothing has a card only where the game's file gives it words.
+pub fn PortAsk.has_card(ask: PortAsk) -> bool { !(ask.control is .Unbound) || ask.authored is .Some(_) }
+
+/// What the card of a province tells. It goes by the map mode.
+@derive(Eq)
+pub enum ModeCard {
+    /// Terrain, state, owner, weather, buildings and units, and what the selected units would do there. With the state's category in the mode of states.
+    Location { category: bool }
+    StrategicAir
+    StrategicNavy
+    /// A sea in the ordinary mode: who dominates it.
+    SeaRegion
+    /// A sea in a mode that has nothing to say of it.
+    Region
+    Nothing
+    Manpower
+    Infrastructure
+    Diplomacy
+    Ideology
+    Operatives
+    Occupation
+    /// The same for the mark of an occupied state, which also tells of states where nothing goes on.
+    OccupationMarker
+    Resources
+    /// A mode that a mod's scripts declare, by its name.
+    Scripted(str)
+    /// A mode that a recording cannot show, with the reason.
+    Unbuilt(str)
+}
+/// The app shows it beside the mode's button too, in the game's red.
+priv const NO_SUPPLY: str = "\u{11}RNot in this recording: supply sources and hub amounts\u{11}!"
+/// The card that a map mode has (Rust: `picker::mode_hover`). `is_sea` is for a sea province that lies in a strategic region. None for the terrain mode: M21
+/// writes that text, and `CardRoom.terrain` puts it under the trade routes.
+///
+/// ```blood
+/// ModeCard.of(.Stock(.Default), true) == .Some(ModeCard.SeaRegion)
+/// ModeCard.of(.Stock(.Terrain), false) == .None
+/// ```
+pub fn ModeCard.of(mode: map.modes.MapMode, is_sea: bool) -> Option<ModeCard> {
+    if mode.is(.Terrain) { return .None }
+    if is_sea && !mode.is(.StrategicAir) && !mode.is(.StrategicNavy) { return .Some(if mode.is(.Default) { .SeaRegion } else { .Region }) }
+    match mode {
+        .Scripted(name) => .Some(.Scripted(name.clone()))
+        .Stock(stock) => .Some(match stock {
+            .Default => .Location { category: false }
+            .States => .Location { category: true }
+            .Manpower => .Manpower
+            .Diplomacy => .Diplomacy
+            .Ideology => .Ideology
+            .Resistance | .Compliance => .Occupation
+            .StrategicAir => .StrategicAir
+            .StrategicNavy => .StrategicNavy
+            .Resources => .Resources
+            .Operatives => .Operatives
+            .Infrastructure => .Infrastructure
+            .Supply => .Unbuilt(NO_SUPPLY)
+            .Factions | .Players | .Raids | .Terrain => .Nothing
+        })
+    }
+}
+/// Whether the card is about the whole strategic region: then the lines of trade routes stand above its own, and otherwise in place of them.
+pub fn ModeCard.is_of_region(card: ModeCard) -> bool { card is .StrategicAir | .StrategicNavy | .SeaRegion | .Region }
+
+/// A card. Two equal ones have the same text at the same hour.
+@derive(Eq)
+pub enum Ask {
+    Land(LandAsk)
+    Force(ForceAsk)
+    Port(PortAsk)
+    /// An air base (`kind` 0), a rocket site (1) or a gun emplacement (2). `wings` are the selected ones, for how long they would take to come here.
+    AirBase { province: u32, kind: i32, wings: Vec<u64> }
+    /// `fleet` says whether a fleet or a task force is selected.
+    NavalBase { province: u32, fleet: bool }
+    FactionTheatre { faction: u64, ordinal: u32 }
+    /// All divisions in a province, for a figure on the ground.
+    Location(u32)
+    /// `routes` lie under the pointer; `units` and `wings` are selected, in the order in which they were.
+    Province { province: u32, card: ModeCard, routes: Vec<map.units.TradeLine>, units: Vec<map.base.Unit>, wings: Vec<u64> }
+    /// The mines and the accidents of a strategic region.
+    Mines(u32)
+    Accidents(u32)
+    /// A badge on the mark of an occupied state: the modifier with this name.
+    Occupation { state: u32, token: str }
+}
+
+/// The card of a counter on land. `part` is the part of it that the pointer is on. Make it when the pointer comes to rest: it has lists of its own.
+pub fn Ask.of_land(hit: map.counters.land.LandHit, part: Option<map.counters.land.LandPartHit>, interface: map.gui.files.Interface) -> Ask {
+    let (control, authored): (map.counters.land.LandControl, Option<map.gui.sprites.AuthoredTip>) = (.Normal, .None)
+    if part is .Some(own) {
+        control = own.control
+        authored = own.authored(interface)
+    }
+    .Land(LandAsk { control, is_gun: hit.unit.kind == .RailwayGun, ours: hit.unit.ours, coarse: hit.is_coarse, hidden: hit.is_hidden, members: hit.unit.members.clone(), authored })
+}
+/// The card of a counter of ships, at sea or in a port.
+pub fn Ask.of_ships(hit: map.counters.naval.FlotillaHit, part: Option<map.counters.naval.ForceHit>, interface: map.gui.files.Interface) -> Ask {
+    let (control, authored): (map.counters.naval.ForceControl, Option<map.gui.sprites.AuthoredTip>) = (.Normal, .None)
+    if part is .Some(own) {
+        control = own.control
+        authored = own.authored(interface)
+    }
+    let members = hit.unit.members.clone()
+    match hit.detail {
+        .AtSea { is_ours, is_coarse, is_hidden } => .Force(ForceAsk { control, ours: is_ours, coarse: is_coarse, hidden: is_hidden, members, authored })
+        .InPort { country, visibility, is_enemy, orders } => .Port(PortAsk { control, members, country, visibility, enemy: is_enemy, orders, authored })
+    }
+}
+
+/// As reports name it: `counters`, `province`, `naval_region` or `occupation`.
+pub fn Ask.family(ask: Ask) -> str {
+    match ask {
+        .Province { .. } => "province"
+        .Mines(_) | .Accidents(_) => "naval_region"
+        .Occupation { .. } => "occupation"
+        _ => "counters"
+    }
+}
+
+/// The columns that the card reads, for whoever wants them ready before the pointer comes to rest (Rust: `tables_for`, `TABLES`). `CardRoom.make` reads them itself.
+/// Microseconds, and a list: not for the loop of a frame.
+pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    // Every card names countries.
+    join_reads(mut out, record.derive.names.READS)
+    out.push(record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" })
+    match ask {
+        .Land(own) => {
+            join_reads(mut out, LAND_READS)
+            join_reads(mut out, SUPPLY_READS)
+            join_reads(mut out, ARRIVAL_READS)
+            join_reads(mut out, record.derive.movement.READS)
+            join_reads(mut out, script.texts.templates.READS)
+            join_reads(mut out, map.base.sight.TEMPLATE_READS)
+            add_modifiers(mut out)
+            // Which templates of an enemy we know, for the setting that tells them.
+            add_relations(mut out)
+            if own.is_gun { add_ways(mut out) }
+            if own.control is .Attrition { add_wear(mut out) }
+            if own.control is .Action { add_wars(mut out) }
+            if own.control is .Ability { .. } { out.push(record.derive.Reads { table: .CharacterOperatives, columns: "*" }) }
+        }
+        .Force(_) | .Port(_) => {
+            join_reads(mut out, FORCE_READS)
+            join_reads(mut out, SUPPLY_READS)
+            join_reads(mut out, ARRIVAL_READS)
+            add_modifiers(mut out)
+            add_bases(mut out)
+        }
+        .AirBase { .. } => add_bases(mut out)
+        .NavalBase { .. } => join_reads(mut out, HARBOUR_READS)
+        .FactionTheatre { .. } => join_reads(mut out, THEATRE_READS)
+        .Location(_) => join_reads(mut out, LAND_READS)
+        .Mines(_) => add_mines(mut out)
+        .Accidents(_) => {
+            join_reads(mut out, ACCIDENT_READS)
+            join_reads(mut out, record.derive.naval.CONTROL_READS)
+        }
+        .Occupation { .. } => join_reads(mut out, OCCUPATION_READS)
+        .Province { card, routes, units, .. } => {
+            join_reads(mut out, card.reads())
+            if !routes.is_empty() {
+                join_reads(mut out, ROUTE_READS)
+                add_dominance(mut out)
+            }
+            if card is .Location { .. } && !units.is_empty() { add_selection(mut out) }
+        }
+    }
+    out
+}
+priv fn ModeCard.reads(card: ModeCard) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = [record.derive.Reads { table: .Provinces, columns: "*" }]
+    match card {
+        .Location { .. } => {
+            join_reads(mut out, PLACE_READS)
+            join_reads(mut out, map.base.sight.BORDER_READS)
+            for table in [record.tables.Table.DivisionTemplateIcons, .ArmyIconInputs, .CountryIntel, .Clock] { out.push(record.derive.Reads { table, columns: "*" }) }
+        }
+        .StrategicAir => {
+            join_reads(mut out, REGIONAL_DETECTION_READS)
+            join_reads(mut out, CLOCK_READS)
+            join_reads(mut out, ASSIGNMENT_READS)
+            join_reads(mut out, map.reads.air.RANGE_READS)
+            join_reads(mut out, map.reads.air.DETECTION_READS)
+            join_reads(mut out, record.derive.air.BASE_READS)
+            add_modifiers(mut out)
+            add_relations(mut out)
+            add_mines(mut out)
+        }
+        .StrategicNavy => {
+            add_mines(mut out)
+            add_dominance(mut out)
+            out.push(record.derive.Reads { table: .NavalRegionAccess, columns: "*" })
+        }
+        .SeaRegion => add_dominance(mut out)
+        .Resources => {
+            join_reads(mut out, map.base.sight.RESOURCE_READS)
+            join_reads(mut out, map.base.sight.RESOURCE_WORD_READS)
+            for table in [record.tables.Table.States, .ResourceOrigins] { out.push(record.derive.Reads { table, columns: "*" }) }
+        }
+        .Occupation | .OccupationMarker => join_reads(mut out, OCCUPIED_READS)
+        .Manpower | .Infrastructure | .Diplomacy | .Ideology | .Operatives | .Scripted(_) => {
+            join_reads(mut out, POLITICAL_READS)
+            if card is .Diplomacy { add_wars(mut out) }
+        }
+        .Region | .Nothing | .Unbuilt(_) => ()
+    }
+    out
+}
+/// How the recording spells the modifiers that the game's program numbers itself.
+priv fn add_modifiers(mut out: Vec<record.derive.Reads>) { join_reads(mut out, record.derive.modifiers.READS) }
+priv fn add_wars(mut out: Vec<record.derive.Reads>) { join_reads(mut out, record.derive.wars.READS) }
+priv fn add_wear(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, map.base.sight.PANEL_READS)
+    join_reads(mut out, map.base.sight.IDENTITY_READS)
+    join_reads(mut out, map.base.sight.AT_WAR_READS)
+    join_reads(mut out, map.base.sight.BORDER_READS)
+}
+priv fn add_relations(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, record.derive.visibility.SHARED_READS)
+    join_reads(mut out, record.derive.visibility.INTEL_READS)
+    join_reads(mut out, record.derive.visibility.FAMILY_READS)
+    out.push(record.derive.visibility.WAR_READS.clone())
+    out.push(record.derive.visibility.LINK_READS.clone())
+}
+/// What the rules of ways ask.
+priv fn add_ways(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, map.reads.moves.MOVE_READS)
+    join_reads(mut out, map.base.sight.NATIVE_READS)
+    add_wars(mut out)
+    add_relations(mut out)
+}
+priv fn add_bases(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, BASE_CARD_READS)
+    join_reads(mut out, FUEL_READS)
+    join_reads(mut out, map.reads.air.DETECTION_READS)
+    join_reads(mut out, map.reads.air.RANGE_READS)
+}
+priv fn add_mines(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, MINE_CARD_READS)
+    join_reads(mut out, MINE_SHARE_READS)
+    join_reads(mut out, record.derive.naval.CONTROL_READS)
+    join_reads(mut out, map.base.sight.NATIVE_READS)
+    add_wars(mut out)
+}
+priv fn add_dominance(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, DOMINANCE_READS)
+    join_reads(mut out, record.derive.naval.CONTROL_READS)
+    add_wars(mut out)
+    join_reads(mut out, map.counters.naval.dominance_reads())
+}
+priv fn add_selection(mut out: Vec<record.derive.Reads>) {
+    join_reads(mut out, CHOSEN_READS)
+    join_reads(mut out, ARRIVAL_READS)
+    join_reads(mut out, record.derive.movement.READS)
+    join_reads(mut out, record.derive.attack.READS)
+    join_reads(mut out, TEMPLATE_READS)
+    add_modifiers(mut out)
+    add_ways(mut out)
+}
+
+/// Whether the card tells texts out of scripts or asks rules whose conditions are scripts. Their world is read only then: it has eighty tables.
+fn Ask.wants_scripts(ask: Ask) -> bool {
+    match ask {
+        .Land(own) => own.is_gun || own.control is .Ability { .. }
+        .Occupation { .. } | .Mines(_) => true
+        .Province { card, units, .. } => match card {
+            .Location { .. } => !units.is_empty()
+            .StrategicAir | .StrategicNavy | .SeaRegion | .Operatives | .Scripted(_) => true
+            _ => false
+        }
+        _ => false
+    }
+}
+/// Whether the card asks where units can go.
+fn Ask.wants_ways(ask: Ask) -> bool {
+    match ask {
+        .Land(own) => own.is_gun
+        .Province { card, units, .. } => card is .Location { .. } && !units.is_empty()
+        _ => false
+    }
+}
+/// Whether the text is the same in every hour in which its rows are. Others tell the time, how long something takes, a guess that changes by month, or what the viewer sees:
+/// that is worked out from rows which the card does not read, so nobody knows here how long it stays.
+fn Ask.outlives_hour(ask: Ask) -> bool {
+    match ask {
+        .FactionTheatre { .. } => true
+        .Province { card, routes, .. } => routes.is_empty() && card is .Manpower | .Infrastructure | .Ideology | .Region | .Nothing | .Unbuilt(_)
+        _ => false
+    }
+}
+
+/// What stands in a card's place while it is being made.
+pub const READING: str = "Reading..."
+
+/// How cards are written.
+@derive(Copy, Eq)
+pub struct CardStyle {
+    /// Whether units are shown by NATO's signs.
+    pub nato: bool
+    /// Whether the settings and layouts of templates are told too.
+    pub diagnostics: bool
+}

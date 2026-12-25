@@ -64,6 +64,10 @@ priv fn Constants.find(constants: Constants, parts: [str]) -> Option<Stored> fai
 }
 priv fn find_entry(map: std.BTreeMap<Vec<u8>, Entry>, path: [str]) -> Option<Stored> fails { content.Refused } {
     let .Some(found) = map.get_view(token(path[0])) else { return .None }
+    entry_at(found, path)?
+}
+/// What an entry says of the path that led to it. A function of its own: matched where it was found, the whole map below it would be copied.
+priv fn entry_at(found: Entry, path: [str]) -> Option<Stored> fails { content.Refused } {
     match found {
         .Map(next) => if path.len() > 1 { find_entry(next, path[1..])? } else { .None }
         .Refused(why) => fail content.Refused { why: why.clone() }

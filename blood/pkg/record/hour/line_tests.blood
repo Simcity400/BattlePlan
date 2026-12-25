@@ -63,6 +63,42 @@ test "an hour that was read again stays the older run's, and values count from i
     assert young.id == line.id
 }
 
+test "every beginning that a choice of joins can make is known before anybody chooses" {
+    let dice = std.rand.seeded(5)
+    let (looked, inner) = (0u64, 0u64)
+    for _ in 0..200u64 {
+        let runs: Vec<RunLink> = []
+        for run in 1..5u32 {
+            let first = dice.below(6).to_i32()
+            let own = link(run, first, first + dice.below(5).to_i32())
+            for earlier in 1..run {
+                if dice.below(2) == 0 { continue }
+                let held = from(earlier, dice.below(8).to_i32())
+                own.candidates.push(held)
+                if held.hour == first { own.reread.push(held) }
+            }
+            if !own.candidates.is_empty() && dice.below(3) != 0 { own.parent = .Some(own.candidates[0]) }
+            runs.push(own)
+        }
+        let histories = Histories { runs }
+        let starts = histories.possible_starts()
+        for _ in 0..20u64 {
+            let choices: Vec<Choice> = []
+            for own in histories.runs { if !own.candidates.is_empty() && dice.below(2) == 0 { choices.push(Choice { run: own.run, parent: .Some(own.candidates[dice.below(own.candidates.len())]) }) } }
+            for branch in histories.branches(choices) {
+                let line = histories.line(branch.id, choices)?
+                if line.stretches.is_empty() { continue }
+                let start = (line.stretches[0].run, line.stretches[0].first)
+                assert starts.contains(start)
+                looked += 1
+                // A run that goes on from another, of which nothing is left.
+                if line.joins.any({ join => join.child == start.0 }) { inner += 1 }
+            }
+        }
+    }
+    assert looked > 3_000 && inner > 100
+}
+
 test "a line that can't be followed is refused by name" {
     let runs: Vec<RunLink> = [link(1, 0, 10), link(2, 5, 14), link(7, 5, 14)]
     runs[0].parent = .Some(from(2, 3))

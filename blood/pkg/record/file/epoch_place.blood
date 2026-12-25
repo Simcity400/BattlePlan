@@ -69,17 +69,24 @@ fn EpochList.range_of_year(list: EpochList, run_first: i32, year: u32) -> (u64, 
     (from, to)
 }
 
-/// The epoch of a column that answers for `hour`, looked for from the hour's own year back.
+/// The epoch of a column that answers for `hour`, looked for from the hour's own year back. Epochs don't overlap, so one of an earlier year
+/// that holds the hour is the one that answers, also when the page of a later year is damaged. Without one the damage is told.
 pub fn Container.epoch_at(container: Container, column: ColumnDirectory, run_first: i32, hour: i32, mut unpacker: Unpacker) -> Option<EpochPlace> needs { Reading } fails { Refused } {
     let year = year_of(run_first, hour)
+    let hidden: Option<Refused> = .None
     loop {
-        match container.find_in_year(column, run_first, year, hour, mut unpacker)? {
-            .Place(place) => return .Some(place)
-            .Nowhere => return .None
-            .Earlier => if year == 0 { return .None }
+        let found = try container.find_in_year(column, run_first, year, hour, mut unpacker)
+        match move found {
+            .Ok(.Place(place)) => return .Some(place)
+            .Ok(.Nowhere) => break
+            .Ok(.Earlier) => ()
+            .Err(why) => if !why.is_damage() { fail why } else if hidden is .None { hidden = .Some(why) }
         }
+        if year == 0 { break }
         year -= 1
     }
+    if hidden is .Some(why) { fail why.clone() }
+    .None
 }
 
 priv fn Container.find_in_year(container: Container, column: ColumnDirectory, run_first: i32, year: u32, hour: i32, mut unpacker: Unpacker) -> Found needs { Reading } fails { Refused } {

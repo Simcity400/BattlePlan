@@ -54,6 +54,10 @@ pub struct MapOptions {
     pub report: bool = false
 }
 
+/// Whether raids are shown at all: their icons, or their arrows with what flies along them.
+pub fn MapOptions.shows_raids(options: MapOptions) -> bool { raids_in(options.graphics) }
+fn raids_in(graphics: content.settings.map_display.MapGraphics) -> bool { graphics.counter(graphics.raid_icons) || graphics.plan(.Raid) }
+
 /// What a layer can ask of the options, one question for each part.
 @derive(Copy, Eq, std.arena.Ordinal)
 enum Choice { Mode, Country, Fog, Graphics, Sound, Audio, Overlay, PlayerCounters, Selected }

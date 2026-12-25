@@ -95,7 +95,7 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
         .Texts => {
             // A visual mod's texts are shown too.
             let language = given.ask.language.clone()
-            out.texts.push(layers.kept("texts", "2 $language", { stack => stack.artwork("map names") { own => try content.texts.localisation.read(own, language) } })?)
+            out.texts.push(layers.kept("texts-${content.layers.file_word(std.bytes.of_str(language))}", "2 $language", { stack => stack.artwork("map names") { own => try content.texts.localisation.read(own, language) } })?)
         }
         .Interface => {
             let read = map.gui.files.Interface.read(given)?
@@ -500,11 +500,14 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
     let Provinces { width, height, ids, definitions } = only(mut found.ground)
     let Land { terrain, files, bitmaps } = only(mut found.land)
     let regions = only(mut found.regions)
+    let states = only(mut found.states)
+    let boxes = only(mut found.boxes)
+    let centers = map.base.StateCenters.of(states, boxes, width)
     Basis {
         mount, language: ask.language.clone(), game_version: ask.game_version.clone(), texture_quality: ask.texture_quality, decode
         rules: only(mut found.rules), art_rules: found.art_rules, names: only(mut found.names)
         provinces: content.map.MapData { width, height, province_ids: ids, definitions, country_colors: only(mut found.colors) }
-        geometry: only(mut found.geometry), stacks: only(mut found.stacks), boxes: only(mut found.boxes), regions: regions.regions, states: only(mut found.states), adjacencies: only(mut found.adjacencies)
+        geometry: only(mut found.geometry), stacks: only(mut found.stacks), boxes, regions: regions.regions, states, centers, adjacencies: only(mut found.adjacencies)
         terrain, files, bitmaps, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
         camera, limits, look_rules, settings, warnings: found.warnings, costs: found.costs
     }

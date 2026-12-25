@@ -94,7 +94,7 @@ priv fn list_battles(hour: map.hour.Hour, table: record.tables.Table, mut rows: 
     if !rising { out.sort_by { a, b => a.battle.cmp(b.battle) } }
 }
 
-priv fn look_up(run: RunMarks, kind: record.derive.engaged.CombatKind, hour: i32, mut out: Vec<BattleMark>, mut from_: i32, mut until: i32) {
+priv fn look_up(run: record.derive.engaged.RunMarks, kind: record.derive.engaged.CombatKind, hour: i32, mut out: Vec<BattleMark>, mut from_: i32, mut until: i32) {
     for at in 0..out.len() {
         let (engaged, since, before) = run.engaged(kind, out[at].battle, hour)
         let (kept, icon_since, icon_before) = run.icon(kind, out[at].battle, hour)
@@ -244,7 +244,8 @@ pub fn Engagements.naval(made: Engagements, battle: u64) -> record.derive.engage
 /// The picture of a battle. `input` is what the hour says of it, which counts when nobody followed the run. None when it has no picture.
 pub fn Engagements.icon(made: Engagements, kind: record.derive.engaged.CombatKind, battle: u64, input: record.derive.engaged.IconInput) -> Option<record.derive.engaged.KeptIcon> {
     if made.provenance == .Indexed {
-        let mark = find_mark(if kind == .Land { made.land } else { made.naval }, battle)
+        let marks: [BattleMark] = if kind == .Land { made.land } else { made.naval }
+        let mark = find_mark(marks, battle)
         return if mark is .Some(held) { held.kept } else { .None }
     }
     if input.alive == .Some(false) { return .None }

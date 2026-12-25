@@ -1,38 +1,64 @@
-/// What the recorder and the collector tell each other through Windows, and where the game and its files are.
+/// What the recorder and the collector tell each other through the system, and where the game and its files are.
 namespace publish.games
 
 /// An event with a name, which stays set until somebody resets it.
-pub linear struct Event { priv handle: u64 }
+///
+/// On Linux it is a file: the name is its full path, and the event is set once the file is there. So another program can set it, and whoever
+/// comes after a crash still sees how far things went. Nobody resets one there.
+pub linear struct Event { priv handle: u64, priv path: str }
+
+/// The event of a file, whose folder has to be there.
+priv fn event_at(path: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { fail elsewhere() }
+    let code = Native.event_place(path)
+    if code != 0 { fail refused_by(code) }
+    Event { handle: 0, path: path.clone() }
+}
 
 /// Makes one, or opens the one that has this name.
 pub fn Event.create(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return event_at(name)? }
     if !(std.os.target() is .Windows) { fail elsewhere() }
     let handle = Native.event(0, 1, 0, wide(name))
     if handle == 0 { fail refused() }
-    Event { handle }
+    Event { handle, path: "" }
 }
 
 /// `EVENT_MODIFY_STATE` and `SYNCHRONIZE`.
 priv const SET_AND_WAIT: u32 = 0x2 | 0x10_0000
 
-/// Refused when there is none.
+/// Refused when there is none. On Linux one that nobody has set yet can't be told from one that nobody made, as long as its folder is there.
 pub fn Event.open(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux { return event_at(name)? }
     if !(std.os.target() is .Windows) { fail elsewhere() }
     let handle = Native.open_event(SET_AND_WAIT, 0, wide(name))
     if handle == 0 { fail refused() }
-    Event { handle }
+    Event { handle, path: "" }
 }
 pub fn Event.close(move event: Event) needs { Native } {
-    let Event { handle } = move event
+    let Event { handle, .. } = move event
     if std.os.target() is .Windows { let _ = Native.close(handle) }
 }
 pub fn Event.set(event: Event) needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let code = Native.set_event_file(event.path)
+        if code != 0 { fail refused_by(code) }
+        return
+    }
     if !(std.os.target() is .Windows) { fail elsewhere() }
     if Native.set_event(event.handle) == 0 { fail refused() }
 }
-pub fn Event.is_set(event: Event) -> bool needs { Native, sys.files.Native } fails { publish.Failed } { is_signaled(event.handle)? }
+pub fn Event.is_set(event: Event) -> bool needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let is_set: u32 = 0
+        let code = Native.is_event_file(event.path, mut is_set)
+        if code != 0 { fail refused_by(code) }
+        return is_set != 0
+    }
+    is_signaled(event.handle)?
+}
 
-/// For `sys.threads.wait_for`, which waits without keeping a place in the pool of tasks:
+/// Windows only, 0 elsewhere. For `sys.threads.wait_for`, which waits without keeping a place in the pool of tasks:
 ///
 /// ```
 /// match sys.threads.wait_for([done.handle(), process.handle()], .Some(1_000)) {
@@ -43,7 +69,7 @@ pub fn Event.is_set(event: Event) -> bool needs { Native, sys.files.Native } fai
 /// ```
 pub fn Event.handle(event: Event) -> u64 { event.handle }
 
-/// A name that only one program on this computer holds. It ends with the program at the latest.
+/// A name that only one program on this computer holds. It ends with the program at the latest. On Linux each person has names of their own.
 pub linear struct Claim { priv handle: u64 }
 
 priv const ACCESS_DENIED: u32 = 5
@@ -51,6 +77,13 @@ priv const ALREADY_EXISTS: u32 = 183
 
 /// Nothing when another program holds it.
 pub fn Claim.take(name: str) -> Option<Claim> needs { Native, sys.files.Native } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        // A socket that nobody listens at, with a name that is in no folder.
+        let held: i32 = -1
+        let code = Native.claim(name, mut held)
+        if code != 0 { fail refused_by(code) }
+        return if held < 0 { .None } else { .Some(Claim { handle: held.to_u64() }) }
+    }
     if !(std.os.target() is .Windows) { fail elsewhere() }
     let units = wide(name)
     Native.forget_error(0)
@@ -69,7 +102,7 @@ pub fn Claim.take(name: str) -> Option<Claim> needs { Native, sys.files.Native }
 }
 pub fn Claim.release(move claim: Claim) needs { Native } {
     let Claim { handle } = move claim
-    if std.os.target() is .Windows { let _ = Native.close(handle) }
+    if std.os.target() is .Windows { let _ = Native.close(handle) } else if std.os.target() is .Linux { Native.close_file(handle.to_i32()) }
 }
 
 /// `HKEY_CURRENT_USER` and `HKEY_LOCAL_MACHINE`.
@@ -107,8 +140,13 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
 /// The game's folder below somebody's documents.
 priv fn below_documents(documents: str) -> str { sys.files.join(sys.files.join(documents, "Paradox Interactive"), "Hearts of Iron IV") }
 
-/// The player's folder of the game: below the Documents that Windows names, or in OneDrive or the user's profile.
+/// The player's folder of the game: below the Documents that Windows names, or in OneDrive or the user's profile. On Linux that of the native
+/// game.
 pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let .Some(folder) = user_folder_on_linux() else { fail publish.Failed { why: "Paradox user directory was not found in ~/.local/share or XDG_DATA_HOME; pass --user-dir" } }
+        return folder
+    }
     if registry_text(PERSON, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "Personal", A_TEXT | WITH_VARIABLES) is .Some(units) && std.os.target() is .Windows {
         let whole: Vec<u16> = Vec.filled(LONGEST_PATH, 0u16)
         let length = Native.expand(units, mut whole, LONGEST_PATH.to_u32()).to_u64()
@@ -125,8 +163,13 @@ pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { pu
     fail publish.Failed { why: "Paradox user directory was not found in the registry or Documents; pass --user-dir" }
 }
 
-/// Where Steam installed the game.
-pub fn game_folder() -> str needs { Native, std.sys.Fs } fails { publish.Failed } {
+/// Where Steam installed the game, on Linux the native one: the first library with a game in it decides.
+pub fn game_folder() -> str needs { Searching } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let found = game_in_steam(steam_folders())
+        if found is .Some(folder) && is_native_game(folder) { return folder.clone() }
+        fail publish.Failed { why: "Steam has no native Hearts of Iron IV in its libraries; pass --game-dir" }
+    }
     for path in ["SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360", "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360"] {
         let .Some(units) = registry_text(COMPUTER, path, "InstallLocation", A_TEXT) else { continue }
         let folder = until_zero(units)

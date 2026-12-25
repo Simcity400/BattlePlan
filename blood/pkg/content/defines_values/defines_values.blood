@@ -4,6 +4,16 @@ namespace content.defines_values
 
 /// `NDefines` after all scripts.
 pub struct Defines { priv global: lua.Global }
+impl content.kept.Keep for Defines {
+    fn put(x: Self, mut out: std.bytes.Bytes) { content.kept.Keep.put(x.global.to_bytes(), mut out) }
+    // The kept file's checksum says that these are the bytes that were put there.
+    fn take(bytes: [u8], mut at: u64) -> Defines fails { std.Malformed } {
+        let own: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        Defines { global: lua.Global.of_bytes(own) }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Defines> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
 
 priv fn told(error: lua.Error) -> content.Failure { content.Failure.content(error.why.clone()) }
 

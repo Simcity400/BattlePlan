@@ -96,10 +96,10 @@ priv fn flight_of(wing: content.parser.Item, move base: str, tag: str) -> Option
     })
 }
 
-/// The wings of a country on a day, or why its files don't say, as the end of a sentence. `library` belongs to the files in `layers`.
-fn flights_of(layers: content.layers.Layers, library: simulator.loadout.history.Library, conditions: Conditions, tag: str, day: simulator.loadout.history.Date) -> Result<Vec<Flight>, str> needs { content.Reading } fails { content.Failure } {
+/// The wings of a country on a day, or why its files don't say, as the end of a sentence. `histories` are the history files in `layers`, each by the country it is of.
+fn flights_of(layers: content.layers.Layers, histories: [(str, Vec<u8>)], conditions: Conditions, tag: str, day: simulator.loadout.history.Date) -> Result<Vec<Flight>, str> needs { content.Reading } fails { content.Failure } {
     let files: Vec<Vec<content.parser.Item>> = []
-    for one in library.files { if one.0 == tag { files.push(simulator.loadout.history.document(layers, one.1)?) } }
+    for one in histories { if one.0 == tag { files.push(simulator.loadout.history.document(layers, one.1)?) } }
     let order = AirOrder.of(files, day, { limit => conditions.holds(limit, .Some(tag.clone())) })
     if order.unclear { return .Err("which air order of battle it starts with depends on more than its files say") }
     let .Some(name) = order.file else { return .Err("its files name no air order of battle") }

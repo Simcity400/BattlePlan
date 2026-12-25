@@ -47,7 +47,7 @@ priv fn Continuity.take(mut check: Continuity, rows: [record.tables.domains.econ
     for row in rows {
         record.rows.Row.check(row)?
         if row.since_hour != rows[0].since_hour { fail oracle.invalid("rocket output contains different observation starts") }
-        current.insert((row.country, row.variant), row.clone())
+        current.insert((row.country, row.variant), row)
         if check.previous.get_view((row.country, row.variant)) is .Some(before) && !follows(before, row) { fail oracle.invalid("rocket output changed without its recorded event or recovered exactness") }
     }
     for row in rows { if row.country != 0 && row.variant != 0 && !current.contains((row.country, 0)) { fail oracle.invalid("rocket design lacks country coverage") } }

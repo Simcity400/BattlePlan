@@ -1,61 +1,9 @@
 {
- "1118.6,484.7": {
-  "lines": [
-   "Network strength: 37%",
-   "Daily growth: 0.0",
-   "Reached cap",
-   "Network strength cap: 37%",
-   "Base: 90",
-   "From own Operatives: +15",
-   "Target Counterintelligence: -67",
-   "Effects for  Sweden:",
-   "Effects for  The German Reich:"
-  ],
-  "rows": [],
-  "title": "Intel Network in Thüringen"
- },
- "1193.6,259.7": {
-  "lines": [
-   "Not Enough Intel"
-  ],
-  "rows": [],
-  "title": "Air Base in Sjaelland"
- },
- "1193.6,484.7": {
-  "lines": [
-   "Building an Intel Network from Brandenburg in  the German Reich",
-   "Intel Network Strength gain in state: 0.4",
-   "Base: 0.4"
-  ],
-  "rows": [],
-  "title": "Getingen (Anna Lundström)"
- },
- "1343.6,259.7": {
-  "lines": [
-   "Sweden Task force 2 (Sweden): 8 Ships (0 Capital)",
-   "Sweden Task force 3 (Sweden): 7 Ships (0 Capital)",
-   "Sweden Task force 4 (Sweden): 8 Ships (0 Capital)",
-   "Sweden Task force 6 (Sweden): 5 Ships (0 Capital)",
-   "Average Organization: 87%",
-   "Average Strength: 91%",
-   "3    4    25    15"
-  ],
-  "rows": [],
-  "title": "Sweden Task force 1 (Sweden): 19 Ships (3 Capital)"
- },
- "668.6,484.7": {
-  "lines": [],
-  "rows": [],
-  "title": "Sussex"
- },
- "743.6,559.7": {
-  "lines": [],
-  "rows": [],
-  "title": "No Intel Network in Normandy"
- },
- "743.6,634.7": {
-  "lines": [],
-  "rows": [],
-  "title": "You have no intel on this combat."
- }
+ "1118.6,484.7": {"lines": ["52d238ee2b29 37%", "654414773cdb 0.0", "32f8d7469bd7", "1c4955a0debd 37%", "efc0f5f81699 90", "7f6b200461d6 +15", "72338610cfe8 -67", "05118e3f2492", "ec2bd4613344"], "rows": [], "title": "fcaec73a8e5d"},
+ "1193.6,259.7": {"lines": ["c100563c597a"], "rows": [], "title": "2f09fc2a2f60"},
+ "1193.6,484.7": {"lines": ["8f648cfc4a4a", "748ba8029aac 0.4", "efc0f5f81699 0.4"], "rows": [], "title": "25714561a0d8"},
+ "1343.6,259.7": {"lines": ["175bd9e94e02 2 8 0", "175bd9e94e02 3 7 0", "175bd9e94e02 4 8 0", "175bd9e94e02 6 5 0", "d04eff710e88 87%", "9b8a85f8887b 91%", "3    4    25    15"], "rows": [], "title": "175bd9e94e02 1 19 3"},
+ "668.6,484.7": {"lines": [], "rows": [], "title": "7bb746240299"},
+ "743.6,559.7": {"lines": [], "rows": [], "title": "a4d26d14f009"},
+ "743.6,634.7": {"lines": [], "rows": [], "title": "258384ca5407"}
 }

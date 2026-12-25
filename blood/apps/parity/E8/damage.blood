@@ -29,6 +29,32 @@ priv fn Holes.is_inside(holes: Holes, address: u64, length: u64) -> bool {
     false
 }
 
+/// The world ends with the first read that Rust got no answer to: from then on every slot of the country table, `length` bytes from `table` on, is empty, and nothing else can be read.
+layer OverAtHole(is_over: view std.cell.Cell<bool>, table: u64, length: u64, holes: view Holes): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_until_over(address, mut bytes[..width], is_over, table, length, holes) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_until_over(address, mut to, is_over, table, length, holes) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_until_over(objects[i].wrapping_add(part.from), mut to[at..at + part.length], is_over, table, length, holes) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn read_until_over(address: u64, mut to: [u8], is_over: std.cell.Cell<bool>, table: u64, length: u64, holes: Holes) -> bool needs { engine.memory.Memory } {
+    if !is_over.get() && holes.is_inside(address, to.len()) { is_over.set(true) }
+    if !is_over.get() { return engine.memory.Memory.copy(address, mut to) }
+    if address < table || address - table >= length { return false }
+    for i in 0..to.len() { to[i] = 0 }
+    true
+}
+
 @overflow(wrap)
 priv fn mixed(word: u64, seed: u64) -> u64 {
     let h = word ^ (seed * 0x9e37_79b9_7f4a_7c15)

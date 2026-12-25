@@ -61,7 +61,7 @@ priv fn push_tokens(buckets: u64, span: u64, count: u64, mut output: AdvisorToke
             // The distance from where the text belongs, plus one. 0 is an empty bucket, 0xff the end of all.
             let distance = batch[bucket + BUCKET_DISTANCE_AT]
             if distance == 0 { continue }
-            if distance == 0xff { return refused("advisor token end bucket inside the table")? }
+            if distance == engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE { return refused("advisor token end bucket inside the table")? }
             live += 1
             if live > count { return refused("advisor token buckets exceed the count")? }
             let header: [u8; 32] = [0; 32]

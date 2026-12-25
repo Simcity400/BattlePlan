@@ -1,0 +1,111 @@
+/// The finder held against folders of our own. What Windows' registry says can't be made up here.
+namespace publish.games
+
+test "the libraries of Steam's list are read as Steam writes them" {
+    let list = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t\t\"apps\" { \"394360\" \"1\" }\n\t}\n\t\"1\" { \"PATH\" \"/mnt/a \\\"b\\\" \\x é\" }\n}"
+    assert paths_in_library_list(list) == ["C:\\Program Files (x86)\\Steam", "/mnt/a \"b\" \\x é"]
+    // A remark, a block in the place of a value, an empty value, and a value behind which the file ends.
+    assert paths_in_library_list("// \"path\" \"/no\"\n\"path\" \"/yes\"") == ["/yes"]
+    assert paths_in_library_list("\"path\" { \"/no\" } \"path\" \"\" \"path\" \"/a\" \"path\" \"/b") == ["/a", "/b"]
+    assert paths_in_library_list("\"path\" \"path\" \"/no\" / \"path\"") == ["path"]
+    assert paths_in_library_list("").is_empty()
+}
+
+test "the old content.json names folders, and one that is written otherwise names none" {
+    assert named_in(b"{\"user_dir\": \"/u\", \"other\": [1], \"game_dir\": null}")? == Found { game: .None, user: .Some("/u") }
+    assert named_in(b"{}")?.is_empty()
+    for text in ["", "[", "{\"game_dir\": 5}", "{\"game_dir\": \"/a\", \"game_dir\": \"/b\"}", "{} x"] { assert (try named_in(std.bytes.of_str(text))).is_err() }
+}
+
+priv fn lay(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(game.text.parent_path(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str("x"))?
+}
+/// What the finder says when this folder is the user's home and nothing else is known but `more`.
+priv fn found_in(home: str, more: [(str, str)], config: Option<str>) -> Found needs { Native, std.sys.Fs, sys.files.Native } fails { std.Malformed } {
+    let variables = std.sys.EnvMap.from([("HOME", home.clone())])?
+    for (name, value) in more { variables = variables.set(name, value)? }
+    provide { std.sys.Env.Fixed(move variables) } { find_folders(config) }
+}
+
+test "on Linux the game is found in every place of Steam, and the player's folder beside it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, Native, sys.files.Native } {
+        let home = std.r#test.TempDir.with_prefix("finder")?.keep()
+        let nothing = found_in(home, [], .Some(home.clone()))?
+        // The game for Windows, in a library that only the list of the Flatpak's Steam names.
+        let (steam, library) = ("$home/.var/app/com.valvesoftware.Steam/.local/share/Steam", "$home/disk")
+        let folder = "$library/steamapps/common/Hearts of Iron IV"
+        lay("$folder/hoi4.exe")?
+        lay("$steam/steamapps/libraryfolders.vdf")?
+        std.sys.Fs.write("$steam/steamapps/libraryfolders.vdf", std.bytes.of_str("\"path\" \"$home/gone\" \"path\" \"$library\""))?
+        let beside = "$home/.local/share/Paradox Interactive/Hearts of Iron IV"
+        let inside = "$library/steamapps/compatdata/394360/pfx/drive_c/users/steamuser/Documents/Paradox Interactive/Hearts of Iron IV"
+        std.sys.Fs.make_dir_all(beside)?
+        // The game was never started: its prefix has no folder of the player, and the one beside it belongs to the native game.
+        let unstarted = found_in(home, [], .None)?
+        std.sys.Fs.make_dir_all(inside)?
+        let started = found_in(home, [], .None)?
+        let prefix = prefix_of(folder)
+        std.sys.Fs.rename("$folder/hoi4.exe", "$folder/hoi4")?
+        let native = found_in(home, [], .None)?
+        let no_prefix = prefix_of(folder) is .None && prefix_of(home) is .None && prefix_of("/") is .None
+        // Another place for the data of programs comes before all others, for Steam and for the player's folder.
+        let data = "$home/data"
+        lay("$data/Steam/steamapps/common/Hearts of Iron IV/hoi4")?
+        std.sys.Fs.make_dir_all("$data/Paradox Interactive/Hearts of Iron IV")?
+        let moved = found_in(home, [("XDG_DATA_HOME", data.clone())], .None)?
+        // What content.json names comes first, but only what is there.
+        std.sys.Fs.write("$home/content.json", std.bytes.of_str("{\"game_dir\":\"$folder\",\"user_dir\":\"$home/gone\"}"))?
+        let named = found_in(home, [("XDG_DATA_HOME", data.clone())], .Some(home.clone()))?
+        let only_named = folders_in_content_json(home)
+        std.sys.Fs.remove_tree(home)?
+        assert nothing.is_empty() && no_prefix
+        assert unstarted == Found { game: .Some(folder.clone()), user: .None }
+        assert started == Found { game: .Some(folder.clone()), user: .Some(inside.clone()) }
+        assert prefix == .Some("$library/steamapps/compatdata/394360")
+        assert native == Found { game: .Some(folder.clone()), user: .Some(beside.clone()) }
+        assert moved == Found { game: .Some("$data/Steam/steamapps/common/Hearts of Iron IV"), user: .Some("$data/Paradox Interactive/Hearts of Iron IV") }
+        assert named == Found { game: .Some(folder.clone()), user: .Some("$data/Paradox Interactive/Hearts of Iron IV") }
+        assert only_named == Found { game: .Some(folder.clone()), user: .None }
+    }
+}
+
+test "a tool is one that Steam installed, wherever links lead" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, sys.files.Native } {
+        let home = std.r#test.TempDir.with_prefix("tools")?.keep()
+        let steam = "$home/.local/share/Steam"
+        for tool in ["$steam/steamapps/common/Proton 10.0", "$steam/compatibilitytools.d/GE", "$home/foreign/steamapps/common/Proton"] { lay("$tool/proton")? }
+        std.sys.Fs.make_dir_all("$steam/steamapps/common/Broken")?
+        std.sys.Fs.make_dir_all("$home/.steam")?
+        std.sys.Fs.symlink(steam, "$home/.steam/steam")?
+        std.sys.Fs.symlink("$home/foreign/steamapps/common/Proton", "$steam/steamapps/common/Borrowed")?
+        let variables = std.sys.EnvMap.from([("HOME", home.clone())])?
+        let found: Vec<Option<str>> = []
+        provide { std.sys.Env.Fixed(move variables) } {
+            for (from_, tool) in [
+                ("$home/.steam/steam", "$home/.steam/steam/steamapps/common/Proton 10.0"),
+                ("$steam/", "$steam/compatibilitytools.d/GE"),
+                (steam.clone(), "$home/foreign/steamapps/common/Proton"),
+                (steam.clone(), "$steam/steamapps/common/Borrowed"),
+                (steam.clone(), "$steam/steamapps/common/Broken"),
+                ("$home/foreign", "$home/foreign/steamapps/common/Proton"),
+                ("$home/gone", "$steam/steamapps/common/Proton 10.0"),
+            ] { found.push(installed_tool(from_, tool)) }
+        }
+        std.sys.Fs.remove_tree(home)?
+        assert found.len() == 7
+        assert found[0] == .Some("$steam/steamapps/common/Proton 10.0/proton") && found[1] == .Some("$steam/compatibilitytools.d/GE/proton")
+        for i in 2..7 { assert found[i] is .None }
+    }
+}
+
+test "the prefix that the environment names has to be one of this game" {
+    if std.os.target() is .Windows { return }
+    for (named, is_taken) in [("/s/steamapps/compatdata/394360", true), ("/s/394360/", true), ("s/394360", false), ("/s/394361", false), ("", false)] {
+        let variables = std.sys.EnvMap.from([("STEAM_COMPAT_DATA_PATH", "$named")])?
+        let given = provide { std.sys.Env.Fixed(move variables) } { prefix_given() }
+        assert (if given is .Some(path) { path == named } else { false }) == is_taken
+    }
+}

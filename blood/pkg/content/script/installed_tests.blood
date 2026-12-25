@@ -34,3 +34,25 @@ test "the words of the installed program are kept until one of its files changes
         assert Vocabulary.installed(game, cache, "1")?.identity == first
     }
 }
+
+test "kept_tables answers once the installed program has been read and compares another build" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-tables")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache) = (folder.join("game")?, folder.join("cache")?)
+        std.sys.Fs.make_dir_all(game)?
+        let program = std.path.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"installed program bytes")?
+        assert kept_tables(game, cache, "1") is .None
+        let _ = Vocabulary.installed(game, cache, "1")?
+        let .Some(tables) = kept_tables(game, cache, "1") else { assert false; return }
+        let recorded = exe.build.Recorded { version: "1.19.5.0", identity: exe.build.PINNED_BUILD.identity() }
+        let warnings = tables.warnings_for(recorded)
+        assert !warnings.is_empty() && warnings[0].starts_with("This recording was made with game 1.19.5.0 (")
+        let same = exe.build.Recorded { version: "installed", identity: exe.build.Identity.of(b"installed program bytes") }
+        assert tables.warnings_for(same).len() + 1 == warnings.len()
+        // Changing the installed executable invalidates the kept tables until it is read again.
+        std.sys.Fs.write(program, b"updated program bytes")?
+        assert kept_tables(game, cache, "1") is .None
+    }
+}

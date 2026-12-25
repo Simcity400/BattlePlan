@@ -120,10 +120,10 @@ test "the key of an act's text is found where it lies, short or long" {
     let at = 0x1000 + ACTIVITY_MAP_TEXT_AT
     made.put_text(at, std.bytes.of_str("short"))
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } {
-        assert MapEventSites.activity_key(0x1000)? == engine.memory.Part { from: at, length: 5 }
+        assert MapEventSites.activity_key(0x1000)? == engine.memory.Part { from: made.text_at(at), length: 5 }
         assert (try MapEventSites.activity_key(0)).is_err()
     }
-    let long = made.with_64(at, 0x1400).with_64(at + 16, 28).with_64(at + 24, 31)
+    let long = made.with_64(at, 0x1400).with_64(at + engine.memory.Text.LENGTH.offset, 28).with_64(at + engine.memory.Text.CAPACITY.offset, 31)
     provide { engine.memory.Memory.Recorded(long.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert MapEventSites.activity_key(0x1000)? == engine.memory.Part { from: 0x1400, length: 28 } }
-    provide { engine.memory.Memory.Recorded(long.with_64(at + 16, 40).image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert (try MapEventSites.activity_key(0x1000)).is_err() }
+    provide { engine.memory.Memory.Recorded(long.with_64(at + engine.memory.Text.LENGTH.offset, 40).image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert (try MapEventSites.activity_key(0x1000)).is_err() }
 }

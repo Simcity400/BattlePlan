@@ -1,0 +1,316 @@
+/// The modes that mods declare: what their scripts say of every country or state at an hour
+/// (crates/viewer-map-modes/src/map_mode/colour_script and resolved.rs). They are run for single pictures, never while dragging.
+namespace map.modes
+
+priv const SINGLE_HOLDER: map.hour.NumberColumn = map.hour.number(.States, "single_controller")
+priv const STATE_HELD_BY: map.hour.NumberColumn = map.hour.number(.States, "controller")
+priv const LAND_HELD_BY: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const EVENT_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .MapEvents, columns: "*" }]
+
+/// Adds the columns that a scripted mode reads beside its scripts, among them those of the game's own layers that it may show.
+fn script_columns(mut wanted: map.hour.Wanted) {
+    for stock in [Stock.Factions, Stock.Players, Stock.Ideology, Stock.Diplomacy] { country_columns(stock, mut wanted) }
+    state_columns(.States, mut wanted)
+    for column in [SINGLE_HOLDER, STATE_HELD_BY, LAND_HELD_BY] { wanted.number(column) }
+    wanted.add_reads(EVENT_READS)
+}
+
+/// The strength of an area whose script says nothing of a band.
+priv const FLAT_GRADIENT: u8 = 244
+/// One, as scripts count.
+priv const WHOLE: i64 = 100_000
+
+/// Runs the scripts of a scripted mode for every country or state that they choose. `given` is the world of the scripts at the same hour.
+/// The answer still has to be laid over what the mode had painted before, which is nothing for a single picture. It fails when no mod
+/// declares the mode.
+///
+///     let program = fills.modes.script("my_mode", scripts, hour, viewer)?
+///     painting.take_script(program.apply(.None), given)
+pub fn Modes.script(modes: Modes, name: str, given: script.triggers.Given, hour: map.hour.Hour, viewer: map.reads.Viewer) -> record.derive.ScriptedProjection fails { map.hour.Withheld } {
+    let .Some(mode) = modes.scripted.get(name) else { fail map.hour.Withheld { why: "The scripted map mode $name is not declared by this recording's content" } }
+    let forced = try forced_refresh(modes, name, hour)
+    let temps: script.triggers.Temps = if forced is .Ok(false) { .Fresh } else { .Inherited }
+    let run = ScriptRun { modes, name, given, hour, viewer, temps }
+    let bottom = run.close("bottom", mode.bottom, .None)?
+    // Two halves that show the same layer of the game share it.
+    let top = run.close("top", mode.top, .Some((mode.bottom.kind, bottom.clone())))?
+    record.derive.ScriptedProjection {
+        mode: name.clone(), hour: hour.hour() ?? 0, update_daily: mode.update_daily, political: modes.looks.country_channel, layers: [bottom, top]
+        forced: match forced {
+            .Ok(own) => .Value(own)
+            .Err(map.hour.Withheld { why }) => .Refused(why.clone())
+        }
+    }
+}
+
+/// Whether the game was told in this hour to paint the mode anew.
+priv fn forced_refresh(modes: Modes, name: str, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    let what = "Scripted map mode $name: "
+    let .Some(place) = modes.scripted.modes.find_index({ own => own.name == name }) else { return false }
+    let _ = core_table(hour, .MapEvents) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "${what}forced refresh events unavailable: $why" } }
+    let frame = map.reads.frame_of(hour, EVENT_READS)?
+    let read: Result<Vec<record.tables.domains.events.MapEventsRow>, record.Invalid> = try frame.complete()
+    let rows = match read {
+        .Ok(own) => own
+        .Err(record.Invalid { why }) => fail map.hour.Withheld { why: "${what}forced refresh interval is malformed: $why" }
+    }
+    if rows.len() != 1 { fail map.hour.Withheld { why: "${what}forced refresh interval is absent" } }
+    if rows[0].to_hour != (hour.hour() ?? 0) { fail map.hour.Withheld { why: "${what}forced refresh interval is not this hour's" } }
+    let family = record.tables.domains.events.MapEventFamily.ScriptedMapRefresh
+    if !rows[0].health[family.index()].complete { fail map.hour.Withheld { why: "${what}forced refresh interval is incomplete" } }
+    let called = false
+    for event in rows[0].events {
+        let .ScriptedMapRefresh(ordinal) = event.payload else { continue }
+        if ordinal.to_u64() >= modes.scripted.modes.len() { fail map.hour.Withheld { why: "${what}a forced refresh declaration ordinal is outside the recorded content" } }
+        if ordinal.to_u64() == place { called = true }
+    }
+    called
+}
+
+/// What both halves of a scripted mode are worked out from.
+@derive(Copy)
+priv struct ScriptRun {
+    modes: view Modes
+    name: view str
+    given: view script.triggers.Given
+    hour: map.hour.Hour
+    viewer: view map.reads.Viewer
+    temps: script.triggers.Temps
+}
+
+priv fn ScriptRun.close(run: ScriptRun, side: str, layer: content.map.scripted_map_modes.Layer, other: Option<(content.map.scripted_map_modes.LayerType, record.derive.ClosedLayer)>) -> record.derive.ClosedLayer fails { map.hour.Withheld } {
+    match layer.kind {
+        .None => .Empty
+        .Game(kind) => {
+            let shares = kind is .States | .Diplomacy
+            if shares && other is .Some(held) && held.0 == layer.kind { held.1.clone() } else { run.game_layer(kind)? }
+        }
+        .Country | .State | .StateController => {
+            let looks: view ModeLooks = run.modes.looks
+            let settings = record.derive.ColourSettings {
+                thickness: if layer.thickness { .Some(looks.scripted_thickness) } else { .None }, gradient: if layer.thickness { .None } else { .Some(FLAT_GRADIENT) }
+                channel: looks.country_channel, province_count: run.modes.areas.region_of.len()
+            }
+            let what = "Scripted map mode ${run.name}: its $side layer"
+            let program = try run.colours(what, layer)
+            match program {
+                .Ok(own) => .Colour { program: own, settings }
+                .Err(refusals) => .Colour { program: record.derive.LayerProgram { targets: [], refusals: refusals.why.clone(), refused: true }, settings }
+            }
+        }
+    }
+}
+
+/// Paints one of the game's own layers by itself.
+priv fn ScriptRun.game_layer(run: ScriptRun, kind: content.map.scripted_map_modes.GameLayer) -> record.derive.ClosedLayer fails { map.hour.Withheld } {
+    let territory = Territory.nothing()
+    territory.ground = run.modes.ground.clone()
+    territory.read_hour(run.hour, run.viewer)?
+    let dominance = Dominance.nothing()
+    let painting = Painting.nothing()
+    let given = PaintGiven { hour: run.hour, viewer: run.viewer, territory, dominance, modes: run.modes, selected: .Some(run.viewer.ours) }
+    let (native, laid): (record.derive.NativeLayer, Option<[f32; 2]>) = match kind {
+        .Country => (.Country, painting.paint_recorded(given)?)
+        .Players => (.Country, painting.paint_countries(.Players, given)?)
+        .Factions => (.Country, painting.paint_countries(.Factions, given)?)
+        .Ideology => (.Country, painting.paint_countries(.Ideology, given)?)
+        .States => (.States, painting.paint_states(.States, given)?)
+        .Diplomacy => (.Diplomacy, painting.paint_diplomacy(given)?)
+    }
+    let plane: view Plane = if native == .Country { painting.country } else { painting.mode }
+    .Game { kind: native, layer: if laid is .Some(channel) { .Some(plane.as_layer(channel)) } else { .None }, warnings: painting.warnings.clone() }
+}
+
+/// The plane as `record.derive` holds one, for a mode without one strength for whole areas.
+priv fn Plane.as_layer(plane: Plane, channel: [f32; 2]) -> record.derive.ModeLayer {
+    let styles: Vec<record.derive.StyleOf> = []
+    for at in 1..plane.areas.len() {
+        let own = plane.areas[at]
+        styles.push(record.derive.StyleOf { key: own.key, style: record.derive.Style { color: [own.color.to_u8(), (own.color >> 8).to_u8(), (own.color >> 16).to_u8(), own.alpha], pulse: own.pulses, fill: own.fill } })
+    }
+    styles.sort_by { a, b => a.key.cmp(b.key) }
+    record.derive.ModeLayer { region_of: [plane.areas[at.to_u64()].key for at in plane.area_of], styles, thickness: plane.thickness, gradient: .None, channel }
+}
+
+/// Why a layer paints nothing, in all its lines.
+priv struct Refusals { why: Vec<str> }
+
+/// Chooses the targets of a layer and runs its script for each.
+priv fn ScriptRun.colours(run: ScriptRun, what: str, layer: content.map.scripted_map_modes.Layer) -> record.derive.LayerProgram fails { Refusals } {
+    let evaluator = script.triggers.Evaluator.with_temps(run.temps)
+    let chosen = run.choose(what, layer, mut evaluator)?
+    let targets = run.targets(layer.kind, chosen) catch { map.hour.Withheld { why } => fail Refusals { why: ["$what's targets are refused: $why"] } }
+    let program = record.derive.LayerProgram { targets: [], refusals: [], refused: false }
+    let reasons: Vec<(str, u64)> = []
+    for target in targets {
+        let operation: record.derive.ColourOp = match (try run.colour_of(layer, target.0, mut evaluator)) {
+            .Ok(.Some(style)) => .Set(style)
+            .Ok(.None) => .Keep
+            .Err(Refusals { why }) => {
+                for one in why { count_reason(mut reasons, one) }
+                .Clear
+            }
+        }
+        program.targets.push(record.derive.TargetOp { id: target.0, provinces: target.1.clone(), operation })
+    }
+    reasons.sort()
+    for one in reasons { program.refusals.push("$what's colour script is refused for ${one.1} targets: ${one.0}") }
+    program
+}
+
+/// The countries or states that the layer's script chooses, rising, or none when it takes all.
+priv fn ScriptRun.choose(run: ScriptRun, what: str, layer: content.map.scripted_map_modes.Layer, mut evaluator: script.triggers.Evaluator) -> Option<Vec<u32>> fails { Refusals } {
+    let .Some(block) = layer.targets else { return .None }
+    if block.is_empty() { return .None }
+    let selection = content.politics.country_scorers.script_targets(block)
+    evaluator.begin_callback()
+    let before = evaluator.bind(script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(run.viewer.ours))]))
+    let found = try chosen_by(run.given, layer.kind == .Country, selection, mut evaluator)
+    let _ = evaluator.unbind(move before)
+    let missing = evaluator.end_callback()
+    if !missing.is_empty() { fail Refusals { why: ["$what's target selection is refused for 1 layer: ${one.message}" for one in missing] } }
+    match move found {
+        .Ok(list) => {
+            list.sort()
+            list.dedup()
+            .Some(list)
+        }
+        .Err(failure) => fail Refusals { why: ["$what's targets are refused: ${failure.message}"] }
+    }
+}
+
+priv fn chosen_by(given: script.triggers.Given, countries: bool, selection: content.politics.country_scorers.ScriptTargets, mut evaluator: script.triggers.Evaluator) -> Vec<u32> fails { script.triggers.Failure } {
+    let caller = evaluator.event_scopes(0)?
+    if countries { evaluator.script_targets(given, selection, caller)? } else { evaluator.script_state_targets(given, selection, caller)? }
+}
+
+/// How the provinces of a state are grouped where a part goes by who controls it.
+priv enum Routing { Whole(u32), Split, Refused(str) }
+
+/// Every target with its provinces, in the order in which they are painted.
+priv fn ScriptRun.targets(run: ScriptRun, kind: content.map.scripted_map_modes.LayerType, chosen: Option<Vec<u32>>) -> Vec<(record.derive.TargetId, Vec<u32>)> fails { map.hour.Withheld } {
+    let provinces = core_table(run.hour, .Provinces)?
+    let .Some(rows) = provinces.rows() else { return [] }
+    let (states, holders) = (provinces.numbers(PROVINCE_STATE)?, provinces.numbers(LAND_HELD_BY)?)
+    let found: std.BTreeMap<record.derive.TargetId, Vec<u32>> = std.BTreeMap.new()
+    let routes: std.BTreeMap<u32, Routing> = std.BTreeMap.new()
+    // By state the first province, by its number, that nobody can group.
+    let wrong: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    if kind == .StateController {
+        // Without a state that counts nobody asks who controls them.
+        let any = false
+        for place in 0..rows.len() {
+            let row = rows.by_key(place)
+            let state = (states.value(row) ?? 0).to_u32()
+            if provinces.holds(row) && state != 0 && is_chosen(chosen, state) { any = true }
+        }
+        if !any { return [] }
+        let _ = core_table(run.hour, .States)?
+    }
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !provinces.holds(row) { continue }
+        let id = rows.key(row).low.to_u32()
+        let (state, holder) = ((states.value(row) ?? 0).to_u32(), (holders.value(row) ?? 0).to_u32())
+        let target: Option<record.derive.TargetId> = match kind {
+            .Country => if holder == 0 { .None } else if run.viewer.slot(holder) is .Some(slot) { .Some(.Country(slot)) } else { .None }
+            .State => if state == 0 { .None } else { .Some(.State(state)) }
+            _ => {
+                if state == 0 { continue }
+                if !routes.contains(state) { routes.insert(state, run.route(state)?) }
+                match routes.get_cloned(state) ?? Routing.Split {
+                    .Whole(slot) => .Some(.Portion { state, controller: slot })
+                    .Refused(why) => {
+                        if !wrong.contains(state) { wrong.insert(state, why) }
+                        .None
+                    }
+                    .Split => if holder.to_i32() <= 0 { .None } else if run.viewer.slot(holder) is .Some(slot) { .Some(.Portion { state, controller: slot }) } else {
+                        if !wrong.contains(state) { wrong.insert(state, "province $id controller is unresolved") }
+                        .None
+                    }
+                }
+            }
+        }
+        let .Some(own) = target else { continue }
+        let members = found.remove(own) ?? []
+        members.push(id)
+        found.insert(own, members)
+    }
+    for state in wrong.keys_cloned() {
+        if is_chosen(chosen, state) && wrong.get_cloned(state) is .Some(why) { fail map.hour.Withheld { why } }
+    }
+    let list: Vec<(record.derive.TargetId, Vec<u32>)> = []
+    found.for_each { id, members =>
+        let selector = match id {
+            .Country(slot) => slot
+            .State(state) => state
+            .Portion { state, .. } => state
+        }
+        if is_chosen(chosen, selector) { list.push((id, members.clone())) }
+    }
+    list
+}
+
+priv fn is_chosen(chosen: Option<Vec<u32>>, id: u32) -> bool { if chosen is .Some(list) { place_of_slot(list, id) is .Some(_) } else { true } }
+
+/// Whether one country has the whole state, or each province goes by its own controller.
+priv fn ScriptRun.route(run: ScriptRun, state: u32) -> Routing fails { map.hour.Withheld } {
+    let states = run.hour.whole(.States)?
+    let .Some(row) = states.find(record.file.Key { high: 0, low: state.to_u64() }) else { return .Refused("States lacks state $state") }
+    let cells = states.numbers(SINGLE_HOLDER)?
+    if cells.state(row) == .Unrecorded { return .Refused("States.single_controller not recorded") }
+    let .Some(single) = cells.value(row) else { return .Refused("state $state cached controller grouping unavailable") }
+    if single == 0 { return .Split }
+    let holder = (states.numbers(STATE_HELD_BY)?.value(row) ?? 0).to_u32()
+    if holder == 0 { return .Whole(0) }
+    if run.viewer.slot(holder) is .Some(slot) { .Whole(slot) } else { .Refused("state $state controller is unresolved") }
+}
+
+/// Runs the script of a layer for one target.
+priv fn ScriptRun.colour_of(run: ScriptRun, layer: content.map.scripted_map_modes.Layer, id: record.derive.TargetId, mut evaluator: script.triggers.Evaluator) -> Option<record.derive.Style> fails { Refusals } {
+    let (object, holder): (script.triggers.EventObject, Option<u32>) = match id {
+        .Country(slot) => (.Country(slot), .None)
+        .State(state) => (.State(state), .None)
+        .Portion { state, controller } => (.State(state), .Some(controller))
+    }
+    let scopes: Vec<script.triggers.EventScope> = [
+        script.triggers.EventScope { r#from: .Scope(1), ..script.triggers.EventScope.of(.Country(run.viewer.ours)) }
+        script.triggers.EventScope { r#from: if holder is .Some(_) { .Scope(2) } else { .Itself }, ..script.triggers.EventScope.of(object) }
+    ]
+    if holder is .Some(slot) { scopes.push(script.triggers.EventScope.of(.Country(slot))) }
+    let before = evaluator.bind(script.triggers.EventScopes.new(scopes))
+    let found = try run.style_of(layer, mut evaluator)
+    let _ = evaluator.unbind(move before)
+    match move found {
+        .Ok(style) => style
+        .Err(refusals) => fail refusals
+    }
+}
+
+priv fn ScriptRun.style_of(run: ScriptRun, layer: content.map.scripted_map_modes.Layer, mut evaluator: script.triggers.Evaluator) -> Option<record.derive.Style> fails { Refusals } {
+    let scopes = evaluator.event_scopes(0) catch { failure => fail Refusals { why: [failure.message.clone()] } }
+    let seeds: Vec<(Vec<u8>, i64)> = if layer.thickness { [(b"thickness".to_vec(), WHOLE)] } else { [] }
+    match evaluator.evaluate_colour(run.given, layer.color, scopes, seeds) {
+        .True => {}
+        .False => return .None
+        .Unknown(missing) => fail Refusals { why: [one.message.clone() for one in missing] }
+    }
+    let alpha = run.share_in(mut evaluator, b"alpha")?
+    if alpha <= 0.0f32 { return .None }
+    let color = [run.share_in(mut evaluator, b"red")?, run.share_in(mut evaluator, b"green")?, run.share_in(mut evaluator, b"blue")?, alpha]
+    let pulse = run.temp_in(mut evaluator, b"highlighted")? != 0
+    let fill = if layer.thickness { run.temp_in(mut evaluator, b"thickness")?.to_f32() / WHOLE.to_f32() } else { 1.0f32 }
+    .Some(record.derive.Style { color: [packed_channel(color[0]).to_u8(), packed_channel(color[1]).to_u8(), packed_channel(color[2]).to_u8(), packed_channel(color[3]).to_u8()], pulse, fill })
+}
+
+/// A variable that the script may have set, 0 when it did not.
+priv fn ScriptRun.temp_in(run: ScriptRun, mut evaluator: script.triggers.Evaluator, name: [u8]) -> i64 fails { Refusals } {
+    match evaluator.temp_value(run.given, name) {
+        .None => 0
+        .Some(.Ok(value)) => value
+        .Some(.Err(failure)) => fail Refusals { why: [failure.message.clone()] }
+    }
+}
+
+/// The same as a fraction between 0 and 1.
+priv fn ScriptRun.share_in(run: ScriptRun, mut evaluator: script.triggers.Evaluator, name: [u8]) -> f32 fails { Refusals } { std.num.clamp(run.temp_in(mut evaluator, name)?, 0, WHOLE).to_f32() / WHOLE.to_f32() }

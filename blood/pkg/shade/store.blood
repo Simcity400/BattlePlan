@@ -248,7 +248,10 @@ priv fn Store.note_link(store: Store, text: [u8; 32], answer: [u8; 32]) -> bool 
 /// Writes entries behind those of the file.
 fn Store.to_file(store: Store, entries: Vec<u8>) needs { std.sys.Fs } {
     let .Some(path) = store.path() else { return }
-    let _ = try std.sys.Fs.make_dir_all(store.folder ?? "")
+    std.sys.Fs.make_dir_all(store.folder ?? "") catch { std.sys.IoError { .. } => {
+        store.warn("shader cache $path: could not be written")
+        return
+    } }
     let written = store.shelf.with { mut held =>
         let _ = open_shelf(mut held, path)
         let torn: Option<Vec<u8>> = if held is .Some(shelf) && shelf.torn { .Some(shelf.bytes.view_of()[..shelf.end].to_vec()) } else { .None }
@@ -271,9 +274,17 @@ priv fn put_behind(path: str, instead: Option<Vec<u8>>, entries: Vec<u8>) needs 
     let before = try std.sys.Fs.size(file)
     let done = try std.sys.Fs.write_all(file, entries)
     // Half an entry would hide those that come behind it.
-    if done is .Err(_) && before is .Ok(size) { let _ = try std.sys.Fs.truncate(file, size) }
+    if done is .Err(why) {
+        if before is .Ok(size) {
+            std.sys.Fs.truncate(file, size) catch { std.sys.IoError { .. } => {
+                std.sys.close_quiet(move file)
+                fail why.clone()
+            } }
+        }
+        std.sys.close_quiet(move file)
+        fail why.clone()
+    }
     std.sys.close_quiet(move file)
-    if done is .Err(why) { fail why.clone() }
 }
 
 priv fn Store.load(store: Store) -> Result<ShaderCompiler, str> needs { Compiling } {

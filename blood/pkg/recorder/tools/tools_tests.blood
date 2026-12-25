@@ -27,6 +27,19 @@ test "only a recording takes more than its folder" {
     assert why_not(try Options.parse("record", ["--compression"], "help")).starts_with("--compression was removed")
 }
 
+test "only on Linux a recording is told of the game that it starts" {
+    let args = ["--out", "/r", "--game-dir", "/g", "--continue-last-save"]
+    if std.os.target() is .Linux {
+        let options = Options.parse("record", args, "help")?
+        assert options.game == .Some("/g") && options.resumes && options.once
+        assert why_not(try Options.parse("record", ["--game-dir"], "help")) == "help" && why_not(try Options.parse("detach", ["--continue-last-save"], "help")) == "help"
+        assert usage("").contains("[--game-dir <directory>] [--continue-last-save]")
+    } else {
+        assert why_not(try Options.parse("record", args, "help")) == "help" && why_not(try Options.parse("record", ["--continue-last-save"], "help")) == "help"
+        assert !Options.parse("record", ["--out", "C:/r"], "help")?.once && !usage("").contains("--game-dir")
+    }
+}
+
 test "the help names every command" {
     let help = usage("battleplan-cli dev oracle")
     for own in ["dev record ", "dev detach", "dev refresh", "dev finalize", "dev inspect", "dev commands", "dev clock", "dev metrics", "dev oracle", "dev movement-oracle", "dev ship-name-witness", "dev sizes", "dev derived"] { assert help.contains(own) }

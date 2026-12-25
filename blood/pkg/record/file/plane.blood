@@ -80,8 +80,29 @@ fn Plane.push(mut plane: Plane, state: State) {
 }
 
 @inline
-priv fn Plane.reach(mut plane: Plane, row: u64) {
+priv fn Plane.reach(mut plane: Plane, row: u64) { if plane.states.len() <= row { plane.add_up_to(row) } }
+
+/// Below so many rows a plane may double its room.
+priv const FEW_ROWS: u64 = 8_192
+
+/// Makes `row` and the rows in front of it. A long plane whose room is used up gets a quarter more: its later rows are few beside those it began with,
+/// and lists that double hold half a megabyte each for nothing, on every thread that opens a recording.
+@cold
+priv fn Plane.add_up_to(mut plane: Plane, row: u64) {
+    let rows = plane.states.len()
+    if row >= plane.states.cap() && rows >= FEW_ROWS {
+        let room = std.num.max(row + 1, rows + rows / 4)
+        plane.states = roomier(plane.states, room)
+        plane.numbers = roomier(plane.numbers, room)
+        if plane.kind == .Bytes { plane.spans = roomier(plane.spans, room) }
+    }
     while plane.states.len() <= row { plane.push(.Absent) }
+}
+
+priv fn roomier<T: Copy>(list: Vec<T>, room: u64) -> Vec<T> {
+    let out: Vec<T> = Vec.with_capacity(room)
+    out.append_copy(list)
+    out
 }
 
 /// Moves a number by `step`, or starts it there when the row held no value before.

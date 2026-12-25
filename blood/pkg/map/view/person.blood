@@ -1,0 +1,170 @@
+/// The figure that a person walks as or flies (Rust: viewer-world/src/scene_player.rs). Its model is one of the units' or one of the planes', so a view has it
+/// or asks for it like any other. It is drawn behind everything else of its queue, on each copy of the map that shows it.
+///
+/// ```blood
+/// let turn = map.view.ViewTurn { person: .Some(map.view.PersonFigure { entity, is_plane: false, instance: walker.instance(height) }), .. }
+/// ```
+namespace map.view
+
+/// Who stands there, and how. `is_plane` says that the entity is one of the planes'.
+@derive(Copy, Eq)
+pub struct PersonFigure {
+    pub entity: map.units.EntityId
+    pub is_plane: bool
+    pub instance: map.models.Instance
+}
+
+/// The figure of a view, a crowd of one.
+struct PersonShown {
+    crowd: map.models.Crowd = map.models.Crowd {}
+    is_plane: bool = false
+    /// None while nobody walks or flies, and while the model is not here.
+    placed: Option<map.models.Placed> = .None
+    /// With which state of the stock it was placed.
+    placed_with: u64 = 0
+    /// How far to the east each copy of the map lies on which it is in the picture, and where the frame constants of each stand.
+    copies: Vec<f32> = []
+    frames: Vec<u32> = []
+    looks: map.models.Looks = map.models.Looks {}
+    /// The numbers of its lists in `ModelsView`: what is solid, and what shines through.
+    solid_list: u32 = 0
+    clear_list: u32 = 0
+}
+
+fn PersonShown.is_there(own: PersonShown) -> bool { own.placed is .Some(_) }
+/// Whose models, pictures and pipelines it is drawn with.
+fn PersonShown.kind(own: PersonShown) -> FigureKind { if own.is_plane { .Aircraft } else { .Units } }
+
+/// The side of the squares by which figures are left out. One alone needs none.
+priv const PERSON_TILE: f32 = 256.0f32
+
+/// Puts the figure where it is in this picture. A model that nobody has read is asked for (`View.asks`), and until it is there nobody is seen.
+fn FiguresShown.place_person(mut own: FiguresShown, figure: Option<PersonFigure>, turn: FiguresTurn) needs { sys.maths.C } {
+    let .Some(asked) = figure else {
+        if own.person.is_there() { own.person = PersonShown {} }
+        return
+    }
+    let which: u64 = if asked.is_plane { 1 } else { 0 }
+    let found = if asked.is_plane { own.plane_stock.find(asked.entity) } else { own.unit_stock.find(asked.entity) }
+    if own.person.is_plane != asked.is_plane || !(found is .Here(_)) { own.person = PersonShown { is_plane: asked.is_plane } }
+    let .Here(model) = found else {
+        if found == .Missing && !own.lacking[which].contains(asked.entity) && !own.given_up.contains(asked.entity) { own.lacking[which].push(asked.entity) }
+        return
+    }
+    let placed = map.models.Placed { model, instance: asked.instance }
+    let person = std.mem.replace(mut own.person, PersonShown {})
+    if asked.is_plane { person.stand(own.plane_stock, placed, turn) } else { person.stand(own.unit_stock, placed, turn) }
+    own.person = move person
+}
+
+priv fn PersonShown.stand(mut own: PersonShown, stock: map.units.Stock, placed: map.models.Placed, turn: FiguresTurn) needs { sys.maths.C } {
+    let stood_in = own.crowd.recover(stock.library, turn.world.basis().layers())
+    if stood_in || own.placed != .Some(placed) || own.placed_with != stock.version {
+        own.crowd.place(stock.library, [placed], PERSON_TILE)
+        own.placed = .Some(placed)
+        own.placed_with = stock.version
+    }
+    own.crowd.animate(stock.library, map.models.NO_CLOCKS, turn.times.ambient, .None, [0.0f32])
+    let radius = stock.library.models[placed.model.to_u64()].bound * placed.instance.scale
+    copies_with(turn.now.views[0], turn.now.size, placed.instance.position, radius, mut own.copies)
+}
+
+/// On which copies of the map a ball is in the picture. Any copy that the camera's lens reaches, for a free camera sees farther than figures are drawn.
+fn copies_with(camera: map.base.Camera, size: [u32; 2], center: [f32; 3], radius: f32, mut out: Vec<f32>) needs { sys.maths.C } {
+    out.clear()
+    let planes = camera.frustum_planes(size)
+    let width = camera.map.x()
+    if !(width > 0.0f32 && width.is_finite()) {
+        if is_inside(planes, center, radius, 0.0f32) { out.push(0.0f32) }
+        return
+    }
+    let lens = camera.lens()
+    let west = std.f32.INFINITY
+    let east = std.f32.NEG_INFINITY
+    for corner in map.base.corners(camera, size, lens.near, lens.far) {
+        west = west.min(corner[0])
+        east = east.max(corner[0])
+    }
+    if !(west.is_finite() && east.is_finite()) { return }
+    let first = ((west - radius - center[0]) / width).floor().to_i32()
+    let last = ((east + radius - center[0]) / width).ceil().to_i32()
+    for copy in first..=last {
+        let offset = copy.to_f32() * width
+        if is_inside(planes, center, radius, offset) { out.push(offset) }
+    }
+}
+
+/// Whether some of a ball lies on the inner side of every plane.
+priv fn is_inside(planes: [[f32; 4]; 6], center: [f32; 3], radius: f32, offset: f32) -> bool {
+    for plane in planes {
+        let length = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]).sqrt()
+        if !(length > 0.0f32 && (plane[0] * (center[0] + offset) + plane[1] * center[1] + plane[2] * center[2] + plane[3]) / length >= -radius) { return false }
+    }
+    true
+}
+
+/// Adds the frame constants of each copy that shows it. The Rust app gives it neither the colours of a map mode nor their limits, and fog in every mode.
+fn View.frame_person(mut view_: View, now: PictureNow) needs { sys.maths.C } fails { wgpu.CardFault } {
+    view_.figures.person.frames.clear()
+    if !view_.figures.person.is_there() { return }
+    let sight: view Sight = view_.sight[0]
+    let snow_fade = if view_.passes.snow.is_empty() { 1.0f32 } else { view_.passes.snow[0].faded() }
+    for at in 0..view_.figures.person.copies.len() {
+        let given = FrameGiven { camera: sight.views[0].moved(-view_.figures.person.copies[at]), size: sight.size, light: now.light, time: now.times.ambient, fog: now.shows.has_fog, snow_fade }
+        let .Some(own) = frame_constants(given) else { fail wgpu.CardFault { why: "Map shader scene: 1 refused player frame: camera has no finite inverse", lost: false } }
+        let place = view_.constants.add_floats(own)
+        view_.figures.person.frames.push(place)
+    }
+}
+
+/// Adds what the light sees of it to the list that was begun last, on the copies of the ground like all others.
+fn FiguresShown.cast_person(mut own: FiguresShown, turn: FiguresTurn, frames: FigureFrames, mut constants: map.base.Constants) needs { sys.maths.C } {
+    own.show_person(turn.world, map.models.Eyes.of(turn.now.camera, turn.now.size, turn.now.copies, false), .Casting, frames.casting, mut constants)
+}
+
+/// Adds it to the list that was begun last, once for each copy that shows it.
+fn FiguresShown.add_person(mut own: FiguresShown, turn: FiguresTurn, queue: map.models.Queue, mut constants: map.base.Constants) needs { sys.maths.C } {
+    let copies = std.mem.replace(mut own.person.copies, [])
+    let frames = std.mem.replace(mut own.person.frames, [])
+    own.show_person(turn.world, map.models.Eyes.of(turn.now.views[0], turn.now.size, copies, true), queue, frames, mut constants)
+    own.person.copies = copies
+    own.person.frames = frames
+}
+
+priv fn FiguresShown.show_person(mut own: FiguresShown, world: map.world.World, eyes: map.models.Eyes, queue: map.models.Queue, frames: [u32], mut constants: map.base.Constants) needs { sys.maths.C } {
+    let kind = own.person.kind()
+    let crowd = std.mem.replace(mut own.person.crowd, map.models.Crowd {})
+    let looks = std.mem.replace(mut own.person.looks, map.models.Looks {})
+    let models = std.mem.replace(mut own.models, map.models.ModelsView {})
+    if own.library(world, kind) is .Some(library) {
+        crowd.look(library, eyes, mut looks)
+        models.add(map.models.Cast { library, art: own.art(world, kind), ways: own.ways[kind.place()] }, kind.place().to_u32(), mut crowd, looks, queue, .None, frames, mut constants)
+    }
+    own.models = move models
+    own.person.looks = move looks
+    own.person.crowd = move crowd
+}
+
+/// Whether it looks different in the next picture although nothing else does.
+fn FiguresShown.person_moves(mut own: FiguresShown, turn: FiguresTurn) -> bool needs { sys.maths.C } {
+    if !own.person.is_there() { return false }
+    let kind = own.person.kind()
+    let crowd = std.mem.replace(mut own.person.crowd, map.models.Crowd {})
+    let moves = false
+    if own.library(turn.world, kind) is .Some(library) { moves = crowd.is_moving(library, map.models.Eyes.of(turn.now.views[0], turn.now.size, turn.now.places, true)) }
+    own.person.crowd = move crowd
+    moves
+}
+
+/// How far the figure was in its movement in the last picture: a plane that starts or lands goes by it (viewer/src/app/fly.rs). None while nobody is shown.
+pub fn View.person_progress(view_: View) -> Option<map.models.Progress> {
+    let own: view PersonShown = view_.figures.person
+    let .Some(placed) = own.placed else { return .None }
+    .Some(if own.is_plane { own.crowd.progress(view_.figures.plane_stock.library, placed.key()) } else { own.crowd.progress(view_.figures.unit_stock.library, placed.key()) })
+}
+
+/// How tall the model of an entity is at a scale of 1, which says how large a person walks. None until it has been read.
+pub fn View.height_of(view_: View, entity: map.units.EntityId, is_plane: bool) -> Option<f32> {
+    let stock: view map.units.Stock = if is_plane { view_.figures.plane_stock } else { view_.figures.unit_stock }
+    if stock.find(entity) is .Here(model) { .Some(stock.library.models[model.to_u64()].height) } else { .None }
+}

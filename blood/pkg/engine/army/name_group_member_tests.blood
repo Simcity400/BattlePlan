@@ -11,9 +11,8 @@ fn member_scene(kind: i32) -> Scene {
 }
 /// A text that lies outside its object, at `source`.
 fn Scene.far_text(mut scene: Scene, at: u64, source: u64, text: [u8]) {
-    scene.u64(at, source)
-    scene.u64(at + 0x10, text.len())
-    scene.u64(at + 0x18, text.len() + 100)
+    let header = engine.memory.made_text(at, source, text)
+    for i in 0..header.len() { scene.u8(at + i, header[i]) }
     for i in 0..text.len() { scene.u8(source + i, text[i]) }
     scene.u8(source + text.len(), 0)
 }

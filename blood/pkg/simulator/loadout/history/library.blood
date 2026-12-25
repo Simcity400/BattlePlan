@@ -3,6 +3,7 @@
 /// This file: what of the game's files that stands on.
 namespace simulator.loadout.history
 
+@derive(content.kept.Keep)
 pub struct Library {
     /// The names that scripts are read with, for whoever reads more of the same files.
     pub names: content.script.key_names.KeyNames
@@ -20,15 +21,16 @@ pub struct Library {
     pub officials: Vec<Official>
     /// The files of characters that can't be read to their end, and why.
     pub unread: Vec<str>
-    priv effects: content.names.scripted_effects.ScriptedEffects
     /// Of each grand doctrine its folder and tracks, and of each subdoctrine its track.
     priv doctrines: Doctrines
 }
+@derive(content.kept.Keep)
 struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
+@derive(content.kept.Keep)
 struct Grand { folder: str, naval: bool, tracks: Vec<str> }
 
 /// An admiral as the files have him. Name and portrait are keys, or already texts where a file writes them out.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Admiral {
     pub token: str
     pub name: str
@@ -44,7 +46,7 @@ pub struct Admiral {
 }
 
 /// An advisor, who counts as a spirit of his country.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Official {
     /// The name of the spirit in small letters.
     pub token: str
@@ -56,11 +58,11 @@ pub struct Official {
 /// `starts.context_digest() != layers.context_digest()`: a recording carries its own files, and starts are read from the installed ones.
 /// Visual mods never count.
 ///
-/// Most of the time that `Content.read` takes. `rules` as there.
-pub fn Library.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Library needs { content.Reading } fails { content.Failure } {
+/// Most of the time that `Content.read` takes the first time. `rules` as there, `dlc` from `layers.dlc_names()`.
+pub fn Library.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>) -> Library needs { content.Reading } fails { content.Failure } {
     let recorded = layers.without_overlays() ?? layers
     let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = content.names.key_name_products.KeyNameProducts.read(recorded, defines)?
-    let rest = Rest.read(recorded, names, equipment, rules)?
+    let rest = Rest.read(recorded, names, equipment, rules, dlc)?
     Library.of(names, equipment, rest)
 }
 /// Everything but the names and the equipment, which other readers of the same files need besides.
@@ -71,28 +73,25 @@ struct Rest {
     dlc: std.BTreeSet<str>
     files: Vec<(str, Vec<u8>)>
     people: People
-    effects: content.names.scripted_effects.ScriptedEffects
     priv doctrines: Doctrines
 }
 fn Library.of(move names: content.script.key_names.KeyNames, move equipment: content.names.equipment.Database, move rest: Rest) -> Library {
-    let Rest { ideas, dynamics, triggers, dlc, files, people, effects, doctrines } = move rest
+    let Rest { ideas, dynamics, triggers, dlc, files, people, doctrines } = move rest
     let People { admirals, officials, unread } = move people
     // In the order of the tokens.
     let sorted: Vec<Official> = Vec.with_capacity(officials.len())
     while officials.pop_first() is .Some(one) { sorted.push(one.1) }
-    Library { names, equipment, ideas, dynamics, triggers, dlc, files, admirals, officials: sorted, unread, effects, doctrines }
+    Library { names, equipment, ideas, dynamics, triggers, dlc, files, admirals, officials: sorted, unread, doctrines }
 }
-fn Rest.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Rest needs { content.Reading } fails { content.Failure } {
+fn Rest.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>) -> Rest needs { content.Reading } fails { content.Failure } {
     let files = country_files(layers)?
-    let dlc = layers.dlc_names()?
     let triggers = content.names.scripted_triggers.read(layers, names)?
-    let effects = content.names.scripted_effects.read(layers, names)?
     equipment.complete()?
     let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, [])?
     let doctrines = Doctrines.read(layers)?
     let people = People.read(layers, names, dlc, triggers)?
     let dynamics = content.politics.dynamic_modifiers.read(layers, names)?
-    Rest { ideas, dynamics, triggers, dlc, files, people, effects, doctrines }
+    Rest { ideas, dynamics, triggers, dlc: dlc.clone(), files, people, doctrines }
 }
 
 const COUNTRIES: str = "history/countries/"

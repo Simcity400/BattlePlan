@@ -109,6 +109,25 @@ test "parts that are lent give the stats of those that are owned" {
     }
 }
 
+test "a folded content is the same when it is unfolded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [("dlc/dlc900_zz/dlc900.dlc", "name=\"Zed Seas\"\npath=\"dlc/dlc900_zz/files\"\n"), ("dlc/dlc900_zz/files/readme.txt", "")])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let (digest, form, stats) = (own.digest, own.form("1"), own.stats(anvil())?)
+        assert form == "1 \"Zed Seas\""
+        let folded = own.fold()
+        let file = folded.file.clone()
+        let again = folded.unfold()?
+        assert again.digest == digest && again.form("1") == form && again.stats(anvil())? == stats
+        assert again.fold().file == file && file.len() > 1_000
+        // One that was cut is refused, with a sentence.
+        let cut = Folded { file: file[..file.len() - 1].to_vec(), words: sample_words(), dlc: std.BTreeSet.new(), digest }
+        assert (try cut.unfold()) is .Err(_)
+    }
+}
 test "technologies, doctrines and spirits add up" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?

@@ -82,7 +82,7 @@ priv fn compare_links(captured: oracle.Captured, save: content.save.Save, countr
     let actual: std.BTreeMap<(Vec<u8>, Vec<u8>), u8> = std.BTreeMap.new()
     for row in rows {
         let country = countries.required_tag(row.country)?
-        let .Some(target) = countries.of_slot(row.target_index) else { fail oracle.invalid("RelationLinks target slot ${row.target_index} has no captured country") }
+        let .Some(target) = countries.by_slot(row.target_index) else { fail oracle.invalid("RelationLinks target slot ${row.target_index} has no captured country") }
         if row.links != 0 { add_links(mut actual, (country.to_owned(), target.tag.clone()), row.links) }
     }
     expected.for_each { pair, saved =>
@@ -169,7 +169,7 @@ priv fn compare_ace_inputs(captured: oracle.Captured, save: content.save.Save, c
     }
     let expected: std.BTreeMap<(u32, u64), bool> = std.BTreeMap.new()
     for ace in save.air.aces {
-        let .Some(country) = countries.of_tag(ace.country) else {
+        let .Some(country) = countries.by_tag(ace.country) else {
             report.difference("AceRangeInputs ${std.text.from_utf8_lossy(ace.country)} ace ${ace.id}", "no captured country", "present")
             continue
         }
@@ -271,7 +271,7 @@ priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, c
             report.difference("StockpileArchetypes slot ${row.canonical_slot} archetype ${row.archetype}", row.units, "no raid type lists this archetype as essential")
             continue
         }
-        let .Some(country) = countries.of_slot(row.canonical_slot) else { fail oracle.invalid("StockpileArchetypes slot ${row.canonical_slot} has no captured country") }
+        let .Some(country) = countries.by_slot(row.canonical_slot) else { fail oracle.invalid("StockpileArchetypes slot ${row.canonical_slot} has no captured country") }
         if at > 0 && rows[at - 1].canonical_slot == row.canonical_slot && rows[at - 1].archetype == row.archetype { fail oracle.invalid("duplicate StockpileArchetypes country archetype") }
         let label = "StockpileArchetypes ${std.text.from_utf8_lossy(country.tag)} archetype ${row.archetype}"
         let loaded = expected.remove((country.tag.clone(), row.archetype))
@@ -301,7 +301,7 @@ priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, c
         } else { zero_only += 1 }
     }
     expected.for_each { key, loaded =>
-        if !underived.contains(key.0) && countries.of_tag(key.0).is_some() { report.difference("StockpileArchetypes ${std.text.from_utf8_lossy(key.0)} archetype ${key.1}", "absent", "${loaded.variants.len()} saved variants") }
+        if !underived.contains(key.0) && countries.by_tag(key.0).is_some() { report.difference("StockpileArchetypes ${std.text.from_utf8_lossy(key.0)} archetype ${key.1}", "absent", "${loaded.variants.len()} saved variants") }
     }
     if runtime != 0 { report.limitation(RUNTIME_TOTAL, "StockpileArchetypes: $runtime totals") }
     underived.for_each { tag, variant =>
@@ -374,7 +374,7 @@ priv fn compare_volunteer_stockpile(captured: oracle.Captured, save: content.sav
     let (compared, runtime) = (0u64, 0u64)
     for row in rows {
         let .Value(.Some(actual)) = row.volunteer_stockpile_planes else { continue }
-        let .Some(country) = countries.of_slot(row.canonical_slot) else { fail oracle.invalid("volunteer stockpile country is unresolved") }
+        let .Some(country) = countries.by_slot(row.canonical_slot) else { fail oracle.invalid("volunteer stockpile country is unresolved") }
         let entries: Option<[content.save.production.Equipment]> = if saved.get_view(country.tag) is .Some(own) { stockpile_of(own) } else { .None }
         let .Some(stockpile) = entries else { fail oracle.invalid("volunteer sender has no serialized stockpile") }
         let loaded: std.BTreeMap<u32, Loaded> = std.BTreeMap.new()

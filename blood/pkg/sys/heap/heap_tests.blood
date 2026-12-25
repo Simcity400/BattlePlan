@@ -48,8 +48,9 @@ test "large blocks keep what is in them, whichever thread had them before" {
     }
 }
 
-test "little of what is given back stays" {
-    provide { Native, std.sys.Host } {
+test "little of what is given back stays, and nothing when it is asked for" {
+    provide { Native, std.sys.Host, std.tasks.PoolTasks } {
+        assert committed() != .Some(0)
         if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
         let .Some(before) = committed() else { return }
         for round in 0..3u64 {
@@ -60,6 +61,11 @@ test "little of what is given back stays" {
             held.clear()
             let .Some(after) = committed() else { assert false; return }
             assert after <= before + 3_000_000
+            assert after >= before + 1_000_000
+            // The kept blocks go as well when all freed memory is asked for, from any thread.
+            let _ = std.tasks.par_map([round]) { it => return_freed(); it }
+            let .Some(returned) = committed() else { assert false; return }
+            assert returned + 1_000_000 <= after
         }
     }
 }

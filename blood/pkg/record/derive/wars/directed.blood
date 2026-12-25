@@ -129,16 +129,18 @@ priv fn zero_context(frame: record.derive.Frame) -> Context fails { record.Inval
     .Zero(packet.cells.clone())
 }
 priv fn context_of(owners: Owners, frame: record.derive.Frame, raw: i32, slot: u32) -> Context fails { record.Invalid } {
-    if packet_of(frame, raw) is .Some(packet) {
+    if packet_of(frame, raw)? is .Some(packet) {
         record.derive.told(try packet.admit(frame.hour, raw, slot))?
         return .Packet(packet.clone())
     }
     if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
     .Wars(record.derive.kept(owners.wars)?.targets(slot)?)
 }
-/// The packet of a country, where the recorder made one.
-priv fn packet_of(frame: record.derive.Frame, raw: i32) -> Option<record.tables.domains.presentation.DirectedWars> {
-    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = (try frame.find_by<record.tables.domains.presentation.CountryCounterInputRow>(raw.to_u32().to_u64())).ok() ?? .None
+/// The packet of a country, where the recorder made one. Without the whole table there is none, but a packet that is there and can't be
+/// read refuses the answer: the wars of the hour may be others.
+priv fn packet_of(frame: record.derive.Frame, raw: i32) -> Option<record.tables.domains.presentation.DirectedWars> fails { record.Invalid } {
+    if !frame.is_complete(.CountryCounterInputs) { return .None }
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = frame.find_by(raw.to_u32().to_u64())?
     let .Some(held) = row else { return .None }
     if held.directed_wars is .Value(.Some(packet)) { .Some(packet.clone()) } else { .None }
 }

@@ -1,7 +1,7 @@
 /// The doctrines: their folders on the screen, their names and what they give.
 namespace content.military.doctrines
 
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct Database {
     /// The folders by their names in small letters.
     pub entries: std.BTreeMap<Vec<u8>, Folder>
@@ -20,13 +20,13 @@ pub struct Database {
     unread: Option<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Folder {
     pub name: Vec<u8>
     pub refused: Option<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Presentation {
     pub token: Vec<u8>
     pub icon: Vec<u8>

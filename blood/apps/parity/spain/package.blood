@@ -1,0 +1,12 @@
+/// Converts an old recording and treats finished ones as the recorder does, for comparisons with the old file and with the Rust app.
+Package {
+    name: "parity_spain"
+    entry: "parity_spain.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

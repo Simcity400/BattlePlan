@@ -1,0 +1,132 @@
+/// How the cards of this folder put their texts together (`Prepared` and `Value` in naval_mission_inputs/hover.rs).
+///
+/// The app lays every card down as a list of steps at each hour and writes it when somebody looks. Here a card is only made when somebody looks, so
+/// its texts are written at once.
+namespace map.counters.naval
+
+/// The texts of a card, and the language of the recording, in which names that the game wrote into it stand.
+fn words_of(given: CardGiven) -> script.texts.variants.Words from { given } { words_in(given.world.basis()) }
+priv fn words_in(basis: map.world.Basis) -> script.texts.variants.Words from { basis } { script.texts.variants.Words { localisation: basis.texts, recorded: basis.language } }
+
+/// What stands in place of a name in a text.
+enum CardValue {
+    Plain(content.texts.localisation.Argument)
+    /// The words of another key.
+    Key(str)
+    /// A name out of the recording, and what it names.
+    Stored(Vec<u8>, str)
+}
+fn CardValue.number(value: i32) -> CardValue { .Plain(.Int32(value)) }
+fn CardValue.amount(value: i64) -> CardValue { .Plain(.Fixed5(value)) }
+fn CardValue.words(text: str) -> CardValue { .Plain(.Text(text.clone())) }
+/// A number of the game as a floating one, `parts` of it.
+fn CardValue.real(value: i64, parts: f32) -> CardValue { .Plain(.Float32((value.to_f32() / 100_000.0f32 * parts).to_bits())) }
+/// A share in per cent, in the colour that says how good it is.
+fn CardValue.share(value: i64) -> CardValue { .Plain(.Text(share_text(value))) }
+
+/// The text of a key with these values in it.
+fn say(words: script.texts.variants.Words, key: str, values: [(str, CardValue)]) -> str fails { content.Refused } {
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = []
+    for own in values {
+        let told: content.texts.localisation.Argument = match own.1 {
+            .Plain(value) => value.clone()
+            .Key(other) => .Text(map.base.localised(words.localisation, other, [])?)
+            .Stored(bytes, what) => .Text(content.tables.stored_text(words.localisation.language, words.recorded, bytes, what)?)
+        }
+        arguments.push((own.0.clone(), told))
+    }
+    map.base.localised(words.localisation, key, arguments)?
+}
+/// Adds that text below what is there, with `gap` line ends between. One that cannot be told is counted under its key.
+fn say_line(words: script.texts.variants.Words, mut out: map.base.Tooltip, body: bool, gap: u64, key: str, values: [(str, CardValue)]) {
+    out.line(body, gap, key, (try say(words, key, values)).map_err({ move refused => refused.why }))
+}
+/// Puts a text at the end as it is.
+fn put_text(mut out: map.base.Tooltip, body: bool, text: str) { if body { out.body = "${out.body}$text" } else { out.title = "${out.title}$text" } }
+/// Sees to it that at least `count` line ends stand at the end, unless nothing is there.
+fn put_gap(mut out: map.base.Tooltip, body: bool, count: u64) { if body { out.body = map.base.with_newlines(out.body, count) } else { out.title = map.base.with_newlines(out.title, count) } }
+
+/// A share between nothing and all: red below three quarters, yellow below all of it.
+fn share_text(value: i64) -> str {
+    let text = game.values.fixed5.fixed5_percent(std.num.clamp(value, 0, 100_000), 0, true)
+    if value < 75_000 { coloured(text, "R") } else if value < 100_000 { coloured(text, "Y") } else { text }
+}
+/// A number that is good above nothing and bad below it.
+fn tinted(value: i64, precision: i32, is_share: bool) -> str {
+    let text = if is_share { game.values.fixed5.fixed5_percent(value, precision, true) } else { game.values.fixed5.fixed5_to_string(value, precision) }
+    coloured(text, if value > 0 { "G" } else if value < 0 { "R" } else { "Y" })
+}
+
+/// The lines about the chance to find somebody in a region.
+fn SpottingChance.tell(chance: SpottingChance, words: script.texts.variants.Words, mut out: map.base.Tooltip, body: bool) {
+    say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE_TOTAL", [("VAL", CardValue.amount(shown_chance(chance.total)))])
+    say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE", [("VAL", CardValue.amount(shown_chance(chance.base)))])
+    if chance.navy_density != 0 { say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE_FROM_NAVY", [("VAL", CardValue.amount(shown_chance(chance.navy)))]) }
+    if chance.dominates { say_line(words, mut out, body, 0, "NAVAL_DOMINANCE_SPOTTING_BASE_CHANCE", [("VAL", CardValue.amount(chance.dominance_bonus))]) }
+    if chance.air_density != 0 { say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE_FROM_AIR", [("VAL", CardValue.amount(shown_chance(chance.air)))]) }
+    if chance.decryption != 0 { say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE_FROM_DECRYPTION", [("VAL", CardValue.amount(shown_chance(chance.decryption)))]) }
+    if chance.radar != 0 { say_line(words, mut out, body, 0, "SPOTTING_BASE_CHANCE_FROM_RADAR", [("VAL", CardValue.amount(shown_chance(chance.radar)))]) }
+    if chance.weather != 100_000 {
+        let text = game.values.fixed5.fixed5_percent(chance.weather.wrapping_sub(100_000), 1, true)
+        put_text(mut out, body, "\n")
+        say_line(words, mut out, body, 0, "NAVAL_DETECTION_CHANCE_DETAILS_WEATHER", [("VAL", CardValue.words(coloured(text, if chance.weather < 100_000 { "R" } else { "Y" })))])
+    }
+}
+
+/// How far a hunter has come.
+fn tell_progress(words: script.texts.variants.Words, mut out: map.base.Tooltip, progress: i64) { say_line(words, mut out, false, 0, "NAVAL_SPOTTING_PROGRESS", [("PROGRESS", hundredth(progress))]) }
+/// A hundredth of a number. The app divides twice, which can end in another last digit than one division.
+priv fn hundredth(value: i64) -> CardValue { .Plain(.Float32((value.to_f32() / 100_000.0f32 / 100.0f32).to_bits())) }
+
+/// How fast it comes closer, and why. `sub` is the rule of how much submarines count: without one they have no lines.
+fn HuntSpeed.tell(speed: HuntSpeed, words: script.texts.variants.Words, mut out: map.base.Tooltip, progress: i64, has_design: bool, sub: i64) {
+    tell_progress(words, mut out, progress)
+    put_text(mut out, false, "\n")
+    say_line(words, mut out, false, 0, "NAVAL_SPOTTING_DAILY_CHANGE", [("SPEED", CardValue.amount(daily_speed(speed.value)))])
+    say_line(words, mut out, true, 0, "NAVAL_SPOTTING_HOURLY_CHANGE", [("SPEED", hundredth(speed.value))])
+    put_text(mut out, true, "\n")
+    if speed.base != 0 {
+        say_line(words, mut out, true, 0, "BASE", [])
+        put_text(mut out, true, " ${tinted(speed.base, 2, false)}\n")
+    }
+    if !has_design { return }
+    tell_detection(words, mut out, "NAVAL_SPOTTING_SURFACE_DETECTION", [speed.surface, speed.our_detection, speed.their_detection])
+    if sub != 0 { tell_detection(words, mut out, "NAVAL_SPOTTING_SUB_DETECTION", [speed.sub, 0, speed.their_sub_detection]) }
+    say_line(words, mut out, true, 0, "NAVAL_SPOTTING_DUE_TO_SPEED_DELTA", [("VAL", CardValue.real(speed.delta, 0.01f32))])
+    put_text(mut out, true, "\n")
+    say_line(words, mut out, true, 0, "NAVAL_SPOTTING_COORDINATION_FACTOR", [("VAL", CardValue.amount(speed.coordination))])
+    put_text(mut out, true, "\n")
+    if speed.spotting == 100_000 { return }
+    say_line(words, mut out, true, 0, "MODIFIER_SPOTTING_CHANCE_MODIFIER", [])
+    put_text(mut out, true, "${tinted(speed.spotting.wrapping_sub(100_000), 0, true)}\n")
+    if speed.night is .Some(night) {
+        say_line(words, mut out, true, 0, "MODIFIER_NIGHT_SPOTTING_CHANCE_MODIFIER", [])
+        put_text(mut out, true, "${tinted(night, 0, true)}\n")
+    }
+}
+/// What finding and being found gives together, and below it each of the two.
+priv fn tell_detection(words: script.texts.variants.Words, mut out: map.base.Tooltip, key: str, values: [i64; 3]) {
+    say_line(words, mut out, true, 0, key, [("VAL", CardValue.real(values[0], 0.00001f32))])
+    put_text(mut out, true, "\n  ")
+    say_line(words, mut out, true, 0, "NAVAL_SPOTTING_OUR_DETECTION", [("VAL", CardValue.real(values[1], 0.00001f32))])
+    put_text(mut out, true, "\n  ")
+    say_line(words, mut out, true, 0, "NAVAL_SPOTTING_THEIR_DETECTION", [("VAL", CardValue.real(values[2], 0.00001f32))])
+    put_text(mut out, true, "\n")
+}
+
+/// Where the escort efficiency of a country comes from, source by source. `labels` finds the words of sources in another language than the
+/// recording's.
+fn escort_sources(words: script.texts.variants.Words, labels: Option<view map.base.RecordedLabels>, definition: record.tables.domains.politics.ModifierDefinitionRow, nodes: [game.values.modifier_breakdown.Node]) -> str fails { content.Refused } {
+    let text = ""
+    if !nodes.is_empty() { text = script.texts.breakdown(nodes, -1, "", "", { node => escort_source(words, labels, definition, node)? }) catch { record.Invalid { why } => fail content.Refused { why: why.clone() }, _ => ? } }
+    let head = map.base.localised(words.localisation, "MODIFIED_BY", [])?
+    "$head\n$text"
+}
+priv fn escort_source(words: script.texts.variants.Words, labels: Option<view map.base.RecordedLabels>, definition: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node) -> str fails { content.Refused } {
+    let what = "escort modifier source"
+    let text = if labels is .Some(own) { own.text(words.localisation, node.name, what)? } else { content.tables.stored_text(words.localisation.language, words.recorded, node.name, what)? }
+    if !text.is_empty() { text = "$text: " }
+    let value = script.texts.value_text(definition, node.value, 2, false, false, { key, _ => localised_bytes(words, key)? })?
+    "$text$value"
+}
+priv fn localised_bytes(words: script.texts.variants.Words, key: [u8]) -> str fails { content.Refused } { words.localisation.localise(key) catch { refused => fail content.Refused { why: refused.why() } } }

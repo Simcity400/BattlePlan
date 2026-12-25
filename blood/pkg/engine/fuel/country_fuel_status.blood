@@ -102,7 +102,7 @@ priv fn read_head(table: u64, country: engine.memory.Country) -> StatusHead need
     let whole = object<engine.country.Country>(country.pointer)
     let status = object<CountryFuelStatus>(whole.read(engine.country.Country.FUEL_STATUS) ?? 0)
     if status.address == 0 { return refused("fuel status pointer unreadable or null")? }
-    let head = Vec.zeroed_u8(HEAD_BYTES)
+    let head = engine.memory.room(HEAD_BYTES, "fuel status quantities unreadable")?
     if !engine.memory.read_bytes(status.address, mut head) { return refused("fuel status quantities unreadable")? }
     if u64_in(head, 0) != table { return refused("fuel status vtable mismatch")? }
     let ring: [u8; 16] = [0; 16]

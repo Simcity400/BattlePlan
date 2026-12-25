@@ -5,6 +5,7 @@ pub const OperationInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38fc0 }
 pub const OperationInstance.HANDLE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x8 }
 const OperationInstance.PREPARATION_CURRENT: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x30 }
 const OperationInstance.PREPARATION_REQUIRED: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x38 }
+priv const OperationInstance.FLAG_40: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x40 }
 const OperationInstance.AUTO_REPEAT: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x41 }
 pub const OperationInstance.TERMINAL: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x42 }
 pub const OperationInstance.DEFINITION: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x48 }
@@ -38,7 +39,7 @@ const OperationRequirement.USES_TIME: engine.memory.Field<OperationRequirement, 
 
 /// The scalars that are copied together.
 const OperationInstance.SCALARS: engine.memory.Shape<OperationInstance> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0x30, length: 19 }
+    OperationInstance.PREPARATION_CURRENT.through(OperationInstance.TERMINAL.part())
     OperationInstance.DEFINITION.part()
     OperationInstance.OWNER_COUNTRY.part()
     OperationInstance.TARGET_COUNTRY_ID.part()
@@ -46,7 +47,7 @@ const OperationInstance.SCALARS: engine.memory.Shape<OperationInstance> = engine
     OperationInstance.START_HOUR.part()
     OperationInstance.DURATION_DAYS.part()
     OperationInstance.PHASE_COUNT.part()
-    engine.memory.Part { from: 0xa0, length: 34 }
+    OperationInstance.EFFECT_DESCRIPTION.through(OperationInstance.DETECTED.part())
 ])
 
 @derive(Copy, Eq, Default)
@@ -122,12 +123,12 @@ pub fn OperationInstance.instance(pointer: u64) -> OperationInstance needs { eng
     let unreadable = "operation instance fields unreadable"
     let scalars = engine.memory.gather([pointer], OperationInstance.SCALARS)
     if !scalars.is_whole(0) { return refuse(unreadable)? }
-    let flags = need(scalars.bytes(0, 0x40, 3), unreadable)?
+    let flags = need(scalars.bytes(0, OperationInstance.FLAG_40.offset, 3), unreadable)?
     let endings = need(scalars.bytes(0, OperationInstance.BONUS.offset, 2), unreadable)?
     if flags[0] > 1 || flags[1] > 1 || flags[2] > 1 || endings[0] > 1 || endings[1] > 1 { return refuse("operation boolean flag invalid")? }
     let header: [u8; 32] = [0; 32]
     sys.bytes.copy(mut header, need(scalars.bytes(0, OperationInstance.EFFECT_DESCRIPTION.offset, 32), unreadable)?)
-    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH || std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH {
+    if !engine.memory.TextPlace.is_within(operation.address_of(OperationInstance.EFFECT_DESCRIPTION), header, OperationInstance.DESCRIPTION_MAX_LENGTH) {
         return refuse("operation effect description exceeds native string maximum")?
     }
     let description = need((try engine.memory.Literal.from_header(operation.address_of(OperationInstance.EFFECT_DESCRIPTION), header)).ok(), "operation effect description header invalid")?

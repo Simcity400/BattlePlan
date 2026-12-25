@@ -140,12 +140,13 @@ priv fn push_guns(game_state: u64, wants_references: bool, mut combats: engine.a
     }
 }
 
+priv const GUN_SECOND_TABLE: engine.memory.Field<engine.parts.RailwayGun, u64> = engine.memory.Field { offset: 0x10 }
 /// The handle of a railway gun, once the object is seen to be one.
 priv fn gun_handle(pointer: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 { return refuse("railway gun roster has a null counted slot")? }
     let (handle, class) = engine.army.Unit.counter_identity(pointer, mut registry)?
     let second_table = site(engine.parts.RailwayGun.SECONDARY_VTABLE_RVA, "railway gun module overflow")?
-    if class != game.values.native.land_combat.RAILWAY_GUN_CLASS || engine.memory.read<u64>(plus(pointer, 0x10, GUN_OVERFLOW)?) != .Some(second_table) { return refuse("railway gun class or secondary identity mismatch")? }
+    if class != game.values.native.land_combat.RAILWAY_GUN_CLASS || engine.memory.read<u64>(plus(pointer, GUN_SECOND_TABLE.offset, GUN_OVERFLOW)?) != .Some(second_table) { return refuse("railway gun class or secondary identity mismatch")? }
     handle
 }
 

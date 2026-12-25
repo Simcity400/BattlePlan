@@ -1,0 +1,186 @@
+/// What the game's files say about when and how icons stand over the map: for counters on land, and for whoever else draws icons there.
+namespace map.counters.land
+
+/// How the user wants counters to look.
+@derive(Copy, Eq)
+pub struct CounterSettings {
+    /// Plates wear the colours of countries instead of those of allegiances. Then only counters of one country join.
+    pub by_country: bool
+    /// Divisions bear NATO's signs instead of the game's pictures.
+    pub nato: bool
+}
+
+/// The icons whose order over each other goes by the map mode.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum PriorityIcon {
+    /// A counter that stands for itself, and one that stands for several places.
+    UnitsStack
+    UnitsStackGroup
+    VictoryPoints
+    AirBase
+    NavalBase
+    NavalHeadquarter
+    Facility
+    LandCombat
+    NavalCombat
+    NavalCombatResults
+    NavalMission
+    AirMission
+    Capital
+    RocketSite
+    GunEmplacement
+    StrategicLocation
+    AdjacencyRule
+    Resource
+}
+
+/// How far the places of counters are put together at a height: not at all, by province, by state, or by strategic region.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Level { None, Province, State, Strategic }
+
+/// From which heights on that happens, and which states and regions are too large for it, in map units.
+@derive(Copy, Eq)
+pub struct GroupDefines {
+    pub province_height: f32
+    pub state_height: f32
+    pub strategic_height: f32
+    pub huge_state: f32
+    pub huge_area: f32
+    /// Without a pass nothing is ever put together.
+    pub passes: i32
+}
+pub fn GroupDefines.level_at(groups: GroupDefines, height: f32) -> Level {
+    if groups.passes <= 0 { return .None }
+    if height >= groups.strategic_height { .Strategic } else if height >= groups.state_height { .State } else if height >= groups.province_height { .Province } else { .None }
+}
+
+/// The colours of the small pictures of divisions, by the side they stand on.
+@derive(Copy, Eq)
+pub struct TypeColours { pub friend: [f32; 4], pub enemy: [f32; 4], pub neutral: [f32; 4] }
+pub fn TypeColours.of(colours: TypeColours, side: map.layers.counters.Side) -> [f32; 4] { match side { .Friend => colours.friend, .Enemy => colours.enemy, .Neutral => colours.neutral } }
+
+/// Part of the still map: `world.land_counters()?.defines`. A cutoff is the height of the camera from which on something is not drawn any more.
+///
+/// Example, for the priority and the size of an icon (M17):
+///     let defines = now.world.land_counters()?.defines
+///     if !is_near(now.camera, defines.naval_base_cutoff) { return }
+///     let priority = defines.priority(now.options.mode.shows().priorities, .NavalBase)
+pub struct CounterDefines {
+    /// Counters of units and ships, and the height below which a counter is lifted off the figures of its unit.
+    pub counters_cutoff: f32
+    pub units_cutoff: f32
+    pub air_base_cutoff: f32
+    pub naval_base_cutoff: f32
+    pub facility_cutoff: f32
+    pub radar_cutoff: f32
+    pub land_combat_cutoff: f32
+    pub naval_combat_cutoff: f32
+    pub naval_mission_cutoff: f32
+    /// How large the icon of a home base is, and while it is lit.
+    pub naval_base_scale: f32
+    pub naval_base_lit_scale: f32
+    /// From where on a counter stands for a whole country, in most modes and in those that group by region.
+    pub coarse_height: f32
+    pub coarse_strategic_height: f32
+    /// How fast units go over the map on land and at sea, for `map.reads.routes.GlideFrame.speeds`.
+    pub movement_speeds: [f32; 2]
+    pub groups: GroupDefines
+    /// So many units may be selected for each to have a counter of its own.
+    pub split_selected_limit: i32
+    pub naval_counts: map.reads.counters.CountDefines
+    pub supply: map.reads.counters.SupplyThresholds
+    /// The colours of plates by allegiance.
+    pub tints: map.base.sight.Tints
+    pub type_colours: TypeColours
+    priorities: Priorities
+}
+
+/// Which icon lies over which in each kind of map mode. Whoever draws icons before the counters' part is loaded reads one of his own (M8).
+@derive(Copy)
+pub struct Priorities {
+    /// By table and then by icon, in the order of their enums.
+    rows: [[i8; 18]; 13]
+}
+
+/// The words that the names of priorities are made of, in the order of `Priorities.rows`.
+priv const TABLE_WORDS: [str; 13] = ["DEFAULT", "STRATEGIC_AIR", "STRATEGIC_NAVY", "OPERATIVES", "STATES", "RESISTANCE", "RESOURCES", "DIPLOMACY", "FACTIONS", "PLAYERS", "INFRASTRUCTURE", "MANPOWER", "IDEOLOGY"]
+priv const ICON_WORDS: [str; 18] = [
+    "UNITS_STACK", "UNITS_STACK_GROUP", "VICTORY_POINTS", "AIR_BASE", "NAVAL_BASE", "NAVAL_HEADQUARTER", "FACILITY", "LAND_COMBAT", "NAVAL_COMBAT", "NAVAL_COMBAT_RESULTS", "NAVAL_MISSION", "AIR_MISSION", "CAPITAL", "ROCKET_SITE"
+    "GUN_EMPLACEMENT", "STRATEGIC_LOCATION", "ADJACENCY_RULE", "RESOURCE"
+]
+priv fn table_place(table: map.modes.PriorityTable) -> u64 {
+    match table {
+        .Default => 0, .StrategicAir => 1, .StrategicNavy => 2, .Operatives => 3, .States => 4, .Resistance => 5, .Resources => 6
+        .Diplomacy => 7, .Factions => 8, .Players => 9, .Infrastructure => 10, .Manpower => 11, .Ideology => 12
+    }
+}
+
+/// The game cuts each number to eight bits.
+pub fn Priorities.read(defines: content.defines_values.Defines) -> Priorities fails { content.Failure } {
+    let row: [i8; 18] = [0; 18]
+    let rows: [[i8; 18]; 13] = [row; 13]
+    for table in 0u64..13 { for icon in 0u64..18 { rows[table][icon] = defines.int32("NMapIcons", "${TABLE_WORDS[table]}_PRIORITY_${ICON_WORDS[icon]}")?.to_i8() } }
+    Priorities { rows }
+}
+/// One look into a list.
+pub fn Priorities.of(own: Priorities, table: map.modes.PriorityTable, icon: PriorityIcon) -> i8 { own.rows[table_place(table)][std.arena.Ordinal.index(icon)] }
+
+/// The priority of icons that lie above all others, for those of an occupation (M22).
+pub fn top_map_icon(defines: content.defines_values.Defines) -> i8 fails { content.Failure } { defines.int32("NMapIcons", "TOP_MAP_ICON")?.to_i8() }
+
+priv fn graphics(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { defines.number("NGraphics", name)?.to_f32() }
+priv fn whole_graphics(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { defines.int32("NGraphics", name)?.to_f32() }
+/// A height that the game counts in hundred thousandths.
+priv fn group_height(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { (defines.fixed5("NGraphics", name)?.to_f64() / 100_000.0).to_f32() }
+priv fn type_colour(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    let numbers = defines.numbers("NGraphics", name)?
+    if numbers.len() != 3 { fail content.Failure.invalid("NDefines.NGraphics.$name is not three numbers") }
+    [numbers[0].to_f32(), numbers[1].to_f32(), numbers[2].to_f32(), 1.0f32]
+}
+
+/// Refuses what the game's own files always have, by name. Pictures and heights may come from a visual mod, so `defines` are those of the files as
+/// they are shown.
+pub fn CounterDefines.read(defines: content.defines_values.Defines) -> CounterDefines fails { content.Failure } {
+    let movement_speeds = [graphics(defines, "LAND_UNIT_MOVEMENT_SPEED")?, graphics(defines, "NAVAL_UNIT_MOVEMENT_SPEED")?]
+    let counters_cutoff = map.base.fixed5_camera_distance(defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?)
+    let units_cutoff = graphics(defines, "UNITS_DISTANCE_CUTOFF")?
+    let air_base_cutoff = graphics(defines, "AIRBASE_ICON_DISTANCE_CUTOFF")?
+    let naval_base_cutoff = graphics(defines, "NAVALBASE_ICON_DISTANCE_CUTOFF")?
+    let facility_cutoff = graphics(defines, "FACILITY_DISTANCE_CUTOFF")?
+    let naval_base_scale = defines.number("NMapIcons", "HOME_BASE_MAP_ICON_SCALE_DEFAULT")?.to_f32()
+    let naval_base_lit_scale = defines.number("NMapIcons", "HOME_BASE_MAP_ICON_SCALE_HIGHLIGHTED")?.to_f32()
+    let land_combat_cutoff = graphics(defines, "LAND_COMBAT_DISTANCE_CUTOFF")?
+    let naval_combat_cutoff = graphics(defines, "NAVAL_COMBAT_DISTANCE_CUTOFF")?
+    let radar_cutoff = graphics(defines, "RADAR_ICON_DISTANCE_CUTOFF")?
+    let coarse_height = whole_graphics(defines, "MAP_ICONS_COARSE_COUNTRY_GROUPING_DISTANCE")?
+    let coarse_strategic_height = whole_graphics(defines, "MAP_ICONS_COARSE_COUNTRY_GROUPING_DISTANCE_STRATEGIC")?
+    let priorities = Priorities.read(defines)?
+    let split_selected_limit = defines.int32("NGraphics", "MAP_ICONS_GROUP_SPLIT_SELECTED_LIMIT")?
+    let naval_mission_cutoff = graphics(defines, "NAVAL_MISSION_ICONS_DISTANCE_CUTOFF")?
+    let groups = GroupDefines {
+        province_height: group_height(defines, "MAP_ICONS_GROUP_CAM_DISTANCE")?, state_height: group_height(defines, "MAP_ICONS_STATE_GROUP_CAM_DISTANCE")?
+        strategic_height: group_height(defines, "MAP_ICONS_STRATEGIC_GROUP_CAM_DISTANCE")?, huge_state: whole_graphics(defines, "MAP_ICONS_STATE_HUGE")?
+        huge_area: whole_graphics(defines, "MAP_ICONS_STRATEGIC_AREA_HUGE")?, passes: defines.int32("NGraphics", "MAPICON_GROUP_PASSES")?
+    }
+    let naval_counts = map.reads.counters.CountDefines.read(defines)?
+    let supply = map.reads.counters.SupplyThresholds.read(defines)?
+    let tints = map.base.sight.Tints.read(defines)?
+    let type_colours = TypeColours { friend: type_colour(defines, "FRIEND_COLOR")?, enemy: type_colour(defines, "ENEMY_COLOR")?, neutral: type_colour(defines, "NEUTRAL_COLOR")? }
+    CounterDefines {
+        counters_cutoff, units_cutoff, air_base_cutoff, naval_base_cutoff, facility_cutoff, radar_cutoff, land_combat_cutoff, naval_combat_cutoff, naval_mission_cutoff, naval_base_scale, naval_base_lit_scale
+        coarse_height, coarse_strategic_height, movement_speeds, groups, split_selected_limit, naval_counts, supply, tints, type_colours, priorities
+    }
+}
+
+/// Whether counters stand for whole countries there. `strategic` is `Visibility.strategic_grouping` of the mode.
+pub fn CounterDefines.is_coarse(own: CounterDefines, height: f32, strategic: bool) -> bool { height > (if strategic { own.coarse_strategic_height } else { own.coarse_height }) }
+
+/// Which icon lies over which, for M12's `layer`. One look into a list: for every icon of a picture.
+pub fn CounterDefines.priority(own: CounterDefines, table: map.modes.PriorityTable, icon: PriorityIcon) -> i8 { own.priorities.of(table, icon) }
+
+/// Whether an icon with this cutoff can be seen at all. For a free camera each icon is asked by itself, by `Camera.icon_distance`.
+pub fn is_near(camera: map.base.Camera, cutoff: f32) -> bool { camera.is_free() || camera.height < cutoff }
+
+/// Whether the picture shows counters of units: the mode has them, the camera is near enough, and our country sits at no peace conference.
+/// `cutoff` is `CounterDefines.counters_cutoff`.
+pub fn shows_units(cutoff: f32, mode: map.modes.Visibility, camera: map.base.Camera, at_peace_conference: bool) -> bool { mode.unit_counters && !at_peace_conference && is_near(camera, cutoff) }

@@ -24,10 +24,9 @@ pub fn DynamicModifier.token(definition: u64) -> (u64, u64) needs { engine.memor
 pub fn DynamicModifier.literal(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 32] = [0; 32]
     if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: "definition token header unreadable" } }
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length == 0 || length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail engine.memory.Refused { why: "definition token header invalid" } }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { fail engine.memory.Refused { why: "definition token header invalid" } }
+    let (source, length) = (place.source, place.length)
+    if length == 0 { fail engine.memory.Refused { why: "definition token header invalid" } }
     if source == 0 { fail engine.memory.Refused { why: "definition token pointer invalid" } }
     if length > std.u64.MAX - source { fail engine.memory.Refused { why: "definition token end overflow" } }
     if engine.memory.read<u8>(source + length) != .Some(0) { fail engine.memory.Refused { why: "definition token terminator unreadable or invalid" } }

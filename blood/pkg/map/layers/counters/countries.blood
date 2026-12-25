@@ -1,0 +1,598 @@
+/// The countries layer: how every country of the hour is shown on counters and in the map's windows. Its flag, its colour, its allegiance.
+namespace map.layers.counters
+
+/// What it makes of an hour. Every question is asked by slot and answered by one look into a list.
+///
+/// Example, for whoever lays out windows (M12's `Sprites.window_art` takes the flags):
+///     let art = world.sprites()?.window_art(.Some(countries.flags), .None)
+///     let tint = if by_country { countries.ui_colour(slot) catch { _ => tints.other } } else { tints.of(countries.allegiance(slot) ?? .Other) }
+pub struct Countries {
+    /// By slot, as M12's windows ask for them. The texts are made anew only for a country whose names changed.
+    pub flags: map.gui.sprites.CountryFlags
+    /// Another number when any flag is another: `Presenting.flag_stamp`. It is made of the names, so the same flags have the same one at every
+    /// hour.
+    pub flag_stamp: u64
+    /// Whether our country sits at a peace conference, when the game shows no units.
+    pub at_peace_conference: bool
+    sides: Vec<Option<map.base.sight.Allegiance>>
+    colours: Vec<Option<[f32; 4]>>
+    /// The slots whose colour is not known, with the words for it.
+    colour_gaps: Vec<(u32, str)>
+    /// Why every other slot without a colour has none.
+    no_colour: str
+    /// By slot where those begin in `beside` whom the country fights beside, as the game keeps it, and how many they are.
+    beside_of: Vec<BesideList>
+    beside: Vec<u32>
+    /// By slot a number for all that a counter shows of the country.
+    looks: Vec<u64>
+    /// What the texts of `flags` were made of, so that they stay when it is the same.
+    made_of: Vec<u64>
+    /// Rooms that stay from hour to hour.
+    named: Vec<NamedCountry>
+    own_colours: Vec<OwnColour>
+    sources: Vec<u32>
+    overlords: Vec<(u32, u32)>
+    rows: Vec<u32>
+    values: Vec<i64>
+    text: Vec<u8>
+}
+
+/// `UNKNOWN_LIST` as the count of a country of which nobody knows it.
+@derive(Copy)
+struct BesideList { first: u32, count: u32 }
+priv const UNKNOWN_LIST: u32 = 0xffff_ffff
+
+/// A country by its slot: its number and its row of Countries.
+@derive(Copy)
+struct NamedCountry { slot: u32, number: u32, row: u32 }
+
+/// What the recording says of a country's own colour.
+@derive(Copy)
+enum OwnColour { NotThere, NoColour, Colour([f32; 4]) }
+
+/// Slots beyond these belong to a damaged recording: nobody asks for them, and no room is made for them.
+priv const MOST_COUNTRIES: u64 = 65_536
+/// A slot whose colour's source nobody knows.
+priv const NO_SOURCE: u32 = 0xffff_ffff
+
+priv const NAMED_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const NAMED_TAG: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+priv const CONFERRING: map.hour.NumberColumn = map.hour.number(.Countries, "peace_conference_participant")
+priv const COSMETIC_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "cosmetic_tag")
+priv const FIRST_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "original_tag")
+priv const FIRST_REFERENCE: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "original_tag_reference")
+priv const UI_COLOUR: [map.hour.NumberColumn; 4] = [map.hour.number(.CountryAppearance, "ui_red"), map.hour.number(.CountryAppearance, "ui_green"), map.hour.number(.CountryAppearance, "ui_blue"), map.hour.number(.CountryAppearance, "ui_alpha")]
+priv const RULING: map.hour.NumberColumn = map.hour.number(.Politics, "ruling_party")
+priv const PARTY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.PoliticalParties, "token")
+priv const AUTONOMY_STATE: map.hour.ByteColumn = map.hour.bytes(.Autonomy, "state")
+priv const BOUND_FROM: map.hour.NumberColumn = map.hour.number(.Subjects, "start_hour")
+priv const BOUND_UNTIL: map.hour.NumberColumn = map.hour.number(.Subjects, "end_hour")
+priv const BOND_CANCELLED: map.hour.NumberColumn = map.hour.number(.Subjects, "cancel")
+priv const BESIDE: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "co_belligerents")
+priv const TIED_FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+
+/// The columns that the names of flags are made of, lent once an hour.
+@derive(Copy)
+priv struct LookCells { table: view map.hour.TableAt, cosmetic: map.hour.Bytes, first: map.hour.Bytes, reference: map.hour.Numbers }
+priv fn LookCells.of(table: map.hour.TableAt) -> LookCells from { table } fails { map.hour.Withheld } { LookCells { table, cosmetic: table.bytes(COSMETIC_TAG)?, first: table.bytes(FIRST_TAG)?, reference: table.numbers(FIRST_REFERENCE)? } }
+@derive(Copy)
+priv struct RulerCells { table: view map.hour.TableAt, ruling: map.hour.Numbers }
+priv fn RulerCells.of(table: map.hour.TableAt) -> RulerCells from { table } fails { map.hour.Withheld } { RulerCells { table, ruling: table.numbers(RULING)? } }
+@derive(Copy)
+priv struct PartyCells { table: view map.hour.TableAt, tokens: map.hour.Bytes }
+priv fn PartyCells.of(table: map.hour.TableAt) -> PartyCells from { table } fails { map.hour.Withheld } { PartyCells { table, tokens: table.bytes(PARTY_TOKEN)? } }
+
+pub fn Countries.nothing() -> Countries {
+    Countries {
+        flags: map.gui.sprites.CountryFlags { slots: [] }, flag_stamp: 0, at_peace_conference: false, sides: [], colours: [], colour_gaps: [], no_colour: "CountryAppearance is unavailable: table was not selected", beside_of: [], beside: [], looks: [], made_of: []
+        named: [], own_colours: [], sources: [], overlords: [], rows: [], values: [], text: []
+    }
+}
+
+/// Built only when a name, a colour, a ruling party, a faction, a war or a subject is another. A few microseconds then, and texts only for
+/// countries that are called otherwise.
+pub fn Countries.build(mut out: Countries, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.basis().provinces)? }
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Countries.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [NAMED_SLOT.column, NAMED_TAG.column, CONFERRING.column, COSMETIC_TAG.column, FIRST_TAG.column, FIRST_REFERENCE.column, RULING.column, PARTY_TOKEN.column, AUTONOMY_STATE.column, BOUND_FROM.column, BOUND_UNTIL.column, BOND_CANCELLED.column, BESIDE.column]
+    for one in UI_COLOUR { columns.push(one.column) }
+    // The rules of `map.base.sight` ask for them in a recording in which somebody's colour or company is not plain to see.
+    columns.push(map.hour.column(.CountryLinks, "canonical_slot"))
+    // `relations_of` asks for them where somebody's ties are odd. The layer `Viewer` reads them as well, so they cost no further build.
+    columns.push(TIED_FACTION.column)
+    columns.push(record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive })
+    columns
+}
+
+fn Countries.read(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData) fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    out.name_countries(countries)?
+    let count = out.count_slots(viewer)
+    out.settle_sides(hour, viewer, count)
+    out.at_peace_conference = false
+    let sits = countries.numbers(CONFERRING)?
+    let slots = countries.numbers(NAMED_SLOT)?
+    for row in countries.there(mut out.rows) {
+        if slots.value(row.to_u64()) == .Some(viewer.ours.to_i64()) && (sits.value(row.to_u64()) ?? 0) != 0 { out.at_peace_conference = true }
+    }
+    let looks = rows_there(hour, .CountryAppearance)?
+    out.name_flags(hour, countries, looks, count)?
+    out.settle_colours(hour, viewer, looks, land, count)?
+    out.list_beside(hour, viewer, count)?
+    out.settle_looks(count)
+}
+
+/// The countries by slot. Of two in one slot the one with the higher number counts.
+priv fn Countries.name_countries(mut out: Countries, countries: map.hour.TableAt) fails { map.hour.Withheld } {
+    let rows = countries.there(mut out.rows)
+    let slots = countries.numbers(NAMED_SLOT)?.of_rows(rows, map.reads.NOTHING, mut out.values)
+    out.named.clear()
+    for at in 0..rows.len() {
+        if slots[at] == map.reads.NOTHING || slots[at].to_u32().to_u64() >= MOST_COUNTRIES { continue }
+        out.named.push(NamedCountry { slot: slots[at].to_u32(), number: countries.key(rows[at].to_u64()).low.to_u32(), row: rows[at] })
+    }
+    out.named.sort_by { a, b => a.slot.cmp(b.slot).then(a.number.cmp(b.number)) }
+    let kept: u64 = 0
+    for at in 0..out.named.len() {
+        let own = out.named[at]
+        if kept > 0 && out.named[kept - 1].slot == own.slot { kept -= 1 }
+        out.named[kept] = own
+        kept += 1
+    }
+    out.named.truncate(kept)
+}
+
+/// One more than the highest slot of anybody.
+priv fn Countries.count_slots(out: Countries, viewer: map.reads.Viewer) -> u64 {
+    let count: u64 = viewer.ours.to_u64() + 1
+    for pair in viewer.pairs { count = std.num.max(count, pair.1.to_u64() + 1) }
+    if !out.named.is_empty() { count = std.num.max(count, out.named[out.named.len() - 1].slot.to_u64() + 1) }
+    std.num.min(count, MOST_COUNTRIES)
+}
+
+/// How everybody stands to our country. Where a table for it is missing nobody knows it but of ourselves, as in the app.
+fn Countries.settle_sides(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, count: u64) {
+    map.reads.fill(mut out.sides, count, Option<map.base.sight.Allegiance>.None)
+    let ours = viewer.ours
+    let ties: view map.reads.Ties = viewer.ties
+    if ties.are_known {
+        for pair in viewer.pairs {
+            if pair.1.to_u64() >= count { continue }
+            let side: map.base.sight.Allegiance = if pair.1 == ours { .Ours } else if ties.shared(ours, pair.1) { .Allied } else if ties.at_war(ours, pair.1) { .Enemy } else { .Other }
+            out.sides[pair.1.to_u64()] = .Some(side)
+        }
+    } else {
+        let read = relations_of(hour, viewer.links)
+        if read is .Some(relations) {
+            for pair in viewer.pairs {
+                if pair.1.to_u64() >= count { continue }
+                let side: map.base.sight.Allegiance = if pair.1 == ours { .Ours } else if relations.shared(ours, pair.1) { .Allied } else if relations.at_war(ours, pair.1) { .Enemy } else { .Other }
+                out.sides[pair.1.to_u64()] = .Some(side)
+            }
+        }
+    }
+    if ours.to_u64() < count { out.sides[ours.to_u64()] = .Some(.Ours) }
+}
+
+/// The long way, for an hour in which somebody's ties are odd: a faction without a number, or more countries than the short way takes. None
+/// when a table is missing or names a country that nobody knows.
+priv fn relations_of(hour: map.hour.Hour, links: record.derive.Links) -> Option<record.derive.visibility.Relations> {
+    let members = hour.whole(.FactionMembers) catch { _ => return .None }
+    let identities = members.numbers(TIED_FACTION) catch { _ => return .None }
+    let wars = hour.whole(.WarRelations) catch { _ => return .None }
+    let subjects = hour.whole(.Subjects) catch { _ => return .None }
+    let rows: Vec<u32> = []
+    let factions: Vec<(u32, u64)> = []
+    for row in members.there(mut rows) { factions.push((members.key(row.to_u64()).low.to_u32(), (identities.value(row.to_u64()) ?? 0).to_u64())) }
+    factions.sort_by { a, b => a.0.cmp(b.0) }
+    let (fought, bound) = (pairs_of(wars), pairs_of(subjects))
+    let made = try record.derive.visibility.Relations.of(factions, fought, bound, links)
+    if move made is .Ok(relations) { .Some(relations) } else { .None }
+}
+priv fn pairs_of(table: map.hour.TableAt) -> Vec<(u32, u32)> {
+    let rows: Vec<u32> = []
+    let pairs: Vec<(u32, u32)> = []
+    for row in table.there(mut rows) {
+        let key = table.key(row.to_u64()).low
+        pairs.push(((key >> 32).to_u32(), key.to_u32()))
+    }
+    pairs
+}
+
+/// A number made of bytes, one after the other: the same bytes in the same order give the same one.
+@inline @overflow(wrap)
+priv fn mixed(sum: u64, byte: u8) -> u64 { (sum ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+priv fn mixed_text(sum: u64, text: [u8]) -> u64 {
+    let own = sum
+    for byte in text { own = mixed(own, byte) }
+    // A text ends where the next one begins.
+    mixed(mixed(own, 0xff), 0)
+}
+priv fn mixed_number(sum: u64, number: u64) -> u64 {
+    let own = sum
+    for at in 0..8u64 { own = mixed(own, (number >> (8 * at)).to_u8()) }
+    own
+}
+priv const NO_BYTES: u64 = 0xcbf2_9ce4_8422_2325
+
+/// What a country's ruling party gives to the names of its flag, or why nobody knows it.
+@derive(Copy)
+priv enum Rule {
+    /// The row of the party.
+    Party(u64)
+    NoPolitics
+    NoRow
+    NoParty
+    NoParties
+    PartyNotThere(u32)
+}
+
+/// The names of every country's flag, from the best to the last. They are made anew only where one of their parts is another.
+priv fn Countries.name_flags(mut out: Countries, hour: map.hour.Hour, countries: map.hour.TableAt, looks: Option<map.hour.TableAt>, count: u64) fails { map.hour.Withheld } {
+    if out.flags.slots.len() > count { out.flags.slots.truncate(count) }
+    while out.flags.slots.len() < count { out.flags.slots.push(.None) }
+    if out.made_of.len() > count { out.made_of.truncate(count) }
+    while out.made_of.len() < count { out.made_of.push(0) }
+    let (politics, parties) = (rows_there(hour, .Politics)?, rows_there(hour, .PoliticalParties)?)
+    let shown: Option<LookCells> = if lent(looks) is .Some(table) { .Some(LookCells.of(table)?) } else { .None }
+    let rulers: Option<RulerCells> = if lent(politics) is .Some(table) { .Some(RulerCells.of(table)?) } else { .None }
+    let names: Option<PartyCells> = if lent(parties) is .Some(table) { .Some(PartyCells.of(table)?) } else { .None }
+    let tags = countries.bytes(NAMED_TAG)?
+    let gaps = (standing_number(hour, .Politics), standing_number(hour, .PoliticalParties))
+    let stamp = NO_BYTES
+    let next: u64 = 0
+    for slot in 0..count {
+        if next == out.named.len() || out.named[next].slot.to_u64() != slot {
+            out.flags.slots[slot] = .None
+            out.made_of[slot] = 0
+            continue
+        }
+        let own = out.named[next]
+        next += 1
+        let rule = rule_of(rulers, names, own.number)
+        let sum = mixed_text(NO_BYTES, tags.value(own.row.to_u64(), mut out.text) ?? [])
+        let look: Option<u64> = if shown is .Some(cells) { row_with(cells.table, own.number.to_u64()) } else { .None }
+        if shown is .Some(cells) && look is .Some(row) {
+            sum = mixed_text(mixed(sum, 1), cells.cosmetic.value(row, mut out.text) ?? [])
+            sum = mixed_number(mixed(sum, state_number(cells.reference.state(row))), (cells.reference.value(row) ?? 0).to_u64())
+            sum = mixed_text(mixed(sum, state_number(cells.first.state(row))), cells.first.value(row, mut out.text) ?? [])
+        } else { sum = mixed(sum, 0) }
+        sum = mixed_rule(sum, rule, names, gaps, mut out.text)
+        sum = mixed_number(sum, own.number.to_u64())
+        stamp = mixed_number(mixed_number(stamp, slot), sum)
+        if out.made_of[slot] == sum && out.flags.slots[slot].is_some() { continue }
+        out.made_of[slot] = sum
+        let tag = std.text.from_utf8_lossy(tags.value(own.row.to_u64(), mut out.text) ?? [])
+        let flag = flag_of(hour, own, tag, tags, shown, look, names, rule)
+        out.flags.slots[slot] = .Some(flag)
+    }
+    out.flag_stamp = stamp
+}
+
+priv fn state_number(state: record.file.State) -> u8 {
+    match state {
+        .Value => 1
+        .Missing => 2
+        .Unrecorded => 3
+        .Absent => 4
+    }
+}
+
+/// `gaps` is how Politics and PoliticalParties stand: where a row is missing, the words for it say how many are.
+priv fn mixed_rule(sum: u64, rule: Rule, names: Option<PartyCells>, gaps: (u64, u64), mut room: Vec<u8>) -> u64 {
+    match rule {
+        .Party(row) => if names is .Some(cells) { mixed_text(mixed(sum, 1), cells.tokens.value(row, mut room) ?? []) } else { sum }
+        .NoPolitics => mixed_number(mixed(sum, 2), gaps.0)
+        .NoRow => mixed_number(mixed(sum, 3), gaps.0)
+        .NoParty => mixed(sum, 4)
+        .NoParties => mixed_number(mixed(sum, 5), gaps.1)
+        .PartyNotThere(party) => mixed_number(mixed_number(mixed(sum, 6), party.to_u64()), gaps.1)
+    }
+}
+
+/// A number for all that `missing_words` says of a table but the hour. A table that is not recorded keeps the words of the first hour without
+/// it, as in the app.
+priv fn standing_number(hour: map.hour.Hour, table: record.tables.Table) -> u64 {
+    let read = try hour.seen(table)
+    let .Ok(seen) = read else { return 0 }
+    match seen {
+        .Complete => 1
+        .Truncated { missing } => mixed_number(2, missing.to_u64())
+        .Unavailable { reason } => mixed_text(3, std.bytes.of_str(reason))
+        .NotRecorded { .. } => 4
+        .NotRead => 5
+    }
+}
+
+priv fn rule_of(rulers: Option<RulerCells>, names: Option<PartyCells>, number: u32) -> Rule {
+    let .Some(politics) = rulers else { return .NoPolitics }
+    let .Some(row) = row_with(politics.table, number.to_u64()) else { return .NoRow }
+    let .Some(ruling) = politics.ruling.value(row) else { return .NoParty }
+    let .Some(parties) = names else { return .NoParties }
+    let party = ruling.to_u32()
+    if parties.table.find(record.derive.pair_key(number, party)) is .Some(at) { .Party(at) } else { .PartyNotThere(party) }
+}
+
+/// The app's words for a table that is missing, or that lacks rows (Rust: `RecordedRows::into_rows`).
+priv fn missing_words(hour: map.hour.Hour, table: record.tables.Table) -> Option<str> {
+    let read = try hour.seen(table)
+    let .Ok(seen) = read else { return .Some("${table.words()}: not available") }
+    match seen {
+        .Complete => .None
+        .Truncated { missing } => .Some("${table.words()}: only partly recorded ($missing rows not recorded)")
+        .NotRecorded { capture } => .Some("${table.words()} is not recorded at hour ${hour.hour() ?? 0} in a ${if capture == .Full { "full" } else { "map" }} recording")
+        .Unavailable { reason } => .Some(if reason.is_empty() { "${table.words()}: not available" } else { "${table.words()}: not available ($reason)" })
+        .NotRead => .Some("${table.words()}: not available")
+    }
+}
+
+/// The flag of one country out of its rows (Rust: `Countries::flag_keys` and `flag_refusal`).
+priv fn flag_of(hour: map.hour.Hour, own: NamedCountry, tag: str, tags: map.hour.Bytes, looks: Option<LookCells>, look: Option<u64>, names: Option<PartyCells>, rule: Rule) -> map.gui.sprites.CountryFlag {
+    let flag = map.gui.sprites.CountryFlag { tag: tag.clone(), keys: [], refusal: .None }
+    let (.Some(cells), .Some(at)) = (looks, look) else {
+        flag.refusal = .Some("country slot ${own.slot} flag needs its CountryAppearance row")
+        return flag
+    }
+    let room: Vec<u8> = []
+    let cosmetic = try std.text.from_utf8_slice(cells.cosmetic.value(at, mut room) ?? [])
+    let .Ok(shown) = cosmetic else {
+        flag.refusal = .Some("country slot ${own.slot}: country cosmetic tag is not UTF-8")
+        return flag
+    }
+    let token: Vec<u8> = []
+    let party: Result<str, str> = match rule {
+        .Party(place) => {
+            let bytes: Option<[u8]> = if names is .Some(parties) { parties.tokens.value(place, mut token) } else { .None }
+            let spelled = try std.text.from_utf8_slice(bytes ?? [])
+            if spelled is .Ok(name) { .Ok(name.clone()) } else { .Err("country ${own.number} flag ruling group is not UTF-8") }
+        }
+        .NoPolitics => .Err(text_or(missing_words(hour, .Politics), ""))
+        .NoRow => .Err(text_or(missing_words(hour, .Politics), "country ${own.number} flag needs its Politics row"))
+        .NoParty => .Err("country ${own.number} flag has a null ruling-party pointer")
+        .NoParties => .Err(text_or(missing_words(hour, .PoliticalParties), ""))
+        .PartyNotThere(number) => .Err(text_or(missing_words(hour, .PoliticalParties), "country ${own.number} flag needs political parties ruling group $number"))
+    }
+    let .Ok(group) = party else {
+        if party is .Err(why) { flag.refusal = .Some("country slot ${own.slot}: $why") }
+        return flag
+    }
+    let reference: record.rows.Recorded<Option<i32>> = match cells.reference.state(at) {
+        .Value => .Value(.Some((cells.reference.value(at) ?? 0).to_i32()))
+        .Missing => .Value(.None)
+        .Unrecorded | .Absent => .NotRecorded
+    }
+    let original: record.rows.Recorded<Option<Vec<u8>>> = recorded_in(cells.table, FIRST_TAG, at, mut token)
+    let first = try record.tables.country.original_tag_of(reference, original, tags.value(own.row.to_u64(), mut token) ?? [])
+    match first {
+        .Ok(name) => flag.keys = record.derive.names.flag_keys(.Some(name.clone()), shown, .Some(group.clone()))
+        .Err(refused) => {
+            flag.keys = record.derive.names.flag_keys(.None, shown, .Some(group.clone()))
+            flag.refusal = .Some("country slot ${own.slot}: ${refused.why}")
+        }
+    }
+    flag
+}
+
+/// The colour that every country's counters wear.
+priv fn Countries.settle_colours(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, looks: Option<map.hour.TableAt>, land: content.map.MapData, count: u64) fails { map.hour.Withheld } {
+    map.reads.fill(mut out.own_colours, count, OwnColour.NotThere)
+    if lent(looks) is .Some(table) {
+        let lanes: [map.hour.Numbers; 4] = [table.numbers(UI_COLOUR[0])?, table.numbers(UI_COLOUR[1])?, table.numbers(UI_COLOUR[2])?, table.numbers(UI_COLOUR[3])?]
+        // Of two rows for one slot the one with the higher number counts.
+        out.overlords.clear()
+        for row in table.there(mut out.rows) {
+            let number = table.key(row.to_u64()).low.to_u32()
+            let slot = viewer.slot_or_none(number)
+            if slot.to_u64() < count { out.overlords.push((number, row)) }
+        }
+        out.overlords.sort()
+        for at in 0..out.overlords.len() {
+            let (number, row) = out.overlords[at]
+            let bits: [u32; 4] = [0; 4]
+            for lane in 0..4u64 { bits[lane] = (lanes[lane].value(row.to_u64()) ?? 0).to_u32() }
+            let own: OwnColour = if map.reads.counters.colour_of(bits) is .Some(colour) { .Colour(colour) } else { .NoColour }
+            out.own_colours[viewer.slot_or_none(number).to_u64()] = own
+        }
+    }
+    map.reads.fill(mut out.colours, count, Option<[f32; 4]>.None)
+    out.colour_gaps.clear()
+    out.no_colour = colour_gap(hour)
+    let is_plain = out.find_sources(hour, viewer, land, count)?
+    if is_plain { for slot in 0..count.to_u32() { if out.last_source(slot, count) == NO_SOURCE { is_plain = false } } }
+    if !is_plain {
+        out.colours_by_rules(hour, viewer, land)?
+        return
+    }
+    for slot in 0..count.to_u32() {
+        let source = out.last_source(slot, count)
+        out.wear(slot, source, hour)
+    }
+}
+
+/// Gives a slot the own colour of another one. A slot that has none itself needs no words of its own: `reason` has them.
+priv fn Countries.wear(mut out: Countries, slot: u32, source: u32, hour: map.hour.Hour) {
+    let own: OwnColour = if source.to_u64() < out.own_colours.len() { out.own_colours[source.to_u64()] } else { .NotThere }
+    match own {
+        .Colour(colour) => { out.colours[slot.to_u64()] = .Some(colour) }
+        .NoColour => { out.colour_gaps.push((slot, "country-colour mode needs country slot $source's UI colour, but its CountryAppearance row has non-finite colour components")) }
+        .NotThere => { if source != slot { out.colour_gaps.push((slot, "country-colour mode needs country slot $source's UI colour, but ${colour_gap(hour)}")) } }
+    }
+}
+priv fn colour_gap(hour: map.hour.Hour) -> str {
+    let read = try hour.seen(.CountryAppearance)
+    let .Ok(seen) = read else { return "CountryAppearance is unavailable: table was not selected" }
+    match seen {
+        .Complete => "CountryAppearance has no row for it"
+        .Truncated { missing } => "CountryAppearance is truncated ($missing missing rows)"
+        .Unavailable { reason } => "CountryAppearance is unavailable: $reason"
+        .NotRecorded { capture } => "CountryAppearance is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+        .NotRead => "CountryAppearance is unavailable: table was not selected"
+    }
+}
+
+/// By slot whose colour it wears: its own, or that of its overlord where its autonomy says so. No when anything about it is odd: then the
+/// rules of `map.base.sight` decide, which have the words for it.
+priv fn Countries.find_sources(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData, count: u64) -> bool fails { map.hour.Withheld } {
+    if hour.seen(.Autonomy)? != .Complete || hour.seen(.Subjects)? != .Complete { return false }
+    let subjects = hour.whole(.Subjects)?
+    let (starts, ends, cancels) = (subjects.numbers(BOUND_FROM)?, subjects.numbers(BOUND_UNTIL)?, subjects.numbers(BOND_CANCELLED)?)
+    out.overlords.clear()
+    for row in subjects.there(mut out.rows) {
+        let at = row.to_u64()
+        let (start, end) = (starts.value(at) ?? 0, ends.value(at) ?? 0)
+        if (cancels.value(at) ?? 0) != 0 || (end > start && hour.reached(end)) { continue }
+        let key = subjects.key(at).low
+        let (overlord, subject) = (viewer.slot_or_none((key >> 32).to_u32()), viewer.slot_or_none(key.to_u32()))
+        if overlord.to_u64() >= count || subject.to_u64() >= count { return false }
+        for bond in out.overlords { if bond.0 == subject && bond.1 != overlord { return false } }
+        out.overlords.push((subject, overlord))
+    }
+    map.reads.fill(mut out.sources, count, 0u32)
+    for slot in 0..count { out.sources[slot] = slot.to_u32() }
+    let autonomy = hour.whole(.Autonomy)?
+    let states = autonomy.bytes(AUTONOMY_STATE)?
+    // Which countries were gone through already: of two in one slot nobody knows which one counts.
+    map.reads.fill(mut out.looks, count, 0u64)
+    for row in autonomy.there(mut out.rows) {
+        let slot = viewer.slot_or_none(autonomy.key(row.to_u64()).low.to_u32())
+        if slot.to_u64() >= count || out.looks[slot.to_u64()] != 0 { return false }
+        out.looks[slot.to_u64()] = 1
+        let state: [u8] = states.value(row.to_u64(), mut out.text) ?? []
+        if state.is_empty() { continue }
+        let .Some(inherits) = land.country_colors.use_overlord_color.get_cloned(state.to_vec()) else { return false }
+        if !inherits { continue }
+        let .Some(at) = out.overlords.find_index({ bond => bond.0 == slot }) else { return false }
+        out.sources[slot.to_u64()] = out.overlords[at].1
+    }
+    true
+}
+
+/// The end of the chain of overlords, or `NO_SOURCE` when it goes round.
+fn Countries.last_source(out: Countries, slot: u32, count: u64) -> u32 {
+    let source = slot
+    for _ in 0..count + 1 {
+        let next = out.sources[source.to_u64()]
+        if next == source { return source }
+        source = next
+    }
+    NO_SOURCE
+}
+
+/// The long way for an hour in which somebody's colour is not plain to see.
+priv fn Countries.colours_by_rules(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData) fails { map.hour.Withheld } {
+    let frame = map.reads.frame_of(hour, map.base.sight.INHERITANCE_READS)?
+    let read = try map.base.sight.Inheritance.read(frame, viewer.links, land)
+    for slot in 0..out.colours.len().to_u32() {
+        let .Ok(inheritance) = read else {
+            if read is .Err(refused) { out.colour_gaps.push((slot, "country-colour mode needs the countries' UI colours, which are unknown: ${refused.why}")) }
+            continue
+        }
+        let source = try inheritance.source(slot)
+        match source {
+            .Ok(own) => { out.wear(slot, own, hour) }
+            .Err(refused) => { out.colour_gaps.push((slot, "country-colour mode: ${refused.why}")) }
+        }
+    }
+}
+
+/// Whom every country fights beside, as the game itself keeps it for its counters. The lists rise, and each names a slot once.
+priv fn Countries.list_beside(mut out: Countries, hour: map.hour.Hour, viewer: map.reads.Viewer, count: u64) fails { map.hour.Withheld } {
+    map.reads.fill(mut out.beside_of, count, BesideList { first: 0, count: UNKNOWN_LIST })
+    out.beside.clear()
+    let .Some(inputs) = rows_there(hour, .CountryCounterInputs)? else { return }
+    // Which slots have a row already.
+    map.reads.fill(mut out.looks, count, 0u64)
+    for row in inputs.there(mut out.rows) {
+        let slot = viewer.slot_or_none(inputs.key(row.to_u64()).low.to_u32())
+        if slot.to_u64() >= count { continue }
+        out.looks[slot.to_u64()] += 1
+        if out.looks[slot.to_u64()] > 1 {
+            out.beside_of[slot.to_u64()] = BesideList { first: 0, count: UNKNOWN_LIST }
+            continue
+        }
+        let told: record.rows.Recorded<Option<Vec<u32>>> = recorded_in(inputs, BESIDE, row.to_u64(), mut out.text)
+        let .Value(.Some(targets)) = told else { continue }
+        let rises = true
+        for at in 1..std.num.max(targets.len(), 1) { if targets[at - 1] >= targets[at] { rises = false } }
+        if !rises { continue }
+        out.beside_of[slot.to_u64()] = BesideList { first: out.beside.len().to_u32(), count: targets.len().to_u32() }
+        for target in targets { out.beside.push(target) }
+    }
+}
+
+/// One number for flag, colour and allegiance of each country.
+priv fn Countries.settle_looks(mut out: Countries, count: u64) {
+    map.reads.fill(mut out.looks, count, 0u64)
+    for slot in 0..count {
+        let sum = mixed_number(NO_BYTES, out.made_of[slot])
+        sum = mixed(sum, if out.sides[slot] is .Some(side) { side.index().to_u8() } else { 0xff })
+        if out.colours[slot] is .Some(colour) { for lane in 0..4u64 { sum = mixed_number(sum, colour[lane].to_bits().to_u64()) } } else { sum = mixed(sum, 0xff) }
+        out.looks[slot] = sum
+    }
+}
+
+/// None for a slot without a country (Rust: `known_side`).
+@inline
+pub fn Countries.allegiance(countries: Countries, slot: u32) -> Option<map.base.sight.Allegiance> { if slot.to_u64() < countries.sides.len() { countries.sides[slot.to_u64()] } else { .None } }
+
+/// Whether two countries' ships may share an entry: they are the same, or stand alike to us.
+pub fn Countries.is_same_group(countries: Countries, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let own = countries.allegiance(a)
+    own is .Some(_) && own == countries.allegiance(b)
+}
+
+/// Whether `other` fights beside `first`, so that their counters may share a column. None when the recording does not tell; `beside_gap` says
+/// why. A look and a search in a short list, for M16's grouping.
+pub fn Countries.is_beside(countries: Countries, other: u32, first: u32) -> Option<bool> {
+    if other.to_u64() >= countries.beside_of.len() { return .None }
+    let own = countries.beside_of[other.to_u64()]
+    if own.count == UNKNOWN_LIST { return .None }
+    let targets = countries.beside.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()]
+    let at = std.slice.partition_point(targets, { target => target < first })
+    .Some(at < targets.len() && targets[at] == first)
+}
+
+/// Why nobody knows whom a country fights beside, in the app's words. It reads the rows again: for the report alone.
+pub fn Countries.beside_gap(_countries: Countries, slot: u32, hour: map.hour.Hour) -> str {
+    let reads: Vec<record.derive.Reads> = [record.derive.Links.READS]
+    for read in map.base.sight.NATIVE_READS { reads.push(read.clone()) }
+    let frame = map.reads.frame_of(hour, reads) catch { map.hour.Withheld { why } => return why }
+    let links = record.derive.Links.read(frame) catch { record.Invalid { why } => return why }
+    let own = map.base.sight.NativeRelations.read(frame, links) catch { record.Invalid { why } => return why }
+    let told = try own.is_co_belligerent(slot, 0)
+    if told is .Err(refused) { refused.why.clone() } else { "" }
+}
+
+/// The colour that a country's counters wear, a subject that of its overlord. It makes no text, also when it fails.
+@inline
+pub fn Countries.ui_colour(countries: Countries, slot: u32) -> [f32; 4] fails { ColourUnknown } {
+    if slot.to_u64() < countries.colours.len() && countries.colours[slot.to_u64()] is .Some(colour) { return colour }
+    fail ColourUnknown { slot }
+}
+@derive(Copy)
+pub struct ColourUnknown { pub slot: u32 }
+/// The app's words for it, for the report and for cards. They were found with the colours, so whoever draws a picture needs no hour for them.
+pub fn ColourUnknown.words(unknown: ColourUnknown, countries: Countries) -> str {
+    for gap in countries.colour_gaps { if gap.0 == unknown.slot { return gap.1.clone() } }
+    "country-colour mode needs country slot ${unknown.slot}'s UI colour, but ${countries.no_colour}"
+}
+/// The same for M16, until it takes `words`.
+pub fn ColourUnknown.reason(unknown: ColourUnknown, countries: Countries, _hour: map.hour.Hour) -> str { unknown.words(countries) }
+
+/// A number for all that counters and windows show of a country: flag, colour and allegiance. It goes into `Owner.version`, so that a window
+/// is written again when its country looks otherwise (Rust: `country_wing_fingerprint`). The same look has the same number at every hour.
+@inline
+pub fn Countries.look(countries: Countries, slot: u32) -> u64 { if slot.to_u64() < countries.looks.len() { countries.looks[slot.to_u64()] } else { 0 } }
+
+/// Asks for the flags of all countries in all three sizes, so that they are read before a counter needs them. Between two pictures, when
+/// `flag_stamp` is another.
+pub fn Countries.want_flags(countries: Countries, sprites: map.gui.sprites.Sprites) {
+    for own in countries.flags.slots {
+        let .Some(flag) = own else { continue }
+        sprites.small_flags.want(flag.keys)
+        sprites.medium_flags.want(flag.keys)
+        sprites.large_flags.want(flag.keys)
+    }
+}

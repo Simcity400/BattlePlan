@@ -190,7 +190,7 @@ priv fn compare_routes(rows: [record.tables.domains.economy.TradeRouteRow], save
     keys.for_each { key => let _ = tags.insert(key.0.clone()) }
     let unread: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     tags.for_each { tag =>
-        let known = countries.of_tag(tag)
+        let known = countries.by_tag(tag)
         let read: Option<i32> = if known is .Some(country) { slices.read_hour(.TradeRoutes, country.id) } else { .None }
         if read != .Some(hour) {
             let _ = unread.insert(tag.clone())

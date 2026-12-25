@@ -185,6 +185,13 @@ priv fn orders(hour: map.hour.Hour, frame: record.derive.Frame, name: str, mut o
     out.lines("$name orders", lines)
 }
 
+/// What the look says of a supply that is recorded only in steps.
+priv fn shown_between(low: i64, high: i64, limits: map.reads.counters.SupplyThresholds) -> map.reads.counters.SupplyFrame {
+    let first = map.reads.counters.supply_shown(low, limits)
+    for limit in [limits.very_low, limits.low, limits.show] { if low < limit && limit <= high && map.reads.counters.supply_shown(limit, limits) != first { return .Uncertain } }
+    first
+}
+
 /// Rules that need no recording, with numbers out of the hour.
 priv fn made_up(at: record.file.RunHour, rules: Rules, name: str, mut out: Out) {
     let lines: Vec<str> = []
@@ -195,9 +202,9 @@ priv fn made_up(at: record.file.RunHour, rules: Rules, name: str, mut out: Out) 
     for i in 0..600u64 {
         let key = mixed(seed * 1_000 + i)
         let ratio = (mixed(key + 1) % 120_000).to_i64()
-        let supply: map.reads.counters.SupplyRatio = match key % 5 { 0 => .Missing, 1 => map.reads.counters.SupplyRatio.of_bounds([ratio, ratio + (mixed(key + 2) % 30_000).to_i64()]), _ => .Exact(ratio) }
+        let supply: Option<map.reads.counters.SupplyFrame> = match key % 5 { 0 => .None, 1 => .Some(shown_between(ratio, ratio + (mixed(key + 2) % 30_000).to_i64(), rules.supply)), _ => .Some(map.reads.counters.supply_shown(ratio, rules.supply)) }
         members.push(map.reads.counters.Member {
-            supply_ratio: supply, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64(), attrition: key >> 15 & 15 == 0
+            supply, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64(), attrition: key >> 15 & 15 == 0
             exercising: if key >> 20 & 3 == 0 { trit(key, 21) } else { .Some(false) }, grouped: bit(key, 23), own: bit(key, 24), has_order: trit(key, 25), invalid_orders: (key >> 27 & 1).to_u8()
         })
         let inputs = map.reads.counters.ForceInputs {
@@ -395,7 +402,7 @@ fn glides(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, 
         for part in 0..3u64 {
             time += (16 + mixed_hour(at.hour, 3, part) % 40).to_f32() * 0.001f32
             let head = map.reads.routes.Head { hour: at.hour, fraction: part.to_f32() / 3.0f32 }
-            held.begin(map.reads.routes.GlideFrame { time, head, clock_speed: if at.hour % 23 == 0 { .None } else { .Some(at.hour / 7 % 6) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
+            held.begin(map.reads.routes.GlideFrame { time, hour: at.hour, head, clock_speed: if at.hour % 23 == 0 { .None } else { .Some(at.hour / 7 % 6) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
             for unit in units {
                 let route: view map.reads.routes.UnitRoute = unit.route
                 let kind: u32 = if unit.id is .Division(_) { route.place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).kind } else { 0 }

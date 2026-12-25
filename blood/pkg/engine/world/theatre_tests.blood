@@ -242,9 +242,7 @@ priv fn shared_theatre(ordinal: u64) -> u64 { 0x5000 + ordinal * FACTION_THEATER
 /// A text that lies at `far` when it is longer than 15 bytes.
 priv fn put_name(mut made: Made, at: u64, far: u64, name: str) {
     if name.len() <= 15 { made.put_text(at, name) } else {
-        made.put_u64(at, far)
-        made.put_u64(at + 16, name.len())
-        made.put_u64(at + 24, name.len())
+        made.put_bytes(at, engine.memory.made_text(at, far, std.bytes.of_str(name)))
         made.put_bytes(far, std.bytes.of_str(name))
         made.put_u8(far + name.len(), 0)
     }

@@ -1,0 +1,21 @@
+/// The countries of a region in `naval_region_dominance.blood` as the Windows game keeps them: a list whose entries have the
+/// country's number and then its figures. `dominance_entries.linux` is that of the native Linux game.
+namespace engine.naval
+
+priv const VALUES_AT_ONCE: u32 = 32
+
+/// Adds the row of every country of a region.
+priv fn push_rulers(dominance: engine.memory.Object<NavalRegionDominance>, sea: RuledRegion, mut output: Vec<NavalRegionDominanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = some(engine.memory.List.read(dominance.address_of(NavalRegionDominance.ENTRIES), DominanceValues.STRIDE), "naval supremacy values vector unreadable or invalid")?
+    let first: u32 = 0
+    while first < entries.count {
+        let count = std.num.min(entries.count - first, VALUES_AT_ONCE)
+        let at = some(entries.element(first, DominanceValues.STRIDE), "naval supremacy values address overflow")?
+        let bytes = bytes_at(at, count.to_u64() * DominanceValues.STRIDE, "naval supremacy values unreadable")?
+        for i in 0..count.to_u64() {
+            let entry = i * DominanceValues.STRIDE
+            output.push(ruled_row(sea, u32_in(bytes, entry), bytes[entry + DominanceValues.IN_ENTRY..entry + DominanceValues.STRIDE])?)
+        }
+        first += count
+    }
+}

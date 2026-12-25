@@ -41,18 +41,18 @@ priv const LICENSED_PRODUCTION: u64 = 0x478
 priv const TRADE: u64 = 0x490
 priv const CONTRACT_PAYMENTS: u64 = 0x4a8
 priv const CONSUMERS: [(u64, exe.Rva); 5] = [
-    (0x448, exe.Rva { at: 0x29ecf80 })
-    (0x460, exe.Rva { at: 0x29ecf98 })
-    (0x478, exe.Rva { at: 0x29ecfb0 })
-    (0x490, exe.Rva { at: 0x29ecfc8 })
-    (0x4a8, exe.Rva { at: 0x29ecfe0 })
+    (CONSUMER_GOODS, exe.Rva { at: 0x29ecf80 })
+    (SPECIAL_PROJECTS, exe.Rva { at: 0x29ecf98 })
+    (LICENSED_PRODUCTION, exe.Rva { at: 0x29ecfb0 })
+    (TRADE, exe.Rva { at: 0x29ecfc8 })
+    (CONTRACT_PAYMENTS, exe.Rva { at: 0x29ecfe0 })
 ]
 /// From the military factories to the end of the last consumer.
-priv const FACTORY_SPAN: u64 = 0x1f8
+priv const FACTORY_SPAN: u64 = CONTRACT_PAYMENTS + 24 - MILITARY_FACTORIES
 priv const FACTORY_SHAPE: engine.memory.Shape<ProductionStatus> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
-    engine.memory.Part { from: 0x2a8, length: 8 }
-    engine.memory.Part { from: 0x2c8, length: 0x1f8 }
+    ProductionStatus.COUNTRY.part()
+    engine.memory.Part { from: MILITARY_FACTORIES, length: FACTORY_SPAN }
 ])
 
 /// Pushes the factories of all countries.
@@ -83,7 +83,7 @@ priv fn push_factories(batch: [engine.memory.Country], mut output: Vec<FactoryRo
     let statuses = [(try ProductionStatus.pointer(country.pointer)).ok() ?? 0 for country in batch]
     let rows = engine.memory.gather(move statuses, FACTORY_SHAPE)
     let table: engine.memory.Field<ProductionStatus, u64> = engine.memory.Field { offset: 0 }
-    let span: [u8; 504] = [0; 504]
+    let span = Vec.zeroed_u8(FACTORY_SPAN)
     for i in 0..batch.len() {
         let status = rows.object(i)
         if status.address == 0 { return refuse("production status pointer unreadable or null")? }

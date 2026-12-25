@@ -214,7 +214,7 @@ priv fn compare_combat(captured: oracle.Captured, saved: content.save.air.Pack, 
     let rows: Vec<record.tables.domains.air.AirRegionCombatRow> = captured.frame.complete()?
     let states: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
     let landed: std.BTreeSet<u32> = std.BTreeSet.new()
-    for state in states { if countries.of_number(state.owner) is .Some(country) { let _ = landed.insert(country.canonical_slot) } }
+    for state in states { if countries.by_number(state.owner) is .Some(country) { let _ = landed.insert(country.canonical_slot) } }
     let left = recorded_areas(rows.len(), { at => (rows[at].country, rows[at].area) }, countries)?
     let places = saved_areas(saved.regions.len(), { at => (saved.regions[at].country.clone(), saved.regions[at].r#region) }, "saved air combat region")?
     let pass = record.derive.air.last_pass(captured.frame.hour)
@@ -222,14 +222,14 @@ priv fn compare_combat(captured: oracle.Captured, saved: content.save.air.Pack, 
     places.for_each { key, place =>
         let label = "air region ${oracle.text_of(key.0)}:${key.1}"
         if left.remove(key) is .Some(at) {
-            let is_pruned = countries.of_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
+            let is_pruned = countries.by_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
             if !is_pruned { report.limitation(record.derive.air.UNPRUNED_CONTAINER, label.clone()) }
             let count = compare_area(rows[at], if is_pruned { pass } else { .None }, timeout, saved.regions[place], countries, label, mut report)?
             matched += count
         } else if !saved.regions[place].entries.is_empty() { report.difference(label, "absent", "present") }
     }
     left.for_each { key, at =>
-        let is_pruned = countries.of_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
+        let is_pruned = countries.by_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
         let kept = record.derive.air.Retained.through(rows[at], pass, timeout)
         if !is_pruned || !kept.own.is_empty() || !kept.foreign.is_empty() { report.difference("air region combat ${oracle.debugged(key)}", "present", "absent") }
     }

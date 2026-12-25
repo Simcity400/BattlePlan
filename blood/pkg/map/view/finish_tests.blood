@@ -1,0 +1,155 @@
+namespace map.view
+
+priv const FINISH: FinishDefines = FinishDefines {
+    hdr: [0.1f32, 0.9f32], speed: 1.0f32, middle_grey: 0.4f32, white_squared: 4.0f32, bloom: [1.0f32, 0.5f32, 0.75f32], emissive: 2.0f32, poles: [0.0f32, 1.0f32], gmt_offset: 0.0f32
+    feather_distance: [100.0f32, 1100.0f32], feather_amount: [0.1f32, 0.5f32]
+}
+
+priv const VOLUMES_TEXT: str = "
+posteffect_values = { name = \"snow\" lut = \"b.tga\" }
+posteffect_values = { name = \"child\" inherit = \"base\" hdr_min_adjustment = 0.25 }
+posteffect_values = { name = \"base\" lut = \" a.tga \" tonemap_middlegrey = 0.5 BLOOM_WIDTH = 2 }
+posteffect_volumes = {
+    posteffect_height_volume = { posteffect_values_day = \"child\" posteffect_values_night = \"snow\" height = 400 fade_distance = 100 }
+    posteffect_height_volume = { posteffect_values_day = \"base\" posteffect_values_night = \"base\" height = 0 fade_distance = 1 }
+    posteffect_height_volume = { posteffect_values_day = \"base\" posteffect_values_night = \"nobody\" height = 10 fade_distance = 1 }
+    posteffect_volume = {
+        posteffect_values_day = \"snow\" posteffect_values_night = \"snow\" posteffect_values_day_winter = \"base\" posteffect_values_night_winter = \"base\"
+        position = { 1000 0 1000 } size = { 100 1000 100 } fade_distance = 10
+    }
+}
+"
+
+priv fn finish_rules(mut files: Vec<str>) -> FinishRules fails { content.Failure } {
+    let document = content.parser.parse(std.bytes.of_str(VOLUMES_TEXT))?
+    FinishRules.read(document, FINISH, mut files)?.0
+}
+
+test "what the file of the finish says, with what a name inherits" {
+    let files: Vec<str> = []
+    let rules = finish_rules(mut files)?
+    // Numbers go to the tables in the order of the names, and nothing has the first.
+    assert files == ["", "a.tga", "b.tga"].to_vec()
+    assert rules.heights.len() == 2 && rules.heights[0].height == 0.0f32 && rules.heights[1].height == 400.0f32
+    let child = rules.heights[1].looks[0]
+    assert child == FinishLook { table: .Read(1), middle_grey: 0.5f32, hdr: [0.25f32, 0.9f32], bloom: [2.0f32, 0.5f32, 0.75f32] }
+    assert rules.heights[1].looks[1] == FinishLook { table: .Read(2), middle_grey: 0.4f32, hdr: [0.1f32, 0.9f32], bloom: [1.0f32, 0.5f32, 0.75f32] }
+    assert rules.boxes.len() == 1 && rules.boxes[0].winter is .Some(winter) && winter[0].table == .Read(1)
+}
+
+test "names that inherit in a circle or from nobody are refused" {
+    let cycle = content.parser.parse(b"posteffect_values = { name = a inherit = b } posteffect_values = { name = b inherit = a }")?
+    let files: Vec<str> = []
+    assert (try FinishRules.read(cycle, FINISH, mut files)) is .Err(first) && first.why == "gfx/posteffect_volumes.txt: \"a\" has an inheritance cycle"
+    let nobody = content.parser.parse(b"posteffect_values = { name = a inherit = c }")?
+    assert (try FinishRules.read(nobody, FINISH, mut files)) is .Err(second) && second.why == "gfx/posteffect_volumes.txt: \"a\" inherits unknown values \"c\""
+    let word = content.parser.parse(b"posteffect_values = { name = a BLOOM_SCALE = wide }")?
+    assert (try FinishRules.read(word, FINISH, mut files)) is .Err(third) && third.why == "gfx/posteffect_volumes.txt: BLOOM_SCALE is not a number"
+}
+
+test "which colours hold for an eye" {
+    provide { sys.maths.C } {
+        let files: Vec<str> = []
+        let rules = finish_rules(mut files)?
+        let day = DayNight.at(12).with_cycle(false)
+        // By day over the lowest height one table is enough.
+        let low = rules.select(over(3000.0f32, 1030.0f32, 200.0f32), day, [])
+        assert low.choice == FinishChoice { height_share: 1.0f32 } && low.blends.count == 0 && low.look.table == .Read(1) && low.look.middle_grey == 0.5f32
+        // Half of the way into the higher one: both have the same table, their numbers are mixed.
+        let middle = rules.select(over(3000.0f32, 1030.0f32, 450.0f32), day, [])
+        assert middle.choice.height == 1 && middle.choice.height_share == 0.5f32 && middle.blends.count == 0 && is_near(middle.look.hdr[0], 0.175f32, 0.000001f32)
+        // In the box, five from its side: half of its own table.
+        let inside = rules.select(over(955.0f32, 1030.0f32, 200.0f32), day, [.Some(0.0f32)])
+        assert inside.choice.box_ == .Some(0) && inside.choice.box_share == 0.5f32 && inside.blends.count == 1 && inside.look.table == .Blended(0)
+        assert inside.blends.list[0] == TableBlend { of: [.Read(1), .Read(1), .Read(2), .Read(2)], shares: [0.0f32, 0.5f32], is_double: false } && is_near(inside.look.middle_grey, 0.45f32, 0.000001f32)
+        // In deep winter the box looks like the land around it, and where nobody knows the snow it counts for nothing.
+        assert rules.select(over(955.0f32, 1030.0f32, 200.0f32), day, [.Some(1.0f32)]).look == low.look
+        let unknown = rules.select(over(955.0f32, 1030.0f32, 200.0f32), day, [.None])
+        assert unknown.look == low.look && unknown.choice.box_ == .Some(0)
+        // Half winter in the middle of the box: its two tables, and nothing of the land around.
+        let half = rules.select(over(1000.0f32, 1030.0f32, 200.0f32), day, [.Some(0.5f32)])
+        assert half.blends.count == 1 && half.blends.list[0].of[0] == .Read(2) && half.blends.list[0].of[2] == .Read(1) && half.choice.box_share == 1.0f32
+    }
+}
+
+priv fn numbered_look(at: u32) -> FinishLook { FinishLook { table: .Read(at), middle_grey: at.to_f32(), hdr: [0.0f32, 1.0f32], bloom: [0.0f32, 0.0f32, 0.0f32] } }
+
+test "day and night blend four tables at once" {
+    let four: [FinishLook; 4] = [numbered_look(1), numbered_look(2), numbered_look(3), numbered_look(4)]
+    let blends = TableBlends.none()
+    let look = blends.compose(four, 0.5f32, 0.25f32)
+    assert blends.count == 1 && blends.list[0].is_double && blends.list[0].shares == [0.5f32, 0.25f32] && look.table == .Blended(0) && look.middle_grey == 2.0f32
+    // At either end two are enough.
+    let day = TableBlends.none()
+    let by_day = day.compose(four, 0.0f32, 0.25f32)
+    assert by_day.middle_grey == 1.5f32 && !day.list[0].is_double && day.list[0].of == [ColorTable.Read(1), .Read(1), .Read(3), .Read(3)]
+    let night = TableBlends.none()
+    let by_night = night.compose(four, 1.0f32, 1.0f32)
+    assert by_night == four[3] && night.count == 0
+}
+
+test "small steps of the night keep the blended tables" {
+    let before = Grading { look: FinishLook { table: .Read(0), middle_grey: 0.0f32, hdr: [0.0f32, 0.0f32], bloom: [0.0f32, 0.0f32, 0.0f32] }, blends: TableBlends.none(), choice: FinishChoice { night: 0.5f32 } }
+    let near = Grading { choice: FinishChoice { night: 0.5005f32 }, ..before }
+    let far = Grading { choice: FinishChoice { night: 0.502f32 }, ..before }
+    let moved = Grading { choice: FinishChoice { night: 0.5f32, height_share: 0.1f32 }, ..before }
+    assert near.settled(.Some(before)) == before && far.settled(.Some(before)) == far && moved.settled(.Some(before)) == moved && near.settled(.None) == near
+}
+
+test "it is night on the side of the earth that turns away from the sun" {
+    provide { sys.maths.C } {
+        let map_ = map.base.MapSize { width: 5632, height: 2048 }
+        let sun = DayNight { hour_fraction: 0.0f32, sun: [0.0f32, 0.0f32, 1.0f32], strength: 1.0f32 }
+        let sides: [f32; 2] = [night_share([0.0f32, 100.0f32, 1024.0f32], map_, sun, FINISH), night_share([2816.0f32, 100.0f32, 1024.0f32], map_, sun, FINISH)]
+        assert sides[0] == 1.0f32 && sides[1] == 0.0f32
+        // Half of it lies where the one turns into the other, and none when day and night are switched off.
+        let dusk = night_share([1408.0f32, 100.0f32, 1024.0f32], map_, sun, FINISH)
+        assert is_near(dusk, 0.5f32, 0.001f32) && night_share([0.0f32, 100.0f32, 1024.0f32], map_, sun.with_cycle(false), FINISH) == 0.0f32
+    }
+}
+
+test "the weights of the glow" {
+    provide { sys.maths.C } {
+        let .Some(weights) = glow_weights(1.0f32, 0.5f32) else { assert false; return }
+        // The middle, and twice what lies beside it, make up the strength.
+        let sum = weights[0]
+        for at in 1..5 { sum += 2.0f32 * weights[at] }
+        assert is_near(sum, 0.5f32, 0.00001f32) && weights[5] > 1.0f32 && weights[5] < 2.0f32 && weights[6] > 3.0f32 && weights[6] < 4.0f32
+        assert glow_weights(1.0f32, 0.0f32) is .None
+        let block = glow_block([100, 50], weights, 1.0f32)
+        assert block[0] == 0.01f32 && block[1] == 0.02f32 && block[2] == 1.0f32 && block[3] == weights[0] && block[11] == weights[8]
+    }
+}
+
+test "the table that changes nothing" {
+    let table = plain_table()
+    assert table.len() == 1024 * 32 * 4 && table[0..4] == [0u8, 0, 0, 255]
+    // Red 31, green 0, blue 0; then blue 1 begins.
+    assert table[31 * 4..31 * 4 + 8] == [255u8, 0, 0, 255, 0, 0, 8, 255]
+    assert table[(1024 * 5) * 4..(1024 * 5) * 4 + 4] == [0u8, 41, 0, 255] && table[table.len() - 4..table.len()] == [255u8, 255, 255, 255]
+}
+
+priv const SIGNS_TEXT: str = "
+symbolType = { name = \"radar\" technique = \"Old\" texture = \"old.dds\" size = 1 }
+symbolType = { name = \"air_range\" technique = \"Range\" texture = \"range.dds\" size = 3.5 text = { font = x } }
+symbolType = { name = \"radar\" technique = \"Radar\" texture = \"radar.dds\" size = 2.5 }
+arrowType = { name = \"blitz\" technique = \"Arrow\" }
+arrowType = { name = \"blitz\" technique = \"Second\" }
+arrowType = { name = \"traderoute\" technique = \"Trade\" }
+arrowType = { name = \"unknown\" technique = \"Nobody\" }
+"
+
+test "the round signs of the arrows' file" {
+    let document = content.parser.parse(std.bytes.of_str(SIGNS_TEXT))?
+    assert sign_type(document, "radar")? == SignType { technique: "Radar", texture: "radar.dds", size: 2.5f32 }
+    assert (try sign_type(document, "air_range")) is .Err(texts) && texts.why == "air_range symbolType text attachments are not drawn"
+    assert (try sign_type(document, "air_transfer_progress")) is .Err(missing) && missing.why == "maparrows declares no air_transfer_progress symbolType"
+    assert techniques_in(document) == ["Arrow", "ArrowSeethrough", "Trade", "TradeSeethrough", "Radar"].to_vec()
+}
+
+test "what a person hears of a missing type" {
+    assert drawn_types().len() == 23 && drawn_types()[2] == "ag_child_defence_line" && drawn_types()[22] == "traderoute"
+    assert told_missing("blitz") == "gfx/maparrows/maparrows.txt declares no arrowType blitz; battle-plan orders that would use it are not drawn."
+    assert told_missing("active_raid_air") == "gfx/maparrows/maparrows.txt declares no arrowType active_raid_air; raid arrows that would use it are not drawn."
+    assert told_missing("traderoute") == "gfx/maparrows/maparrows.txt declares no arrowType traderoute; trade-route lines are not drawn."
+}

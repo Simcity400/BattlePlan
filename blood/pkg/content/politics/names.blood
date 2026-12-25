@@ -61,23 +61,37 @@ priv fn Pool.take(mut pool: Pool, value: content.parser.Value) {
         append_strings(mut pool.surnames, items, "surnames")
     }
 }
-priv fn CountryNames.take(mut names: CountryNames, value: content.parser.Value) {
+priv fn copy_if_empty(mut into: Vec<Vec<u8>>, from: [Vec<u8>]) {
+    if into.is_empty() { for text in from { into.push(text.clone()) } }
+}
+priv fn CountryNames.take(mut names: CountryNames, value: content.parser.Value, mut general: Pool) {
     if value.items() is .Some(fields) {
-        for field in fields { if field.keyword_is("male") { names.male.take(field.value) } else if field.keyword_is("female") { names.female.take(field.value) } }
+        for field in fields {
+            if field.keyword_is("male") { names.male.take(field.value) }
+            else if field.keyword_is("female") { names.female.take(field.value) }
+        }
+        append_strings(mut general.names, fields, "names")
+        append_strings(mut general.surnames, fields, "surnames")
     }
+    copy_if_empty(mut names.male.names, general.names)
+    copy_if_empty(mut names.male.surnames, general.surnames)
+    copy_if_empty(mut names.female.names, general.names)
+    copy_if_empty(mut names.female.surnames, general.surnames)
 }
 
 pub fn read(layers: content.layers.Layers) -> NameLists needs { content.Reading } fails { content.Failure } {
     let lists = NameLists { default: CountryNames.default(), countries: std.BTreeMap.new(), unknown: [] }
+    let default_general = Pool.default()
     for path in content.politics.text_files(layers, "common/names/")? {
         let bytes = layers.read(path)?
         let read = read_file(layers.words(), bytes)
         for item in read.items {
             if item.keyword_is("default") {
-                lists.default.take(item.value)
+                lists.default.take(item.value, mut default_general)
             } else if item.key is .Some(key) {
                 let names = CountryNames.default()
-                names.take(item.value)
+                let general = Pool.default()
+                names.take(item.value, mut general)
                 lists.countries.insert(key.clone(), names)
             }
         }

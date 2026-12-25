@@ -1,0 +1,895 @@
+/// The icons of missions at sea over the middle of each sea region (the views of naval_missions.rs; naval_mine_badges.rs: `apply`, `relayout`;
+/// naval_regional.rs: `prepare`, as far as it groups ships, and `control_hovers`; naval_windows.rs: `compose_mission_grids`).
+///
+/// A window for the region; in its list one window for each mission of ours; in the mode of strategic navy also what goes on there, and in three grids
+/// our ships, those of enemies and our raiders.
+namespace map.counters.naval
+
+const MISSION_WINDOW: str = "naval_mission_mapicon"
+priv const MISSION_ENTRY_WINDOW: str = "naval_mission_mapicon_entry"
+priv const ESCORT_UNKNOWN: str = "P3 escort efficiency needs complete native operands"
+priv const ESCORT_ALERT_UNKNOWN: str = "P3 escort alert needs complete efficiency and presence operands"
+/// What stands in one row under the missions: mines, battles, results and accidents.
+priv const STATUS_NAMES: [str; 4] = ["mine_status_container", "ongoing_combat_container", "combat_results_container", "accidents_container"]
+priv const GRID_NAMES: [str; 3] = ["unit_grid", "enemy_unit_grid", "enemy_convoy_grid"]
+priv const GRIDS_NOTE: str = "regional naval grids: "
+
+/// The elements of the region's window. The game's file (interface/mapicons.gui) has all of them in its content. The app looks there only for what it
+/// hides and moves, and fills mines, accidents and the grids of ships only where they lie directly in the window: so it never shows them, though the
+/// game does (bugs-found.md).
+@derive(Copy)
+priv struct MissionSpots {
+    content: map.gui.files.Spot
+    list: map.gui.files.Spot
+    /// By `STATUS_NAMES` and `GRID_NAMES`.
+    status: [Option<map.gui.files.Spot>; 4]
+    grids: [Option<map.gui.files.Spot>; 3]
+}
+priv fn MissionSpots.of(window: map.gui.files.Window) -> MissionSpots fails { NoElement } {
+    let root = window.root()
+    let .Some(inner) = window.find(root, .Container, "content") else { fail NoElement { why: "${window.element(root).path} (missing_input): declares no window content" } }
+    let .Some(list) = window.find(inner, .List, "missions_list") else { fail NoElement { why: "${window.element(inner).path} (missing_input): declares no list missions_list" } }
+    let out = MissionSpots { content: inner, list, status: [.None; 4], grids: [.None; 3] }
+    for at in 0u64..4 { out.status[at] = window.find(inner, .Container, STATUS_NAMES[at]) }
+    for at in 0u64..3 { out.grids[at] = window.find(inner, .Grid, GRID_NAMES[at]) }
+    out
+}
+@derive(Copy)
+priv struct MissionEntrySpots { button: Option<map.gui.files.Spot>, count: Option<map.gui.files.Spot>, alert: Option<map.gui.files.Spot>, pride: Option<map.gui.files.Spot>, background: Option<map.gui.files.Spot>, efficiency: Option<map.gui.files.Spot> }
+
+/// The window of a mission made ready: one for each of the eight, because each has a picture of its own.
+priv struct MissionKit { window: Vec<map.gui.files.Window>, firsts: Vec<map.gui.files.Instance>, spots: MissionEntrySpots, size: [i32; 2], failed: Option<str>, layouts: u64, held: map.gui.files.Layout }
+priv fn MissionKit.new() -> MissionKit {
+    MissionKit { window: [], firsts: [], spots: MissionEntrySpots { button: .None, count: .None, alert: .None, pride: .None, background: .None, efficiency: .None }, size: [0, 0], failed: .None, layouts: 0, held: map.gui.files.Layout.new() }
+}
+priv fn MissionKit.prepare(mut kit: MissionKit, now: Picture, mut walk: map.gui.files.Walk) -> bool {
+    if kit.failed is .Some(_) { return false }
+    if !kit.window.is_empty() { return true }
+    let made = try kit.make(now, mut walk)
+    if made is .Err(refused) {
+        kit.failed = .Some(refused.why.clone())
+        kit.window.clear()
+        return false
+    }
+    true
+}
+priv fn MissionKit.make(mut kit: MissionKit, now: Picture, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let given = now.given()
+    let window = map.gui.files.Window.new(given, MISSION_ENTRY_WINDOW)?
+    let root = window.root()
+    if !(window.element(root).kind is .Container) { fail map.gui.files.Unmade { why: "makes its entries of the windowType ${window.element(root).path}: the icon's construction reads it as a container window, whose control arrays lie in the fixed window's uninitialised callback storage" } }
+    let first = map.gui.files.Instance.new(given, window, now.extent(), mut walk)?
+    let frame = window.frame(root, now.extent()) catch { map.gui.files.Refusal { detail, .. } => fail map.gui.files.Unmade { why: detail.clone() } }
+    kit.size = frame.size
+    kit.spots = MissionEntrySpots {
+        button: window.find(root, .Button, "button"), count: window.find(root, .TextBox, "count"), alert: window.find(root, .Icon, "alert"), pride: window.find(root, .Icon, "pride"), background: window.find(root, .Icon, "efficiency_background")
+        efficiency: window.find(root, .TextBox, "efficiency")
+    }
+    for spot in [kit.spots.background, kit.spots.efficiency] { put_flagged(mut first, window, spot, false) }
+    for (_, sprite) in MISSION_SPRITES {
+        let own = first.clone()
+        if kit.spots.button is .Some(button) { own.set_sprite(given, window, button, std.bytes.of_str(sprite), .ButtonStandard) }
+        kit.firsts.push(own)
+    }
+    kit.window.push(window)
+}
+
+/// What the window of a mission shows. A region without a mission still has raiders and escorts to tell of, but only a listed one is drawn.
+struct MissionShown { count: Option<(str, bool)>, alert: Result<bool, str>, pride: Result<bool, str>, efficiency: Option<Result<i64, str>> }
+fn mission_count(entry: MissionEntry) -> Result<(str, bool), str> {
+    match entry.active {
+        .Err(why) => .Err(why.clone())
+        .Ok(.Some(active)) => if active != entry.total { .Ok(("$active/${entry.total}", active == 0)) } else { .Ok(("${entry.total}", false)) }
+        .Ok(.None) => .Ok(("${entry.total}", false))
+    }
+}
+/// How well raiders and escorts do: red below three quarters, yellow below all.
+fn efficiency_text(value: i64) -> str {
+    let text = game.values.fixed5.fixed5_percent(std.num.max(0i64, std.num.min(value, 100_000)), 0, true)
+    if value < 75_000 { coloured(text, "R") } else if value < 100_000 { coloured(text, "Y") } else { text }
+}
+/// An efficiency of -1 says that there is nothing to do.
+priv const NOTHING_TO_DO: i64 = -100_000
+
+/// The window of one mission in one slot.
+priv struct MissionTile { instance: map.gui.files.Instance, layout: u64, place: [i32; 2], pride_gap: str }
+/// Everything that lies in the window of one slot. `listed` are places in `MISSION_SPRITES`, `painted` the same in the order of painting.
+priv struct MissionSlot {
+    entries: Vec<MissionTile>
+    listed: Vec<u32>
+    painted: Vec<u32>
+    /// The window and the list that `painted` and the places of the missions were made of.
+    listed_of: Option<u64>
+    ships: Vec<Vec<NavyTile>>
+    raiders: Vec<ConvoyTile>
+    /// By grid the places of those that lie in it.
+    places: Vec<Vec<[i32; 2]>>
+    placed: Option<u64>
+    filled_of: Option<u64>
+    lacking: Vec<(Tally, str, u64)>
+}
+priv fn MissionSlot.new() -> MissionSlot { MissionSlot { entries: [], listed: [], painted: [], listed_of: .None, ships: [[], []], raiders: [], places: [[], [], []], placed: .None, filled_of: .None, lacking: [] } }
+
+/// A region of the hour. `status` is its place in `SeaAreas.areas`, for the mode of strategic navy; the spans are places in `MissionWindows.items`.
+@derive(Copy)
+priv struct AreaOffer { area: u32, place: Option<AreaPlace>, entries: map.gui.files.Span, status: Option<u32>, is_detailed: bool, grouping: PortGrouping, ours: map.gui.files.Span, enemies: map.gui.files.Span, ours_gap: bool, stamp: u64 }
+/// What the offers were made of. With the same they stand.
+@derive(Copy, Eq)
+priv struct LaidAreas { countries: u64, relations: u64, missions: u64, picked: u64, world: u64, is_strategic: bool }
+
+struct MissionWindows {
+    view_: map.gui.sprites.PoolView<u32>
+    kit: MissionKit
+    convoys: ConvoyKit
+    spots: Option<Result<MissionSpots, str>>
+    places: AreaPlaces
+    laid: Option<LaidAreas>
+    offers: Vec<AreaOffer>
+    /// The counters of ships of all regions, region by region: numbers in `flotillas`.
+    items: Vec<u32>
+    flotillas: Flotillas
+    /// Why the counters of our ships in a region cannot be made.
+    gaps: Vec<(u32, str)>
+    seen: Vec<SeenArea>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    slots: Vec<MissionSlot>
+    keys: Vec<SortKey>
+    order: Vec<u32>
+    ends: Vec<u32>
+    members: Vec<u32>
+    /// `PoolView.present` has the walk of the canvas while it lets us write.
+    walk: map.gui.files.Walk
+    is_undecided: bool
+    are_tiles_running: bool
+}
+fn MissionWindows.new() -> MissionWindows {
+    MissionWindows {
+        view_: map.gui.sprites.PoolView.new(), kit: MissionKit.new(), convoys: ConvoyKit.new(), spots: .None, places: AreaPlaces.new(), laid: .None, offers: [], items: [], flotillas: Flotillas.new(), gaps: [], seen: [], owners: [], slots: []
+        keys: [], order: [], ends: [], members: [], walk: map.gui.files.Walk.new(), is_undecided: false, are_tiles_running: false
+    }
+}
+fn MissionWindows.clear(mut windows: MissionWindows) {
+    windows.view_.clear()
+    windows.renew()
+    windows.places.made_of = .None
+    windows.laid = .None
+    windows.offers.clear()
+    windows.items.clear()
+    windows.flotillas.clear()
+    windows.gaps.clear()
+    windows.seen.clear()
+    windows.owners.clear()
+    windows.are_tiles_running = false
+}
+/// Another size of the interface needs other windows.
+fn MissionWindows.renew(mut windows: MissionWindows) {
+    // What was painted for an earlier window is never taken for a new one.
+    let layouts = windows.kit.layouts
+    windows.kit = MissionKit.new()
+    windows.kit.layouts = layouts
+    windows.convoys.renew()
+    windows.spots = .None
+    windows.slots.clear()
+}
+fn MissionWindows.is_running(windows: MissionWindows) -> bool { windows.are_tiles_running || windows.view_.is_running() }
+
+/// Which windows there are in a picture, and what they show.
+fn MissionWindows.show(mut windows: MissionWindows, ask: NavyAsk, still: map.counters.base.Counters, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let mode = now.options.mode.shows()
+    windows.are_tiles_running = false
+    windows.is_undecided = false
+    windows.seen.clear()
+    windows.owners.clear()
+    let made: Option<view map.layers.counters.NavalMissions> = if now.options.overlay.naval_markers { ask.made.naval_missions } else { .None }
+    let runs = mode.naval_missions && map.counters.land.is_near(now.camera, ask.defines.naval_mission_cutoff)
+    if made is .Some(all) {
+        match all.missions.unavailable {
+            .Some(why) => {
+                canvas.notes.count(.MissionLimits, why, 1)
+                windows.is_undecided = runs
+            }
+            .None => {}
+        }
+        for (why, count) in all.missions.gaps { canvas.notes.count(.MissionGaps, why, count) }
+    }
+    if windows.is_undecided {
+        // The windows stay as they are, but nobody knows what they should show.
+        windows.view_.drawn.clear()
+        windows.view_.is_running = false
+        let count: u64 = 0
+        if !windows.view_.pools.is_empty() { for (slot, _) in windows.view_.pools[0].live { if windows.view_.pools[0].is_visible(slot) { count += 1 } } }
+        if made is .Some(all) { match all.missions.unavailable { .Some(why) => canvas.notes.count(.MissionGaps, "$MISSION_WINDOW is not drawn: $why", count), .None => {} } }
+        return
+    }
+    let is_strategic = mode.priorities == .StrategicNavy
+    if made is .Some(all) && runs {
+        windows.lay_out(all, ask, still, is_strategic)
+        windows.find_seen(ask, still, mut canvas.notes)
+    } else {
+        // A layer that went and comes back may reach a number that it had before: nothing is taken for the same over that time.
+        windows.laid = .None
+        for slot in mut windows.slots { slot.filled_of = .None }
+    }
+    if windows.owners.is_empty() && (windows.view_.pools.is_empty() || windows.view_.pools[0].live.is_empty()) {
+        // Nobody wants a window and nobody has one.
+        windows.view_.drawn.clear()
+        windows.view_.is_running = false
+        return
+    }
+    windows.fill_windows(made, ask, is_strategic, mut canvas)
+}
+
+/// Works out what each region shows, unless that stands. No column is read.
+priv fn MissionWindows.lay_out(mut windows: MissionWindows, all: map.layers.counters.NavalMissions, ask: NavyAsk, still: map.counters.base.Counters, is_strategic: bool) {
+    let now = ask.now
+    windows.places.follow(now, still)
+    let key = LaidAreas { countries: ask.made.versions[0], relations: ask.made.versions[1], missions: ask.made.versions[11], picked: now.picked.version, world: now.world.version(), is_strategic }
+    let stands = windows.laid == .Some(key)
+    if !stands {
+        windows.laid = .Some(key)
+        windows.offers.clear()
+        for own in all.missions.areas {
+            let status: Option<u32> = .None
+            if is_strategic {
+                let at = std.slice.partition_point(all.areas.areas, { one => one.area < own.area })
+                if at < all.areas.areas.len() && all.areas.areas[at].area == own.area { status = .Some(at.to_u32()) }
+            }
+            let nobody = map.gui.files.Span { from: 0, to: 0 }
+            windows.offers.push(AreaOffer { area: own.area, place: windows.places.find(own.area), entries: own.entries, status, is_detailed: false, grouping: PortGrouping { is_cleared: false, coarse: false, by_allegiance: false }, ours: nobody, enemies: nobody, ours_gap: false, stamp: 0 })
+        }
+    }
+    // How ships are grouped goes by the height. A free camera has another one for each region.
+    let regroups = !stands
+    let limit: f32 = match all.areas.allegiance_height { .Ok(height) => height, .Err(_) => std.f32.INFINITY }
+    for offer in mut windows.offers {
+        if offer.status is .None { continue }
+        let height = if offer.place is .Some(place) { now.camera.icon_distance(place.place) } else { now.camera.height }
+        let by_allegiance = height > limit
+        let grouping = PortGrouping { is_cleared: false, coarse: ask.defines.is_coarse(height, now.options.mode.shows().strategic_grouping) || by_allegiance, by_allegiance }
+        let is_detailed = height < ask.defines.counters_cutoff
+        if offer.grouping != grouping || offer.is_detailed != is_detailed {
+            offer.grouping = grouping
+            offer.is_detailed = is_detailed
+            regroups = true
+        }
+    }
+    if regroups { windows.group(all, ask) }
+}
+
+/// Makes the counters of ships of all regions, and a number for what each region shows.
+priv fn MissionWindows.group(mut windows: MissionWindows, all: map.layers.counters.NavalMissions, ask: NavyAsk) {
+    windows.items.clear()
+    windows.flotillas.clear()
+    windows.gaps.clear()
+    for at in 0..windows.offers.len() {
+        let offer = windows.offers[at]
+        offer.ours_gap = false
+        let from_ = windows.items.len().to_u32()
+        offer.ours = map.gui.files.Span { from: from_, to: from_ }
+        offer.enemies = offer.ours
+        if offer.status is .Some(number) && offer.is_detailed {
+            let status: view AreaStatus = all.areas.areas[number.to_u64()]
+            let why = windows.group_ours(status, all.areas, offer.grouping, ask)
+            if !why.is_empty() {
+                windows.gaps.push((offer.area, why))
+                offer.ours_gap = true
+            }
+            offer.ours.to = windows.items.len().to_u32()
+            offer.enemies = map.gui.files.Span { from: offer.ours.to, to: offer.ours.to }
+            // Each force of an enemy has a counter of its own.
+            match status.enemies {
+                .Ok(span) => for force in span.from..span.to {
+                    windows.members.clear()
+                    windows.members.push(force)
+                    windows.items.push(windows.flotillas.add_in_port(all.areas.ships, windows.members, ask.made, ask.now.world))
+                }
+                .Err(_) => {}
+            }
+            offer.enemies.to = windows.items.len().to_u32()
+        }
+        offer.stamp = offer.make_stamp(all)
+        windows.offers[at] = offer
+    }
+}
+/// Cuts our forces of a region into counters. Answers why nobody can, or nothing.
+priv fn MissionWindows.group_ours(mut windows: MissionWindows, status: AreaStatus, areas: SeaAreas, grouping: PortGrouping, ask: NavyAsk) -> str {
+    let span: map.gui.files.Span = match status.ours { .Ok(own) => own, .Err(why) => return why.clone() }
+    let cut = try areas.ships.cut_port(span, grouping, ask.now.picked.units, ask.made, mut windows.keys, mut windows.order, mut windows.ends)
+    if cut is .Err(unknown) { return unknown.why.clone() }
+    if !windows.order.is_empty() { match areas.allegiance_height { .Err(why) => return why.clone(), .Ok(_) => {} } }
+    let start: u64 = 0
+    for end in windows.ends {
+        windows.members.clear()
+        for place in start..end.to_u64() { windows.members.push(windows.order[place]) }
+        windows.items.push(windows.flotillas.add_in_port(areas.ships, windows.members, ask.made, ask.now.world))
+        start = end.to_u64()
+    }
+    ""
+}
+
+/// A number for all that the window of a region shows besides the counters in its grids: those are windows of their own.
+priv fn AreaOffer.make_stamp(offer: AreaOffer, all: map.layers.counters.NavalMissions) -> u64 {
+    let out = stamped(stamped(FRESH, offer.area.to_u64()), if offer.is_detailed { 1 } else { 0 })
+    for at in offer.entries.from.to_u64()..offer.entries.to.to_u64() {
+        let own: view MissionEntry = all.missions.entries[at]
+        out = stamped(stamped(out, own.kind.to_u64() << 32 | own.total.to_u64()), told_result(own.pride) | told_result(own.alert) << 2)
+        match own.active {
+            .Ok(.Some(active)) => { out = stamped(out, active.to_u64() + 2) }
+            .Ok(.None) => { out = stamped(out, 1) }
+            .Err(_) => { out = stamped(out, 0) }
+        }
+        match own.efficiency {
+            .None => { out = stamped(out, 1) }
+            .Some(.Err(_)) => { out = stamped(out, 2) }
+            .Some(.Ok(value)) => { out = stamped(stamped(out, 3), value.to_u64()) }
+        }
+    }
+    let .Some(number) = offer.status else { return out }
+    let status: view AreaStatus = all.areas.areas[number.to_u64()]
+    match status.mines {
+        .Ok(.Some(shares)) => { out = stamped(stamped(out, shares[0].to_bits().to_u64() << 32 | shares[1].to_bits().to_u64()), 2) }
+        .Ok(.None) => { out = stamped(out, 1) }
+        .Err(_) => { out = stamped(out, 0) }
+    }
+    out = stamped(out, match status.accidents { .Ok(count) => count.to_u32().to_u64() + 1, .Err(_) => 0 })
+    out = stamped(out, counted(status.battles) << 32 | counted(status.results))
+    // As many slots as `lay_status` gives the grids: ships that nobody knows take one, none take none.
+    stamped(stamped(out, offer.ours.len() << 32 | grid_count(status.enemies, offer)), grid_count(status.raiders, offer) << 1 | (if offer.ours_gap { 1u64 } else { 0u64 }))
+}
+priv fn told_result(told: Result<bool, str>) -> u64 { match told { .Ok(yes) => if yes { 2 } else { 1 }, .Err(_) => 0 } }
+/// How many there are, 0 where nobody knows.
+priv fn counted(told: Result<map.gui.files.Span, str>) -> u64 { match told { .Ok(span) => span.len(), .Err(_) => 0 } }
+
+/// The regions in view, in the order of the first province of each that the camera sees.
+priv fn MissionWindows.find_seen(mut windows: MissionWindows, ask: NavyAsk, still: map.counters.base.Counters, mut notes: SeaNotes) {
+    let now = ask.now
+    for offer in windows.offers {
+        let .Some(place) = offer.place else {
+            for province in still.region_provinces(offer.area) { if now.admits(province) {
+                notes.count(.UnplacedMissions, "", 1)
+                notes.count(.MissionGaps, "$MISSION_WINDOW is not drawn: its strategic region has no icon position", 1)
+                break
+            } }
+            continue
+        }
+        let .Some(first) = windows.places.first_seen(place, now) else { continue }
+        let .Some(projected) = now.project(place.place) else {
+            notes.count(.MissionGaps, "$MISSION_WINDOW is not drawn: its icon position cannot be projected", 1)
+            continue
+        }
+        // This window begins at its place, on a whole pixel.
+        windows.seen.push(SeenArea { first, area: offer.area, place: place.place, screen: [projected.position[0].round(), projected.position[1].round()] })
+    }
+    windows.seen.sort_by { a, b => a.first.cmp(b.first).then(a.area.cmp(b.area)) }
+    for own in windows.seen { if offer_of(windows.offers, own.area) is .Some(offer) { windows.owners.push(map.gui.sprites.Owner { id: own.area, screen: own.screen, dirty: true, version: .Some(offer.stamp) }) } }
+}
+priv fn offer_of(offers: [AreaOffer], area: u32) -> Option<AreaOffer> {
+    let at = std.slice.partition_point(offers, { own => own.area < area })
+    if at < offers.len() && offers[at].area == area { .Some(offers[at]) } else { .None }
+}
+
+/// Gives the regions in view their windows and fills those that show something else than before.
+priv fn MissionWindows.fill_windows(mut windows: MissionWindows, made: Option<view map.layers.counters.NavalMissions>, ask: NavyAsk, is_strategic: bool, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let kit = std.mem.replace(mut windows.kit, MissionKit.new())
+    let slots = std.mem.replace(mut windows.slots, [])
+    let walk = std.mem.replace(mut windows.walk, map.gui.files.Walk.new())
+    let spots = std.mem.replace(mut windows.spots, .None)
+    let offers: [AreaOffer] = windows.offers
+    let plan = map.gui.sprites.Plan { name: MISSION_WINDOW, kind: .Mission, alignment: 0, regions: now.wants_hits }
+    windows.view_.present(now.presenting(ask.made), plan, windows.owners, { area, slot, mut instance, window =>
+        if spots is .None { spots = .Some(match (try MissionSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
+        let .Some(found) = spots else { return .None }
+        let parts: MissionSpots = match found { .Ok(own) => own, .Err(why) => return .Some(why.clone()) }
+        if !kit.prepare(now, mut walk) { return .Some((kit.failed ?? "").clone()) }
+        let (.Some(all), .Some(offer)) = (made, offer_of(offers, area)) else { return .None }
+        while slots.len() <= slot.at.to_u64() { slots.push(MissionSlot.new()) }
+        let at = slot.at.to_u64()
+        kit.put_entries(mut slots[at], offer, all.missions, now, mut walk)
+        put_area(mut instance, window, parts, kit, slots[at].listed.len(), offer, all.areas, is_strategic, now, mut walk)
+        slots[at].lacking.clear()
+        if is_strategic { if status_gap(mut instance, window, parts, kit, slots[at].listed.len(), offer, all.areas, now) is .Some(why) { slots[at].lacking.push((.MissionGaps, why, 1)) } }
+        slots[at].filled_of = .None
+        .None
+    }, mut canvas.walk, mut canvas.notes.held[tally_at(.MissionGaps)])
+    windows.kit = kit
+    windows.slots = slots
+    windows.walk = walk
+    windows.spots = spots
+}
+
+/// Fills the windows of the missions in one slot.
+priv fn MissionKit.put_entries(kit: MissionKit, mut slot: MissionSlot, offer: AreaOffer, missions: SeaMissions, now: Picture, mut walk: map.gui.files.Walk) {
+    let window: view map.gui.files.Window = kit.window[0]
+    let given = now.given()
+    if slot.entries.is_empty() { for first in kit.firsts { slot.entries.push(MissionTile { instance: first.clone(), layout: 0, place: [0, 0], pride_gap: "" }) } }
+    slot.listed.clear()
+    for at in 0u64..8 {
+        let own = shown_of(MISSION_SPRITES[at].0, missions.entries[offer.entries.from.to_u64()..offer.entries.to.to_u64()])
+        if own.count is .Some(_) { slot.listed.push(at.to_u32()) }
+        kit.put_entry(mut slot.entries[at], own, window, given, mut walk)
+    }
+}
+priv fn MissionKit.put_entry(kit: MissionKit, mut tile: MissionTile, own: MissionShown, window: map.gui.files.Window, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) {
+    let spots = kit.spots
+    put_frame(mut tile.instance, window, spots.button, if own.count is .Some(_) { 2 } else { 1 })
+    if own.count is .Some(count) && spots.count is .Some(spot) { tile.instance.set_text(given, window, spot, if count.1 { coloured(count.0, "R") } else { count.0 }, mut walk) }
+    put_whole(mut tile.instance, window, spots.alert, own.alert == .Ok(true))
+    let efficiency: Option<str> = if own.efficiency is .Some(.Ok(value)) { .Some(efficiency_text(value)) } else { .None }
+    put_whole(mut tile.instance, window, spots.efficiency, efficiency is .Some(_))
+    if efficiency is .Some(text) && spots.efficiency is .Some(spot) { tile.instance.set_text(given, window, spot, text, mut walk) }
+    put_whole(mut tile.instance, window, spots.background, efficiency is .Some(_))
+    match own.pride {
+        .Ok(is_there) => {
+            put_whole(mut tile.instance, window, spots.pride, is_there)
+            tile.pride_gap = ""
+        }
+        .Err(why) => { tile.pride_gap = "$MISSION_ENTRY_WINDOW is not drawn: its pride marker is undecided: $why" }
+    }
+    // The list shows the windows in it, after they were written.
+    if own.count is .Some(_) { tile.instance.gui_show(window, window.root()) } else { tile.instance.hide(window, window.root()) }
+}
+/// What the window of a mission shows. Raiders and patrols that are missing raise an alert.
+fn shown_of(kind: u32, entries: [MissionEntry]) -> MissionShown {
+    let found = entries.find_index({ entry => entry.kind == kind })
+    let .Some(at) = found else {
+        return MissionShown {
+            count: .None, alert: match kind { 1 | 3 => .Ok(true), 4 => .Err(ESCORT_ALERT_UNKNOWN.clone()), _ => .Ok(false) }, pride: .Ok(false), efficiency: match kind { 3 => .Some(.Ok(0)), 4 => .Some(.Err(ESCORT_UNKNOWN.clone())), _ => .None }
+        }
+    }
+    let entry: view MissionEntry = entries[at]
+    let count: Option<(str, bool)> = .None
+    if entry.total != 0 { count = .Some(match move mission_count(entry) { .Ok(text) => text, .Err(_) => ("", false) }) }
+    let efficiency = entry.efficiency.clone()
+    if efficiency == .Some(.Ok(NOTHING_TO_DO)) { efficiency = .None }
+    MissionShown { count, alert: entry.alert.clone(), pride: entry.pride.clone(), efficiency }
+}
+
+/// Writes the window of a region: where its content and its list begin, and in the mode of strategic navy what goes on there.
+priv fn put_area(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: MissionSpots, kit: MissionKit, listed: u64, offer: AreaOffer, areas: SeaAreas, is_strategic: bool, now: Picture, mut walk: map.gui.files.Walk) {
+    let given = now.given()
+    for spot in spots.status { put_flagged(mut instance, window, spot, false) }
+    instance.show(window, spots.list)
+    instance.set_position(window, spots.content, [0, 0 - (if listed > 0 { kit.size[1] / 2 } else { 0 })])
+    if listed > 0 && window.element(spots.list).list() is .Some(list) {
+        let place: [i32; 2] = [list.position[0].wrapping_sub(listed.to_i32().wrapping_mul(kit.size[0]) / 2), list.position[1]]
+        instance.control(window, spots.list, { mut control => control.position = .Some(place) })
+    }
+    if !is_strategic { return }
+    let .Some(number) = offer.status else { return }
+    let status: view AreaStatus = areas.areas[number.to_u64()]
+    if offer.is_detailed { for (at, count) in [(1u64, counted(status.battles)), (2u64, counted(status.results))] {
+        if count > 0 && spots.status[at] is .Some(container) {
+            put_whole(mut instance, window, .Some(container), true)
+            if window.find(container, .TextBox, "count") is .Some(text) { instance.set_text(given, window, text, "$count", mut walk) }
+        }
+    } }
+    match status.accidents {
+        .Ok(count) => if count > 0 && spots.status[3] is .Some(container) {
+            put_whole(mut instance, window, .Some(container), true)
+            if window.find(container, .TextBox, "count") is .Some(text) { instance.set_text(given, window, text, "$count", mut walk) }
+        }
+        .Err(_) => {}
+    }
+}
+
+/// Shows the mines, and gives the row of signs and the grids their places. Answers what could not be done.
+priv fn status_gap(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: MissionSpots, kit: MissionKit, listed: u64, offer: AreaOffer, areas: SeaAreas, now: Picture) -> Option<str> {
+    let .Some(number) = offer.status else { return .None }
+    let status: view AreaStatus = areas.areas[number.to_u64()]
+    let mines: Option<[f32; 2]> = if offer.is_detailed && status.mines is .Ok(shares) { shares } else { .None }
+    let out: Option<str> = .None
+    if mines is .Some(shares) && spots.status[0] is .Some(container) {
+        put_whole(mut instance, window, .Some(container), true)
+        for (name, share) in [("progress_ours", shares[0]), ("progress_enemies", shares[1])] {
+            let .Some(bar) = window.find(container, .Icon, name) else { continue }
+            let steps: Option<i32> = .None
+            let is_known = false
+            if window.element(bar).sprite.id is .Some(sprite) && map.gui.files.Pictures.sprite<map.gui.sprites.WindowArt>(now.art, sprite) is .Some(info) {
+                is_known = true
+                if info.kind is .Progress { steps: own, .. } { steps = .Some(own) }
+            }
+            let .Some(all) = steps else {
+                out = .Some("mine status controls: $name drawable ${if is_known { "is not a progress bar" } else { "unavailable" }}")
+                break
+            }
+            instance.set_progress_float_value(window, bar, map.gui.files.normalized_progress_value(share, all))
+        }
+    }
+    let laid = try lay_status(mut instance, window, spots, kit, listed, offer, status, areas.has_mines, mines is .Some(_), now)
+    if laid is .Err(refused) { .Some("regional status layout: ${refused.why}") } else { out }
+}
+
+/// Where the signs of one row begin that are shown, one beside the other around their middle. None for one that is not.
+@overflow(wrap)
+fn status_places(widths: [i32; 4], shown: [bool; 4], base: [i32; 2], offset: i32) -> [Option<[i32; 2]>; 4] {
+    let total: i32 = 0
+    for at in 0u64..4 { if shown[at] { total = total + widths[at] } }
+    let out: [Option<[i32; 2]>; 4] = [.None; 4]
+    let x = base[0] - total / 2
+    for at in 0u64..4 { if shown[at] && total > 0 {
+        out[at] = .Some([x, base[1] + offset])
+        x = x + widths[at]
+    } }
+    out
+}
+
+@overflow(wrap)
+priv fn lay_status(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: MissionSpots, kit: MissionKit, listed: u64, offer: AreaOffer, status: AreaStatus, has_mines: Result<bool, str>, shows_mines: bool, now: Picture) fails { NoElement } {
+    let outer = window.frame(spots.content, now.extent()) catch { map.gui.files.Refusal { detail, .. } => fail NoElement { why: detail.clone() } }
+    let parent = outer.content_size
+    let height = kit.size[1]
+    let offset = if listed > 0 { 0 } else { 0 - height }
+    let is_mined = false
+    if spots.status[0] is .Some(_) { is_mined = match has_mines { .Ok(yes) => yes, .Err(why) => fail NoElement { why: why.clone() } } }
+    let widths: [i32; 4] = [0; 4]
+    let (base, has_base, tallest): ([i32; 2], bool, i32) = ([0, 0], false, 0)
+    for at in 0u64..4 {
+        if at == 0 && !is_mined { continue }
+        let .Some(spot) = spots.status[at] else { continue }
+        let frame = window.frame(spot, parent) catch { map.gui.files.Refusal { detail, .. } => fail NoElement { why: detail.clone() } }
+        widths[at] = frame.size[0]
+        tallest = std.num.max(tallest, frame.size[1])
+        if !has_base { base = frame.at }
+        has_base = true
+    }
+    let shown: [bool; 4] = [shows_mines, offer.is_detailed && counted(status.battles) > 0, offer.is_detailed && counted(status.results) > 0, status.accidents is .Ok(count) && count > 0]
+    let places = status_places(widths, shown, base, offset)
+    let is_any = false
+    for at in 0u64..4 { if places[at] is .Some(place) {
+        is_any = true
+        if (at != 0 || is_mined) && spots.status[at] is .Some(spot) { instance.set_position(window, spot, place) }
+    } }
+    if !is_any { offset = offset - tallest }
+    let counts = [if spots.grids[0] is .Some(_) { offer.ours.len() + (if offer.ours_gap { 1u64 } else { 0u64 }) } else { 0u64 }, if spots.grids[1] is .Some(_) { grid_count(status.enemies, offer) } else { 0u64 }, if spots.grids[2] is .Some(_) { grid_count(status.raiders, offer) } else { 0u64 }]
+    let (origins, heights, members): ([[i32; 2]; 3], [i32; 3], [u64; 3]) = ([[0, 0]; 3], [0; 3], [0; 3])
+    for at in 0u64..3 {
+        let .Some(spot) = spots.grids[at] else { continue }
+        let element: view map.gui.files.Element = window.element(spot)
+        let .Some(grid) = element.grid() else { fail NoElement { why: "naval status grid type mismatch" } }
+        let own = map.gui.files.grid_geometry(grid, parent, element.path) catch { map.gui.files.NoParent { why } => fail NoElement { why } }
+        let slots = map.gui.files.grid_slots(grid, parent, counts[at], .None, element.path) catch { map.gui.files.NoParent { why } => fail NoElement { why } }
+        origins[at] = own.position
+        members[at] = slots.len()
+        heights[at] = slots.len().to_i32() * own.cell[1]
+    }
+    let middle: [i32; 2] = [(origins[0][0] + origins[1][0]) / 2, (origins[0][1] + origins[1][1]) / 2]
+    if members[1] == 0 && members[2] == 0 { origins[0] = middle }
+    if members[0] == 0 { origins[1] = middle }
+    origins[0] = [origins[0][0], origins[0][1] + offset]
+    origins[1] = [origins[1][0], origins[1][1] + offset]
+    // The convoys lie under the ships of enemies.
+    origins[2] = [origins[1][0], origins[1][1] + heights[1]]
+    for at in 0u64..3 { if spots.grids[at] is .Some(spot) { instance.control(window, spot, { mut control => control.position = .Some(origins[at]) }) } }
+    let total = (if listed > 0 { height } else { 0 }) + (if is_any { tallest } else { 0 }) + std.num.max(heights[0], heights[1] + heights[2])
+    instance.set_position(window, spots.content, [0, 0 - total / 2])
+}
+/// How many counters a grid is asked to hold. What nobody knows is one that is not drawn.
+priv fn grid_count(told: Result<map.gui.files.Span, str>, offer: AreaOffer) -> u64 {
+    if !offer.is_detailed { return 0 }
+    match told { .Ok(span) => span.len(), .Err(_) => 1 }
+}
+
+/// Paints the icons, with the missions and the counters in them.
+fn MissionWindows.draw(mut windows: MissionWindows, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    if windows.is_undecided { return }
+    let .Some(all) = ask.made.naval_missions else { return }
+    for at in 0..windows.view_.drawn.len() {
+        let own = windows.view_.drawn[at]
+        windows.draw_area(own, at.to_u32(), all, ask, mut navy, tick, mut batch, mut canvas)
+    }
+    batch.at_anchor(.None)
+}
+priv fn MissionWindows.holder_at(windows: MissionWindows, slot: map.gui.files.SlotId, spot: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
+    let .Some(instance) = windows.view_.instance(slot) else { return .None }
+    let .Some(layout) = instance.layout() else { return .None }
+    if holder_of(layout, spot) is .Some(at) { .Some(layout.holders[at]) } else { .None }
+}
+
+priv fn MissionWindows.draw_area(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, ordinal: u32, all: map.layers.counters.NavalMissions, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let .Some(offer) = offer_of(windows.offers, own.owner) else { return }
+    let .Some(.Ok(spots)) = windows.spots else { return }
+    let slot = own.slot.at.to_u64()
+    if slot >= windows.slots.len() { return }
+    let shows = windows.settle_entries(own, spots, ask, tick, mut canvas)
+    if offer.status is .Some(_) { windows.fill_grids(own, spots, offer, all.areas, ask, mut navy, mut canvas) } else {
+        // In other modes nothing lies in the grids.
+        for grid in 0u64..3 { windows.slots[slot].places[grid].clear() }
+        windows.slots[slot].filled_of = .None
+    }
+    windows.tell_status(slot, offer, spots, all, mut canvas.notes)
+    shows = stamped(shows, windows.settle_grids(slot, ask, mut navy, tick, mut canvas))
+    let version = stamped(own.version, shows)
+    if windows.slots[slot].placed != .Some(version) {
+        windows.slots[slot].placed = .Some(version)
+        let held: view MissionSlot = windows.slots[slot]
+        windows.view_.pools[0].instances[slot].place_items({ mut out => held.put_into(mut out, spots) })
+    }
+    let place = if offer.place is .Some(middle) { middle.place } else { [0.0f32, 0.0f32, 0.0f32] }
+    let key = map.gui.sprites.layer(ask.defines.priority(now.table(), .NavalMission), ordinal, 0)
+    batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: place, cutoff: ask.defines.naval_mission_cutoff, family: .Missions }))
+    batch.at_layer(key)
+    let painted = try windows.view_.paint(map.gui.sprites.Drawn { version, ..own }, now.art.art, mut batch)
+    if painted is .Err(lacking) {
+        map.gui.sprites.count_lacking(mut canvas.notes.held[tally_at(.MissionGaps)], MISSION_WINDOW, now.world.basis().interface, lacking)
+        return
+    }
+    let counters = windows.slots[slot].drawn_counters()
+    canvas.order.bases += counters.to_u32()
+    canvas.notes.counts.plates += counters
+    let entries = windows.tell_entries(slot, offer, all.missions, now, mut canvas.notes)
+    canvas.notes.counts.mission_entries += entries
+    if !now.wants_hits { return }
+    windows.put_grid_hits(own, spots, offer, all.areas, key, navy, ask, mut canvas)
+    windows.put_status_hits(own, spots, offer, all.areas, key, now, mut canvas)
+    windows.put_entry_hits(own, spots, key, now, mut canvas)
+}
+
+/// Finds the places of the missions in the list. They stay until the window around them is laid out anew or lists others.
+priv fn MissionWindows.place_entries(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots) {
+    let slot = own.slot.at.to_u64()
+    windows.slots[slot].painted.clear()
+    if windows.slots[slot].listed.is_empty() { return }
+    let .Some(room) = windows.holder_at(own.slot, spots.list) else { return }
+    let places: Vec<(u64, [i32; 2])> = []
+    if windows.view_.window() is .Some(around) && around.element(spots.list).list() is .Some(list) { places = map.gui.files.list_places(list, room.content, windows.kit.size, windows.slots[slot].listed.len(), room.position) }
+    // What the list paints first comes first.
+    for (nth, place) in places {
+        let number = windows.slots[slot].listed[nth]
+        windows.slots[slot].entries[number.to_u64()].place = place
+        windows.slots[slot].painted.push(number)
+    }
+}
+/// Lets time pass for the missions in the list and lays out what changed. Answers with a number for all of it.
+priv fn MissionWindows.settle_entries(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, ask: NavyAsk, tick: map.gui.files.Tick, mut canvas: Canvas) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let slot = own.slot.at.to_u64()
+    let given = now.given()
+    let shows = FRESH
+    if windows.kit.window.is_empty() { return shows }
+    let listed: u64 = 0
+    for number in windows.slots[slot].listed { listed = (listed << 4) | (number.to_u64() + 1) }
+    let stamp = stamped(stamped(FRESH, own.version), listed)
+    if windows.slots[slot].listed_of != .Some(stamp) {
+        windows.slots[slot].listed_of = .Some(stamp)
+        windows.place_entries(own, spots)
+    }
+    for nth in 0..windows.slots[slot].painted.len() {
+        let at = windows.slots[slot].painted[nth].to_u64()
+        windows.slots[slot].entries[at].instance.tick(given, windows.kit.window[0], tick, mut canvas.walk)
+        if windows.slots[slot].entries[at].instance.active(windows.kit.window[0]) { windows.are_tiles_running = true }
+        if windows.slots[slot].entries[at].instance.lay(given, windows.kit.window[0], map.gui.files.LayFor { regions: false, stamp: now.art_stamp(), flag_stamp: .None }, mut canvas.walk) {
+            windows.kit.layouts += 1
+            windows.slots[slot].entries[at].layout = windows.kit.layouts
+        }
+        let place = windows.slots[slot].entries[at].place
+        shows = stamped(stamped(shows, windows.slots[slot].entries[at].layout), place[0].to_u32().to_u64() << 32 | place[1].to_u32().to_u64())
+    }
+    shows
+}
+/// Whether the window of a mission is drawn: nobody draws one of which a part is another hour's.
+priv fn MissionTile.is_drawn(tile: MissionTile) -> bool { tile.pride_gap.is_empty() && tile.instance.layout() is .Some(_) }
+/// Counts what the missions of a region lack, and how many are drawn.
+priv fn MissionWindows.tell_entries(windows: MissionWindows, slot: u64, offer: AreaOffer, missions: SeaMissions, now: Picture, mut notes: SeaNotes) -> u64 {
+    let drawn: u64 = 0
+    for number in windows.slots[slot].painted {
+        let tile: view MissionTile = windows.slots[slot].entries[number.to_u64()]
+        if !tile.pride_gap.is_empty() {
+            notes.count(.MissionGaps, tile.pride_gap, 1)
+            continue
+        }
+        if tile.instance.refused().len() > 0 { map.gui.sprites.count_refused(mut notes.held[tally_at(.MissionGaps)], MISSION_ENTRY_WINDOW, tile.instance.refused()) }
+        let .Some(layout) = tile.instance.layout() else { continue }
+        if layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut notes.held[tally_at(.MissionGaps)], MISSION_ENTRY_WINDOW, layout.diagnostics) }
+        drawn += 1
+        let (kind, sprite) = MISSION_SPRITES[number.to_u64()]
+        for own in missions.entries[offer.entries.from.to_u64()..offer.entries.to.to_u64()] {
+            if own.kind != kind { continue }
+            match own.active { .Err(why) => notes.count(.MissionParts, "its count for mission kind $kind ($sprite): $why", 1), .Ok(_) => {} }
+            match own.alert { .Err(why) => notes.count(.MissionParts, "its alert for mission kind $kind ($sprite): $why", 1), .Ok(_) => {} }
+            match own.efficiency { .Some(.Err(why)) => notes.count(.MissionParts, "its efficiency for mission kind $kind ($sprite): $why", 1), _ => {} }
+        }
+        if !map.gui.files.sprite_resolves(now.given(), std.bytes.of_str(sprite)) {
+            notes.count(.MissionSprites, sprite, 1)
+            notes.count(.AuthoredButtons, "", 1)
+        }
+    }
+    drawn
+}
+
+/// Puts ships and raiders into the three grids, unless they lie there.
+priv fn MissionWindows.fill_grids(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, offer: AreaOffer, areas: SeaAreas, ask: NavyAsk, mut navy: NavyKit, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(number) = offer.status else { return }
+    let stamp = stamped(stamped(stamped(ask.shared, own.version), ask.made.versions[11]), ask.now.picked.version)
+    stamp = stamped(stamped(stamped(stamp, ask.made.versions[0]), ask.made.versions[1]), offer.area.to_u64())
+    // Another height of the camera may group the ships in another way and still make as many counters.
+    stamp = stamped(stamp, (if offer.grouping.coarse { 1u64 } else { 0u64 }) | (if offer.grouping.by_allegiance { 2u64 } else { 0u64 }))
+    if windows.slots[slot].filled_of == .Some(stamp) { return }
+    windows.slots[slot].filled_of = .Some(stamp)
+    let lacking = std.mem.replace(mut windows.slots[slot].lacking, [])
+    // What was missing when the window was written stands, what was missing in the grids is found again.
+    lacking.retain({ line => line.0 == .MissionGaps && !line.1.starts_with(GRIDS_NOTE) })
+    for grid in 0u64..3 { windows.slots[slot].places[grid].clear() }
+    if offer.is_detailed {
+        let status: view AreaStatus = areas.areas[number.to_u64()]
+        for (area, why) in windows.gaps { if area == offer.area { lacking.push((.Counters, why.clone(), 1)) } }
+        match status.enemies { .Err(why) => lacking.push((.Counters, why.clone(), 1)), .Ok(_) => {} }
+        match status.raiders { .Err(why) => lacking.push((.BattleGrids, why.clone(), 1)), .Ok(_) => {} }
+        for (side, items) in [(0u64, offer.ours), (1u64, offer.enemies)] { windows.fill_ships(own, side, spots, items, ask, mut navy, mut lacking, mut canvas) }
+        match status.raiders { .Ok(span) => windows.fill_raiders(own, spots, span, areas, ask, mut lacking, mut canvas), .Err(_) => {} }
+    }
+    windows.slots[slot].lacking = lacking
+}
+priv fn MissionWindows.places_in(windows: MissionWindows, grid: map.gui.files.Spot, room: map.gui.files.Holder, count: u64, at: [i32; 2], size: [i32; 2], mut places: Vec<[i32; 2]>, mut lacking: Vec<(Tally, str, u64)>) {
+    let .Some(window) = windows.view_.window() else { return }
+    let laid = try tiles_in_grid(window, grid, room, count, at, size, mut places)
+    if laid is .Err(missing) {
+        lacking.push((.MissionGaps, "$GRIDS_NOTE${missing.why}", 1))
+        return
+    }
+    if places.len() < count { lacking.push((.BattleGrids, BATTLE_GRID_FULL.clone(), count - places.len())) }
+}
+priv fn MissionWindows.fill_ships(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, side: u64, spots: MissionSpots, items: map.gui.files.Span, ask: NavyAsk, mut navy: NavyKit, mut lacking: Vec<(Tally, str, u64)>, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(grid) = spots.grids[side] else { return }
+    if items.len() == 0 { return }
+    let .Some(room) = windows.holder_at(own.slot, grid) else { return }
+    if !navy.prepare(ask.now, mut canvas.walk) {
+        lacking.push((.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: ${navy.failed ?? ""}", 1))
+        return
+    }
+    let places = std.mem.replace(mut windows.slots[slot].places[side], [])
+    windows.places_in(grid, room, items.len(), navy.at, navy.size, mut places, mut lacking)
+    for at in 0..places.len() {
+        if windows.slots[slot].ships[side].len() == at { windows.slots[slot].ships[side].push(navy.tile(true)) }
+        navy.write_held(mut windows.slots[slot].ships[side][at], windows.flotillas.at(windows.items[items.from.to_u64() + at]), room.opacity, ask, mut canvas.walk)
+    }
+    windows.slots[slot].places[side] = places
+}
+priv fn MissionWindows.fill_raiders(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, span: map.gui.files.Span, areas: SeaAreas, ask: NavyAsk, mut lacking: Vec<(Tally, str, u64)>, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(grid) = spots.grids[2] else { return }
+    if span.len() == 0 { return }
+    let .Some(room) = windows.holder_at(own.slot, grid) else { return }
+    if !windows.convoys.prepare(ask.now, mut canvas.walk) {
+        lacking.push((.BattleGrids, if windows.convoys.is_absent { CONVOY_WINDOW_ABSENT.clone() } else { (windows.convoys.failed ?? "").clone() }, 1))
+        return
+    }
+    let places = std.mem.replace(mut windows.slots[slot].places[2], [])
+    windows.places_in(grid, room, span.len(), windows.convoys.at, windows.convoys.size, mut places, mut lacking)
+    for at in 0..places.len() {
+        if windows.slots[slot].raiders.len() == at { windows.slots[slot].raiders.push(windows.convoys.tile()) }
+        windows.convoys.write(mut windows.slots[slot].raiders[at], .Raider(areas.raiders[span.from.to_u64() + at].spotted), .Ok(ask.defines.tints.enemy), room.opacity, ask, mut canvas.walk)
+    }
+    windows.slots[slot].places[2] = places
+}
+
+/// Lets time pass for the counters in the grids, lays out what changed and gives a number for it.
+priv fn MissionWindows.settle_grids(mut windows: MissionWindows, slot: u64, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut canvas: Canvas) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let shows = FRESH
+    let stamps = map.gui.files.LayFor { regions: now.wants_hits, stamp: now.art_stamp(), flag_stamp: now.flag_stamp(ask.made) }
+    for side in 0u64..2 { for at in 0..windows.slots[slot].places[side].len() {
+        if navy.settle(mut windows.slots[slot].ships[side][at], now, tick, stamps, mut canvas.walk) { windows.are_tiles_running = true }
+        let is_drawn = windows.slots[slot].ships[side][at].tell(mut canvas.notes)
+        let place = windows.slots[slot].places[side][at]
+        shows = stamped(stamped(shows, if is_drawn { windows.slots[slot].ships[side][at].layout } else { 0 }), place[0].to_u32().to_u64() << 32 | place[1].to_u32().to_u64())
+    } }
+    for at in 0..windows.slots[slot].places[2].len() {
+        if windows.convoys.settle(mut windows.slots[slot].raiders[at], ask, now.wants_hits, tick, mut canvas.walk) { windows.are_tiles_running = true }
+        let is_drawn = windows.slots[slot].raiders[at].tell(mut canvas.notes)
+        let place = windows.slots[slot].places[2][at]
+        shows = stamped(stamped(shows, if is_drawn { 1u64 << 63 | windows.slots[slot].raiders[at].layout } else { 1 }), place[0].to_u32().to_u64() << 32 | place[1].to_u32().to_u64())
+    }
+    shows
+}
+/// How many counters lie in the grids and are drawn.
+priv fn MissionSlot.drawn_counters(slot: MissionSlot) -> u64 {
+    let out: u64 = 0
+    for side in 0u64..2 { for at in 0..slot.places[side].len() { if slot.ships[side][at].is_drawn() { out += 1 } } }
+    for at in 0..slot.places[2].len() { if slot.raiders[at].is_drawn() { out += 1 } }
+    out
+}
+/// Puts the missions into the list of the window and the counters into its grids.
+priv fn MissionSlot.put_into(slot: MissionSlot, mut out: map.gui.files.Layout, spots: MissionSpots) {
+    out.clear_placed()
+    if holder_of(out, spots.list) is .Some(holder) { for number in slot.painted {
+        let tile: view MissionTile = slot.entries[number.to_u64()]
+        if tile.pride_gap.is_empty() && tile.instance.layout() is .Some(item) { out.place(holder, tile.place, item) }
+    } }
+    for grid in 0u64..3 {
+        let .Some(spot) = spots.grids[grid] else { continue }
+        let .Some(holder) = holder_of(out, spot) else { continue }
+        for at in 0..slot.places[grid].len() {
+            if grid < 2 { if slot.ships[grid][at].is_drawn() && slot.ships[grid][at].instance.layout() is .Some(item) { out.place(holder, slot.places[grid][at], item) } } else if slot.raiders[at].is_drawn() && slot.raiders[at].instance.layout() is .Some(item) { out.place(holder, slot.places[grid][at], item) }
+        }
+    }
+}
+
+/// Counts what the hour does not tell of a region, in every picture that shows it.
+priv fn MissionWindows.tell_status(windows: MissionWindows, slot: u64, offer: AreaOffer, spots: MissionSpots, all: map.layers.counters.NavalMissions, mut notes: SeaNotes) {
+    for (tally, why, count) in windows.slots[slot].lacking { notes.count(tally, why, count) }
+    let .Some(number) = offer.status else { return }
+    let status: view AreaStatus = all.areas.areas[number.to_u64()]
+    if offer.is_detailed {
+        match status.battles { .Err(why) => if spots.status[1] is .Some(_) { notes.count(.MissionGaps, "ongoing_combat_container: $why", 1) }, .Ok(_) => {} }
+        match status.results { .Err(why) => if spots.status[2] is .Some(_) { notes.count(.MissionGaps, "combat_results_container: $why", 1) }, .Ok(_) => {} }
+        match status.mines { .Err(why) => if spots.status[0] is .Some(_) { notes.count(.MissionGaps, "mine status: $why", 1) }, .Ok(_) => {} }
+    }
+    match status.accidents { .Err(why) => if spots.status[3] is .Some(_) { notes.count(.MissionGaps, "accident status: $why", 1) }, .Ok(_) => {} }
+}
+
+/// Where the counters in the grids are hit.
+priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, offer: AreaOffer, areas: SeaAreas, key: u64, navy: NavyKit, ask: NavyAsk, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(number) = offer.status else { return }
+    for (side, items) in [(0u64, offer.ours), (1u64, offer.enemies)] {
+        let .Some(grid) = spots.grids[side] else { continue }
+        let .Some(room) = windows.holder_at(own.slot, grid) else { continue }
+        for at in 0..windows.slots[slot].places[side].len() {
+            if !windows.slots[slot].ships[side][at].is_drawn() { continue }
+            let lies = TilePlace { holder: room, place: windows.slots[slot].places[side][at], origin: own.origin, around: own.version }
+            windows.slots[slot].ships[side][at].hold(.None, lies)
+            let flotilla = windows.flotillas.at(windows.items[items.from.to_u64() + at])
+            let hit = TileHit { rect: held_bounds(room, lies.place, windows.slots[slot].ships[side][at].held.size, own.origin), plate: .None, layer: key, family: .Missions, is_ours: flotilla.owner == areas.ships.ours }
+            navy.put_hits(windows.slots[slot].ships[side][at], flotilla, hit, own.origin, ask.now, mut canvas)
+        }
+    }
+    let raiders: map.gui.files.Span = match areas.areas[number.to_u64()].raiders { .Ok(span) => span, .Err(_) => return }
+    let .Some(grid) = spots.grids[2] else { return }
+    let .Some(room) = windows.holder_at(own.slot, grid) else { return }
+    for at in 0..windows.slots[slot].places[2].len() {
+        if !windows.slots[slot].raiders[at].is_drawn() { continue }
+        let .Some(item) = windows.slots[slot].raiders[at].instance.layout() else { continue }
+        lay_held(mut windows.kit.held, .None, room, windows.slots[slot].places[2][at], item)
+        let window: view map.gui.files.Window = windows.convoys.window[0]
+        for held in windows.kit.held.regions {
+            if held.path.window != window.number { continue }
+            let found = map.gui.sprites.hit_rectangle(window, held.path, windows.kit.held, own.origin, ask.now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+            if found is .Some(hit) { canvas.hits.areas.push(AreaHit { area: own.owner, control: .Raiders(areas.raiders[raiders.from.to_u64() + at].force), rect: hit.rect, reach: hit.area, is_supported: hit.supported, layer: key }) }
+        }
+    }
+}
+/// Where the signs of the region are hit: every part of one tells the same.
+priv fn MissionWindows.put_status_hits(windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, offer: AreaOffer, areas: SeaAreas, key: u64, now: Picture, mut canvas: Canvas) {
+    let (.Some(window), .Some(instance)) = (windows.view_.window(), windows.view_.instance(own.slot)) else { return }
+    let .Some(layout) = instance.layout() else { return }
+    let (battles, results): (u64, u64) = (0, 0)
+    if offer.status is .Some(number) && offer.is_detailed {
+        battles = counted(areas.areas[number.to_u64()].battles)
+        results = counted(areas.areas[number.to_u64()].results)
+    }
+    for held in layout.regions {
+        if held.path.window != window.number { continue }
+        let sign: Option<u64> = .None
+        let around: Option<map.gui.files.Spot> = .Some(held.path)
+        while around is .Some(spot) {
+            for at in 0u64..4 { if spots.status[at] == .Some(spot) { sign = .Some(at) } }
+            around = if sign is .Some(_) { .None } else { window.parent(spot) }
+        }
+        let .Some(which) = sign else { continue }
+        let control: AreaControl = match which { 0 => .Mines, 1 => .Battle(battles.to_u32()), 2 => .Results(results.to_u32()), _ => .Accidents }
+        let found = map.gui.sprites.hit_rectangle(window, held.path, layout, own.origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+        if found is .Some(hit) { canvas.hits.areas.push(AreaHit { area: own.owner, control, rect: hit.rect, reach: hit.area, is_supported: hit.supported, layer: key }) }
+    }
+}
+/// Where the missions are hit.
+priv fn MissionWindows.put_entry_hits(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, key: u64, now: Picture, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(room) = windows.holder_at(own.slot, spots.list) else { return }
+    let parts = windows.kit.spots
+    for at in 0..windows.slots[slot].painted.len() {
+        let number = windows.slots[slot].painted[at].to_u64()
+        if !windows.slots[slot].entries[number].is_drawn() { continue }
+        let .Some(item) = windows.slots[slot].entries[number].instance.layout() else { continue }
+        lay_held(mut windows.kit.held, .None, room, windows.slots[slot].entries[number].place, item)
+        for (held, part) in [(parts.button, MissionPart.Button), (parts.count, .Status), (parts.alert, .Status), (parts.efficiency, .Status), (parts.pride, .Pride)] {
+            let .Some(spot) = held else { continue }
+            let found = map.gui.sprites.hit_rectangle(windows.kit.window[0], spot, windows.kit.held, own.origin, now.art, .Drawn, mut canvas.notes.held[tally_at(.MapIcons)])
+            if found is .Some(hit) && !hit.disabled { canvas.hits.missions.push(MissionHit { area: own.owner, mission: MISSION_SPRITES[number].0, part, rect: hit.rect, layer: key }) }
+        }
+    }
+}

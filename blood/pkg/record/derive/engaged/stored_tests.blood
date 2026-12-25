@@ -1,0 +1,272 @@
+namespace record.derive.engaged
+
+priv const FIRST: i32 = 1_000
+priv const LAST: i32 = 1_059
+
+/// Marks of sixty hours: a battle that begins, changes and ends, one at sea with a picture, a player who changes, and something borrowed at first.
+priv fn made_hour(hour: i32) -> MarksAtHour {
+    let marks = MarksAtHour { land: [], naval: [], land_icons: [], naval_icons: [], player: .Some(if hour < 1_040 { 3 } else { 9 }), borrowed: hour < 1_010 }
+    if hour >= 1_005 && hour < 1_050 {
+        marks.land.push(ChangedSide { key: SideKey { combat: 7, side: 0 }, engaged: if hour < 1_020 { .Unknown } else { .Yes } })
+        marks.land.push(ChangedSide { key: SideKey { combat: 7, side: 1 }, engaged: .Ambiguous(.Order) })
+        marks.land_icons.push(ChangedIcon { combat: 7, kept: .Some(if hour % 20 < 10 { .Frame(1) } else { .Unobserved }) })
+    }
+    if hour >= 1_030 { marks.naval.push(ChangedSide { key: SideKey { combat: 1 << 40, side: 1 }, engaged: .No }) }
+    if hour >= 1_035 { marks.naval_icons.push(ChangedIcon { combat: 1 << 40, kept: .Some(.Fresh) }) }
+    marks
+}
+priv fn made(first: i32, last: i32) -> RunMarks {
+    let writer = MarksWriter.new(4, first)
+    for hour in first..last + 1 { writer.note(hour, made_hour(hour)) }
+    writer.done()
+}
+priv fn run_of(first: i32, through: i32) -> record.file.RunDirectory { record.file.RunDirectory { run: 4, start: record.file.RunStart { first, ..record.file.RunStart.nowhere() }, first, through, finished: true, lexicon: [], tables: [] } }
+/// The rows that marks have at an hour.
+priv fn rows_at(marks: RunMarks, hour: i32) -> Vec<MarkRow> {
+    let rows: std.BTreeMap<(u64, u64), i64> = std.BTreeMap.new()
+    for change in marks.changes() {
+        if change.0 > hour { break }
+        if change.2 is .Some(number) { rows.insert((change.1.high, change.1.low), number) } else { let _ = rows.remove((change.1.high, change.1.low)) }
+    }
+    let out: Vec<MarkRow> = []
+    rows.for_each { key, number => out.push(MarkRow { key: record.file.Key { high: key.0, low: key.1 }, number }) }
+    out
+}
+
+test "the marks of a run tell of each hour what was noted in it, also as bytes" {
+    let marks = made(FIRST, LAST)
+    let bytes = marks.bytes()
+    let back = RunMarks.of_bytes(bytes, run_of(FIRST, LAST))?
+    for hour in FIRST..LAST + 1 { assert rows_at(marks, hour) == made_hour(hour).rows() && rows_at(back, hour) == made_hour(hour).rows() }
+    assert !marks.tell(1_009, 3) && back.tell(1_010, 3) && !back.tell(1_039, 9) && back.tell(1_040, 9) && !back.tell(1_060, 9)
+    let (engaged, since, until) = back.engaged(.Land, 7, 1_025)
+    assert engaged == .Yes && since == 1_020 && until == 1_049 && back.engaged(.Land, 8, 1_025).0 == .Unknown
+    assert back.icon(.Naval, 1 << 40, 1_036).0 == .Some(.Fresh) && back.icon(.Naval, 1 << 40, 1_034).0 is .None
+}
+
+test "bytes that are cut short, of other hours or with a number that is no mark are refused" {
+    let bytes = made(FIRST, LAST).bytes().view_of().to_vec()
+    for length in 0..bytes.len() { assert (try RunMarks.of_bytes(bytes[0..length], run_of(FIRST, LAST))) is .Err(_) }
+    assert (try RunMarks.of_bytes(bytes, run_of(FIRST, LAST + 1))) is .Err(_)
+    // Whatever one byte becomes, looking up never stops the program.
+    for at in 0..bytes.len() {
+        for value in [0u8, 1, 127, 128, 255] {
+            let other = bytes.clone()
+            other[at] = value
+            let read = try RunMarks.of_bytes(other, run_of(FIRST, LAST))
+            if read is .Ok(marks) { for hour in [FIRST, 1_025, LAST] { let _ = (marks.engaged(.Land, 7, hour), marks.icon(.Naval, 1 << 40, hour), marks.track_ends(hour)) } }
+        }
+    }
+}
+
+/// A recording whose run has the app's table, hour by hour as its recorder writes it. From `withheld` on it could not go on.
+priv fn write_hourly(path: str, version: u32, withheld: i32, spoilt: bool) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(4, record.file.RunStart { first: FIRST, ..record.file.RunStart.nowhere() })?
+    let form = writer.form(record.file.Form { name: NAME, kind: 0, carry: 0, seed: 1, carry_table: false, version, derived: true })
+    let _ = writer.declare(run, record.write.table_of(.Form(form), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 2)]))?
+    let table: u64 = 0
+    let shown: Vec<MarkRow> = []
+    for hour in FIRST..LAST + 1 {
+        if hour < withheld {
+            let rows = made_hour(hour).rows()
+            for row in rows {
+                if shown.contains(row) { continue }
+                let at = writer.runs[run].states[table].born(row.key)?
+                writer.runs[run].states[table].set(at, 0, .Number(if spoilt && hour == 1_030 { 77 } else { row.number }))?
+            }
+            for row in shown { if !rows.any({ own => own.key == row.key }) && writer.runs[run].states[table].row_of(row.key)? is .Some(at) { writer.runs[run].states[table].died(at)? } }
+            shown = rows
+        } else { writer.runs[run].states[table].stand(.Withheld { reason: 0 }) }
+        writer.end_hour(run, hour)?
+        if hour % 24 == 0 { writer.commit()? }
+    }
+    writer.finish_run(4, [])?
+}
+
+/// The marks out of the file from an hour on, or nothing.
+priv fn read_marks(path: str, from_: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    marks_in_file(on, on.runs[0].directory, from_, on.runs[0].directory.through)
+}
+
+/// Reads every hour for itself, as the first picture does, and answers how many were right.
+priv fn read_each(path: str) -> i32 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let right: i32 = 0
+    for hour in FIRST..LAST + 1 {
+        let one = marks_in_file(on, on.runs[0].directory, hour, hour)
+        if has_marks(on, on.runs[0].directory) && one is .Some(marks) && marks.first == hour && marks.last == hour && rows_at(marks, hour) == made_hour(hour).rows() { right += 1 }
+    }
+    right
+}
+
+test "the app's table is read as it stands at every hour, also from the middle of a run" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_hourly("a", VERSION, std.i32.MAX, false)?
+        for from_ in [FIRST, 1_033] {
+            let read = read_marks("a", from_)?
+            assert read is .Some(marks) && marks.first == from_ && marks.last == LAST
+            if read is .Some(marks) { for hour in from_..LAST + 1 { assert rows_at(marks, hour) == made_hour(hour).rows() } }
+        }
+        assert read_marks("a", LAST + 1)? is .None && read_marks("a", FIRST - 1)? is .None
+        assert read_each("a")? == LAST - FIRST + 1
+        // Where the recorder could not go on the marks end.
+        write_hourly("b", VERSION, 1_037, false)?
+        assert read_marks("b", FIRST)? is .Some(marks) && marks.last == 1_036
+        assert read_marks("b", 1_037)? is .None
+        // A table of another version, or with a number that is no mark, says nothing.
+        write_hourly("c", VERSION + 1, std.i32.MAX, false)?
+        assert read_marks("c", FIRST)? is .None
+        write_hourly("d", VERSION, std.i32.MAX, true)?
+        assert read_marks("d", FIRST)? is .None
+    }
+}
+
+/// Writes a row as the recorder does.
+priv fn put_row<T: record.rows.Row + record.derive.Tabled>(mut table: record.write.StateTable, move row: T) fails { record.write.NotWritten, record.Invalid } {
+    let held = record.derive.Held.of_rows([move row], .Complete, .None)?
+    let at = table.born(held.keys[0])?
+    for column in 0..held.columns.len() { table.set(at, column.to_u16(), record.write.Cell.in_plane(held.columns[column], 0))? }
+}
+priv fn rows_table<T: record.rows.Row + record.derive.Tabled>() -> record.file.TableDirectory {
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for column in record.rows.Row.columns<T>() { fields.push((.Value((fields.len() - 1).to_u16()), if column.kind.is_number() { .Number } else { .Bytes }, 2)) }
+    record.write.table_of(.Recorded(record.derive.Tabled.table<T>().id()), .State, fields)
+}
+
+/// A run in which the country 1 fights: one battle is there in the saved game, others come, take in units and go, another country is played for a while, and long nothing happens.
+priv fn write_fights(path: str, through: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(4, record.file.RunStart { first: FIRST, loaded: .Some(FIRST), ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, rows_table<record.tables.domains.world.CountryLinkRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.presentation.LocalPlayerRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatRow>())?
+    let _ = writer.declare(run, rows_table<record.tables.domains.land.LandCombatSideRow>())?
+    for hour in FIRST..through + 1 {
+        if hour == FIRST { for id in [1u32, 3] { put_row(mut writer.runs[run].states[0], record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })? } }
+        if hour == FIRST || hour == 1_008 || hour == 1_012 { put_row(mut writer.runs[run].states[1], record.tables.domains.presentation.LocalPlayerRow { country: if hour == 1_008 { 3 } else { 1 }, observer_country: 0 })? }
+        for battle in [5u64, 7, 9] {
+            let begins = if battle == 5 { FIRST } else if battle == 7 { 1_003i32 } else { 1_006 }
+            if hour == begins || hour == begins + 4 {
+                let combat: record.tables.domains.land.LandCombatRow = record.rows.blank_row(uint.U128.from_u64(battle))?
+                combat.attackers = if hour == begins { [10] } else { [10, 11] }
+                combat.defenders = [20]
+                put_row(mut writer.runs[run].states[2], combat)?
+                let sides: record.tables.domains.land.LandCombatSideRow = record.rows.blank_row(uint.U128.from_u64(battle))?
+                sides.attacker_primary = [if hour == begins && battle != 5 { 3 } else { 1 }]
+                sides.defender_primary = [3]
+                put_row(mut writer.runs[run].states[3], sides)?
+            }
+            if hour == begins + 40 { for table in [2u64, 3] { if writer.runs[run].states[table].row_of(record.file.Key { high: 0, low: battle })? is .Some(at) { writer.runs[run].states[table].died(at)? } } }
+        }
+        writer.end_hour(run, hour)?
+        if hour % 24 == 0 { writer.commit()? }
+    }
+    writer.finish_run(4, [])?
+}
+
+test "a run that is followed piece by piece tells the same as one that is read hour by hour" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_fights("a", LAST)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let slow = EngagedFold.new(false)
+        let kept = record.hour.Kept.nothing()
+        let hours: Vec<Vec<MarkRow>> = []
+        for hour in FIRST..LAST + 1 {
+            let (frame, _) = record.derive.read_frame(on, kept, READS, record.file.RunHour { run: 4, hour })
+            slow.advance(hour, .Some(frame), hour == FIRST, false)?
+            hours.push(MarksAtHour.of(slow).rows())
+        }
+        // The loaded game tells at once who is told of its battle.
+        assert hours[0].contains(MarkRow { key: side_key(.Land, 5, 0), number: Engaged.Yes.code().to_i64() }) && hours[4] != hours[0] && hours[20] != hours[4] && hours[59].len() == 1
+        // At once, in two pieces that meet at each hour, and told only from an hour on, also from one in which nothing happens.
+        for at in FIRST..LAST + 1 {
+            let fold = MarksFold.of_run(on.runs[0].directory)
+            let first = fold.follow(on, at, FIRST, { => true })
+            let second = fold.follow(on, LAST, FIRST, { => true })
+            let late = MarksFold.of_run(on.runs[0].directory)
+            let told = late.follow(on, LAST, at, { => true })
+            assert first.last == at && fold.next() == LAST + 1 && told.first == at && told.last == LAST
+            for hour in FIRST..LAST + 1 {
+                let expected = hours[(hour - FIRST).to_u64()]
+                assert rows_at(if hour <= at { first } else { second }, hour) == expected
+                if hour >= at { assert rows_at(told, hour) == expected && told.tell(hour, 1) == made_player(expected, 1) }
+            }
+        }
+    }
+}
+priv fn made_player(rows: [MarkRow], slot: i64) -> bool { rows.any({ row => row.key == PLAYER_KEY && row.number == slot }) }
+
+/// One wrong byte in the section with which the lives of a table's rows begin.
+priv fn spoil(path: str, table: record.file.TableId) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.NotOpened, record.file.Refused } {
+    let bytes = std.sys.Fs.read(path)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    {
+        let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+        defer on.close()
+        let .Some(held) = on.runs[0].directory.table(table) else { return }
+        let .Some(column) = held.column(.Alive) else { return }
+        let .Some(epoch) = on.container.epoch_at(column, FIRST, FIRST, mut unpacker)? else { return }
+        let extent = epoch.parts[0].section.extent
+        let at = extent.offset + extent.stored.to_u64() / 2
+        bytes[at] = bytes[at] ^ 0x55
+    }
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "tables that damage has read hour by hour do not keep somebody waiting who wants to pause" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let last = 1_400i32
+        write_fights("a", last)?
+        for table in [record.derive.Tabled.table<record.tables.domains.world.CountryLinkRow>(), record.derive.Tabled.table<record.tables.domains.presentation.LocalPlayerRow>()] { spoil("a", .Recorded(table.id()))? }
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let at_once = MarksFold.of_run(run)
+        let whole = at_once.follow(on, last, FIRST, { => true })
+        let fold = MarksFold.of_run(run)
+        let pieces: u64 = 0
+        while fold.next() <= last && pieces < 10 {
+            let from_ = fold.next()
+            let piece = fold.follow(on, last, FIRST, { => false })
+            // Two tables an hour: a pause after half as many hours as reads.
+            assert piece.first == from_ && piece.last == fold.next() - 1 && piece.last - piece.first <= 256
+            for hour in from_..fold.next() { assert rows_at(piece, hour) == rows_at(whole, hour) }
+            pieces += 1
+        }
+        assert pieces == 2 && fold.next() == last + 1
+    }
+}
+
+test "the finding of a run that has ended stands in the recording and is read before anything else" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_fights("a", LAST)?
+        assert read_marks("a", FIRST)? is .None
+        let table = made(FIRST, LAST).found()?
+        {
+            let container = record.file.Container.open("a", .Today)?
+            defer container.close()
+            let writer = record.write.Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, record.write.LIVE_RULES)?
+            defer writer.close()
+            assert writer.add_found([table])? == 0
+            writer.commit()?
+        }
+        let read = read_marks("a", 1_030)?
+        assert read is .Some(marks) && marks.first == FIRST && marks.last == LAST && rows_at(marks, 1_025) == made_hour(1_025).rows()
+    }
+}

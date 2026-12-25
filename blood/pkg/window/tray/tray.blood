@@ -47,7 +47,7 @@ pub fn light_taskbar() -> bool needs { window.win32.Win32 } {
 /// Asks a program that has an icon of this class to show itself (`Said.Called`). `false`: there is none.
 pub fn call_running(class: str, call: str) -> bool needs { window.win32.Win32 } {
     if !(std.os.target() is .Windows) { return false }
-    let at = window.win32.Win32.find_window(window.win32.wide(class), .None)
+    let at = window.win32.Win32.find_window(.Some(window.win32.wide(class)), .None)
     let message = window.win32.Win32.message_named(window.win32.wide(call))
     at != 0 && message != 0 && window.win32.Win32.post(at, message, 0, 0) != 0
 }

@@ -234,36 +234,43 @@ pub fn Art.take(mut art: Art, move own: Delivery) {
 
 /// The pictures of a sprite, as far as its facts name them.
 priv fn pictures_of(facts: content.gui.native.sprites.SpriteFacts) -> Vec<Vec<u8>> {
+    // Each box is opened into a name first: a field read straight from `view()` would be copied, and then once more.
     let out: Vec<Vec<u8>> = []
     match facts.kind {
         .Plain(own) => {
-            out.push(own.view().texture.clone())
-            out.push(own.view().masking_texture.clone())
+            let sprite = own.view()
+            out.push(sprite.texture.clone())
+            out.push(sprite.masking_texture.clone())
         }
         .FrameAnimated { plain, .. } => {
-            out.push(plain.view().texture.clone())
-            out.push(plain.view().masking_texture.clone())
+            let sprite = plain.view()
+            out.push(sprite.texture.clone())
+            out.push(sprite.masking_texture.clone())
         }
         .Tile { plain, .. } => {
-            out.push(plain.view().texture.clone())
-            out.push(plain.view().masking_texture.clone())
+            let sprite = plain.view()
+            out.push(sprite.texture.clone())
+            out.push(sprite.masking_texture.clone())
         }
         .MaskedShield { plain, shield } => {
-            out.push(shield.view().texture1.clone())
-            out.push(shield.view().texture2.clone())
-            out.push(plain.view().masking_texture.clone())
+            let (sprite, worn) = (plain.view(), shield.view())
+            out.push(worn.texture1.clone())
+            out.push(worn.texture2.clone())
+            out.push(sprite.masking_texture.clone())
         }
-        .CorneredTile(own) => out.push(own.view().texture.clone())
+        .CorneredTile(own) => { let sprite = own.view(); out.push(sprite.texture.clone()) }
         .Progress(own) => {
-            out.push(own.view().texture1.clone())
-            out.push(own.view().texture2.clone())
+            let sprite = own.view()
+            out.push(sprite.texture1.clone())
+            out.push(sprite.texture2.clone())
         }
-        .Resizeable(own) => out.push(own.view().texture.clone())
+        .Resizeable(own) => { let sprite = own.view(); out.push(sprite.texture.clone()) }
         .CircularProgress(own) => {
-            out.push(own.view().texture1.clone())
-            out.push(own.view().texture2.clone())
+            let sprite = own.view()
+            out.push(sprite.texture1.clone())
+            out.push(sprite.texture2.clone())
         }
-        .Text(own) => out.push(own.view().texture.clone())
+        .Text(own) => { let sprite = own.view(); out.push(sprite.texture.clone()) }
         _ => ()
     }
     out
@@ -549,6 +556,16 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
     out.again = work.is_for_now(reader)
     work.take_refusals(reader, mut out.info.refusals)
     .Some((out, broken))
+}
+
+/// How many pictures stand side by side in a sprite, as `Work.sprite_from` tells it once the sprite is loaded.
+pub fn frames_in(facts: content.gui.native.sprites.SpriteFacts) -> i32 {
+    match facts.kind {
+        .CorneredTile(held) => held.view().frames.to_i32()
+        .Resizeable(held) => held.view().frames.to_i32()
+        .Text(held) => held.view().frames.to_i32()
+        _ => if facts.kind.plain() is .Some(plain) { plain.frames } else { 1 }
+    }
 }
 
 /// The four kinds that show a picture with frames.

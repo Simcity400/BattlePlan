@@ -10,7 +10,7 @@
   ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "closed"},
-  {"click": "Open window with all possible map modes."},
+  {"click": "{text:MAPMODE_ALL}"},
   ["app", "wait", "--seconds", "1"],
   {"keep": "all-modes"},
   {"hover": "Supply", "role": "button", "nth": 1},

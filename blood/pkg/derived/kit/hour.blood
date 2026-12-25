@@ -14,29 +14,39 @@ pub struct Hour {
     priv store: view record.columnar.store.Store
     /// The writer's own tables. While it runs their rows are in `Rows`.
     priv own: [Output]
+    /// The first of them that it asked for here all the same, by its number, or `NONE`.
+    priv misread: view std.cell.Cell<u64>
 }
 
 pub const NONE: u64 = record.columnar.table.NONE
 
-pub fn Hour.new(store: record.columnar.store.Store, definitions: Definitions, strings: [u32], own: [Output], branch: u64, hour: i32, first: bool, fresh: bool) -> Hour from { store, definitions, strings, own } {
-    Hour { branch, hour, first, fresh, strings, definitions, store, own }
+pub fn Hour.new(store: record.columnar.store.Store, definitions: Definitions, strings: [u32], own: [Output], misread: std.cell.Cell<u64>, branch: u64, hour: i32, first: bool, fresh: bool) -> Hour from { store, definitions, strings, own, misread } {
+    Hour { branch, hour, first, fresh, strings, definitions, store, own, misread }
 }
 
-/// Everything the store keeps about a table. A writer's own table has its rows in `Rows.table` and may not be asked for here.
+/// The place of a table in the store. One of the writer's own has no rows here: asking for it is noted and ends the writer's work, not the
+/// recorder's.
+priv fn Hour.place(hour: Hour, table: record.tables.Table) -> u64 {
+    let place = table.id().to_u64()
+    for output in hour.own { if output.table() == table && hour.misread.get() == NONE { hour.misread.set(place) } }
+    place
+}
+
+/// Everything the store keeps about a table. A writer that asks here for one of its own, whose rows are in `Rows.table`, is stopped.
 pub fn Hour.held(hour: Hour, table: record.tables.Table) -> view record.columnar.store.Held from { hour } {
-    for output in hour.own { assert output.table() != table }
-    hour.store.tables[table.id().to_u64()]
+    let place = hour.place(table)
+    hour.store.tables[place]
 }
 
 /// The rows of a table, or those that the hour appended to a log.
 pub fn Hour.table(hour: Hour, table: record.tables.Table) -> view record.columnar.table.Table from { hour } {
-    for output in hour.own { assert output.table() != table }
-    hour.store.rows(table.id().to_u64())
+    let place = hour.place(table)
+    hour.store.rows(place)
 }
 
 pub fn Hour.changes(hour: Hour, table: record.tables.Table) -> view record.columnar.store.Changes from { hour } {
-    for output in hour.own { assert output.table() != table }
-    hour.store.tables[table.id().to_u64()].changes
+    let place = hour.place(table)
+    hour.store.tables[place].changes
 }
 
 pub fn Hour.is_complete(hour: Hour, table: record.tables.Table) -> bool { hour.held(table).status == .Complete }

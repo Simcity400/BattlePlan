@@ -17,14 +17,22 @@ struct CollectorPresence {
 fn CollectorPresence.exited() -> CollectorPresence { CollectorPresence { process_exited: true, collector_loaded: .Some(false) } }
 fn CollectorPresence.is_gone(presence: CollectorPresence) -> bool { presence.collector_loaded == .Some(false) }
 
+/// Whether the collector that was loaded from this file is in the game. The native game's never leaves, so there the question is whether it is
+/// still at the session whose `bin` the file would lie in.
+priv fn is_in(process: publish.games.Process, dll: str) -> bool needs { Looking } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { return process.has_module(dll)? }
+    let .Some(session) = game.text.parent_path(game.text.parent_path(dll) ?? "") else { fail failed("the module's path names no session") }
+    !is_session_done(session)
+}
+
 fn CollectorPresence.observe(process: publish.games.Process, dll: str) -> CollectorPresence needs { Looking } {
-    let loaded: Option<bool> = (try process.has_module(dll)).ok()
+    let loaded: Option<bool> = (try is_in(process, dll)).ok()
     if process.has_exited() ?? false { CollectorPresence.exited() } else { CollectorPresence { process_exited: false, collector_loaded: loaded } }
 }
 /// Whether this very file is loaded. A game that has ended holds nothing.
 fn is_collector_present(process: publish.games.Process, dll: str) -> bool needs { Looking } fails { publish.Failed } {
     if process.has_exited()? { return false }
-    match (try process.has_module(dll)) {
+    match (try is_in(process, dll)) {
         .Ok(is_present) => is_present
         .Err(refused) => {
             if process.has_exited()? { return false }

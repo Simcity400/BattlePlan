@@ -143,11 +143,11 @@ priv fn tip_unit(reference: u64, table: exe.Rva) -> Option<u64> needs { engine.m
 }
 
 priv fn push_army(army: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    for (key, offset) in [(game.values.raids.operands.ARMY_STRENGTH, 0x420u64), (game.values.raids.operands.ARMY_ORGANISATION, 0x428), (game.values.raids.operands.ARMY_EXPERIENCE, 0x430)] {
+    for (key, offset) in [(game.values.raids.operands.ARMY_STRENGTH, engine.army.Army.STRENGTH.offset), (game.values.raids.operands.ARMY_ORGANISATION, engine.army.Army.ORGANISATION.offset), (game.values.raids.operands.ARMY_EXPERIENCE, engine.army.Army.EXPERIENCE.offset)] {
         sink.push(game.values.raids.operands.ARMY, key, tip<i64>(army, offset)?)
     }
     let stats: u64 = tip(army, engine.army.Unit.STAT_BLOCK.offset)?
-    for (key, offset) in [(game.values.raids.operands.ARMY_STATS_RECON, 0xd0u64), (game.values.raids.operands.ARMY_STATS_MAX_STRENGTH, 0x288)] {
+    for (key, offset) in [(game.values.raids.operands.ARMY_STATS_RECON, engine.army.SubUnitDefinition.STATS.offset + 6 * 8), (game.values.raids.operands.ARMY_STATS_MAX_STRENGTH, engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset)] {
         sink.push(game.values.raids.operands.ARMY_STATS, key, tip<i64>(stats, offset)?)
     }
     let roster = tip_list(army, engine.army.Army.MANPOWER_DATA.offset, 8)?

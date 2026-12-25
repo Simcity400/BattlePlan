@@ -136,7 +136,7 @@ pub fn CellPen.split(mut pen: CellPen, at: CellPlace, left: f32, width: f32, y: 
 priv fn shared_length(own: value.Value<value.number.Fixed>) -> Option<f32> { if own.figure() is .Some(x) { .Some(x.approx_f64().to_f32().clamp(0.0, 1.0)) } else { .None } }
 /// How full the bar of a cell is: as the view says, or its share of the largest figure.
 priv fn bar_length(cell: Cell, kind: Kind, scale: Option<Scale>) -> Option<f32> {
-    if cell is .Figure(own) { if own.view().bar is .Some(bar) { return shared_length(bar) } }
+    if cell is .Figure(own) { let figure = own.view(); if figure.bar is .Some(bar) { return shared_length(bar) } }
     let .Some(amount) = cell.figure() else { return .None }
     let .Some(x) = amount.figure() else { return .None }
     let .Some(own) = scale else { return .None }
@@ -146,11 +146,11 @@ priv fn bar_length(cell: Cell, kind: Kind, scale: Option<Scale>) -> Option<f32> 
 }
 /// How far something is done, from a percentage if the view does not say it.
 priv fn progress_length(cell: Cell) -> Option<f32> {
-    if cell is .Figure(own) { if own.view().bar is .Some(bar) { return shared_length(bar) } }
+    if cell is .Figure(own) { let figure = own.view(); if figure.bar is .Some(bar) { return shared_length(bar) } }
     let .Some(amount) = cell.figure() else { return .None }
     if amount.figure() is .Some(x) { .Some((x.approx_f64() / 100.0).to_f32().clamp(0.0, 1.0)) } else { .None }
 }
-priv fn has_bar(cell: Cell) -> bool { if cell is .Figure(own) { own.view().bar is .Some(_) } else { false } }
+priv fn has_bar(cell: Cell) -> bool { if cell is .Figure(own) { let figure = own.view(); figure.bar is .Some(_) } else { false } }
 /// The same at the next hour. Shares of the largest figure are only compared when both hours have a figure in every row.
 pub fn CellPlace.later(at: CellPlace, now: f32) -> f32 {
     if at.place >= at.nexts.len() { return now }

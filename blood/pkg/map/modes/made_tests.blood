@@ -1,0 +1,169 @@
+/// An hour that a test makes up, for the folds of this folder.
+namespace map.modes
+
+@derive(Eq)
+enum Cell { Number(i64), Text(str), Bytes(Vec<u8>), Missing, Unrecorded }
+
+/// A table with its rows: the key of each, and what stands in the columns that the test names. Every other column is not recorded.
+struct MadeTable {
+    table: record.tables.Table
+    fields: Vec<str> = []
+    rows: Vec<(record.file.Key, Vec<Cell>)> = []
+    standing: record.hour.Standing = .Complete
+}
+
+fn row(key: u64, cells: Vec<Cell>) -> (record.file.Key, Vec<Cell>) { (record.file.Key { high: 0, low: key }, cells.clone()) }
+
+/// The number of a column's fraction.
+fn bits(value: f32) -> Cell { .Number(value.to_bits().to_i64()) }
+
+/// The hour 1,200 with these tables. A table that is wanted and not made has no rows.
+fn made_hour(wanted: map.hour.Wanted, made: [MadeTable]) -> (map.hour.HourColumns, map.hour.History) {
+    let history = map.hour.History.nothing()
+    let columns = map.hour.HourColumns.of(history, wanted)
+    // The view has looked the rows up for itself.
+    for at in 0..columns.tables.len() {
+        let news = map.hour.RowsNews.nothing()
+        let added: Map<record.file.Key, u32> = Map.new()
+        let held = made.find_index({ one => record.file.TableId.Recorded(one.table.id()) == columns.tables[at].table })
+        let keys: Vec<record.file.Key> = if held is .Some(place) { [one.0 for one in made[place].rows] } else { [] }
+        news.add(columns.tables[at].own_rows, 1, [], .Ok(keys), mut added)
+        columns.tables[at].own_rows.take(news, [])
+        columns.tables[at].is_own = true
+        columns.tables[at].has_rows = true
+    }
+    columns.begin(map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
+    for at in 0..columns.tables.len() {
+        let id = columns.tables[at].table
+        let held = made.find_index({ one => record.file.TableId.Recorded(one.table.id()) == id })
+        columns.tables[at].is_read = true
+        columns.tables[at].standing = if held is .Some(place) { made[place].standing.clone() } else { .Complete }
+        let first = columns.tables[at].from
+        for column in first..columns.tables[at].to { columns.columns[column].is_read = true }
+        columns.columns[first].form = .Plane
+        let .Some(place) = held else { continue }
+        for line in 0..made[place].rows.len() { columns.columns[first].plane.put_number(line, 1) }
+        for column in first + 2..columns.tables[at].to { fill_column(mut columns.columns[column], made[place]) }
+    }
+    (columns, history)
+}
+
+priv fn fill_column(mut column: map.hour.ColumnHour, made: MadeTable) {
+    let .Value(field) = column.column.field else { return }
+    let own = made.table.columns()[field.to_u64()]
+    let is_number = own.kind.is_number()
+    column.form = .Plane
+    column.plane = record.file.Plane.with_capacity(if is_number { .Number } else { .Bytes }, made.rows.len())
+    let named = made.fields.find_index({ name => name == own.name })
+    for line in 0..made.rows.len() {
+        let cell: Cell = if named is .Some(at) { made.rows[line].1[at].clone() } else { .Unrecorded }
+        match cell {
+            .Number(value) => column.plane.put_number(line, value)
+            .Text(value) => { let _ = try column.plane.put_bytes(line, std.bytes.of_str(value)) }
+            .Bytes(value) => { let _ = try column.plane.put_bytes(line, value) }
+            .Missing => column.plane.clear(line, .Missing, 0)
+            .Unrecorded => column.plane.clear(line, .Unrecorded, 0)
+        }
+    }
+}
+
+/// The bytes of a nested value.
+fn nested<T: record.rows.Value>(value: T) -> Cell {
+    let out = std.bytes.Bytes.new()
+    let _ = try record.rows.Value.put(value, mut out)
+    .Bytes(out.view_of().to_vec())
+}
+
+/// A map of seven provinces, 64 pixels wide and 32 high: 1 to 4 are land, 5 and 6 sea, and 7 is a lake.
+fn made_land() -> content.map.MapData {
+    let definitions: std.BTreeMap<u32, content.map.ProvinceDefinition> = std.BTreeMap.new()
+    for id in 0u32..8 { definitions.insert(id, content.map.ProvinceDefinition { id, rgb: [id.to_u8(), 0, 0], kind: if id == 7 { .Lake } else if id >= 1 && id <= 4 { .Land } else { .Sea }, continent: 0 }) }
+    let flags: std.BTreeMap<Vec<u8>, bool> = std.BTreeMap.new()
+    flags.insert(b"free".to_vec(), false)
+    flags.insert(b"puppet".to_vec(), true)
+    // Seven upright bands of nine pixels, and the last pixel belongs to the lake.
+    let ids: Vec<u32> = Vec.from_fn(64 * 32) { at => std.num.min(at % 64 / 9, 6).to_u32() + 1 }
+    content.map.MapData { width: 64, height: 32, province_ids: ids, definitions, country_colors: content.map.CountryColors { use_overlord_color: flags } }
+}
+
+/// Region 10 has all the land and the lake, 20 the first sea, and 30 the second.
+fn made_regions() -> std.BTreeMap<u32, content.map.regions.StrategicRegion> {
+    let regions: std.BTreeMap<u32, content.map.regions.StrategicRegion> = std.BTreeMap.new()
+    for (id, provinces) in [(10u32, [1u32, 2, 3, 4, 7].to_vec()), (20, [5u32].to_vec()), (30, [6u32].to_vec())] {
+        regions.insert(id, content.map.regions.StrategicRegion { id, name_key: "REGION_$id", provinces: provinces.clone(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None })
+    }
+    regions
+}
+
+const RAMP: [[f32; 4]; 2] = [[0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32]]
+
+fn made_looks() -> ModeLooks {
+    ModeLooks {
+        factions_not_member: [0.2f32, 0.2f32, 0.2f32, 0.5f32], factions_member_alpha: 0.8f32, players_other_alpha: 0.4f32, selected_fill: 0.25f32, ideology_alpha: 0.6f32
+        country_channel: [1.0f32, 2.0f32], factions_channel: [3.0f32, 4.0f32], state_channel: [5.0f32, 6.0f32], diplomacy_channel: [7.0f32, 8.0f32], terrain_channel: [9.0f32, 6.0f32]
+        resistance_cutoff: 10.0f32, state_thickness: 11.0f32, diplomacy_thickness: 12.0f32, resistance_thickness: 13.0f32, scripted_thickness: 14.0f32, opinions: [50, -50]
+        resistance_colors: [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32], compliance_colors: [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32]
+        resistance_uninitialised: [0.0f32, 0.0f32, 1.0f32, 1.0f32], manpower_max: 100.0f32, manpower_colors: RAMP, network_colors: RAMP, quiet_network_colors: [RAMP[1], RAMP[0]], infrastructure_colors: RAMP
+        terrain_alpha: [0.5f32, 0.25f32], configurable_slots: [2, 5], air: [[1.0f32, 0.0f32, 0.0f32, 1.0f32], [0.0f32, 1.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 0.0f32, 1.0f32], [0.0f32, 0.0f32, 0.0f32, 0.5f32]]
+        navy: [0.0f32, 0.0f32, 1.0f32, 0.5f32]
+    }
+}
+
+/// The rules of made files.
+fn made_modes() -> Modes {
+    let ground = Ground.nothing()
+    ground.follow(made_land())
+    let looks = made_looks()
+    Modes {
+        scripted: content.map.scripted_map_modes.MapModes.default(), opinion_thresholds: looks.opinions, configurable_slots: looks.configurable_slots, looks, open_sea: 0x30_2010
+        categories: [(b"town".to_vec(), .Some([0.0f32, 1.0f32, 0.0f32, 1.0f32])), (b"waste".to_vec(), .None)], ideologies: [("red", .Some([1.0f32, 0.0f32, 0.0f32, 1.0f32])), ("grey", .None)]
+        areas: Areas.of(made_land(), made_regions()), ground, terrain: .Err("no ways"), infrastructure: .Ok(InfrastructureKind { name: "infrastructure", in_states: true })
+        stripes: StripeRules {
+            air: .Ok(AirStripes { allowed: 0xff00_00ff, blocked: 0xff00_ff00, fallback: [0x8000_0001, 0x8000_0002, 0x8000_0003], country_alpha: 0x40, has_fallback: true }), occupation_alpha: .Ok(0.5f32)
+            navy: .Ok(NavyStripes { neutral: [0.0f32, 0.0f32, 1.0f32, 0.5f32], active: [1.0f32, 0.0f32, 0.0f32, 1.0f32], hold: [0.0f32, 1.0f32, 0.0f32, 1.0f32], fade: 0.25f32 })
+            range: .Err("no ranges"), geometry: .Err("no places"), shapes: [], is_naval: [false, true, true]
+        }
+        templates: .Err("no templates"), language: "english"
+    }
+}
+
+/// Four countries: number 1 to 4 in the slots 11 to 14. Number 1 looks at the map, and everything else of them is as the test says.
+fn made_countries() -> Vec<MadeTable> {
+    let names = ["AAA", "BBB", "CCC", "DDD"]
+    let colors = [[1.0f32, 0.0f32, 0.0f32], [0.0f32, 1.0f32, 0.0f32], [0.0f32, 0.0f32, 1.0f32]]
+    [
+        MadeTable { table: .CountryLinks, fields: ["canonical_slot"], rows: [row(at + 1, [.Number(at.to_i64() + 11)]) for at in 0u64..4] }
+        MadeTable { table: .Countries, fields: ["canonical_slot", "tag"], rows: [row(at + 1, [.Number(at.to_i64() + 11), .Text(names[at].clone())]) for at in 0u64..4] }
+        MadeTable { table: .LocalPlayer, fields: ["country", "observer_country"], rows: [row(0, [.Number(1), .Number(0)])] }
+        // Nobody recorded a colour for the fourth.
+        MadeTable { table: .CountryAppearance, fields: ["red", "green", "blue", "alpha"], rows: [row(at + 1, [bits(colors[at][0]), bits(colors[at][1]), bits(colors[at][2]), bits(1.0f32)]) for at in 0u64..3] }
+    ]
+}
+
+/// Who holds the seven provinces, as (state, owner, holder).
+fn made_provinces(held: [(i64, i64, i64)]) -> MadeTable {
+    MadeTable { table: .Provinces, fields: ["state", "owner", "controller"], rows: [row(at + 1, [.Number(held[at].0), .Number(held[at].1), .Number(held[at].2)]) for at in 0..held.len()] }
+}
+const PLAIN_LAND: [(i64, i64, i64); 7] = [(1, 1, 1), (2, 2, 2), (3, 2, 3), (4, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+
+/// All that the folds of this folder read.
+fn all_wanted(mode: MapMode) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    for column in [map.hour.column(.CountryLinks, "canonical_slot"), map.hour.column(.LocalPlayer, "country"), map.hour.column(.LocalPlayer, "observer_country"), map.hour.column(.FactionMembers, "faction")] { wanted.add(column) }
+    wanted.table(.WarRelations)
+    wanted.table(.Subjects)
+    Territory.wants(mut wanted)
+    Dominance.wants(mut wanted)
+    mode.wants(mut wanted)
+    Stripes.wants(mode, true, mut wanted)
+    NameLayer.Factions.wants(mut wanted)
+    NameLayer.Players.wants(mut wanted)
+    wanted
+}
+
+/// The viewer of a made hour.
+fn made_viewer(hour: map.hour.Hour) -> map.reads.Viewer fails { map.hour.Withheld } {
+    let viewer = map.reads.Viewer.nothing()
+    viewer.read(hour, .Recorded, false)?
+    viewer
+}

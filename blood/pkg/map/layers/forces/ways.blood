@@ -1,0 +1,130 @@
+/// How divisions go at an hour, out of its columns, and what of the still map every unit's way runs over.
+namespace map.layers.forces
+
+/// A table with the rows that were read, or none where nobody has read any. It fails for a table that the layer did not name.
+fn rows_of(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } { if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None } }
+
+/// The same where a part of the rows says nothing.
+fn whole_of(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } { if hour.seen(table)? == .Complete { .Some(hour.whole(table)?) } else { .None } }
+
+fn key_of(id: u64) -> record.file.Key { record.file.Key { high: 0, low: id } }
+
+/// What the ways of units run over. None when the files do not tell how units find their way: then they stand at their province.
+fn route_world(basis: map.world.Basis) -> Option<map.reads.routes.RouteWorld> from { basis } {
+    let movement = try basis.movement()
+    if movement is .Ok(own) { .Some(map.reads.routes.RouteWorld { ways: own.map, heights: basis.heights(), width: basis.size().x() }) } else { .None }
+}
+
+/// Whether units stand on land there: by the ways of units, and by the kind of the province where those say nothing.
+fn is_land(basis: map.world.Basis, world: Option<map.reads.routes.RouteWorld>, province: u32) -> bool {
+    if world is .Some(own) && own.ways.terrain(province) is .Some(ground) { return ground.flags & 1 != 0 }
+    basis.provinces.definitions.get_view(province) is .Some(known) && known.kind == .Land
+}
+
+/// Where a division stands, and the countries that it belongs to.
+const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+const DIVISION_OWNER: map.hour.NumberColumn = map.hour.number(.Divisions, "logical_owner")
+const DIVISION_ROSTER: map.hour.NumberColumn = map.hour.number(.Divisions, "roster_owner")
+
+/// The columns of a division's way, as DivisionMovement has them.
+priv const ROLE: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_role")
+priv const COMBATS: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_count")
+priv const COMBAT_PROVINCE: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_province")
+priv const TARGET: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "target")
+priv const SHIPPED: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "naval_transfer")
+priv const RETREATS: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "retreat")
+priv const TOTAL: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "path_total")
+priv const PATH: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "path")
+priv const OTHER_TOTAL: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "alternate_total")
+priv const OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "alternate_path")
+
+/// Adds the columns that `DivisionWays.of` looks up.
+fn want_ways(mut wanted: map.hour.Wanted) {
+    for column in [ROLE, COMBATS, COMBAT_PROVINCE, TARGET, SHIPPED, RETREATS, TOTAL, OTHER_TOTAL] { wanted.number(column) }
+    for column in [PATH, OTHER_PATH] { wanted.bytes(column) }
+}
+
+/// The ways of all divisions, to be asked for one row at a time.
+@derive(Copy)
+struct DivisionWays {
+    table: view map.hour.TableAt
+    role: map.hour.Numbers
+    combats: map.hour.Numbers
+    combat_province: map.hour.Numbers
+    target: map.hour.Numbers
+    shipped: map.hour.Numbers
+    retreats: map.hour.Numbers
+    total: map.hour.Numbers
+    path: map.hour.Bytes
+    other_total: map.hour.Numbers
+    other_path: map.hour.Bytes
+}
+fn DivisionWays.of(table: map.hour.TableAt) -> DivisionWays from { table } fails { map.hour.Withheld } {
+    DivisionWays {
+        table, role: table.numbers(ROLE)?, combats: table.numbers(COMBATS)?, combat_province: table.numbers(COMBAT_PROVINCE)?, target: table.numbers(TARGET)?, shipped: table.numbers(SHIPPED)?
+        retreats: table.numbers(RETREATS)?, total: table.numbers(TOTAL)?, path: table.bytes(PATH)?, other_total: table.numbers(OTHER_TOTAL)?, other_path: table.bytes(OTHER_PATH)?
+    }
+}
+
+/// The way of one division. Its provinces are two stretches of a list that belongs to whoever read it, so that many ways lie in one list.
+@derive(Copy, Eq)
+struct DivisionWay {
+    role: u8
+    combats: u32
+    combat_province: u32
+    target: u32
+    is_shipped: bool
+    retreats: bool
+    total: u32
+    path: map.units.Span
+    other_total: u32
+    other_path: map.units.Span
+}
+
+/// Appends the provinces of a cell and answers where they lie. A cell without a value has none.
+fn put_steps(cells: map.hour.Bytes, row: u64, mut bytes: Vec<u8>, mut steps: Vec<u32>) -> map.units.Span {
+    let first = steps.len()
+    if cells.value(row, mut bytes) is .Some(own) { for at in 0..own.len() / 4 { steps.push(std.bytes.load_u32_le(own, 4 * at)) } }
+    map.units.Span { first: first.to_u32(), count: (steps.len() - first).to_u32() }
+}
+
+/// Reads the way in a row of DivisionMovement and appends its provinces to `steps`. `bytes` is only room.
+fn DivisionWays.read(ways: DivisionWays, row: u64, mut bytes: Vec<u8>, mut steps: Vec<u32>) -> DivisionWay {
+    let path = put_steps(ways.path, row, mut bytes, mut steps)
+    let other_path = put_steps(ways.other_path, row, mut bytes, mut steps)
+    DivisionWay {
+        role: (ways.role.value(row) ?? 0).to_u8(), combats: (ways.combats.value(row) ?? 0).to_u32(), combat_province: (ways.combat_province.value(row) ?? 0).to_u32(), target: (ways.target.value(row) ?? 0).to_u32()
+        is_shipped: (ways.shipped.value(row) ?? 0) != 0, retreats: (ways.retreats.value(row) ?? 0) != 0, total: (ways.total.value(row) ?? 0).to_u32(), path, other_total: (ways.other_total.value(row) ?? 0).to_u32(), other_path
+    }
+}
+
+/// Whether the way that is shown has a province in it. That spares the rest of the row for all who stand still.
+fn DivisionWays.goes(ways: DivisionWays, row: u64, mut bytes: Vec<u8>) -> bool {
+    let cells = if (ways.other_total.value(row) ?? 0) != 0 { ways.other_path } else { ways.path }
+    if cells.value(row, mut bytes) is .Some(own) { own.len() >= 4 } else { false }
+}
+
+/// As the rules of units want it. `steps` is the list that the way was read into.
+fn DivisionWay.route(way: DivisionWay, steps: [u32]) -> map.reads.routes.UnitRoute from { steps } {
+    map.reads.routes.UnitRoute {
+        class: .Division, combat_role: way.role, combat_count: way.combats, combat_province: way.combat_province, target: way.target, naval_transfer: way.is_shipped
+        path_total: way.total, path: stretch(steps, way.path), alternate_total: way.other_total, alternate_path: stretch(steps, way.other_path)
+    }
+}
+/// The same division as one that stays. A way that the files could not place is not gone, neither at the hour nor while the time runs on
+/// (Rust: `DivisionRoute::route` hands on `placement.display`, which is empty then).
+fn DivisionWay.staying(way: DivisionWay) -> DivisionWay {
+    let nowhere = map.units.Span { first: 0, count: 0 }
+    DivisionWay { total: 0, path: nowhere, other_total: 0, other_path: nowhere, ..way }
+}
+fn stretch(steps: [u32], span: map.units.Span) -> [u32] from { steps } { steps[span.first.to_u64()..span.first.to_u64() + span.count.to_u64()] }
+
+/// The next two provinces of the way that is shown, 0 for a second one that there is not. None for a division that stays.
+fn next_two(route: map.reads.routes.UnitRoute) -> Option<[u32; 2]> {
+    let path = route.shown_path()
+    if path.is_empty() { return .None }
+    .Some([path[0], if path.len() > 1 { path[1] } else { 0 }])
+}
+
+/// Whether its tracks turn on the spot: provinces are left and nobody knows where to.
+fn DivisionWay.looks_move(way: DivisionWay) -> bool { way.total > 0 && way.target == 0 }

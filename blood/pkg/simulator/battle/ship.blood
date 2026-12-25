@@ -1,7 +1,7 @@
 /// A ship as she enters the battle.
 namespace simulator.battle
 
-@derive(Copy, Eq, Hash, std.arena.Ordinal)
+@derive(Copy, Eq, Hash, std.arena.Ordinal, content.kept.Keep)
 pub enum Role { Screen, Capital, Carrier, Support, Submarine, Convoy }
 
 /// How much a task force dares, in the order in which the settings list it.

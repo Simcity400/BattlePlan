@@ -106,8 +106,12 @@ priv fn finalize_locked(session: str, output: str, configured: recorder.session.
     pace.close()
     exit.close()
     for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
-    if has_exited { recorder.session.add_findings(finalized.recordings, record.write.Stop.new()) }
     complete(places, finalized, terminal, process)?
+    // Not while somebody plays.
+    if has_exited {
+        let stop = record.write.Stop.new()
+        for path in finalized.recordings { if recorder.session.unfound(path, recorder.session.add_findings(path, stop)) is .Some(line) { std.sys.Stdio.eprintln(line) } }
+    }
     if !terminal.issues.is_empty() { fail failed("recording completion is partial: ${std.text.join(terminal.issues, "; ")}; spool retained at $session") }
 }
 /// Refuses while nobody has decided whether some of the hours are kept, because deciding is the recorder's.

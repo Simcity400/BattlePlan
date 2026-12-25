@@ -1,0 +1,115 @@
+diff --git a/crates/viewer-counters/src/counters.rs b/crates/viewer-counters/src/counters.rs
+index a932fe6e58..7a4017ba9d 100644
+--- a/crates/viewer-counters/src/counters.rs
++++ b/crates/viewer-counters/src/counters.rs
+@@ -997,6 +997,15 @@ impl HourTables {
+         self.0.base.lookups.counts()
+     }
+ 
++    /// What a counter's hover knows of when a division reaches the next province.
++    pub fn hover_timing(&self, division: u64) -> viewer_native_gui::counter_hovers::land::Timing {
++        let movement = self.0.base.movement.get(division);
++        viewer_native_gui::counter_hovers::land::Timing {
++            next: movement.and_then(|movement| movement.eta).map(|pair| pair.0),
++            kind: movement.filter(|movement| movement.kind_resolved).map(|movement| movement.stack_kind),
++        }
++    }
++
+     pub fn routes_by_key(&self) -> bool {
+         self.0.base.movement.by_key()
+     }
+diff --git a/crates/viewer-native-gui/src/counter_hovers/gui_authored.rs b/crates/viewer-native-gui/src/counter_hovers/gui_authored.rs
+index 42127a6e38..8ad2897704 100644
+--- a/crates/viewer-native-gui/src/counter_hovers/gui_authored.rs
++++ b/crates/viewer-native-gui/src/counter_hovers/gui_authored.rs
+@@ -20,6 +20,32 @@ pub struct Authored {
+ }
+ 
+ impl Authored {
++    /// As one word: the path, the title and the body, each key as `HASH:HEX OF ITS BYTES:BOUND`, and the refusal.
++    pub fn words(&self) -> String {
++        let key = |key: &Option<AuthoredKey>| {
++            key.as_ref().map_or_else(|| "-".to_owned(), |key| format!("{}:{}:{}", key.hash, key.bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>(), u8::from(key.bound)))
++        };
++        format!("{};{};{};{}", self.path, key(&self.title), key(&self.body), self.refusal.as_deref().unwrap_or("-"))
++    }
++
++    pub fn from_words(word: &str) -> Result<Option<Self>, String> {
++        if word == "-" {
++            return Ok(None);
++        }
++        let parts: Vec<&str> = word.splitn(4, ';').collect();
++        let &[path, title, body, refusal] = parts.as_slice() else { return Err(format!("`{word}` is no authored tooltip")) };
++        let key = |word: &str| -> Result<Option<AuthoredKey>, String> {
++            if word == "-" {
++                return Ok(None);
++            }
++            let parts: Vec<&str> = word.split(':').collect();
++            let &[hash, hex, bound] = parts.as_slice() else { return Err(format!("`{word}` is no key")) };
++            let bytes = (0..hex.len() / 2).map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).map_err(|error| error.to_string())).collect::<Result<_, _>>()?;
++            Ok(Some(AuthoredKey { hash: hash.parse().map_err(|_| "a hash is no number".to_owned())?, bytes, bound: bound == "1" }))
++        };
++        Ok(Some(Self { path: path.to_owned(), title: key(title)?, body: key(body)?, refusal: (refusal != "-").then(|| refusal.to_owned()) }))
++    }
++
+     pub fn read(element: &content_reader_gui::gui::native::Element, disabled: bool) -> Option<Self> {
+         use content_reader_script::localization_binding::FormattedLocalization;
+         use content_reader_gui::gui::native::tooltip_hash;
+diff --git a/crates/viewer-playback/src/document.rs b/crates/viewer-playback/src/document.rs
+index 6f7368e909..95802d0a11 100644
+--- a/crates/viewer-playback/src/document.rs
++++ b/crates/viewer-playback/src/document.rs
+@@ -772,6 +772,10 @@ impl DumpOverlay<'_> {
+         &self.prepared
+     }
+ 
++    pub fn tables(&self) -> &OverlayTables {
++        &self.tables
++    }
++
+     pub fn looks(&self) -> Option<&free_icons::Looks> {
+         self.looks.as_ref()
+     }
+diff --git a/crates/viewer/src/lib.rs b/crates/viewer/src/lib.rs
+index 578dda0271..7ef14c027f 100644
+--- a/crates/viewer/src/lib.rs
++++ b/crates/viewer/src/lib.rs
+@@ -12,6 +12,7 @@ use viewer_gpu::ui_scale::extent;
+ use viewer_gpu::ui_scale::valid;
+ use viewer_runtime::profile_writer::profile_flush;
+ mod app;
++mod cards;
+ use viewer_combat as combat;
+ mod compare;
+ mod controls;
+@@ -339,6 +340,7 @@ struct Options {
+     no_trees: bool,
+     layers: Omissions,
+     counters_json: Option<PathBuf>,
++    cards: Option<[PathBuf; 2]>,
+     province_hover: Option<u32>,
+     raid_details: Option<u32>,
+     find: Option<String>,
+@@ -472,6 +474,11 @@ impl Options {
+                     options.counters_json =
+                         Some(PathBuf::from(args.next().ok_or_else(|| invalid(USAGE))?))
+                 }
++                Some("--cards") => {
++                    let asks = PathBuf::from(args.next().ok_or_else(|| invalid(USAGE))?);
++                    let out = PathBuf::from(args.next().ok_or_else(|| invalid(USAGE))?);
++                    options.cards = Some([asks, out]);
++                }
+                 Some("--intel-hover") => {
+                     let value = args.next().ok_or_else(|| invalid(USAGE))?;
+                     let value = value.to_string_lossy();
+@@ -1193,6 +1200,10 @@ fn run(open: OpenCampaign) -> Result<(), Box<dyn std::error::Error>> {
+             )));
+         }
+         document.demilitarized_override = options.demilitarized.clone();
++        if let Some(paths) = &options.cards {
++            cards::write(&options, &document, paths)?;
++            return Ok(());
++        }
+         for line in document.hour()?.limitations(&options.perspective)?.lines() {
+             eprintln!("Warning: {line}");
+         }

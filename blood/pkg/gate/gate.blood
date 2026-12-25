@@ -1,0 +1,521 @@
+/// The speed gate inside the app. `perf/pace.py` or a script says what is to be measured, the gate makes of it one thing after the other that the app has to do, and holds the clock.
+///
+/// It never touches the app: the task that draws asks what comes next (`Gate.next`), does it, and tells what is seen then (`Stands`). So the app's loop stays the only one. Between two turns the
+/// still map can grow and the desk can be served as always, also while a map that is being measured is still loading, and all of this can be tried with an app that is made up.
+///
+///     // app.turn, in place of waiting for news, as long as `own.gate.is_busy()`. `stands` outlives a round of the still map.
+///     let (found, said) = ([], .None)
+///     match own.gate.next(stands) {
+///         .Turn(take) => {
+///             let turn = own.take_in(inbox, map)
+///             .. take's events and input behind the turn's own, cut behind each button as `App.serve` does it ..
+///             own.turn(move turn, map)
+///         }
+///         .Await { seconds } => { let _ = inbox.wait(.Some(seconds)) }
+///         .Rest { seconds } => .. `own.after(inbox, map)`, then sleep for what is left of it ..
+///         .Present => .. wait until the card has finished all that was sent ..
+///         .Forget(what) => ..
+///         .Place(place) => .. as for `Act.PlaceMap` ..
+///         .Find(what) => found = ..
+///         .Tell { picture } => said = ..
+///         .Common(turn) => gate.card.answer(mut own.card, turn)
+///         .Done => {}
+///     }
+///     stands = own.stands()
+///     stands.found = found, stands.said = said
+///
+/// The first `Turn` of a step gets what the script's steps before it have left: their events and input come before those of its `Take`.
+///
+/// **Whose clock.** `pace.start` is the last thing in `next` before a round's first turn is handed out, and `pace.stop` the first one when what is seen is what the round waits for. All else of
+/// `next` lies outside, but for one look at `stands` behind each turn of a round that takes several (20 ns). The app itself says `wait`, `mark`, `timer`, `aside` and `hand` where it does these
+/// things, whether anybody measures or not, and `sent`, `card` and `card_awaited` when it is asked to `Tell`. Nobody else says `start`, `stop`, `answer` or `behind`.
+///
+/// **Two ways.** The new one is `pace`'s (`Gate.paced`): chains, eight and four cores, the card by its own clock. The old one is that of the Rust app's `measure.rs` (`Gate.scripted`): the time that
+/// passes until the card has finished, with its waits of a millisecond between two turns and its sixty frames a second. `tools/check-desktop-perf.py` runs unchanged over both apps by it.
+namespace gate
+
+/// All that the gate takes from outside.
+pub bundle Timing = { pace.Harness, sys.process.Native, sys.process.Stamps, std.sys.Clock, Machine }
+/// What Windows says of the whole computer and of the age of this program. Elsewhere both say that they don't know, as in the Rust app.
+pub shareable extern service Machine {
+    /// Nanoseconds of all processors together: what they worked, and all there were. 0 when they aren't known.
+    priv fn times(mut out: [u64]) -> i32 = "gate_machine_ns"
+    priv fn age() -> u64 = "gate_process_age_ns"
+}
+
+/// Why something can't be measured. For a script it ends the step, in the Rust app's words: "A measurement step needs an open recording; load one first."
+@derive(Eq)
+pub struct NotMeasured { pub why: str }
+
+/// `battleplan dev pace`, as `perf/gate.py` starts it: an app without a window that answers turns on standard input until the line `end`. The data folder is new and empty but for the saved pages.
+///
+///     battleplan dev pace --recording FILE --data DIR --game DIR --user DIR --size 1920x1080 [--without-card] [--pictures DIR]
+///
+/// `recording`: the gate opens it itself, for that is timed too; so the app starts without one. `words`: what is left for `app.start.Asked.read`. `is_without_card`: `wgpu.CardAsk.is_unsent`, for a
+/// machine that has none. `pictures`: a picture of every round is written there.
+@derive(Eq)
+pub struct PaceAsk { pub words: Vec<str>, pub recording: str, pub is_without_card: bool = false, pub pictures: Option<str> = .None }
+/// Nothing for any other command line. `words`: all that stand behind the program's name. Refused when there is no `--recording` or no `--data`: nothing is timed over the user's own folder.
+///
+///     if gate.PaceAsk.read(words)? is .Some(ask) { return .. a start without a window, `Gate.paced` in place of the desk .. }
+pub fn PaceAsk.read(words: [str]) -> Option<PaceAsk> fails { NotMeasured } {
+    if words.len() < 2 || words[0] != "dev" || words[1] != "pace" { return .None }
+    let ask = PaceAsk { words: [], recording: "" }
+    let has_data = false
+    let at: u64 = 2
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        if word == "--without-card" {
+            ask.is_without_card = true
+            continue
+        }
+        if word != "--recording" && word != "--pictures" {
+            has_data = has_data || word == "--data"
+            ask.words.push(word)
+            continue
+        }
+        if at == words.len() { fail NotMeasured { why: "$word needs a value" } }
+        if word == "--recording" { ask.recording = words[at].clone() } else { ask.pictures = .Some(words[at].clone()) }
+        at += 1
+    }
+    if ask.recording.is_empty() { fail NotMeasured { why: "dev pace needs --recording" } }
+    if !has_data { fail NotMeasured { why: "dev pace needs a --data folder of its own" } }
+    .Some(ask)
+}
+
+/// What is measured on. `pages`: the first three of the saved pages, in their order: the one that the app starts on, page A and page B of `perf/desktop-pages.json`.
+@derive(Eq)
+pub struct Subject { pub recording: settings.paths.Path, pub pages: Vec<settings.pages.PageId>, pub pictures: Option<str> = .None }
+
+/// What only the app knows and the report says: the card in the words of Rust's wgpu ("NVIDIA GeForce RTX 5090", "DiscreteGpu", "Vulkan"), and the clock's time that `Stamps.Live` counts from.
+@derive(Eq)
+pub struct Host { pub card: str = "", pub kind: str = "", pub backend: str = "", pub started: u64 = 0 }
+
+/// One for a program, kept beside the app from its start. Memory only, and little: numbers of rounds, readings of a step that isn't told yet.
+pub struct Gate {
+    priv is_paced: bool
+    priv is_under_way: bool
+    priv host: Host
+    /// What is done one after the other, and how far the one at `at` is.
+    priv scenes: Vec<Scene>
+    priv at: u64
+    priv part: Part
+    priv watch: Watch
+    priv known: Known
+    priv script: Script
+    priv rows: Rows
+}
+/// Without a word to `pace.py`.
+fn Gate.new(is_paced: bool, subject: Subject) -> Gate {
+    Gate { is_paced, is_under_way: is_paced, host: Host {}, scenes: [], at: 0, part: .Common, watch: Watch {}, known: Known {}, script: Script.new(), rows: Rows.new(subject) }
+}
+/// Answers the turns of `perf/pace.py` and says hello to it. Once, before the first turn of the app and by the task that draws, whose clock it is from then on.
+///
+/// When the recording or the map can't be opened it is over, and `take_answer` says why.
+pub fn Gate.paced(subject: Subject) -> Gate needs { Timing } {
+    pace.open()
+    Gate.new(true, subject)
+}
+/// Waits for steps of a script (`begin`). Every other start has this one too; it does nothing then.
+pub fn Gate.scripted() -> Gate { Gate.new(false, Subject { recording: settings.paths.Path.of(""), pages: [] }) }
+/// Whether a card on the map comes and goes at once: the game waits a twentieth of a second before it shows one and a whole second before its longer part (`TOOLTIP_SHOW_DELAY`,
+/// `TOOLTIP_DELAYED_DELAY`), which are no work of either app. Asked where the app hands its tooltips the game's delays: none of them while this is so, or no round would ever show a card. The Rust
+/// app's `dev pace` does the same (`cards_without_delays`).
+pub fn Gate.skips_delays(gate: Gate) -> bool { gate.is_paced }
+/// Told once the card is open, and again when another one takes its place.
+pub fn Gate.know(mut gate: Gate, host: Host) { gate.host = host.clone() }
+
+/// Whether the next thing that the app does is the gate's business. Asked once a turn: 1 ns, no memory.
+pub fn Gate.is_busy(gate: Gate) -> bool { gate.is_under_way }
+
+/// A step of a script (`app.agent.Act.Measure`): `measure`, `lap`, `until-pictured`, `seeks`, `drag`, `play`, `interactions`, `map-interactions`, `storm`, `export-scrub`, `surfaced`,
+/// `startup-report`, and at the end `report`. `given`: the fields of the step as JSON. `measure`, `lap` and `report` are done when this comes back. Any other isn't: from then on `is_busy`, until
+/// `take_answer` has something.
+///
+///     own.gate.begin("seeks", given)?
+///
+/// The first one takes a millisecond, for it finds out how long a cycle of the processor is.
+pub fn Gate.begin(mut gate: Gate, step: str, given: std.json.Value) needs { Timing } fails { NotMeasured } {
+    if gate.is_under_way { fail NotMeasured { why: "Something else is still being measured." } }
+    let next = Step.read(step, given)?
+    if gate.script.meter.is_none() { gate.script.meter = .Some(sys.process.Anchor.now().meter()) }
+    gate.script.answer = []
+    if gate.script.at_once(next, gate.host) { return }
+    gate.script.begin(move next)
+    gate.scenes = []
+    gate.at = 0
+    gate.is_under_way = true
+}
+/// What came of the step, once: nothing while it runs. Steps answer `null`, for their readings go into the report; `report` answers with all of them, in the form that `check-desktop-perf.py`,
+/// `frame_cost.py`, `startup_bench.py` and the acceptance tests read, or with `null` when nothing was measured. A step fails when the recording or the map can't be opened, or a storm has nothing to
+/// change. One that ran out of time says so in the report.
+///
+/// Asked while a step runs, behind each of its turns: 1 ns until it is there.
+pub fn Gate.take_answer(mut gate: Gate) -> Option<Result<std.json.Value, NotMeasured>> { if gate.is_under_way { .None } else { gate.script.answer.try_pop() } }
+
+/// How far a scene is: what comes next.
+@derive(Copy, Eq)
+priv enum Part {
+    // Before its clock runs, each if there is one.
+    Common, Place, Forget, Find, Turn
+    /// A turn has been done; then it has been waited for the card; then it is decided whether this was all.
+    Look, Decide
+    /// A pause between two turns, and the next turn.
+    Pause, Again
+    /// It is over, once the card has finished.
+    Last
+    /// The round was told of.
+    Answer
+}
+@derive(Copy, Eq)
+priv enum Over { Not, Seen, Missed }
+
+/// The clock of the scene that is done now.
+@derive(Copy)
+struct Watch {
+    from_: u64 = 0
+    /// When the next turn may begin, and whether the last scene went by the beat.
+    beat: u64 = 0
+    is_beating: bool = false
+    /// Something may have been sent that nobody has waited for: before each round that is timed the card has to be done, also right behind another one.
+    is_unfinished: bool = true
+    quiet: u32 = 0
+    turns: u32 = 0
+    drawn_before: u64 = 0
+    /// Of the thread that draws: all of it in this scene, and what it had at the beginning of the turn.
+    cpu: u64 = 0
+    cpu_before: u64 = 0
+    first_ms: Option<f64> = .None
+    one_ms: Option<f64> = .None
+    /// When the scene before this one was over. Only the old way keeps it.
+    ended: u64 = 0
+}
+/// How long the turn may not begin yet.
+priv fn Watch.rest(watch: Watch, now: u64) -> u64 { watch.beat.saturating_sub(now) }
+/// A turn begins now.
+priv fn Watch.turn_begins(mut watch: Watch, pause: Pause, now: u64) {
+    let from_ = if pause is .Beat && watch.is_beating { watch.beat } else { now }
+    watch.beat = std.num.max(from_ + FRAME_NS, now)
+    watch.is_beating = pause is .Beat
+}
+
+/// A round of the gate waits so long for what it is to show, and then counts as one without an answer. The Rust app opens the gate's recording for the first time in 85 seconds, and on a full computer in 400 to 900.
+priv const PATIENCE: f64 = 1800.0
+
+/// What the app is to do now. `stands`: what was seen after the last thing it did, `Stands {}` before the first.
+///
+/// 0.1 us and no memory while a round is timed. Between two rounds it makes the events of the next one, and with `perf/pace.py` it blocks there for as long as the other program works: seconds.
+/// So it is never asked while a window waits for a picture.
+pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
+    loop {
+        if gate.at == gate.scenes.len() {
+            gate.scenes.clear()
+            gate.at = 0
+            gate.part = .Common
+            let goes_on = if gate.is_paced { gate.next_round(stands) } else { gate.next_stage(stands) }
+            if goes_on { continue }
+            gate.is_under_way = false
+            return .Done
+        }
+        match gate.part {
+            .Look => {
+                gate.watch.turns += 1
+                gate.watch.quiet = if stands.is_quiet() { gate.watch.quiet + 1 } else { 0 }
+                gate.part = .Decide
+                if !gate.is_paced {
+                    if gate.script.meter is .Some(meter) { gate.watch.cpu += meter.thread_ns().saturating_sub(gate.watch.cpu_before) }
+                    gate.script.peak.look(stands.card_bytes)
+                    if gate.scenes[gate.at].presents is .Each { return .Present }
+                }
+            }
+            .Decide => {
+                let over = gate.over(stands)
+                if gate.is_timed() && !(over is .Not) {
+                    pace.stop()
+                    gate.rows.is_seen = over is .Seen
+                    gate.rows.off = stands.off()
+                    if stands.refused is .Some(why) { gate.rows.refused = .Some(why.clone()) }
+                    gate.part = .Answer
+                    return .Tell { picture: gate.rows.picture() }
+                }
+                if !gate.is_paced {
+                    if gate.watch.turns == 1 { gate.watch.one_ms = .Some(gate.passed_ms()) }
+                    gate.note_first(stands)
+                }
+                match over {
+                    .Not => gate.part = .Pause
+                    .Seen if !gate.is_paced && gate.scenes[gate.at].presents is .Last => {
+                        gate.part = .Last
+                        return .Present
+                    }
+                    _ => gate.leave(stands, over is .Seen)
+                }
+            }
+            .Pause => {
+                gate.part = .Again
+                // Whoever is timed by `pace` waits for news and tells it of that wait. The old way sleeps.
+                if gate.is_paced {
+                    // Where nothing is worked on there is no news, only the turns that show it.
+                    let counts_turns = gate.scenes[gate.at].until is .Quiet(_) || gate.scenes[gate.at].until is .Opened
+                    if counts_turns && gate.watch.quiet > 0 { continue }
+                    return .Await { seconds: A_FRAME }
+                }
+                let left = gate.watch.rest(std.sys.Clock.now())
+                match gate.scenes[gate.at].pause {
+                    .Short => return .Rest { seconds: SHORT_NS.to_f64() / 1e9 }
+                    .Woken => if left > 0 { return .Await { seconds: left.to_f64() / 1e9 } }
+                    .Beat => if left > 0 { return .Rest { seconds: left.to_f64() / 1e9 } }
+                }
+            }
+            .Again => {
+                gate.part = .Look
+                gate.turn_begins()
+                return .Turn(Take { seconds: if gate.holds_time(stands) { 0.0 } else { A_FRAME } })
+            }
+            .Common => {
+                gate.part = .Place
+                if !gate.scenes[gate.at].only_if.holds(stands) {
+                    gate.pass()
+                    continue
+                }
+                if gate.scenes[gate.at].common is .Some(turn) { return .Common(turn) }
+            }
+            .Place => {
+                gate.part = .Forget
+                if gate.scenes[gate.at].place is .Some(place) { return .Place(place) }
+            }
+            .Forget => {
+                gate.part = .Find
+                if gate.scenes[gate.at].forget is .Some(what) { return .Forget(what) }
+            }
+            .Find => {
+                gate.part = .Turn
+                if gate.scenes[gate.at].find is .Some(what) { return .Find(what) }
+            }
+            .Turn => {
+                if !gate.scenes[gate.at].has_turn {
+                    if !gate.is_paced && gate.scenes[gate.at].presents is .Last {
+                        gate.scene_begins()
+                        gate.part = .Last
+                        return .Present
+                    }
+                    gate.pass()
+                    continue
+                }
+                if gate.is_timed() && gate.watch.is_unfinished {
+                    gate.watch.is_unfinished = false
+                    return .Present
+                }
+                if !gate.is_paced && gate.scenes[gate.at].pause is .Beat && gate.watch.is_beating {
+                    let left = gate.watch.rest(std.sys.Clock.now())
+                    if left > 0 { return .Rest { seconds: left.to_f64() / 1e9 } }
+                }
+                let take = std.mem.replace(mut gate.scenes[gate.at].take, Take {})
+                if gate.scenes[gate.at].clicks_found && !stands.found.is_empty() { take.input = clicked(middle(stands.found[0].rect)) }
+                gate.scene_begins()
+                gate.watch.drawn_before = stands.drawn
+                gate.part = .Look
+                gate.turn_begins()
+                if gate.is_timed() { pace.start() }
+                return .Turn(move take)
+            }
+            .Last => gate.leave(stands, true)
+            .Answer => {
+                if gate.rows.is_seen && stands.said is .Some(digest) { pace.answer(digest) }
+                pace.behind(gate.rows.off)
+                gate.watch.is_unfinished = true
+                gate.pass()
+                return .Rest { seconds: 0.0 }
+            }
+        }
+    }
+}
+/// Whether `pace` times the scene that is done now.
+priv fn Gate.is_timed(gate: Gate) -> bool { gate.is_paced && gate.rows.timed == .Some(gate.at) }
+/// Where a round may take as long as it likes, a frame stays that frame and time that plays stands still until the picture is whole: else it would be that of a later hour or of a camera that glided
+/// on, and not the one that the Rust app answers with.
+priv fn Gate.holds_time(gate: Gate, stands: Stands) -> bool { gate.is_timed() && gate.rows.is_settled && (gate.rows.is_frame || (stands.sample is .Some(sample) && sample.playing)) }
+priv fn Gate.pass(mut gate: Gate) {
+    gate.at += 1
+    gate.part = .Common
+}
+priv fn Gate.scene_begins(mut gate: Gate) needs { std.sys.Clock } {
+    gate.watch.from_ = if gate.scenes[gate.at].is_since_mark { gate.script.mark.at } else if gate.scenes[gate.at].is_since_last && !gate.is_paced { gate.watch.ended } else { std.sys.Clock.now() }
+    gate.watch.turns = 0
+    gate.watch.quiet = 0
+    gate.watch.cpu = 0
+    gate.watch.first_ms = .None
+    gate.watch.one_ms = .None
+}
+priv fn Gate.turn_begins(mut gate: Gate) needs { std.sys.Clock, sys.process.Native } {
+    if gate.is_paced { return }
+    gate.watch.turn_begins(gate.scenes[gate.at].pause, std.sys.Clock.now())
+    if gate.script.meter is .Some(meter) { gate.watch.cpu_before = meter.thread_ns() }
+}
+priv fn Gate.passed_ms(gate: Gate) -> f64 needs { std.sys.Clock } { ms_of(std.sys.Clock.now().saturating_sub(gate.watch.from_)) }
+priv fn Gate.over(gate: Gate, stands: Stands) -> Over needs { std.sys.Clock } {
+    if gate.scenes[gate.at].until.holds(stands, gate.watch.quiet) { return .Seen }
+    if gate.scenes[gate.at].until is .Passed(seconds) && gate.passed_ms() >= seconds * 1000.0 { return .Seen }
+    if stands.refused.is_some() || gate.scenes[gate.at].until.is_hopeless(gate.watch.quiet) { return .Missed }
+    let limit = if gate.is_paced { PATIENCE } else { gate.scenes[gate.at].limit }
+    if gate.passed_ms() > limit * 1000.0 { .Missed } else { .Not }
+}
+/// Something of the recording is seen for the first time in this scene. The stamps are those that `startup_bench.py` looks for.
+priv fn Gate.note_first(mut gate: Gate, stands: Stands) needs { Timing } {
+    if stands.sample.is_none() || stands.visible == 0 { return }
+    if gate.watch.first_ms.is_none() { gate.watch.first_ms = .Some(gate.passed_ms()) }
+    if stands.pending < stands.visible { stamp("first widget at the hour") }
+    if stands.pending == 0 { stamp("every visible widget at the hour") }
+}
+fn stamp(name: str) needs { Timing } { sys.process.Stamps.keep(name, "frame", sys.process.Began.now(), true) }
+/// The scene is over, and nobody is timed by `pace`.
+priv fn Gate.leave(mut gate: Gate, stands: Stands, is_seen: bool) needs { Timing } {
+    let ends = !is_seen && (gate.scenes[gate.at].ends_on_miss || stands.refused.is_some())
+    gate.watch.is_unfinished = true
+    if gate.is_paced {
+        if stands.refused is .Some(why) { gate.rows.refused = .Some(why.clone()) }
+    } else if gate.scenes[gate.at].slot != .Nothing {
+        let (asked, shown): (Option<i32>, Option<i32>) = if stands.exported is .Some(own) { (.Some(own.asked), own.shown) } else { (.None, .None) }
+        gate.script.readings.push(Reading {
+            slot: gate.scenes[gate.at].slot, group: gate.scenes[gate.at].group, ms: if is_seen { .Some(gate.passed_ms()) } else { .None }, turns: gate.watch.turns, drawn: stands.drawn.saturating_sub(gate.watch.drawn_before).to_u32()
+            cpu_ms: ms_of(gate.watch.cpu), first_ms: gate.watch.first_ms, one_ms: gate.watch.one_ms, hour: if stands.sample is .Some(sample) { .Some(sample.hour()) } else { .None }, visible: stands.visible, pending: stands.pending, asked, shown
+            is_playing: stands.sample is .Some(sample) && sample.playing
+        })
+    }
+    if !gate.is_paced { gate.watch.ended = std.sys.Clock.now() }
+    gate.pass()
+    if ends { gate.at = gate.scenes.len() }
+}
+
+/// One thing for the app to do.
+pub enum Do {
+    /// One turn, with all that the other tasks have made by then. This alone is timed, and what waits between two of them.
+    Turn(Take)
+    /// `Inbox.wait`: until something has come that a turn takes in, at most so long. Within a round: the picture is not whole yet.
+    Await { seconds: f64 }
+    /// Nobody asks for anything for so long, as between two frames of a drag: the app does what it does then (`App.after`) and sleeps for the rest of it. Never within a round.
+    Rest { seconds: f64 }
+    /// Waits for the card, `pace.wait` before it and `pace.mark` after it. The old way does so within its clock, the new one before every round: what was sent until then is no part of the round and is
+    /// not told of by `Tell`.
+    Present
+    /// Outside the clock.
+    Forget(Forget)
+    /// Outside the clock, no turn: the map's camera goes there at once.
+    Place(settings.map.Place)
+    /// Outside the clock, no turn: where something lies that the pointer goes to.
+    Find(Find)
+    /// Behind the clock: waits for the card, tells `pace.sent` how often this round sent something and `pace.card` or `pace.card_awaited` how long each took by the card's own clock, and puts into
+    /// `Stands.said` what the picture says. `picture`: it is written there as PNG too.
+    Tell { picture: Option<str> }
+    /// The rounds that every program answers, on the app's card: `gate.card.answer` does all of it, clock and answers too.
+    Common(pace.Turn)
+    /// The step is over (`take_answer`), or `perf/pace.py` is: the app closes then, with exit code 0, or 1 if `take_answer` has a reason.
+    Done
+}
+/// What one turn is given. `seconds`: a sixtieth of one, by which every glide goes, or 0; never the time that has passed.
+///
+///     Take { seconds: 1.0 / 60.0, events: [.Playback(.ScrubMove(48_113.0))] }
+pub struct Take { pub seconds: f64 = 0.0, pub events: Vec<settings.app.AppEvent> = [], pub input: Vec<window.input.Event> = [] }
+
+/// What is dropped, so that a round finds the app as it was. `Caches`: all that was worked out of the recording since it was opened, columns held in memory included, as Rust's
+/// `Shell::release_all_caches`. `Map`: the still map and every live map as well, as in a program that has shown none; with `is_kept` the files stay that the data folder keeps of the game's
+/// content. `Recording`: the campaign is closed too and the page is the first one; the data folder holds nothing but the pages, or with `is_kept` all that it held before. That is for the Rust
+/// app, which keeps an index of the recording there. Ours keeps nothing of one, only of the game's content.
+///
+/// 1 ms, 50 ms and 0.2 s, roughly: never in a frame.
+@derive(Copy, Eq)
+pub enum Forget { Caches, Map { is_kept: bool }, Recording { is_kept: bool } }
+
+/// What is looked for. `Widgets`: all that are seen of the page, in its order. `Marks`: rows, cells, list entries, points and lines of a widget, in the order of reading. `WayBack`: the button that
+/// leads out of a widget's step. `Room`: the page's or the map's part of the window. `PreviewDate`: the slider of the export dialog.
+@derive(Copy, Eq)
+pub enum Find { Widgets, Marks(settings.pages.PlacementId), WayBack(settings.pages.PlacementId), Room, PreviewDate }
+/// `rect`: left, top, right, bottom, in points of the window: the whole box, also where a part of it isn't seen. The gate cuts it to the `Room` itself, and the middle of a mark is that of the whole.
+@derive(Copy, Eq)
+pub struct Found { pub placement: Option<settings.pages.PlacementId> = .None, pub kind: FoundKind, pub rect: [f32; 4] }
+/// `Chart`: a widget that has lines or points, which zooms. `Map`: one that shows the map.
+@derive(Copy, Eq)
+pub enum FoundKind { Widget, Chart, Map, Mark, Button, Room }
+
+/// What is seen right after a turn. The app makes it while the clock runs, so it may cost 1 us: some comparisons a widget, no texts but the page's name. `found`, `said` and `refused` are there
+/// only when they were asked for or went wrong.
+pub struct Stands {
+    /// How many pictures the app has made since it started. A turn in which nothing changed makes none.
+    pub drawn: u64 = 0
+    pub location: settings.app.Location = .Map
+    pub page: Option<settings.pages.PageId> = .None
+    /// The playhead of what is SHOWN, not of what was asked for: nothing until the page or the map is that of the open recording (`measure::playhead`).
+    pub sample: Option<game.time.Sample> = .None
+    pub extent: Option<game.time.Extent> = .None
+    /// The widgets that can be seen, or 1 for the map; how many of them don't show the hour yet, or as `app.agent.Standing` calls it are `.Pending`; and how many hours the farthest is off.
+    pub visible: u32 = 0
+    pub pending: u32 = 0
+    pub behind: u32 = 0
+    /// The pointer or a click on the map has asked for a card or a window that isn't there whole yet. Also while nothing of it is seen, from the very turn of the pointer or the click on: only the app
+    /// knows whether something is still to come or never will, and a picture without it would pass for the exact one. False once it is certain that nothing comes.
+    pub is_awaited: bool = false
+    /// Of the visible ones, those that this build of the app doesn't have.
+    pub unbuilt: u32 = 0
+    /// No task works on anything that a turn will take in (`App.is_settled`).
+    pub is_settled: bool = false
+    /// Why the recording or the map can't be opened. It ends the step.
+    pub refused: Option<str> = .None
+    /// The widget whose card is shown under the pointer, if the card says more than the mark itself does, and whether a click there leads a step down.
+    pub card_of: Option<settings.pages.PlacementId> = .None
+    pub leads_down: bool = false
+    /// A window of the map is open and whole, the state's among them: a click on land opens that one.
+    pub has_map_window: bool = false
+    pub expanded: Option<settings.pages.PlacementId> = .None
+    /// The widget that shows a step below its subject: the step's own picture with its way back, not the old one that is held while the step is read.
+    pub drilled: Option<settings.pages.PlacementId> = .None
+    /// Where the map is drawn from, also while nobody has moved it yet: the rows put it back there.
+    pub camera: Option<settings.map.Place> = .None
+    /// While the export dialog is set up.
+    pub exported: Option<Exported> = .None
+    /// What the card holds for this program, by its library: for the old report.
+    pub card_bytes: u64 = 0
+    pub found: Vec<Found> = []
+    pub said: Option<u64> = .None
+}
+/// `range`: the hours that would be exported. `asked`: the one that the preview is to show (`Job.preview_hour`). `shown`: the one that it shows, once its picture is whole.
+@derive(Copy, Eq)
+pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Option<i32> = .None }
+
+/// What a picture says, as one number: `pace.answer`. Rust and Blood must give the same for the same input, so it is made of what a reader hears and where, and not of pixels, in which two
+/// letters may differ by a shade. The pictures themselves are compared once for each input (`python perf/gate.py --pictures`).
+///
+/// The nodes are those that `app ui` lists (`app.agent.seen.nodes`), every one of them in its order, so what the digest is made of has been held against the Rust app before. They have to be those of
+/// the picture that was just drawn: not of the turn before, and of the page that was asked for alone, also while the old one still fades. A widget on its way to another size stands where it comes to
+/// rest, and so does a window of the map that still slides in. The Rust app is a turn late there and mixes the pages, so its `dev pace` lets all of that end first, behind the clock. A picture that is written down (`Do.Tell`) is one in which it has ended.
+///
+///     let said = gate.Said.new(hour, camera)
+///     for node in app.agent.seen.nodes(parts) { said.add(node.role, node.name, node.value ?? "", node.rect) }
+///     for line in .. the lines of the map's card, where the map is the page .. { said.add_card(line) }
+///     stands.said = .Some(said.digest())
+@derive(Copy)
+pub struct Said { priv digest: u64 }
+/// What a widget's button says behind its name while anything is read for it (`widget.core.frame`): no part of what the picture says, and each app reads at its own times.
+priv const READING: str = ", reading"
+/// The date at the playhead glides after it, for as many turns as a round happened to take: it counts without its place.
+priv const PLAYHEAD: str = "Go To Date"
+/// `hour`: the one that the picture shows: of the export dialog's preview while that is there, else of the map on its page, else of the pages; 0 where nothing is shown. `camera`: where the map
+/// is the page, to a hundredth of its unit.
+pub fn Said.new(hour: i32, camera: Option<settings.map.Place>) -> Said {
+    let digest = pace.folded(0, hour.to_i64().to_u64())
+    if camera is .Some(place) { for part in [place.x, place.z, place.height] { digest = pace.folded(digest, (part.to_f64() * 100.0).round().to_i64().to_u64()) } }
+    Said { digest }
+}
+/// A node of what is on the screen, in the order of reading: the texts of a reader, the box in points, rounded to whole ones. 20 ns.
+pub fn Said.add(mut said: Said, role: str, name: str, value: str, rect: [f32; 4]) {
+    said.fold(role)
+    said.fold(name.strip_suffix(READING) ?? name)
+    said.fold(value)
+    let is_gliding = name == PLAYHEAD
+    for side in rect { said.digest = pace.folded(said.digest, if is_gliding { 0 } else { side.round().to_i64().to_u64() }) }
+}
+/// A line of the card under the pointer on the map, as `app hover` gives it: without the marks of its colours, trimmed, no line of dashes alone. Behind all nodes, for `app ui` does not list it: without
+/// it all places on the map would say the same.
+pub fn Said.add_card(mut said: Said, line: str) { said.add("card", line, "", [0.0f32, 0.0f32, 0.0f32, 0.0f32]) }
+priv fn Said.fold(mut said: Said, text: str) { said.digest = pace.folded(said.digest, pace.hash(std.bytes.of_str(text))) }
+pub fn Said.digest(said: Said) -> u64 { said.digest }

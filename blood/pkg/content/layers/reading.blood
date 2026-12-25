@@ -535,7 +535,8 @@ priv fn answering(layers: Layers, known: Vec<Set<Vec<u8>>>, path: Vec<u8>, lower
         at -= 1
         let layer: view Layer = layers.mount.layers[stack.at[at]]
         if hides(layers, layer, lower) { continue }
-        if known[at].contains(if layer.source is .Archive(_) { path } else { lower }) { return .Some(at) }
+        let asked: view Vec<u8> = if layer.source is .Archive(_) { path } else { lower }
+        if known[at].contains(asked) { return .Some(at) }
         if replaces(layer, lower) { return .None }
     }
     .None

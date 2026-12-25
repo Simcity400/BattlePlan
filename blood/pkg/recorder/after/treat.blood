@@ -71,7 +71,13 @@ pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
 ///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
 ///     match recorder.after.treat(path, rules, stop) { .Treated(_) => recordings_changed(), .Stopped => return, _ => () }
 pub fn treat(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } {
-    pass_over(path, rules, stop) catch { why => if why is .Stopped { .Stopped } else { .Failed("${why.text()}") } }
+    let done = try pass_over(path, rules, stop)
+    if done is .Err(refused) {
+        if refused is .Stopped { return .Stopped }
+        let why = refused.text()
+        return .Failed(move why)
+    }
+    (move done).ok() ?? .Stopped
 }
 
 priv fn pass_over(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } fails { record.write.NotWritten } {
@@ -132,7 +138,7 @@ priv fn replace_with_new(on: record.file.Recording, worked: WorkedOut, rules: Op
 }
 
 /// Whether the file that lies there now is the one that was read, and nothing was added to it or written anew in it.
-priv fn is_unchanged(container: record.file.Container, old: std.os.Fd, was: std.sys.Stat, held: std.os.Fd) -> bool needs { std.sys.Fs } {
+fn is_unchanged(container: record.file.Container, old: std.os.Fd, was: std.sys.Stat, held: std.os.Fd) -> bool needs { std.sys.Fs } {
     let size = try std.sys.Fs.size(held)
     let is_as_long = if size is .Ok(length) { length == was.len } else { false }
     is_as_long && sys.opened.are_same(old, held) && container.still_holds()

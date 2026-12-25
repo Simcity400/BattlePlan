@@ -43,7 +43,8 @@ fn LiveWriter.commit(mut writer: LiveWriter, at: record.session.JournalPlace, en
     heard.commit(Committed { revision: newest, is_saved: orders.saves, hours: std.mem.replace(mut writer.hours, 0), is_finished: writer.is_finished })
     if !orders.is_over && lent.pace.manner() != .Foreground && writer.store.bytes() >= MUCH_HELD {
         writer.store.tidy()
-        writer.intake.shed(mut writer.store)
+        writer.intake.shed()
+        writer.store.shed()
     }
     writer.spent.recording += std.perf.now_ns() - began
 }
@@ -54,6 +55,7 @@ priv const MUCH_HELD: u64 = 100_663_296
 priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, chunk: [u8], at: record.session.JournalPlace, ends_run: bool, saves: bool) needs { publish.Outside } fails { Failed } {
     let ends = ends_run && file.open().is_some()
     if ends { writer.started = .None }
+    if writer.is_own_run && file.open() is .Some(open) { file.file.put_named(record.session.OURS_NAME, record.session.ours_section(open.run, open.next - 1)) catch { why => fail .Recording(why) } }
     file.file.chain(record.write.RECORDS_NAME, chunk) catch { why => fail .Recording(why) }
     let caller = writer.state(file, at, saves)?
     if !ends {
@@ -71,10 +73,13 @@ fn LiveWriter.tell_compactions(mut writer: LiveWriter, mut heard: Heard) {
     for one in move ended { heard.compactions.push(one) }
 }
 
+fn RunNow.last_hour(run: RunNow) -> i32 { (run.first_hour.to_i64() + run.hours.to_i64() - 1).to_i32() }
+
 /// Ends the run of the journal that was read until now.
 fn LiveWriter.end_run(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
     let .Some(run) = writer.run else { return }
     let at = writer.place()
+    if run.has_started && run.hours > 0 { writer.ended = .Some((run.branch, run.last_hour())) }
     if run.is_left_out { heard.leave_out(writer.asked(run.branch, false, false).load, run.hours.to_u64()) } else if run.has_started { writer.commit(at, true, orders, mut heard, lent)? }
     writer.run = .None
     writer.started = .None
@@ -122,9 +127,11 @@ pub fn LiveWriter.finish_stopped(mut writer: LiveWriter, mut journal: record.jou
     writer.follow(orders)?
     let damage = journal.damage() catch { why => fail .Journal(why) }
     let stop = record.journal.JournalStop { branch: 0, last_hour: .None, reason: reason.clone() }
-    if writer.run is .Some(run) && run.has_started && run.hours > 0 {
-        stop.branch = run.branch
-        stop.last_hour = .Some((run.first_hour.to_i64() + run.hours.to_i64() - 1).to_i32())
+    // The power may go between a run's beginning and its first hour. Then the run before it is the last one that was recorded.
+    let last: Option<(u64, i32)> = if writer.run is .Some(run) && run.has_started && run.hours > 0 { .Some((run.branch, run.last_hour())) } else { writer.ended }
+    if last is .Some((branch, hour)) {
+        stop.branch = branch
+        stop.last_hour = .Some(hour)
     }
     let done = try writer.end_stopped(damage, stop, orders, mut heard, lent)
     writer.tell_compactions(mut heard)

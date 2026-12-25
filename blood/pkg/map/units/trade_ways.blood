@@ -1,0 +1,339 @@
+/// The way that goods take from province to province (Rust: trade_routes/geometry.rs). The recording has only the regions or states that a
+/// route leads through; which provinces those are the game searches for, and so do we.
+namespace map.units
+
+/// What a route of the recording says of its way.
+priv const NO_ROUTE: u8 = 0
+const LAND_ROUTE: u8 = 1
+const NAVAL_ROUTE: u8 = 2
+
+/// The provinces of a way, and for a way over the sea the strategic region of each.
+@derive(Eq)
+struct Stops { provinces: Vec<u32>, areas: Vec<u32> }
+
+/// No state, and no sea at a province's port.
+const NO_PLACE: u32 = 0
+
+/// The game's graph of provinces with what lies between them, and the strategic region of each province. M4 reads it with the ways of units
+/// (Rust: `RaidAssets.mission_topology` and `regions`).
+@derive(Copy)
+pub struct TradeTopology {
+    pub graph: view content.map.province_graph.ProvinceGraph
+    pub geometry: view content.map.province_geometry.ProvinceGeometry
+    pub areas: view std.BTreeMap<u32, u32>
+}
+
+/// What ways run over: the still map, and which state and which port each province has at the hour.
+@derive(Copy)
+struct WayGround {
+    topology: TradeTopology
+    regions: view std.BTreeMap<u32, content.map.regions.StrategicRegion>
+    states: view content.map.states.States
+    pixels: view map.base.ProvinceGeometry
+    /// By province its state and the sea before its port, `NO_PLACE` without one, and what all the states together are known by.
+    state_of: [u32]
+    ports: [u32]
+    states_mark: [u64; 2]
+}
+fn WayGround.port(ground: WayGround, province: u32) -> u32 { if province.to_u64() < ground.ports.len() { ground.ports[province.to_u64()] } else { NO_PLACE } }
+priv fn WayGround.state(ground: WayGround, province: u32) -> u32 { if province.to_u64() < ground.state_of.len() { ground.state_of[province.to_u64()] } else { NO_PLACE } }
+fn WayGround.is_land(ground: WayGround, province: u32) -> bool { ground.topology.geometry.land.contains(province) }
+
+/// What a search asks. Everything that decides its answer stands here or in the ground.
+@derive(Copy)
+struct WayAsk { kind: u8, from_: u32, to: u32, reverse: bool, path: [u32] }
+
+/// An answer, with all that it was made of.
+priv struct FoundWay {
+    kind: u8
+    from_: u32
+    to: u32
+    reverse: bool
+    path: Vec<u32>
+    /// For a way over the sea the ports that the search looked at, each with the sea that it found there.
+    ports: Vec<(u32, u32)>
+    /// For a way over land what the states were known by.
+    states_mark: [u64; 2]
+    answer: Result<Option<Stops>, str>
+}
+priv fn FoundWay.answers(found: FoundWay, ask: WayAsk, ground: WayGround) -> bool {
+    if found.kind != ask.kind || found.from_ != ask.from_ || found.to != ask.to || found.reverse != ask.reverse || found.path.view_of() != ask.path { return false }
+    if found.kind != NAVAL_ROUTE { return found.states_mark == ground.states_mark }
+    for (province, sea) in found.ports { if ground.port(province) != sea { return false } }
+    true
+}
+
+/// All ways that were ever searched for, each under what it was made of: an hour that comes back finds its ways again.
+struct WayStore {
+    ways: Vec<FoundWay>
+    /// By a hash of the question the way in `ways`. Ways with one hash stand behind one another.
+    places: Map<u64, u32>
+    room: SearchRoom
+}
+fn WayStore.new() -> WayStore { WayStore { ways: [], places: Map.new(), room: SearchRoom { cost: [], before: [], closed: [], touched: [], heap: [], allowed: [], path: [], ports: [] } } }
+
+/// The memory of a search: by province, and the provinces that it wrote.
+priv struct SearchRoom {
+    cost: Vec<i64>
+    before: Vec<u32>
+    closed: Vec<bool>
+    touched: Vec<u32>
+    heap: Vec<(i64, u32)>
+    allowed: Vec<u32>
+    path: Vec<u32>
+    ports: Vec<(u32, u32)>
+}
+priv const UNREACHED: i64 = std.i64.MAX
+
+@overflow(wrap)
+fn mixed_in(hash: u64, value: u64) -> u64 {
+    let next = (hash ^ value) * 0x9e37_79b9_7f4a_7c15
+    next ^ next >> 32
+}
+priv fn WayAsk.hash(ask: WayAsk) -> u64 {
+    let hash = mixed_in(mixed_in(ask.kind.to_u64() * 2 + (if ask.reverse { 1 } else { 0 }), ask.from_.to_u64()), ask.to.to_u64())
+    for one in ask.path { hash = mixed_in(hash, one.to_u64()) }
+    hash
+}
+
+/// The place of the answer in `WayStore`: found, or searched for now.
+fn WayStore.find(mut store: WayStore, ask: WayAsk, ground: WayGround) -> u32 {
+    let hash = ask.hash()
+    loop {
+        let .Some(at) = store.places.lookup(hash) else { break }
+        if store.ways[at.to_u64()].answers(ask, ground) { return at }
+        hash = mixed_in(hash, 1)
+    }
+    store.room.ports.clear()
+    let answer = try search_way(ask, ground, mut store.room)
+    let kept: Result<Option<Stops>, str> = match answer { .Ok(stops) => .Ok(stops.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    let at = store.ways.len().to_u32()
+    store.ways.push(FoundWay { kind: ask.kind, from_: ask.from_, to: ask.to, reverse: ask.reverse, path: ask.path.to_vec(), ports: store.room.ports.clone(), states_mark: ground.states_mark, answer: kept })
+    let _ = store.places.insert(hash, at)
+    at
+}
+fn WayStore.answer(store: WayStore, at: u32) -> view Result<Option<Stops>, str> from { store } { store.ways[at.to_u64()].answer }
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+
+/// Whether two regions of the sea have a border that anybody may cross.
+priv fn check_border(from_: u32, to: u32, ground: WayGround) fails { content.Refused } {
+    let .Some(area) = ground.regions.get_view(from_) else { fail refused("sea region ${from_} has no provinces") }
+    for province in area.provinces {
+        let .Some(edges) = ground.topology.graph.edges.get_view(province) else { continue }
+        for (neighbour, _) in edges.view_of() {
+            if ground.topology.areas.get_cloned(neighbour) != .Some(to) { continue }
+            if ground.topology.graph.crossing(province, neighbour) is .Some(crossing) && (crossing.kind == content.map.adjacencies.SEA_CROSSING || crossing.rule is .Some(_)) {
+                fail refused("restricted trade crossing $province/$neighbour: endpoint controllers' trade permission and fleet blockade are not recorded")
+            }
+            return
+        }
+    }
+    fail refused("sea regions ${from_} and $to share no border")
+}
+
+priv fn first_province(state: u32, ground: WayGround) -> u32 fails { content.Refused } {
+    if ground.states.get(state) is .Some(own) && !own.provinces.is_empty() { return own.provinces[0] }
+    fail refused("state $state has no provinces")
+}
+
+/// Where a province lies as the search reckons.
+priv fn middle_of(province: u32, ground: WayGround) -> [i32; 2] fails { content.Refused } {
+    let .Some(at) = ground.topology.geometry.centroids.get_cloned(province) else { fail refused("province $province has no centroid") }
+    at
+}
+
+/// How far it is at least from one place to another. The map goes on over its seam.
+priv fn least_way(from_: [i32; 2], to: [i32; 2], width: i32) -> i64 {
+    let across = (from_[0] - to[0]).abs()
+    let dx = std.num.min(across, (width - across).abs()).to_i64()
+    let dz = (from_[1] - to[1]).to_i64()
+    (dx * dx + dz * dz).to_f64().sqrt().floor().to_i64() * 100000
+}
+
+priv fn SearchRoom.begin(mut room: SearchRoom, count: u64) {
+    for province in room.touched {
+        room.cost[province.to_u64()] = UNREACHED
+        room.closed[province.to_u64()] = false
+    }
+    room.touched.clear()
+    room.heap.clear()
+    if room.cost.len() < count {
+        room.cost = Vec.filled(count, UNREACHED)
+        room.before = Vec.filled(count, 0u32)
+        room.closed = Vec.filled(count, false)
+    }
+}
+priv fn SearchRoom.reach(mut room: SearchRoom, province: u32, cost: i64, before: u32) {
+    if room.cost[province.to_u64()] == UNREACHED { room.touched.push(province) }
+    room.cost[province.to_u64()] = cost
+    room.before[province.to_u64()] = before
+}
+
+/// Looks for the way (Rust: `directed_stops`). None for a route without one.
+priv fn search_way(ask: WayAsk, ground: WayGround, mut room: SearchRoom) -> Option<Stops> fails { content.Refused } {
+    if ask.kind == NO_ROUTE || ask.path.is_empty() { return .None }
+    let naval = ask.kind == NAVAL_ROUTE
+    if !naval && ask.kind != LAND_ROUTE { fail refused("trade route kind ${ask.kind}") }
+    let (begin, end) = if naval { (ask.from_, ask.to) } else {
+        let first = first_province(ask.from_, ground)?
+        (first, first_province(ask.to, ground)?)
+    }
+    let (source, target) = if ask.reverse { (end, begin) } else { (begin, end) }
+    room.path.clear()
+    for at in 0..ask.path.len() { room.path.push(if ask.reverse { ask.path[ask.path.len() - 1 - at] } else { ask.path[at] }) }
+    room.allowed.clear()
+    room.allowed.append_copy(room.path)
+    if naval {
+        for at in 1..room.path.len() { check_border(room.path[at - 1], room.path[at], ground)? }
+        for province in [source, target] {
+            let .Some(area) = ground.topology.areas.get_cloned(province) else { fail refused("province $province has no strategic region") }
+            room.allowed.push(area)
+        }
+    }
+    let count = ground.pixels.end().to_u64()
+    room.begin(count)
+    if source.to_u64() >= count { return if source == target { .Some(stops_of([source], naval, ground)) } else { .None } }
+    room.reach(source, 0, source)
+    content.map.province_graph.heap_push(mut room.heap, (0, source))
+    while !room.heap.is_empty() {
+        let from_ = content.map.province_graph.heap_pop(mut room.heap)
+        if room.closed[from_.to_u64()] { continue }
+        room.closed[from_.to_u64()] = true
+        if from_ == target {
+            let provinces: Vec<u32> = [target]
+            let at = target
+            while at != source {
+                at = room.before[at.to_u64()]
+                provinces.push(at)
+            }
+            provinces.reverse()
+            return .Some(stops_of(provinces, naval, ground))
+        }
+        room.go_on(from_, target, naval, ground)?
+    }
+    .None
+}
+priv fn stops_of(move provinces: Vec<u32>, naval: bool, ground: WayGround) -> Stops {
+    let areas: Vec<u32> = []
+    if naval { for province in provinces { areas.push(ground.topology.areas.get_cloned(province) ?? 0) } }
+    Stops { provinces, areas }
+}
+
+/// Whether the route leads through the region or state of a province.
+priv fn SearchRoom.admits(room: SearchRoom, province: u32, naval: bool, ground: WayGround) -> bool {
+    if naval {
+        let .Some(area) = ground.topology.areas.get_cloned(province) else { return false }
+        return room.allowed.contains(area)
+    }
+    let state = ground.state(province)
+    state != NO_PLACE && room.allowed.contains(state)
+}
+
+/// Whether ships go from one province to another: over the sea, and between a port and the sea before it. Notes the ports that it asks for.
+priv fn SearchRoom.is_sailed(mut room: SearchRoom, from_: u32, to: u32, ground: WayGround) -> bool {
+    let (leaves, lands) = (ground.is_land(from_), ground.is_land(to))
+    if leaves && lands { return false }
+    if leaves {
+        room.note_port(from_, ground.port(from_))
+        if ground.port(from_) != to { return false }
+    }
+    if lands {
+        room.note_port(to, ground.port(to))
+        if ground.port(to) != from_ { return false }
+    }
+    true
+}
+priv fn SearchRoom.note_port(mut room: SearchRoom, province: u32, sea: u32) { if !room.ports.contains((province, sea)) { room.ports.push((province, sea)) } }
+
+/// Looks at the neighbours of a province.
+@overflow(wrap)
+priv fn SearchRoom.go_on(mut room: SearchRoom, from_: u32, target: u32, naval: bool, ground: WayGround) fails { content.Refused } {
+    let .Some(edges) = ground.topology.graph.edges.get_view(from_) else { return }
+    if !room.admits(from_, naval, ground) { return }
+    for (to, length) in edges.view_of() {
+        let is_known = to.to_u64() < room.cost.len()
+        if is_known && room.closed[to.to_u64()] { continue }
+        if !room.admits(to, naval, ground) { continue }
+        if naval && !room.is_sailed(from_, to, ground) { continue }
+        if ground.topology.graph.crossing(from_, to) is .Some(crossing) && crossing.rule is .Some(rule) {
+            fail refused("trade adjacency rule $rule: both endpoint controllers' trade permission is unavailable")
+        }
+        let .Some(distance) = length else { fail refused("trade edge ${from_}/$to: ${ground.topology.graph.unavailable_reason(from_, to)}") }
+        let pixels = ground.pixels.pixel_count(to)
+        if pixels is .None || !is_known { fail refused("province $to has no pixel count") }
+        let next = room.cost[from_.to_u64()] + ((pixels ?? 0).to_i64() + 1) * 100000 + distance
+        if room.cost[to.to_u64()] != UNREACHED && next >= room.cost[to.to_u64()] { continue }
+        room.reach(to, next, from_)
+        let ahead = least_way(middle_of(to, ground)?, middle_of(target, ground)?, ground.topology.geometry.width)
+        content.map.province_graph.heap_push(mut room.heap, (next + ahead, to))
+    }
+}
+
+/// How far a line is put to the side when others run over the same province.
+priv fn overlap_offset(index: u32, most_lines: u32, line_offset: f32) -> f32 {
+    let slot = index % std.num.max(most_lines, 1)
+    (if slot % 2 == 0 { slot.to_f32() } else { -slot.to_f32() }) * line_offset
+}
+
+/// Of a province on a way what decides where the line runs there: how many lines there were before, whether its port is taken, and whether
+/// goods come through badly.
+@derive(Copy, Eq)
+struct WayMark { used: u8, in_port: bool, is_bad: bool }
+
+/// Puts the points of a way into `points`: its provinces and the crossings between them (Rust: `points`).
+fn line_points(provinces: [u32], marks: [WayMark], defines: TradeRouteDefines, width: f32, place: (u32, u32) -> Option<[f32; 3]>, crossing: (u32, u32) -> Option<[i32; 2]>, mut points: Vec<[f32; 3]>) fails { content.Refused } {
+    points.clear()
+    for at in 0..provinces.len() {
+        let mark = marks[at]
+        let .Some(own) = place(provinces[at], if mark.in_port { map.base.SHIP_IN_PORT } else { map.base.STANDSTILL }) else { fail refused("province ${provinces[at]} has no trade anchor") }
+        put_beside(own, mark.used, at == 0 || mark.in_port, defines, width, mut points)
+        if at + 1 >= provinces.len() { continue }
+        let .Some(border) = crossing(provinces[at], provinces[at + 1]) else { fail refused("trade edge ${provinces[at]}/${provinces[at + 1]} has no raw crossing") }
+        put_beside([border[0].to_f32(), 0.0f32, border[1].to_f32()], mark.used, false, defines, width, mut points)
+    }
+}
+/// Adds a point as it lies nearest to the last one, and moves it to the side where another line runs already.
+priv fn put_beside(own: [f32; 3], used: u8, keep: bool, defines: TradeRouteDefines, width: f32, mut points: Vec<[f32; 3]>) {
+    let point = own
+    if !points.is_empty() {
+        let last = points[points.len() - 1]
+        point[0] = map.view.ribbons.beside(point[0], last[0], width)
+        if !keep {
+            let way: [f32; 3] = [point[0] - last[0], point[1] - last[1], point[2] - last[2]]
+            let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt()
+            if length > 0.0f32 {
+                let amount = overlap_offset(used.to_u32(), defines.most_lines, defines.line_offset)
+                point[0] -= way[2] / length * amount
+                point[2] += way[0] / length * amount
+            }
+        }
+    }
+    points.push(point)
+}
+
+/// Which stretches of the line have the second colour, a number for each point: the crossings only between two bad provinces.
+fn line_variants(marks: [WayMark], mut variants: Vec<u8>) {
+    variants.clear()
+    for at in 0..marks.len() {
+        if at > 0 { variants.push(if marks[at - 1].is_bad && marks[at].is_bad { 1 } else { 0 }) }
+        variants.push(if marks[at].is_bad { 1 } else { 0 })
+    }
+}
+
+/// Smooths the points of a line, and tells for each new point which colour it has (Rust: `shape`). `points` holds the line and nothing else.
+fn shape_line(smoothing: map.view.ribbons.Smoothing, mut points: Vec<[i64; 2]>, mut variants: Vec<u8>, mut room: Vec<u8>) {
+    map.view.ribbons.smooth(mut points, 0, smoothing.smoothness)
+    for _ in 0..smoothing.passes {
+        if points.len() >= 2 {
+            map.view.ribbons.subdivide(mut points, 0)
+            room.clear()
+            for at in 0..variants.len() {
+                if at > 0 { room.push(std.num.max(variants[at - 1], variants[at])) }
+                room.push(variants[at])
+            }
+            std.mem.swap(mut variants, mut room)
+        }
+        map.view.ribbons.smooth(mut points, 0, smoothing.smoothness)
+    }
+}

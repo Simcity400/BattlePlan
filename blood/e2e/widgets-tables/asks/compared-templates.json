@@ -22,6 +22,7 @@
     "first = it.nodes[1]"],
   [["app", "click", "ref:$(first.ref)", "--state", "--timeout", "120"],
     "len(it.state.details) == 1",
-    "first.name in it.state.details[0].title or it.state.details[0].title in first.name"]
+    "it.state.details[0].title == 'Division Designer' and it.state.details[0].subject.startswith('template:')"],
+  [["session", "stop", "compared"]]
  ]
 }

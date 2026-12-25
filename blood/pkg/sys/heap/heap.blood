@@ -16,12 +16,19 @@ pub shareable extern service Native {
     fn committed() -> u64 = "sys_heap_committed"
     /// Read from the mark at byte 16 that only the newer heap has.
     fn is_segmented() -> i32 = "sys_heap_segmented"
+    /// Hands back the large blocks that heap.c keeps, and the free pages that Windows' heap holds on to.
+    fn return_kept() = "sys_heap_return_kept"
 }
 
-/// Gives the heap's freed memory back to the system, whichever thread freed it: at the end of a load, before a long wait.
-/// With the segment heap it takes milliseconds, so the thread that draws never calls it. The small blocks that Blood
-/// keeps for each thread stay, and so do the large ones that are kept.
-pub fn return_freed() { let _ = std.mem.trim_heap() }
+/// Gives freed memory back to the system, whichever thread freed it: at the end of a load, before a long wait. That is
+/// the large blocks kept here, what Windows' heap holds free, and the small blocks that Blood keeps for the whole
+/// program and for the calling thread. (Any other thread keeps up to 512 KiB of small ones for itself.)
+/// The thread that draws never calls it, a thread of the pool does: Windows' heap is locked while it is tidied, and
+/// who allocates from it meanwhile waits. Blood's part and the large blocks hold nobody up.
+pub fn return_freed() needs { Native } {
+    let _ = std.mem.trim_heap()
+    Native.return_kept()
+}
 
 /// The bytes the heap has from the system, or nothing when it does not say.
 pub fn committed() -> Option<u64> needs { Native } {

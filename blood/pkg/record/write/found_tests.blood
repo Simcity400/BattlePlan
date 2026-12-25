@@ -448,6 +448,43 @@ test "a table that is damaged in the recording may come out as another one, and 
     }
 }
 
+/// Turns a byte of the last section of a table in a file.
+priv fn damage_table(path: str, name: str) needs { Writing } fails { std.sys.IoError, record.file.Refused } {
+    let extents: Vec<record.file.Extent> = []
+    {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        for table in container.run_directory(container.runs[0], mut unpacker)?.tables { if finding_name(container.root.forms, table.table) == .Some(name.clone()) { table_extents(table, mut extents) } }
+    }
+    let bytes = std.sys.Fs.read(path)?
+    let place = extents[extents.len() - 1].offset
+    bytes[place] = bytes[place] ^ 1
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "a damaged table that nobody hands over anew is left out and counted, and the recording is treated all the same" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        add_and_commit("a", [found_table("finding.one", false, 1)?, found_table("finding.two", true, 1)?])?
+        // As it was written, and as an earlier treatment left it.
+        {
+            let container = record.file.Container.open("a", .Today)?
+            defer container.close()
+            assert treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?.damaged == 0
+        }
+        for (path, into) in [("a", "c"), ("b", "d")] {
+            damage_table(path, "finding.one")?
+            let hurt = record.file.Container.open(path, .Today)?
+            defer hurt.close()
+            let treated = treat(hurt, std.sys.Fs.open(into, .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+            assert treated.damaged == 1 && treated.left_out == 0 && same_after(path, into)?
+            assert told(into)? == "finding.two 1: 3 rows, 1050 193 finding.two 2; " && told_left_out(into)? == ""
+        }
+    }
+}
+
 test "a recording that another version laid out is weighed as it was before" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_first("a", 5_000, true)?

@@ -19,6 +19,8 @@ enum Keep {
     Countries
     /// A column of a division's supply as the crate that it says. Nearly every exact number is another one, so they are never held.
     Crate { exact: bool }
+    /// An hour, as whether it is the one in which it stands there.
+    ThisHour
 }
 
 @derive(Copy)
@@ -50,8 +52,8 @@ struct Inputs {
     unread: Vec<Unread>
 }
 
-/// Those that hold an hour from `first` on.
-fn Inputs.find(on: record.file.Recording, run: u64, first: i32, wanted: [Input]) -> Inputs needs { record.file.Reading } {
+/// Those that hold an hour from `first` to `through`.
+fn Inputs.find(on: record.file.Recording, run: u64, first: i32, through: i32, wanted: [Input]) -> Inputs needs { record.file.Reading } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let found = Inputs { wanted: wanted.to_vec(), begins: [0], epochs: [], unread: [] }
     let unpacker = on.container.unpacker()
@@ -63,10 +65,10 @@ fn Inputs.find(on: record.file.Recording, run: u64, first: i32, wanted: [Input])
         let places = try on.container.every_epoch(column, mut unpacker)
         match move places {
             .Ok(all) => {
-                found.name_gaps(first, directory.through, wanted[i].column, all)
-                for place in move all { if place.entry.last >= first { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) } }
+                found.name_gaps(first, through, wanted[i].column, all)
+                for place in move all { if place.entry.last >= first && place.entry.first <= through { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) } }
             }
-            .Err(why) => found.refuse(first, directory.through, why.text())
+            .Err(why) => found.refuse(first, through, why.text())
         }
     }
     unpacker.close()
@@ -82,6 +84,7 @@ priv fn Inputs.name_gaps(mut found: Inputs, first: i32, through: i32, column: re
     let next = first.to_i64()
     let why = "no epoch of ${table_name(column.table)} holds the hour"
     for place in places {
+        if place.entry.first > through { break }
         if place.entry.first.to_i64() > next { found.refuse(next.to_i32(), place.entry.first - 1, why) }
         next = std.num.max(next, place.entry.last.to_i64() + 1)
     }
@@ -201,6 +204,12 @@ priv fn read_epoch(container: record.file.Container, place: record.file.EpochPla
     if wanted.keep is .Crate { exact } {
         let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
         walker.tell(container, place, chunks, mut heard)?
+        return [room.lay_out(heard.trace, .Numbers)?]
+    }
+    if wanted.keep == .ThisHour {
+        let heard = HourHeard.over(place.entry.first, place.entry.last)
+        walker.tell(container, place, chunks, mut heard)?
+        heard.end()
         return [room.lay_out(heard.trace, .Numbers)?]
     }
     walker.walk(container, place, chunks)?

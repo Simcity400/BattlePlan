@@ -1,0 +1,118 @@
+/// Which game is the native one's, and what its recorder is started with, held against folders and a recorder of our own making.
+namespace recorder.native
+
+test "an errand is told in words and read again" {
+    for (errand, words) in [(Errand.Stand, ""), (.Launch { resumes: false }, "--launch"), (.Launch { resumes: true }, "--launch --continue-last-save")] {
+        assert std.text.join(errand.args(), " ") == words && Errand.read(errand.args())? == errand
+    }
+    let odd: Vec<Vec<str>> = [["--continue-last-save"], ["--launch", "--launch"], ["--launch", "--continue-last-save", "x"], ["dev"]]
+    for words in odd { assert (try Errand.read(words)) is .Err(refused) && refused.code == "args.invalid" && refused.kind == .Usage }
+}
+
+test "the folders of a tool are whole, and each is named once" {
+    if !(std.os.target() is .Linux) { return }
+    assert whole_words("record", ["--out", "run1", "--once", "--user-dir", "/u"], "/h")? == ["--out", "/h/run1", "--once", "--user-dir", "/u"]
+    assert whole_words("finalize", ["sessions/1", "--out", "r"], "/h")? == ["/h/sessions/1", "--out", "/h/r"]
+    // What is no folder goes on as it is.
+    assert whole_words("oracle", ["save.hoi4", "--hour", "3"], "/h")? == ["save.hoi4", "--hour", "3"]
+    let refused: Vec<(Vec<str>, str)> = [(["--out"], "--out"), (["--out", "--once"], "--out"), (["--out", "a", "--out", "b"], "--out"), (["--cache-dir", ""], "--cache-dir")]
+    for (args, flag) in refused { assert (try whole_words("record", args, "/h")) is .Err(why) && why.code == "args.invalid" && why.why == "Use $flag once with a directory path." }
+    assert value_of(["--out", "/a", "--once"], "--out") == .Some("/a") && value_of(["--out"], "--out") is .None && value_of([], "--out") is .None
+}
+
+priv fn lay(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(game.text.parent_path(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv fn setup_in(home: str) -> recorder.proton.Setup { recorder.proton.Setup.new(sys.process.Folders.under("$home/config", "$home/local")) }
+/// Which game is found, in a line.
+priv fn said(chosen: Result<Option<Chosen>, recorder.proton.Refused>) -> str {
+    match chosen { .Ok(.Some(own)) => "${own.game} ${own.user}", .Ok(.None) => "proton", .Err(refused) => "${refused.code}: ${refused.why}" }
+}
+
+test "the native game is the user's when it is chosen or found, and nobody names a prefix" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, publish.games.Native, sys.files.Native } {
+        let home = std.r#test.TempDir.with_prefix("chosen")?.keep()
+        let steam = "$home/.local/share/Steam/steamapps"
+        let (found, own) = ("$steam/common/Hearts of Iron IV", "$home/games/hoi4")
+        let (beside, prefix) = ("$home/.local/share/Paradox Interactive/Hearts of Iron IV", "$steam/compatdata/394360/pfx/drive_c/users/steamuser/Documents/Paradox Interactive/Hearts of Iron IV")
+        lay("$own/hoi4", "native")?
+        std.sys.Fs.make_dir_all(prefix)?
+        let setup = setup_in(home)
+        let chosen = recorder.proton.Setup { game: .Some(own.clone()), ..setup.clone() }
+        let lines: Vec<str> = []
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            lines.push(said(try Chosen.find(setup)))
+            lines.push(said(try Chosen.find(chosen)))
+            std.sys.Fs.make_dir_all(beside)?
+            // The one that Steam has is the one for Windows. The chosen one keeps its own player's folder.
+            lay("$found/hoi4.exe", "windows")?
+            lines.push(said(try Chosen.find(setup)))
+            lines.push(said(try Chosen.find(chosen)))
+            lines.push(said(try chosen_by(setup, .Some(found.clone()), .None)))
+            std.sys.Fs.rename("$found/hoi4.exe", "$found/hoi4")?
+            lines.push(said(try Chosen.find(setup)))
+            lines.push(said(try chosen_by(setup, .Some(own.clone()), .Some("/u"))))
+        }
+        let given = std.sys.EnvMap.from([("HOME", home.clone()), ("STEAM_COMPAT_DATA_PATH", "$steam/compatdata/394360")])?
+        provide { std.sys.Env.Fixed(given) } { lines.push(said(try Chosen.find(chosen))) }
+        let told = std.sys.EnvMap.from([("HOME", home.clone()), (recorder.session.GAME_VARIABLE.clone(), own.clone()), (recorder.session.USER_VARIABLE.clone(), "/player")])?
+        provide { std.sys.Env.Fixed(told) } {
+            lines.push(said(try Chosen.told(.None, setup.folders)))
+            lines.push(said(try Chosen.told(.Some("/shared"), setup.folders)))
+        }
+        std.sys.Fs.remove_tree(home)?
+        let wanted: Vec<str> = [
+            "proton", "recorder.unconfigured: Choose the native Linux game's user directory in BattlePlan's folder settings.", "proton", "$own $beside", "recorder.refused: No native hoi4 executable in $found"
+            "$found $beside", "$own /u", "proton", "$own /player", "$own /shared"
+        ]
+        assert lines.len() == wanted.len()
+        for i in 0..wanted.len() { assert lines[i] == wanted[i] }
+    }
+}
+
+test "a session of the native game is known by its events" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("kinds")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().clone()
+        lay("$root/native/bin/collector.json", "{\"detach_event\":\"/r/sessions/1/bin/collector.detach\"}")?
+        lay("$root/windows/bin/collector.json", "{\"detach_event\":\"Local\\\\BattlePlan.1.2.detach\"}")?
+        assert is_native_session("$root/native") && !is_native_session("$root/windows") && !is_native_session("$root/none") && !is_recorded_natively(root)
+        lay("$root/active.json", "{\"detach_event\":\"/r/sessions/1/bin/collector.detach\"}")?
+        assert is_recorded_natively(root)
+    }
+}
+
+/// A recorder that prints what it was told, and then its answer.
+priv const PLAYED: str = r#"#!/bin/sh
+echo "$*"
+echo "$BATTLEPLAN_GAME_DIR|$BATTLEPLAN_USER_DIR|$(dirname "$0")"
+printf '%s\n' '{"command":"dev record","ok":true,"result":{"exitCode":0},"schemaVersion":3}'
+"#
+
+test "a recording is made by the recorder in the cache, with the folders of the game" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, recorder.proton.Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
+        let home = std.r#test.TempDir.with_prefix("tool")?.keep()
+        lay("$home/game/hoi4", "native")?
+        for name in FILES { if name != PROGRAM { lay("$home/files/$name", "library")? } }
+        let program = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$home/files/$PROGRAM"), .CreateNew, 0o755)?
+        let written = try std.sys.Fs.write_all(program, std.bytes.of_str(PLAYED))
+        std.sys.Fs.close_quiet(move program)
+        written?
+        let setup = recorder.proton.Setup { game: .Some("$home/game"), user: .Some("$home/player"), ..setup_in(home) }
+        let variables = std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "/usr/bin:/bin"), (FILES_VARIABLE.clone(), "$home/files")])?
+        let (answer, elsewhere, printed) = provide { std.sys.Env.Fixed(move variables), std.sys.Stdio.Capture } {
+            let answer: Option<Option<std.json.Value>> = try dev("record", ["--out", "run", "--once"], home, setup)
+            let elsewhere: Option<Option<std.json.Value>> = try dev("detach", ["--out", "run"], home, setup)
+            (answer, elsewhere, std.sys.Stdio.Capture.stdout_text()?)
+        }
+        std.sys.Fs.remove_tree(home)?
+        assert answer is .Some(.Some(envelope)) && game.json.bool_at(envelope, "ok") == .Some(true) && elsewhere is .Some(.None)
+        let lines = [line.to_owned() for line in game.text.lines(printed)]
+        assert lines.len() == 2 && lines[0] == "dev record --out $home/run --once --game-dir $home/game --user-dir $home/player"
+        assert lines[1].starts_with("$home/game|$home/player|$home/local") && lines[1].contains("/$FILES_FOLDER/")
+    }
+}

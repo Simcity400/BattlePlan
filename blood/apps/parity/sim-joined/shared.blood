@@ -1,0 +1,106 @@
+/// Two runs at once, and runs that somebody stops: what either answers may depend on neither.
+namespace parity_simulator
+
+/// Every answer of a search as JSON, that of the end marked by `done`.
+priv struct Heard { texts: Vec<str>, done: Vec<bool>, tried: Vec<u32> }
+priv fn heard(held: simulator.lab.Lab, catalogue: naval.setup.Catalogue, request: naval.setup.Request, workers: simulator.fights.Workers, stop: std.sync.Atomic<bool>) -> Heard needs { content.Reading, sys.maths.C64 } fails { Failed } {
+    let out = Heard { texts: [], done: [], tried: [] }
+    simulator.fights.search(held.own, catalogue, request, workers, stop, { move progress =>
+        out.done.push(progress.done)
+        out.tried.push(progress.tried)
+        out.texts.push(game.json.to_text(naval.setup.Progress { done: false, ..progress }))
+    }) catch {
+        content.Failure { why, .. } => fail Failed { why: why.clone() }
+        simulator.battle.Unfought { why } => fail Failed { why: why.clone() }
+    }
+    out
+}
+priv fn reports(held: simulator.lab.Lab, setup: naval.setup.Setup, workers: simulator.fights.Workers, stop: std.sync.Atomic<bool>) -> Vec<str> needs { content.Reading } fails { Failed } {
+    let out: Vec<str> = []
+    simulator.fights.simulate(held.own, setup, simulator.fights.MOST_BATTLES, workers, stop, { move report => out.push(game.json.to_text(report)) }) catch {
+        content.Failure { why, .. } => fail Failed { why: why.clone() }
+        simulator.battle.Unfought { why } => fail Failed { why: why.clone() }
+    }
+    out
+}
+/// What stands in a list of tasks: a search, a battle in all its rounds, or somebody who stops the search after so many milliseconds.
+@derive(Copy)
+priv enum Task { Search, Battle, Stop(i64) }
+priv enum Ended { Search(Result<Heard, Failed>), Battle(Result<Vec<str>, Failed>), Stopped }
+
+/// How a stopped search has to answer: as the whole one up to the brood in which it was stopped, perhaps with that brood not yet proven, and at the end
+/// the same once more.
+priv fn why_wrong(cut: Heard, whole: Heard) -> Option<str> {
+    let count = cut.texts.len()
+    if count == 0 || !cut.done[count - 1] { return .Some("a stopped search did not say that it is done") }
+    if count > whole.texts.len() { return .Some("a stopped search answered more often than the whole one") }
+    for at in 0..count - 1 {
+        if cut.done[at] || cut.tried[at] != whole.tried[at] { return .Some("answer $at of a stopped search counts otherwise") }
+        if at + 2 < count && cut.texts[at] != whole.texts[at] { return .Some("answer $at of a stopped search is another one") }
+    }
+    if count >= 2 && cut.texts[count - 1] != cut.texts[count - 2] { return .Some("a stopped search ends with something else than it had") }
+    .None
+}
+fn shared(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock, sys.heap.Native } fails { Failed } {
+    let (mount, starts, rules) = mounts(asked)?
+    defer {
+        let _ = mount.close()
+        for own in move starts { let _ = own.close() }
+    }
+    let files: simulator.lab.Starts = if starts.is_empty() { .Own } else { .Files(starts[0].layers().for_load()) }
+    let (held, catalogue) = simulator.lab.Lab.open(mount.layers().for_load(), files, rules) catch { failure => fail failed(failure) }
+    let setup = naval.setup.Setup { sides: [navy(held, asked.needs("own-navy")?)?, navy(held, asked.needs("enemy-navy")?)?], ..naval.setup.Setup.usual() }
+    let limits = simulator.lab.limits(held.own, setup, 0) catch { failure => fail failed(failure) }
+    let request = naval.setup.Request {
+        setup: setup.clone(), side: 0, goal: .Trade, free: naval.setup.Free.usual(), limits, enemies: [], admirals: setup.sides[0].admirals.clone(), fleets: asked.number("fleets", 150)?.to_u32()
+    }
+    let workers = simulator.fights.Workers.new()
+    let never = std.sync.Atomic.new(false)
+    let whole = heard(held, catalogue, request, workers, never)?
+    let alone = reports(held, setup, workers, never)?
+    let last = whole.texts.len()
+    if last < 3 || !whole.done[last - 1] || alone.is_empty() { fail Failed { why: "a search with ${last} answers and a battle with ${alone.len()} reports say nothing" } }
+    // Twice each, for the second one meets the first at another place.
+    for _ in 0u64..2 {
+        let both = std.tasks.par_map([Task.Search, .Battle]) { task => ended(task, held, catalogue, request, workers, never) }
+        for one in move both {
+            match move one {
+                .Search(found) => { if found?.texts != whole.texts { fail Failed { why: "a search beside a battle finds something else" } } }
+                .Battle(found) => { if found? != alone { fail Failed { why: "a battle beside a search ends otherwise" } } }
+                .Stopped => ()
+            }
+        }
+    }
+    let stops: u64 = 0
+    for wait in [0i64, 1, 5, 20, 60, 120, 250, 400, 700, 1_100] {
+        let stop = std.sync.Atomic.new(false)
+        let both = std.tasks.par_map([Task.Search, .Battle, .Stop(wait)]) { task => ended(task, held, catalogue, request, workers, stop) }
+        for one in move both {
+            match move one {
+                .Search(found) => {
+                    let cut = found?
+                    if why_wrong(cut, whole) is .Some(why) { fail Failed { why: "after $wait ms: $why" } }
+                    if cut.texts.len() < last { stops += 1 }
+                }
+                .Battle(found) => {
+                    let cut = found?
+                    for at in 0..cut.len() { if at >= alone.len() || cut[at] != alone[at] { fail Failed { why: "after $wait ms: report $at of a stopped battle is another one" } } }
+                }
+                .Stopped => ()
+            }
+        }
+    }
+    if stops < 3 { fail Failed { why: "only $stops searches were stopped before their end" } }
+    std.sys.Stdio.eprintln("a search of $last answers and a battle of ${alone.len()} reports: the same side by side, and as far as they came in 10 stops, $stops of them before the end")
+}
+priv fn ended(task: Task, held: simulator.lab.Lab, catalogue: naval.setup.Catalogue, request: naval.setup.Request, workers: simulator.fights.Workers, stop: std.sync.Atomic<bool>) -> Ended needs { content.Reading, sys.maths.C64, std.sys.Clock } {
+    match task {
+        .Search => .Search(try heard(held, catalogue, request, workers, stop))
+        .Battle => .Battle(try reports(held, request.setup, workers, stop))
+        .Stop(wait) => {
+            std.sys.Clock.sleep(std.time.millis(wait))
+            stop.store(true, .Relaxed)
+            .Stopped
+        }
+    }
+}

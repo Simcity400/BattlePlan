@@ -43,7 +43,7 @@ priv fn compare_losses(captured: oracle.Captured, document: content.save.countri
             }
             let .Some(pool) = oracle.there(pools[side]) else { continue }
             if expected[side].allow_zero is .Some(allows) {
-                let written: Vec<record.tables.base.LandEquipmentLoss> = [entry.clone() for entry in pool.view_of() if allows || entry.amount_raw != 0]
+                let written: Vec<record.tables.base.LandEquipmentLoss> = [entry for entry in pool.view_of() if allows || entry.amount_raw != 0]
                 report.equal({ => "$label equipment_lost" }, written, expected[side].equipment)
             } else { report.limitation("the game gates equipment_lost on archetype allocations, not variant entries; an omitted wrapper cannot certify an empty variant pool", label) }
         }
@@ -73,7 +73,7 @@ priv fn compare_divisions(captured: oracle.Captured, document: content.save.coun
             if entry.amount <= 0 { continue }
             let tag: Option<Vec<u8>> = .None
             if entry.country != 0 {
-                let .Some(country) = countries.of_number(entry.country) else { fail oracle.invalid("unknown division manpower country reference") }
+                let .Some(country) = countries.by_number(entry.country) else { fail oracle.invalid("unknown division manpower country reference") }
                 if country.id == entry.country { tag = .Some(country.tag.clone()) }
             }
             if tag.is_none() {

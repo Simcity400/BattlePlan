@@ -328,6 +328,9 @@ priv fn looks_at(previous: Previous, sample: Sample, hour: HourSides, key: SideK
     .Some(Looks { refresh, own_recorded, non_local_recorded: own_recorded || every.other_proven || every.possible })
 }
 
+/// Nothing when nobody can tell who is allied with whom.
+priv fn Snapshot.shared(countries: Snapshot, a: u32, b: u32) -> Option<bool> { match (try record.derive.kept(countries.relations)) { .Ok(relations) => .Some(relations.shared(a, b)), .Err(_) => .None } }
+
 /// Whether the viewer is on one of the lists, or a friend of somebody on the first. Nothing when that can't be told.
 priv fn told_of(lists: Option<TagLists>, viewer: Viewer, countries: Snapshot) -> Option<bool> {
     let .Some(tags) = lists else { return .None }
@@ -356,10 +359,8 @@ priv fn told_of(lists: Option<TagLists>, viewer: Viewer, countries: Snapshot) ->
             (try countries.zero.forward_shared(owner)).ok()
         } else if owner == target {
             .Some(true)
-        } else if countries.relations is .Ok(relations) {
-            .Some(relations.shared(owner, target))
         } else {
-            .None
+            countries.shared(owner, target)
         }
         if shared == .Some(true) { return .Some(true) }
         if shared.is_none() { unknown = true }
@@ -385,18 +386,19 @@ priv fn told_of(lists: Option<TagLists>, viewer: Viewer, countries: Snapshot) ->
 pub struct ChangedSide { pub key: SideKey, pub engaged: Engaged }
 
 /// The marks of all sides of all battles of one kind, for one viewer. The snapshot of the hour before is handed in by whoever keeps it.
-pub struct History { previous: Option<Previous>, held: std.BTreeMap<SideKey, Engaged> }
-pub fn History.new() -> History { History { previous: .None, held: std.BTreeMap.new() } }
+pub struct History { previous: Vec<Previous>, held: std.BTreeMap<SideKey, Engaged> }
+pub fn History.new() -> History { History { previous: [], held: std.BTreeMap.new() } }
 
 /// Goes on by one hour. `before` are the countries of the hour that came last, if there was one.
-pub fn History.advance(mut history: History, sample: Sample, move hour: HourSides, before: Option<Snapshot>, now: Snapshot, continuity: Continuity) {
-    let previous: Option<Previous> = std.mem.replace(mut history.previous, .None)
+pub fn History.advance(mut history: History, sample: Sample, move hour: HourSides, before: Option<view Snapshot>, now: Snapshot, continuity: Continuity) {
+    let previous: Vec<Previous> = std.mem.replace(mut history.previous, [])
     let primary = sample.primary()
     let secondary = sample.secondary(now.links, now.links)
     let held: std.BTreeMap<SideKey, Engaged> = std.BTreeMap.new()
     let manager_viewers: Option<Vec<Viewer>> = .None
     let follows = false
-    if continuity == .Next && previous is .Some(last) && before is .Some(countries) {
+    if continuity == .Next && !previous.is_empty() && before is .Some(countries) {
+        let last: view Previous = previous[0]
         follows = true
         secondary = sample.secondary(countries.links, now.links)
         let every = every_side(last, countries, sample, now)
@@ -421,7 +423,7 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
     }
     let kept: std.BTreeMap<SideKey, Kept> = std.BTreeMap.new()
     hour.sides.for_each { key, side => kept.insert(key, Kept { units: side.units.clone(), added: side.added.clone() }) }
-    history.previous = .Some(Previous { manager_viewers: move manager_viewers, sides: move kept, complete: hour.complete })
+    history.previous.push(Previous { manager_viewers: move manager_viewers, sides: move kept, complete: hour.complete })
     history.held = move held
 }
 /// The viewers whose names the game wrote down, when the recorder saw it.
@@ -533,8 +535,8 @@ pub fn History.side(history: History, combat: u64, side: u8) -> Engaged { histor
 pub fn History.combat(history: History, combat: u64) -> Engaged { history.side(combat, 0).either(history.side(combat, 1)) }
 /// Whether the last hour did not tell which units joined in a way of their own.
 fn History.carries_unavailable(history: History) -> bool {
-    let .Some(previous) = history.previous else { return false }
+    if history.previous.is_empty() { return false }
     let found = false
-    previous.sides.for_each { _, kept => if kept.added is .Unavailable { found = true } }
+    history.previous[0].sides.for_each { _, kept => if kept.added is .Unavailable { found = true } }
     found
 }

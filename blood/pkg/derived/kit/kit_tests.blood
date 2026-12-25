@@ -2,7 +2,7 @@ namespace derived.kit
 
 /// What a made-up writer does wrong.
 @derive(Copy, Eq)
-priv enum Slip { Nothing, SetsTwice, Fails, NamesAnother, SetsLog, AppendsState, OtherHour, SameKey, ForgetsUnknown, ForgetsTwice, DeletesLog, TooFewCells, HalfKnown, SaysWhy, Untold }
+priv enum Slip { Nothing, SetsTwice, Fails, NamesAnother, SetsLog, AppendsState, OtherHour, SameKey, ForgetsUnknown, ForgetsTwice, DeletesLog, TooFewCells, HalfKnown, SaysWhy, Untold, ReadsOwn }
 
 /// Copies the links of countries into SupplyHealth and notes their sum in a log each hour.
 priv struct Toy { slip: Slip, sum: i64, hours: i64, name: str, version: u32, needs_define: bool, log_at: u64 }
@@ -57,6 +57,7 @@ impl Writer for Toy {
             .TooFewCells => out.set(.SupplyHealth, uint.U128.from_u64(9), [.Number(1)])
             .HalfKnown => out.set_status(.SupplyHealth, .Truncated { missing: 2 })
             .SaysWhy => out.set_unavailable(.SupplyHealth, std.bytes.of_str("nobody looked"))
+            .ReadsOwn => if hour.table(.SupplyHealth).rows() == 0 && !hour.wrote(.PowerSpendGains, EVERY_COLUMN) { out.put(.SupplyHealth, toy_row(9, 1)) }
             .Untold => out.write(.SupplyHealth, [uint.U128.from_u64(5)], true, { key => if key.low_u64() == 5 { .Some(toy_row(5, 55)) } else { .None } })
         }
     }
@@ -165,6 +166,7 @@ test "a writer that breaks a rule stops for the run, says why, and leaves nothin
             (Slip.ForgetsUnknown, "it forgot PowerSpendGains row 1, which the log never appended")
             (Slip.ForgetsTwice, "it forgot PowerSpendGains row 0, which the log forgot before")
             (Slip.DeletesLog, "it deleted a row of log table PowerSpendGains: a log's rows are appended and forgotten")
+            (Slip.ReadsOwn, "it read its own supply health as an input")
         ] {
             let (store, writers) = begun(slip)
             step(mut store, mut writers, 100, [(1, 10)], [])?
@@ -302,7 +304,8 @@ test "countries are found by every number that leads to their slot" {
     provide { codec.zstd.Library } {
         let store = identities([(11, 1), (12, 1), (13, 2), (14, 3), (15, 3)], [(12, 1), (11, 1), (13, 2), (15, 9)])?
         let definitions = Definitions.unpacked()
-        let hour = Hour.new(store, definitions, [], [], 7, 100, true, true)
+        let misread: std.cell.Cell<u64> = std.cell.Cell.new(NONE)
+        let hour = Hour.new(store, definitions, [], [], misread, 7, 100, true, true)
         assert countries_moved(hour)
         assert tag_holders_moved(hour)
         let own = Countries.read(hour)
@@ -331,10 +334,11 @@ test "a word of the game counts only when the game spells it" {
         let store = test_store()
         let token = game.values.fixed_tokens.FixedToken.RailwayBuildingTemplate
         let definitions = Definitions.unpacked()
+        let misread: std.cell.Cell<u64> = std.cell.Cell.new(NONE)
         store.begin_run(100)
         store.begin_hour(100, [])?
         store.settle()?
-        assert (try Hour.new(store, definitions, [], [], 7, 100, true, true).fixed(token)) is .Err(refused) && refused.why == token.unproven()
+        assert (try Hour.new(store, definitions, [], [], misread, 7, 100, true, true).fixed(token)) is .Err(refused) && refused.why == token.unproven()
         store.end_hour()?
         store.begin_hour(101, [std.bytes.of_str("another_word").view_of()])?
         let index = record.tables.Table.LexicalTokens.id().to_u64()
@@ -343,7 +347,7 @@ test "a word of the game counts only when the game spells it" {
         let slot = store.insert(index, uint.U128.from_u64(token.id().to_u64()))?
         store.write(index, slot, 0, .Text(0))?
         store.settle()?
-        assert (try Hour.new(store, definitions, [], [], 7, 101, false, false).fixed(token)) is .Err(refused) && refused.why == token.mismatch()
+        assert (try Hour.new(store, definitions, [], [], misread, 7, 101, false, false).fixed(token)) is .Err(refused) && refused.why == token.mismatch()
     }
 }
 

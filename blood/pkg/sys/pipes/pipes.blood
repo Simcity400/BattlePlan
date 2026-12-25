@@ -104,7 +104,7 @@ priv fn End.settle(end: End, started: bool, stop: Option<u64>, within: Option<u3
         if code == 535 { return 0 }
         if code != 997 { fail .Failed(code) }
         let events: Vec<u64> = [end.io]
-        if stop is .Some(stop) { events.push(stop) }
+        if stop is .Some(stop_event) { events.push(stop_event) }
         let woken = sys.threads.wait_for(events, within)
         if woken != .Some(0) {
             // Windows may still write into our memory: only once this has come back is it ours again.

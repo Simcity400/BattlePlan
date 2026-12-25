@@ -231,6 +231,24 @@ priv const NUMBER: u8 = 3
 priv const TEXT: u8 = 4
 priv const TABLE: u8 = 5
 
+/// The bytes of which `Global.of_bytes` makes the same global again, with the same order of its entries.
+pub fn Global.to_bytes(global: Global) -> Vec<u8> {
+    let out: Vec<u8> = [if global.is_own { 1 } else { 0 }]
+    put_any(mut out, global.value)
+    for table in global.tables.tables {
+        for entry in table.entries {
+            out.push(1)
+            put_any(mut out, entry.key)
+            put_any(mut out, entry.value)
+        }
+        out.push(0)
+        put_any(mut out, table.fallback)
+    }
+    out
+}
+/// Takes only what `to_bytes` has made: other bytes stop the program.
+pub fn Global.of_bytes(bytes: [u8]) -> Global { unpack(bytes) }
+
 priv fn unpack(bytes: [u8]) -> Global {
     let at: u64 = 0
     let is_own = take_byte(bytes, mut at) != 0
@@ -302,6 +320,10 @@ priv fn pack(tables: Tables, value: Value) -> Vec<u8> {
     out
 }
 
+/// Also what no data can hold.
+priv fn put_any(mut out: Vec<u8>, value: Value) {
+    if value is .Opaque(kind) { out.push(match kind { .Function => 6, .Thread => 7, .Userdata => 8, .LightUserdata => 9, .Error => 10 }) } else { put_value(mut out, value) }
+}
 /// What no data can hold is packed as nil, which removes its entry.
 priv fn put_value(mut out: Vec<u8>, value: Value) {
     match value {

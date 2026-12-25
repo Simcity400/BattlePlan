@@ -12,14 +12,13 @@ priv const SIDE_CARRIER_SCREENING: engine.memory.Field<NavalCombatant, i64> = en
 priv const SIDE_ORIGINAL_HEALTH: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x178 }
 priv const SIDE_TOTAL_DAMAGE: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x180 }
 priv const SIDE_DAMAGE_HISTORY: engine.memory.Field<NavalCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
-/// The damage by the kind of ship that did it, a ring of nodes whose first belongs to no kind.
-priv const SIDE_DAMAGE_SOURCES: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x2b0 }
-priv const SIDE_DAMAGE_SOURCE_COUNT: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x2b8 }
+/// The damage by the kind of ship that did it.
+priv const SIDE_DAMAGE_SOURCES: engine.memory.Field<NavalCombatant, engine.memory.HashedMap> = engine.memory.Field { offset: 0x2a8 }
+/// A kind and its damage in that map.
 @derive(Copy)
-priv struct DamageSource {}
-priv const DamageSource.NEXT: engine.memory.Field<DamageSource, u64> = engine.memory.Field { offset: 0 }
-priv const DamageSource.KIND: engine.memory.Field<DamageSource, u32> = engine.memory.Field { offset: 0x10 }
-priv const DamageSource.DAMAGE: engine.memory.Field<DamageSource, i64> = engine.memory.Field { offset: 0x18 }
+struct DamageSource {}
+const DamageSource.KIND: engine.memory.Field<DamageSource, u32> = engine.memory.Field { offset: 0 }
+const DamageSource.DAMAGE: engine.memory.Field<DamageSource, i64> = engine.memory.Field { offset: 0x8 }
 
 /// Pairs like `units` are the first entry in the list of the buffers and the number of them.
 @derive(Eq)
@@ -41,31 +40,27 @@ pub struct NavalSideDetailsRow {
     pub units: [u64; 2]
 }
 
-/// Pushes the damage of each kind in the game's order. A ring that does not come back to its first node is refused,
-/// whatever number the game gives.
+/// Pushes the damage of each kind in the game's order. Links that never come to their end are refused, whatever number the
+/// game gives.
 priv fn push_damage_sources(side: u64, mut to: Vec<(u32, i64)>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let object = the<NavalCombatant>(side)
-    let first = naval(object, SIDE_DAMAGE_SOURCES)?
-    let count = naval(object, SIDE_DAMAGE_SOURCE_COUNT)?
-    if first == 0 { fail engine.memory.Refused { why: "naval damage source sentinel null" } }
     let start = to.len()
-    let next = naval(the<DamageSource>(first), DamageSource.NEXT)?
-    let mark = first
-    let turns_until: u64 = 1
-    for i in 0..count {
-        if next == first || next == 0 { fail engine.memory.Refused { why: "naval damage source list ended early" } }
-        if next == mark { fail engine.memory.Refused { why: "naval damage source list exceeds native count" } }
-        if i == turns_until {
-            mark = next
-            turns_until = i * 2
-        }
-        let source = the<DamageSource>(next)
+    let map = naval_address(the<NavalCombatant>(side), SIDE_DAMAGE_SOURCES)?
+    let sources = engine.memory.HashedMap.read(map) catch {
+        engine.memory.LinkError.NullLink => fail engine.memory.Refused { why: "naval damage source sentinel null" }
+        _ => fail engine.memory.Refused { why: UNREADABLE_FIELD }
+    }
+    sources.walk(0) { address, _ =>
+        let source = the<DamageSource>(address)
         let kind = naval(source, DamageSource.KIND)?
         to.push((kind, naval(source, DamageSource.DAMAGE)?))
-        next = naval(source, DamageSource.NEXT)?
+    } catch {
+        engine.memory.LinkError.MissingNodes => fail engine.memory.Refused { why: "naval damage source list ended early" }
+        engine.memory.LinkError.NullLink => fail engine.memory.Refused { why: "naval damage source list ended early" }
+        engine.memory.LinkError.UnreadableNode => fail engine.memory.Refused { why: UNREADABLE_FIELD }
+        engine.memory.LinkError.ExcessNodes => fail engine.memory.Refused { why: "naval damage source list exceeds native count" }
+        _ => ?
     }
-    if next != first { fail engine.memory.Refused { why: "naval damage source list exceeds native count" } }
-    [start, count]
+    [start, sources.count]
 }
 
 /// Pushes the references of the task forces of a side.

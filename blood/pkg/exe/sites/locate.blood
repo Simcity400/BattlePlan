@@ -21,6 +21,7 @@ priv enum Reason {
     Unrecorded
     SeveralTables
     NativeLayout(u64)
+    NativeMoved(u64)
 }
 
 priv fn reason_text(reason: Reason) -> str {
@@ -39,7 +40,8 @@ priv fn reason_text(reason: Reason) -> str {
         .Unplaced => "nobody has found it in the native Linux game"
         .Unrecorded => "nothing is known to recognise it by in another build of the native Linux game"
         .SeveralTables => "its class has several tables in the native Linux game, and which of them it is isn't known"
-        .NativeLayout(vtable) => "struct layouts are unverified in this build of the native Linux game: nothing shows that of ${vtable_name(vtable)}"
+        .NativeLayout(vtable) => "struct layouts are unverified in this build of the native Linux game: every method of ${vtable_name(vtable)} changed"
+        .NativeMoved(functions) => "struct layouts differ in this build of the native Linux game: $functions of its functions look for the members of objects in other places"
     }
 }
 priv fn vtable_name(vtable: u64) -> str {

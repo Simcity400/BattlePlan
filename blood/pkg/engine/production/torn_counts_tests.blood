@@ -88,7 +88,7 @@ test "torn counts: organisations, their history, traits, tasks and policies take
         assert std.perf.heap_bytes() - before < ROOM
     }
     let traits = detailed_organisation(0x100)
-    traits.u64(ORG + DETAIL_UNLOCKED.offset + 8, TORN.to_u64())
+    traits.u64(ORG + DETAIL_UNLOCKED.offset + engine.memory.Tree.COUNT_AT, TORN.to_u64())
     let before_traits = std.perf.heap_bytes()
     let unlocked = IndustrialOrganisationDetailsRow.new()
     let _ = detail(traits, [], mut unlocked, EVERYTHING)

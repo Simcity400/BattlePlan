@@ -82,10 +82,11 @@ class Tables(unittest.TestCase):
         self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
 
     def test_a_table_that_passed_is_noted_with_every_line_of_it(self):
-        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for ours\n"
+        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for made\n"
         now = asks.noted(text, "shell/x", "rust")
-        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for ours"])
-        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for ours"])
+        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for made"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/y", "rust").splitlines()[3:]], ["passes Rust", "passes both", "passes Rust"])
 
     def test_a_line_points_to_a_table_that_names_it(self):
         table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
@@ -246,6 +247,22 @@ class Runs(unittest.TestCase):
                 raise asks.Wrong("it is not so")
             table.end()
 
+    def test_a_card_is_read_when_it_has_arrived_and_rests(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "LOOKS_APART", 0):
+            table = self.table(folder)
+
+            def card(*shows):
+                shows = iter(shows)
+                return table.card_at(lambda name, **_: asks.fields({"tooltip": next(shows) if name == "app_hover" else None}), "at:1,2")
+
+            self.assertEqual(card("before", "before", "mine", "mine"), "mine")
+            self.assertEqual(card(None, None, "mine", "mine"), "mine")
+            self.assertIsNone(card("before", None, None))
+            table.within = 0
+            with unittest.mock.patch.object(asks.time, "monotonic", side_effect=range(100)), self.assertRaisesRegex(asks.Wrong, "does not come to rest"):
+                table.card_at(lambda name, **_: asks.fields({"tooltip": object() if name == "app_hover" else None}), "at:1,2")
+            table.end()
+
     def test_the_places_of_a_grid(self):
         self.assertEqual(asks.grid([0, 10, 25, 20], 10), [[5, 15], [15, 15]])
 
@@ -253,6 +270,98 @@ class Runs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             table = asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, patience=3)
             self.assertEqual(table.words(["app", "click", "x", "--timeout", "20"]), ["app", "click", "x", "--timeout", "60"])
+            self.assertEqual(table.words(["app", "click", "x", "--timeout", "1800"]), ["app", "click", "x", "--timeout", "3600"])
+            self.assertEqual(table.words(["app", "click", "x", "--timeout", "3600"]), ["app", "click", "x", "--timeout", "3600"])
+            for patience in (1, 3):
+                table.patience = patience
+                self.assertEqual(table.words(["app", "click", "x", "--timeout", "4000"])[-1], "4000", "a refusal is asked with it")
+
+    def test_until_stops_at_whichever_comes_first_deadline_or_attempts(self):
+        ok = (0, asks.fields({"ok": True, "command": "app click", "result": {}}), "{}", "")
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            table.within = 1
+            calls = []
+            table.call = lambda words: (calls.append(words), ok)[1]
+            with unittest.mock.patch.object(asks.time, "monotonic", side_effect=[100.0, 100.5, 101.5]):
+                with self.assertRaises(asks.Wrong):
+                    table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
+            self.assertEqual(len(calls), 2)
+            table.within = 60
+            calls.clear()
+            with unittest.mock.patch.object(asks, "TRIES", 3), unittest.mock.patch.object(asks.time, "monotonic", return_value=100.0):
+                with self.assertRaises(asks.Wrong):
+                    table.do_until({"until": ["app", "click", "x"], "so": ["False"]})
+            self.assertEqual(len(calls), 3)
+
+    def test_until_stops_when_what_it_does_in_between_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            refused = (1, asks.fields({"ok": False, "error": {"code": "ui.notFound"}}), "{}", "")
+            ok = (0, asks.fields({"ok": True, "result": {}}), "{}", "")
+            calls = []
+            table.call = lambda words: (calls.append(words), refused if words[1] == "click" else ok)[1]
+            with self.assertRaisesRegex(asks.Wrong, "click y.*ui.notFound"):
+                table.do_until({"until": ["app", "ui"], "between": ["app", "click", "y"], "so": ["False"]})
+            self.assertEqual(len(calls), 2)
+
+    def test_a_session_that_stays_fails_the_table_and_the_rest_is_let_go_all_the_same(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent, done = Path(folder) / "agent", lambda status: subprocess.CompletedProcess([], status, b'{"ok": %s}' % (b"true" if status == 0 else b"false"), b"no")
+
+            def ended(refuses, folders=("a", "b"), at=agent):
+                """What the table asked for at its end, and what it says went wrong. `refuses` gives the outcome of a stop."""
+                for name in folders:
+                    (at / "sessions" / name).mkdir(parents=True, exist_ok=True)
+                    (at / "sessions" / f".{name}.lock").touch()
+                table, asked = asks.Table({"steps": []}, Path("nothing"), Path(folder), {"BATTLEPLAN_AGENT_DIR": str(at)}, None, SCHEMA), []
+
+                def run(command, seconds, **_):
+                    asked.append(command[-1])
+                    outcome = refuses(command[-1])
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    if outcome == 0:
+                        for name in folders if command[-1] == "--all" else [command[-1]]:
+                            shutil.rmtree(at / "sessions" / name, ignore_errors=True)
+                    return done(outcome)
+
+                leave = table.programs.__exit__
+                table.holds["x"] = lambda: asked.append("released")
+                with unittest.mock.patch.object(table.programs, "run", run), unittest.mock.patch.object(asks.started.Programs, "__exit__", lambda *_: asked.append("ended")):
+                    try:
+                        table.end()
+                        said = None
+                    except asks.Wrong as wrong:
+                        said = str(wrong)
+                leave()
+                return asked, said
+
+            self.assertEqual(ended(lambda which: 0), (["released", "--all", "ended"], None))
+            self.assertEqual(ended(lambda which: 1 if which == "--all" else 0), (["released", "--all", "a", "b", "ended"], None))
+            for trouble in (1, subprocess.TimeoutExpired("x", 30), OSError("gone")):
+                asked, said = ended(lambda which: trouble if which in ("--all", "b") else 0)
+                self.assertEqual(asked, ["released", "--all", "a", "b", "ended"])
+                self.assertRegex(said, "the sessions b don't stop")
+            shutil.rmtree(agent)
+            self.assertEqual(ended(lambda which: 0, folders=()), (["released", "ended"], None))
+            with tempfile.TemporaryDirectory() as elsewhere:
+                asked, said = ended(lambda which: 0, at=Path(elsewhere))
+                self.assertEqual(asked, ["released", "ended"])
+                self.assertRegex(said, "not this run's own: a, b")
+                self.assertTrue((Path(elsewhere) / "sessions" / "a").is_dir())
+
+    def test_private_environment_keeps_shader_cache_and_stub_folders_inside_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            env = asks.private_environment(run_dir, run_dir / "bin" / "battleplan")
+            shader_cache = Path(env["BATTLEPLAN_TEST_SHADER_CACHE"])
+            self.assertEqual(shader_cache.parent, run_dir)
+            content = json.loads((run_dir / "private" / "roaming" / asks.APP / "content.json").read_text(encoding="utf-8"))
+            game_dir, user_dir = Path(content["game_dir"]), Path(content["user_dir"])
+            self.assertEqual(game_dir.parent.parent, run_dir)
+            self.assertEqual(user_dir.parent.parent, run_dir)
+            self.assertTrue((game_dir / "hoi4.exe").is_file() and (game_dir / "hoi4").is_file() and user_dir.is_dir())
 
     def test_the_folder_of_a_table_goes_when_nobody_wants_to_look_into_it(self):
         for wanted in (True, False):
@@ -281,6 +390,22 @@ class Runs(unittest.TestCase):
             now.do_kept({"kept": "x", "is": {"a": 1, "b": f"{folder}/c"}})
             with self.assertRaisesRegex(asks.Wrong, "1 of 2 are not what they were, first a"):
                 now.do_kept({"kept": "x", "is": {"a": 2, "b": f"{folder}/c"}})
+
+    def test_the_games_words_are_kept_as_a_digest_and_its_numbers_as_they_are(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(asks, "SCRIPTS", Path(folder)):
+            (Path(folder) / "shell" / "asks").mkdir(parents=True)
+            table = lambda **more: asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA, place="shell", **more)
+            card = lambda *lines: {"kept": "x", "digest": "words", "is": {"1,2": {"title": "A fort, Level 5", "lines": list(lines)}}}
+            table(freezing=True).do_kept(card("It holds 0/1000 men", "3    4", "Growth: -0.5%"))
+            kept = (Path(folder) / "shell" / "asks" / "kept" / "x.json").read_text(encoding="utf-8")
+            self.assertEqual([part[13:] for part in json.loads(kept)["1,2"]["lines"]], ["0 1000", "", "-0.5%"])
+            self.assertIn('"3    4"', kept)
+            self.assertFalse([word for word in ("fort", "Level", "holds", "men", "Growth") if word in kept])
+            table().do_kept(card("It holds 0/1000 men", "3    4", "Growth: -0.5%"))
+            for wrong in (("It holds 0/1001 men", "3    4", "Growth: -0.5%"), ("It has 0/1000 men", "3    4", "Growth: -0.5%"), ("It holds 0/1000 men", "3    5", "Growth: -0.5%"), ("It holds 0/1000 men", "3    4", "Growth: 0.5%"), ("It holds 0/1000 men", "3    4")):
+                with self.assertRaisesRegex(asks.Wrong, "it says .*A fort, Level 5"):
+                    table().do_kept(card(*wrong))
+        self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [{"kept": "x", "is": {}, "digest": "word"}]}, SCHEMA)), 1)
 
 
 class Around(unittest.TestCase):
@@ -361,11 +486,7 @@ class Shown(unittest.TestCase):
 class Written(unittest.TestCase):
 
     def test_every_recording_a_table_names_is_an_input_or_made_by_the_tests(self):
-        import tomllib
-
-        folder = Path(ROOT) / "blood"
-        made = set(json.loads(asks.MADE.read_text(encoding="utf-8")))
-        inputs = set(tomllib.loads((folder / "parity" / "inputs.toml").read_text(encoding="utf-8"))["recording"])
+        made, inputs = set(json.loads(asks.MADE.read_text(encoding="utf-8"))), set(asks.inputs.named()["recording"])
         for name, path in asks.tables([]).items():
             table = json.loads(path.read_text(encoding="utf-8"))
             for kind in asks.KINDS:

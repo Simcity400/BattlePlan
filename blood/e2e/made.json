@@ -388,5 +388,20 @@
  },
  "navy-long-dusk": {
   "by": "a folder: the world long-dusk of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+ },
+ "map-world-guns-theatres": {
+  "by": "a folder like map-world: crates/app-shell/tests/integration/made_worlds.rs of the maker (guns_and_theatres), its installation with the files of blood/parity/T1-made/worlds/map-world-guns-theatres"
+ },
+ "map-world-icons": {
+  "by": "a folder like map-world: made_worlds.rs (icons), its installation with the files of blood/parity/T1-made/worlds/map-world-icons"
+ },
+ "reading-lost": {
+  "by": "nobody yet: a recording of two days whose capture of politics no longer accounts for every change of political power from hour 12 on, so that political-power-spending/default is drawn up to hour 11 and refuses from then on (PoliticsCaptureCoverage; power_spending_checks_the_saved_hour_and_the_pause_independently in agent_cli.rs writes such rows)"
+ },
+ "map-world-strikes": {
+  "by": "nobody yet: blood/e2e/README.md says what it has to hold"
+ },
+ "clean-metrics": {
+  "by": "a recording: made_worlds.rs (clean), 25 hours in which every table is there or is one that the recording says it doesn't keep"
  }
 }

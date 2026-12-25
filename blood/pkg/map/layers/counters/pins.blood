@@ -1,0 +1,189 @@
+/// The pins layer: the theatres of our faction, each with its emblem over the middle of its regions.
+namespace map.layers.counters
+
+/// A theatre of a faction, by the faction's number and its place among that one's theatres.
+@derive(Copy, Eq)
+pub struct TheatreKey { pub faction: u64, pub ordinal: u32 }
+
+@derive(Copy)
+pub struct Pin {
+    pub theatre: TheatreKey
+    /// The region that the theatre goes by. No two pins have the same one.
+    pub first_region: u32
+    pub at: [f32; 3]
+    pub country_count: i32
+    /// Where the theatre's regions begin among all, and how many they are.
+    regions: u32
+    region_count: u32
+    /// The same for the bytes of the emblem's sprite name.
+    emblem: u32
+    emblem_length: u32
+}
+
+/// What it makes of an hour.
+pub struct Pins {
+    pub pins: Vec<Pin>
+    /// Theatres that are not shown: several claim one first region, or a region has no middle.
+    pub ambiguous: u64
+    pub unplaced: u64
+    /// Countries for which a theatre is hidden and that nobody knows.
+    pub unresolved_hidden: u64
+    /// Why nobody can tell which theatres there are.
+    undecided: Option<PinGap>
+    regions: Vec<u32>
+    emblems: Vec<u8>
+    /// Rooms that stay from hour to hour.
+    theatres: Vec<TheatreRow>
+    hidden_for: Vec<u32>
+    places: Vec<[f32; 3]>
+    rows: Vec<u32>
+    text: Vec<u8>
+}
+
+/// A theatre of our faction: its place there, its row, and where its regions lie in `regions`.
+@derive(Copy)
+struct TheatreRow { ordinal: u32, row: u32, first: u32, count: u32 }
+
+@derive(Copy, Eq)
+enum PinGap { Theatres, Members }
+
+priv const PIN_FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+priv const THEATRE_ICON: map.hour.ByteColumn = map.hour.bytes(.FactionTheatres, "icon")
+priv const THEATRE_REGIONS: map.hour.ByteColumn = map.hour.bytes(.FactionTheatres, "regions")
+priv const THEATRE_COUNTRIES: map.hour.NumberColumn = map.hour.number(.FactionTheatres, "country_count")
+priv const THEATRE_HIDDEN: map.hour.ByteColumn = map.hour.bytes(.FactionTheatres, "hidden_for")
+/// The game keeps a theatre's place in a signed byte, so one behind these has no pin.
+priv const LAST_ORDINAL: u32 = 127
+priv const EMBLEM_END: str = "_miniature"
+
+pub fn Pins.nothing() -> Pins { Pins { pins: [], ambiguous: 0, unplaced: 0, unresolved_hidden: 0, undecided: .None, regions: [], emblems: [], theatres: [], hidden_for: [], places: [], rows: [], text: [] } }
+
+/// Built only when a theatre or a faction changes.
+pub fn Pins.build(mut out: Pins, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let viewer = given.viewer()?
+    let still = given.world.counters()?
+    out.read(given.hour, viewer.ours, { number => viewer.slot_or_none(number) }, { area => still.region_place(area) })?
+}
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Pins.reads() -> Vec<record.file.Column> { [PIN_FACTION.column, THEATRE_ICON.column, THEATRE_REGIONS.column, THEATRE_COUNTRIES.column, THEATRE_HIDDEN.column] }
+
+/// `slot_of` gives a country's slot or `map.reads.NO_SLOT`, `middle` the middle of a region.
+fn Pins.read(mut out: Pins, hour: map.hour.Hour, ours: u32, slot_of: u32 -> u32, middle: u32 -> Option<[f32; 3]>) fails { map.hour.Withheld } {
+    out.pins.clear()
+    out.ambiguous = 0
+    out.unplaced = 0
+    out.unresolved_hidden = 0
+    out.undecided = .None
+    out.regions.clear()
+    out.emblems.clear()
+    if hour.seen(.FactionTheatres)? is .Unavailable { .. } {
+        out.undecided = .Some(.Theatres)
+        return
+    }
+    let .Some(faction) = out.own_faction(hour, ours, slot_of)? else { return }
+    let .Some(theatres) = rows_there(hour, .FactionTheatres)? else { return }
+    out.list_theatres(theatres, faction)?
+    let (icons, counts, hidden) = (theatres.bytes(THEATRE_ICON)?, theatres.numbers(THEATRE_COUNTRIES)?, theatres.bytes(THEATRE_HIDDEN)?)
+    for at in 0..out.theatres.len() {
+        let own = out.theatres[at]
+        if own.ordinal > LAST_ORDINAL || own.count == 0 { continue }
+        let first = out.regions[own.first.to_u64()]
+        if first == 0 { continue }
+        if out.claims(first) > 1 {
+            out.ambiguous += 1
+            continue
+        }
+        let is_hidden = false
+        out.hidden_for.clear()
+        if hidden.value(own.row.to_u64(), mut out.text) is .Some(bytes) { let _ = push_numbers(bytes, mut out.hidden_for) }
+        for number in out.hidden_for {
+            let slot = slot_of(number)
+            if slot == map.reads.NO_SLOT { out.unresolved_hidden += 1 } else if slot == ours { is_hidden = true }
+        }
+        if is_hidden { continue }
+        out.places.clear()
+        for area in out.regions.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()] { if middle(area) is .Some(place) { out.places.push(place) } }
+        let is_whole = out.places.len() == own.count.to_u64()
+        let middle_: Option<[f32; 3]> = if is_whole { map.counters.base.middle_of(out.places) } else { .None }
+        let .Some(place) = middle_ else {
+            out.unplaced += 1
+            continue
+        }
+        let emblem = out.emblems.len()
+        if icons.value(own.row.to_u64(), mut out.text) is .Some(bytes) { out.emblems.push_bytes(bytes) }
+        out.emblems.push_bytes(std.bytes.of_str(EMBLEM_END))
+        out.pins.push(Pin {
+            theatre: TheatreKey { faction, ordinal: own.ordinal }, first_region: first, at: place, country_count: (counts.value(own.row.to_u64()) ?? 0).to_i32()
+            regions: own.first, region_count: own.count, emblem: emblem.to_u32(), emblem_length: (out.emblems.len() - emblem).to_u32()
+        })
+    }
+}
+
+/// The faction of our country: that of the first of its numbers which is a member of one.
+priv fn Pins.own_faction(mut out: Pins, hour: map.hour.Hour, ours: u32, slot_of: u32 -> u32) -> Option<u64> fails { map.hour.Withheld } {
+    let .Some(members) = rows_there(hour, .FactionMembers)? else {
+        out.undecided = .Some(.Members)
+        return .None
+    }
+    let factions = members.numbers(PIN_FACTION)?
+    let first: Option<(u32, u64)> = .None
+    for row in members.there(mut out.rows) {
+        let number = members.key(row.to_u64()).low.to_u32()
+        if slot_of(number) != ours { continue }
+        if first is .Some(before) && before.0 < number { continue }
+        first = .Some((number, (factions.value(row.to_u64()) ?? 0).to_u64()))
+    }
+    if first is .Some(own) { return .Some(own.1) }
+    if hour.seen(.FactionMembers)? != .Complete { out.undecided = .Some(.Members) }
+    .None
+}
+
+/// The theatres of a faction by their places, with their regions.
+priv fn Pins.list_theatres(mut out: Pins, theatres: map.hour.TableAt, faction: u64) fails { map.hour.Withheld } {
+    out.theatres.clear()
+    let .Some(rows) = theatres.rows() else { return }
+    let regions = theatres.bytes(THEATRE_REGIONS)?
+    let place = map.reads.first_place(rows, record.file.Key { high: faction >> 32, low: faction << 32 })
+    while place < rows.len() {
+        let row = rows.by_key(place)
+        place += 1
+        let key = rows.key(row)
+        if map.reads.upper_unit(key) != faction { break }
+        if !theatres.holds(row) { continue }
+        let first = out.regions.len().to_u32()
+        let count: u32 = 0
+        if regions.value(row, mut out.text) is .Some(bytes) { count = push_numbers(bytes, mut out.regions) }
+        out.theatres.push(TheatreRow { ordinal: key.low.to_u32(), row: row.to_u32(), first, count })
+    }
+}
+
+/// How many theatres have a region.
+priv fn Pins.claims(out: Pins, area: u32) -> u64 {
+    let claims: u64 = 0
+    for own in out.theatres {
+        let regions = out.regions.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()]
+        if regions.any({ one => one == area }) { claims += 1 }
+    }
+    claims
+}
+
+/// The strategic regions of a theatre, for its hover.
+pub fn Pins.regions_of(pins: Pins, pin: Pin) -> [u32] from { pins } { pins.regions.view_of()[pin.regions.to_u64()..pin.regions.to_u64() + pin.region_count.to_u64()] }
+
+/// The name of the emblem's sprite, `_miniature` included.
+pub fn Pins.emblem_of(pins: Pins, pin: Pin) -> [u8] from { pins } { pins.emblems.view_of()[pin.emblem.to_u64()..pin.emblem.to_u64() + pin.emblem_length.to_u64()] }
+
+/// What the report says about pins that are not shown (Rust: `PinReport`, printed by the map's report): how many of each kind, and why nobody
+/// can tell which theatres there are.
+pub fn Pins.gaps(pins: Pins, hour: map.hour.Hour) -> Vec<str> {
+    let undecided = match pins.undecided {
+        .None => ""
+        .Some(.Theatres) => {
+            let read = try hour.seen(.FactionTheatres)
+            if read is .Ok(seen) && seen is .Unavailable { reason } { "; undecided: FactionTheatres is unavailable: $reason" } else { "; undecided: FactionTheatres is unavailable: table was not selected" }
+        }
+        .Some(.Members) => "; undecided: FactionMembers is incomplete and holds no row for the viewing country"
+    }
+    ["${pins.ambiguous} theatres refused for a shared first region, ${pins.unplaced} without a region position, ${pins.unresolved_hidden} unresolved hidden-for links$undecided"]
+}
