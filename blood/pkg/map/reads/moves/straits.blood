@@ -1,5 +1,6 @@
 /// How the rules of canals and straits stand for countries, over all hours of a line. A rule asks scripts, and a picture has no time for
-/// those: this is worked out beside the pictures, and a picture looks it up.
+/// those: this is worked out beside the pictures, and a picture looks it up. Some rules of mods ask what can change at any hour, such as the
+/// variables of scripts. Nobody follows those: they are worked out for an hour that stands (`StraitVerdicts.ask_hour`).
 namespace map.reads.moves
 
 pub struct StraitVerdicts {
@@ -14,6 +15,8 @@ pub struct StraitVerdicts {
     priv known: std.BTreeMap<str, u32>
     /// The tables that scripts were found to miss, for the next hours.
     priv tables: Vec<record.tables.Table>
+    /// Whether every rule can be followed; none before anybody has looked.
+    priv all_steady: Option<bool>
 }
 
 /// The hours of one run from `first` to `last`.
@@ -32,8 +35,10 @@ struct Since { hour: i32, told: u32 }
 /// What `Since.told` says: that the rule is switched off, one of the four standings, and behind them the places in `refusals`.
 priv const SWITCHED_OFF: u32 = 0
 priv const FIRST_REFUSAL: u32 = 5
+/// The rule has to be asked for each hour alone.
+priv const NOT_FOLLOWED: u32 = 0xffff_ffff
 
-pub fn StraitVerdicts.nothing() -> StraitVerdicts { StraitVerdicts { version: 0, countries: [], rules: 0, runs: [], refusals: [], known: std.BTreeMap.new(), tables: [] } }
+pub fn StraitVerdicts.nothing() -> StraitVerdicts { StraitVerdicts { version: 0, countries: [], rules: 0, runs: [], refusals: [], known: std.BTreeMap.new(), tables: [], all_steady: .None } }
 
 /// Nothing worked out yet for these countries, which are slots.
 pub fn StraitVerdicts.of(content: MoveContent, countries: [u32]) -> StraitVerdicts {
@@ -43,12 +48,16 @@ pub fn StraitVerdicts.of(content: MoveContent, countries: [u32]) -> StraitVerdic
     StraitVerdicts { countries: sorted, rules: content.graph.rules().len(), ..StraitVerdicts.nothing() }
 }
 
-/// Works out one hour alone, for a picture that stands while `follow` has not come there.
+/// Works out one hour alone, for a picture that stands: `follow` may not have come there, or some rule cannot be followed. Does nothing when
+/// everything is known for the hour.
 pub fn StraitVerdicts.ask_hour(mut verdicts: StraitVerdicts, on: record.file.Recording, kept: record.hour.Kept, basis: map.world.Basis, facts: script.triggers.Facts, content: MoveContent, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
-    if verdicts.runs.any({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last }) { return }
+    let is_followed = verdicts.all_steady == .Some(true)
+    if verdicts.runs.any({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last && (is_followed || !own.is_whole) }) { return }
+    let asking = Asking.of(basis, facts, content)
+    verdicts.all_steady = .Some(!asking.steady.contains(false))
     let place = verdicts.runs.len()
     verdicts.runs.push(RunVerdicts { run: at.run, first: at.hour, last: at.hour.saturating_sub(1), is_whole: false, tracks: [[] for _ in 0..verdicts.rules * verdicts.countries.len()] })
-    let _ = verdicts.follow_some(place, on, kept, kept, Asking.of(basis, facts, content), at.hour, at.hour)
+    let _ = verdicts.follow_some(place, on, kept, kept, asking, at.hour, at.hour)
     verdicts.runs[place].last = at.hour
     verdicts.version = std.num.max(verdicts.version + 1, map.reads.first_version())
 }
@@ -61,9 +70,10 @@ pub fn StraitVerdicts.read(on: record.file.Recording, kept: record.hour.Kept, li
 }
 
 /// Takes in the hours of the line that are not known yet, for a recording that has grown or another line. Whoever wants the first hours early
-/// hands over a line that ends there, and then the whole one.
+/// hands over a line that ends there, and then the whole one. Rules that cannot be followed are left to `ask_hour`.
 pub fn StraitVerdicts.follow(mut verdicts: StraitVerdicts, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, basis: map.world.Basis, facts: script.triggers.Facts, content: MoveContent) needs { record.file.Reading, std.tasks.Tasks } {
     let asking = Asking.of(basis, facts, content)
+    verdicts.all_steady = .Some(!asking.steady.contains(false))
     let has_grown = false
     // The keys of the tables are looked at at every hour of a change.
     let keys = record.hour.Kept.nothing()
@@ -82,7 +92,7 @@ pub fn StraitVerdicts.follow(mut verdicts: StraitVerdicts, on: record.file.Recor
         has_grown = true
     }
     // Hours that were asked for alone are among them now.
-    for stretch in line.stretches { verdicts.runs.retain({ own => own.is_whole || own.run != stretch.run || own.first < stretch.first || own.last > stretch.last }) }
+    if verdicts.all_steady == .Some(true) { for stretch in line.stretches { verdicts.runs.retain({ own => own.is_whole || own.run != stretch.run || own.first < stretch.first || own.last > stretch.last }) } }
     if has_grown { verdicts.version = std.num.max(verdicts.version + 1, map.reads.first_version()) }
 }
 /// The tables that the rules of the game read.
@@ -117,23 +127,26 @@ struct Told { told: u32, first: i32, last: i32 }
 fn StraitVerdicts.span(verdicts: StraitVerdicts, rule: u64, country: u32, at: record.file.RunHour) -> Option<Told> {
     let place = verdicts.countries.view_of().partition_point({ own => own < country })
     if rule >= verdicts.rules || place == verdicts.countries.len() || verdicts.countries[place] != country { return .None }
-    let .Some(run) = verdicts.runs.find_index({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last }) else { return .None }
-    let held: view RunVerdicts = verdicts.runs[run]
-    let track = held.tracks[rule * verdicts.countries.len() + place].view_of()
-    let next = track.partition_point({ own => own.hour <= at.hour })
-    if next == 0 { return .None }
-    .Some(Told { told: track[next - 1].told, first: track[next - 1].hour, last: if next < track.len() { track[next].hour - 1 } else { held.last } })
+    for run in 0..verdicts.runs.len() {
+        let held: view RunVerdicts = verdicts.runs[run]
+        if held.run != at.run || at.hour < held.first || at.hour > held.last { continue }
+        let track = held.tracks[rule * verdicts.countries.len() + place].view_of()
+        let next = track.partition_point({ own => own.hour <= at.hour })
+        if next == 0 || track[next - 1].told == NOT_FOLLOWED { continue }
+        return .Some(Told { told: track[next - 1].told, first: track[next - 1].hour, last: if next < track.len() { track[next].hour - 1 } else { held.last } })
+    }
+    .None
 }
 
 /// How often a standing changes, and the hours at which one does, for whoever checks this.
 pub fn StraitVerdicts.changes(verdicts: StraitVerdicts) -> u64 {
     let count: u64 = 0
-    for run in verdicts.runs { for track in run.tracks { count += track.len() } }
+    for run in verdicts.runs { for track in run.tracks { if track.is_empty() || track[0].told != NOT_FOLLOWED { count += track.len() } } }
     count
 }
 pub fn StraitVerdicts.turns(verdicts: StraitVerdicts) -> Vec<record.file.RunHour> {
     let hours: Vec<record.file.RunHour> = []
-    for run in verdicts.runs { for track in run.tracks { for own in track { hours.push(record.file.RunHour { run: run.run, hour: own.hour }) } } }
+    for run in verdicts.runs { for track in run.tracks { for own in track { if own.told != NOT_FOLLOWED { hours.push(record.file.RunHour { run: run.run, hour: own.hour }) } } } }
     hours.sort_by { a, b => a.run.cmp(b.run).then(a.hour.cmp(b.hour)) }
     hours.dedup_by { a, b => a == b }
     hours
@@ -150,6 +163,9 @@ priv fn StraitVerdicts.note(mut verdicts: StraitVerdicts, run: u64, track: u64, 
             place
         }
     }
+    verdicts.put(run, track, hour, told)
+}
+priv fn StraitVerdicts.put(mut verdicts: StraitVerdicts, run: u64, track: u64, hour: i32, told: u32) {
     let count = verdicts.runs[run].tracks[track].len()
     if count == 0 || verdicts.runs[run].tracks[track][count - 1].told != told { verdicts.runs[run].tracks[track].push(Since { hour, told }) }
 }
@@ -160,22 +176,27 @@ priv struct Asking {
     facts: view script.triggers.Facts
     content: view MoveContent
     code: script.triggers.Code
-    /// Whether an answer changes only where a cell changes that counts (`script.triggers.Leaning`).
-    is_steady: bool
-    /// The provinces and states that the rules and their triggers name, and their flags, focuses and modifiers.
+    /// For each rule whether its answers change only where a cell changes that counts (`script.triggers.Leaning`).
+    steady: Vec<bool>
+    /// The provinces and states that the steady rules and their triggers name, and their flags, focuses and modifiers.
     provinces: Vec<u32>
     states: Vec<u32>
     names: Vec<Vec<u8>>
 }
 priv fn Asking.of(basis: map.world.Basis, facts: script.triggers.Facts, content: MoveContent) -> Asking from { basis, facts, content } {
-    let asking = Asking { basis, facts, content, code: script.triggers.Code.new(.Caller), is_steady: true, provinces: [], states: [], names: [] }
+    let asking = Asking { basis, facts, content, code: script.triggers.Code.new(.Caller), steady: [], provinces: [], states: [], names: [] }
     let nothing = script.triggers.World.of_held(0, [])
     for rule in content.graph.rules() {
-        if rule.unsupported is .Some(_) { continue }
+        if rule.unsupported is .Some(_) {
+            asking.steady.push(true)
+            continue
+        }
+        let leanings = [script.triggers.Leaning.of(script.triggers.Given { world: nothing, facts, words: basis.mount.words, battle: .None, code: asking.code }, triggers) for triggers in triggers_of(rule)]
+        let is_steady = leanings.all({ own => own.is_steady })
+        asking.steady.push(is_steady)
+        if !is_steady { continue }
         for province in rule.required_provinces { asking.provinces.push(province) }
-        for triggers in triggers_of(rule) {
-            let own = script.triggers.Leaning.of(script.triggers.Given { world: nothing, facts, words: basis.mount.words, battle: .None, code: asking.code }, triggers)
-            if !own.is_steady { asking.is_steady = false }
+        for own in leanings {
             asking.provinces.append_copy(own.provinces)
             asking.states.append_copy(own.states)
             for name in own.names { if !asking.names.contains(name) { asking.names.push(name.clone()) } }
@@ -223,7 +244,9 @@ priv fn StraitVerdicts.follow_some(mut verdicts: StraitVerdicts, run: u64, on: r
     for table in verdicts.tables { put_source(mut sources, table) }
     let number = verdicts.runs[run].run
     let until = last
-    let is_hourly = !asking.is_steady || !find_changes(on, kept, keys, asking, number, hour, mut until, mut sources, 0)
+    // An hour alone has no changes to look for.
+    let is_whole = verdicts.runs[run].is_whole
+    let is_hourly = !is_whole || !find_changes(on, kept, keys, asking, number, hour, mut until, mut sources, 0)
     let world = script.triggers.World.of_held(hour, [])
     let frame = record.derive.Frame.empty(hour)
     let now = hour
@@ -417,7 +440,7 @@ priv fn Source.take(mut source: Source, on: record.file.Recording, kept: record.
     }
 }
 
-/// Asks every rule for every country and notes the answers. If a script misses a table that nobody has read, nothing is noted: the answer has
+/// Asks every rule for every country and notes the answers; for a whole run only those that can be followed. If a script misses a table that nobody has read, nothing is noted: the answer has
 /// these tables.
 priv fn StraitVerdicts.ask(mut verdicts: StraitVerdicts, run: u64, hour: i32, asking: Asking, world: script.triggers.World, frame: record.derive.Frame, sources: [Source]) -> Vec<record.tables.Table> {
     let given = asking.given(world)
@@ -427,7 +450,10 @@ priv fn StraitVerdicts.ask(mut verdicts: StraitVerdicts, run: u64, hour: i32, as
     let rules = asking.content.graph.rules()
     let answers: Vec<Result<Option<content.map.adjacency_rules.Verdict>, content.Refused>> = Vec.with_capacity(rules.len() * verdicts.countries.len())
     let missed: Vec<record.tables.Table> = []
-    for rule in rules {
+    let is_whole = verdicts.runs[run].is_whole
+    for place in 0..rules.len() {
+        if is_whole && !asking.steady[place] { continue }
+        let rule: view content.map.adjacency_rules.AdjacencyRule = rules[place]
         for country in verdicts.countries {
             let answer: Result<Option<content.map.adjacency_rules.Verdict>, content.Refused> = if rule.unsupported is .Some(why) { .Err(content.Refused { why: "adjacency rule ${rule.name} is refused: $why" }) } else if read is .Err(refusal) { .Err(content.Refused { why: refusal.why.clone() }) } else { try content.units.unit_path.verdict(moves, rule, country) }
             if answer is .Err(_) && rule.unsupported is .None { note_missed(given, rule, country, sources, mut missed) }
@@ -435,7 +461,16 @@ priv fn StraitVerdicts.ask(mut verdicts: StraitVerdicts, run: u64, hour: i32, as
         }
     }
     if !missed.is_empty() { return missed }
-    for track in 0..answers.len() { verdicts.note(run, track, hour, answers[track]) }
+    let next: u64 = 0
+    let count = verdicts.countries.len()
+    for track in 0..rules.len() * count {
+        if is_whole && !asking.steady[track / count] {
+            verdicts.put(run, track, hour, NOT_FOLLOWED)
+            continue
+        }
+        verdicts.note(run, track, hour, answers[next])
+        next += 1
+    }
     []
 }
 /// The tables that the triggers of a rule miss and that nobody has read for the scripts yet.
