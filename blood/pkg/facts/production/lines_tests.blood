@@ -82,7 +82,7 @@ test "a name that depends on the state of the world lasts an hour, any other as 
     }
     provide { facts.kit.Plain(.Ok(12)) } {
         let (scripted, plain) = (line_names(tables, answer, [0, 1]), line_names(tables, answer, [1]))
-        assert scripted.held == record.hour.Held.at(50) && plain.held == record.hour.Held.EVER
+        assert scripted.passing == [0u32] && plain.passing.is_empty() && scripted.held == record.hour.Held.EVER
         assert scripted.texts[5][0] is .Some(.Known(name)) && name.text() == "GER SCRIPTED [GetName] at 50"
     }
 }

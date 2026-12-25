@@ -2,10 +2,10 @@
 /// `kit` holds what they share, `sweep` reads a whole run for the findings, and each family of datasets has a folder.
 Package {
     name: "facts"
-    caps: [.Fs, .Scheduler]
+    caps: [.Env, .Fs, .Scheduler]   // `Env` for the fonts that `draw` measures texts with
     ffi: Ffi {}                    // its tests open a recording and provide codec.zstd.Library
     deps: [
         Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "sys" }, Dep { name: "value" }
-        Dep { name: "codec", allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
     ]
 }

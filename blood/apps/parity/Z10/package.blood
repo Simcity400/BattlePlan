@@ -9,7 +9,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
     deps: [
         Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }
-        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "campaign", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
     ]
 }

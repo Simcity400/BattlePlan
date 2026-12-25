@@ -1,0 +1,161 @@
+/// Whether two recordings are the same but for the section that says who wrote them: every run, table, column and epoch, every
+/// section byte for byte, and what the recorder keeps for whoever goes on. Lengths and places may differ.
+namespace parity_q5
+
+priv fn is_true(holds: bool, what: str) fails { Failed } { if !holds { fail Failed { why: what.clone() } } }
+
+priv const RESUME_NAME: str = "recorder.resume"
+
+priv struct Pair {
+    ours: view record.file.Container
+    theirs: view record.file.Container
+}
+
+/// How much was compared.
+struct Compared { sections: u64, bytes: u64, epochs: u64 }
+
+fn same(ours: str, theirs: str) -> Compared needs { record.file.Reading } fails { Failed } {
+    let one = record.file.Container.open(ours, .Today) catch { why => fail refused(why) }
+    defer one.close()
+    let two = record.file.Container.open(theirs, .Today) catch { why => fail refused(why) }
+    defer two.close()
+    let unpacker = one.unpacker()
+    defer unpacker.close()
+    compare(Pair { ours: one, theirs: two }, mut unpacker)?
+}
+
+priv fn section_of(container: record.file.Container, section: record.file.SectionRef, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { Failed } {
+    let bytes = container.section(section.extent, mut unpacker) catch { why => fail refused(why) }
+    let kind = record.file.SectionKind.of(bytes) catch { why => fail refused(why) }
+    if section.slot is .Some(slot) && kind != .Bundle { return record.file.slice_pack(bytes, slot).to_vec() catch { why => fail refused(why) } }
+    bytes
+}
+
+priv fn alone(extent: record.file.Extent) -> record.file.SectionRef { record.file.SectionRef { extent, slot: .None } }
+
+priv fn section(pair: Pair, ours: record.file.SectionRef, theirs: record.file.SectionRef, what: str, mut done: Compared, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { Failed } {
+    let (first, second) = (section_of(pair.ours, ours, mut unpacker)?, section_of(pair.theirs, theirs, mut unpacker)?)
+    is_true(first == second, "$what holds other bytes: ${first.len()} and ${second.len()}")?
+    is_true(ours.extent.codec == theirs.extent.codec && ours.extent.stored == theirs.extent.stored, "$what is packed otherwise")?
+    done.sections += 1
+    done.bytes += first.len()
+}
+
+/// The sections by name, without the one that says that our recorder wrote.
+priv fn named(container: record.file.Container) -> Vec<(str, record.file.Extent)> { [(held.name.clone(), held.extent) for held in container.root.named if held.name != record.session.OURS_NAME && held.name != RESUME_NAME] }
+
+priv fn compare(pair: Pair, mut unpacker: record.file.Unpacker) -> Compared needs { record.file.Reading } fails { Failed } {
+    let done = Compared { sections: 0, bytes: 0, epochs: 0 }
+    let (ours, theirs) = (pair.ours, pair.theirs)
+    is_true(ours.root.revision == theirs.root.revision, "revision ${ours.root.revision} and ${theirs.root.revision}")?
+    is_true(ours.root.forms == theirs.root.forms, "the forms")?
+    is_true(ours.root.facts.len() == theirs.root.facts.len(), "the facts")?
+    for at in 0..ours.root.facts.len() { section(pair, alone(ours.root.facts[at].extent), alone(theirs.root.facts[at].extent), "fact ${ours.root.facts[at].name}", mut done, mut unpacker)? }
+    let (first, second) = (named(ours), named(theirs))
+    is_true([held.0.clone() for held in first] == [held.0.clone() for held in second], "sections named ${std.text.join([held.0.clone() for held in first], " ")} and ${std.text.join([held.0.clone() for held in second], " ")}")?
+    let (our_links, their_links) = (ours.record_links(mut unpacker) catch { why => fail refused(why) }, theirs.record_links(mut unpacker) catch { why => fail refused(why) })
+    for at in 0..std.num.min(our_links.len(), their_links.len()) {
+        if our_links[at] == their_links[at] { continue }
+        let (one, two): (Vec<u8>, Vec<u8>) = (our_links[at].clone(), their_links[at].clone())
+        // Every link but the first says where the one before it lies.
+        if at > 0 && one.len() == two.len() && one.len() > 10 && one[..2] == two[..2] && one[10..] == two[10..] { continue }
+        let byte = std.num.min(one.len(), two.len())
+        for place in 0..byte { if one[place] != two[place] { byte = place; break } }
+        fail Failed { why: "the recorder's records: link $at of ${our_links.len()} and ${their_links.len()} has ${one.len()} and ${two.len()} bytes, unlike from byte $byte: ${std.enc.hex_str(one[byte..std.num.min(byte + 24, one.len())])} and ${std.enc.hex_str(two[byte..std.num.min(byte + 24, two.len())])}" }
+    }
+    compare_states(pair, mut unpacker)?
+    is_true(ours.runs.len() == theirs.runs.len(), "${ours.runs.len()} and ${theirs.runs.len()} runs")?
+    for at in 0..ours.runs.len() { compare_runs(pair, at, mut done, mut unpacker)? }
+    done
+}
+
+/// What the recorder keeps: where it stood in the journal, and what the journal's reader and the writers of derived tables hold.
+priv fn compare_states(pair: Pair, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { Failed } {
+    let (first, second) = (entry_of(pair.ours, mut unpacker)?, entry_of(pair.theirs, mut unpacker)?)
+    is_true(first.open == second.open, "whether a run is under way")?
+    is_true(first.tables == second.tables, "what the hours' writer kept of tables: ${first.tables.len()} and ${second.tables.len()} bytes")?
+    is_true(first.forms == second.forms, "what forms kept: ${first.forms.len()} and ${second.forms.len()} bytes")?
+    let one = record.session.RecorderState.read(first.caller) catch { record.Invalid { why } => fail Failed { why } }
+    let two = record.session.RecorderState.read(second.caller) catch { record.Invalid { why } => fail Failed { why } }
+    is_true(one.source == two.source && one.capture == two.capture && one.at == two.at, "the recorder stood at segment ${one.at.segment} record ${one.at.read} and at ${two.at.segment} record ${two.at.read}")?
+    is_true(number_of(one.saved) == number_of(two.saved), "the recorder's last save: ${number_of(one.saved)} and ${number_of(two.saved)}")?
+    is_true(one.identity == two.identity && one.campaign == two.campaign && one.run == two.run, "whose journal the recorder read")?
+    is_true(one.records == two.records, "what the recorder knew of branches")?
+    is_true(one.intake == two.intake, "what the journal's reader kept: ${one.intake.len()} and ${two.intake.len()} bytes")?
+    is_true(one.writers == two.writers, "what the writers of derived tables kept: ${one.writers.len()} and ${two.writers.len()} bytes")?
+}
+
+priv fn number_of(saved: record.session.SavedAt) -> str { match saved { .Never => "never", .Now => "now", .Earlier(place) => "${place.number}" } }
+
+/// The entry from which a recorder goes on, taken apart.
+priv struct Entry { open: Vec<u8>, tables: Vec<u8>, forms: Vec<u8>, caller: Vec<u8> }
+
+priv fn entry_of(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Entry needs { record.file.Reading } fails { Failed } {
+    let raw = container.named(RESUME_NAME, mut unpacker) catch { why => fail refused(why) }
+    read_entry(raw ?? []) catch { why => fail refused(why) }
+}
+
+priv fn read_entry(raw: [u8]) -> Entry fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let _format = c.u32()?
+    let is_open = c.u8()? != 0
+    let open: Vec<u8> = []
+    if is_open {
+        open.push_u32_le(c.u32()?)
+        open.push_u64_le(c.u64()?)
+    }
+    let parts: Vec<Vec<u8>> = []
+    for _ in 0..3 {
+        let length = c.u64()?
+        parts.push(c.ahead(length)?.to_vec())
+        c.skip(length)?
+    }
+    Entry { open, tables: parts[0].clone(), forms: parts[1].clone(), caller: parts[2].clone() }
+}
+
+priv fn compare_runs(pair: Pair, at: u64, mut done: Compared, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { Failed } {
+    let (one, two) = (pair.ours.runs[at], pair.theirs.runs[at])
+    is_true(one.run == two.run && one.first == two.first && one.through == two.through, "run $at: ${one.first} to ${one.through} and ${two.first} to ${two.through}")?
+    let ours = pair.ours.run_directory(one, mut unpacker) catch { why => fail refused(why) }
+    let theirs = pair.theirs.run_directory(two, mut unpacker) catch { why => fail refused(why) }
+    is_true(start_told(ours.start) == start_told(theirs.start), "run $at begins ${start_told(ours.start)} and ${start_told(theirs.start)}")?
+    is_true(ours.tables.len() == theirs.tables.len() && ours.finished == theirs.finished && ours.lexicon.len() == theirs.lexicon.len(), "the tables of run $at: ${ours.tables.len()} and ${theirs.tables.len()}")?
+    for word in 0..ours.lexicon.len() { section(pair, alone(ours.lexicon[word]), alone(theirs.lexicon[word]), "words of run $at", mut done, mut unpacker)? }
+    for table in 0..ours.tables.len() { compare_tables(pair, ours.tables[table], theirs.tables[table], "run $at table ${pair.ours.root.table_name(ours.tables[table].table)}", mut done, mut unpacker)? }
+}
+
+priv fn start_told(start: record.file.RunStart) -> str {
+    let parents: Vec<record.file.Parent> = start.candidates.clone()
+    if start.join is .Some(own) { parents.insert(0, own) catch { _ => () } }
+    let told = std.text.join(["run ${held.run} at ${held.hour} by ${held.evidence}" for held in parents], ", ")
+    "at ${start.first} for ${start.reason} joined ${start.join.is_some()} carried ${start.carried} [$told] branch ${or_dash(start.branch)} loaded ${or_dash(start.loaded)}"
+}
+
+priv fn compare_tables(pair: Pair, ours: record.file.TableDirectory, theirs: record.file.TableDirectory, what: str, mut done: Compared, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { Failed } {
+    is_true(record.write.same_declaration(ours, theirs), "$what is declared otherwise")?
+    is_true(ours.keys == theirs.keys && ours.standings == theirs.standings, "$what: its keys or how it stands")?
+    is_true(ours.key_blocks.len() == theirs.key_blocks.len() && ours.log_blocks.len() == theirs.log_blocks.len() && ours.amendments.len() == theirs.amendments.len(), "$what blocks")?
+    for at in 0..ours.key_blocks.len() { section(pair, ours.key_blocks[at].section, theirs.key_blocks[at].section, "$what keys $at", mut done, mut unpacker)? }
+    for at in 0..ours.log_blocks.len() { section(pair, ours.log_blocks[at].section, theirs.log_blocks[at].section, "$what log $at", mut done, mut unpacker)? }
+    for at in 0..ours.amendments.len() { section(pair, alone(ours.amendments[at].extent), alone(theirs.amendments[at].extent), "$what later changes $at", mut done, mut unpacker)? }
+    for column in 0..ours.columns.len() {
+        let years = ours.columns[column].years.len()
+        is_true(years == theirs.columns[column].years.len(), "$what column $column years")?
+        for year in 0..=years {
+            let first = pair.ours.epochs_written(ours.columns[column], year, years, mut unpacker) catch { why => fail refused(why) }
+            let second = pair.theirs.epochs_written(theirs.columns[column], year, years, mut unpacker) catch { why => fail refused(why) }
+            is_true(first.entries.len() == second.entries.len(), "$what column $column year $year: ${first.entries.len()} and ${second.entries.len()} epochs")?
+            for at in 0..first.entries.len() {
+                let (one, two) = (first.entries[at], second.entries[at])
+                is_true(one.first == two.first && one.last == two.last && one.closed == two.closed && one.keys == two.keys && one.changes == two.changes, "$what column $column epoch $at")?
+                let (parts, others) = (first.parts_of(one), second.parts_of(two))
+                is_true(parts.len() == others.len(), "$what column $column epoch $at parts")?
+                for part in 0..parts.len() {
+                    is_true(parts[part].after == others[part].after && parts[part].through == others[part].through && parts[part].changes == others[part].changes, "$what column $column epoch $at part $part")?
+                    section(pair, parts[part].section, others[part].section, "$what column $column epoch $at part $part", mut done, mut unpacker)?
+                }
+                done.epochs += 1
+            }
+        }
+    }
+}

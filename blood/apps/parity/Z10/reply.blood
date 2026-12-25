@@ -112,6 +112,7 @@ priv fn push_rows(descriptor: facts.all.Descriptor, told: Keyed, mut reasons: Re
                     .Figure => { figure += 1; figure - 1 }
                     .Text => { text += 1; text - 1 }
                     .Art => { art += 1; art - 1 }
+                    .Paint | .List => 0
                 }
                 if (column.key == "name") != named { continue }
                 out.push_str(",")
@@ -119,6 +120,7 @@ priv fn push_rows(descriptor: facts.all.Descriptor, told: Keyed, mut reasons: Re
                     .Figure => push_figure(mut out, told.answer.figure(place, row), mut reasons)
                     .Text => push_name(mut out, told.names.texts[place][row], mut reasons)
                     .Art => if told.names.arts[place][row] is .Some(held) { push_text(mut out, held.handle) } else { out.push_str("null") }
+                    .Paint | .List => out.push_str("null")
                 }
             }
         }
@@ -148,7 +150,7 @@ priv fn push_columns(mut out: std.bytes.Bytes, descriptor: facts.all.Descriptor)
         if column.key == "name" { continue }
         if !first { out.push_str(",") }
         first = false
-        let kind = match column.kind { .Figure => "value", .Text => "text", .Art => "art" }
+        let kind = match column.kind { .Figure => "value", .Text => "text", .Art => "art", .Paint => "paint", .List => "list" }
         out.push_str("{\"decimals\":${column.decimals},\"key\":\"${column.key}\",\"kind\":\"$kind\",\"label\":")
         push_text(mut out, column.label)
         out.push_str(",\"unit\":")

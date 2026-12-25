@@ -1,0 +1,51 @@
+/// `parity_q5 COMMAND ..`: does with our recorder what q5_session.exe (blood/parity/Q5/session.rs) does with the Rust app's, and
+/// compares what both left.
+namespace parity_q5
+
+struct Failed { why: str }
+
+const USAGE: str = "run ROOM SESSION STEP ..\n    does one thing after the other to a session of a room, says what came of each, and ends without letting go of anything
+room ROOM\n    what lies in a room, and what its recordings say beside their cells
+same OURS THEIRS\n    whether two recordings are the same but for the section that says who wrote them
+encode FOLDER CAPTURE RECORDING [FACTS] [until=COMMITS] [paced]\n    writes a journal into a recording and says what the time went into
+inspect RECORDING\ncharacters RECORDING NEEDLE HOUR BRANCH\n    what `dev inspect` prints"
+
+fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+
+fn option_in(options: [str], name: str) -> Option<str> {
+    for word in options { if word.starts_with("$name=") { return .Some("${word[name.len() + 1..]}") } }
+    .None
+}
+
+fn number_in(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+priv fn do_command(args: Vec<str>) needs { publish.Outside } fails { Failed } {
+    match args[0] {
+        "run" => run_steps(args[1], args[2], args.slice(3, args.len()))?
+        "room" => tell_room(args[1])?
+        "same" => {
+            let done = same(args[1], args[2])?
+            line("the same: ${done.sections} sections of ${done.bytes} bytes, ${done.epochs} epochs")
+        }
+        "encode" => encode(args[1], number_in(args[2]).to_u32(), args[3], args.slice(4, args.len()))?
+        "inspect" => publish.inspect.recording(args[1], { text => line(text) }) catch { publish.Failed { why } => fail Failed { why } }
+        _ => publish.inspect.characters(args[1], args[2], number_in(args[3]).to_i32(), number_in(args[4]), { text => line(text) }) catch { publish.Failed { why } => fail Failed { why } }
+    }
+}
+
+/// 0 when it was done, 1 when something was refused or differs, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let least: u64 = if args.is_empty() { 0 } else { match args[0] { "room" | "inspect" => 2, "same" | "run" => 3, "encode" => 4, "characters" => 5, _ => 0 } }
+    if least == 0 || args.len() < least {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        if (try do_command(args)) is .Err(Failed { why }) {
+            line(why)
+            return 1
+        }
+    }
+    0
+}

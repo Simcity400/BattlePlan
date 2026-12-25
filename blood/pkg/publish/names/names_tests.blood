@@ -1,0 +1,73 @@
+namespace publish.names
+
+const YEAR_1936: i32 = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+const YEAR_1943: i32 = game.time.HOUR_EPOCH + 1_943 * game.time.weather_period.HOURS_PER_YEAR
+
+priv fn country_row(id: u32, tag: str) -> record.tables.domains.world.CountryRow fails { record.Invalid } {
+    let row: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.canonical_slot = id
+    row.tag = std.bytes.of_str(tag)
+    row
+}
+/// Germany, whose overlord may be somebody, and which `player` plays.
+priv fn world(player: u32, overlord: i32) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(YEAR_1936, reads())
+    let own: record.tables.domains.presentation.LocalPlayerRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    own.country = player
+    frame.put(record.derive.Held.of_rows([own], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([country_row(1, "GER")?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }], .Complete, .None)?)
+    let look: record.tables.domains.presentation.CountryAppearanceRow = record.rows.blank_row(uint.U128.from_u64(1))?
+    look.overlord = overlord
+    look.original_tag_reference = .Value(.Some(1))
+    look.original_tag = .Value(.Some(std.bytes.of_str("GER")))
+    frame.put(record.derive.Held.of_rows([look], .Complete, .None)?)
+    let ruled: record.tables.domains.politics.PoliticsRow = record.rows.blank_row(uint.U128.from_u64(1))?
+    ruled.ruling_party = .Some(4)
+    frame.put(record.derive.Held.of_rows([ruled], .Complete, .None)?)
+    let party: record.tables.domains.politics.PoliticalPartyRow = record.rows.blank_row(uint.U128.from_u64(1 << 32 | 4))?
+    party.token = std.bytes.of_str("fascism")
+    party.is_ruling = 1
+    frame.put(record.derive.Held.of_rows([party], .Complete, .None)?)
+    frame
+}
+
+test "a recording is called by country, years and players" {
+    let name = RecordingName { country: .Some("German Reich"), years: .Some((1_936, 1_943)), is_multiplayer: false, by_tag: .None }
+    assert name.stem() == "German Reich 1936\u{2013}1943" && name.temporary_stem() == "German Reich 1936 (Recording)"
+    let several = RecordingName { years: .Some((1_936, 1_936)), is_multiplayer: true, ..name.clone() }
+    assert several.stem() == "German Reich 1936 (Multiplayer)"
+    let nobody = RecordingName { country: .None, years: .None, is_multiplayer: false, by_tag: .None }
+    assert nobody.stem() == "Campaign" && nobody.temporary_stem() == "Campaign (Recording)"
+    let long = RecordingName { country: .Some("A".repeat(400)), ..name.clone() }
+    assert record.settings.name_units(long.stem()) == record.settings.MAX_STEM && long.stem().ends_with(" 1936\u{2013}1943")
+}
+
+test "the years begin with the game's calendar" { assert year(YEAR_1936) == .Some(1_936) && year(YEAR_1936 - 1) == .Some(1_935) && year(game.time.HOUR_EPOCH - 1) == .None }
+
+test "hours name the player's country, and later ones win" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("GER_fascism", "German Reich")])?
+    let early = Contents.of_hours((YEAR_1936, YEAR_1936 + 24), false, world(1, 0)?)?
+    let name = early.name(.Some(texts))
+    assert name == RecordingName { country: .Some("German Reich"), years: .Some((1_936, 1_936)), is_multiplayer: false, by_tag: .None }
+    assert early.predicted(.Some(texts)) == .Some(name) && early.name(.None).country == .Some("GER")
+    let later = Contents.of_hours((YEAR_1943, YEAR_1943 + 5), true, world(1, 0)?)?
+    let both = early.then(later)
+    assert both.name(.Some(texts)).stem() == "German Reich 1936\u{2013}1943 (Multiplayer)"
+    assert both.through(YEAR_1936 + 1).name(.Some(texts)).years == .Some((1_936, 1_936))
+    // Nobody plays: that is known as well, and has no name.
+    let observed = Contents.of_hours((YEAR_1936, YEAR_1936), false, world(0, 0)?)?
+    assert observed.predicted(.Some(texts)) is .Some(plain) && plain.stem() == "Campaign 1936"
+}
+
+test "what an hour lacks is told, and predicts nothing" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("SOV", "Soviet Union")])?
+    let unnamed = Contents.of_hours((YEAR_1936, YEAR_1936), false, world(1, 0)?)?.name(.Some(texts))
+    // The game shows the key then. Only without any text at all nobody knows the name.
+    assert unnamed.country == .Some("GER") && unnamed.by_tag.is_none()
+    let nothing = content.texts.localisation.Localisation.from_pairs("english", [])?
+    assert Contents.of_hours((YEAR_1936, YEAR_1936), false, world(1, 0)?)?.name(.Some(nothing)).by_tag == .Some("GER: no localisation key names GER")
+    let frame = world(1, 0)?
+    frame.put(record.derive.Held.without(.Politics, .Unavailable { reason: "not read" }))
+    assert Contents.of_hours((YEAR_1936, YEAR_1936), false, frame)?.predicted(.Some(texts)).is_none()
+}

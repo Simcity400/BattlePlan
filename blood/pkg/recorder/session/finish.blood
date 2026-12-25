@@ -1,0 +1,384 @@
+/// The end of a session whose collector writes no more: what was chosen is carried out, the rest of the journals goes into the recordings,
+/// and what became of everything goes into the session's record. In the helper.
+namespace recorder.session
+
+/// The campaign that a wish to discard means, or why it means none. Nothing when nobody wished that.
+fn discard_target(ending: Option<Ending>, read_at_stop: Option<str>) -> Option<Result<str, Undiscarded>> {
+    let .Some(asked) = ending else { return .None }
+    if !asked.discard { return .None }
+    let wished = asked.campaign.clone() ?? ""
+    let .Some(read) = read_at_stop else { return .Some(.Err(.Unread)) }
+    .Some(if read == wished { Result<str, Undiscarded>.Ok(wished) } else { .Err(.Another) })
+}
+/// The campaign in progress, of what was loaded, whether that could be read when somebody asked for the end, and what the collector wrote.
+fn in_progress(loaded: Option<str>, stop_read: Option<bool>, written: Option<str>) -> Option<str> {
+    let .Some(own) = loaded else { return written.clone() }
+    if stop_read == .Some(false) && written is .Some(other) && other != own { .None } else { .Some(own.clone()) }
+}
+priv fn stopped_on(ending: Option<Ending>, is_discarding: bool, discarded: Option<str>, current: Option<str>) -> Option<str> {
+    if is_discarding { return discarded.clone() }
+    if ending is .Some(asked) && asked.campaign is .Some(confirmed) { return .Some(confirmed.clone()) }
+    current.clone()
+}
+fn saved_at_end(campaign: str, current: Option<str>, saves_by_itself: bool, was_asked: bool, is_discarding: bool) -> bool {
+    let is_current = current == .Some(campaign.clone())
+    !(is_discarding && is_current) && (saves_by_itself || (was_asked && !is_discarding && is_current))
+}
+
+/// Whether other campaigns of the session have hours that must stay when `current` is discarded.
+priv fn others_unsaved(places: publish.session.Places, live: publish.session.Live, written: [str], current: Option<str>, mut issues: Vec<str>) -> bool needs { Helping } {
+    let journaled = publish.session.journal_campaigns(places.session) ?? written.to_vec()
+    let is_unsaved = false
+    for campaign in written {
+        if current == .Some(campaign.clone()) { continue }
+        if journaled.contains(campaign) || live.unsaved(campaign).is_some() {
+            is_unsaved = true
+            continue
+        }
+        match (try publish.session.unsaved(places.recordings, campaign)) {
+            .Ok(held) => if held.is_some() { is_unsaved = true }
+            .Err(refused) => {
+                is_unsaved = true
+                issues.push("campaign $campaign's unsaved hours could not be read, so it is kept: ${refused.why}")
+            }
+        }
+    }
+    is_unsaved
+}
+/// Which campaigns go when `current` is discarded: only that one when others have something to lose, else all. Whether others stay.
+priv fn dropped_by_discard(places: publish.session.Places, live: publish.session.Live, current: str, others_admitted: bool, mut issues: Vec<str>) -> (Vec<str>, bool) needs { Helping } fails { publish.Failed } {
+    let spooled = publish.session.written_campaigns(places.session)?
+    let others_keep = others_admitted || others_unsaved(places, live, spooled, .Some(current.clone()), mut issues)
+    if !others_keep { return (spooled, false) }
+    ([campaign.clone() for campaign in spooled if campaign == current], true)
+}
+priv fn note_discards(places: publish.session.Places, dropped: [str]) needs { Helping } fails { publish.Failed } {
+    for campaign in dropped { publish.session.note_discard(places, campaign) catch { refused => fail failed("The discard couldn\u{2019}t be recorded, so nothing was discarded: ${refused.why}") } }
+}
+priv fn discard_dropped(mut live: publish.session.Live, places: publish.session.Places, dropped: [str]) needs { Helping } fails { publish.Failed } {
+    for campaign in dropped {
+        let _ = live.discard(places, campaign, .Session) catch { refused => fail failed("campaign $campaign is not discarded yet: ${refused.why}; the discard stands and is finished when the session is next taken up") }
+    }
+}
+/// The collector didn't let go in time: the discard is written down and carried out as far as the recordings go.
+fn discard_held(mut live: publish.session.Live, places: publish.session.Places, held: HeldOrder) needs { Helping } fails { publish.Failed } {
+    let issues: Vec<str> = []
+    let (dropped, _) = dropped_by_discard(places, live, held.campaign, held.others_admitted, mut issues)?
+    // Nobody may have the recordings open.
+    let before = std.mem.replace(mut live, publish.session.Live.new())
+    before.close()
+    let lock = finalization_lock(places.recordings)?
+    let done = try reconcile_discards(places, dropped)
+    lock.release()
+    done?
+}
+priv fn reconcile_discards(places: publish.session.Places, dropped: [str]) needs { Helping } fails { publish.Failed } {
+    note_discards(places, dropped)?
+    publish.session.reconcile_session(places)?
+}
+
+/// Signs that the end gets on, for whoever waits for it in another program. Written once a second.
+struct FinishProgress { session: str, records: u64, written: u64, told_work: bool, told_progress: bool }
+fn FinishProgress.begin(session: str) -> FinishProgress needs { publish.Outside } {
+    let progress = FinishProgress { session: session.clone(), records: 0, written: std.sys.Clock.now(), told_work: false, told_progress: false }
+    progress.publish()
+    progress
+}
+/// Asked from within the saving, where only what may be used from every task is there.
+fn FinishProgress.advance(mut progress: FinishProgress) needs { publish.Outside } {
+    progress.records += 1
+    let now = std.sys.Clock.now()
+    if now.saturating_sub(progress.written) < SECOND { return }
+    progress.written = now
+    progress.publish()
+}
+priv fn FinishProgress.publish(mut progress: FinishProgress) needs { publish.Outside } {
+    let work = path_in(progress.session, "finalization-work")
+    if (try append_count(work, progress.records)) is .Err(refused) {
+        if !progress.told_work { std.sys.Stdio.eprintln("Finalization work signal unavailable at $work: ${refused.why}; the detach watch also follows recorder CPU and I/O.") }
+        progress.told_work = true
+    }
+    let path = path_in(progress.session, "finalization-progress.json")
+    let told = game.json.object([("recorder_pid", game.json.of_u64(sys.places.process().to_u64())), ("records", game.json.of_u64(progress.records))])
+    if (try publish.session.write_json(path, told)) is .Err(refused) {
+        if !progress.told_progress { std.sys.Stdio.eprintln("Finalization progress unavailable at $path: ${refused.why}; replay finalization continues with the independent work signal.") }
+        progress.told_progress = true
+    }
+}
+/// Eight bytes more: the file's length says that something was done.
+fn append_count(path: str, count: u64) needs { Files } fails { publish.Failed } {
+    let file = std.sys.Fs.open(path, .Append) catch { refused => fail failed(words_for(path, refused)) }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(count)
+    let written = try std.sys.Fs.write_all(file, bytes.view_of())
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(refused) { fail failed(words_for(path, refused)) }
+}
+
+/// Has the recorder decide about every load that the journals still name and nobody has decided about. The recorder keeps what was
+/// decided, in the session's file, so only it can.
+priv fn settle_loads(mut live: publish.session.Live, places: publish.session.Places, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) needs { Helping } fails { publish.Failed } {
+    let asked: Vec<publish.session.Load> = []
+    loop {
+        let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+        let next: Vec<LoadNews> = []
+        for load in live.undecided() {
+            if asked.any({ own => own.campaign == load.campaign && own.load == load.load }) || !next.is_empty() { continue }
+            asked.push(load.clone())
+            next.push(LoadNews { campaign: load.campaign.clone(), load: load.load, recorded: publish.session.recorded_before_load(places.session, load.campaign, load.load) })
+        }
+        if next.is_empty() { return }
+        tell(.Undecided(next))
+        let .Some(answer) = inbox.wait() else { fail failed("the recorder ended before it had decided about a load") }
+        match answer {
+            .Decided => ()
+            .Undecidable(why) => fail failed(why)
+            _ => fail failed("the recorder didn't decide about a load")
+        }
+    }
+}
+
+priv fn omission_news(omitted: [publish.session.Omission]) -> Vec<OmissionNews> {
+    let news: Vec<OmissionNews> = []
+    for own in omitted { news.push(OmissionNews { campaign: own.campaign.clone(), load: own.load, hours: own.hours, refusal: if own.refusal is .Some(refusal) { .Some(refusal.name()) } else { .None } }) }
+    news
+}
+fn omissions_json(omitted: [publish.session.Omission]) -> std.json.Value { game.json.list([own.json() for own in omitted]) }
+priv fn failed_hour(terminal: Terminal) -> std.json.Value { if terminal.witness is .Some(witness) { of_hour(witness.failed_hour) } else { .Null } }
+priv fn failure_code(terminal: Terminal) -> std.json.Value { if terminal.witness.is_some() { game.json.of_text("allocation_failed") } else { .Null } }
+/// What every record of an end says of the collector's.
+fn terminal_members(terminal: Terminal) -> Vec<(str, std.json.Value)> {
+    [
+        ("drain_complete", of_optional_bool(terminal.drain_complete)), ("capture_failed", game.json.of_bool(terminal.capture_failed)), ("failure_code", failure_code(terminal)), ("failed_hour", failed_hour(terminal))
+        ("partial", game.json.of_bool(!terminal.issues.is_empty())), ("issues", game.json.of_texts(terminal.issues)), ("warnings", game.json.of_texts(terminal.warnings))
+    ]
+}
+fn partial_failure(terminal: Terminal, session: str) -> Option<str> {
+    if terminal.issues.is_empty() { .None } else { .Some("recording completion is partial: ${std.text.join(terminal.issues, "; ")}; session evidence retained at $session") }
+}
+priv fn phases_json(pace: record.session.Pace) -> std.json.Value {
+    let timings = pace.timings()
+    let members: Vec<(str, std.json.Value)> = []
+    for (at, name) in [(0u64, "drain_s"), (1, "pack_s"), (2, "write_s"), (3, "readback_s"), (4, "publication_s")] {
+        members.push((name.clone(), if timings[at] is .Some(ns) { game.json.of_f64(ns.to_f64() / 1e9) } else { std.json.Value.Null }))
+    }
+    game.json.object(move members)
+}
+
+/// What was decided about the campaigns of a session, in one place.
+priv struct Decisions { choices: Vec<Choice>, admitted: Option<Vec<str>>, current: Option<str>, saves_by_itself: bool, was_asked: bool, is_discarding: bool, blocked: Vec<str> }
+priv fn Decisions.publishes(decisions: Decisions, campaign: str) -> bool { if decisions.admitted is .Some(admitted) { admitted.contains(campaign) } else { true } }
+priv fn Decisions.destination(decisions: Decisions, campaign: str) -> publish.session.Destination {
+    if decisions.blocked.contains(campaign) { return .Neither }
+    for own in decisions.choices { if own.campaign == campaign { return if own.discard { publish.session.Destination.Unsaved } else { .Recording } } }
+    if saved_at_end(campaign, decisions.current, decisions.saves_by_itself, decisions.was_asked, decisions.is_discarding) { return .Recording }
+    if decisions.is_discarding && decisions.current == .Some(campaign.clone()) { .Neither } else { .Unsaved }
+}
+
+/// A choice about a campaign of which this session wrote nothing.
+priv fn settle_decision(root: str, places: publish.session.Places, choice: Choice, naming: publish.session.Naming, asks: bool, mut issues: Vec<str>) needs { Helping } {
+    let news = SettledNews { campaign: choice.campaign.clone(), discarded: choice.discard, recording: .None, failed: .None }
+    if choice.discard {
+        if (try discard_recording(root, places.recordings, choice.campaign)) is .Err(refused) { news.failed = .Some(refused.why.clone()) }
+    } else {
+        match (try save_recording(root, places.recordings, choice.campaign, naming)) {
+            .Ok(saved) => news.recording = .Some(saved.path.clone())
+            .Err(refused) => news.failed = .Some(refused.why.clone())
+        }
+    }
+    if asks { tell(.SetAside(SetAsideNews { waiting: .None, done: [news] })) } else if news.failed is .Some(why) { issues.push("campaign ${choice.campaign}: $why") }
+}
+
+/// Ends the session. `facts` says how its game facts were packed. Fails where Rust's recorder gives up without a record of the session,
+/// which is then ended when it is next taken up.
+fn finish_session(order: FinishOrder, root: str, places: publish.session.Places, mut live: publish.session.Live, facts: Result<str, str>, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) -> FinishedNews needs { Helping } fails { publish.Failed } {
+    let terminal = order.terminal.clone()
+    let asks = order.saves_by_itself.is_some()
+    let recorded_here = publish.session.written_campaigns(places.session)?
+    let choices: Vec<Choice> = []
+    for choice in latest_choices(order.decisions) {
+        if !recorded_here.contains(choice.campaign) {
+            settle_decision(root, places, choice, naming, asks, mut terminal.issues)
+            continue
+        }
+        if choice.discard { live.forget_save(choice.campaign) }
+        choices.push(choice.clone())
+    }
+
+    let wish = discard_target(order.ending, order.read_at_stop)
+    let is_discarding = wish.is_some()
+    let discarded: Option<str> = if wish is .Some(.Ok(campaign)) { .Some(campaign.clone()) } else { .None }
+    let current = stopped_on(order.ending, is_discarding, discarded, order.current)
+    let (dropped, others_keep): (Vec<str>, bool) = ([], false)
+    if discarded is .Some(campaign) {
+        let others_admitted = if order.admitted is .Some(admitted) { admitted.any({ own => own != campaign }) } else { false }
+        let (gone, keeps) = dropped_by_discard(places, live, campaign, others_admitted, mut terminal.issues)?
+        dropped = gone
+        others_keep = keeps
+    }
+    note_discards(places, dropped)?
+    match facts {
+        .Ok(how) => say("Game facts: $how.")
+        .Err(why) => {
+            say("Game facts are not carried: $why")
+            terminal.warnings.push("The recording carries no game facts: $why")
+        }
+    }
+    if wish is .Some(.Err(undiscarded)) { say("Nothing is discarded: ${undiscarded.reason()}.") }
+    if discarded.is_some() {
+        if others_keep {
+            if dropped.len() > 0 { say("Discarding campaign ${dropped[0]} of this session.") }
+        } else {
+            say(if order.process_exited { "Game process exited; discarding this session." } else { "Collector journal closed; discarding this session." })
+        }
+        discard_dropped(mut live, places, dropped)?
+        if !others_keep { return discarded_end(places, terminal, order.requested_detach, current) }
+    }
+
+    if order.admitted.is_some() && terminal.recovery_allowed {
+        if (try settle_loads(mut live, places, naming, lent, inbox)) is .Err(refused) { terminal.issues.push("a load could not be admitted, so it is not published: ${refused.why}") }
+    }
+    say(if order.process_exited { "Game process exited; recovering the flushed journal." } else { "Collector journal closed; finalizing the committed prefix." })
+    // What was let in just now is in the session's file.
+    let admitted: Option<Vec<str>> = .None
+    if order.admitted.is_some() { admitted = if publish.session.session_admissions(places.session)? is .Some(held) { .Some(held.loads.keys_cloned()) } else { .Some([]) } }
+    let decisions = Decisions { choices, admitted, current: current.clone(), saves_by_itself: order.saves_by_itself ?? true, was_asked: order.ending.is_some(), is_discarding, blocked: [] }
+    let spooled = publish.session.written_campaigns(places.session)?
+    let set_aside: Vec<str> = []
+    let listed: Vec<std.json.Value> = []
+    let saved_now: Vec<std.json.Value> = []
+    for campaign in spooled {
+        if !terminal.recovery_allowed || !decisions.publishes(campaign) { continue }
+        match decisions.destination(campaign) {
+            .Unsaved => {
+                set_aside.push(campaign.clone())
+                listed.push(waiting_json(campaign, live.unsaved(campaign)))
+            }
+            .Recording => saved_now.push(waiting_json(campaign, .None))
+            .Neither => ()
+        }
+    }
+    for entry in saved_now { listed.push(entry.clone()) }
+    if !spooled.is_empty() { publish.session.write_session_end(places, .Waiting, game.json.object([("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move listed))]))? }
+
+    // Campaigns that were let in and wrote nothing: what waits of them from before is saved.
+    let recordings: Vec<str> = []
+    for campaign in decisions.admitted.clone() ?? [] {
+        if spooled.contains(campaign) || order.is_refusal_noted || decisions.destination(campaign) != .Recording { continue }
+        match (try save_if_present(root, places.recordings, campaign, naming)) {
+            .Ok(saved) => if saved is .Some(found) { recordings.push(found.path.clone()) }
+            .Err(refused) => {
+                decisions.blocked.push(campaign.clone())
+                terminal.issues.push(refused.why.clone())
+            }
+        }
+    }
+    if (order.nothing_recorded_is_ok || order.is_refusal_read) && terminal.recovery_allowed && terminal.issues.is_empty() && terminal.witness.is_none() && spooled.is_empty() {
+        if recordings.is_empty() { say("Nothing was recorded in this session.") }
+        let completed = game.json.object([
+            ("replays", game.json.of_texts(recordings)), ("nothing_recorded", game.json.of_bool(recordings.is_empty())), ("cleanup_pending", game.json.of_bool(order.is_refusal_read))
+            ("discarded_campaign", of_optional_text(if is_discarding { current } else { Option<str>.None })), ("detach_requested", game.json.of_bool(order.requested_detach))
+            ("drain_complete", of_optional_bool(terminal.drain_complete)), ("capture_failed", game.json.of_bool(false)), ("partial", game.json.of_bool(false)), ("issues", game.json.list([])), ("warnings", game.json.of_texts(terminal.warnings))
+        ])
+        return FinishedNews { completed, failed: .None, recordings, omitted: [], waiting: [], unrenamed: [], discarded: discarded.is_some(), is_plain: true, failure_report: .None, phases: .Null }
+    }
+
+    let progress = FinishProgress.begin(places.session)
+    if spooled.any({ campaign => decisions.destination(campaign) == .Recording }) { tell(.Saving) }
+    let finalized = publish.session.Finalized.nothing()
+    if terminal.recovery_allowed {
+        live.rhythm = publish.live.AT_THE_END
+        let own = std.mem.replace(mut live, publish.session.Live.new())
+        // Without its recorder nobody would write the session's record, so it is left for the next one to end.
+        let done = try publish.session.finalize_session(places, move own, naming, lent, { campaign => decisions.destination(campaign) }, { =>
+            progress.advance()
+            !inbox.is_over()
+        })
+        match move done {
+            .Ok(made) => finalized = move made
+            .Err(refused) => terminal.issues.push("replay finalization failed: ${refused.why}")
+        }
+    }
+    if inbox.is_over() { fail failed("the recorder ended before its session was finished") }
+    for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
+    let saved: Vec<str> = finalized.recordings.clone()
+    for path in recordings { saved.push(path.clone()) }
+    for choice in decisions.choices {
+        if !choice.discard { continue }
+        if (try discard_recording(root, places.recordings, choice.campaign)) is .Err(refused) { terminal.issues.push("campaign ${choice.campaign} wasn\u{2019}t discarded: ${refused.why}") }
+    }
+    let (waiting, entries): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    for campaign in spooled {
+        if !finalized.failed_campaigns.contains(campaign) && !set_aside.contains(campaign) { continue }
+        if waits(places.recordings, campaign) is .Some(entry) {
+            waiting.push(campaign.clone())
+            entries.push(entry.clone())
+        }
+    }
+    for campaign in finalized.saved_campaigns.to_vec_cloned() {
+        if (try unlist_waiting_sessions(root, places.recordings, campaign, .Some(places.session.clone()))) is .Err(refused) { std.sys.Stdio.eprintln("Campaign $campaign is saved, and still listed as waiting: ${refused.why}") }
+    }
+    // Not while somebody plays: then the pass over finished recordings does it.
+    if order.process_exited { add_findings(finalized.recordings, inbox.stop) }
+    if !waiting.is_empty() {
+        let how = if asks { "." } else { "; `battleplan-cli dev finalize \"${places.session}\" --out \"${places.recordings}\"` saves them." }
+        say("${waiting.len()} campaign(s) wait to be saved in ${places.session}$how")
+    }
+    let members = terminal_members(terminal)
+    for member in [
+        ("replays", game.json.of_texts(saved)), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move entries))
+        ("discarded_campaign", of_optional_text(if is_discarding { current } else { Option<str>.None })), ("omitted", omissions_json(finalized.omitted)), ("detach_requested", game.json.of_bool(order.requested_detach))
+    ] { members.push((member.0.clone(), member.1.clone())) }
+    FinishedNews {
+        completed: game.json.object(move members), failed: partial_failure(terminal, places.session), recordings: saved, omitted: omission_news(finalized.omitted), waiting
+        unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, phases: phases_json(lent.pace)
+    }
+}
+
+/// Puts into recordings that were saved what their next opening would have to work out. They are whole without it, so a failure is only
+/// told. The looks of the map are left to the pass, because they need the game's defines and so another mount.
+fn add_findings(recordings: [str], stop: record.write.Stop) needs { Helping } {
+    for path in recordings { if (try add_findings_to(path, stop)) is .Err(refused) { std.sys.Stdio.eprintln("$path is saved, and opening it works its findings out: ${refused.why}") } }
+}
+priv fn add_findings_to(path: str, stop: record.write.Stop) needs { Helping } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    let made = try recorder.after.work_out(on, .None, stop)
+    on.close()
+    match move made {
+        .Ok(worked) => {
+            if worked.is_empty() { return }
+            let added = recorder.after.WorkedOut.added(move worked)
+            let _ = publish.live.revise(path, added) catch { why => fail failed(why.text()) }
+        }
+        .Err(why) => fail failed(why.text())
+    }
+}
+
+/// The end of a session of which nothing is kept.
+priv fn discarded_end(places: publish.session.Places, terminal: Terminal, requested_detach: bool, campaign: Option<str>) -> FinishedNews needs { Helping } {
+    let members = terminal_members(terminal)
+    for member in [
+        ("replays", game.json.list([])), ("discarded", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(campaign)), ("detach_requested", game.json.of_bool(requested_detach)), ("cleanup_pending", game.json.of_bool(true))
+    ] { members.push((member.0.clone(), member.1.clone())) }
+    let completed = game.json.object(move members)
+    let report: Option<str> = .None
+    if !terminal.issues.is_empty() {
+        for issue in terminal.issues { std.sys.Stdio.eprintln("The discarded capture had failed: $issue") }
+        match (try keep_failure_report(places, completed)) {
+            .Ok(path) => {
+                say("Failure report kept in $path.")
+                let _ = game.json.put(mut completed, "failure_report", game.json.of_text(path))
+                report = .Some(path.clone())
+            }
+            .Err(refused) => {
+                std.sys.Stdio.eprintln("The failure report could not be kept: ${refused.why}")
+                let warnings = list_at(completed, "warnings")
+                warnings.push(game.json.of_text("the failure report could not be kept: ${refused.why}"))
+                let _ = game.json.put(mut completed, "warnings", game.json.list(move warnings))
+            }
+        }
+    }
+    FinishedNews { completed, failed: .None, recordings: [], omitted: [], waiting: [], unrenamed: [], discarded: true, is_plain: true, failure_report: report, phases: .Null }
+}
