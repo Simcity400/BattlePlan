@@ -72,6 +72,7 @@ army.CombatTactic	0x10	0x10	recorder-linux/src/native/game/land/combat/details.r
 army.CombatTactic	0x90	0x90	recorder-linux/src/native/game/land/combat/details.rs:329
 army.CombatTactic	0x98	0x98	recorder-linux/src/native/game/land/combat/details.rs:156
 army.CombatTactic	0x174	0x16c	recorder-linux/src/native/game/land/combat/details.rs:28
+army.CombatTactic.DATABASE_ENTRIES	0x10	0x10	hoi4:0x1c20e9d
 army.GROUP_HASH_AT	0x28	0x28	recorder-linux/src/native/game/politics/leaders/operatives.rs:18
 army.LandCombat	0x10	0x10	recorder-linux/src/native/game/land/combat.rs:177
 army.LandCombat	0x18	0x18	recorder-linux/src/native/game/land/combat.rs:181
@@ -576,6 +577,7 @@ land.FrontSection	0x10	0x10	recorder-linux/src/native/game/land/orders/plans.rs:
 land.FrontSection	0x48	0x48	recorder-linux/src/native/game/land/orders/plans.rs:367
 land.HELD_POOL	0x28	0x28	recorder-linux/src/native/game/land/orders/counters.rs:252
 land.HQ_ORDER	0x90	0x90	recorder-linux/src/native/game/land/orders/counters.rs:249
+land.LandEvents.DISPATCH_LEADER_VTABLE_SLOT	0xe8	0xf0	hoi4:0x1c06e23
 land.LoggedBattle.ATTACKER	0x8	0x8	engine-land-inputs/src/combat_log_history.rs:224
 land.LoggedBattle.DATE	0x430	0x430	engine-land-inputs/src/combat_log_history.rs:226
 land.LoggedBattle.DEFENDER	0x218	0x218	engine-land-inputs/src/combat_log_history.rs:225
