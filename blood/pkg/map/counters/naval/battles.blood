@@ -194,6 +194,13 @@ priv fn find_detail(details: Vec<BattleDetail>, battle: u64) -> Option<u64> {
     if at < details.len() && details[at].battle == battle { .Some(at) } else { .None }
 }
 
+/// The countries of each side, out of `record.looks.Look.Countries`: how many the first side has, then those of both.
+fn sides_of(cells: [u8]) -> [Vec<u32>; 2] {
+    let first = std.bytes.load_u32_le(cells, 0).to_u64()
+    let all: Vec<u32> = [std.bytes.load_u32_le(cells, 4 * at) for at in 1..cells.len() / 4]
+    [all[..first].to_vec(), all[first..].to_vec()]
+}
+
 /// By number of the battle.
 priv fn read_details(hour: map.hour.Hour, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> Vec<BattleDetail> fails { map.hour.Withheld } {
     let details: Vec<BattleDetail> = []
@@ -202,10 +209,7 @@ priv fn read_details(hour: map.hour.Hour, mut rows: Vec<u32>, mut bytes: Vec<u8>
     by_key(table, mut rows)
     for row in rows {
         let .Some(cells) = sides.value(row.to_u64(), mut bytes) else { continue }
-        // How many countries the first side has, then those of both.
-        let first = std.bytes.load_u32_le(cells, 0).to_u64()
-        let countries: Vec<u32> = [std.bytes.load_u32_le(cells, 4 * at) for at in 1..cells.len() / 4]
-        details.push(BattleDetail { battle: table.key(row.to_u64()).low, countries: [countries[..first].to_vec(), countries[first..].to_vec()], progress: cell(progress, row.to_u64()) })
+        details.push(BattleDetail { battle: table.key(row.to_u64()).low, countries: sides_of(cells), progress: cell(progress, row.to_u64()) })
     }
     details
 }
