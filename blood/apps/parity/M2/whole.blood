@@ -142,14 +142,19 @@ priv fn shots_of(bench: Bench, on: record.file.Recording, mut parts: map.world.P
     let (memory, start) = map.view.Held.at_first_with(on, options, map.layers.run.Heights { height: 1800.0f32, target: .None }, bench.basis.limits, own, moment)
     // Battles, straits, raids and the daily lists of air losses are told by all hours before. `quick` leaves them out. Of battles the run of the hour is enough.
     let has_past = !word_at(bench, 12).contains("quick")
+    let costs: Vec<str> = []
     while memory.next() is .Some(step) {
         if step == .Past && !has_past { break }
+        let began = std.perf.now_ns()
         let news = memory.read(on, step)
+        costs.push("${step_name(step)}: ${(std.perf.now_ns() - began) / 1_000_000} ms")
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
         if step == .Past { break }
     }
     if has_past { read_line(bench, asked, on, mut memory, line, hour, parts.world(bench.basis), options, mut out)? }
     out.lines("held", memory.told())
+    costs.push("${memory.bytes()} bytes held")
+    out.lines("holding", costs)
     let places = [place.clone() for place in bench.args[8].split(";")]
     let still = Still { bench, asked, on, memory, line, hour, options, left_out, seconds }
     let over = Over.open(still.given(parts, passes), card)?
@@ -420,3 +425,5 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
     }
     asks
 }
+
+priv fn step_name(step: map.view.HoldStep) -> str { match step { .Runs => "runs", .Far => "far columns", .Near => "near columns", .Past => "battles", .Line => "line" } }
