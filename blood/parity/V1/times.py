@@ -1,15 +1,18 @@
 """python times.py RUST OURS CASE [ROUNDS]: lets both programs answer one case in turn, five times unless said, on this one machine, and prints what
 each writer took: microseconds an hour, of every hour the least of all rounds. The first hour of a run builds everything and is told apart.
-Ends with 1 when the answers differ. WINE=wine in front runs Windows programs on Linux."""
+Ends with 1 when the answers differ. WINE=wine in front runs Windows programs on Linux. BOTH="RECORDING RUN FIRST HOURS SEED" makes the case anew
+in every round, for writers that need definitions of the game which a case can't hand to Rust; WRITERS names them then."""
 import os, statistics, subprocess, sys
 
 rust, ours, case = sys.argv[1:4]
 rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 5
 wine = os.environ.get("WINE", "").split()
+both, writers = os.environ.get("BOTH", "").split(), os.environ.get("WRITERS", "")
 
 
 def answer(program, out, times):
-    said = subprocess.run([*wine, program, "answer", case, out, *times], capture_output=True, text=True)
+    command = ["both", *both, case, out, "--writers", writers] if both and program == rust else ["answer", case, out]
+    said = subprocess.run([*wine, program, *command, *times], capture_output=True, text=True)
     if said.returncode:
         sys.exit(said.stdout + said.stderr)
     lines = open(out + ".times", encoding="utf-8").read().split("\n")
