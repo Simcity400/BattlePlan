@@ -75,7 +75,10 @@ priv fn Content.icon_of_idea(own: Content, token: str, character: Option<str>, t
     if own.static_idea(token)? is .Some(idea) {
         return if own.first_declared(idea.sprite_candidates(tag))? is .Some(name) { .Some(.Sprite(name)) } else { .None }
     }
-    let role: Option<facts.rules.AdvisorRole> = own.with_characters({ characters => match (try characters.advisor(token)) { .Ok(found) => match found { .Ok(.Some(held)) => .Ok(.Some(facts.rules.AdvisorRole { character: held.character.clone(), slot: held.slot.clone() })), _ => .Ok(.None) }, .Err(_) => .Ok(.None) } })?
+    let role: Option<facts.rules.AdvisorRole> = own.with_characters({ characters => match characters.advisor(token) {
+        .Ok(.Some(held)) => .Ok(.Some(facts.rules.AdvisorRole { character: held.character.clone(), slot: held.slot.clone() }))
+        _ => .Ok(.None)
+    } })?
     let whose: Option<str> = .None
     if role is .Some(advisor) { whose = .Some(advisor.character.clone()) }
     if character is .Some(named) && !named.is_empty() { whose = .Some(named.clone()) }

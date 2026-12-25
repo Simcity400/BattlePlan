@@ -12,7 +12,8 @@ priv fn Content.with_units<R>(own: Content, f: (Units) -> Result<R, content.Refu
 /// The group of a battalion with its title. Without content every one is unknown, as in the Rust app.
 fn Content.unit_group(own: Content, sub_unit: str) -> facts.rules.UnitGroup {
     let found: Result<Option<facts.rules.UnitGroup>, content.Refused> = try own.with_units({ units =>
-        let is_listed = units.all.registered().any({ name => name.view_of() == std.bytes.of_str(sub_unit).view_of() })
+        // Written exactly like this: other letters are another name here.
+        let is_listed = match units.all.get(sub_unit) { .Index(at) => units.all.name(at) == .Some(.Ok(sub_unit.clone())), _ => false }
         if !is_listed { .Ok(.None) } else { .Ok(.Some(own.titled_group(units, sub_unit))) }
     })
     match move found { .Ok(.Some(group)) => group, _ => facts.rules.UnitGroup.unknown(sub_unit) }
@@ -56,7 +57,7 @@ priv fn sub_unit_of(own: Content, units: Units, token: str) -> Option<(facts.rul
     let registered: str = match units.all.name(index) { .Some(.Ok(name)) => name.clone(), .Some(.Err(why)) => fail refusal(why.clone()), .None => fail refusal("Sub-unit $token: registered name unavailable") }
     let key = std.text.ascii_lower_str(registered)
     let naval: Result<bool, str> = match (try units.all.naval(registered)) { .Ok(is_naval) => .Ok(is_naval), .Err(refused) => .Err(refused.why.clone()) }
-    let naval_order: Option<u32> = if units.ships is .Some(ships) { ships.get_cloned(key) } else { .None }
+    let naval_order: Option<u32> = match units.ships { .Some(ships) => ships.get_cloned(key), .None => .None }
     let role: Result<facts.rules.Role, str> = match (try units.all.category(registered)) { .Ok(mask) => told(try own.with_words({ words => try role_of(words, mask) })), .Err(refused) => .Err(refused.why.clone()) }
     .Some((facts.rules.SubUnit { group: units.all.group(registered)?, order: units.orders.get_cloned(key) ?? index, naval, naval_order, requirements: [], role }, registered))
 }

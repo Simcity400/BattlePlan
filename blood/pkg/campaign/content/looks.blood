@@ -184,7 +184,7 @@ fn Content.country_name_with(own: Content, chain: [facts.rules.NamingLook], suff
     if chain.is_empty() { fail refusal("No country is named") }
     let operands = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
     for at in 0..chain.len() { operands.by_slot.insert(at.to_u32(), try operands_at(chain, at)) }
-    let named: Result<str, record.Invalid> = own.with_texts({ texts => try operands.name_with(texts, 0, suffix) })?
+    let named: Result<str, record.Invalid> = own.with_any_texts({ texts => .Ok(try operands.name_with(texts, 0, suffix)) })?
     match move named { .Ok(name) => name, .Err(refused) => fail refusal(refused.why) }
 }
 priv fn operands_at(chain: [facts.rules.NamingLook], at: u64) -> record.derive.names.Operands fails { record.Invalid } {
@@ -301,7 +301,7 @@ priv fn AskedLooks.add(mut asked: AskedLooks, run: RunLooks, number: u64, mut sh
 /// Names the looks that the book does not have, side by side, and gives all of them in the order in which they were asked for.
 priv fn Content.make_looks(own: Content, mut book: NameBook, asked: [AskedLook]) -> Vec<Made> needs { std.tasks.Tasks } {
     let due: Vec<u64> = [at for at in 0..asked.len() if !book.made.contains(asked[at].key)]
-    let named = try own.with_texts({ texts => make_due(.Ok(texts), asked, due) })
+    let named: Result<Vec<Made>, content.Refused> = try own.with_any_texts({ texts => .Ok(make_due(.Ok(texts), asked, due)) })
     // Without texts nothing is kept: they may come later.
     let is_final = named is .Ok(_)
     let made: Vec<Made> = match move named { .Ok(all) => all, .Err(refused) => make_due(.Err("Country names show tags: ${refused.why}"), asked, due) }
@@ -368,7 +368,8 @@ priv fn Content.name_at(own: Content, telling: Telling, mut book: NameBook, plac
     let name = asked.key(at, floor, key, text)
     if book.told.get_view(name) is .Some(answers) { for one in answers { if one.held.holds(hour) { return one.clone() } } }
     let stood = own.tell_for(telling, place, hour, asked, key, text)
-    if stood.held.holds(hour) { book.told.push_entry(name, stood.clone()) }
+    // An answer for ever is nothing that the world decided, as when content can't be had: with other content it may be another one.
+    if stood.held.holds(hour) && stood.held != record.hour.Held.EVER { book.told.push_entry(name, stood.clone()) }
     stood
 }
 

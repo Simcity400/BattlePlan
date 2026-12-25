@@ -14,7 +14,7 @@ struct DesignPictures {
     /// On which continent a state lies. Only old recordings need it, so it is read when one asks.
     geography: Option<Result<Box<content.graphics.equipment_graphics.context.Content>, str>>
     /// A number for each picture file that there is, rising. `is_listed`: false when a layer is missing or changed; then each file is
-    /// asked for, and `asked` has what came out.
+    /// asked for, and `asked` has what came out. It also has what came out for names that do not look like pictures.
     files: Vec<u64>
     is_listed: bool
     asked: std.BTreeMap<str, Result<bool, str>>
@@ -24,7 +24,10 @@ struct DesignPictures {
 
 fn Given.read_pictures(given: Given) -> Piece needs { Reading } {
     if given.no_words() is .Some(why) { return .Refused(why) }
-    if given.before.pictures is .Some(before) { return .Pictures(Box.new(given.pictures_with(before.clone()))) }
+    match given.before.pictures {
+        .Some(before) => return .Pictures(Box.new(given.pictures_with(before.clone())))
+        .None => ()
+    }
     match (try given.design_pictures()) { .Ok(own) => .Pictures(Box.new(own)), .Err(failure) => .Refused("$NO_GRAPHICS${failure.why}") }
 }
 priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } fails { content.Failure } {
@@ -106,12 +109,8 @@ priv fn Given.picture_files(given: Given) -> Vec<u64> {
     files.dedup()
     files
 }
-/// The game does not tell capital letters from small ones, nor the two slashes.
-priv fn file_number(path: [u8]) -> u64 {
-    let lower = content.parser.lower(path)
-    for byte in mut lower { if byte == '\\' { byte = '/' } }
-    std.bytes.load_u64_le(std.hash.blake3(lower), 0)
-}
+/// The game does not tell capital letters from small ones.
+priv fn file_number(path: [u8]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(content.parser.lower(path)), 0) }
 /// What was there before, with what somebody asked for since.
 priv fn Given.pictures_with(given: Given, move own: DesignPictures) -> DesignPictures needs { Reading } {
     let layers = given.layers.presentation()
@@ -177,7 +176,9 @@ priv fn Sources.sprite(sources: Sources, name: str) -> Option<facts.kit.Picture>
 }
 priv fn Sources.file(sources: Sources, path: str) -> Option<facts.kit.Picture> fails { Halt } {
     let held = sources.held()?
-    if held.is_listed { return if (try held.files.binary_search(file_number(path))).is_ok() { .Some(.Path(path.clone())) } else { .None } }
+    // A path that the game's file system refuses, such as one with a backslash, is no file.
+    let .Some(clean) = content.layers.sanitize(path) else { return .None }
+    if held.is_listed && content.layers.is_art(content.parser.lower(clean)) { return if (try held.files.binary_search(file_number(clean))).is_ok() { .Some(.Path(path.clone())) } else { .None } }
     match held.asked.get_view(path) {
         .Some(.Ok(is_there)) => if is_there { .Some(.Path(path.clone())) } else { .None }
         .Some(.Err(why)) => fail .Because(why.clone())
@@ -251,6 +252,13 @@ priv fn Search.rule(mut search: Search, sources: Sources, query: facts.kit.Desig
         }
     }
 }
+/// The technology that alone allows the equipment. All of them are looked at where they lie: this runs for every name of every design.
+priv fn DesignPictures.enabler(held: DesignPictures, name: str) -> Option<content.military.technology.Enabler> fails { Halt } {
+    match held.enablers {
+        .Ok(own) => own.view().single(name) catch { refused => fail .Because(refused.why.clone()) }
+        .Err(why) => fail .Because(why.clone())
+    }
+}
 priv fn suffixes(is_capital: bool) -> Vec<str> { if is_capital { ["_capital_medium", "_medium"] } else { ["_medium"] } }
 /// The names of the equipment and of the technology that allows it, then the same for what it was developed from, then the pools.
 priv fn Search.fallback(mut search: Search, sources: Sources, key: str, names: OwnNames, is_capital: bool, place: Result<Option<facts.kit.CountryPlace>, str>, mut visited: std.BTreeSet<str>) fails { Halt } {
@@ -265,9 +273,7 @@ priv fn Search.fallback(mut search: Search, sources: Sources, key: str, names: O
         }
     }
     for name in kinds {
-        let enablers: Box<content.military.technology.Enablers> = match sources.held()?.enablers { .Ok(own) => own, .Err(why) => fail .Because(why.clone()) }
-        let found = enablers.view().single(name) catch { refused => fail .Because(refused.why.clone()) }
-        let .Some(enabler) = found else { continue }
+        let .Some(enabler) = sources.held()?.enabler(name)? else { continue }
         for suffix in suffixes(is_capital) {
             search.technology(sources, enabler.id, names, suffix)?
             if sure(enabler.parent)? is .Some(parent) { search.technology(sources, parent, names, suffix)? }
@@ -300,13 +306,14 @@ fn Sources.pool_context(sources: Sources, key: str, place: Result<Option<facts.k
 /// On which continent a state lies, from the game's files.
 fn Sources.continent_of(sources: Sources, state: u32) -> Result<Option<str>, str> fails { Halt } {
     let held = sources.held()?
-    let .Some(read) = held.geography else {
-        sources.own.asked.with { mut asked => asked.continents = true }
-        fail .Because(NOT_YET.clone())
-    }
-    match read {
-        .Err(why) => .Err(why.clone())
-        .Ok(geography) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    // By `match`, which lends: `is .Some` on a field may copy the map of all states, for every design.
+    match held.geography {
+        .Some(.Ok(geography)) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+        .Some(.Err(why)) => .Err(why.clone())
+        .None => {
+            sources.own.asked.with { mut asked => asked.continents = true }
+            fail .Because(NOT_YET.clone())
+        }
     }
 }
 priv fn Search.pool(mut search: Search, sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) fails { Halt } {
@@ -331,6 +338,12 @@ priv fn Search.pool(mut search: Search, sources: Sources, key: str, place: Resul
             choices.sort()
             search.unknowns.push(UnknownContinent { of, why: why.clone(), choices })
         }
+        return
+    }
+    if search.manner == .Seek {
+        // Nothing is gathered here: the first name that is there ends the search.
+        let found = held.pools.find_icon_known_continent(context, { name => .Some(held.dlc.contains(name)) }, { name => sources.answer(.Existing(name.clone()))? }) catch { content.Refused { why } => fail .Because(why.clone()), _ => ? }
+        if found is .Some(picture) { fail .Found(picture) }
         return
     }
     let plan = held.pools.lookup_icon_plan(context, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
@@ -491,10 +504,13 @@ fn Content.picture_warnings(own: Content) -> Vec<str> {
 }
 priv fn warnings_of(own: DesignPictures) -> Vec<str> {
     let warnings = own.warnings.clone()
-    if own.enablers is .Ok(held) {
-        let enablers: view content.military.technology.Enablers = held.view()
-        if !enablers.refused.is_empty() { warnings.push("${enablers.refused.len()} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: ${std.text.join(enablers.refused, "; ")}") }
-        if !enablers.unverified.is_empty() { warnings.push("technology equipment enablers are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}") }
+    match own.enablers {
+        .Ok(held) => {
+            let enablers: view content.military.technology.Enablers = held.view()
+            if !enablers.refused.is_empty() { warnings.push("${enablers.refused.len()} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: ${std.text.join(enablers.refused, "; ")}") }
+            if !enablers.unverified.is_empty() { warnings.push("technology equipment enablers are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}") }
+        }
+        .Err(_) => ()
     }
     warnings
 }
