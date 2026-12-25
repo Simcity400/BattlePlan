@@ -1,0 +1,207 @@
+/// The commands `crowds`, `ways` and `table`.
+namespace parity_m9
+
+/// Who plays and what happens on them, as reference/access.py tells it.
+priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: std.BTreeSet<map.models.ActorKey>, numbers: Vec<u32>, mut out: Vec<str>) {
+    let sum = Sum {}
+    for event in crowd.events {
+        let own: view content.map.mesh.descriptors.EntityEvent = library.event(event)
+        sum.maybe(own.particle)
+        sum.maybe(own.light)
+        if event.kept is .Some(_) { sum.maybe(.None) } else { sum.maybe(own.sound) }
+        for axis in event.transform.basis { sum.floats(axis) }
+        sum.floats(event.transform.translation)
+        sum.floats([event.age])
+        sum.word(event.seed)
+        sum.word(if event.ends is .Some(end) { end.to_bits() } else { std.u32.MAX })
+        let key = event.key
+        for word in [key.actor.seed, key.actor.identity, key.node, key.clip, key.since, key.event, if event.is_combat() { 1 } else { 0 }] { sum.word(word) }
+    }
+    out.push("events ${crowd.events.len()} ${sum.told()}")
+    let (sounds, heard) = (Sum {}, 0u64)
+    crowd.each_sound(library) { event =>
+        sounds.maybe(library.event(event).sound)
+        sounds.floats(event.transform.translation)
+        sounds.floats([event.age])
+        sounds.word(if event.is_combat() { 1 } else { 0 })
+        heard += 1
+    }
+    out.push("sounds $heard ${sounds.told()}")
+    // By the model that is drawn, which for a visual mod's may be the recording's own.
+    let playing: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
+    known.for_each { key => if crowd.player(key) is .Some(_) {
+        let model: view map.models.Model = library.models[key.model.to_u64()]
+        let shown = if std.slice.any(crowd.stood_in, { own => own.0 == model.name }) { model.instead ?? key.model } else { key.model }
+        let _ = playing.insert(map.models.ActorKey { model: if numbers.is_empty() { shown } else { numbers[shown.to_u64()] }, ..key })
+    } }
+    let (keys, count) = (Sum {}, 0u64)
+    playing.for_each { key =>
+        for word in [key.model, key.seed, key.identity] { keys.word(word) }
+        count += 1
+    }
+    out.push("players $count ${keys.told()}")
+    crowd.silent.for_each { why, times => out.push("silent $times $why") }
+}
+
+priv fn looked(library: map.models.Library, mut crowd: map.models.Crowd, eyes: map.models.Eyes, label: str, mut out: Vec<str>) needs { sys.maths.C } {
+    let looks = map.models.Looks {}
+    crowd.look(library, eyes, mut looks)
+    for look in looks.rows {
+        let sum = Sum {}
+        sum.matrix(look.world)
+        match (try crowd.bones(library, look)) {
+            .Ok(bones) => for matrix in bones { sum.matrix(matrix) }
+            .Err(refused) => sum.text(refused.why)
+        }
+        out.push("look ${look.copy} ${look.figure} ${look.body} ${look.level} ${sum.told()}")
+    }
+    for line in crowd.told(library, label) { out.push(line.clone()) }
+    crowd.counted.drawn = 1
+    out.push("moves ${crowd.is_moving(library, eyes)}")
+    for at in 0u32..std.num.min(crowd.len(), 4).to_u32() {
+        let key = crowd.figure(at).key()
+        let told = "none"
+        match (try crowd.root_joints(library, key)) {
+            .Ok(joints) => if joints is .Some(list) {
+                let sum = Sum {}
+                for own in list { sum.floats(own) }
+                told = "${list.len()} ${sum.told()}"
+            }
+            .Err(refused) => told = refused.why.clone()
+        }
+        let progress = match crowd.progress(library, key) {
+            .Unknown => "unknown"
+            .Still => "still"
+            .At(position, length) => hex([position, length])
+        }
+        out.push("joints $at $told $progress")
+    }
+}
+
+fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[5])?
+    for turn in 0..input.u() {
+        out.push("scene $turn")
+        let scene = Scene.read(bench, mut input, true, mut out)?
+        for at in 0..scene.steps {
+            let step = input.step(bench, mut scene)
+            out.push("step $at")
+            let ground = step.camera.visible_ground(step.size, 16.0f32)
+            let copies = copies_of(ground, step.camera.map.x())
+            for number in 0..scene.kinds.len() {
+                recover(bench, mut scene, number)
+                play(mut scene, number, step, ground, copies)
+                let own: view Kind = scene.kinds[number]
+                happened(scene.libraries[number], own.crowd, own.known, own.numbers, mut out)
+                let kind = take(mut scene, number)
+                looked(scene.libraries[number], mut kind.crowd, map.models.Eyes.of(step.camera, step.size, copies, kind.label == 0), kind.name(), mut out)
+                scene.kinds[number] = move kind
+            }
+        }
+    }
+}
+
+/// A kind out of a scene for a while, so that its crowd can change beside its library.
+fn take(mut scene: Scene, number: u64) -> Kind { std.mem.replace(mut scene.kinds[number], Kind { label: 0, names: [] }) }
+
+/// The head of a picture: what a visual mod could not draw is drawn from the recording from now on.
+fn recover(bench: Bench, mut scene: Scene, number: u64) {
+    let kind = take(mut scene, number)
+    let _ = kind.crowd.recover(scene.libraries[number], bench.basis.layers())
+    scene.kinds[number] = move kind
+}
+
+fn play(mut scene: Scene, number: u64, step: Step, ground: Option<[f32; 4]>, copies: Vec<f32>) needs { sys.maths.C } {
+    let kind = take(mut scene, number)
+    if kind.plays_everywhere() { kind.crowd.animate(scene.libraries[number], kind.clocks, step.clocks[1], .None, [0.0f32]) } else { kind.crowd.animate(scene.libraries[number], kind.clocks, step.clocks[1], ground, copies) }
+    scene.kinds[number] = move kind
+}
+
+/// How far to the east each copy of the map lies whose ground is seen, those in the middle first, as `line_lod::wrap_offsets` has it.
+fn copies_of(ground: Option<[f32; 4]>, width: f32) -> Vec<f32> {
+    let out: Vec<f32> = [0.0f32]
+    if ground is .Some(own) {
+        if own[0] < 0.0f32 { out.push(-width) }
+        if own[2] > width { out.push(width) }
+    }
+    out
+}
+
+fn ways(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[5])?
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let (library, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
+    library.add(shelf, ["frame_border_entity"], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    for _ in 0..input.u() {
+        let (camera, size) = input.camera(bench.basis)
+        let (a, b) = (input.three(), input.three())
+        let n = input.floats(7)
+        let seed = input.u()
+        library.models[0].height = n[0]
+        library.models[0].bound = n[1]
+        library.models[0].cull_distance_squared = n[2]
+        let reach = map.models.Reach3.of(library.models[0], n[3], [n[4], n[5], n[6]])
+        let passing = map.models.Passing.of(camera, size)
+        let first = "None"
+        if passing.passage(a, b, reach) is .Some(own) { first = "Some([${own[0].to_bits()}, ${own[1].to_bits()}])" }
+        library.models[0].height = n[1]
+        library.models[0].bound = n[0]
+        library.models[0].cull_distance_squared = n[2] * 0.5f32
+        reach.enclose(map.models.Reach3.of(library.models[0], 1.0f32, [n[6], n[5], n[4]]))
+        let times: Vec<str> = []
+        passing.times([(1.0f32, a), (2.5f32, b), (3.0f32, a)], reach) { from_, to =>
+            times.push("${from_.to_bits()}")
+            times.push("${to.to_bits()}")
+        }
+        let random = map.models.Random.from_counter(seed)
+        let (one, two) = (random.next_word(), random.next_word())
+        out.push("$first [${std.text.join(times, ", ")}] $one $two ${hex_of(map.models.hash_rotation(seed).to_bits().to_u64(), 8)}")
+    }
+}
+
+/// The table as the map loads it, but for what lies on the card.
+fn table_of(bench: Bench, mut out: Vec<str>) -> map.models.Table needs { All } fails { Broken } {
+    let made = bench.basis.layers().artwork("map frame") { stack => try map.models.read_table(bench.basis, stack) }
+    match move made {
+        .Ok(read) => {
+            let (table, notes) = read
+            for note in notes { out.push("said $note") }
+            table
+        }
+        .Err(failure) => fail Broken { why: failure.why.clone() }
+    }
+}
+
+fn table(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[5])?
+    let own = table_of(bench, mut out)?
+    for slot in 0..own.library.models.len() { describe(own.library, slot, mut out) }
+    for run in 0..input.u() {
+        out.push("run $run")
+        let shown = map.models.TableShown {}
+        let known: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
+        for at in 0..input.u() {
+            let (camera, size) = input.camera(bench.basis)
+            let time = input.f()
+            let options = map.models.TableOptions { table: input.is_set(), nuclear: input.is_set(), bombardment: input.is_set(), missiles: input.is_set() }
+            for which in 0..2 {
+                let count = input.u()
+                let reset = input.is_set()
+                let impacts: Vec<map.models.Impact> = []
+                for _ in 0..count {
+                    let w = input.words(3)
+                    let effect: map.models.Effect = match w[2] { 0 => .Nuclear, 1 => .Thermonuclear, 2 => .CriticalBombardment, _ => .MissileExplosion }
+                    let position = input.three()
+                    impacts.push(map.models.Impact { id: w[0].to_u64(), province: w[1], effect, position, bounds: input.four() })
+                }
+                if which == 0 { shown.strikes.receive(own, impacts, reset, time) } else { shown.strikes.explode(own, impacts, time) }
+            }
+            let _ = shown.crowd.recover(own.library, bench.basis.layers())
+            shown.advance(own, camera, size, time, options)
+            for figure in 0u32..shown.crowd.len().to_u32() { let _ = known.insert(shown.crowd.figure(figure).key()) }
+            out.push("step $at figures=${shown.crowd.len()} seen=${shown.strikes.is_seen(camera, size, options)}")
+            happened(own.library, shown.crowd, known, [], mut out)
+            looked(own.library, mut shown.crowd, map.models.Eyes.of(camera, size, copies_of(camera.visible_ground(size, 16.0f32), camera.map.x()), true), "map frame", mut out)
+        }
+    }
+}

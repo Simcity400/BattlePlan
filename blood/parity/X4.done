@@ -1,0 +1,76 @@
+Unit X4: pkg/shade, game shaders
+commit     884f3b8d1d on blood/X4 is the last one that changes pkg/shade; aed5cef83f merges the joined branch at b0f72f2d42,
+           e2540447dc at 14972f14af, which brings nothing that this package uses
+reference  4e700e6ab8 on blood/X4-reference (71e97dd60d with the insides of crates/shader-pipeline opened), DXC 1.9 0d3ee6b5 without
+           dxil.dll. The comparisons ran with the Rust program built from f0d3904991; behind it only the program for the cost came
+compiler   Blood 0.0.19, the pin of blood/toolchain/pin.toml; checked and tested with our patched one too (PATCHED=1)
+machines   comparisons, pictures and the cost on this computer, because the game's texts go nowhere else; checks, tests and builds on Boat
+reader     three independent reviews. Nobody has looked at the repair of the third one yet
+
+THE LAST ROUND, 25 December, after the lead's three answers: only the comparison changed, no file of pkg/shade. Run on e2540447dc with a program built
+with --final:
+check with the pinned compiler and with our patched one: ok. test pkg/shade: 48 of 48. The other ways to run the tests (below) were not repeated
+order: PASS as below, and new: border.shader changed under its old name, 1 stage waits and 1 is compiled, 182 come from the file
+rule: PASS, 0 of 20 made-up pictures judged otherwise than agreed; without the seventh shader's names 4 are
+made-up shaders (94 techniques) facts: 0 of 54472 lines differ; words: PASS, 6772 outputs of 620 pairs; rules: 0 broken in 355 modules
+AMD Radeon graphics, Vulkan, both sides drawn anew: made-up 0 of 1292 lines differ. Beside (`load-offset`): 15 pictures, 0 pixels of ours beside
+    what the Rust app draws with the step in the place, 230000 of the Rust app's own
+twenty of the game's shader files: facts 0 of 59400 lines differ, rules 0 broken in 897 modules; on the same chip 0 of 1788 lines differ (1632
+    pictures of 100 programs), progress.shader and progress_minmax.shader among them, and none had to be excused
+The new rows fail without what they hold: walk.py finds differences when ours leaves the step out, and `order` when the store answers for the
+    changed file without compiling. That was tried with prepared inputs, not with a wrong value in a program
+Not repeated: the whole comparison, the RTX 5090, Direct3D 12, the mods, the frames, the wrong values and the cost. What follows is of 884f3b8d1d
+
+COMPARED (compare.py, commands in X4.toml), once, program of 884f3b8d1d
+vanilla facts: 0 of 101780 lines differ; words: PASS, 36184 outputs of 2632 different pairs of stages, order of the float arithmetic too
+vanilla effects: 0 of 1223 lines differ; made-up source: 0 of 60000
+vanilla order: PASS, 504 texts, 185 different ones, 183 kept in one file, 2 that DXC refuses; a second start compiles nothing and leaves the
+    file as it is; a damaged answer and one that was cut off are made again; one text asked by 16 tasks at once is compiled once
+made-up shaders (91 techniques) facts: 0 of 52327 lines differ; words: PASS, 6376 outputs of 591 different pairs of stages
+made-up vertices: 0 of 8000 lines differ
+campaign facts: 0 of 101780 lines differ; effects: 0 of 1223
+mods facts: 0 of 114961 lines differ; words: PASS, 37632 outputs of 2822 pairs; effects: 0 of 1343
+rules of SPIR-V (valid.py): 0 broken in 1530 modules of the game, 343 of made.py and 1630 of the mods
+
+PICTURES, every bit of four 32-bit floats, against the Rust app's own pipelines
+Every module of the game and of the mods has the SHA-256 of the one that was drawn before (55198 files of the game, 65910 of the mods), so on the
+RTX 5090 they were not drawn again: vanilla 0 of 3503 lines, mods 0 of 3902.
+Made-up shaders, both cards, drawn anew: 0 of 1258 lines differ (1110 pictures of 74 programs, 18186240 pixels each)
+AMD Radeon graphics, Vulkan, drawn anew: vanilla 0 of 3503 lines differ
+    mods 0 of 3902 lines differ, four pictures of radar shaders counted apart, each of them one that the Rust app had drawn in eight runs
+progress_minmax.lua, a second progress shader of the game, differed in one picture by 4 pixels in one run on the AMD chip and in none of ten more
+    runs of each side, with the same module. In the same ten runs the Rust app alone moved 15 pixels of a picture of progress.lua. It is one
+    of the names in the exception `unsteady` since the last round
+frames.py, twelve captured frames, RTX 5090, not repeated as no module changed: 319 of 324 pipelines with our SPIR-V, 0 of 108015636 pixels
+    differ between the Rust app's shaders and ours, both drawn by Z5's player. Its control run FAILS in all twelve, so this holds shaders, not frames
+
+PIPELINES (parity_x4 card, each asked for twice and made once; 105 programs, six forms)
+    RTX 5090, Vulkan, handed to the driver: 600 passes, 0 refused by the card; read again by the library: 600, 0
+    AMD Radeon graphics, Vulkan, handed to the driver: 600 passes, 0 refused
+    RTX 5090, Direct3D 12, in six parts, not repeated: 998 passes, 0 refused
+
+WRONG VALUES
+22 of 22 in one program, each found by rows of its own (wrong.sh, compare.py --wrong), tried again on 884f3b8d1d: most by hundreds of lines, scopes.blood by
+112 lines of the rules, store.blood and turns.blood by one line of 'order' each.
+3 more that only pictures show (blocks.blood, passes.blood, pass.blood) were found before the third review and not tried again.
+
+TESTS
+python tools/blood.py test pkg/shade: 48 of 48 on Boat, also with --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1.
+
+TRIED BESIDE IT
+80 more made-up techniques of what a mod could write (odd.py and odd2.py in x4-work): none ends the program. They showed one fault of ours,
+a picture read by whole numbers without a sign and drawn as many sprites, which is mended and stands in made.py as LoadAt.
+
+COST: the table `cost` in X4.toml, on the game's 250 techniques. A start is twice as fast as the Rust app's, from a file to the driver's words six
+times. One store holds 93 MB after two and after ten loads.
+
+THE THIRD REVIEW'S FINDINGS
+ 1 a start on the game's shaders  store.blood, stage.blood, clock.blood, spirv.blood, facts.blood, direct3d.blood, text.blood: 4009 to 457 thousand
+                                  cycles a technique, Rust 864
+ 2 a zero nobody wrote down       constants.blood; eight shaders in made.py, a unit test
+ 3 a store that grows             Store.release; `parity_x4 grow`
+ 4 composites with too few parts  valid.py
+ 5 unsteady pictures              the lead's rule in compare.py and X4.toml
+ 6 a false alarm of walk.py       whole-number questions don't count for the order
+
+NOT COVERED: notes/later/X4.md has the list.

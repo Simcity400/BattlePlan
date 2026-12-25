@@ -32,7 +32,7 @@ priv layer Two: draw.icons.Atlas {
     fn invalidation_revision() -> u64 { 0 }
 }
 priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
-priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+fn Kit.new() -> Kit needs { sys.maths.C64 } {
     let design = draw.style.Design.built_in()
     let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
     let styles = tokens.styles(design)
@@ -41,7 +41,7 @@ priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
 priv fn Kit.cx(kit: Kit) -> Cx { Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
 /// Rows of 24 pixels. The key of row 0 is 1; 1000 more is a part of the row, and 5000 a place beside the rows.
 priv struct Lines { names: Vec<str>, viewport: f32, headings: u64 = 0 }
-priv fn Lines.of(count: u64, viewport: f32) -> Lines { Lines { names: ["Row $i" for i in 0..count], viewport } }
+fn Lines.of(count: u64, viewport: f32) -> Lines { Lines { names: ["Row $i" for i in 0..count], viewport } }
 impl Rows for Lines {
     fn row_count(rows: Lines) -> u64 { rows.names.len() }
     fn key(rows: Lines, at: u64) -> draw.marks.Key { draw.marks.Key { bits: at + 1 } }
@@ -232,7 +232,7 @@ priv fn build_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) nee
     w.build(given, mut layout, draw.marks.Fades { enter: 0.1, exit: 0.1 }, kit.cx(), draw.style.Design.built_in(), { room, move _, _ =>
         let rows = Lines.of(count, room.rect.height())
         let beyond = (700.0 - room.rect.width()).max(0.0)
-        (BodyLaid { list: .Some(room.list.settled(rows)), across: .Some(room.across.clamp(0.0, beyond)) }, LinesLaid { rows, list: room.list.clone(), across: room.across })
+        (BodyLaid { natural: .None, list: .Some(room.list.settled(rows)), across: .Some(room.across.clamp(0.0, beyond)) }, LinesLaid { rows, list: room.list.clone(), across: room.across })
     }, { out, moves, rails, laid, rect, cx =>
         moves.show_hour(mut out, 10)
         let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of("lines"), role: .List, bounds: rect, hour: .Clock }, region_key())
@@ -696,7 +696,7 @@ priv struct Plot { w: Widget, given: WidgetGiven, laid: Option<draw.marks.Rect>,
 priv fn Plot.turn(mut plot: Plot, fraction: f32, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if !plot.w.keep(plot.given, 12, kit.cx()) {
         plot.builds += 1
-        plot.w.build(plot.given, mut plot.laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid {}, draw.marks.Rect.from_size(room.rect.x0, room.rect.y0, 400.0, 100.0)) }, { out, moves, _, laid, _, _ =>
+        plot.w.build(plot.given, mut plot.laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .None }, draw.marks.Rect.from_size(room.rect.x0, room.rect.y0, 400.0, 100.0)) }, { out, moves, _, laid, _, _ =>
             let _ = moves.project(mut out, Projection { key: draw.marks.Key.of("plot"), x: .Some(TimeWindow { px: (laid.x0, laid.x1), data: draw.marks.Tween { from: (0.0, 10.0), to: (1.0, 11.0) }, origin: 0.0 }) })
             out.hit(draw.marks.Key.of("hours"), draw.marks.Rect.of(0.0, laid.y0, 11.0, laid.y1), .Named)
             Due {}
@@ -777,7 +777,7 @@ test "what was laid out before is handed on only as long as it counts" {
                 _ => {}
             }
             if i >= 7 { cx.look = 1 }
-            w.build(given, mut laid, draw.marks.Fades.NONE, cx, draw.style.Design.built_in(), { _, move before, _ => (BodyLaid {}, before ?? i) }, { out, _, _, _, rect, _ =>
+            w.build(given, mut laid, draw.marks.Fades.NONE, cx, draw.style.Design.built_in(), { _, move before, _ => (BodyLaid { natural: .None }, before ?? i) }, { out, _, _, _, rect, _ =>
                 let fill = draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 })
                 out.rect(draw.marks.Key.of("box"), rect, fill)
                 if i == 10 { out.rect(draw.marks.Key.of("box"), rect, fill) }

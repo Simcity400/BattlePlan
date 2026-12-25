@@ -1,0 +1,187 @@
+/// Hours of battles, with events as the hooks tell them.
+namespace collector.combat.land
+
+priv const BATTLE: u64 = 0x8000_0002_0000_003e
+priv const SECOND_BATTLE: u64 = 0x8000_0002_0000_003f
+priv const FIRST_DIVISION: u64 = 0x8000_0001_0000_1269
+priv const SECOND_DIVISION: u64 = 0x8000_0001_0000_126a
+priv const THIRD_DIVISION: u64 = 0x8000_0001_0000_126b
+priv const ARMY: u64 = 0x8000_0004_0000_0010
+
+priv const ALL_STAND: Hooks = Hooks { events: .None, edges: .None, damage: .None }
+priv fn land_at(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn land_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.LandFinalize).to_u32(), thread: 9, fields, world: 1 } }
+priv fn numbered(first: u64, fields: [[u64; 6]]) -> Vec<collector.core.Event> { Vec.from_fn(fields.len()) { i => land_event(first + i, fields[i]) } }
+priv fn noted(words: [u64]) -> u64 needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Note.new()
+    for word in words { note.long(word) }
+    note.close() ?? 0
+}
+priv fn rows_of<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
+
+/// A battle of two countries whose attackers win by their progress, with two leaders that can be chosen from.
+priv fn result_words(kind: u64, border: u64, packed: u64, winner: u64) -> Vec<u64> {
+    [kind, BATTLE, 1201, 3, 40, 101, winner, border, packed, 0, 500, 1, 7, 0, 2, 0x51, 3, 0, 0x52, 3, 1, 0, 400, 1, 8, 1, 9, 0]
+}
+priv fn side_facts() -> Vec<u64> { [20, 0, 11, 12, 0, 0, 0, 22, 0, 0x51, 5, 0, 0, 0] }
+priv fn ends_of_battle() -> Vec<[u64; 6]> needs { collector.memory.Keeping } {
+    let losses: [u64; 9] = [8, BATTLE, 120, 1, 0x5_0000_0046, 700, 90, 0, 0]
+    [
+        [LOSSES, noted(losses[..8]), 9, 0, 0, 0], [FACTS, noted(side_facts()), 2, BATTLE, 0, 0], [FACTS, noted(side_facts()), 2, BATTLE, 1, 0]
+        [HISTORY, noted([5, BATTLE, 7, 8, 3, 0x524547, 3, 0x474e45]), 9, 0, 0, 0]
+    ]
+}
+
+test "a battle's end is put together from what the hooks told of it, and its number is its place in Rust's log" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        // Before the first hour a hit of eight words was heard, which counts for nothing but its place.
+        let first = land.tell(land_at(100), numbered(1, [[HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, ARMY, 5]]), stretch, ALL_STAND, 0)
+        land.settled()
+        assert first.results == .Unavailable("land events before first sample/load/gap unknown")
+        assert rows_of(first.coverage) == [record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 3, from_hour: 0, to_hour: 100, complete: false, lost_events: 0 }]
+        let words = result_words(0, 0, 0xffff << 24, 1)
+        let told: Vec<[u64; 6]> = [[RESULT, noted(words), words.len() + 1, 0, 0, 0]]
+        for one in ends_of_battle() { told.push(one) }
+        let second = land.tell(land_at(101), numbered(2, told), stretch, ALL_STAND, 2)
+        land.settled()
+        let rows = rows_of(second.results)
+        assert rows.len() == 1 && rows[0].id == 8 && rows[0].combat == BATTLE && rows[0].winners == 1 && rows[0].end_hour == 101
+        // Two equally able leaders: the field marshal.
+        let german: Vec<u8> = b"GER"
+        assert rows[0].sides[0].commander == 0x52 && rows[0].sides[1].secondary_countries == [9u32] && rows[0].history_tags[0] == german && rows[0].history_countries == [7u32, 8]
+        assert rows[0].losses[0].manpower == 120 && rows[0].losses[0].equipment[0].amount_raw == 700 && rows[0].losses[1].manpower == 90
+        assert [(row.ordinal, row.attacker, row.kind) for row in rows_of(second.observers)] == [(0u64, true, 20u8), (1, true, 22), (2, false, 20), (3, false, 22)]
+        assert rows_of(second.coverage)[0] == record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: 3, from_hour: 100, to_hour: 101, complete: true, lost_events: 2 }
+        // What comes next lies behind all of it: the result, 9 words of losses, 4 facts of 11 and 9 words of history.
+        let third = land.tell(land_at(102), numbered(20, [[EXITED | HAS_HOUR | 102 << 32 | 255 << 16, BATTLE, FIRST_DIVISION, 0, 0, 0]]), stretch, ALL_STAND, 0)
+        land.settled()
+        assert rows_of(third.edges)[0].id == 8 + words.len() + 1 + 9 + 44 + 9
+    }
+}
+
+test "a dispatch names the leaders, and one that is asked for twice costs the hour" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let _ = land.tell(land_at(100), [], stretch, ALL_STAND, 0)
+        land.settled()
+        let words = result_words(0, 0, 0xffff << 24, 1)
+        let sides = result_words(3, 0, 0xffff << 24, 1)
+        let told: Vec<[u64; 6]> = [
+            [DISPATCH | 1 << 8, noted(sides), sides.len() + 1, 0xa000, 0xd000, BATTLE], [LEADER | IS_READ, 0xd000, 0x62, 0, 0, 0], [LEADER | IS_READ | IS_WINNER, 0xa000, 0x61, 0, 0, 0], [DISPATCH_ENDS, 0, 0, 0, 0, 0]
+            [RESULT, noted(words), words.len() + 1, 0, 0, 0]
+        ]
+        for one in ends_of_battle() { told.push(one) }
+        let hour = land.tell(land_at(101), numbered(1, told), stretch, ALL_STAND, 0)
+        land.settled()
+        let rows = rows_of(hour.results)
+        assert rows.len() == 1 && rows[0].on_action_winners == .Some(1) && rows[0].sides[0].commander == 0x61 && rows[0].sides[1].commander == 0x62
+        let twice: Vec<[u64; 6]> = [[DISPATCH | 1 << 8, 0, 0, 0xa000, 0xd000, BATTLE], [LEADER | IS_READ, 0xd000, 0x62, 0, 0, 0], [LEADER | IS_READ, 0xd000, 0x62, 0, 0, 0]]
+        let odd = land.tell(land_at(102), numbered(30, twice), stretch, ALL_STAND, 0)
+        land.settled()
+        assert odd.destroyed == .Unavailable("land event epoch changed after a failed read") && rows_of(odd.coverage)[0].lost_events == 1 && rows_of(odd.coverage)[0].epoch == 4
+    }
+}
+
+test "a border war is decided by who gives up" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let _ = land.tell(land_at(100), [], stretch, ALL_STAND, 0)
+        land.settled()
+        let words = result_words(0, 1, 0xffff << 24, 255)
+        let told: Vec<[u64; 6]> = [
+            [BORDER, noted(words), words.len() + 1, 0xa000, 0xd000, BATTLE], [TERMINATED | 0 << 8 | 0 << 16, 0xa000, 0, 0, 0, 0], [TERMINATED | 1 << 8 | 1 << 16, 0xd000, 0, 0, 0, 0]
+            [BORDER_INPUTS, BATTLE, 0, 510, 1, 410]
+        ]
+        for one in ends_of_battle() { told.push(one) }
+        told.push([BORDER_ENDS, 0, 0, 0, 0, 0])
+        let hour = land.tell(land_at(101), numbered(1, told), stretch, ALL_STAND, 0)
+        land.settled()
+        let rows = rows_of(hour.results)
+        assert rows.len() == 1 && rows[0].winners == 1 && rows[0].border_terminating == [0u8, 1] && rows[0].sides[0].progress == 510 && rows[0].sides[1].outcome_flags == 1
+    }
+}
+
+test "a destroyed division names the one that did it, and takes its open damage along" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let _ = land.tell(land_at(100), [], stretch, ALL_STAND, 0)
+        land.settled()
+        let told: Vec<[u64; 6]> = [
+            [HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, ARMY, 5]
+            [DESTRUCTION, noted([1, THIRD_DIVISION, 7, 8, 0, 1201, 1202, 101, 1, BATTLE]), 11, 0xa1, 0xb1, 0xc1], [KILLER | IS_READ, 0xa1, 0xb1, 0xc1, FIRST_DIVISION, 0], [DESTRUCTION_ENDS, 0, 0, 0, 0, 0]
+            [WIPE, noted([7, 101, SECOND_DIVISION, 7, 8, 1201, 1202, BATTLE, 0]), 10, 0, 0, 0]
+            [EXITED | HAS_HOUR | 101 << 32, BATTLE, THIRD_DIVISION, 9, 0, 0]
+        ]
+        let hour = land.tell(land_at(101), numbered(1, told), stretch, ALL_STAND, 0)
+        land.settled()
+        let rows = rows_of(hour.destroyed)
+        assert rows.len() == 2 && rows[0].id == 8 && rows[0].killer_division == .Some(FIRST_DIVISION) && rows[0].combats == [BATTLE] && rows[1].killer_division.is_none() && rows[1].triggering_combat == .Some(BATTLE)
+        assert rows[1].id == 8 + 11 + 4 && hour.damage == .Whole([])
+        let alone = land.tell(land_at(102), numbered(20, [[DESTRUCTION, noted([1, THIRD_DIVISION, 7, 8, 0, 1201, 1202, 102, 0]), 10, 0xa1, 0xb1, 0xc1], [DESTRUCTION_ENDS, 0, 0, 0, 0, 0]]), stretch, ALL_STAND, 0)
+        land.settled()
+        assert alone.destroyed is .Unavailable(_) && rows_of(alone.coverage)[0].lost_events == 1
+    }
+}
+
+test "damage is added up over hours by battle, attacker and army, and told when the target leaves" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 80)
+        let _ = land.tell(land_at(80), [], stretch, ALL_STAND, 0)
+        land.settled()
+        let blows: Vec<[u64; 6]> = [[HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, ARMY, 100], [HIT, BATTLE, SECOND_DIVISION, THIRD_DIVISION, 0, 30], [HIT, SECOND_BATTLE, FIRST_DIVISION, SECOND_DIVISION, ARMY, 5]]
+        assert land.tell(land_at(81), numbered(1, blows), stretch, ALL_STAND, 0).damage == .Whole([])
+        land.settled()
+        let end: Vec<[u64; 6]> = [[HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, ARMY, 50], [HIT, BATTLE, FIRST_DIVISION, THIRD_DIVISION, 7, 1], [EXITED | HAS_HOUR | 82 << 32, BATTLE, THIRD_DIVISION, 9_000_000, 0, 0]]
+        let hour = land.tell(land_at(82), numbered(4, end), stretch, ALL_STAND, 0)
+        land.settled()
+        let id = (24u64 + 16) << 16
+        assert [(row.id, row.attacker, row.strength_raw) for row in rows_of(hour.damage)] == [(id, FIRST_DIVISION, 150i64), (id | 1, SECOND_DIVISION, 30), (id | 2, FIRST_DIVISION, 1)]
+        assert rows_of(hour.damage)[1].army.is_none() && rows_of(hour.edges)[0].pending_strength_raw == .Some(9_000_000)
+        // A hit that couldn't be read costs the damage of the hour and all that was open, and nothing else.
+        let unread = land.tell(land_at(83), numbered(7, [[HIT | 4 << 8, BATTLE, FIRST_DIVISION, 0, ARMY, 9]]), stretch, ALL_STAND, 0)
+        land.settled()
+        assert unread.damage == .Unavailable("a division damage hit could not be read") && unread.edges == .Whole([])
+        let later = land.tell(land_at(84), numbered(8, [[EXITED | HAS_HOUR | 84 << 32, SECOND_BATTLE, SECOND_DIVISION, 0, 0, 0]]), stretch, Hooks { events: .None, edges: .None, damage: .Some("division damage hook withheld: odd") }, 0)
+        land.settled()
+        assert later.damage == .Unavailable("division damage hook withheld: odd") && land.damage.rows.is_empty()
+    }
+}
+
+test "an opening has a row for each division, and an hour that is missing makes the next one begin anew" {
+    provide { collector.memory.Keeping } {
+        let land = LandEvents.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 80)
+        let _ = land.tell(land_at(80), [], stretch, ALL_STAND, 0)
+        land.settled()
+        let known = engine.land.LandEdges.optional(.Some(81))
+        let opening = [OPENED, noted([10, BATTLE, known, 0, 2, 0, FIRST_DIVISION, engine.land.LandEdges.optional(.Some(9_000)), 0, 1 | 2 << 8, 0, 0, 0]), 14, 0, 0, 0]
+        let hour = land.tell(land_at(81), numbered(1, [opening]), stretch, ALL_STAND, 0)
+        let rows = rows_of(hour.edges)
+        assert rows.len() == 2 && rows[0].id == 6 && rows[1].id == 10 && rows[0].manpower == .Some(9_000) && rows[0].casualties_before.is_none() && rows[1].division.is_none() && rows[1].withheld == 2 && rows[1].side == 1
+        // Nobody staged that hour: its events come again and count once.
+        let again = land.tell(land_at(82), numbered(1, [opening]), stretch, ALL_STAND, 0)
+        land.settled()
+        assert again.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(again.coverage)[0].epoch == 4
+        let next = land.tell(land_at(84), [], stretch, ALL_STAND, 0)
+        land.settled()
+        assert next.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(next.coverage)[0].epoch == 5 && land.cursor == 14
+        let blind = land.tell(land_at(85), [], stretch, Hooks { events: .Some("no site"), edges: .None, damage: .None }, 0)
+        land.settled()
+        assert blind.results == .Unavailable("land event hooks unavailable") && rows_of(blind.coverage)[0].epoch == 5
+    }
+}
+
+test "the divisions that leave are kept apart by their call" {
+    provide { collector.slots.Native, collector.observe.events.notes.Telling.Collected() } {
+        tell_exit([11, BATTLE, engine.land.LandEdges.optional(.Some(-5)), 16, 1, FIRST_DIVISION, engine.land.LandEdges.optional(.Some(80)), 0, engine.land.LandEdges.optional(.Some(4_000)), 0])
+        let told = collector.observe.events.notes.Told.taken()
+        assert told.len() == 1 && told[0][0] == EXITED | 16 << 8 | 1 << 16 | HAS_HOUR | HAS_BEFORE | HAS_MANPOWER | 0xffff_fffb << 32
+        assert told[0][4] == 80 && told[0][5] == 4_000 && told[0][2] == FIRST_DIVISION
+    }
+}

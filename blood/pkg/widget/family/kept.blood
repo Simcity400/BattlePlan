@@ -44,6 +44,12 @@ pub fn compared<T: Keyed + std.Eq>(held: [T], rows: [T]) -> Compared {
     out.at = at
     out
 }
+/// Whether these are the rows that were held, each in its place with nothing changed.
+pub fn are_same<T: std.Eq>(held: [T], rows: [T]) -> bool {
+    if held.len() != rows.len() { return false }
+    for i in 0..rows.len() { if held[i] != rows[i] { return false } }
+    true
+}
 /// The rows to keep for the next time. Only those that changed are copied.
 pub fn renewed<T: Keyed + std.Eq + std.Clone + std.Storable>(move held: Vec<T>, rows: [T], own: Compared) -> Vec<T> {
     if own.all_same { return held }

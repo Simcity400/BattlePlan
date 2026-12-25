@@ -1,0 +1,46 @@
+/// Lets an ordinary reader walk: it reads the game and is told what is there, and everything it reads is kept. For the small
+/// readers that a walk needs to find its way, such as `engine.country.CountryReader` (Rust has a second copy of it for logs,
+/// `country_slots.rs`), so that the same reader finds the same way again over the copy.
+///
+///     provide { engine.memory.Memory.Noting() } {
+///         let country = reader.at(slot)?
+///         log.add(collector.raw.Noted.taken())
+///     }
+///
+/// It is not for the beginning of a walk, for only the log's own first read brings the places of the hour before (log.blood). And it is not for the long part: each read passes a lock, and what is worked out here is worked out while the game waits.
+namespace collector.raw
+
+/// What was read since the last time.
+pub service Noted { fn taken() -> Log }
+
+pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { engine.memory.Memory } {
+    let log: Shared<Mutex<Log>> = Shared.new_mutex(Log.new())
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let .Some(word) = engine.memory.Memory.word(address, width) else { return .None }
+        Shared.with_mutex(log) { mut log => log.keep_word(address, width, word) }
+        .Some(word)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        let bytes = to.to_vec()
+        Shared.with_mutex(log) { mut log => log.keep(address, bytes) }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
+        let bytes = to[..whole * stride].to_vec()
+        Shared.with_mutex(log) { mut log =>
+            for row in 0..whole {
+                let at = row * stride
+                for part in parts {
+                    log.keep(objects[row].wrapping_add(part.from), bytes[at..at + part.length])
+                    at += part.length
+                }
+            }
+        }
+        whole
+    }
+    fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
+    fn taken() -> Log { Shared.with_mutex(log) { mut log => std.mem.replace(mut log, Log.new()) } }
+}

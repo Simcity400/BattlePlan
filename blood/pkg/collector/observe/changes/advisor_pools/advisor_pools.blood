@@ -1,0 +1,22 @@
+/// The advisers that a country has and those that it can appoint (Rust: `advisor_pool_changes.rs`).
+namespace collector.observe.changes.advisor_pools
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// A country's list of characters, or the game's list of the tokens of all advisers, by the address.
+pub const ADVISOR_POOLS: collector.timing.Watch = collector.timing.Watch.of(.AdvisorPools)
+
+pub fn update_advisor_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn add_advisor_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn retire_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn transfer_characters_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn remove_advisor_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_every(); true }
+pub fn construct_advisor_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { ADVISOR_POOLS.touch_also(call.arguments[0]); collector.observe.changes.countries.country_characters_changed(); true }
+pub fn destroy_advisor_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { ADVISOR_POOLS.touch_also(call.arguments[0]); collector.observe.changes.countries.country_characters_changed(); true }
+pub fn update_advisor_tokens_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn clear_character_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn construct_character_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); collector.observe.changes.rosters.CHARACTER_ROSTER.touch_also(ONLY); true }
+pub fn destroy_character_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn insert_appointed_advisor_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn register_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }
+pub fn copy_retired_characters_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ADVISOR_POOLS.touch_also(call.arguments[0]); true }

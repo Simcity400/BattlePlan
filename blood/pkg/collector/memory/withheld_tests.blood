@@ -1,0 +1,55 @@
+namespace collector.memory
+
+priv const SITE: exe.Rva = exe.Rva { at: 0x1f34d0 }
+priv const OTHER: exe.Rva = exe.Rva { at: 0x22c6480 }
+
+priv fn reader(site: exe.Rva, fails_too: bool) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let at = exe.sites.at(site)
+    if fails_too { fail engine.memory.Refused { why: "no world" } }
+    at ?? 0
+}
+
+test "a table whose reader asked for a withheld site can't be had, whatever the reader answered" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0x1000, withheld: .Some(SITE) }) } {
+        let withheld = Withheld.nothing()
+        // What was asked for before belongs to no table.
+        let _ = exe.sites.at(SITE)
+        assert withheld.reading(.States, { => reader(OTHER, false)? })? == 0x1000 + OTHER.at
+        assert withheld.told() == []
+        assert withheld.reading(.Politics, { => reader(SITE, false)? })? == 0
+        assert (try withheld.reading(.Fleets, { => reader(SITE, true)? })).is_err()
+        let other = Withheld.nothing()
+        let _ = other.reading(.Politics, { => reader(SITE, false)? })?
+        other.add(withheld)
+        let told = other.told()
+        assert [one.0 for one in told] == [record.tables.Table.Politics, record.tables.Table.Fleets]
+        assert told[0].1 == "site withheld: the executable has not been located yet"
+    }
+}
+
+test "a keyword that this build spells otherwise withholds a table as well" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld_token: .Some(.GuaranteeRelation) }) } {
+        let withheld = Withheld.nothing()
+        for _ in 0u64..2 { let _ = withheld.reading(.States, { => exe.sites.fixed(.GuaranteeRelation) }) }
+        assert withheld.told() == [(record.tables.Table.States, game.values.fixed_tokens.FixedToken.GuaranteeRelation.mismatch())]
+    }
+}
+
+test "a reader inside another's has its own table, and the outer one keeps what it asked for before and after" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(SITE), withheld_token: .Some(.GuaranteeRelation) }) } {
+        for asks in [0u64, 1, 2, 3] {
+            let (outer, inner) = (Withheld.nothing(), Withheld.nothing())
+            let _ = outer.reading(.States, { =>
+                if asks == 0 { let _ = exe.sites.at(SITE) }
+                let _ = inner.reading(.Fleets, { => if asks == 1 { exe.sites.at(SITE) } else { exe.sites.at(OTHER) } })
+                if asks == 2 { let _ = exe.sites.at(SITE) }
+                if asks == 3 { let _ = exe.sites.fixed(.GuaranteeRelation) }
+                let _ = inner.reading(.Politics, { => exe.sites.at(OTHER) })
+                0u64
+            })
+            let (told, told_inside): (Vec<record.tables.Table>, Vec<record.tables.Table>) = ([one.0 for one in outer.told()], [one.0 for one in inner.told()])
+            assert told == (if asks == 1 { [] } else { [record.tables.Table.States] })
+            assert told_inside == (if asks == 1 { [record.tables.Table.Fleets] } else { [] })
+        }
+    }
+}

@@ -118,6 +118,7 @@ pub struct ChartLayout {
     date_rooms: Option<value.date.SlotWidths>
     ends: KeptEnds
     bases: LabelBases
+    date_memory: widget.core.DateMemory
     /// How many rows a hover card has room for, and items of a list in it.
     card_rows: (u64, u64)
 }
@@ -137,10 +138,13 @@ pub fn lay(given: ChartGiven, state: ChartState, room: widget.core.BodyGiven, mo
     if kept != own {
         kept.labels = laid.label_order.clone()
         laid = lay_chart(given, kept, room.rect, .Some(move laid), cx)
+        // What the page makes of its state with this layout.
+        kept = settled(own, given, laid)
     }
+    let data = given.data(kept)
     laid.missing_year = missing_year(given.now, state)
     let is_empty = says_nothing(laid)
-    let out = widget.core.BodyLaid { is_empty: laid.readout is .None && is_empty }
+    let out = widget.core.BodyLaid { natural: .None, is_empty: laid.readout is .None && is_empty, data: .Some(data) }
     if laid.missing_year is .None && !is_empty { out.natural = .Some(widget.core.Natural.chart(cx.styles.time_chart.max_aspect)) }
     if laid.readout is .None && laid.legend is .Some(legend) { for own_place in legend.places { out.stops.push(own_place.1) } }
     (out, laid)
@@ -340,10 +344,11 @@ pub fn ChartLayout.hour_at(l: ChartLayout, c: TimeChart, x: f32) -> i32 {
 pub fn ChartLayout.place_of_line(l: ChartLayout, line: u64) -> Option<u64> { l.lines.find_index { own => own.line == line } }
 
 /// The hours of a chart whose dates stand still or slide.
-priv fn date_ticks_of(c: TimeChart, window: (f32, f32), width: f32, is_sliding: bool, chip: Option<widget.core.AxisChip>, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
+priv fn date_ticks_of(c: TimeChart, window: (f32, f32), width: f32, is_sliding: bool, chip: Option<widget.core.AxisChip>, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, mut memory: widget.core.DateMemory, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
     let font = cx.styles.time_chart.tick_font
     let axis = widget.core.DateAxis { from: c.origin().saturating_add(window.0.floor().to_i32()), to: c.origin().saturating_add(window.1.ceil().to_i32()), width, finest: .Day, chip }
-    let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) }
+    // The dates of the same axis are those of the last layout, if it had any: bars of months and the upper of two plots have none.
+    let .Some(ticks) = memory.ticks(axis, is_sliding, last.len(), cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
     shaped_ticks(move ticks, font, move last, cx)
 }
 /// The words of dates, shaped: those that stood at the same hour in the last layout are taken from there.
@@ -408,7 +413,7 @@ priv fn extent_next(next: Option<TimeChart>, reach: AxisReach, shift: u32, mut k
 }
 
 /// What the last layout lends to this one. `lines`, `paints` and `ticks` only if both are of the same chart.
-priv struct Lent { paints: Option<Paints> = .None, lines: Vec<NamedLine> = [], ticks: Vec<(draw.marks.Decimal, draw.text.Line)> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_rooms: Option<value.date.SlotWidths> = .None, ends: KeptEnds = KeptEnds {}, bases: LabelBases = LabelBases {}, figures: FigureWidths = FigureWidths {}, months: KeptMonths = KeptMonths {}, legend_made: ChartLegend = ChartLegend {}, legend: Option<LegendPlace> = .None, readings: Vec<Reading> = [] }
+priv struct Lent { paints: Option<Paints> = .None, lines: Vec<NamedLine> = [], ticks: Vec<(draw.marks.Decimal, draw.text.Line)> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_memory: widget.core.DateMemory = widget.core.DateMemory.new(), date_rooms: Option<value.date.SlotWidths> = .None, ends: KeptEnds = KeptEnds {}, bases: LabelBases = LabelBases {}, figures: FigureWidths = FigureWidths {}, months: KeptMonths = KeptMonths {}, legend_made: ChartLegend = ChartLegend {}, legend: Option<LegendPlace> = .None, readings: Vec<Reading> = [] }
 priv fn lent_by(move before: Option<ChartLayout>, given: ChartGiven) -> Lent {
     let out = Lent { ends: KeptEnds { covered: given.now.covered() } }
     match move before {
@@ -420,6 +425,7 @@ priv fn lent_by(move before: Option<ChartLayout>, given: ChartGiven) -> Lent {
             out.bases = held.bases
             out.figures = held.figures
             out.dates = held.dates
+            out.date_memory = held.date_memory
             out.date_rooms = held.date_rooms
             out.legend_made = held.legend_made
             out.legend = held.legend
@@ -648,7 +654,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
             chip = .Some(widget.core.AxisChip { span: (clear.0 - plot.x0, clear.1 - plot.x0), hour: c.hour() })
         }
         let last_dates = std.mem.replace(mut lent.dates, [])
-        dates = date_ticks_of(c, window, plot.width(), is_sliding, chip, move last_dates, cx)
+        dates = date_ticks_of(c, window, plot.width(), is_sliding, chip, move last_dates, mut lent.date_memory, cx)
     }
 
     let chunk = std.num.max(st.history_chunk_count, 1).to_u64()
@@ -659,7 +665,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     let l = ChartLayout {
         body: own_body, plot, form, within, hour: c.hour(), covered, window, window_next, shift, chunk, chunks: (first_step / chunk, last_step / chunk), px_per_hour, grain, origin, domain, scale, axis, ticks: shown_ticks, dates, hidden_dates: [], axis_band, playhead: .None
         legend: .None, readings: [], legend_made: ChartLegend {}, placed: legend.placed, lines, last_dark_end, labels, label_order: shown_labels.order.clone(), more, label_x, label_lane, gaps, marker_gaps, is_unread, markers, marker_lane, bands, thresholds, hover: .None, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }
-        playback, months, paints: line_paints, panels: .None, headline, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: lent.figures, date_rooms: .Some(rooms), ends: lent.ends, bases: lent.bases, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
+        playback, months, paints: line_paints, panels: .None, headline, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: lent.figures, date_memory: lent.date_memory, date_rooms: .Some(rooms), ends: lent.ends, bases: lent.bases, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
     }
     if has_legend {
         // One that was taken over stands where it stood, if the room for it is the same.

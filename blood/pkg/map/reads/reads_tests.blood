@@ -1,0 +1,51 @@
+/// The small helpers of the folds. The folds themselves are compared with the rules (`Vision.check`) and with the Rust app in apps/parity/M4.
+namespace map.reads
+
+test "a room is filled anew and keeps its memory" {
+    let room: Vec<u32> = [1, 2, 3]
+    fill(mut room, 2, 7u32)
+    assert room == [7, 7]
+    fill(mut room, 4, 9u32)
+    assert room == [9, 9, 9, 9]
+}
+
+test "things by group keep the order in which they came" {
+    let buckets = Buckets.new()
+    for _ in 0..2 {
+        buckets.begin()
+        for (group, item) in [(2u32, 5u32), (0, 1), (2, 4), (2, 9)] { buckets.add(group, item) }
+        buckets.settle(4)
+        assert buckets.of(0) == [1] && buckets.of(1).is_empty() && buckets.of(2) == [5, 4, 9] && buckets.of(3).is_empty()
+    }
+    buckets.begin()
+    buckets.settle(0)
+    assert buckets.first == [0]
+}
+
+test "an answer about a pair is held until the hour is over, also when there are many" {
+    let memo = PairMemo.new()
+    for pair in 1..3_000u32 { memo.keep(pair * 65_537, pair.to_i32()) }
+    for pair in 1..3_000u32 { assert memo.held(pair * 65_537) == .Some(pair.to_i32()) }
+    assert memo.held(3_000 * 65_537) is .None
+    memo.clear()
+    assert memo.held(65_537) is .None
+    memo.keep(65_537, -4)
+    assert memo.held(65_537) == .Some(-4)
+}
+
+test "who is bound to whom" {
+    let ties = Ties.new()
+    assert !ties.at_war(1, 2) && ties.shared(1, 1) && !ties.shared(1, 2) && ties.faction_of(9) == 0
+    ties.slots = 70
+    ties.words = 2
+    fill(mut ties.faction, 70, 0i64)
+    fill(mut ties.wars, 140, 0u64)
+    fill(mut ties.subjects, 140, 0u64)
+    set_pair(mut ties.wars, 2, 3, 69)
+    set_pair(mut ties.subjects, 2, 3, 5)
+    ties.faction[3] = 8
+    ties.faction[69] = 8
+    assert ties.at_war(3, 69) && ties.at_war(69, 3) && !ties.at_war(3, 5) && ties.are_bound(5, 3)
+    // One faction shares nothing while its members fight each other.
+    assert ties.family(3, 69) && !ties.shared(3, 69) && ties.shared(5, 3) && !ties.family(5, 69)
+}

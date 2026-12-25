@@ -1,0 +1,47 @@
+/// The marks of battles, asked as reference/marks.rs asks them.
+namespace parity_m4
+
+priv const STEPS: i32 = 8
+
+fn battle_marks(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Engagements]
+    let stage = Stage.of(basis, on, map.reads.UnitRules.of(.Err("")), layers)
+    let kept = record.hour.Kept.nothing()
+    for at in hours {
+        let .Some(run) = on.run(at.run) else { fail Broken { why: "there is no run ${at.run}" } }
+        let last = std.num.min(at.hour + STEPS - 1, run.directory.through)
+        let followed = map.reads.BattleMarks.none()
+        if map.reads.marks_of_run(on, at.run, at.hour, last, at.hour % 2 == 0, at.hour % 3 == 0, { => true }) is .Some(marks) { followed.take(marks) }
+        for hour in at.hour..last + 1 {
+            stage.show(on, record.file.RunHour { run: at.run, hour })
+            let (frame, _) = record.derive.read_frame(on, kept, record.derive.engaged.READS, record.file.RunHour { run: at.run, hour })
+            let slots = slots_of(stage.hour())
+            let chosen: [map.layers.run.Country; 2] = [.Recorded, .Slot { slot: slots[hour.to_u64() / 5 % slots.len()], tag: "" }]
+            for round in 0..2u64 {
+                stage.options.country = chosen[round].clone()
+                for way in ["alone", "followed"] {
+                    let held = std.mem.replace(mut stage.marks, map.reads.BattleMarks.none())
+                    if way == "followed" { stage.marks = followed.clone() }
+                    stage.build(basis)
+                    let name = "${at.run} ${at.hour} marks ${hour - at.hour} $round $way"
+                    for refusal in stage.layers.refusals() { out.lines("$name refused", ["${refusal.1}"]) }
+                    let .Some(first) = stage.layers.slot(.Viewer) else { continue }
+                    let .Some(second) = stage.layers.slot(.Engagements) else { continue }
+                    let made: view map.reads.Engagements = second.out.engagements[0]
+                    let lines: Vec<str> = ["${first.out.viewer[0].ours} ${maybe(made.provenance.limitation())}"]
+                    for kind in [record.derive.engaged.CombatKind.Land, .Naval] {
+                        let read = try record.derive.engaged.icon_hour(kind, frame, { combat => if kind == .Land { made.land(combat) } else { made.naval(combat) } })
+                        let .Ok(icons) = read else { continue }
+                        for icon in icons.combats {
+                            let mark = if kind == .Land { made.land(icon.combat) } else { made.naval(icon.combat) }
+                            let picture: Option<i64> = if made.icon(kind, icon.combat, icon.input) is .Some(own) { .Some(own.number()) } else { .None }
+                            lines.push("${icon.combat} ${mark.code()} ${maybe(picture)}")
+                        }
+                    }
+                    out.lines(name, lines)
+                    let _ = held
+                }
+            }
+        }
+    }
+}

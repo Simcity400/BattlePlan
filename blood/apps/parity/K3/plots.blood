@@ -1,0 +1,233 @@
+/// Made-up games of events and decisions (`plots.py` says what stands in a line), played over real memory to our hooks of the event feed. `plots.rs` plays the
+/// same script to today's collector. Which hook stands at a place is read out of `hooks.def`.
+namespace parity_k3
+
+/// The script as words, and where each line begins.
+priv struct Words { text: Vec<u8>, at: u64 }
+priv fn Words.next(mut words: Words) -> [u8] from { words } {
+    let from = words.at
+    while words.text[words.at] != 32 && words.text[words.at] != 10 { words.at += 1 }
+    words.at += 1
+    words.text[from..words.at - 1]
+}
+priv fn Words.hex(mut words: Words) -> u64 {
+    let value: u64 = 0
+    for byte in words.next() { value = value << 4 | digit(byte).to_u64() }
+    value
+}
+priv fn Words.number(mut words: Words) -> i64 {
+    let (value, is_negative) = (0i64, false)
+    for byte in words.next() { if byte == 45 { is_negative = true } else { value = value * 10 + digit(byte).to_i64() } }
+    if is_negative { -value } else { value }
+}
+
+priv struct Scene {
+    spent: [Spent; 4]
+    is_busy: bool
+    is_timed: bool
+    words: Words
+    feed: collector.observe.events.feed.Feed
+    lines: Vec<Line>
+    places: Map<u64, u64>
+    counts: Vec<u64>
+    events: Vec<collector.core.Event>
+    number: u64
+    world: u64
+    last: Option<i32>
+    text: str
+    reserved: Set<u64>
+}
+priv bundle Staged = {
+    std.sys.Clock,
+    engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, Overhearing, sys.blocks.Native
+}
+
+/// `plots SCRIPT FEED_HOOKS OUT`: all games of the script are worlds of one session, as if one save was loaded after the other.
+fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
+    std.sys.Fs, std.sys.Stdio, std.sys.Clock, collector.slots.Native, collector.memory.Keeping, sys.blocks.Native, engine.memory.Native
+} fails { Failure } {
+    let lines = lines_of(read_file(defs)?.into_str() ?? "", false)
+    let nobody = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
+    let scene = Scene {
+        spent: [Spent {}; 4], is_busy: false, is_timed
+        words: Words { text: read_file(script)?, at: 0 }
+        feed: collector.observe.events.feed.Feed.new(.None, nobody) catch { engine.memory.Refused { why } => fail Failure { text: why } }
+        places: Map.new(), counts: Vec.filled(lines.len(), 0u64), lines: [], events: [], number: 0, world: 0, last: .None, text: "", reserved: Set.new()
+    }
+    for i in 0..lines.len() { let _ = scene.places.insert(lines[i].site.at, i) }
+    scene.lines = move lines
+    let is_open = false
+    while scene.words.at < scene.words.text.len() {
+        let _ = scene.words.next()
+        let seed = scene.words.number()
+        let is_postern = scene.words.number() == 1
+        scene.world += 1
+        scene.last = .None
+        scene.text.push("game $seed\n")
+        provide {
+            engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
+            Overheard()
+        } {
+            Overhearing.calls(number_of(.WarTied))
+            if !is_open { is_open = (try collector.observe.events.feed.open()).is_ok() }
+            // In a made-up game no code has moved, so the moved build is told here.
+            collector.observe.events.feed.AIDS.with { mut aids => aids.moved = if is_postern { std.u32.MAX } else { 0 } }
+            let _ = scene.go()
+        }
+    }
+    collector.observe.events.feed.close()
+    for i in 0..scene.lines.len() { if scene.counts[i] != 0 { std.sys.Stdio.eprintln("${scene.counts[i]} ${scene.lines[i].name}") } }
+    let alone = clock_alone()
+    std.sys.Stdio.eprintln("cost clock $CLOCKED $alone 0 0")
+    push_spent(scene.spent)
+    write_file(out, scene.text)?
+}
+
+/// What the clock itself adds to each hook: both halves of one are timed, here around nothing.
+priv const CLOCKED: u64 = 100_000
+priv fn clock_alone() -> u64 needs { std.sys.Clock } {
+    let sum: u64 = 0
+    for _ in 0..CLOCKED * 2 {
+        let began = std.sys.Clock.now()
+        sum += std.sys.Clock.now() - began
+    }
+    sum
+}
+
+priv fn Scene.go(mut scene: Scene) -> u64 needs { Staged } {
+    while scene.words.at < scene.words.text.len() {
+        let line = scene.words.at
+        let letter = scene.words.next()[0]
+        match letter {
+            0x47 => {
+                scene.words.at = line
+                return 0
+            }
+            0x50 => {
+                let first = scene.words.hex()
+                let none: Vec<u8> = Vec.zeroed_u8(BLOCK)
+                for i in 0..scene.words.hex() / BLOCK {
+                    let page = first + i * BLOCK
+                    if scene.reserved.insert(page) { assert sys.blocks.Native.reserve(page, BLOCK, 0x3000, 4) == page }
+                    sys.blocks.Native.put_windows(page, none, BLOCK)
+                }
+            }
+            0x57 => {
+                let at = scene.words.hex()
+                let digits = scene.words.next()
+                let bytes: Vec<u8> = Vec.with_capacity(digits.len() / 2)
+                for i in 0..digits.len() / 2 { bytes.push(digit(digits[i * 2]) << 4 | digit(digits[i * 2 + 1])) }
+                sys.blocks.Native.put_windows(at, bytes, bytes.len())
+            }
+            0x48 => scene.hook()
+            0x54 => scene.tap()
+            0x45 => return scene.words.hex()
+            0x44 => scene.runs()
+            0x51 => {
+                let country = scene.words.hex()
+                let number = scene.words.number().to_u32()
+                let before = scene.words.number()
+                let after = scene.words.number()
+                Overhearing.calls(number_of(ELSEWHERE))
+                collector.observe.events.feed.political_power(country, number, before, after)
+                scene.take()
+            }
+            0x59 => {
+                let country = scene.words.hex()
+                Overhearing.calls(number_of(ELSEWHERE))
+                collector.observe.events.feed.delayed_reset(country)
+                scene.take()
+            }
+            0x4e => {
+                scene.world += 1
+                scene.last = .None
+            }
+            _ => {
+                let hour = scene.words.number().to_i32()
+                let is_forced = scene.words.number() == 1
+                let is_lost = scene.words.number() == 1
+                let _ = scene.words.number()
+                scene.look(hour, is_forced, is_lost)
+            }
+        }
+    }
+    0
+}
+/// Stands for the hooks of politics, which aren't there yet: one that isn't the feed's.
+priv const ELSEWHERE: collector.timing.Hook = .AgreementAmended
+/// What was told goes where the core would keep it. Behind it the next hook is one of ours again.
+priv fn Scene.take(mut scene: Scene) needs { Staged } {
+    for (hook, fields) in Overhearing.taken() {
+        scene.number += 1
+        scene.events.push(collector.core.Event { number: scene.number, hook, thread: 1, fields, world: scene.world })
+    }
+    Overhearing.calls(number_of(.WarTied))
+}
+priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Staged } {
+    if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
+    scene.counts[line] += 1
+    let began = std.sys.Clock.now()
+    play_hook(std.arena.Ordinal.of(line), is_after, mut seen)
+    scene.spent[HOOKS].ns += std.sys.Clock.now() - began
+    scene.is_busy = true
+    scene.take()
+}
+priv fn Scene.hook(mut scene: Scene) needs { Staged } {
+    let place = scene.words.hex()
+    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
+    for i in 0u64..6 { seen.arguments[i] = scene.words.hex() }
+    let own: [collector.core.Register; 4] = [.R15, .Rsi, .Rdi, .Rbp]
+    for register in own { seen.registers[std.arena.Ordinal.index(register)] = scene.words.hex() }
+    // Ours is handed the way back of the call, Rust's what stood behind it.
+    seen.stack = scene.words.hex().wrapping_sub(8)
+    let .Some(line) = scene.places.lookup(place) else { assert false; return }
+    let before: Option<collector.observe.events.feed.Inside> = .None
+    if place == TARGETED.at { before = .Some(enter(.TargetedDecision)) }
+    scene.act(line, false, mut seen)
+    scene.spent[HOOKS].times += 1
+    seen.result = scene.go()
+    scene.act(line, true, mut seen)
+    if before is .Some(inside) { inside.go() }
+}
+priv fn Scene.tap(mut scene: Scene) needs { Staged } {
+    let place = scene.words.hex()
+    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
+    for i in 0u64..16 { seen.registers[i] = scene.words.hex() }
+    seen.stack = scene.words.hex()
+    let .Some(line) = scene.places.lookup(place) else { assert false; return }
+    scene.spent[HOOKS].times += 1
+    scene.act(line, true, mut seen)
+}
+/// What politics' hooks do around an effect of a decision.
+priv fn Scene.runs(mut scene: Scene) needs { Staged } {
+    let kind = scene.words.next()[0]
+    let definition = scene.words.hex()
+    let country = scene.words.hex()
+    let selector = scene.words.hex()
+    let before = enter(if kind == 0x74 { .DecisionTimeout } else { .Decision })
+    Overhearing.calls(number_of(ELSEWHERE))
+    if kind == 0x74 { collector.observe.events.feed.decision_runs(.DecisionTimeoutEffect, definition, country, .Some(selector)) }
+    else if kind == 0x64 { collector.observe.events.feed.decision_runs(.DecisionSelected, definition, country, .None) }
+    scene.take()
+    let _ = scene.go()
+    before.go()
+}
+priv fn Scene.look(mut scene: Scene, hour: i32, is_forced: bool, is_lost: bool) needs { Staged } {
+    let follows = if scene.last is .Some(before) { before + 1 == hour } else { false }
+    scene.last = .Some(hour)
+    let hooks = collector.observe.events.feed.Hooks { feed: .None, others: true, verdicts: .None, windows: .None }
+    let kind = if !follows { FIRST } else if scene.is_busy { BUSY } else { QUIET }
+    let (began, allocations, bytes) = (std.sys.Clock.now(), std.perf.heap_allocs(), std.perf.heap_bytes())
+    let row = scene.feed.look(scene.events, scene.world, hour, is_forced || !follows, hooks)
+    scene.spent[kind].ns += std.sys.Clock.now() - began
+    scene.spent[kind].allocations += std.perf.heap_allocs() - allocations
+    scene.spent[kind].bytes += std.perf.heap_bytes() - bytes
+    scene.spent[kind].times += 1
+    scene.is_busy = false
+    if is_lost { return }
+    scene.feed.settled()
+    scene.events.clear()
+    if scene.is_timed { return }
+    row.windows = .NotRecorded
+    push_row(mut scene.text, hour, row)
+}

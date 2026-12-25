@@ -239,19 +239,18 @@ priv fn Joined.holds(joined: Joined, a: u32, b: u32) -> bool fails { record.Inva
 /// Who may move troops through whom. An unknown country refuses the answers for the target that its row names, and those only.
 priv struct Passage { pairs: record.derive.Pairs, unknown: Vec<u32> }
 priv fn Passage.read(frame: record.derive.Frame, links: record.derive.Links) -> Passage fails { record.Invalid } {
-    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
+    let rows = whole_column(frame, .RelationLinks, "links")?
     let passage = Passage { pairs: record.derive.Pairs.none(), unknown: [] }
     let given: Vec<(u32, u32)> = []
     let unknown: Set<u32> = Set.new()
-    for row in rows {
-        if unknown.contains(row.target_index) { continue }
-        match (try map_slot(links, row.country)) {
-            .Ok(holder) => if row.links & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 { given.push((holder, row.target_index)) }
-            .Err(_) => {
-                let _ = unknown.insert(row.target_index)
-                passage.unknown.push(row.target_index)
-            }
-        }
+    // The rows of one country stand together, so its slot is looked for once.
+    let last: (u32, Option<u32>) = (0, .Some(0))
+    for place in 0..rows.len() {
+        let (country, target) = both_of(rows.keys()[place])
+        if country != last.0 { last = (country, (try map_slot(links, country)).ok()) }
+        if last.1 is .None {
+            if unknown.insert(target) { passage.unknown.push(target) }
+        } else if last.1 is .Some(holder) && rows.number(place).to_u8() & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 && !unknown.contains(target) { given.push((holder, target)) }
     }
     passage.pairs.add(given)
     passage
@@ -264,22 +263,22 @@ priv fn Passage.holds(passage: Passage, holder: u32, target: u32) -> bool fails 
 
 /// The faction of each country, as far as the rows can be believed. Rows that contradict each other refuse their own country.
 priv struct Factions { by_slot: std.BTreeMap<u32, Result<u64, record.Invalid>>, then: Option<record.Invalid> }
-priv fn Factions.of(rows: Result<Vec<record.tables.domains.world.FactionMemberRow>, record.Invalid>, links: record.derive.Links) -> Factions {
+priv fn Factions.of(rows: Result<Vec<(u32, u64)>, record.Invalid>, links: record.derive.Links) -> Factions {
     let factions = Factions { by_slot: std.BTreeMap.new(), then: .None }
     match rows {
         .Err(refused) => factions.then = .Some(refused.clone())
-        .Ok(members) => for row in members {
-            let country = try map_slot(links, row.country)
+        .Ok(members) => for (raw, identity) in members {
+            let country = try map_slot(links, raw)
             let .Ok(slot) = country else {
                 factions.then = .Some(record.Invalid { why: NO_LINK })
                 break
             }
-            if row.faction == 0 {
+            if identity == 0 {
                 factions.then = .Some(record.Invalid { why: "FactionMembers has null faction identity" })
                 break
             }
-            let agrees = if factions.by_slot.get_view(slot) is .Some(before) { before is .Ok(faction) && faction == row.faction } else { true }
-            factions.by_slot.insert(slot, if agrees { .Ok(row.faction) } else { .Err(record.Invalid { why: "FactionMembers has inconsistent faction identity" }) })
+            let agrees = if factions.by_slot.get_view(slot) is .Some(before) { before is .Ok(faction) && faction == identity } else { true }
+            factions.by_slot.insert(slot, if agrees { .Ok(identity) } else { .Err(record.Invalid { why: "FactionMembers has inconsistent faction identity" }) })
         }
     }
     factions
@@ -307,24 +306,23 @@ pub struct Shared {
 pub fn Shared.read(frame: record.derive.Frame, links: record.derive.Links) -> Shared from { frame, links } fails { record.Invalid } {
     frame.check_reads(SHARED_NEEDS)?
     Shared {
-        frame, links, numbers: try numbers_by_slot(frame), reserved: try reserved(frame), factions: Factions.of(try whole(frame), links)
+        frame, links, numbers: try numbers_by_slot(frame), reserved: try reserved(frame), factions: Factions.of(try belonging(frame), links)
         wars: Joined.of(try fighting(frame), links), subjects: Joined.of(try ruling(frame), links), passage: try Passage.read(frame, links)
     }
 }
-priv fn fighting(frame: record.derive.Frame) -> Vec<(u32, u32)> fails { record.Invalid } {
-    let rows: Vec<record.tables.domains.world.WarRelationRow> = whole(frame)?
-    [(row.first_country, row.second_country) for row in rows]
+priv fn belonging(frame: record.derive.Frame) -> Vec<(u32, u64)> fails { record.Invalid } {
+    let factions = whole_column(frame, .FactionMembers, "faction")?
+    [(factions.keys()[place].low.to_u32(), factions.number(place).to_u64()) for place in 0..factions.len()]
 }
-priv fn ruling(frame: record.derive.Frame) -> Vec<(u32, u32)> fails { record.Invalid } {
-    let rows: Vec<record.tables.domains.politics.SubjectRow> = whole(frame)?
-    [(row.overlord, row.subject) for row in rows]
-}
+priv fn fighting(frame: record.derive.Frame) -> Vec<(u32, u32)> fails { record.Invalid } { [both_of(key) for key in whole_keys(frame, .WarRelations)?] }
+priv fn ruling(frame: record.derive.Frame) -> Vec<(u32, u32)> fails { record.Invalid } { [both_of(key) for key in whole_keys(frame, .Subjects)?] }
 priv fn numbers_by_slot(frame: record.derive.Frame) -> std.BTreeMap<u32, Result<u32, record.Invalid>> fails { record.Invalid } {
-    let countries: Vec<record.tables.domains.world.CountryRow> = whole(frame)?
+    let slots = whole_column(frame, .Countries, "canonical_slot")?
     let numbers: std.BTreeMap<u32, Result<u32, record.Invalid>> = std.BTreeMap.new()
-    for row in countries {
-        let is_second = numbers.contains(row.canonical_slot)
-        numbers.insert(row.canonical_slot, if is_second { .Err(record.Invalid { why: "map text receiver Countries row duplicated" }) } else { .Ok(row.id) })
+    for place in 0..slots.len() {
+        let slot = slots.number(place).to_u32()
+        let is_second = numbers.contains(slot)
+        numbers.insert(slot, if is_second { .Err(record.Invalid { why: "map text receiver Countries row duplicated" }) } else { .Ok(slots.keys()[place].low.to_u32()) })
     }
     numbers
 }

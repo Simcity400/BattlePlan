@@ -1,0 +1,102 @@
+/// Arithmetic on numbers that are written down. The graphics library's translator does it when it reads a shader's text, a driver
+/// does it in its own way or not at all: `1 / (0.5 - -0.6)` gave 58 pixels of a frame another last bit. So it is done here as there.
+namespace shade
+
+priv const NEGATE: u32 = 127
+priv const CROSS: u32 = 68
+priv const NORMALIZE: u32 = 69
+
+/// The numbers of a constant float or vector of floats.
+fn Spirv.floats_of(
+spirv: Spirv, id: u32) -> Option<Vec<f32>> {
+    let words = spirv.making(id)
+    if words.is_empty() { return .None }
+    let (ty, opcode) = (words[1], words[0] & 0xffff)
+    let part = if spirv.made_by(ty) == TYPE_VECTOR { spirv.making(ty)[2] } else { ty }
+    if spirv.made_by(part) != TYPE_FLOAT { return .None }
+    match opcode {
+        CONSTANT => .Some([std.f32.from_bits(words[3])])
+        // One float has no parts, and is one number all the same.
+        NULL => .Some(Vec.filled(if part == ty { 1 } else { spirv.parts(ty) }, 0.0f32))
+        CONSTANT_PARTS => {
+            let out: Vec<f32> = []
+            for own in words[3..] {
+                let .Some(value) = spirv.floats_of(own) else { return .None }
+                out.push(value[0])
+            }
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+priv fn length_of(a: Vec<f32>) -> f32 {
+    let sum: f32 = 0.0
+    for value in a { sum += value * value }
+    sum.sqrt()
+}
+
+/// What an instruction makes of constant operands, or nothing for one that is left to the card.
+priv fn answer_of(words: [u32], given: Vec<Vec<f32>>) -> Option<Vec<f32>> {
+    let (opcode, a) = (words[0] & 0xffff, given[0].clone())
+    let out: Vec<f32> = []
+    match opcode {
+        NEGATE => for value in a { out.push(-value) }
+        ADD => for k in 0..a.len() { out.push(a[k] + given[1][k]) }
+        SUBTRACT => for k in 0..a.len() { out.push(a[k] - given[1][k]) }
+        MULTIPLY => for k in 0..a.len() { out.push(a[k] * given[1][k]) }
+        DIVIDE => for k in 0..a.len() { out.push(a[k] / given[1][k]) }
+        SCALE => for k in 0..a.len() { out.push(a[k] * given[1][0]) }
+        EXTENSION => match words[4] {
+            CROSS => {
+                let b: view Vec<f32> = given[1]
+                out = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+            }
+            NORMALIZE => {
+                let length = length_of(a)
+                for value in a { out.push(value / length) }
+            }
+            _ => return .None
+        }
+        _ => return .None
+    }
+    if std.slice.all(out, { value => value.is_finite() }) { .Some(out) } else { .None }
+}
+
+/// Puts constants in place of what is made of constants alone. A value that is read more than once has a name in the text, and
+/// what is made of a name is left to the card.
+fn Edit.work_out_constants(mut edit: Edit) {
+    let first = edit.from.code
+    let uses = edit.from.count_uses(first)
+    let known: Map<u32, Vec<f32>> = Map.new()
+    let taken: Set<u32> = Set.new()
+    for i in first..edit.from.count() {
+        let opcode = edit.from.opcode(i)
+        if opcode != EXTENSION && opcode != NEGATE && opcode != ADD && opcode != SUBTRACT && opcode != MULTIPLY && opcode != DIVIDE && opcode != SCALE { continue }
+        let words = edit.from.at(i).to_vec()
+        let given: Vec<Vec<f32>> = []
+        let read: Vec<u32> = []
+        edit.from.each_read(i) { id => read.push(id) }
+        for id in read {
+            if known.lookup(id) is .Some(own) { if uses[id.to_u64()] == 1 { given.push(own.clone()) } } else if edit.from.floats_of(id) is .Some(own) { given.push(own.clone()) }
+        }
+        if read.is_empty() || given.len() != read.len() { continue }
+        let .Some(answer) = answer_of(words, given) else { continue }
+        for id in read { let _ = taken.insert(id) }
+        known.insert(words[2], answer)
+        edit.changed.insert(i, [])
+    }
+    if known.is_empty() { return }
+    for i in first..edit.from.count() {
+        if edit.from.at(i).len() < 3 || result_at(edit.from.opcode(i)) != 2 || !known.contains(edit.from.at(i)[2]) || taken.contains(edit.from.at(i)[2]) { continue }
+        let words = edit.from.at(i).to_vec()
+        let answer = known.lookup(words[2]) ?? []
+        if answer.len() == 1 {
+            put(mut edit.declared, CONSTANT, [words[1], words[2], answer[0].to_bits()])
+            continue
+        }
+        let parts = [words[1], words[2]].to_vec()
+        for value in answer { parts.push(edit.real(1, value)) }
+        put(mut edit.declared, CONSTANT_PARTS, parts)
+    }
+}

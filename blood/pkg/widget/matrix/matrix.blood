@@ -1,0 +1,210 @@
+/// A matrix: what each of its rows is to each of its columns, as the colour of a cell. A cell can be opened and then shows the
+/// parts it is made of. This file has what matrices are made of, when they are refused, and what somebody does with one.
+namespace widget.matrix
+
+/// What stands in a cell: a figure on the scale, a word, or a category.
+@derive(Eq)
+pub enum Entry { Figure(value.Value<value.number.Fixed>), Word(str), Category(str) }
+/// What the hover card of a cell says besides its entry.
+@derive(Eq)
+pub enum CellFact { Text { label: str, text: value.Value<value.Text> }, Figure { label: str, figure: value.Value<value.number.Fixed>, format: value.format.Format }, Said(str) }
+/// Something a cell is made of.
+@derive(Eq)
+pub struct CellPart { pub key: str, pub name: value.Value<value.Text>, pub figure: value.Value<value.number.Fixed> }
+/// A cell that is something else than the rest of its row, or of which more is known. `at`: the number of its column.
+@derive(Eq)
+pub struct Cell { pub at: u64, pub entry: Option<Entry> = .None, pub facts: Vec<CellFact> = [], pub parts: Vec<CellPart> = [] }
+/// `short`: what stands for the name where there is no room for it.
+@derive(Eq)
+pub struct Column { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None, pub short: Option<str> = .None }
+/// `trailing`: words in place of the figure at the end of the row. `cap`: the most that figure can be. `rest`: what stands in all
+/// columns without a cell. `tie`: rows with the same one keep the order they had. `cells` are in the order of their columns.
+@derive(Eq)
+pub struct Row {
+    pub key: str
+    pub name: value.Value<value.Text>
+    pub art: Option<value.Art> = .None
+    pub short: Option<str> = .None
+    pub trailing: Option<value.Value<value.Text>> = .None
+    pub margin: Option<value.Value<value.number.Fixed>> = .None
+    pub cap: Option<value.Value<value.number.Fixed>> = .None
+    pub rest: Entry
+    pub cells: Vec<Cell> = []
+    pub tie: Option<value.Value<value.number.Fixed>> = .None
+}
+/// The figures at the ends of the rows. `rest`: the head of a second one for what lies outside the columns.
+@derive(Eq)
+pub struct Margin { pub header: str, pub format: value.format.Format, pub rest: Option<str> = .None }
+/// What rows and columns are.
+@derive(Eq)
+pub struct Axes { pub rows: str, pub columns: str }
+/// What the widget is called when a cell is opened, what its parts are, and in which unit.
+@derive(Eq)
+pub struct CellDrill { pub title: str, pub noun: str, pub unit: str }
+/// `figure`: how the hover card calls a figure; `{row}` and `{column}` stand for names. `followed`: the row that stays in sight.
+/// `chosen`: so many rows were asked for.
+@derive(Eq)
+pub struct Spec {
+    pub scale: widget.heat.Scale
+    pub margin: Option<Margin> = .None
+    pub categories: Vec<widget.heat.Category> = []
+    pub empty: Option<value.body.Empty> = .None
+    pub legend: widget.core.LegendAt = .Top
+    pub drill: Option<CellDrill> = .None
+    pub figure: Option<str> = .None
+    pub hidden: Vec<str> = []
+    pub followed: Option<str> = .None
+    pub axes: Option<Axes> = .None
+    pub chosen: Option<u32> = .None
+}
+/// The matrix of an hour. A row and a column with the same key are the same country.
+@derive(Eq)
+pub struct Matrix { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, pub rows: Vec<Row> }
+
+pub const NO_NAME: str = "The recording holds no name for this country."
+pub const NO_ENTRY: str = "The recording holds nothing for this cell."
+pub const DUPLICATE_KEY: str = "two rows or two columns share one key"
+pub const UNKNOWN_COLUMN: str = "a cell names a column the matrix does not have"
+pub const UNSORTED: str = "a row's cells are not held once each in column order"
+pub const UNKNOWN_CATEGORY: str = "a cell names a category the view does not declare"
+pub const BLANK_WORD: str = "a cell's word is blank"
+pub const NO_MARGIN: str = "a row holds a margin figure but the view declares no margin column"
+pub const BLANK_FACT: str = "a cell's hover fact has a blank label"
+pub const NO_DRILL: str = "a cell holds parts but the view declares no drill"
+pub const BLANK_PART: str = "a cell's part has a blank key"
+
+priv fn wrong(why: str, row: str, column: Option<str>) -> widget.heat.Refused { widget.heat.Refused { why: why.clone(), row: .Some(row.clone()), column: column.clone() } }
+priv fn entry_fault(spec: Spec, entry: Entry) -> Option<str> {
+    match entry {
+        .Figure(figure) => spec.scale.refusal(figure)
+        .Word(word) => if widget.heat.is_blank(word) { .Some(BLANK_WORD.clone()) } else { .None }
+        .Category(key) => if widget.heat.category_named(spec.categories, key) is .Some(_) { .None } else { .Some(UNKNOWN_CATEGORY.clone()) }
+    }
+}
+priv fn is_blank_fact(fact: CellFact) -> bool { match fact { .Text { label, .. } => widget.heat.is_blank(label), .Figure { label, .. } => widget.heat.is_blank(label), .Said(label) => widget.heat.is_blank(label) } }
+pub fn Matrix.check(own: Matrix) fails { widget.heat.Refused } {
+    let spec = own.spec
+    spec.scale.check()?
+    widget.heat.check_categories(spec.categories)?
+    let columns: Set<str> = Set.new()
+    for column in own.columns { if !columns.insert(column.key.clone()) { fail wrong(DUPLICATE_KEY, column.key, .None) } }
+    let rows: Set<str> = Set.new()
+    for row in own.rows {
+        let key = row.key
+        if !rows.insert(key.clone()) { fail wrong(DUPLICATE_KEY, key, .None) }
+        if spec.margin is .None && row.margin is .Some(_) { fail wrong(NO_MARGIN, key, .None) }
+        if entry_fault(spec, row.rest) is .Some(why) { fail wrong(why, key, .None) }
+        for n in 0..row.cells.len() {
+            let cell = row.cells[n]
+            if cell.at >= own.columns.len() { fail wrong(UNKNOWN_COLUMN, key, .None) }
+            if n > 0 { if row.cells[n - 1].at >= cell.at { fail wrong(UNSORTED, key, .None) } }
+            let column: Option<str> = .Some(own.columns[cell.at].key.clone())
+            if cell.entry is .Some(entry) { if entry_fault(spec, entry) is .Some(why) { fail wrong(why, key, column) } }
+            if cell.facts.any({ fact => is_blank_fact(fact) }) { fail wrong(BLANK_FACT, key, column) }
+            if !cell.parts.is_empty() && spec.drill is .None { fail wrong(NO_DRILL, key, .None) }
+            if cell.parts.any({ part => widget.heat.is_blank(part.key) }) { fail wrong(BLANK_PART, key, column) }
+        }
+    }
+}
+pub fn Matrix.row_at(own: Matrix, key: str) -> Option<u64> { own.rows.find_index({ row => row.key == key }) }
+pub fn Matrix.column_at(own: Matrix, key: str) -> Option<u64> { own.columns.find_index({ column => column.key == key }) }
+
+/// A place that can be pointed at. `Part`: one of the breakdown of an opened cell.
+@derive(Eq)
+pub enum Target { Row(str), Cell(str, str), Margin(str), Column(str), Part(widget.breakdown.Piece), Legend(str) }
+/// The keys of the cells of a row begin with this.
+priv fn cells_digest(row: str) -> draw.marks.Digest {
+    let digest = widget.family.place_digest(1)
+    digest.text(row)
+    digest
+}
+pub fn Target.key(target: Target) -> draw.marks.Key {
+    match target {
+        .Row(row) => named_place(0, row)
+        .Cell(row, column) => { let digest = cells_digest(row); digest.text(column); widget.family.finish_place(digest) }
+        .Margin(row) => named_place(2, row)
+        .Column(column) => named_place(3, column)
+        .Part(piece) => piece.place(true)
+        .Legend(id) => named_place(5, id)
+    }
+}
+priv fn named_place(case: u64, name: str) -> draw.marks.Key {
+    let digest = widget.family.place_digest(case)
+    digest.text(name)
+    widget.family.finish_place(digest)
+}
+
+/// A row or a column that is held with the mouse. `grab`: how far behind its edge.
+@derive(Eq)
+pub struct Drag { pub key: str, pub is_column: bool, pub from: draw.marks.Point, pub at: draw.marks.Point, pub grab: f32, pub is_moved: bool }
+/// What somebody does with a matrix. Whoever keeps the widget keeps it beside it. `opened`: the row and the column of the cell
+/// that is opened, and `is_root`: it is the widget's own subject. `parts`: what is opened in it.
+@derive(Eq)
+pub struct State {
+    pub drag: Option<Drag>
+    pub order: Option<Vec<str>>
+    pub opened: Option<(str, str)>
+    pub is_root: bool
+    pub parts: widget.breakdown.Opened
+    pub is_legend_open: bool
+    priv told: widget.family.Told
+}
+pub fn State.new() -> State { State { drag: .None, order: .None, opened: .None, is_root: false, parts: widget.breakdown.Opened.new(), is_legend_open: false, told: widget.family.Told {} } }
+priv fn is_held(state: State) -> bool { if state.drag is .Some(drag) { drag.is_moved } else { false } }
+/// The matrix of this hour. `next`: that of the next one, if there is one; a list, because looking into an `Option` copies all
+/// that is in it. `stamp`: another one for other cells.
+pub struct Given { pub now: Matrix, pub next: Vec<Matrix> = [], pub stamp: draw.marks.Stamp, pub is_expanded: bool = false }
+/// For `WidgetGiven.data`. It has the sizes in it, so that nothing is looked up beyond its end should a stamp stand for other data.
+pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, given.is_expanded, state.is_legend_open, state.is_root), mut digest)
+    draw.marks.Keyed.feed((given.now.rows.len(), given.now.columns.len(), given.next.len()), mut digest)
+    if state.opened is .Some(own) { digest.text(own.0); digest.text(own.1); state.parts.feed(mut digest) }
+    if state.order is .Some(keys) { digest.u64(keys.len()); for key in keys { digest.text(key) } }
+    if state.drag is .Some(drag) { if drag.is_moved { draw.marks.Keyed.feed((drag.key.clone(), (drag.at.x, drag.at.y), drag.grab), mut digest) } }
+    digest.stamp()
+}
+/// What the widget is told before every build: its data, what its header and its foot say, and that its list begins anew where
+/// what it showed is gone. Where nothing has changed since the last time it does nothing.
+pub fn Given.tell(given: Given, mut state: State, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    if to.data is .Some(_) && state.told.stamp == told_stamp(given, state, to, cx) { return }
+    if state.follow(given.now) { widget.family.forget_list(mut w) }
+    to.data = .Some(given.picture(state))
+    to.foot = given.now.foot(state, w.body_cx(to, cx))
+    to.frame.back = given.now.drill(state)
+    state.told.stamp = told_stamp(given, state, to, cx)
+}
+priv fn told_stamp(given: Given, state: State, to: widget.core.WidgetGiven, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((given.picture(state).bits, cx.look, to.names)) }
+/// Forgets what this matrix does not have any more: an order of other rows, or what is opened where nothing can be opened at all. A
+/// cell that has no parts at this hour stays opened. Whoever keeps the widget calls it with the data of every build; if it answers
+/// yes, the list begins anew.
+pub fn State.follow(mut state: State, own: Matrix) -> bool needs { value.missing.Met } {
+    let is_kept = false
+    if state.order is .Some(keys) { is_kept = keys.len() == own.rows.len() && !keys.any({ key => own.row_at(key) is .None }) && !is_natural(own, keys) }
+    if !is_kept { state.order = .None }
+    let .Some(cell) = state.opened else { return false }
+    let .Some(shown) = cell_breakdown(own, state) else {
+        if state.is_root || can_open(own, cell.0, cell.1) { return false }
+        leave_cell(mut state)
+        return true
+    }
+    fix_path(mut state)
+    state.parts.follow(shown)
+}
+priv fn is_natural(own: Matrix, keys: [str]) -> bool {
+    for i in 0..std.num.min(keys.len(), own.rows.len()) { if keys[i] != own.rows[i].key { return false } }
+    true
+}
+priv fn leave_cell(mut state: State) {
+    state.opened = .None
+    state.is_root = false
+    state.parts = widget.breakdown.Opened.new()
+}
+/// What is opened in a cell begins with the cell itself.
+priv fn fix_path(mut state: State) {
+    let first: widget.breakdown.Step = .Part(value.RowKey.of(PAIR))
+    let is_there = if state.parts.path.is_empty() { false } else { state.parts.path[0] == first }
+    if !is_there { state.parts.path = [first] }
+    state.parts.root = if state.is_root { 1 } else { 0 }
+}
+priv const PAIR: str = "pair"

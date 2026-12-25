@@ -65,11 +65,11 @@ priv fn asks_of_pipelines(mut marks: Marks, card: wgpu.Card) needs { wgpu.Gpu, s
     marks.refused("a target of shared exponents", try drawn(card, wgpu.ColorTarget { format: .Rgb9E5Ufloat }, .None, .Vertex, .Float32x4, 1), "Nothing can be drawn")?
     marks.refused("a mask of five channels", try drawn(card, wgpu.ColorTarget { mask: 31, ..PICTURE }, .None, .Vertex, .Float32x4, 1), NOTHING)?
     marks.refused("depth of no format", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Undefined, ..depth }), .Vertex, .Float32x4, 1), NOTHING)?
-    marks.refused("depth written where there is only stencil", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Stencil8, ..depth }), .Vertex, .Float32x4, 1), "wgpuDeviceCreateRenderPipeline")?
-    marks.refused("depth in a format of colours", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Rgba8Unorm, ..depth }), .Vertex, .Float32x4, 1), "wgpuDeviceCreateRenderPipeline")?
+    marks.refused("depth written where there is only stencil", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Stencil8, ..depth }), .Vertex, .Float32x4, 1), "Device::create_render_pipeline")?
+    marks.refused("depth in a format of colours", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Rgba8Unorm, ..depth }), .Vertex, .Float32x4, 1), "Device::create_render_pipeline")?
     marks.refused("vertices without a step", try drawn(card, PICTURE, .None, .Undefined, .Float32x4, 1), NOTHING)?
     marks.refused("a vertex of no format", try drawn(card, PICTURE, .None, .Vertex, .Undefined, 1), NOTHING)?
-    marks.refused("three samples a pixel", try drawn(card, PICTURE, .None, .Vertex, .Float32x4, 3), "wgpuDeviceCreateRenderPipeline")?
+    marks.refused("three samples a pixel", try drawn(card, PICTURE, .None, .Vertex, .Float32x4, 3), "Device::create_render_pipeline")?
 }
 
 priv fn recorded(card: wgpu.Card, load: wgpu.LoadOp, store: wgpu.StoreOp, index: wgpu.IndexFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -104,8 +104,8 @@ pub fn asks(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails {
     marks.refused("a texture seen in no format", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: 4, view_formats: [.Undefined] })?.release() }, NOTHING)?
     marks.refused("a picture of shared exponents", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgb9E5Ufloat, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?.release() }, "Nothing can be drawn")?
     marks.refused("a query of no kind", try { card.new_queries(.Undefined, 4)?.release() }, NOTHING)?
-    marks.refused("no queries at all", try { card.new_queries(.Occlusion, 0)?.release() }, "wgpuDeviceCreateQuerySet")?
-    marks.refused("a sampler of no anisotropy", try { card.new_sampler(wgpu.SamplerAsk { anisotropy: 0 })?.release() }, "wgpuDeviceCreateSampler")?
+    marks.refused("no queries at all", try { card.new_queries(.Occlusion, 0)?.release() }, "Device::create_query_set")?
+    marks.refused("a sampler of no anisotropy", try { card.new_sampler(wgpu.SamplerAsk { anisotropy: 0 })?.release() }, "Device::create_sampler")?
     marks.refused("SPIR-V that is cut", try { card.new_spirv("cut", [3, 2, 35, 7, 0])?.release() }, "cut inside a word")?
     // A driver believes a finished shader, so one that does not hold together must never reach it.
     let why = "does not hold together"
@@ -113,14 +113,14 @@ pub fn asks(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails {
     for end in ends { marks.refused(end.0, try { card.new_spirv("", spirv_of([0x0723_0203, 0x0001_0300, 0, 8, 0, end.1[0], end.1[1]]))?.release() }, why)? }
     marks.refused("SPIR-V with nothing in it", try { card.new_spirv("", spirv_of([0x0723_0203, 0x0001_0300, 0, 8, 0]))?.release() }, why)?
     marks.refused("SPIR-V that is something else", try { card.new_spirv("", [1, 2, 3, 4, 5, 6, 7, 8])?.release() }, why)?
-    marks.refused("times on a card that was not asked to be timed", try { card.new_queries(.Timestamp, 2)?.release() }, "wgpuDeviceCreateQuerySet")?
+    marks.refused("times on a card that was not asked to be timed", try { card.new_queries(.Timestamp, 2)?.release() }, "Device::create_query_set")?
     asks_of_slots(mut marks, card)?
     asks_of_pipelines(mut marks, card)?
     let plain = try recorded(card, .Clear, .Store, .Uint16)
     marks.mark(plain is .Ok(_), "a pass of known words is taken")?
-    marks.refused("a pass that begins in no way", try recorded(card, .Undefined, .Store, .Uint16), "wgpuCommandEncoderBeginRenderPass")?
-    marks.refused("a pass that ends in no way", try recorded(card, .Clear, .Undefined, .Uint16), "wgpuCommandEncoderBeginRenderPass")?
-    marks.refused("indices of no width", try recorded(card, .Clear, .Store, .Undefined), "wgpuRenderPassEncoderSetIndexBuffer")?
+    marks.refused("a pass that begins in no way", try recorded(card, .Undefined, .Store, .Uint16), "CommandEncoder::begin_render_pass")?
+    marks.refused("a pass that ends in no way", try recorded(card, .Clear, .Undefined, .Uint16), "CommandEncoder::begin_render_pass")?
+    marks.refused("indices of no width", try recorded(card, .Clear, .Store, .Undefined), "RenderPass::set_index_buffer")?
     let held = wgpu.held_objects()
     marks.mark(held == own, "nothing was left on the card but its own $held")?
     timed(mut marks, ask)?

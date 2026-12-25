@@ -1,0 +1,178 @@
+/// Railway guns, and how fast their owners' transports carry them over sea.
+///
+/// The value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.guns
+
+pub struct GunTables {
+    pub guns: collector.projection.Told<record.tables.domains.presentation.RailwayGunCounterInputRow>
+    /// For each owner of a gun, the strategic regions in which it stands or through which it goes.
+    pub transports: collector.projection.Told<record.tables.domains.world.OwnerTransportSpeedRow>
+}
+/// **What vouches.** Nobody, in Rust either: a gun moves every hour. Whether the game's word for the top speed is the one we take it for is asked once a session, and what several guns share (their battles, the supply of their armies, a region's weather, an owner's
+/// enemies at sea) once an hour.
+///
+/// **What it costs an hour.** One walk over the guns of all countries, of which there are few, and the speed of the transports in each region on their ways. Which speeds come out is worked out once the game goes on.
+pub struct Guns {
+    priv guns: collector.projection.Rows<record.tables.domains.presentation.RailwayGunCounterInputRow>
+    priv transports: collector.projection.Rows<record.tables.domains.world.OwnerTransportSpeedRow>
+    priv speed_word: engine.production.SpeedWord
+    priv found: engine.production.RailwayGuns
+    priv speeds: Vec<Transports>
+    /// How the reading of the guns and that of the transports ended. `.None` when it wasn't their hour.
+    priv ends: Option<(engine.memory.Outcome, engine.memory.Outcome)>
+    pub withheld: collector.memory.Withheld
+}
+/// How fast the transports of an owner are in a region, once it is worked out. `inputs` is `.None` when that can't be told.
+@derive(Copy, Eq)
+priv struct Transports { owner: u32, area: u32, inputs: Option<engine.ship.SpeedInputs> }
+
+pub fn Guns.new() -> Guns {
+    Guns { guns: collector.projection.Rows.new(), transports: collector.projection.Rows.new(), speed_word: engine.production.SpeedWord.new(), found: engine.production.RailwayGuns.new(), speeds: [], ends: .None, withheld: collector.memory.Withheld.nothing() }
+}
+/// `words` are the game program's own (`exe.keywords.KeywordTables.decode`), read once a session.
+pub fn Guns.read(mut guns: Guns, at: collector.projection.At, words: exe.keywords.KeywordTables) needs { collector.core.Reading } {
+    let table: record.tables.Table = .RailwayGunCounterInputs
+    guns.found = engine.production.RailwayGuns.new()
+    guns.speeds.clear()
+    guns.ends = .None
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    let found = engine.production.RailwayGuns.new()
+    let word = std.mem.replace(mut guns.speed_word, engine.production.SpeedWord.new())
+    let battles = engine.army.FirstCombatMemo.new()
+    let read = try guns.withheld.reading(table) { => engine.production.RailwayGunCounterInputs.walk(at.game, .Some(at.hour), words, mut word, mut battles, mut found)? }
+    guns.speed_word = move word
+    if read is .Err(refused) {
+        guns.ends = .Some((.Unavailable(refused.why.clone()), .Unavailable(refused.why.clone())))
+        return
+    }
+    let speeds: Vec<Transports> = []
+    let sailed = try guns.withheld.reading(.OwnerTransportSpeeds) { => read_transports(at.game, found, mut speeds)? }
+    let sail_end: engine.memory.Outcome = if sailed is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(speeds.len()) }
+    guns.ends = .Some((.Rows(found.rows.len()), move sail_end))
+    guns.found = move found
+    guns.speeds = move speeds
+}
+
+/// Numbers in order, each once.
+priv fn once(mut numbers: Vec<u32>) {
+    numbers.sort()
+    numbers.dedup()
+}
+/// Reads for each owner of a gun what the speed of his transports is worked out from, in every region that one of his guns stands in or goes through. A province whose region can't be found is left out.
+priv fn read_transports(game: u64, guns: engine.production.RailwayGuns, mut speeds: Vec<Transports>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wanted: Vec<(u32, u32)> = []
+    for gun in guns.rows {
+        if gun.logical_owner.to_i32() <= 0 { continue }
+        if gun.province != 0 { wanted.push((gun.logical_owner, gun.province)) }
+        for (start, length) in [(gun.ordinary_start, gun.ordinary_len), (gun.alternate_start, gun.alternate_len)] {
+            for province in guns.paths[start..start + length] { if province != 0 { wanted.push((gun.logical_owner, province)) } }
+        }
+    }
+    wanted.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    wanted.dedup()
+    if wanted.is_empty() { return }
+    let provinces: Vec<u32> = [one.1 for one in wanted]
+    once(mut provinces)
+    let areas: Vec<engine.ship.TransportRegion> = []
+    let located: Vec<(u32, u32)> = []
+    for province in provinces {
+        let .Ok(area) = try engine.ship.NavalUnitTransferSpeeds.province_region(game, province) else { continue }
+        areas.push(area)
+        located.push((province, area.id))
+    }
+    areas.sort_by { a, b => a.id.cmp(b.id) }
+    let single: Vec<engine.ship.TransportRegion> = []
+    for area in areas { if single.is_empty() || single[single.len() - 1].id != area.id { single.push(area) } }
+    let cache = engine.ship.SpeedCache.new()
+    cache.begin(single.len())
+    let first: u64 = 0
+    while first < wanted.len() {
+        let owner = wanted[first].0
+        let places: Vec<u64> = []
+        while first < wanted.len() && wanted[first].0 == owner {
+            let province = wanted[first].1
+            first += 1
+            let at = std.slice.partition_point(located) { one => one.0 < province }
+            if at == located.len() || located[at].0 != province { continue }
+            places.push(std.slice.partition_point(single) { one => one.id < located[at].1 })
+        }
+        places.sort()
+        places.dedup()
+        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(game, owner, single, places, mut cache) { area, read => speeds.push(Transports { owner, area: area.id, inputs: if read is .Ok(inputs) { .Some(inputs) } else { .None } }) }
+    }
+}
+
+/// A gun that stands in two lists costs the table this hour. When the guns can't be read, the transports are unavailable for the same reason.
+pub fn Guns.tell(mut guns: Guns, at: collector.projection.At, stretch: collector.projection.Stretch) -> GunTables {
+    let ended = std.mem.replace(mut guns.ends, .None)
+    let .Some((gun_end, sail_end)) = move ended else { return GunTables { guns: .NotRead, transports: .NotRead } }
+    let found = std.mem.replace(mut guns.found, engine.production.RailwayGuns.new())
+    let handles: Vec<u64> = [gun.gun for gun in found.rows]
+    handles.sort()
+    for i in 1..std.num.max(handles.len(), 1) { if handles[i - 1] == handles[i] { gun_end = .Unavailable("railway gun appears in more than one roster") } }
+    GunTables {
+        guns: collector.projects.tell_each(mut guns.guns, .RailwayGunCounterInputs, at, stretch, gun_end, found.rows) { gun => gun_row(gun, found, at.hour) }
+        transports: collector.projects.tell_each(mut guns.transports, .OwnerTransportSpeeds, at, stretch, sail_end, guns.speeds) { one =>
+            record.tables.domains.world.OwnerTransportSpeedRow { owner: one.owner, area: one.area, speed: if one.inputs is .Some(inputs) { .Some(inputs.evaluate()) } else { .None } }
+        }
+    }
+}
+pub fn Guns.settled(mut _guns: Guns) { }
+pub fn Guns.forget(mut guns: Guns) {
+    guns.guns.forget()
+    guns.transports.forget()
+}
+
+priv fn flag(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }
+/// The lists and texts of all guns lie in `found`. What couldn't be read of a gun is missing alone, and its row stands.
+priv fn gun_row(gun: engine.production.RailwayGunCounterInputsRow, found: engine.production.RailwayGuns, hour: i32) -> record.tables.domains.presentation.RailwayGunCounterInputRow {
+    let name: Option<Vec<u8>> = .None
+    if gun.name is .Some(span) { name = .Some(found.names[span.start..span.start + span.length].to_vec()) }
+    let eta: Option<record.tables.domains.presentation.RailwayGunEtaOperands> = .None
+    if gun.eta is .Some(way) { eta = .Some(record.tables.domains.presentation.RailwayGunEtaOperands { numerator: way.numerator, current_speed: way.current_speed }) }
+    let fresh: Option<record.tables.domains.presentation.FreshRailwayCounterEta> = .None
+    if gun.fresh is .Some(now) && now.sample_hour == hour { fresh = .Some(record.tables.domains.presentation.FreshRailwayCounterEta { sample_hour: .Host, maximum_speed: now.maximum_speed, land_supply_factor: now.land_supply_factor, orders_group: now.orders_group }) }
+    let battles: Option<record.tables.base.UnitCombatReferences> = .None
+    if gun.combat_references is .Some(span) { battles = collector.workers.divisions.combat_references(.Some(found.combat_references[span.start..span.start + span.length]), gun.combat_count) }
+    record.tables.domains.presentation.RailwayGunCounterInputRow {
+        gun: gun.gun
+        roster_owner: gun.roster_owner
+        expeditionary_owner: gun.expeditionary_owner
+        logical_owner: gun.logical_owner
+        province: gun.province
+        naval_transfer: flag(gun.naval_transfer)
+        transfer_action_status: flag(gun.transfer_action_status)
+        exiled: flag(gun.exiled)
+        retreat: flag(gun.retreat)
+        strategic_redeployment: flag(gun.strategic_redeployment)
+        reference_entry_count: gun.reference_entry_count
+        assignee_group: gun.assignee_group
+        subunit_token: gun.subunit_token
+        current_strength: gun.current_strength
+        maximum_strength: gun.maximum_strength
+        received_supply_ratio: gun.received_supply_ratio
+        railway_building_level: gun.railway_building_level
+        target: gun.target
+        combat_role: gun.combat_role
+        combat_province: gun.combat_province
+        combat_count: gun.combat_count
+        attacking: flag(gun.attacking)
+        ordinary_path: found.paths[gun.ordinary_start..gun.ordinary_start + gun.ordinary_len].to_vec()
+        alternate_path: found.paths[gun.alternate_start..gun.alternate_start + gun.alternate_len].to_vec()
+        name: .Value(move name)
+        eta: .Value(eta)
+        supply: .Value(supply_of(gun, found.supply_origins))
+        withdrawal: .Value(gun.withdrawal)
+        fresh: .Value(fresh)
+        combat_references: .Value(move battles)
+        transport: .Value(record.rows.Nothing {})
+        theatre: .Value(gun.theatre)
+        queued_actions: .Value(gun.queued_actions)
+    }
+}
+/// The amounts, and where they come from if the game's list of that could be read.
+priv fn supply_of(gun: engine.production.RailwayGunCounterInputsRow, origins: [engine.army.UnitSupplyInputsOrigin]) -> Option<record.tables.base.UnitSupplyInputs> {
+    let .Some(inputs) = gun.supply else { return .None }
+    let .Ok(count) = inputs.origins_len else { return .Some(collector.workers.divisions.supply(inputs, .None)) }
+    .Some(collector.workers.divisions.supply(inputs, .Some(origins[gun.supply_origins_start..gun.supply_origins_start + count])))
+}

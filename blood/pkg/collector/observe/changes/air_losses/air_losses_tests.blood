@@ -1,0 +1,26 @@
+namespace collector.observe.changes.air_losses
+
+test "calls that write nothing are let through, and one that can't be read costs the hour once" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        assert open()
+        let is_seen = true
+        // No region, and an accident that is credited to the enemy.
+        for arguments in [[1u64, 2, 3, 0, 0, 0, 1, 0], [1, 2, 3, 1, 5, 0, 3, 0]] { assert begins(arguments, [0, 0], mut is_seen) && !is_seen }
+        assert collector.observe.events.notes.Told.taken().is_empty()
+        assert begins([1, 2, 3, 0, 5, 0, 3, 0], [0, 0], mut is_seen) && !is_seen && collector.observe.events.notes.Told.taken().len() == 1
+        assert ends() && collector.observe.events.notes.Told.taken().is_empty()
+        close()
+    }
+}
+
+test "a row is what the event says" {
+    provide { collector.memory.Keeping } {
+        let hook = std.arena.Ordinal.index<collector.timing.Hook>(.CreditedAirLoss).to_u32()
+        let fields: [u64; 6] = [LOSS | 1 << 8 | 3 << 32, 60_000 | 9 << 32, 23 | 71 << 32, 300_000, 7 | 1 << 32, 29]
+        let heard = read([collector.core.Event { number: 1, hook, thread: 1, fields, world: 1 }], collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }, 2)
+        let .Ok(rows) = heard.rows else { return assert false }
+        assert rows == [record.tables.domains.air.AirLossEventRow {
+            id: 2, game_hour: 60_000, country: 9, area: 23, native_cause: 3, family_base: 71, credited_enemy: true, amount_raw: 300_000, opponent: .Some(7), daily_slot: 29
+        }]
+    }
+}

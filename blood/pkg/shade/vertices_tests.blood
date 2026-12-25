@@ -1,0 +1,48 @@
+/// The game's vertices in the order of a stage's inputs.
+namespace shade
+
+priv fn input(semantic: str, components: u32, kind: NumberKind) -> VertexInput { VertexInput { location: 0, semantic: semantic.clone(), components, kind } }
+
+test "a window's vertex goes into the inputs in their order, with what it lacks" {
+    let vertex: Vec<u32> = []
+    for value in [1.0f32, 2.0, 3.0, 4.0, 5.0] { vertex.push(value.to_bits()) }
+    // Opacity, red, green, blue.
+    vertex.push(0xff00_33ff)
+    vertex.push(0)
+    let out: Vec<u32> = []
+    Packing.of(.Text, [input("TEXCOORD0", 2, .Real), input("Position", 4, .Real), input("COLOR", 3, .Real)])?.put(vertex, 7, 1, .Some(9), mut out)?
+    assert out == [(4.0f32).to_bits(), (5.0f32).to_bits(), (1.0f32).to_bits(), (2.0f32).to_bits(), (3.0f32).to_bits(), (1.0f32).to_bits(), 0, (0.2f32).to_bits(), (1.0f32).to_bits(), 9]
+    let packing = Packing.of(.Sprite, [input("POSITION", 3, .Real)])?
+    assert (try packing.put(vertex, 7, 2, .None, mut out)) is .Err(fault) && fault.why.contains("at vertex 1 reads beyond supplied buffer (28 bytes)")
+    assert (try Packing.of(.Sprite, [input("COLOR", 4, .Real)])) is .Err(_) && (try Packing.of(.Text, [input("POSITION", 3, .Signed)])) is .Err(_)
+}
+
+test "a line's whole numbers stay whole for a stage that takes them so" {
+    let out: Vec<u32> = []
+    let vertex = [0x0002_ffffu32, 0x0004_0003]
+    Packing.of(.LineChart, [input("POSITION", 2, .Signed), input("POSITION", 1, .Real)])?.put(vertex, 2, 1, .None, mut out)?
+    assert out == [0xffff_ffffu32, 2, (-1.0f32).to_bits()]
+}
+
+/// Moves one vertex out of a large buffer. A copy of the buffer would be one more, however large it is.
+@budget(max_buffer_copies: 0)
+priv fn one_vertex_of(streams: Vec<wgpu.VertexStream>, given: Vec<Given>) -> u64 { if (try pack_streams(streams, given, 1, 0)) is .Ok(made) { made.bytes[0].len() } else { 0 } }
+
+test "a buffer is lent while its vertices are moved" {
+    let stream = wgpu.VertexStream { stride: 4, attributes: [wgpu.VertexAttribute { format: .Uint32, offset: 0, location: 0 }] }
+    let large = GivenStream { bytes: Vec.filled(1 << 20, 7u8), size: 1 << 20, offset: 0, known: [Stretch { start: 0, end: 1 << 20 }] }
+    assert one_vertex_of([stream], [.Stream(Box.new(large))]) == 4
+}
+
+test "a stream is moved together, reads nothing behind its end, and refuses bytes that were never written" {
+    let stream = wgpu.VertexStream { stride: 12, attributes: [wgpu.VertexAttribute { format: .Uint8x2, offset: 4, location: 1 }, wgpu.VertexAttribute { format: .Uint32, offset: 8, location: 2 }] }
+    let bytes = [byte.to_u8() for byte in 0u32..24]
+    let whole = GivenStream { bytes, size: 24, offset: 0, known: [Stretch { start: 0, end: 6 }, Stretch { start: 6, end: 24 }] }
+    let made = pack_streams([stream.clone()], [.Stream(Box.new(whole.clone()))], 3, 0)?
+    assert made.streams[0].stride == 8 && made.streams[0].attributes[1].offset == 4
+    assert made.bytes[0] == [4u8, 5, 0, 0, 8, 9, 10, 11, 16, 17, 0, 0, 20, 21, 22, 23, 0, 0, 0, 0, 0, 0, 0, 0]
+    let holed = GivenStream { known: [Stretch { start: 0, end: 9 }, Stretch { start: 10, end: 24 }], ..whole }
+    assert (try pack_streams([stream.clone()], [.Stream(Box.new(holed))], 1, 0)) is .Err(fault) && fault.why.contains("location 2 reads unavailable bytes 8..12")
+    assert (try pack_streams([stream.clone()], [], 1, 0)) is .Err(_) && pack_streams([stream.clone()], [.Empty], 2, 0)?.bytes[0] == Vec.filled(16, 0u8)
+    assert (try pack_streams([stream], [.Empty], std.u32.MAX, 0)) is .Err(_)
+}

@@ -1,0 +1,208 @@
+namespace collector.characters.advisors
+
+priv const GAME: u64 = 0x1000
+priv const LISTS: u64 = 0x2000
+priv const FIRST: u64 = 0x4000
+priv const SECOND: u64 = 0x6000
+/// Where a country's object of characters lies, behind the country.
+priv const HIS: u64 = 0x1800
+priv const MANAGER: u64 = 0x8000
+priv const BUCKETS: u64 = 0x8200
+priv fn person(id: u64) -> u64 { 0x9000 + id * 0x100 }
+priv fn role(number: u64) -> u64 { 0xa000 + number * 0x100 }
+
+priv fn put_role(mut made: collector.characters.Made, number: u64, id: u64, idea: str, slot: str) {
+    made.put_64(role(number), engine.equipment.Advisor.VTABLE_RVA.at)
+    made.put_64(role(number) + engine.equipment.Advisor.CHARACTER.offset, person(id))
+    made.put_text(role(number) + engine.equipment.Advisor.IDEA_TOKEN.offset, idea)
+    made.put_text(role(number) + engine.equipment.Advisor.SLOT.offset, slot)
+}
+priv fn put_tokens(mut made: collector.characters.Made, tokens: [str]) {
+    made.put_64(MANAGER + 0x68, BUCKETS)
+    made.put_32(MANAGER + 0x70, tokens.len().to_u32())
+    made.put_32(MANAGER + 0x74, 7)
+    for i in 0..tokens.len() {
+        made.put_8(BUCKETS + i * 0x30 + 4, 1)
+        made.put_text(BUCKETS + i * 0x30 + 8, tokens[i])
+    }
+}
+/// A record of a character has 16 bytes and begins with his address.
+priv fn put_records(mut made: collector.characters.Made, at: u64, data: u64, people: [u64]) {
+    made.put_head(at, data, people.len().to_u32())
+    for i in 0..people.len() { made.put_64(data + i * 0x10, people[i]) }
+}
+/// The lists of a country's characters: records of who serves and who has served it, and the advisers in office and those to choose from.
+priv fn put_people(mut made: collector.characters.Made, country: u64, serving: [u64], retired: [u64], hired: [u64], available: [u64]) {
+    let own = country + HIS
+    made.put_64(country + engine.country.Country.CHARACTERS.offset, own)
+    made.put_64(own, engine.country.CountryRosters.VTABLE_RVA.at)
+    made.put_64(own + engine.country.CountryRosters.OWNER.offset, country)
+    put_records(mut made, own + 0x10, own + 0x80, serving)
+    put_records(mut made, own + 0x28, own + 0xc0, retired)
+    made.put_list(own + engine.parts.CountryCharacters.APPOINTED_ADVISORS.offset, own + 0x100, hired)
+    made.put_list(own + engine.parts.CountryCharacters.AVAILABLE_ADVISORS.offset, own + 0x120, available)
+}
+/// Country 1 has a chief in office and can choose a thinker, country 2 can choose a banker.
+priv fn court() -> collector.characters.Made {
+    let made = collector.characters.Made.new(0xb000)
+    made.put_countries(GAME, LISTS, [FIRST, SECOND])
+    made.put_64(GAME + engine.world.GameState.CHARACTER_MANAGER.offset, MANAGER)
+    made.put_64(MANAGER, engine.equipment.CharacterManager.VTABLE_RVA.at)
+    put_tokens(mut made, ["thinker", "banker", "chief"])
+    for id in 1u64..=4 {
+        made.put_64(person(id), engine.equipment.Character.VTABLE_RVA.at)
+        made.put_32(person(id) + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+        made.put_32(person(id) + engine.equipment.Character.ID.offset, id.to_u32())
+    }
+    put_role(mut made, 0, 1, "chief", "army")
+    put_role(mut made, 1, 2, "thinker", "")
+    put_role(mut made, 2, 3, "banker", "")
+    put_people(mut made, FIRST, [person(1), 0], [person(4)], [role(0)], [role(1)])
+    put_people(mut made, SECOND, [person(3)], [], [], [role(2)])
+    made
+}
+
+priv fn hired(country: u32, character: u32, idea: str, slot: str) -> record.tables.domains.intelligence.HiredAdvisorRow {
+    record.tables.domains.intelligence.HiredAdvisorRow { country, ordinal: 0, character, idea: std.bytes.of_str(idea), slot: std.bytes.of_str(slot) }
+}
+priv fn serves(country: u32, ordinal: u32, character: Option<u32>) -> record.tables.domains.intelligence.CountryCharacterRow { record.tables.domains.intelligence.CountryCharacterRow { country, ordinal, character } }
+priv fn chooses(country: u32, character: u32, idea: str) -> record.tables.domains.intelligence.AvailableAdvisorRow {
+    record.tables.domains.intelligence.AvailableAdvisorRow { country, ordinal: 0, character, idea: std.bytes.of_str(idea) }
+}
+priv fn tokens_of(told: collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow>) -> Vec<str> {
+    match told {
+        .Whole(rows) => [row.token.to_str() ?? "?" for row in rows]
+        .Changed { rows, .. } => [row.token.to_str() ?? "?" for row in rows]
+        _ => []
+    }
+}
+
+priv fn play(mut advisors: Advisors, hour: i32, is_forced: bool, made: collector.characters.Made) -> AdvisorTables needs { collector.characters.Outfit } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        let at = collector.characters.at_hour(GAME, hour, collector.timing.Marking.look(), is_forced)
+        advisors.walk(at, mut times)
+        let tables = advisors.tell(collector.projection.Stretch.from_hour(1, 0), at, mut times)
+        advisors.settled()
+        tables
+    }
+}
+priv const WATCHES: [collector.timing.Watch; 3] = [collector.observe.changes.advisor_pools.ADVISOR_POOLS, collector.observe.changes.characters.CHARACTERS, collector.observe.changes.rosters.CHARACTER_ROSTER]
+
+test "advisers stand until a hook tells of somebody, and a country is asked in its own hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin(WATCHES)
+        let advisors = Advisors.new(.Full)
+        let made = court()
+        let first = play(mut advisors, 0, true, made)
+        assert first.hired_advisors == .Whole([hired(1, 1, "chief", "army")])
+        assert first.country_characters == .Whole([serves(1, 0, .Some(1)), serves(1, 1, .None), serves(2, 0, .Some(3))])
+        assert first.country_retired_characters == .Whole([serves(1, 0, .Some(4))])
+        assert tokens_of(first.advisor_tokens) == ["banker", "chief", "thinker"]
+        assert first.available_advisors == .Whole([chooses(1, 2, "thinker"), chooses(2, 3, "banker")]) && advisors.available().read_owners() == [1, 2]
+
+        // The game's memory is another one now, but no hook has told of it: nobody looks.
+        put_role(mut made, 0, 1, "chef", "navy")
+        put_role(mut made, 1, 2, "dreamer", "")
+        put_role(mut made, 2, 3, "miser", "")
+        let second = play(mut advisors, 1, false, made)
+        assert second.hired_advisors == .Same { on: 0 } && second.country_characters == .Same { on: 0 } && second.country_retired_characters == .Same { on: 0 }
+        assert second.advisor_tokens == .Same { on: 0 } && second.available_advisors == .Same { on: 0 } && advisors.available().read_owners() == [1]
+
+        // Those of country 1 are told of in an hour in which it is country 2's turn.
+        collector.observe.changes.advisor_pools.ADVISOR_POOLS.touch_also(FIRST + HIS)
+        let third = play(mut advisors, 2, false, made)
+        assert third.hired_advisors == .Changed { on: 1, rows: [hired(1, 1, "chef", "navy")], gone: [], kept: [] } && third.country_characters == .Same { on: 1 }
+        assert third.advisor_tokens == .Same { on: 1 } && third.available_advisors == .Same { on: 1 } && advisors.available().read_owners() == [2]
+        // And one whom country 2 can choose, in no country's hour.
+        collector.observe.changes.characters.CHARACTERS.touch_also(person(3))
+        assert play(mut advisors, 3, false, made).available_advisors == .Same { on: 2 } && !advisors.available().reads_any()
+        assert play(mut advisors, 25, false, made).available_advisors == .Changed { on: 3, rows: [chooses(1, 2, "dreamer")], gone: [], kept: [] }
+        assert play(mut advisors, 26, false, made).available_advisors == .Changed { on: 25, rows: [chooses(2, 3, "miser")], gone: [], kept: [] }
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "keywords are numbered by their bytes, and one that is there twice refuses them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin(WATCHES)
+        let advisors = Advisors.new(.Full)
+        let made = court()
+        let _ = play(mut advisors, 0, true, made)
+        // Another number of them is another head, whether a hook has told of it or not.
+        put_tokens(mut made, ["thinker", "banker", "chief", "Zeal"])
+        assert tokens_of(play(mut advisors, 1, false, made).advisor_tokens) == ["Zeal", "banker", "chief", "thinker"]
+        put_tokens(mut made, ["thinker", "banker", "chief", "a"])
+        assert play(mut advisors, 2, false, made).advisor_tokens == .Same { on: 1 }
+        collector.observe.changes.advisor_pools.ADVISOR_POOLS.touch_also(MANAGER)
+        assert tokens_of(play(mut advisors, 3, false, made).advisor_tokens) == ["a"]
+        put_tokens(mut made, ["thinker", "banker", "chief", "chief"])
+        collector.observe.changes.advisor_pools.ADVISOR_POOLS.touch_also(MANAGER)
+        assert play(mut advisors, 4, false, made).advisor_tokens == .Unavailable(TWICE)
+        assert play(mut advisors, 5, false, made).advisor_tokens == .Unavailable(TWICE)
+        put_tokens(mut made, ["thinker", "banker", "chief", "a"])
+        assert tokens_of(play(mut advisors, 6, false, made).advisor_tokens) == ["a", "banker", "chief", "thinker"]
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "a country that comes is asked at once, and one that goes takes its advisers with it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin(WATCHES)
+        let advisors = Advisors.new(.Full)
+        let made = court()
+        made.put_countries(GAME, LISTS, [FIRST])
+        assert play(mut advisors, 5, true, made).available_advisors == .Whole([chooses(1, 2, "thinker")])
+        made.put_countries(GAME, LISTS, [FIRST, SECOND])
+        let more = play(mut advisors, 6, false, made)
+        assert more.available_advisors == .Changed { on: 5, rows: [chooses(2, 3, "banker")], gone: [], kept: [] } && advisors.available().read_owners() == [2]
+        // The list of countries is another one, so the others are read as well.
+        assert more.country_characters == .Changed { on: 5, rows: [serves(2, 0, .Some(3))], gone: [], kept: [] }
+        // Country 2 has no characters any more.
+        made.put_64(SECOND + engine.country.Country.CHARACTERS.offset, 0)
+        assert play(mut advisors, 26, false, made).available_advisors == .Changed { on: 6, rows: [], gone: [uint.U128.from_u64(2u64 << 32)], kept: [] }
+        made.put_64(SECOND + engine.country.Country.CHARACTERS.offset, SECOND + HIS)
+        assert play(mut advisors, 50, false, made).available_advisors is .Changed { rows, .. } && rows.len() == 1
+        made.put_countries(GAME, LISTS, [FIRST])
+        assert play(mut advisors, 51, false, made).available_advisors == .Changed { on: 50, rows: [], gone: [uint.U128.from_u64(2u64 << 32)], kept: [] }
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "after an hour without an answer everything is told whole" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let _ = collector.observe.changes.begin(WATCHES)
+        let advisors = Advisors.new(.Full)
+        let made = court()
+        let _ = play(mut advisors, 0, true, made)
+        // The adviser whom country 1 can choose isn't one. It is its turn, and a hook has told of it.
+        let torn = court()
+        torn.put_64(role(1), 0)
+        collector.observe.changes.advisor_pools.ADVISOR_POOLS.touch_also(FIRST + HIS)
+        let refused = play(mut advisors, 1, false, torn)
+        assert refused.available_advisors == .Unavailable("available advisor vtable mismatch") && refused.hired_advisors == .Same { on: 0 }
+        let healed = play(mut advisors, 2, false, made)
+        assert healed.available_advisors == .Whole([chooses(1, 2, "thinker"), chooses(2, 3, "banker")]) && advisors.available().read_owners() == [1, 2]
+        // Nobody could read. What was read before still stands, and is told whole.
+        let missed = advisors.missed(collector.projection.Stretch.from_hour(1, 0), collector.characters.at_hour(GAME, 3, collector.timing.Marking.look(), false), "gone")
+        assert missed.hired_advisors == .Unavailable("gone") && missed.advisor_tokens == .Unavailable("gone") && missed.available_advisors == .Unavailable("gone") && !advisors.available().reads_any()
+        let whole = play(mut advisors, 4, false, made)
+        assert whole.hired_advisors is .Whole(_) && whole.country_characters is .Whole(_) && whole.country_retired_characters is .Whole(_) && tokens_of(whole.advisor_tokens).len() == 3 && whole.available_advisors is .Whole(_)
+        // Another world: nothing that was known counts.
+        advisors.forget()
+        assert play(mut advisors, 5, false, made).hired_advisors is .Whole(_)
+        collector.observe.changes.end(WATCHES)
+        // Without a watch nobody vouches, and every hour reads.
+        put_role(mut made, 0, 1, "chef", "navy")
+        assert play(mut advisors, 6, false, made).hired_advisors == .Changed { on: 5, rows: [hired(1, 1, "chef", "navy")], gone: [], kept: [] }
+    }
+}
+
+test "a map recording has no advisers and reads none" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let advisors = Advisors.new(.Map)
+        let tables = play(mut advisors, 0, true, collector.characters.Made.new(2))
+        assert tables.hired_advisors == .NotRead && tables.country_characters == .NotRead && tables.country_retired_characters == .NotRead && tables.advisor_tokens == .NotRead && tables.available_advisors == .NotRead
+        assert !advisors.available().reads_any()
+    }
+}

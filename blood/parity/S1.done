@@ -1,0 +1,81 @@
+Unit S1: pkg/script/triggers, the game's triggers: whether they hold, why nobody knows, and in what words
+Second report, after the first review (25 December). The first one stands in git at b1e92e6b64.
+reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py. It calls the app's own
+             Evaluator, World and describe_lines; only the scopes that are asked and the made-up Host are its own
+compiler     v0.0.19; what is compared or timed was built from an empty store with ThinLTO
+
+COMPARED, truth and text, word for word. Capital letters count the answers of evaluate, small ones those of a colour of the map. Each block is
+also asked as a Question that is laid out once, and has to say the same.
+The whole, on Boat (Wine 9), program of dd819a4387:
+campaign, ten hours    1,048,396 blocks asked, 0 differ
+uk, ten hours          1,044,832 blocks asked, 0 differ
+modded, ten hours      1,649,466 blocks asked, 0 differ
+odd, one hour            190,835 blocks asked, 0 differ
+open8, one hour          104,839 blocks asked, 0 differ
+fixture8, one hour       104,352 blocks asked, 0 differ
+fixture6, one hour       104,368 blocks asked, 0 differ
+campaign-linked          104,839 blocks asked, 0 differ
+uk-linked                104,497 blocks asked, 0 differ
+In all 4,456,424 blocks, 0 differ; and 418,701 of them once more with everything read alone (campaign, two hours) or without taking anything over from
+the hour before (uk, two hours), 0 differ.
+After that three things changed: what buildings give, the lent graph, and the functions settled for the map and the campaign. What they can reach was
+asked once more, natively, with the program of the last commit before this file (b689f222d7): one hour of campaign, uk, modded, odd, uk-linked and campaign alone and apart,
+774,499 blocks, 0 differ. Its last lines:
+    === campaign alone apart, exit 0, 55 s
+    1 hours, 104839 blocks asked (conditions 58633, weights 4810, targets 926, collections 80, operands 36045, organisations 3179, commanders 1166)
+    0 differ
+Every run from the hours of Wine 12 (24 December, 21:52, to 25 December, 01:56) is repeated here under Wine 9. odd-linked was not run, odd at one hour of three.
+
+FOUND SINCE THE FIRST REPORT, AND REPAIRED
+- Slower than Rust: a state's `steel > 24` worked out what every building of the content gives, for each question. Rust keeps that for the world
+  (StateResources); ours had left the reuse out without a word. One focus of Germany cost 886,000 cycles against 223,000. It was hidden until each block was
+  timed twice in a row: before, blocks behind an expensive one were slow on cold caches, and I had taken all of them for that.
+- The ways between provinces were read a second time beside the map's: ReadBefore.graph lends them.
+- The comparison itself: brackets inside an event were expanded where Rust's host refuses (287 and 289 blocks of the linked cases).
+
+THE RELEASED APP ANSWERS OTHERWISE (fault 18, an allowed difference in S1.toml)
+LazyScriptedTriggers::lookup gives an empty body, which always holds, for many scripted triggers. The Rust side of every case reads them whole.
+Built as released (S1_AS_SHIPPED=1) it answers 1,091 of the 103,673 blocks of campaign at hour 60776323 otherwise: 579 in the truth, 512 only in
+the words. They stand by name in notes/units/S1-released-app.tsv.
+
+A WRONG VALUE IN THE CODE IS FOUND
+Twelve in one program (dd819a4387), each switched on alone against the Rust answers to 6,263 blocks of odd at two hours: 11 found, none on: 0 of 6263 differ.
+The twelfth, the owner of a province for its controller, changes none of these; the whole set of blocks finds it (uk, two hours: 95 of 209,033 differ).
+    each: one more has to hold: 10 answers differ            entering: > as >=: 156               eval: only the left side decides: 376
+    flags: a value above 1: 44                               machine: both for either: 214        reading: an older hour's rows: 3,013
+    variables: the next entry of an array: 33                code: another scripted trigger: 175  code: an `if` asked as it stands: 671
+    world_things: a value that is not in the array: 9        world_lists: no idea is found: 47    world: owner for controller: 0 of the sample
+The list in compare.py holds 48; the other 36 were not run on this state. They ran on the first one (39 of 39 found).
+15 formulas that no script tells apart: with all of them wrong at once 14 tests fail, those that hold them among them (at 05066e6917).
+
+TESTS
+64 of 64 pass with the pinned and the patched compiler, scrubbed (BLOOD_RT_SCRUB=1), guarded (--guard) and for the generic processor, all at b689f222d7; so do
+the 95 of pkg/record/hour, pkg/record/rows and pkg/content/script. The new ones set each short way beside the long one it stands for: arrays, what buildings
+give, a run of notes without a hole, a Question beside the entries. `python blood/parity/S1/rows.py --check` holds rows.blood. Lint: no warning.
+
+THE COST stands in S1.toml. In short: 4 to 6 times as fast as Rust for a question that is laid out once, 13 times for the rows of a new hour, 2.4 to 7 times
+for an opening. Not ten times.
+
+THE REUSES OF THE RUST CODE, and ours
+NameIndexes, the folded names of tokens and variables     Words: a table by hash, made when first asked, kept while its table is the same
+the 40 OnceLocks of World                                 searches in sorted rows, and Lists for the rest, made by whoever asks first
+StateResources, what buildings give                       Building.gives, once for the content; Lists.clear, once for the tokens
+PreparedContent, StateContent (read when asked)           Facts, read once and side by side
+the tables shared by ViewIdentity                         World.after: a table in which nothing changed is taken over with what was made of it
+ProvinceGraph::read_shared, shared_key_names              ReadBefore
+inputs.rs (capture, confirm_since)                        none: asking again costs less than confirming (S1.toml). The routes of the map modes are not measured.
+
+THE EIGHT FINDINGS OF THE FIRST REVIEW
+1 FROM of an organisation without a country: unknown now, with the reviewer's test. 2 Battle.artillery: Battle.sub_units with Rust's reasons, tested.
+3 a World made 24 lists at once: each is made when asked, and kept. 4 Facts.read and learn: lent, side by side, nothing read or held twice.
+5 formulas that slipped past: a test for each, and the reviewer's scopes as the cases -linked. 6 the second allowed entry: in S1.toml, with a test.
+7 the runs of Wine 12: repeated. 8 the small ones: done. None of the eight was wrong.
+
+NOT COVERED
+battle.blood: Rust answers these triggers in viewer-combat, so they are only tested here. Names of countries, states and people in the descriptions are the
+comparison's own; the real ones, and brackets that are expanded, belong to S2. Damage in a column of ResearchTechnologies or Provinces that is no longer read
+goes unnoticed. World.of_held, RoleFiles.add and the lent parts of Facts have tests and no counterpart to compare with. Memory was not measured.
+
+CHANGED OUTSIDE THE UNIT, for speed or for the hours in which a table holds; their packages' tests pass
+pkg/record/hour (rows, held, sampled: Part, rows_with, Found, Held.NEVER), pkg/record/rows/row.blood (four @inline), pkg/content/script (is_small and fold_word,
+Vocabulary.trigger, variable_builtins.contains).
