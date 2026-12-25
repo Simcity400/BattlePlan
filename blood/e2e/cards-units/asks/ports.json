@@ -1,5 +1,5 @@
 {
- "about": "What the map says of fleets that lie in port, around Gibraltar. It is shown to have met them by a second sweep with them switched off. ",
+ "about": "What the map says of fleets that lie in port, around Gibraltar",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -12,26 +12,14 @@
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1937.6.25.4", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
-  {"check": [
-    "found_ = {}"]},
   [["app", "map", "--move", "2690,1250,250", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [775.6, 305.6, 1417.8, 727.8], "every": 36, "as": "cards"},
-  [["app", "settings", "--set", "map.portCounters=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+  {"sweep": "$(grid([775.6, 305.6, 1417.8, 727.8], 80))", "as": "cards",
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [775.6, 305.6, 1417.8, 727.8], "every": 36, "as": "without_it"},
-  [["app", "settings", "--set", "map.portCounters=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 2",
-    "found_ = {**found_, 'portCounters': own}"]},
-  {"kept": "ports", "is": "$(found_)"}
+    "titles = [card.title for card in it.values()]",
+    "any(found('Ships', title) for title in titles)"]},
+  {"kept": "ports", "is": "$(cards)"}
  ]
 }

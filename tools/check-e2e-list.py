@@ -34,7 +34,7 @@ SCHEMA = "crates/app-agent/schema-v3.json"
 VIEWS = f"{TESTS}/golden/widgets.txt"
 LIST = "blood/e2e/tests.txt"
 FATES = ("path", "script", "unit", "dropped")
-STATES = ("not written", "written, not yet run against Rust", "passes Rust", "passes both")
+STATES = ("not written", *asks.STATES)
 TEST = re.compile(r"#\[test\]\s*(?:#\[[^\n]*\]\s*)*(?:pub(?:\([^)]*\))? )?fn (\$?\w+)")
 MACRO = re.compile(r"(?m)^\s*([a-z]\w+) => \"[^\"]*\",$")
 VIEW = re.compile(r"(?m)^## ([\w-]+/[\w-]+) \|")
@@ -116,7 +116,7 @@ def list_findings(surfaces, sections, rust):
 
 def table_findings(sections, tables, schema, surfaces):
     """`tables` holds each table of blood/e2e by its name."""
-    found, points = [], {f"{section} {parts[0]}": parts[3] for section, (_, lines) in sections.items() for _, parts in lines if len(parts) == 5 and "/" in parts[3] and parts[2] in ("path", "script")}
+    found, points = [], {f"{section} {parts[0]}": parts[3] for section, (_, lines) in sections.items() if section != asks.ALONE for _, parts in lines if len(parts) == 5 and "/" in parts[3] and parts[2] in ("path", "script")}
     for name, script in tables.items():
         found += [f"blood/e2e/{name}: {trouble}" for trouble in asks.faults(script, schema)]
         if name.split("/")[0] not in surfaces:
@@ -124,6 +124,9 @@ def table_findings(sections, tables, schema, surfaces):
         for test in script.get("from", ()):
             if points.get(test) != name:
                 found.append(f"blood/e2e/{name}: it takes over `{test}`, but its line in {LIST} points to {points.get(test, 'no table')}")
+    alone, listed = {name for name, script in tables.items() if not script.get("from")}, {parts[0] for _, parts in sections.get(asks.ALONE, (0, []))[1]}
+    found += [f"blood/e2e/{name}: no Rust test asks this, so it needs a line of its own below [{asks.ALONE}] in {LIST}" for name in sorted(alone - listed)]
+    found += [f"{LIST}: {name} below [{asks.ALONE}] is no table without a Rust test" for name in sorted(listed - alone)]
     for test, by in points.items():
         if by not in tables:
             found.append(f"{LIST}: `{test}` points to {by}, which isn't there")
@@ -214,7 +217,8 @@ def main():
     found += [f"no script of blood/e2e shows the widget view {view}" for view in views_missing(tree.text(VIEWS), pictures)]
     for line in found:
         print(line)
-    lines = [parts for _, part in sections.values() for _, parts in part]
+    lines = [parts for section, (_, part) in sections.items() if section != asks.ALONE for _, parts in part]
+    by_table = {parts[3]: parts[4] for _, part in sections.values() for _, parts in part if len(parts) == 5 and parts[3] in tables}
     if asked.left:
         drawn = {name.split("/")[0] for name in [*tables, *pictures]}
         print("\n".join([*(f"to write: {parts[1]}: {parts[0]}" for parts in lines if parts[-1] == "not written"), *(f"surface without a script: {surface}" for surface in surfaces if surface not in drawn),
@@ -224,6 +228,7 @@ def main():
         return 1
     count = lambda what: sum(parts[2] == what for parts in lines)
     print(f"ok end-to-end tests: {len(lines)} lines, {', '.join(f'{count(fate)} {fate}' for fate in FATES)}; {len(tables)} tables, {len(pictures)} scripts of pictures, {sum(parts[-1] == 'not written' for parts in lines)} lines still without a table")
+    print(", ".join(f"{sum(held == state for held in by_table.values())} {state}" for state in asks.STATES if state in by_table.values()))
     return 0
 
 

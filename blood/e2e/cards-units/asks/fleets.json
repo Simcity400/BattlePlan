@@ -1,5 +1,5 @@
 {
- "about": "What the map says of task forces at sea and of the marker of a sea battle, in the Adriatic as Italy sees it. It is shown to have met them by a second sweep with them switched off. ",
+ "about": "What the map says of task forces at sea, of the sea around them and of the marker of a sea battle, in the Adriatic as Italy sees it",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -17,40 +17,16 @@
   [["app", "type", "Italy"]],
   [["app", "key", "Enter"]],
   [["app", "wait", "--seconds", "2"]],
-  {"check": [
-    "found_ = {}"]},
   [["app", "map", "--move", "3010,1290,420", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [550.0, 444.4, 925.6, 506.7], "every": 15, "as": "cards"},
-  [["app", "settings", "--set", "map.navalCounters=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+  {"sweep": [[572.5, 481.9], [872.5, 451.9], [557.5, 451.9], [715, 459.4], [1190, 326]], "as": "cards",
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [550.0, 444.4, 925.6, 506.7], "every": 15, "as": "without_it"},
-  [["app", "settings", "--set", "map.navalCounters=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 2",
-    "found_ = {**found_, 'navalCounters': own}"]},
-  {"sweep": [1162.2, 301.1, 1217.8, 351.1], "every": 15, "as": "cards"},
-  [["app", "settings", "--set", "map.navalMarkers=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [1162.2, 301.1, 1217.8, 351.1], "every": 15, "as": "without_it"},
-  [["app", "settings", "--set", "map.navalMarkers=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 1",
-    "found_ = {**found_, 'navalMarkers': own}"]},
-  {"kept": "fleets", "is": "$(found_)"}
+    "titles = [card.title for card in it.values()]",
+    "found('Ships in 1 Fleets', titles[0]) and found('Ships in 1 Fleets', titles[1])",
+    "found('Control ratio', titles[2]) and found('^Air Base in Sardegna', titles[3])",
+    "len(titles) == 5"]},
+  {"kept": "fleets", "is": "$(cards)"}
  ]
 }

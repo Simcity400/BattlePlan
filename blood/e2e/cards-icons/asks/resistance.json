@@ -1,5 +1,5 @@
 {
- "about": "What the map says of resistance, compliance and their marks over occupied land: the German Reich in the west. The same places say something else in the usual map mode",
+ "about": "What the map says in the mode Resistance as the German Reich sees it: the resistance and compliance of states, a sign over them, states without any, a battle at sea and units nobody may know of",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -17,19 +17,19 @@
   [["app", "type", "German Reich"]],
   [["app", "key", "Enter"]],
   [["app", "wait", "--seconds", "2"]],
-  [["app", "map", "--move", "2850,1560,250", "--timeout", "120"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [405.6, 333.3, 1294.4, 911.1], "every": 75, "as": "usual"},
   [["app", "map", "--mode", "resistance", "--timeout", "120"]],
+  [["app", "map", "--move", "2850,1560,250", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour",
     "it.report.modeShown == 'resistance'"]},
-  {"sweep": [405.6, 333.3, 1294.4, 911.1], "every": 75, "as": "cards",
+  {"sweep": [[1118.1, 595.8], [1118.1, 670.8], [1043.1, 745.8], [1193.1, 820.8], [1118.1, 520.8], [443.1, 445.8], [1043.1, 445.8], [593.1, 670.8], [893.1, 820.8]], "as": "cards",
    "so": [
-    "len([place for place, card in it.items() if usual.get(place) != card]) >= 5"]},
+    "titles = [card.title for card in it.values()]",
+    "titles[0] == 'Holland' and titles[1] == 'Antwerpen' and titles[3] == 'Ardennes'",
+    "found('^Resistance Strength', titles[2]) and titles[4] == 'Organized Resistance'",
+    "found('only in fully occupied non-core states', titles[5]) and titles[6] == 'Attacker:'",
+    "found('^Insufficient Intel', titles[7]) and found('Greater Italy', titles[8])"]},
   {"kept": "resistance", "is": "$(cards)"}
  ]
 }

@@ -14,7 +14,7 @@
   [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
     "it.expanded is True and it.body == 'picture'",
     "rows = [part.name for part in it['values'] if part.role == 'row']",
-    "all(name in rows for name in ('Soft Attack', 'Hard Attack', 'Defense', 'Breakthrough'))"],
+    "all(name in rows for name in ('Combat Width', 'Manpower', 'Training Days', 'Divisions Fielded'))"],
   [["app", "ui", "--within", "$(title)", "--role", "column-header", "--all", "--limit", "0"], "heads = it.nodes", "3 <= len(heads) <= 7"],
   [["app", "drag", "ref:$(heads[-1].ref)", "--to", "ref:$(heads[1].ref)", "--timeout", "120"]],
   [["app", "ui", "--within", "$(title)", "--role", "column-header", "--all", "--limit", "0"],

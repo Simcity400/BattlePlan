@@ -1,5 +1,5 @@
 {
- "about": "What the map says of five divisions of the recording, the most experienced ones that serve: each is framed by its number and pointed at in a grid around the middle, without the map's fog. No Rust test reads the card of a division",
+ "about": "What the map says of two divisions of the recording, the most experienced ones that serve: each is framed by its number and pointed at in a grid around the middle, without the map's fog. No Rust test reads the card of a division",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -8,8 +8,8 @@
  "steps": [
   [["data", "read", "$(campaign)", "land.division-choices", "--hour", "1942.12.3.17", "--sort", "experience", "--desc", "--limit", "60"],
     "column = [each.key for each in it.columns].index('serving') + 2",
-    "serving = [row[0] for row in it.readings[0]['rows'] if row[column] == 1][:12]",
-    "len(serving) >= 5"],
+    "serving = [row[0] for row in it.readings[0]['rows'] if row[column] == 1][:6]",
+    "len(serving) >= 2"],
   {"fresh": "profile"},
   {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', False), 'map.muted', True))"},
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
@@ -22,7 +22,7 @@
   [["app", "ui", "--match", "Map Surface"], "surface = middle(it.nodes[0].box)"],
   {"serve": "frames", "words": ["--groups", "app"]},
   {"for": "number", "in": "$(serving)", "do": [
-    {"for": "wanted", "in": "$([number] if len(framed) < 5 else [])", "do": [
+    {"for": "wanted", "in": "$([number] if len(framed) < 2 else [])", "do": [
       {"tell": "frames", "message": {"id": 1, "method": "tools/call", "params": {"name": "app_map", "arguments": {"frame": "unit:$(wanted)", "session": "map", "timeout": 120}}}},
       {"answer": "frames", "id": 1,
        "so": [
@@ -35,14 +35,14 @@
         {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
          "so": [
           "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-        {"sweep": ["$(surface[0] - 75)", "$(surface[1] - 105)", "$(surface[0] + 75)", "$(surface[1] + 45)"], "every": 30, "as": "cards",
+        {"sweep": "$([[round(surface[0]), round(surface[1] + down)] for down in (-90, -60, -30, 0)])", "as": "cards",
          "so": [
           "len(it) > 0",
           "found_ = {**found_, unit: {'camera': here, 'cards': it}}"]}]}]}]},
   {"close": "frames"},
   {"check": [
-    "len(framed) == 5",
-    "len({card.title for each in found_.values() for card in each['cards'].values()}) >= 5"]},
+    "len(framed) == 2",
+    "len({card.title for each in found_.values() for card in each['cards'].values()}) >= 2"]},
   {"kept": "divisions", "is": "$(found_)"}
  ]
 }

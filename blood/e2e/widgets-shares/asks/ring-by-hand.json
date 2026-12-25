@@ -9,7 +9,7 @@
   [["app", "show", "analytics"]],
   {"check": [
     "rows_of = lambda values: [(part.name, part['value']) for part in values if part.role == 'list-item']",
-    "share_of = lambda text_: ([float(word.strip('%<').replace(',', '')) for word in text_.split() if word.endswith('%')] + [None])[-1]",
+    "share_of = lambda text_: ([None] + [float(word.strip('%<').replace(',', '')) for word in text_.split() if word.endswith('%')])[-1]",
     "labels_in = lambda nodes, state: [node for node in nodes if node['value'] == state]"]},
   {"for": "view", "in": ["equipment-losses/ring", "construction-spending/ring", "military-factory-spending/ring", "political-power-spending-breakdown/ring"], "do": [
     {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
@@ -56,7 +56,8 @@
         "len(inside) > 0 and inside != whole",
         "back = [part.name for part in it['values'] if part.role == 'button' and part.name.startswith('Back To ')]",
         "len(back) > 0"],
-      [["app", "$*([\"click\", back[0], \"--within\", title] if way == \"middle\" else [\"key\", \"Escape\"])", "--timeout", "120"]],
+      [["app", "ui", "--within", "$(title)", "--role", "button", "--match", "Back To ", "--all", "--limit", "0"], "in_the_middle = max(it.nodes, key=lambda node: node.box[1]).ref"],
+      [["app", "$*([\"click\", \"ref:\" + in_the_middle] if way == \"middle\" else [\"key\", \"Escape\"])", "--timeout", "120"]],
       [["app", "widget", "$(title)", "--values", "--timeout", "120"],
         "rows_of(it['values']) == whole and it.expanded is True",
         "not any(part.name.startswith('Back To ') for part in it['values'])"]]},

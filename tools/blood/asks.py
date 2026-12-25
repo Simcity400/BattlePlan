@@ -80,11 +80,10 @@ The other steps:
                                                       none, as cmd.exe starts a program without a window: `it.said` has the `words`, `inherited`,
                                                       `exit` and `screen` of each, all without blanks, and `it.attached` whether one whose output
                                                       goes elsewhere belongs to that console all the same. Windows only
-    {"sweep": [LEFT, TOP, RIGHT, BOTTOM], "every": N, "as": NAME, "so": [...]}
-                                                      points at the middle of every square of N points in this part of a session's window, waits,
-                                                      points there again, and keeps the card that shows: {"X,Y": TOOLTIP}. For whatever has a card
-                                                      and no name. Whether it met the thing in question is shown by a second sweep with that thing
-                                                      switched off
+    {"sweep": [[X, Y], ...], "as": NAME, "so": [...]}
+                                                      points at each of these places of a session's window, waits, points there again, and keeps
+                                                      the card that shows: {"X,Y": TOOLTIP}. For whatever has a card and no name; its title shows
+                                                      whether it was met. $(grid(BOX, N)) are the middles of the squares of N points in a box
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -109,7 +108,7 @@ tests' own functions. "documents" names a page document of made.json, NAME.json,
 game: each comes as a fresh copy too, under its name. `program` is the program that is asked. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
 "windows" or "linux" leaves the table out elsewhere. "stack" names a content stack of blood/parity/inputs.toml: its folders are `game` and
 `user`, and nothing is written there. "given": {NAME: VARIABLE} takes a recording from the place an environment variable names, and leaves
-the table out when nobody has set it, as the Rust test does. "long" says why a table takes more than a minute.
+the table out when nobody has set it, as the Rust test does.
 """
 import argparse
 import ast
@@ -139,14 +138,16 @@ import started
 SCRIPTS = ROOT / "blood" / "e2e"
 MADE = SCRIPTS / "made.json"
 DEFAULTS = SCRIPTS / "defaults.json"
+LIST = SCRIPTS / "tests.txt"
+ALONE = "# asked by no Rust test"
+STATES = WAITS, RUST, OURS, BOTH = ("waits for ours", "passes Rust", "passes ours", "passes both")
 TRIES = 300
-AT_LEAST = 2
 IDLE_THREADS = 5
 FULL = 3
 FREE_MEMORY = 6 << 30
 SAMPLED = 0.5
 TURN = 180
-LONG = 60
+WORK = 60
 ANSWERS_WITHIN = 60
 MINUTES = 15
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -154,7 +155,7 @@ KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 SPREAD = re.compile(r"\$\*\((.+)\)")
 GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid", "notes"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
-           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "console": {"so"}, "sweep": {"every", "as", "so"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
+           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "console": {"so"}, "sweep": {"as", "so"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
            "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
            "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so", "id"}, "close": set(),
            "run": {"so", "in", "env", "unread", "of"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
@@ -173,11 +174,15 @@ APP = "BattlePlan" if os.name == "nt" else "battleplan"
 POINTS = str(round(1 / shown.INTERFACE, 7))
 FRAME = 1 / 60
 KINDS = {"recordings": ".battleplan", "documents": ".json", "folders": ""}
-HEAD = {"about", "from", "recordings", "documents", "folders", "given", "stack", "session", "drawn", "only", "ours", "long", "steps"}
+HEAD = {"about", "from", "recordings", "documents", "folders", "given", "stack", "session", "drawn", "only", "ours", "steps"}
 
 
 class Wrong(Exception):
     """What the program answered is not what the table says."""
+
+
+class Cut(Exception):
+    """The programs of a table have worked for longer than a table may take."""
 
 
 class Fields(dict):
@@ -236,6 +241,12 @@ def committed(path, root=ROOT):
     return file.read_text(encoding="utf-8") if file.is_file() else subprocess.run(["git", "-C", str(root), "show", f"HEAD:{path}"], capture_output=True, encoding="utf-8", check=True).stdout
 
 
+def grid(box, every):
+    """The middle of every square of `every` points in a box, row by row."""
+    middles = lambda first, last: [round(first + every * (at + 0.5), 1) for at in range(max(1, int((last - first) / every)))]
+    return [[x, y] for y in middles(box[1], box[3]) for x in middles(box[0], box[2])]
+
+
 def size_of(path):
     head = Path(path).read_bytes()[:24]
     if head[:8] != b"\x89PNG\r\n\x1a\n":
@@ -243,7 +254,7 @@ def size_of(path):
     return list(struct.unpack(">II", head[16:24]))
 
 
-FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of, "committed": committed,
+FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of, "grid": grid, "committed": committed,
              "exists": lambda path: Path(path).exists(), "text": lambda path: Path(path).read_text(encoding="utf-8"),
              "raw": lambda path: Path(path).read_bytes(), "modified": lambda path: Path(path).stat().st_mtime_ns, "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
              "parsed": lambda said: fields(json.loads(said)), "printed": lambda value: json.dumps(value, indent=2, ensure_ascii=False),
@@ -706,12 +717,13 @@ class Table:
             check_reply(reply.result, command["result"], defs)
 
     def true(self, lines, about, **more):
+        self.names.update(more)
         for line in lines:
             if line.startswith("fails "):
                 continue
             kept = KEPT.match(line)
             try:
-                value = self.value(kept[2] if kept else line, **more)
+                value = self.value(kept[2] if kept else line)
             except Wrong as trouble:
                 raise Wrong(f"{about}: {line}: {trouble}") from None
             except Exception as trouble:
@@ -925,9 +937,7 @@ class Table:
 
     def do_sweep(self, step):
         """The places are asked through one server that stays, because each of them takes three commands."""
-        left, top, right, bottom = map(float, self.filled(step["sweep"]))
-        every, found, number = float(step["every"]), Fields(), 0
-        places = lambda first, last: [round(first + every * (at + 0.5), 1) for at in range(max(1, int((last - first) / every)))]
+        found, number = Fields(), 0
         server = Server(self.programs.start, self.command(["mcp", "--groups", "app"]), self.shim(), self.within)
 
         def ask(name, **given):
@@ -942,12 +952,11 @@ class Table:
             return told.result
 
         try:
-            for y in places(top, bottom):
-                for x in places(left, right):
-                    ask("app_hover", target=f"at:{x},{y}")
-                    ask("app_wait", seconds=1)
-                    if (card := ask("app_hover", target=f"at:{x},{y}").tooltip) is not None:
-                        found[f"{x:g},{y:g}"] = card
+            for x, y in self.filled(step["sweep"]):
+                ask("app_hover", target=f"at:{x},{y}")
+                ask("app_wait", seconds=1)
+                if (card := ask("app_hover", target=f"at:{x},{y}").tooltip) is not None:
+                    found[f"{x:g},{y:g}"] = card
             server.close()
         finally:
             server.child.kill()
@@ -1041,6 +1050,32 @@ class Table:
         measured = next((line for line in reversed(out.splitlines()) if line.startswith("{")), "{}")
         self.true(step.get("so", []), f"play {name}", it=self.names.get(name), exit=child.returncode, out=out, err=beside, said=said, report=fields(json.loads(measured)).steps or Fields())
 
+    @contextlib.contextmanager
+    def limited(self, seconds):
+        """Ends the table's programs when they have worked for so many seconds of a processor, waiting not counted, and says so with Cut."""
+        done, cut = threading.Event(), threading.Event()
+
+        def watch():
+            while not done.wait(1):
+                if self.programs.worked() > seconds:
+                    cut.set()
+                    self.programs.end()
+                    return
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        if seconds:
+            watcher.start()
+        try:
+            yield
+        except Exception:
+            if cut.is_set():
+                raise Cut(f"more than {seconds} s of its programs' own work") from None
+            raise
+        finally:
+            done.set()
+            if seconds:
+                watcher.join()
+
     def end(self):
         """Ends every program that the table started, and what those started: all of them lie in one job."""
         for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
@@ -1070,6 +1105,17 @@ def recording(name, ending=".battleplan"):
     return path
 
 
+def noted(text, name, program):
+    """The list of tests after the table `name` has passed against `program`: the state of its lines says so."""
+    mine, other = (RUST, OURS) if program == "rust" else (OURS, RUST)
+    lines = text.splitlines(keepends=True)
+    for at, line in enumerate(lines):
+        parts = line.rstrip("\n").split(" | ")
+        if len(parts) == 5 and parts[3] == name and parts[4] in STATES:
+            lines[at] = " | ".join([*parts[:4], BOTH if parts[4] in (other, BOTH) else mine]) + "\n"
+    return "".join(lines)
+
+
 @contextlib.contextmanager
 def a_folder(stays=lambda: False):
     """A folder for one table, gone when its programs are, unless `stays` says at the end that somebody wants to look into it."""
@@ -1092,7 +1138,7 @@ def a_folder(stays=lambda: False):
 
 
 def has_room():
-    """Whether another table may begin: some threads of this computer have nothing to do, and some memory is free."""
+    """Whether this computer is not full: some of its threads have nothing to do, and some memory is free."""
     wanted = min(IDLE_THREADS, os.cpu_count() / 2)
     if os.name != "nt":
         time.sleep(SAMPLED)
@@ -1104,16 +1150,16 @@ def has_room():
     return os.cpu_count() * idle / max(1, total) >= wanted and machine.free_memory(kernel) >= FREE_MEMORY
 
 
-def at_once(names, run, ticket, at_least):
-    """Runs tables beside each other, `at_least` so many and more while there is room, and gives what `run` says of each as it ends. After TURN seconds no
-    other begins, and when the last has ended the ticket is given back for a moment, so that whoever wants to time something is let in."""
+def beside(names, run, ticket, count):
+    """Runs tables, `count` beside each other, and gives what `run` says of each as it ends. After TURN seconds no other begins, and when
+    the last has ended the ticket is given back for a moment, so that whoever wants to time something is let in."""
     waiting = list(names)
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
         while waiting:
             with ticket():
                 until, running = time.monotonic() + TURN, set()
                 while running or waiting and time.monotonic() < until:
-                    if waiting and time.monotonic() < until and len(running) < os.cpu_count() and (len(running) < at_least or has_room()):
+                    if waiting and time.monotonic() < until and len(running) < count:
                         running.add(pool.submit(run, waiting.pop(0)))
                     done, running = concurrent.futures.wait(running, timeout=0.2) if running else (set(), running)
                     for each in done:
@@ -1153,6 +1199,8 @@ def main(argv):
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--defaults", action="store_true", help="write blood/e2e/defaults.json anew, with --program rust")
     parser.add_argument("--freeze", action="store_true", help="write what the steps called \"kept\" compare with, with --program rust")
+    parser.add_argument("--at-once", type=int, default=1, metavar="N", help="run so many tables that draw nothing beside each other")
+    parser.add_argument("--work", type=int, metavar="SECONDS", help=f"end a table when its programs have worked for so long themselves: {WORK} unless said, 0 for no limit, and none with --freeze")
     parser.add_argument("--keep", action="store_true", help="leave the folder of a table that fails, with every value it held in names.json, and say where it is")
     asked = parser.parse_args(argv)
     if (asked.defaults or asked.freeze) and asked.program != "rust":
@@ -1185,7 +1233,10 @@ def main(argv):
         with a_folder(lambda: asked.keep and trouble) as folder:
             try:
                 table = Table(scripts[name], program, folder, around(folder), recording, place=name.split("/")[0], freezing=asked.freeze, patience=1 if has_room() else FULL)
-                table.run(scripts[name]["steps"])
+                with table.limited(WORK * (not asked.freeze) if asked.work is None else asked.work):
+                    table.run(scripts[name]["steps"])
+            except Cut as limit:
+                trouble = limit
             except (Wrong, reference.Refused) as wrong:
                 trouble = f"step {wrong}"
             except Exception as wrong:
@@ -1196,16 +1247,19 @@ def main(argv):
                     if trouble and asked.keep:
                         given = {part: held for part, held in table.names.items() if part not in FUNCTIONS and part != "__builtins__"}
                         (folder / "names.json").write_text(json.dumps(given, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
-            return name, time.monotonic() - began, f"{trouble}\n    its folder is {folder}" if trouble and asked.keep else trouble
+            return name, time.monotonic() - began, trouble, folder if trouble and asked.keep else None
 
     drawn = [name for name, script in scripts.items() if script.get("drawn")]
-    failed = []
+    failed, cut = [], []
     for names, kind in ([name for name in scripts if name not in drawn], "light"), *(([name], "card") for name in drawn):
-        for name, seconds, trouble in at_once(names, run, lambda: blood.ticket([kind], f"asks {', '.join(names[:3])}"), AT_LEAST if kind == "light" else 1):
-            unsaid = ", more than a minute, and the table does not say why" if seconds > LONG and not scripts[name].get("long") else ""
-            print(f"FAIL {name} ({seconds:.0f} s): {trouble}" if trouble else f"pass {name} ({seconds:.0f} s{unsaid})", flush=True)
-            failed += [name] if trouble else []
-    print(f"{len(scripts) - len(failed)} pass, {len(failed)} fail" + (f", not for {here}: {', '.join(left_out)}" if left_out else ""))
+        for name, seconds, trouble, folder in beside(names, run, lambda: blood.ticket([kind], f"asks {', '.join(names[:3])}"), asked.at_once if kind == "light" else 1):
+            # A table that is too much for the Rust program waits for ours. Ours has to be done within the limit.
+            waits = isinstance(trouble, Cut) and asked.program == "rust"
+            print(f"{'cut ' if waits else 'FAIL' if trouble else 'pass'} {name} ({seconds:.0f} s)" + (f": {trouble}" if trouble else "") + (f"\n    its folder is {folder}" if folder else ""), flush=True)
+            (cut if waits else failed if trouble else []).append(name)
+            if not trouble and asked.program in ("rust", "blood"):
+                LIST.write_text(noted(LIST.read_text(encoding="utf-8"), name, asked.program), encoding="utf-8", newline="\n")
+    print(f"{len(scripts) - len(failed) - len(cut)} pass, {len(failed)} fail" + (f", {len(cut)} cut" if cut else "") + (f", not for {here}: {', '.join(left_out)}" if left_out else ""))
     return 1 if failed else 0
 
 

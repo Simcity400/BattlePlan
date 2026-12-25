@@ -1,5 +1,5 @@
 {
- "about": "What the map says of networks, operatives and operations where a country has them: Sweden's in the German Reich. The same places say something else in the usual map mode",
+ "about": "What the map says in the mode Intel Networks as Sweden sees it: networks and states without one, an operative at work, a foreign air base, a fleet of its own and a battle nobody may know of",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -17,19 +17,19 @@
   [["app", "type", "Sweden"]],
   [["app", "key", "Enter"]],
   [["app", "wait", "--seconds", "2"]],
-  [["app", "map", "--move", "2900,1500,600", "--timeout", "120"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [331.1, 222.2, 1444.4, 955.6], "every": 75, "as": "usual"},
   [["app", "map", "--mode", "operatives", "--timeout", "120"]],
+  [["app", "map", "--move", "2900,1500,600", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour",
     "it.report.modeShown == 'operatives'"]},
-  {"sweep": [331.1, 222.2, 1444.4, 955.6], "every": 75, "as": "cards",
+  {"sweep": [[1118.6, 484.7], [743.6, 559.7], [1193.6, 484.7], [1193.6, 259.7], [1343.6, 259.7], [743.6, 634.7], [668.6, 484.7]], "as": "cards",
    "so": [
-    "len([place for place, card in it.items() if usual.get(place) != card]) >= 5"]},
+    "titles = [card.title for card in it.values()]",
+    "titles[0] == 'Intel Network in Thüringen' and titles[1] == 'No Intel Network in Normandy'",
+    "titles[2] == 'Getingen (Anna Lundström)' and titles[3] == 'Air Base in Sjaelland'",
+    "found('^Sweden Task force 1', titles[4]) and titles[5] == 'You have no intel on this combat.'",
+    "titles[6] == 'Sussex'"]},
   {"kept": "operatives", "is": "$(cards)"}
  ]
 }

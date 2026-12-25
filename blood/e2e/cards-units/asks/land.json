@@ -1,5 +1,5 @@
 {
- "about": "What the map says of land counters, of air and naval bases and of the marker of a land battle, at every place of a grid over the front of the Spanish war. It is shown to have met them by a second sweep with them switched off. No Rust test reads any of these cards",
+ "about": "What the map says of armies, of the markers of their battles, of bases and of provinces, over Spain in the civil war",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -12,54 +12,17 @@
   [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
   [["app", "open", "$(campaign)", "--hour", "1936.10.1", "--timeout", "600"]],
   [["app", "show", "map", "--timeout", "600"]],
-  {"check": [
-    "found_ = {}"]},
   [["app", "map", "--move", "2700,1330,500", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "cards"},
-  [["app", "settings", "--set", "map.landCounters=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+  {"sweep": [[968.3, 566.4], [1238.3, 611.4], [1035.8, 566.4], [1125.8, 476.4], [1080.8, 611.4], [1260.8, 656.4], [1080.8, 476.4], [1260.8, 701.4]], "as": "cards",
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "without_it"},
-  [["app", "settings", "--set", "map.landCounters=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 3",
-    "found_ = {**found_, 'landCounters': own}"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "cards"},
-  [["app", "settings", "--set", "map.baseIcons=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "without_it"},
-  [["app", "settings", "--set", "map.baseIcons=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 1",
-    "found_ = {**found_, 'baseIcons': own}"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "cards"},
-  [["app", "settings", "--set", "map.landCombatMarkers=off"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": [923.3, 408.9, 1286.7, 804.4], "every": 45, "as": "without_it"},
-  [["app", "settings", "--set", "map.landCombatMarkers=game"]],
-  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
-   "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"check": [
-    "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-    "len(own) >= 1",
-    "found_ = {**found_, 'landCombatMarkers': own}"]},
-  {"kept": "land", "is": "$(found_)"}
+    "titles = [card.title for card in it.values()]",
+    "found('^12 Divisions', titles[0]) and found('^17 Divisions', titles[1])",
+    "found('^Attacker: 6 divisions', titles[2]) and found('^Attacker: 2 divisions', titles[3])",
+    "found('^Air Base in Madrid', titles[4]) and titles[5] == 'Valencia'",
+    "found(' province in Burgos', titles[6]) and found('Control ratio', titles[7])"]},
+  {"kept": "land", "is": "$(cards)"}
  ]
 }

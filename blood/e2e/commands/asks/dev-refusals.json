@@ -1,7 +1,7 @@
 {
  "about": "The tools for developers that need the running game or a recorder say in the same words what they are missing. None of them gets as far as looking for a game here, so nobody's own game is read. No Rust end-to-end test starts them",
  "from": [],
- "recordings": {"campaign": "two-days"},
+ "recordings": {"campaign": "main7"},
  "only": "windows",
  "steps": [
   {"run": ["dev"], "env": {"BATTLEPLAN_CLI_SHIM": "1"},

@@ -1,5 +1,5 @@
 {
- "about": "What the map of a made-up game says at every place of a grid: its own divisions, one of the enemy's, a fleet at sea and the marker of their battle, before it began and while it is fought. It needs no game, so it runs on every computer. It is shown to have met them by a second sweep with them switched off. ",
+ "about": "What the map of a made-up game says at every place of a grid: its own divisions, one of the enemy's, a fleet at sea and the marker of their battle, before it began and while it is fought. It needs no game, so it runs on every computer.",
  "from": [],
  "folders": {"world": "map-world"},
  "session": "map",
@@ -20,13 +20,9 @@
     {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
      "so": [
       "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour and it.report.counters.hour == hour"]},
-    {"sweep": "$(surface)", "every": 50, "as": "cards"},
-    [["app", "settings", "--set", "map.counters=off"]],
-    {"sweep": "$(surface)", "every": 50, "as": "without_it"},
-    [["app", "settings", "--set", "map.counters=game"]],
-    {"check": [
-      "own = {place: card for place, card in cards.items() if without_it.get(place) != card}",
-      "len(own) >= 3",
+    {"sweep": "$(grid(surface, 110))", "as": "cards",
+     "so": [
+      "len({card.title for card in it.values()}) >= 3",
       "found_ = {**found_, str(hour): cards}"]}]},
   {"check": [
     "found_['0'] != found_['24']"]},

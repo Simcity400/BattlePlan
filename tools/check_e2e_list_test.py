@@ -66,11 +66,30 @@ class Tables(unittest.TestCase):
 
     def test_a_table_and_the_line_of_its_test_point_to_each_other(self):
         table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
-        state = "written, not yet run against Rust"
+        state = "waits for ours"
         surfaces, sections = listed(*written(["a_plain_one"], by="shell/case", state=state))
         self.assertEqual(cel.table_findings(sections, {"shell/case": table}, SCHEMA, surfaces), [])
         self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
-        self.assertEqual(len(cel.table_findings(sections, {"shell/case": {**table, "from": []}}, SCHEMA, surfaces)), 1)
+        self.assertEqual(len(cel.table_findings(sections, {"shell/case": {**table, "from": []}}, SCHEMA, surfaces)), 2)
+
+    def test_a_table_that_no_rust_test_asks_has_a_line_of_its_own(self):
+        table, line = {"about": "x", "from": [], "steps": []}, "shell/case | shell | script | shell/case | passes Rust"
+        surfaces, sections = listed(line, section=asks.ALONE + "] 1\n[#x")
+        sections = {asks.ALONE: (1, sections["#x"][1])}
+        self.assertEqual(cel.list_findings(surfaces, sections, {}), [])
+        self.assertEqual(cel.table_findings(sections, {"shell/case": table}, SCHEMA, surfaces), [])
+        self.assertEqual(len(cel.table_findings({}, {"shell/case": table}, SCHEMA, surfaces)), 1)
+        self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
+
+    def test_a_table_that_passed_is_noted_with_every_line_of_it(self):
+        text = "head\n\n[a.rs]\na | shell | path | shell/x | waits for ours\nb | shell | path | shell/x | passes ours\nc | shell | path | shell/y | waits for ours\n"
+        now = asks.noted(text, "shell/x", "rust")
+        self.assertEqual([line.split(" | ")[4] for line in now.splitlines()[3:]], ["passes Rust", "passes both", "waits for ours"])
+        self.assertEqual([line.split(" | ")[4] for line in asks.noted(now, "shell/x", "blood").splitlines()[3:]], ["passes both", "passes both", "waits for ours"])
+
+    def test_a_line_points_to_a_table_that_names_it(self):
+        table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
+        surfaces, sections = listed(*written(["a_plain_one"], by="shell/case", state="waits for ours"))
         self.assertEqual(len(cel.table_findings({}, {"shell/case": table}, SCHEMA, surfaces)), 1)
 
     def test_words_the_command_line_would_refuse_are_found(self):
@@ -207,7 +226,25 @@ class Runs(unittest.TestCase):
         import threading
 
         both = threading.Barrier(2, timeout=20)
-        self.assertEqual(sorted(asks.at_once(["a", "b"], lambda name: (both.wait() >= 0, name), contextlib.nullcontext, 2)), [(True, "a"), (True, "b")])
+        self.assertEqual(sorted(asks.beside(["a", "b"], lambda name: (both.wait() >= 0, name), contextlib.nullcontext, 2)), [(True, "a"), (True, "b")])
+
+    @unittest.skipUnless(os.name == "nt", "the work of a job is known on Windows only")
+    def test_a_table_whose_programs_work_too_long_is_cut_and_one_that_waits_is_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            with self.assertRaises(asks.Cut), table.limited(1):
+                table.programs.run([sys.executable, "-c", "while True: pass"], 60)
+                raise asks.Wrong("it gave no answer")
+            table.end()
+            table = self.table(folder)
+            with table.limited(1):
+                self.assertEqual(table.programs.run([sys.executable, "-c", "import time; time.sleep(2.5)"], 60).returncode, 0)
+            with self.assertRaises(asks.Wrong), table.limited(1):
+                raise asks.Wrong("it is not so")
+            table.end()
+
+    def test_the_places_of_a_grid(self):
+        self.assertEqual(asks.grid([0, 10, 25, 20], 10), [[5, 15], [15, 15]])
 
     def test_a_full_computer_gets_more_time(self):
         with tempfile.TemporaryDirectory() as folder:
