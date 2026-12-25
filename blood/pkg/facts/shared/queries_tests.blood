@@ -1,0 +1,29 @@
+/// What a row keeps as a text, to be named long after it was recorded.
+namespace facts.shared
+
+test "a design is read back from the text that a row keeps" {
+    let owner = facts.kit.DesignOwner { place: .Ok(.Some(facts.kit.CountryPlace { tag: "GER", faction_tags: ["ITA", "GER"], capital_continent: .Known(.Some("europe")), continent_from: .State(64) })), tag: .Ok("GER"), technology_tag: .Err("no tag"), culture_2d: .Ok(.None) }
+    let designer = facts.kit.Designer { place: .Err("no place"), ideology: .None, culture: "western_european_gfx" }
+    let name: DesignNameQuery = .Made { base: .Localised { tag: .Some("GER"), token: "infantry_equipment_1" }, append: true, suffix: "B" }
+    let queries: [DesignQuery; 6] = [
+        .Missing("The recording does not name it")
+        .Read { name: name.clone(), picture: .Asked(Box.new(facts.kit.DesignPicture { equipment: "infantry_equipment_1", recorded: .Pool, capital: false, designer: .Ok(.Some(designer)), owner: .Ok(.Some(owner)) })) }
+        .Read { name: name.clone(), picture: .Asked(Box.new(facts.kit.DesignPicture { equipment: "ship", recorded: .Sprite("GFX_a"), capital: true, designer: .Err("none"), owner: .Ok(.None) })) }
+        .Read { name: .Failed("no words"), picture: .Unasked { why: "no words", entry: .Path("gfx/a.dds") } }
+        .Read { name: .Made { base: .Own("Gro\u{df}"), append: false, suffix: "" }, picture: .Unpictured { why: "no places", entry: .Inactive, equipment: "tank", capital: true } }
+        .Read { name: .Failed(""), picture: .Unasked { why: "", entry: .Refused("cut off") } }
+    ]
+    for query in queries {
+        let bytes = query.spelled()
+        let longer = bytes.clone()
+        longer.push(' ')
+        assert DesignQuery.read(bytes) == .Some(query) && DesignQuery.read(longer) is .None && DesignQuery.read(bytes.view_of()[..bytes.len() - 1]) is .None
+    }
+}
+
+test "a place is read back from the text that a row keeps" {
+    let whole = PlaceQuery { province: 6521, rename: .Some([66, 0, 255]), tag: .Some("GER"), state: .Some(64), state_custom: .None, state_owner: .Some([]), refusal: .Some("no provinces") }
+    let queries: [PlaceQuery; 2] = [whole, PlaceQuery { province: 0 }]
+    for query in queries { assert PlaceQuery.read(query.spelled()) == .Some(query) }
+    assert PlaceQuery.read("") is .None
+}
