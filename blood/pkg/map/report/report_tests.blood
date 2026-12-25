@@ -51,7 +51,7 @@ priv fn paint_all(look: ui.controls.Look, mut letters: draw.shapes.Letters) need
     assert paint_banner(mut list, "gfx/interface/a.dds", 1280.0f32, look, mut letters) > 2.0f32 * c.map_export_banner_pad_y
 }
 test "cards, notices and covers lie where the Rust app has them" {
-    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C64 } {
         let design = draw.style.Design.built_in()
         let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
         let styles = tokens.styles(design)

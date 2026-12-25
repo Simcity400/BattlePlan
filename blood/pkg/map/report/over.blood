@@ -142,7 +142,7 @@ priv fn paint_card(mut s: ui.controls.Sketch, card: map.view.HudCard, area: draw
     let reserve = 0.0f32
     let metric: view Option<str> = card.metric
     if metric is .Some(words) {
-        let laid = lay(look, mut letters, words, inks.body * p, inks.quiet, draw.shapes.INFINITE)
+        let laid = lay(look, mut letters, "$words", inks.body * p, inks.quiet, draw.shapes.INFINITE)
         reserve = laid.width + c.map_hud_card_metric_gap * p
         write(mut s, rect.x1 - pad - laid.width, y + p, laid, inks.quiet)
     }
@@ -256,7 +256,7 @@ priv fn paint_notices(mut s: ui.controls.Sketch, told: map.view.Diagnostics, are
     let over = ui.controls.Sketch.new(s.clip)
     for own in told.warned { paint_warned(mut over, own.0, own.1, mut column, inks, look, mut letters) }
     let software: view Option<str> = told.software
-    if software is .Some(words) { paint_line(mut over, words, mut column, inks.warning, look, mut letters) }
+    if software is .Some(words) { paint_line(mut over, "$words", mut column, inks.warning, look, mut letters) }
     for line in told.lines { paint_line(mut over, line, mut column, inks.quiet, look, mut letters) }
     let parts = OverParts {}
     if !told.warnings.is_empty() {
