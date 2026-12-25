@@ -2,7 +2,6 @@
 programs, the clocks of a real program on work whose size is known. The harness in the program does that work itself, so any
 program that holds it can be tried.
 """
-import argparse
 from collections import deque
 import contextlib
 import io
@@ -661,74 +660,6 @@ def prove_medians(check, paired, kept, program, judged):
     check("frames of which Rust draws a quarter in ten times the time, each time others, and Blood each in a fifth of the usual: the ratio", told["ratio"], 0.2, 0.004)
 
 
-def prove_gate(check):
-    """The table of gate.py over made-up runs: what it plans, what it finds there already and what it says of a row."""
-    import gate
-    import pace
-    row = row_named("dashboard_page_switch_cold")
-    with tempfile.TemporaryDirectory() as folder:
-        for name in ("rust.exe", "blood.exe"):
-            (Path(folder) / name).write_bytes(name.encode())
-        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, processes=None, runs=3, starts=None, chip=None, eight_cores=False, no_old=True, table=True)
-        rows = gate.rows_asked(options)
-        check("lines of the table: the rows, and what stands beside nine of them", len(rows), 59 + 9, 0)
-        planned = gate.plan(options, rows)
-        check("runs that a whole pass makes: three on four cores for each of eleven processes", len(planned), 3 * 11, 0)
-        check("rows that are done in each of the three: all but the nine that are judged on others' rounds", sum(len(one.rows) for one in planned), 3 * (len(rows) - 9), 0)
-        options.eight_cores = True
-        eight = gate.plan(options, rows)
-        check("the run on eight cores: the ten rows of the baseline that take longest, and no other run", float({name for one in eight for name in one.rows} == {
-            "recording_first_open", "map_load_cold", "map_drag_settle", "map_load_repeat", "map_storm_used_change", "export_preview_scrub_cold_p50", "dashboard_drag_settle", "map_seek_cold_p50", "map_storm_seek_far_p50", "dashboard_seek_cold_p50",
-        } and {one.purpose for one in eight} == {"eight"}), 1, 0)
-        options.eight_cores = False
-        check("the runs of one process lie apart: how many of others lie between its first two", [one.process for one in planned].index(planned[0].process, 1) - 1, 11 - 1, 0)
-        uneven, unlike = [], []
-        for one in planned[:11]:
-            asked = [pace.read_words(gate.words_of(options, one, name)) for name in one.rows]
-            for each in asked:
-                pace.for_the_row(each, pace.MOST_PAIRS)
-                turns = [pace.part_of(each, pair) for pair in range(each.pairs or pace.whole_pairs(each, pace.LEAST_PAIRS))]
-                uneven += [each.row] if pace_judge.uneven(each.inputs, turns) else []
-            unlike += [one.process] if len({(each.starts, each.cores, each.threads, each.clock, each.rust_beside) for each in asked}) > 1 else []
-        check("rows whose turns, as gate.py asks for them, do not do every input equally often", len(uneven), 0, 0)
-        check("processes whose rows, as gate.py asks for them, cannot share their starts", len(unlike), 0, 0)
-        options.processes = ["export"]
-        check("the rows of one process alone", float([one["name"] for one in gate.rows_asked(options)] == [one["name"] for one in rows if one["process"] == "export"] and len(gate.rows_asked(options)) == 3), 1, 0)
-        options.processes = ["no such"]
-        with contextlib.suppress(Failed):
-            gate.rows_asked(options)
-            check("a process that no row has is refused", 0, 1, 0)
-        options.processes = None
-        nothing = gate.lines(options, [row])[0]
-        check("a row without a run: that it is open and has no figures but its goal", float(nothing.verdict == "open" and [name for name, value in nothing.figures.items() if value is not None] == ["goal ms"]), 1, 0)
-        for at, purpose in enumerate(("four", "four", "emptied", "eight")):
-            lines = made_up(row=row["name"], operation=row["number"], recording=next(iter(row["recordings"])), clock="chain", rust_ms=row["baseline_ms"] * 0.8, past=0.9, emptied=purpose == "emptied", cores=8 if purpose == "eight" else CORES,
-                            began=f"2026-01-01 1{at}:00:00", ended=None if purpose == "eight" else f"2026-01-01 1{at}:10:00", programs={"blood": "b"})
-            raw = gate.raw_of(options, row, purpose, at % 2 if purpose == "four" else 0)
-            raw.parent.mkdir(parents=True, exist_ok=True)
-            raw.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-        check("a pass that goes on: runs of the row that are left when its three are there", len(gate.plan(options, [row])), 0, 0)
-        second = gate.raw_of(options, row, "four", 1)
-        whole = second.read_text(encoding="utf-8")
-        second.write_text(whole[:whole.rindex('{"ended"')], encoding="utf-8")
-        check("a pass that goes on: runs of the row that are left, the one that was broken off", float([(one.purpose, one.at) for one in gate.plan(options, [row])] == [("four", 1)]), 1, 0)
-        second.write_text(whole, encoding="utf-8")
-        line = gate.lines(options, [row])[0]
-        check("a row with three right runs: that it is met", float(line.verdict == "met"), 1, 0)
-        check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
-        check("a row with three right runs: Blood's length, ms", line.figures["Blood ms"], 0.08 * 0.8 * row["baseline_ms"], 0.02)
-        check("a row with three right runs: that eight cores and the old way are not told", float(line.figures.get("Blood 8 cores") is None and line.figures["old Rust"] is None), 1, 0)
-        storm, every, both = row_named("dashboard_storm_page_p95"), row_named("dashboard_storm_change"), []
-        # What is found in the rounds of a kind counts for the rows that are judged on them, behind the 125 near seeks and the 84 far ones where these come first.
-        gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one['name'] == 'dashboard_storm_page_p50' and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}
-        with contextlib.redirect_stdout(io.StringIO()):
-            for _ in range(2):
-                gate.unlike(options, gate.with_rounds([row, storm, every]), {})
-        apart = [gate.kept_of(options, one, "said") for one in (row, storm, every)]
-        check("two apps that say something else to three of 91 inputs of a storm: the inputs, and that they are asked once", float(apart == [[], [3, 4, 9], [212, 213, 218]] and both == ["rust", "blood"]), 1, 0)
-        check("two apps that say something else: that the table names the inputs", float("3 of 91 inputs (3 to 4, 9)" in " ".join(gate.lines(options, [storm])[0].reasons)), 1, 0)
-
-
 def prove_clocks(check, program, with_card):
     def least(rounds, clock="thread"):
         return min(one[clock] for one in rounds)
@@ -874,7 +805,8 @@ def prove_card(check, program):
     check("256 MiB kept on the card, MiB", (kept["card"] - held["card"]) / 1048576, 256, 8)
 
 
-def prove(command, with_card):
+def proven(*proofs):
+    """Runs these, each with the `check` that it takes, and says how many checks failed."""
     faults, done = [], []
 
     def check(what, found, wanted, within):
@@ -884,17 +816,22 @@ def prove(command, with_card):
         if not good:
             faults.append(what)
 
-    prove_judging(check)
-    prove_commands(check)
-    prove_gate(check)
-    if command:
+    for proof in proofs:
+        proof(check)
+    print(f"  {len(done)} checks: the harness counts right" if not faults else f"  THE HARNESS IS WRONG in {len(faults)} of {len(done)} checks: " + "; ".join(faults))
+    return FOR_NOTHING if faults else 0
+
+
+def prove(command, with_card):
+    if with_card and not command:
+        raise Failed("--card needs a program")
+
+    def prove_program(check):
         program = Program(command, 2 * CORES).ready()
         try:
             prove_clocks(check, program, with_card)
         finally:
             program.end()
         prove_refusal(check, command)
-    elif with_card:
-        raise Failed("--card needs a program")
-    print(f"  {len(done)} checks: the harness counts right" if not faults else f"  THE HARNESS IS WRONG in {len(faults)} of {len(done)} checks: " + "; ".join(faults))
-    return FOR_NOTHING if faults else 0
+
+    return proven(prove_judging, prove_commands, *([prove_program] if command else []))

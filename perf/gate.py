@@ -19,7 +19,8 @@ What it does, all of the timing with `pace.together` and `judge`, and none by it
     the chip     with --chip NAME one run more on the graphics card inside the processor, only told (WGPU_ADAPTER_NAME)
     free         with --free SNAPSHOT three runs of `chain --row --wall` on a machine of its own (alone.py), one with the cache
                  emptied, for the four with a goal in milliseconds. The app draws nothing there (`--without-card`). SNAPSHOT has
-                 Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user
+                 Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user. It needs tools/boat.py:
+                 once that is gone, run it in a worktree of the last commit that has it, with the same two programs
     old          tools/check-desktop-perf.py over each app, unchanged, three trials. Its figure stands beside ours and judges nothing.
                  It only takes the recording that its baseline was measured on
     pictures     with --pictures each input once in both apps, not timed, and how many pixels of the two pictures differ
@@ -404,7 +405,7 @@ def old_way(options, side):
     if not kept.is_file() and not options.table:
         print(f"\n=== the old way over {side}", flush=True)
         kept.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([sys.executable, str(ROOT / "tools" / "check-desktop-perf.py"), "--exe", str(Path(getattr(options, side)).resolve()), "--recording", options.recording, "--game", options.game, "--user", options.user, "--json", str(kept)],
+        subprocess.run([sys.executable, str(ROOT / "tools" / "check-desktop-perf.py"), *(word for name, path in (("exe", getattr(options, side)), ("recording", options.recording), ("game", options.game), ("user", options.user), ("json", kept)) for word in (f"--{name}", str(Path(path).resolve())))],
                        cwd=ROOT, check=False)
     if not kept.is_file():
         return {}, {}
@@ -608,7 +609,7 @@ def main(words=None):
     parser.add_argument("--starts", type=int, help="of the programs in each run; if left out, as many as the kind of run needs")
     parser.add_argument("--chip", help="part of the name of the graphics card inside the processor")
     parser.add_argument("--eight-cores", action="store_true", help=f"only the run on eight cores, of the {LONGEST} rows that a user waits for longest: once, when all else is made")
-    parser.add_argument("--free", metavar="SNAPSHOT",help="of a Boat machine with Python, Wine 9 and the game's folders")
+    parser.add_argument("--free", metavar="SNAPSHOT", help="of a Boat machine with Python, Wine 9 and the game's folders")
     parser.add_argument("--free-game", help="the game's folder on that machine")
     parser.add_argument("--free-user", help="the Paradox user folder on that machine")
     parser.add_argument("--no-old", action="store_true")
@@ -622,6 +623,8 @@ def main(words=None):
     lacking = [name for name in ("rust", *(() if options.table or options.plan else ("recording", "game", "user")), *(("free_game", "free_user") if options.free else ())) if not getattr(options, name)]
     if lacking:
         parser.error(f"{', '.join('--' + name.replace('_', '-') for name in lacking)} is missing")
+    if options.free and not (ROOT / "tools" / "boat.py").is_file():
+        parser.error("--free needs tools/boat.py: run it in a worktree of the last commit that has it")
     os.environ.setdefault("WGPU_BACKEND", "vulkan")
     try:
         rows = rows_asked(options)
