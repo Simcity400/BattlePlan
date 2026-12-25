@@ -101,9 +101,9 @@ test "the collector of a launched game takes one session after the other" {
     if !(std.os.target() is .Linux) { return }
     provide { std.sys.Host, std.tasks.PoolTasks, publish.games.Native, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("launched")?.keep()
+        let started = started_in(folder)?
         let control = Control.new()
         let foreign = try control.library_in(ProcessOf { pid: 1, start_time: 1 })
-        let started = started_in(folder)?
         let kept = control.launching().with { mut held => try held.keep(move started) }
         let steps: Vec<bool> = []
         if kept is .Ok(own) {
@@ -115,6 +115,21 @@ test "the collector of a launched game takes one session after the other" {
         assert foreign is .Err(refused) && refused.why == NOT_LAUNCHED && kept.is_ok()
         assert steps.len() == 16
         for at in 0..steps.len() { assert steps[at] }
+    }
+}
+
+priv fn asks_for_the_end(control: Control) -> bool needs { publish.games.Native, std.sys.Clock } { control.stop(.Save(.None)) && !control.is_over(ProcessOf { pid: 1, start_time: 1 }) }
+/// The window's program lends it to all its tasks, a launched game in it or not.
+test "another task asks for the end by the same control" {
+    provide { std.sys.Host, std.tasks.PoolTasks, publish.games.Native, sys.files.Native } {
+        let control = Control.new()
+        let is_heard = scope {
+            let asks = fork { asks_for_the_end(control) }
+            asks.join_ok()
+        }
+        let is_stopping = control.is_stopping()
+        control.close()
+        assert is_heard && is_stopping
     }
 }
 

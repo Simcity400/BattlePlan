@@ -157,7 +157,11 @@ pub fn dev(tool: str, args: [str], here: str, setup: recorder.proton.Setup) -> O
         let is_ours = match tool {
             "record" => {
                 let .Some(own) = chosen_by(setup, value_of(words, "--game-dir"), value_of(words, "--user-dir"))? else { return .None }
-                for (flag, folder) in [("--game-dir", own.game.clone()), ("--user-dir", own.user.clone())] { if value_of(words, flag).is_none() { words.append_cloned([flag, folder]) } }
+                for (flag, folder) in [("--game-dir", own.game.clone()), ("--user-dir", own.user.clone())] {
+                    if value_of(words, flag).is_some() { continue }
+                    words.push(flag.clone())
+                    words.push(folder.clone())
+                }
                 true
             }
             "finalize" => !words.is_empty() && is_native_session(words[0])

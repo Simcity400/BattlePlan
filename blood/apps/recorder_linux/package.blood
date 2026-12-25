@@ -1,0 +1,17 @@
+/// The recorder of the native Linux game, and the helper that it starts of itself (`recorder.session.HELPER`). It reads the game's memory, so it is
+/// built with the native game's numbers: `python tools/blood.py linux build apps/recorder_linux`.
+Package {
+    name: "battleplan_linux_recorder"
+    entry: "battleplan_linux_recorder.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}
