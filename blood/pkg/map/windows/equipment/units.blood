@@ -97,7 +97,7 @@ fn Site.figures(site: Site, kind: Kind, ask: UnitAsk) -> Option<Figures> {
     if !kind.is_modular() { return .None }
     let found = site.unit_of(ask)?
     let unit = site.unit_at(found)
-    let values = ask.values(stat_table(site.words()).len())
+    let values = ask.values(stat_count(site.words()))
     for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(designer_stat(unit, index, own)) } }
     if kind == .Ship {
         if (try site.ship_scale()) is .Ok(scale) { for index in 0..values.len() { if values[index] is .Some(own) { values[index] = .Some(scale.shown(index, own)) } } }
@@ -158,7 +158,7 @@ fn Site.unit_part(site: Site, mut kept_: Vec<(u32, UnitBonuses)>, ask: UnitAsk) 
         kept_.push((token, made))
     }
     let fixed = kept_[at ?? kept_.len() - 1].1.clone()
-    .Some(.Ok(UnitPart { key, unit: unit_from(row.design, bits_of(site.words(), "support")), equipment: ask.values(stat_table(site.words()).len()), fixed }))
+    .Some(.Ok(UnitPart { key, unit: unit_from(row.design, bits_of(site.words(), "support")), equipment: ask.values(stat_count(site.words())), fixed }))
 }
 priv fn Site.bonuses_of(site: Site, key: str, row: record.tables.domains.economy.SubunitDesignRow) -> UnitBonuses {
     let trickleback: Result<i64, str> = match (try site.fixed("NMilitary", "MAX_CASUALTY_TRICKLEBACK")) { .Ok(most) => .Ok(most), .Err(why) => .Err("the sub-unit's casualty trickleback, held at NMilitary MAX_CASUALTY_TRICKLEBACK, which the mod stack does not give (${why.why})") }
@@ -245,7 +245,7 @@ priv fn Site.technology_steps(site: Site, technology: content.military.technolog
 /// None: the technology says nothing of this name. The last value of a stat counts.
 priv fn Site.stats_for(site: Site, technology: content.military.technology.descriptions.Definition, name: str) -> Option<Vec<(u64, i64)>> {
     let extra = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
-    let is_newer = stat_table(site.words()).len() == game.values.native.equipment_variant.MAX_STAT_COUNT
+    let is_newer = stat_count(site.words()) == game.values.native.equipment_variant.MAX_STAT_COUNT
     let out: Vec<(u64, i64)> = []
     let is_named = false
     for block in technology.unit_bonus {

@@ -123,10 +123,11 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let current = design.module_in(pick.slot)
     let found: Option<Listing> = .None
     let why_unknown: Option<str> = .None
-    if slot_rule(equipment, pick.slot) is .Some(rule) {
+    if unlocked_only && design.unlocked is .Some(.Err(why)) { why_unknown = .Some(why.clone()) }
+    if why_unknown is .None && slot_rule(equipment, pick.slot) is .Some(rule) {
         let offered: Vec<str> = []
-        if unlocked_only { match design.unlocked { .Some(.Ok(own)) => { offered = own.clone() }, .Some(.Err(why)) => { why_unknown = .Some(why.clone()) }, .None => () } } else { offered = every_module(database, rule) }
-        if why_unknown is .None { found = .Some(listing(database, rule, offered, current is .Some(_), pick.category)) }
+        if !unlocked_only { offered = every_module(database, rule) } else if design.unlocked is .Some(.Ok(own)) { offered = own.clone() }
+        found = .Some(listing(database, rule, offered, current is .Some(_), pick.category))
     }
     let back = design.edit.closed()
     if pick.category is .Some(_) && found is .Some(own) && own.groups.len() > 1 { back = design.edit.browsing(.None) }
@@ -147,7 +148,7 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let columns: u64 = if across > 0 { across.to_u64() } else { 1 }
     let area = form.rect(SELECTOR)
     let seen: u64 = 5
-    if area is .Some(rect) { seen = std.num.max((rect[3].to_i32() - corner[1]) / std.num.max(cell[1], 1), 1).to_u64() }
+    if area is .Some(rect) { seen = std.num.max(rect[3].to_i32().wrapping_sub(corner[1]) / std.num.max(cell[1], 1), 1).to_u64() }
     let lines = (all.entries.len() + columns - 1) / columns
     let first: u64 = if area is .Some(rect) { form.steps(SELECTOR, rect, lines.saturating_sub(seen), seen) } else { 0 }
 
@@ -161,7 +162,7 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let asks: Vec<map.windows.host.RowAsk> = []
     for at in first * columns..std.num.min((first + seen) * columns, all.entries.len()) {
         offers.push(site.offer(design, pick.slot, all, at, recorded, current, fitting, icons, blocked, mut costless))
-        let place = [corner[0] + (at % columns).to_i32() * cell[0], corner[1] + (at / columns - first).to_i32() * cell[1]]
+        let place = [corner[0].wrapping_add((at % columns).to_i32().wrapping_mul(cell[0])), corner[1].wrapping_add((at / columns - first).to_i32().wrapping_mul(cell[1]))]
         asks.push(map.windows.host.RowAsk { name: "module:$at", of: .Window(if all.entries[at] is .Category(_) { CATEGORY_ENTRY } else { MODULE_ENTRY }), place: .At(place) })
     }
     for line in warnings { form.warn(line) }
@@ -259,6 +260,7 @@ priv fn write_offer(mut entry: map.windows.host.Form, given: map.gui.files.Given
     if own.hover is .Some(hover) { entry.hover(target, hover.clone()) }
 }
 /// The pictures of what a ship's module can do stand one behind the other, without gaps for those that are left out.
+@overflow(wrap)
 priv fn write_ship_pictures(mut entry: map.windows.host.Form, texts: content.texts.localisation.Localisation, database: content.names.equipment.Database, module: str) {
     if entry.element("stat_icons") is .None { return }
     let x: i32 = 0
@@ -344,7 +346,7 @@ fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design,
     form.row(given, ROLES, map.windows.host.RowAsk { name: "roles", of: .DropDown(ROLES), place: .At(at), is_over: true }) { mut menu =>
         menu.lay(given)
         let height: i32 = if menu.element("tank_role_grid") is .Some(element) && element.grid() is .Some(grid) { std.num.max(grid.slot_size.size[1].value, 1) } else { 1 }
-        let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "role:$which", of: .Window("tank_designer_role_entry"), place: .At([0, which.to_i32() * height]) } for which in 0..roles.len()]
+        let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "role:$which", of: .Window("tank_designer_role_entry"), place: .At([0, which.to_i32().wrapping_mul(height)]) } for which in 0..roles.len()]
         menu.rows(given, "tank_role_grid", asks) { which, mut entry =>
             let role = roles[which].clone()
             let name = non_empty(if texts.get(role.key) is .Some(_) { told(texts, role.key, []) } else { .None }) ?? role.key

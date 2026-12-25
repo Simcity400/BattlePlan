@@ -177,6 +177,9 @@ fn single_bits(mask: u64) -> Vec<u64> { [1u64 << at for at in 0..64u64 if mask >
 fn stat_at(words: content.script.Vocabulary, keyword: str) -> Option<u64> { match (try content.script.equipment_stats.stat_index(words, keyword)) { .Ok(found) => found, .Err(_) => .None } }
 /// Name, text key, and whether more is better, of every stat; nothing where the recording lacks the game's tables.
 fn stat_table(words: content.script.Vocabulary) -> Vec<(str, str, bool)> { match (try content.script.equipment_stats.stat_metadata(words)) { .Ok(rows) => rows.to_vec(), .Err(_) => [] } }
+/// How many there are, and one of them, for whoever asks often: the table itself is copied each time.
+fn stat_count(words: content.script.Vocabulary) -> u64 { match (try content.script.equipment_stats.stat_metadata(words)) { .Ok(rows) => rows.len(), .Err(_) => 0 } }
+fn stat_row(words: content.script.Vocabulary, index: u64) -> Option<(str, str, bool)> { match (try content.script.equipment_stats.stat_metadata(words)) { .Ok(rows) => if index < rows.len() { .Some(rows[index].clone()) } else { .None }, .Err(_) => .None } }
 
 /// Which kind of experience a design costs.
 @derive(Copy, Eq)

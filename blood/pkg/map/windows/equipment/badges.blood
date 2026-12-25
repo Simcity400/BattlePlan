@@ -26,7 +26,7 @@ priv fn Site.hit_profile(site: Site, design: Design) -> i64 fails { content.Refu
             // Of several the last one counts.
             let last: Option<str> = .None
             for (word, value) in unit.sheet.words { if std.text.eq_ignore_ascii_case(word, "hit_profile_mult") { last = .Some(value.clone()) } }
-            if last is .Some(value) { factor = content.parser.script_fixed5(value) ?? fail refused("Invalid hit_profile_mult on $key") }
+            if last is .Some(value) { factor = content.parser.authored_fixed5(value) catch { _ => fail refused("Invalid hit_profile_mult on $key") } }
         }
     }
     let visibility = site.ship_value(design, "sub_visibility")?
@@ -56,9 +56,8 @@ priv fn Site.dominance(site: Site, design: Design) -> i64 fails { content.Refuse
     let submarine = bits_of(site.words(), "submarine")
     if submarine == 0 { fail refused("The game does not define the submarine equipment type") }
     let hangar = if design.categories & submarine != 0 { SUBMARINE_CARRIER_SIZE } else { CARRIER_SIZE }
-    let table = stat_table(site.words())
-    if hangar >= table.len() { fail refused("No carrier size stat") }
-    let carrier = scaled(site.ship_value(design, table[hangar].0)?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?)
+    let .Some(size) = stat_row(site.words(), hangar) else { fail refused("No carrier size stat") }
+    let carrier = scaled(site.ship_value(design, size.0)?, site.fixed("NNavy", "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?)
     scaled(base, SCALE + speed + range_ + guns + carrier)
 }
 

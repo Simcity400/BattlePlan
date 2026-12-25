@@ -212,10 +212,8 @@ fn Site.source_text(site: Site, name: SourceName, company: Company) -> str fails
             .Unknown { why, .. } => fail refused("the design team, whose name is missing ($why)")
         }
         .Reliability => {
-            let table = stat_table(site.words())
-            let index = content.script.equipment_stats.RELIABILITY_STAT
-            if index >= table.len() { fail refused("reliability, which the build's stat table does not name") }
-            game_text(texts, table[index].1)?
+            let .Some(row) = stat_row(site.words(), content.script.equipment_stats.RELIABILITY_STAT) else { fail refused("reliability, which the build's stat table does not name") }
+            game_text(texts, row.1)?
         }
     }
 }
@@ -269,15 +267,15 @@ priv fn Site.bonus_line(site: Site, part: UnitPart, index: u64, shown: i64, bonu
 
 /// The game's list of what gives how much of a value, a line each, in its order.
 fn Site.breakdown(site: Site, design: Design, index: u64, with_unit: bool, scale: Option<Result<ShipScale, str>>, mut warnings: Vec<str>) -> str {
-    let table = stat_table(site.words())
     match design.sources {
         .Err(why) => {
             warn_once(mut warnings, "The stat hovers leave out the game's breakdown of each stat by its sources: $why")
             return ""
         }
         .Ok(sources) => {
-            if index >= sources.by_stat.len() || index >= table.len() { return "" }
-            let (_, label, is_good) = table[index]
+            if index >= sources.by_stat.len() { return "" }
+            let .Some(row) = stat_row(site.words(), index) else { return "" }
+            let (_, label, is_good) = row
             let own_scale: Option<ShipScale> = .None
             if scale is .Some(.Ok(held)) { own_scale = .Some(held) }
             if scale is .Some(.Err(why)) && (index == SUPPLY_CONSUMPTION || index == CARRIER_SIZE || index == SUBMARINE_CARRIER_SIZE) {
@@ -371,7 +369,9 @@ fn Site.cost_hover(site: Site, design: Design, scale: Option<Result<ShipScale, s
             }
         }
     } }
-    let body = if text.len() > title.len() + 1 { text[title.len() + 1..].clone() } else { "" }
+    // The line end behind the title belongs to neither. A title that brings its own line ends got none.
+    let rest: str = text[title.len()..].clone()
+    let body: str = if rest.starts_with("\n") { rest[1..].clone() } else { rest.clone() }
     map.windows.host.Hover { title, body: if without_line_ends(body).is_empty() { .None } else { .Some(body) }, missing }
 }
 /// The production cost with the game's picture of a factory, and beside it the most that it may be.

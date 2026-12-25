@@ -33,7 +33,7 @@ pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<
     let called = if form.element(path) is .Some(own) { own.path.clone() } else { path.clone() }
     let columns = page.columns
     let last_row = (choices.len() + columns - 1) / columns
-    let start = form.steps(path, page.area, last_row.saturating_sub(page.rows), page.rows) * columns
+    let start = form.steps(called, page.area, last_row.saturating_sub(page.rows), page.rows) * columns
     let shown = std.num.min(choices.len().saturating_sub(start), page.rows * columns)
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$called:${start + at}", of: .Window(template.clone()), place: .Slot([(at % columns).to_i32(), (at / columns).to_i32()]) } for at in 0..shown]
     form.rows(given, path, asks) { at, mut row =>
@@ -47,18 +47,26 @@ pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<
 /// What fits into a grid at once.
 @derive(Copy)
 struct Page { columns: u64, rows: u64, area: [f32; 4], cell: [i32; 2] }
-/// None if the installed window has no such grid, or nothing of it is laid out.
-priv fn page_of(mut form: map.windows.host.Form,given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Page> needs { sys.maths.C, sys.maths.C64 } {
+/// None if the installed window has no such grid, or nothing of it is laid out. One that can't be measured fails the window.
+priv fn page_of(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Page> needs { sys.maths.C, sys.maths.C64 } {
     form.lay(given)
     let element = form.element(path)?
     let grid = element.grid()?
     let holder = form.holder(path)?
+    let most = grid.max_slots
     let measured = try map.gui.files.grid_geometry(grid, holder.content, element.path)
-    let .Ok(own) = measured else { return .None }
-    let (across, down) = (std.num.max(own.size[0] / std.num.max(own.cell[0], 1), 1), std.num.max(own.size[1] / std.num.max(own.cell[1], 1), 1))
-    let columns = if grid.max_slots[1] == 1 { across } else { std.num.max(grid.max_slots[0], 1) }
-    let area = [holder.origin[0] + own.position[0].to_f32() * holder.scale, holder.origin[1] + own.position[1].to_f32() * holder.scale, own.size[0].to_f32() * holder.scale, own.size[1].to_f32() * holder.scale]
-    .Some(Page { columns: columns.to_u64(), rows: down.to_u64(), area, cell: own.cell })
+    match measured {
+        .Err(missing) => {
+            form.fail_with(.Failed(missing.why.clone()))
+            .None
+        }
+        .Ok(own) => {
+            let (across, down) = (std.num.max(own.size[0] / std.num.max(own.cell[0], 1), 1), std.num.max(own.size[1] / std.num.max(own.cell[1], 1), 1))
+            let columns = if most[1] == 1 { across } else { std.num.max(most[0], 1) }
+            let area = [holder.origin[0] + own.position[0].to_f32() * holder.scale, holder.origin[1] + own.position[1].to_f32() * holder.scale, own.size[0].to_f32() * holder.scale, own.size[1].to_f32() * holder.scale]
+            .Some(Page { columns: columns.to_u64(), rows: down.to_u64(), area, cell: own.cell })
+        }
+    }
 }
 /// A model in the place of an entry's sprite, and the entry's name to the right of it.
 @overflow(wrap)
@@ -66,7 +74,10 @@ priv fn put_model(mut row: map.windows.host.Form, given: map.gui.files.Given<map
     for name in ["sprite", "icon_slot_shadow", "priority"] { row.hide(name) }
     let (inset, width) = shadow_of(row, given, cell[1])
     let at: Option<[i32; 2]> = if row.element("name") is .Some(element) && element.text_box() is .Some(field) { .Some(field.position) } else { .None }
-    if at is .Some(own) { row.change("name") { mut text => text.offset = .Some([inset + width + 4 - own[0], 5 - own[1]]) } }
+    if at is .Some(own) {
+        let shift = [inset + width + 4 - own[0], 5 - own[1]]
+        row.change("name") { mut text => text.offset = .Some(shift) }
+    }
     match portraits.of(model, SMALL) {
         .None => row.wait()
         .Some(.Ok(still)) => row.picture(.Some([(inset + (width - cell[1]) / 2).to_f32(), 0.0, cell[1].to_f32(), cell[1].to_f32()]), still)
@@ -149,7 +160,7 @@ pub fn Niches.of(form: map.windows.host.Form, given: map.gui.files.Given<map.gui
 pub fn Niches.can_open(niches: Niches) -> bool { niches.frames > 0 && niches.selected is .Some(_) }
 /// `view_of` gives the view that a frame leads to, the first being 1.
 pub fn Niches.show(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_of: (i32) -> str) needs { sys.maths.C, sys.maths.C64 } {
-    let choices: Vec<Choice> = [Choice { name: "Role icon $frame", does: .Press(.Show(view_of(frame))) } for frame in 1..std.num.max(niches.frames, 0) + 1]
+    let choices: Vec<Choice> = [Choice { name: "Role icon ${at + 1}", does: .Press(.Show(view_of(at + 1))) } for at in 0..std.num.max(niches.frames, 0)]
     let outline = "${niches.sprite}_selected"
     let no_models = Portraits.new()
     form.cover("niche_icon_selector")

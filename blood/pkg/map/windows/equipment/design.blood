@@ -195,7 +195,7 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
 }
 priv fn Site.recorded_stats(site: Site, mut warnings: Vec<str>) -> Stats {
     let hour = site.hour
-    let count = stat_table(site.words()).len()
+    let count = stat_count(site.words())
     let others: Vec<Option<i64>> = [Option<i64>.None for _ in 0..count]
     if hour.state() is .Some(state) && (hour.kind is .Ship | .Sea || !state.named_bonuses.is_empty()) {
         for entry in state.stat_cache {
@@ -582,7 +582,7 @@ priv fn Site.apply(site: Site, mut design: Design, made: Ingredients, archetype_
         plane = .Some(PlaneRules { thrust_agility: agility, single_naval_armament: single })
     }
     let most = site.fixed("NProduction", "MAX_EQUIPMENT_RESOURCES_NEED")? / SCALE
-    let summed = composed(words, database, design.at, made, stat_table(words).len(), is_plane, plane, std.num.max(most, 0).to_u64())?
+    let summed = composed(words, database, design.at, made, stat_count(words), is_plane, plane, std.num.max(most, 0).to_u64())?
     let lanes: [Option<i64>; 10] = [.None; 10]
     for lane in 0..10u64 { lanes[lane] = .Some(summed.stats[record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()]) }
     let is_unit_shown = hour.kind is .Tank | .Plane
@@ -704,7 +704,7 @@ priv fn Site.unlocked_modules(site: Site) -> Vec<str> fails { content.Refused } 
             for name in all {
                 let found = catalog.get(name)?
                 let .Some(technology) = found else { continue }
-                for item in technology.modules { if item.keyword() is .None && item.value.scalar_str() is .Some(module) && seen.insert(std.text.ascii_lower_str(module)) { out.push(std.text.ascii_lower_str(module)) } }
+                for item in technology.modules { if item.key is .None && item.value.scalar_str() is .Some(module) && seen.insert(std.text.ascii_lower_str(module)) { out.push(std.text.ascii_lower_str(module)) } }
             }
         }
     }

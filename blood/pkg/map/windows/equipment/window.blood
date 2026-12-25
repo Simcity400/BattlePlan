@@ -543,20 +543,20 @@ priv fn Site.write_unknown_check(site: Site, mut form: map.windows.host.Form) ne
     let key = "EQUIPMENT_DESIGNER_AUTO_UPGRADED_CHECKBOX_BUTTON_DESC"
     let (at, path): (Option<[i32; 2]>, str) = if form.element(name) is .Some(element) && element.button() is .Some(own) { (.Some(own.position), element.path.clone()) } else { (.None, "") }
     if at is .Some(place) && form.holder("") is .Some(around) && form.size_of(given, STAT_ENTRY) is .Some(size) {
-        form.row(given, "", map.windows.host.RowAsk { name: "auto_upgraded_missing", of: .Window(STAT_ENTRY), place: .At(place) }) { mut own => for field in ["label", "value"] { own.text(given, field, BLANK) } }
+        form.row(given, "", map.windows.host.RowAsk { name: "auto_upgraded_missing", of: .Window(STAT_ENTRY), place: .At(place), is_silent: true }) { mut own => for field in ["label", "value"] { own.text(given, field, BLANK) } }
         let title = first_line(text_or_key(given.texts, key)).0
         let clip: Option<[f32; 4]> = if around.clip is .Some(cut) { .Some([cut[0].to_f32(), cut[1].to_f32(), std.num.max(cut[2] - cut[0], 0).to_f32(), std.num.max(cut[3] - cut[1], 0).to_f32()]) } else { .None }
         form.add_region(map.windows.host.Region { path, rect: [around.origin[0] + place[0].to_f32(), around.origin[1] + place[1].to_f32(), size[0].to_f32(), size[1].to_f32()], clip, is_disabled: true, hover: .Some(map.windows.host.Hover { title, missing: [site.hour.no_state() ?? NOT_RECORDED] }) })
     }
 }
-/// The drawing behind the slots, of which only the parts of fitted modules are shown.
+/// The drawing behind the slots, of which only the parts of fitted modules are shown. Nothing of it can be hit.
 priv fn Site.write_drawing(site: Site, mut form: map.windows.host.Form, design: Design) needs { sys.maths.C, sys.maths.C64 } {
     let given = site.given.given
     let tag = std.text.ascii_lower_str(site.hour.tag)
     let name: Option<str> = .None
     for own in ["equipment_designer_${design.key}_$tag", "equipment_designer_${design.key}", "equipment_designer_${design.archetype}_$tag", "equipment_designer_${design.archetype}"] { if name is .None && given.interface.number(own) is .Some(_) { name = .Some(own.clone()) } }
     let .Some(window) = name else { return }
-    form.row(given, "equipment_modules/equipment_preview", map.windows.host.RowAsk { name: "blueprint", of: .Window(window), place: .At([0, 0]), fits_holder: true }) { mut drawing =>
+    form.row(given, "equipment_modules/equipment_preview", map.windows.host.RowAsk { name: "blueprint", of: .Window(window), place: .At([0, 0]), fits_holder: true, is_silent: true }) { mut drawing =>
         for slot in children_in(drawing, "module_slots") {
             if !slot.is_container { continue }
             let parts: Vec<str> = [part.name.clone() for part in children_in(drawing, "module_slots/${slot.name}") if part.is_container]
@@ -647,7 +647,9 @@ priv fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Des
     let down: u64 = if grid.max_slots[1] > 0 { grid.max_slots[1].to_u64() } else { std.num.max((lines.len() + columns - 1) / columns, 1) }
     let (corner, goes_across) = ([grid.position.x.value, grid.position.y.value], grid.add_horizontal)
 
-    let warnings: Vec<str> = []
+    // What the hovers of several columns lack is said once for all of them.
+    let warnings = form.now.warnings.clone()
+    let earlier = warnings.len()
     let hovers: Vec<map.windows.host.Hover> = []
     let labels: Vec<str> = []
     for line in lines {
@@ -667,16 +669,16 @@ priv fn Site.write_grid(site: Site, mut form: map.windows.host.Form, design: Des
         hovers.push(map.windows.host.Hover { title, body: if body.is_empty() { .None } else { .Some(body) }, missing })
         labels.push(label)
     }
-    for line in warnings { form.warn(line) }
+    for at in earlier..warnings.len() { form.warn(warnings[at]) }
     let asks: Vec<map.windows.host.RowAsk> = []
     for at in 0..lines.len() {
         let (column, line): (u64, u64) = if goes_across { (at % columns, at / columns) } else { (at / down, at % down) }
-        asks.push(map.windows.host.RowAsk { name: "stat:$called:$at", of: .Window(template.clone()), place: .At([corner[0] + column.to_i32() * width, corner[1] + line.to_i32() * height]) })
+        asks.push(map.windows.host.RowAsk { name: "stat:$called:$at", of: .Window(template.clone()), place: .At([corner[0].wrapping_add(column.to_i32().wrapping_mul(width)), corner[1].wrapping_add(line.to_i32().wrapping_mul(height))]) })
     }
     form.rows(given, path, asks) { at, mut own =>
         own.text(given, "label", labels[at])
         own.text(given, value_at, lines[at].value ?? BLANK)
-        hover_whole(mut own, given, hovers[at])
+        for target in ["", "label", value_at.clone()] { own.hover(target, hovers[at].clone()) }
     }
 }
 /// A side of a grid's slot in pixels.
@@ -715,7 +717,9 @@ priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: De
     let size = [own_size[0], std.num.min(own_size[1], around.content[1])]
     if order == .Some(.BySize) { teams.sort_by { a, b => b.size.cmp(a.size) } }
     if order == .Some(.ByName) { teams.sort_by_key { team => text_or_key(texts, team.look.name) } }
-    let place = [(around.content[0] - size[0]) / 2, (around.content[1] - size[1]) / 2]
+    // In the middle of a room as large as the window that begins in the layout's corner, as in the Rust app.
+    let place = [(around.content[0].wrapping_sub(size[0]) / 2).wrapping_sub(around.logical[0]), (around.content[1].wrapping_sub(size[1]) / 2).wrapping_sub(around.logical[1])]
+    // Nothing of the window can be hit while the list is open, also beside the list.
     form.cover("")
     form.row(given, "", map.windows.host.RowAsk { name: "teams", of: .Window(TEAM_LIST), place: .At(place), is_over: true, room: .Some(size) }) { mut menu =>
         menu.resize(given, "", size)
@@ -723,7 +727,7 @@ priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: De
         menu.press("sorting_options/sort_name", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(.ByName))).text()) })
         menu.press("sorting_options/sort_size", map.windows.host.Press { act: .Show(edit.with_menu(.Some(.Teams(.BySize))).text()) })
         let corner: Option<[i32; 2]> = .None
-        if menu.element("organisations") is .Some(outer) && outer.container() is .Some(top) && menu.element("organisations/organisation_list") is .Some(inner) && inner.list_box() is .Some(list) { corner = .Some([top.position.x.value + list.position[0], top.position.y.value + list.position[1]]) }
+        if menu.element("organisations") is .Some(outer) && outer.container() is .Some(top) && menu.element("organisations/organisation_list") is .Some(inner) && inner.list_box() is .Some(list) { corner = .Some([top.position.x.value.wrapping_add(list.position[0]), top.position.y.value.wrapping_add(list.position[1])]) }
         for name in ["filter_options", "sorting_options/sort_cost", "sorting_options/sort_capacity", "organisations/organisation_list"] { menu.hide(name) }
         if corner is .Some(first) { write_team_rows(mut menu, given, edit, teams, first, entry_size, size) }
     }
@@ -737,14 +741,15 @@ priv fn size_in_files(given: map.gui.files.Given<map.gui.sprites.WindowArt>, nam
 priv fn write_team_rows(mut menu: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, edit: Edit, teams: [Team], corner: [i32; 2], entry: [i32; 2], room: [i32; 2]) needs { sys.maths.C, sys.maths.C64 } {
     let texts = given.texts
     menu.lay(given)
-    let page = std.num.max((room[1] - corner[1]) / std.num.max(entry[1], 1), 1).to_u64()
+    let page = std.num.max(room[1].wrapping_sub(corner[1]) / std.num.max(entry[1], 1), 1).to_u64()
     let area = [corner[0].to_f32(), corner[1].to_f32(), entry[0].to_f32(), entry[1].to_f32() * page.to_f32()]
-    let start = menu.steps("organisations/organisation_list", area, (teams.len() + 1).saturating_sub(page), page)
+    let called = if menu.element("organisations/organisation_list") is .Some(own) { own.path.clone() } else { "" }
+    let start = menu.steps(called, area, (teams.len() + 1).saturating_sub(page), page)
     let shown = std.num.min(teams.len() + 1 - std.num.min(start, teams.len() + 1), page)
     let asks: Vec<map.windows.host.RowAsk> = []
     for slot in 0..shown {
         let which = start + slot
-        asks.push(map.windows.host.RowAsk { name: if which == 0 { "0" } else { "${teams[which - 1].id}" }, of: .Window(if which == 0 { NO_TEAM_ENTRY } else { TEAM_ENTRY }), place: .At([corner[0], corner[1] + slot.to_i32() * entry[1]]), room: .Some(room) })
+        asks.push(map.windows.host.RowAsk { name: if which == 0 { "0" } else { "${teams[which - 1].id}" }, of: .Window(if which == 0 { NO_TEAM_ENTRY } else { TEAM_ENTRY }), place: .At([corner[0], corner[1].wrapping_add(slot.to_i32().wrapping_mul(entry[1]))]), room: .Some(room) })
     }
     menu.rows(given, "", asks) { slot, mut own =>
         let which = start + slot
@@ -849,6 +854,7 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
     }
 }
 /// Puts a picture of any size into the middle of its entry.
+@overflow(wrap)
 priv fn centre_icon(mut entry: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, icon: map.windows.host.Icon) {
     let size: Option<[i32; 2]> = match icon {
         .Sprite(name) => sprite_size(given, name)
@@ -857,7 +863,10 @@ priv fn centre_icon(mut entry: map.windows.host.Form, given: map.gui.files.Given
     let .Some(own) = size else { return }
     let around: Option<[i32; 2]> = if entry.element("") is .Some(root) && root.container() is .Some(container) { .Some([container.size.size[0].value, container.size.size[1].value]) } else { .None }
     let at: Option<[f32; 2]> = if entry.element("icon") is .Some(element) && element.icon() is .Some(held) { .Some(held.position) } else { .None }
-    if around is .Some(room) && at is .Some(place) { entry.change("icon") { mut control => control.offset = .Some([(room[0] - own[0]) / 2 - place[0].to_i32(), (room[1] - own[1]) / 2 - place[1].to_i32()]) } }
+    if around is .Some(room) && at is .Some(place) {
+        let shift = [(room[0] - own[0]) / 2 - place[0].to_i32(), (room[1] - own[1]) / 2 - place[1].to_i32()]
+        entry.change("icon") { mut control => control.offset = .Some(shift) }
+    }
 }
 /// A model is called after the equipment that its name begins with, else like the design.
 priv fn Site.model_title(site: Site, design: Design, model: str) -> str {
