@@ -236,6 +236,9 @@ priv fn unsettled_state(fields: [content.parser.Item]) -> Option<str> {
 priv fn read_settled(family: Family, words: content.script.Vocabulary, bytes: [u8], path: str, move document: content.parser.Document) -> ParsedFile fails { content.Failure } {
     settled_states(document, path)?
     let (items, logged) = family.read(words, bytes, path)?
+    // What nobody asks for goes at once: the trees of all files together are far larger than the roster.
+    document.items.retain { item => family == .Assets && (item.keyword_is("animation") || item.keyword_is("light")) }
+    if family == .Assets { items.retain { item => item.keyword_is("entity") } }
     ParsedFile { document, items, overlay_names: .None, logged }
 }
 priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> FileOutcome needs { content.Reading } {
@@ -280,7 +283,6 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     let object_paths = content.map.object_file_order(interface, gfx)
     let asset_paths = content.layers.load_order("gfx/", ".asset", gfx)
     let object_files = std.tasks.par_map(object_paths) { path => read_file(layers, path, .Objects) }
-    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, path, .Assets) }
 
     let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
@@ -297,6 +299,7 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     }
     objects.for_each { name, mesh => if mesh is .Some(own) { building.roster.descriptors.meshes.insert(name.clone(), own.clone()) } }
 
+    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, path, .Assets) }
     let animations: std.BTreeMap<str, Vec<AnimationDefinition>> = std.BTreeMap.new()
     at = 0
     for outcome in move asset_files {
