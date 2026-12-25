@@ -31,8 +31,18 @@ what = "with Rust's grouping of columns (Compactions.of with .ByTable, a throwaw
 
 [[case]]
 kind = "digests"
+part = "border"
+what = "rooms.py border:o,ro: one run of 1,500 hours of long8, whose journal Rust's writers made; programs that are killed around the ends of its segments (hours 720 and 1,440) and go on"
+
+[[case]]
+kind = "text"
+part = "whose"
+what = "rooms.py killed:o,or,ro: a recording is ours only when our recorder wrote every hour of its last run, whoever began and whoever ended it"
+
+[[case]]
+kind = "digests"
 part = "cuts"
-what = "twelve recordings cut off anywhere behind a commit of either app, taken up by both and ended"
+what = "recordings cut off anywhere behind a commit of either app, taken up by both and ended. A draw in which a compaction wrote over the end is not counted: a cut there is the unit test `a power cut at any write of a compaction leaves every hour that was committed`"
 
 [[case]]
 kind = "digests"
@@ -49,7 +59,11 @@ what = "Compactions group the columns of a section by who reads them (R4's rule)
 approved = true
 
 [[allowed]]
-what = "One section more, recorder.ours, says which run our recorder wrote (R6)"
+what = "One section more, recorder.ours, written at each commit, says how far our recorder wrote the last run (R6)"
+approved = true
+
+[[allowed]]
+what = "A capture that ends between the beginning of a run and its first hour is told as cut off behind the last hour of the run before. Rust says nothing of the stop there"
 approved = true
 
 [[allowed]]

@@ -115,7 +115,11 @@ what = "A reader that reads along believes only bytes it read just now when it s
 approved = true
 
 [[allowed]]
-what = "The journal makes its next segment before the record that says it follows, and a call that failed has changed nothing that counts, so the capture can go on or be ended whatever failed. Rust writes the record first: when the disk has no room for the new file, the reader waits for it and never sees how the capture ended. The files are the same. Therefore a later segment without a record is no damage; Rust says it is. It costs a word in one case: a power cut takes the end of a segment exactly between two of its records, and every byte of the next one. No hour is lost that Rust would keep, and the capture's end is told as a stop, but nobody says that there was more"
+what = "The journal makes its next segment before the record that says it follows, and a call that failed has changed nothing that counts, so the capture can go on or be ended whatever failed. Rust writes the record first: when the disk has no room for the new file, the reader waits for it and never sees how the capture ended. The files are the same"
+approved = true
+
+[[allowed]]
+what = "A segment that the journal names and that is gone, or has not even its first eight bytes, is told as damage. Rust says nothing there, for its writer names a segment before it makes it. A later segment that nobody names is damage in both, also when it holds nothing"
 approved = true
 
 [[allowed]]
@@ -124,4 +128,4 @@ approved = true
 
 [[allowed]]
 what = "A recording in which one session names several branches as its beginning opens, with all of them and a warning. The Rust app refuses it (`session has multiple process-start branches`), although its preview of 5 December 2026 wrote such ones: loads8 is one game process whose three branches begin at the hours 60787215, 60788115 and 60790276. The user's rule is that released recordings always open"
-approved = false
+approved = true

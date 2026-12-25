@@ -1,26 +1,28 @@
 /// Who wrote a recording, and whether somebody still does.
 namespace record.session
 
-/// The section in which our recorder says which run it began last. The Rust app doesn't know it and lets it stand.
+/// The section in which our recorder says how far it wrote the last run. The Rust app doesn't know it and lets it stand, so it falls
+/// behind when that one's recorder goes on, in the same run or in one of its own.
 pub const OURS_NAME: str = "recorder.ours"
 
-/// What stands in it, written with `Writer.put_named` when the run `run` begins.
-pub fn ours_section(run: u32) -> Vec<u8> {
+/// What stands in it, written with `Writer.put_named` before every commit of a run that our recorder wrote from its first hour on.
+pub fn ours_section(run: u32, last_hour: i32) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     record.codec.push_varint_u64(mut out, run.to_u64())
+    record.codec.push_varint_u64(mut out, last_hour.to_u32().to_u64())
     out.into_vec()
 }
 
-/// Whether our recorder began the recording's last run, or a pass of ours laid the file out. One that the Rust app's recorder went on
-/// with in a run of its own is not ours.
+/// Whether our recorder wrote every hour of the recording's last run, or a pass of ours laid the file out.
 pub fn is_ours(container: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
     if record.write.laid_out_by(container, mut unpacker).is_some() { return true }
     let .Ok(.Some(raw)) = try container.named(OURS_NAME, mut unpacker) else { return false }
     let .Ok(c) = try record.file.open_section(.Named, raw) else { return false }
     let .Ok(run) = try c.varint() else { return false }
-    let last: Option<u32> = .None
-    for held in container.runs { last = .Some(if last is .Some(number) { std.num.max(number, held.run) } else { held.run }) }
-    last is .Some(number) && number.to_u64() == run
+    let .Ok(last_hour) = try c.varint() else { return false }
+    let last: Option<(u32, i32)> = .None
+    for held in container.runs { if !(last is .Some((number, _)) && number > held.run) { last = .Some((held.run, held.through)) } }
+    last is .Some((number, through)) && number.to_u64() == run && through.to_u32().to_u64() == last_hour
 }
 
 /// Whether somebody still records into the file: a run is open, the newest state is none that the game saved, or a program has the

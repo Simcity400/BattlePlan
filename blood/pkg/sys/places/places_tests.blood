@@ -15,6 +15,8 @@ test "files take their places" {
         let taken = try rename_new(new, old)
         assert taken is .Err(refused) && refused.is_taken()
         assert rename_new(new, other)?.unconfirmed.is_none() && std.sys.Fs.read_text(other)? == "3"
+        sync_name(other)?
+        assert (try sync_name(std.path.join(new, "in no folder"))) is .Err(refused) && refused.is_missing()
         let missing = try replace(new, old)
         assert missing is .Err(refused) && refused.is_missing()
         let held = HeldFile.open(other)?

@@ -50,11 +50,7 @@ pub fn publish_distinct(_leave: Receipt, staged: str, preferred: str) -> Applied
         let path = if attempt == 0 { preferred.clone() } else { "$folder${name[..dot]} ($attempt)${name[dot..]}" }
         let placed = try sys.places.rename_new(staged, path)
         match placed {
-            .Ok(done) => {
-                let answer = done
-                if std.os.target() is .Windows && done.unconfirmed.is_none() { if (try sys.places.sync(path)) is .Err(refused) { answer.unconfirmed = .Some(refused) } }
-                return Applied.new(path, answer)
-            }
+            .Ok(done) => return Applied.new(path, done)
             .Err(refused) => if !refused.is_taken() { fail refused_by(refused) }
         }
         attempt += 1
