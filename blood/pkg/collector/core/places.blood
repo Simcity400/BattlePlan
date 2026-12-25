@@ -106,10 +106,12 @@ priv fn find_place(_name: str, site: u64, _is_entry: bool) -> Place needs { Win,
 priv fn place_of(located: exe.sites.Located, site: u64) -> Place fails { Withheld } {
     let key = exe.Rva { at: site & 0xffff_ffff }
     let checked: u64 = if site >> 32 == 0 { 16 } else { site >> 32 }
+    if checked > 16 { fail Withheld { stage: "sentinel", cause: "site asks for $checked verified bytes, more than 16" } }
     let found = located.code(key) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "site withheld: $part: $reason" } }
     let bytes = found.sentinel(checked) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "$part withheld: $reason" } }
+    if bytes.len() != checked { fail Withheld { stage: "sentinel", cause: "site returned ${bytes.len()} verified bytes, expected $checked" } }
     let code: [u8; 16] = [0; 16]
-    let _ = std.slice.copy_bytes(mut code[..checked], bytes)
+    sys.bytes.copy(mut code[..checked], bytes)
     Place { address: found.address, code, checked }
 }
 
