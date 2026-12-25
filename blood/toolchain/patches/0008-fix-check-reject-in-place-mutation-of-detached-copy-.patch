@@ -1,14 +1,15 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Thu, 24 Dec 2026 07:07:44 +1100
+From 4bcfbb9f7e1eaea47efcce33644e4165ad98a589 Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Tue, 22 Dec 2026 16:45:33 -0800
 Subject: [PATCH 08/33] fix(check): reject in-place mutation of detached-copy
  is and let bindings
 
-Upstream commit 4bcfbb9f (#276, issue #940) for the names an `is` test binds. Added:
+Upstream commit 4bcfbb9f7e1eaea47efcce33644e4165ad98a589 (#276, issue #940) for the names an `is` test binds. Added:
 - the names of a `let` pattern (`let Side { u, .. } = s; u.hp = 5`) are watched the same way, except
   those of a type that copies implicitly;
 - a binding taken from a fresh value (`if next() is .Some(n)`) owns it, so it may still be written.
 
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  compiler/check/pattern/match.blood        | 18 +++---

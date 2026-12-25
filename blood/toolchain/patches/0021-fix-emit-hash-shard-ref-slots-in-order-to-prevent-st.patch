@@ -1,16 +1,18 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Fri, 25 Dec 2026 15:39:31 +1100
+From ecb1a38c051cf191f10ca58ee5fafafb3dfd9cde Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Thu, 24 Dec 2026 12:59:19 -0800
 Subject: [PATCH 21/33] fix(emit): hash shard ref slots in order to prevent
  stale rebuilds (#4528)
 
-Upstream commit ecb1a38c (#4528, issue #2519). One conflict of two lines: `entry-unit-key.v2` stays, `plan-stamps.v5` is new.
+Upstream commit ecb1a38c051cf191f10ca58ee5fafafb3dfd9cde (#4528, issue #2519). One conflict of two lines: `entry-unit-key.v2` stays, `plan-stamps.v5` is new.
 
 The name of a compiled object held what a body refers to as a sorted set. A body names its callees, constants and
 layouts by number only, so after an edit that swaps two calls, two constants or two types of one shape the old object
 was linked, also from an empty store and from another worktree's objects, and `blood test` passed a test that had to
 fail. Every reference is now part of the name, in order and with its kind.
 
+(cherry picked from commit ecb1a38c051cf191f10ca58ee5fafafb3dfd9cde)
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  compiler/drive/build/ref_swap_tests.blood | 235 ++++++++++++++++++++

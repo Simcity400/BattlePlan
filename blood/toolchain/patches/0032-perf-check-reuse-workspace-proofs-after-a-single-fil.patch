@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 57338f070f98a7ca649e8bf32701bf3003887d5e Mon Sep 17 00:00:00 2001
 From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 22:12:15 -0800
 Subject: [PATCH 32/33] perf(check): reuse workspace proofs after a single-file

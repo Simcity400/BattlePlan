@@ -1,12 +1,12 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Thu, 24 Dec 2026 07:05:13 +1100
+From 00470462099d831ce530719d02e142b9968ebc24 Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:19:08 -0800
 Subject: [PATCH 05/33] fix(check): raise non-Cancelled failures before
  Cancelled in all { }
 
-Upstream commit 00470462 (#941, issue #304), as is.
+Upstream commit 00470462099d831ce530719d02e142b9968ebc24 (#941, issue #304), as is.
 
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+(cherry picked from commit 00470462099d831ce530719d02e142b9968ebc24)
 ---
  compiler/check/conc.blood       | 15 +++++++-
  compiler/check/conc_tests.blood | 61 +++++++++++++++++++++++++++++++--

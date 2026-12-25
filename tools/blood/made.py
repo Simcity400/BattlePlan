@@ -189,9 +189,14 @@ def rust_tests(program, names, home, work):
     return 1 if wrong or not chosen else 0
 
 
+def ready_names(spec):
+    """Entry names in blood/e2e/made.json that have a maker (excludes 'nobody yet:' entries)."""
+    return [name for name, info in spec.items() if not str(info.get("by", "")).startswith("nobody yet:")]
+
+
 def entry_files(name, folder):
     """Every file of one named entry below `folder`, as sorted POSIX paths relative to `folder`."""
-    found = [folder / name] if (folder / name).is_dir() else [p for p in (folder / f"{name}.battleplan", folder / f"{name}.json") if p.is_file()]
+    found = [p for p in (folder / name, folder / f"{name}.battleplan", folder / f"{name}.json") if p.exists()]
     return sorted(file.relative_to(folder).as_posix() for each in found for file in (each.rglob("*") if each.is_dir() else [each]) if file.is_file())
 
 
@@ -287,19 +292,21 @@ def main(argv):
     asked = parser.parse_args(argv)
     if asked.build:
         return build(asked.build)
-    every = list(json.loads(MADE.read_text(encoding="utf-8")))
+    spec = json.loads(MADE.read_text(encoding="utf-8"))
+    every = list(spec)
     if unknown := [name for name in asked.names if name not in every]:
         raise Refused(f"blood/e2e/made.json does not name {', '.join(unknown)}")
+    ready = ready_names(spec)
     names = asked.names or every
     home = asked.dir.resolve() if asked.dir else reference.home() / "inputs" / "made"
     if asked.write_hashes:
         if asked.names:
-            raise Refused("--write-hashes writes the manifest for all names in blood/e2e/made.json")
-        count, total_bytes = write_hashes(every, home)
-        print(f"{HASHES}: {len(every)} names, {count} files ({total_bytes:,} bytes)")
+            raise Refused("--write-hashes writes the manifest for all ready names in blood/e2e/made.json")
+        count, total_bytes = write_hashes(ready, home)
+        print(f"{HASHES}: {len(ready)} names, {count} files ({total_bytes:,} bytes)")
         return 0
     if asked.verify:
-        return verify(names, home)
+        return verify(asked.names or ready, home)
     work = (asked.work or reference.home() / "work" / "made").resolve()
     rust, ours = work / "rust", work / "ours"
     work.mkdir(parents=True, exist_ok=True)

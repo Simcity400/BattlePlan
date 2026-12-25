@@ -1,13 +1,15 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Fri, 25 Dec 2026 15:40:08 +1100
+From b101e22de0ac477e3c2da424a4b39cb495cd417d Mon Sep 17 00:00:00 2001
+From: Sebastian <hasta84@gmail.com>
+Date: Wed, 23 Dec 2026 04:36:41 +0100
 Subject: [PATCH 24/33] fix(resolve,codec,eval): preserve written provide order
  for same-service wrapping layers (#1082)
 
-Upstream commit b101e22d (#1082, issue #951). The one line for read_work.blood goes into read_stack.blood, where v0.0.19 reads a `provide`.
+Upstream commit b101e22de0ac477e3c2da424a4b39cb495cd417d (#1082, issue #951). The one line for read_work.blood goes into read_stack.blood, where v0.0.19 reads a `provide`.
 
 `provide { S.Live, S.A, S.B }` stacked the layers that wrap their own service by their hashes and not as written.
 
+(cherry picked from commit b101e22de0ac477e3c2da424a4b39cb495cd417d)
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  compiler/codec/expr/provide.blood             | 21 +++--

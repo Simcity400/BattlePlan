@@ -1,12 +1,12 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Thu, 24 Dec 2026 07:06:12 +1100
+From e0148021aeb73fe21cf0495e71c490c161daa1b5 Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:29:24 -0800
 Subject: [PATCH 06/33] fix(check): bind only the named service in provide { S
  = L }
 
-Upstream commit e0148021 (#460, issue #281), as is.
+Upstream commit e0148021aeb73fe21cf0495e71c490c161daa1b5 (#460, issue #281), as is.
 
-Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+(cherry picked from commit e0148021aeb73fe21cf0495e71c490c161daa1b5)
 ---
  compiler/check/assert_tests.blood             |  6 +-
  compiler/check/cap_sandbox_tests.blood        |  2 +-

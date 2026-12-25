@@ -60,6 +60,23 @@ class Manifest(unittest.TestCase):
         self.assertIn("world/stray.txt: unexpected file", err)
         (self.home / "world" / "stray.txt").unlink()
 
+        # Extra sibling NAME.battleplan or NAME.json beside a folder NAME fails.
+        for stray in ("world.battleplan", "world.json"):
+            (self.home / stray).write_bytes(b"stray")
+            code, _, err = self.run_verify()
+            self.assertEqual(code, 1, f"{stray} beside world/ must fail")
+            self.assertIn(f"{stray}: unexpected file", err)
+            (self.home / stray).unlink()
+
+        # Extra folder NAME/ beside a file NAME.battleplan fails.
+        (self.home / "one").mkdir()
+        (self.home / "one" / "stray.battleplan").write_bytes(b"stray")
+        code, _, err = self.run_verify()
+        self.assertEqual(code, 1)
+        self.assertIn("one/stray.battleplan: unexpected file", err)
+        (self.home / "one" / "stray.battleplan").unlink()
+        (self.home / "one").rmdir()
+
         # Unlisted sibling outside the named entries is ignored.
         (self.home / "other.battleplan").write_bytes(b"outside")
         self.assertEqual(self.run_verify()[0], 0)
@@ -75,11 +92,12 @@ class Manifest(unittest.TestCase):
             made.read_hashes(self.manifest)
 
     def test_committed_manifest_covers_every_entry_in_made_json(self):
-        every = set(json.loads(made.MADE.read_text(encoding="utf-8")))
+        spec = json.loads(made.MADE.read_text(encoding="utf-8"))
+        ready = set(made.ready_names(spec))
         hashes = made.read_hashes(made.HASHES)
         covered = {made.owner_of(rel) for rel in hashes}
-        self.assertEqual(covered, every)
-        self.assertGreaterEqual(len(hashes), len(every))
+        self.assertEqual(covered, ready)
+        self.assertGreaterEqual(len(hashes), len(ready))
 
 
 if __name__ == "__main__":

@@ -1,14 +1,16 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Fri, 25 Dec 2026 15:39:59 +1100
+From 7e3eb88a9eb1b115cf521715dfd48844463951fd Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:40:18 -0800
 Subject: [PATCH 23/33] fix(syntax): keep newline blocks separate after is and
  parse shorthand | (#4473)
 
-Upstream commit 7e3eb88a (#4473, issue #4410). Left out: the test of the rewriter for bare variants, which v0.0.19 does not have.
+Upstream commit 7e3eb88a9eb1b115cf521715dfd48844463951fd (#4473, issue #4410). Left out: the test of the rewriter for bare variants, which v0.0.19 does not have.
 
 After `if m is .Idle {` with an empty body, a block on the next line was read as the body of the `if` and skipped when
 the pattern did not match.
 
+(cherry picked from commit 7e3eb88a9eb1b115cf521715dfd48844463951fd)
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  compiler/syntax/parse.blood                |   6 +-

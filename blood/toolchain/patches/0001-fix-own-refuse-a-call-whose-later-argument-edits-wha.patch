@@ -1,6 +1,6 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Simcity400 <powntastic@gmail.com>
-Date: Thu, 24 Dec 2026 07:03:35 +1100
+From e47fd64f5b6137065a3f4bbde323de1bdd173456 Mon Sep 17 00:00:00 2001
+From: Sebastian Herrlinger <hasta84@gmail.com>
+Date: Wed, 23 Dec 2026 03:23:53 +0000
 Subject: [PATCH 01/33] fix(own): refuse a call whose later argument edits what
  an earlier one reads
 
@@ -9,12 +9,13 @@ before the call, so the callee saw the change. An argument read from a place now
 its call. A value copied out first (a plain integer) and an edit of a part that does not overlap
 stay allowed.
 
-From upstream pull request #1120 (issue #917), with these additions:
+From upstream commit e47fd64f5b6137065a3f4bbde323de1bdd173456 (pull request #1120, issue #917), with these additions:
 - a slice or view that a later argument points elsewhere (`f(s[0], { s = t; 7 })`, `f(r, { r = b; 7 })`,
   `poke(mut s[0], { s = t; 5 })`) is refused too;
 - the refusal is `aliased_call_arguments` and names the argument that was read first.
 Blood's own code that relied on the order computes the later argument in a `let` first.
 
+Co-Authored-By: Simcity400 <powntastic@gmail.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  apps/bawk2/defs.blood                         |  3 +-
