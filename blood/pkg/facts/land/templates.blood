@@ -85,12 +85,8 @@ priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, a
 ///
 /// They make most of the work, about 5 us for a template, whenever the designs or the templates change. So `which` counts here: a widget
 /// for one country has only that country's templates worked out, and an hour in which nothing changed costs nothing (`Answer.held`).
-pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
-    let kept = TemplatesKept.nothing()
-    templates_with(tables, desk, at, count, which, mut kept)
-}
-/// The same for whoever asks at one hour after the other and holds `kept` meanwhile.
-pub fn templates_with(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { facts.kit.Content } {
+/// `kept`: what it kept at the hour before (`facts.all.AnswerKept`), or `TemplatesKept.nothing()`.
+pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { facts.kit.Content } {
     if templates_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, template_decimals(), why) }
     let answer = facts.kit.Answer.new(at, template_decimals())
     let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)

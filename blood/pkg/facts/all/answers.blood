@@ -10,7 +10,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
 pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width>, kept: AnswerKept }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
-pub enum AnswerKept { Nothing }
+pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.lists == ask.lists && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
@@ -143,7 +143,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
 }
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
 /// `earlier`: the same tables at the hour that the ask looks back to. `kept`: what the dataset kept when it was asked at this place before.
-priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut _kept: AnswerKept) -> facts.kit.Answer needs { facts.kit.Content } {
+priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
         .FuelBranches | .ResourceSeries | .Autonomy => drawn_rows(tables, found, entries[place], ask)
@@ -268,7 +268,12 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         }
         .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
         .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
-        .Templates { count } => facts.land.templates(tables, desk, ask.at, count, ask.which)
+        .Templates { count } => {
+            let own = templates_kept(std.mem.replace(mut kept, .Nothing))
+            let made = facts.land.templates(tables, desk, ask.at, count, ask.which, mut own)
+            kept = .Templates(Box.new(move own))
+            made
+        }
         .DivisionEquipment => facts.land.division_equipment(tables, desk, ask.at, ask.which)
         .TemplateEquipment => facts.land.template_equipment(tables, desk, ask.at, ask.which)
         .TrainingQueue => facts.land.training(tables, desk, ask.at, ask.which)
@@ -352,6 +357,16 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
     let shown = as_untold(ask.dataset.untold(), move answer)
     if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
     shown
+}
+/// What `land.templates` kept when it was asked at this place before, or nothing yet.
+priv fn templates_kept(move kept: AnswerKept) -> facts.land.TemplatesKept {
+    match move kept {
+        .Templates(boxed) => {
+            let held = move boxed
+            held.take()
+        }
+        _ => facts.land.TemplatesKept.nothing()
+    }
 }
 /// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
 /// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason

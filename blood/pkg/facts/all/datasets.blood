@@ -585,8 +585,8 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
         .ProducedTypes { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .None
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .MenLostMonthTotals { .. } => .Some(facts.land.losses_slot(key))
-        // The pictures of the skills stand before the commanders and are nobody's.
-        .Leaders { .. } => if (key.high >> 32).to_u32() == std.u32.MAX { .None } else { .Some((key.high >> 32).to_u32()) }
+        // The pictures of the skills stand before the commanders under slot MAX, which nobody has: whoever wants them asks for it.
+        .Leaders { .. } => .Some((key.high >> 32).to_u32())
         .DecoratedDivisions | .DivisionEquipment | .TrainingQueue => .Some((key.high >> 32).to_u32())
         .Templates { .. } | .TemplateEquipment | .ArmyExperience | .Supply | .MenLostMonths => .Some(key.high.to_u32())
         // Rows that a saved page asks for by their own numbers, whoever has them now.

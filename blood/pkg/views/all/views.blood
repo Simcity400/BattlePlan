@@ -8,6 +8,7 @@ pub enum View {
     Diplomacy(views.diplomacy.DiplomacyView)
     Economy(views.economy.EconomyView)
     Intelligence(views.intelligence.IntelligenceView)
+    Land(views.land.LandView)
     Naval(views.naval.NavalView)
     Players(views.players.PlayersView)
     Politics(views.politics.PoliticsView)
@@ -23,6 +24,7 @@ pub fn every_view() -> Vec<View> {
     for view in views.diplomacy.DIPLOMACY_VIEWS { all.push(.Diplomacy(view)) }
     for view in views.economy.ECONOMY_VIEWS { all.push(.Economy(view)) }
     for view in views.intelligence.INTELLIGENCE_VIEWS { all.push(.Intelligence(view)) }
+    for view in views.land.LAND_VIEWS { all.push(.Land(view)) }
     for view in views.naval.NAVAL_VIEWS { all.push(.Naval(view)) }
     for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
     for view in views.politics.POLITICS_VIEWS { all.push(.Politics(view)) }
@@ -38,6 +40,7 @@ pub fn View.sheet(view: View) -> views.shared.Sheet {
         .Diplomacy(own) => own.sheet()
         .Economy(own) => own.sheet()
         .Intelligence(own) => own.sheet()
+        .Land(own) => own.sheet()
         .Naval(own) => own.sheet()
         .Players(own) => own.sheet()
         .Politics(own) => own.sheet()
@@ -53,6 +56,7 @@ pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Know
         .Diplomacy(own) => own.ask(options, on, mut asks)
         .Economy(own) => own.ask(options, on, mut asks)
         .Intelligence(own) => own.ask(options, on, mut asks)
+        .Land(own) => own.ask(options, on, mut asks)
         .Naval(own) => own.ask(options, on, mut asks)
         .Players(own) => own.ask(options, on, mut asks)
         .Politics(own) => own.ask(options, on, mut asks)
@@ -68,6 +72,7 @@ pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Gro
         .Diplomacy(own) => own.make(options, on, mut work)?
         .Economy(own) => own.make(options, on, mut work)?
         .Intelligence(own) => own.make(options, on, mut work)?
+        .Land(own) => own.make(options, on, mut work)?
         .Naval(own) => own.make(options, on, mut work)?
         .Players(own) => own.make(options, on, mut work)?
         .Politics(own) => own.make(options, on, mut work)?
