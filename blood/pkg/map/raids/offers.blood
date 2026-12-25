@@ -28,6 +28,15 @@ pub struct ProvinceOffer {
     pub launchable: Launchable
     /// Nobody can tell which offers there are. Then none is drawn, and it is counted.
     pub is_withheld: bool
+    /// The province over which its icon stands, or `NOWHERE`: then it is counted, and with a reason it is withheld.
+    pub anchor: u32
+    pub is_anchor_known: bool
+    /// The sign of its icon: a place in `Raids.glyphs`, or `NO_GLYPH`.
+    pub glyph: u32
+    /// Several kinds of raid or several targets.
+    pub has_plus: bool
+    /// What is missing for its icon: a stretch of `RaidOffers.words`.
+    pub notes: map.gui.files.Span
 }
 
 /// The offers for one country at one hour.
@@ -40,15 +49,17 @@ pub struct RaidOffers {
     /// By province, rising.
     pub provinces: Vec<ProvinceOffer>
     pub targets: Vec<OfferTarget>
-    /// Targets whose province nobody knows.
+    /// Targets whose province nobody knows, and provinces with more targets than the game counts.
     pub unresolved: u64
+    pub wrapped: u64
+    pub words: Vec<str>
     /// Why there are no offers at all, and what is missing for some, by reason.
     pub withheld: Vec<str>
     pub reasons: std.BTreeMap<str, u64>
 }
 
 pub fn RaidOffers.nothing() -> RaidOffers {
-    RaidOffers { version: 0, at: .None, country: 0, provinces: [], targets: [], unresolved: 0, withheld: [], reasons: std.BTreeMap.new() }
+    RaidOffers { version: 0, at: .None, country: 0, provinces: [], targets: [], unresolved: 0, wrapped: 0, words: [], withheld: [], reasons: std.BTreeMap.new() }
 }
 
 /// What stays from hour to hour with the thread that works offers out: how far it is between provinces, which never changes, and the answers

@@ -74,23 +74,243 @@ pub struct RaidIcons {
     pub counts: RaidCounts
     /// Whether something is not told yet: the offers of this hour, or what `RaidMemory` has to say of a recorded raid. The report says which.
     pub waits: bool
-    /// By reason how often something could not be told.
+    /// By reason how often something could not be told of an icon.
     pub reasons: std.BTreeMap<str, u64>
+    /// The same of arrows, why there is none at all, and why a raid that is under way has no unit.
+    arrow_reasons: std.BTreeMap<str, u64>
+    no_arrows: str
+    no_unit: str
+    /// How many raids of the viewing country are not over, and how many of those are under way.
+    begun: u32
+    launched: u32
+    /// The models of planes that were asked for, from hour to hour.
+    choices: map.units.Choices
+    /// Rooms that stay.
+    seen: Vec<SeenRaid>
+    priv points: Vec<[f32; 3]>
 }
 
 pub fn RaidIcons.nothing() -> RaidIcons {
-    RaidIcons { icons: [], ribbons: map.view.ribbons.Ribbons {}, flights: [], counts: RaidCounts.default(), waits: false, reasons: std.BTreeMap.new() }
+    RaidIcons {
+        icons: [], ribbons: map.view.ribbons.Ribbons {}, flights: [], counts: RaidCounts.default(), waits: false, reasons: std.BTreeMap.new(), arrow_reasons: std.BTreeMap.new(), no_arrows: "", no_unit: "", begun: 0, launched: 0
+        choices: map.units.Choices.new(), seen: [], points: []
+    }
 }
 
-/// Adds the columns that `build` reads, `map.units.PLANE_CHOICE_READS` among them. Offers read theirs by themselves.
-pub fn RaidIcons.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+/// A raid of the hour that the viewing country sees or does.
+@derive(Copy)
+struct SeenRaid {
+    /// Its place in `RunRaids.raids`, the key of its row, and how it is.
+    place: u32
+    key: u64
+    is_ours: bool
+    look: RaidLook
+    /// Whether it is the one that its province shows, or would show if nothing were missing.
+    is_bound: bool = false
+}
 
-/// Works the hour out from the start. It asks who looks, the map mode and the graphics, and not for the camera. What a single raid lacks costs
-/// that raid and is counted. An hour whose raids are not all recorded has none, with the reason.
+/// Adds the columns that `build` reads: what the model of a plane is chosen by. Everything else lies in `RaidMemory` and `RaidOffers`.
+pub fn RaidIcons.wants(mut wanted: map.hour.Wanted) { wanted.add_reads(map.units.PLANE_CHOICE_READS) }
+
+/// Works the hour out from the start. It asks who looks and nothing of the camera or of what is switched on: whoever paints asks that. What a
+/// single raid lacks costs that raid and is counted. An hour whose raids are not all recorded has none, with the reason.
 ///
-/// A frame: one look at every raid of the hour, at most some dozen, and nothing else at an hour without any: under 5 us. With raids 50 us of
+/// A frame: two comparisons for every raid of the run, and nothing else at an hour without any: under 5 us. With raids 50 us of
 /// one thread, limit 0.2 ms. It asks no script and searches no way. No memory once the lists have grown.
-pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.clear()
+    let raids = given.world.raids()?
+    let ours = given.viewer()?.ours
+    let .Some(at) = given.hour.unnoted() else { return }
+    let known: Option<view RunRaids> = if given.raid_memory() is .Some(memory) { memory.run_at(at) } else { .None }
+    let (.Some(memory), .Some(run)) = (given.raid_memory(), known) else {
+        // Nobody has worked this hour out yet.
+        out.waits = true
+        given.hour.holds_between(at.hour, at.hour)
+        return
+    }
+    let around = Stretch { first: run.first, last: run.last }
+    let fault = run.fault_at(at.hour, mut around)
+    for place in 0..run.raids.len() {
+        let .Some(look) = run.raids[place].look(at.hour, mut around) else { continue }
+        let is_ours = look.owner == ours
+        // Nobody can tell whose target it is: then it is counted, like one that is aimed at the viewing country.
+        if is_ours || look.aimed == ours || look.aimed_why != 0 { out.seen.push(SeenRaid { place: place.to_u32(), key: run.raids[place].key, is_ours, look }) }
+    }
+    let offers = given.raid_offers()
+    if offers is .None { out.waits = true }
+    if fault.icons != 0 { note(mut out.reasons, memory.words[fault.icons.to_u64()]) } else {
+        out.put_raids(raids, memory, ours)
+        if offers is .Some(made) { out.put_offers(raids, made) }
+    }
+    out.put_arrows(given, raids, memory, run, fault, at.hour, mut around)
+    if offers is .Some(_) { around = Stretch { first: at.hour, last: at.hour } }
+    given.hour.holds_between(around.first, around.last)
+}
+
+priv fn RaidIcons.clear(mut out: RaidIcons) {
+    out.icons.clear()
+    out.ribbons.clear()
+    out.flights.clear()
+    out.seen.clear()
+    out.counts = RaidCounts.default()
+    out.waits = false
+    out.begun = 0
+    out.launched = 0
+    if !out.reasons.is_empty() { out.reasons = std.BTreeMap.new() }
+    if !out.arrow_reasons.is_empty() { out.arrow_reasons = std.BTreeMap.new() }
+    if !out.no_arrows.is_empty() { out.no_arrows = "" }
+    if !out.no_unit.is_empty() { out.no_unit = "" }
+}
+/// Counts a reason. One text may hold several, each on a line.
+fn note(mut reasons: std.BTreeMap<str, u64>, words: str) {
+    if words.is_empty() { return }
+    for line in words.split("\n") {
+        let before = reasons.remove(line) ?? 0
+        reasons.insert(line.clone(), before + 1)
+    }
+}
+
+/// Whether the game shows an icon for the raid. One that is over shows only to those who hear how it ended.
+priv fn SeenRaid.is_shown(seen: SeenRaid, memory: RaidMemory, ours: u32) -> bool {
+    let look = seen.look
+    if look.phase == ENDED { return look.outcome != game.values.raids.OUTCOME_CANCELED && memory.lists[look.told_to.to_u64()].contains(ours) }
+    seen.is_ours || look.is_detected
+}
+/// The order in which raids that share an icon stand behind each other: the first one is shown. Those of others come before one's own.
+priv fn SeenRaid.is_before(one: SeenRaid, other: SeenRaid) -> bool {
+    let (a, b) = (one.look, other.look)
+    if a.group != b.group { return a.group < b.group }
+    if one.is_ours != other.is_ours { return other.is_ours }
+    if a.owner != b.owner { return a.owner < b.owner }
+    if (a.phase == ENDED) != (b.phase == ENDED) { return b.phase == ENDED }
+    if a.ordinal != b.ordinal { return a.ordinal < b.ordinal }
+    one.place < other.place
+}
+
+/// The icons of recorded raids. The game counts the raids of a province in a byte, so 256 of them count as none.
+priv fn RaidIcons.put_raids(mut out: RaidIcons, raids: Raids, memory: RaidMemory, ours: u32) {
+    let shown: Vec<u32> = []
+    for at in 0..out.seen.len() {
+        let seen = out.seen[at]
+        if !seen.look.has_owner { continue }
+        if !seen.is_ours && seen.look.aimed_why != 0 {
+            out.counts.withheld += 1
+            note(mut out.reasons, memory.words[seen.look.aimed_why.to_u64()])
+            continue
+        }
+        if !seen.is_shown(memory, ours) { continue }
+        if seen.look.group == NOWHERE {
+            out.counts.unresolved += 1
+            continue
+        }
+        shown.push(at.to_u32())
+    }
+    // A province has one raid, seldom two.
+    for at in 1..std.num.max(shown.len(), 1) {
+        let place = at
+        while place > 0 && out.seen[shown[place].to_u64()].is_before(out.seen[shown[place - 1].to_u64()]) {
+            shown.swap(place, place - 1)
+            place -= 1
+        }
+    }
+    let first: u64 = 0
+    while first < shown.len() {
+        let group = out.seen[shown[first].to_u64()].look.group
+        let (end, incoming) = (first, 0u64)
+        while end < shown.len() && out.seen[shown[end].to_u64()].look.group == group {
+            if !out.seen[shown[end].to_u64()].is_ours { incoming += 1 }
+            end += 1
+        }
+        let own = (end - first) - incoming
+        for count in [incoming, own] { out.counts.wrapped += (count / 256).to_u32() }
+        let bound: Option<u64> = if incoming % 256 != 0 { .Some(shown[first].to_u64()) } else if own % 256 != 0 { .Some(shown[first + incoming].to_u64()) } else { .None }
+        if bound is .Some(at) {
+            out.seen[at].is_bound = true
+            let one = out.seen[at]
+            out.put_raid(raids, memory, one)
+        }
+        first = end
+    }
+}
+
+priv fn RaidIcons.put_raid(mut out: RaidIcons, raids: Raids, memory: RaidMemory, seen: SeenRaid) {
+    let look = seen.look
+    if seen.is_ours {
+        if look.kind != NOWHERE && look.category == .No {
+            // The arrow of one that is not over counts it.
+            if look.phase == ENDED { out.counts.filtered += 1 }
+            return
+        }
+        if look.kind == NOWHERE || look.category == .Unknown {
+            out.counts.withheld += 1
+            if look.kind == NOWHERE { note(mut out.reasons, unusable(raids, memory, look, "own")) } else { note(mut out.reasons, memory.words[look.category_why.to_u64()]) }
+            return
+        }
+    }
+    if look.anchor == NOWHERE {
+        if look.anchor_why == 0 { out.counts.unanchored += 1 } else {
+            out.counts.withheld += 1
+            note(mut out.reasons, memory.words[look.anchor_why.to_u64()])
+        }
+        return
+    }
+    note(mut out.reasons, memory.words[look.building_why.to_u64()])
+    if look.kind == NOWHERE {
+        out.counts.unknown_glyphs += 1
+        note(mut out.reasons, unusable(raids, memory, look, "incoming"))
+    }
+    if look.glyph == NO_GLYPH {
+        out.counts.missing_glyphs += 1
+        note(mut out.reasons, "no interface file declares $UNKNOWN_GLYPH")
+    }
+    if seen.is_ours { out.counts.own += 1 } else { out.counts.incoming += 1 }
+    let frame: u32 = (if seen.is_ours { 2u32 } else { 4u32 }) + (if look.phase == ENDED { 1u32 } else { 0u32 })
+    out.icons.push(RaidIcon { group: look.group, province: look.anchor, frame, is_enabled: true, glyph: look.glyph, has_plus: false, subject: .Raid { id: (seen.key >> 32).to_u32(), reference_type: seen.key.to_u32(), is_incoming: !seen.is_ours } })
+}
+
+/// Why a kind of raid cannot be used.
+priv fn unusable(raids: Raids, memory: RaidMemory, look: RaidLook, whose: str) -> str {
+    if look.uncertain == NOWHERE { return memory.words[look.kind_why.to_u64()].clone() }
+    let kind: view content.raids.UncertainType = raids.catalog.uncertain[look.uncertain.to_u64()]
+    "$whose raid type ${kind.name} cannot be used: ${kind.reason}"
+}
+
+/// The icons of offers, among those of recorded raids. A province with a raid shows that alone.
+priv fn RaidIcons.put_offers(mut out: RaidIcons, raids: Raids, offers: RaidOffers) {
+    if !offers.withheld.is_empty() {
+        for why in offers.withheld { note(mut out.reasons, why) }
+        return
+    }
+    out.counts.unresolved += offers.unresolved.to_u32()
+    out.counts.wrapped += offers.wrapped.to_u32()
+    if !offers.reasons.is_empty() {
+        offers.reasons.for_each { why, count =>
+            let before = out.reasons.remove(why) ?? 0
+            out.reasons.insert(why.clone(), before + count)
+        }
+    }
+    let raids_shown = out.icons.len()
+    for place in 0..offers.provinces.len() {
+        let own = offers.provinces[place]
+        // A raid whose icon is missing for some reason keeps the offer away as well.
+        if out.seen.any({ seen => seen.look.group == own.province && seen.is_bound }) { continue }
+        if own.is_withheld {
+            out.counts.withheld += 1
+            continue
+        }
+        for word in offers.words[own.notes.from.to_u64()..own.notes.to.to_u64()] { note(mut out.reasons, word) }
+        if own.anchor == NOWHERE {
+            if own.is_anchor_known { out.counts.unanchored += 1 } else { out.counts.withheld += 1 }
+            continue
+        }
+        if own.glyph == NO_GLYPH { out.counts.missing_glyphs += 1 }
+        if own.launchable == .Unknown { out.counts.unverified += 1 }
+        out.counts.offers += 1
+        out.icons.push(RaidIcon { group: own.province, province: own.anchor, frame: 0, is_enabled: own.launchable == .Yes, glyph: own.glyph, has_plus: own.has_plus, subject: .Offer(place.to_u32()) })
+    }
+    if raids_shown > 0 && raids_shown < out.icons.len() { out.icons.sort_by { a, b => a.group.cmp(b.group) } }
+}
 
 /// The plane or ship of flight `at` when `tick` of the hour has passed, 0 in a drag. None for an arrow without a way. Once a picture for each
 /// flight, under 2 us, no memory.
@@ -101,7 +321,14 @@ pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) nee
 /// }
 /// ```
 /// `rules` are `given.world.arrows()?.raids`.
-pub fn RaidIcons.figure(made: RaidIcons, at: u64, raids: Raids, heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines, tick: f32) -> Option<map.units.RaidFigure> from { raids } needs { sys.maths.C } { sys.missing() }
+pub fn RaidIcons.figure(made: RaidIcons, at: u64, raids: Raids, heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines, tick: f32) -> Option<map.units.RaidFigure> from { raids } needs { sys.maths.C } {
+    if at >= made.flights.len() { return .None }
+    let own = made.flights[at]
+    let ribbon = made.ribbons.rows[own.ribbon.to_u64()]
+    let way = made.ribbons.points.view_of()[ribbon.first.to_u64()..(ribbon.first + ribbon.count).to_u64()]
+    let .Some(pose) = own.flight.place(way, heights, rules, tick) else { return .None }
+    .Some(map.units.RaidFigure { entity: own.entity, scale: own.scale, seed: own.seed, position: pose.position, facing: pose.facing, progress: pose.progress, stages: raids.catalog.types[own.kind.to_u64()].unit_animations })
+}
 
 /// Why the raid mode shows no icon although nothing is wrong, for the mode's button and its row in the list.
 @derive(Copy, Eq)
@@ -115,12 +342,18 @@ pub enum RaidQuiet { NoRaids, TooFar, TooNear }
 /// if made.quiet(.Some(camera.height), reach) is .Some(quiet) { hint = quiet.words() }
 /// ```
 pub fn RaidIcons.quiet(made: RaidIcons, height: Option<f32>, reach: [f32; 2]) -> Option<RaidQuiet> {
-    if made.waits || !made.reasons.is_empty() { return .None }
+    if made.waits || !made.reasons.is_empty() || made.lacks_something() { return .None }
     if made.icons.is_empty() { return .Some(.NoRaids) }
     let .Some(own) = height else { return .None }
     if own > reach[1] { return .Some(.TooFar) }
     if own < reach[0] { return .Some(.TooNear) }
     .None
+}
+
+/// Whether an icon is missing or shows less than the game knows.
+priv fn RaidIcons.lacks_something(made: RaidIcons) -> bool {
+    let own = made.counts
+    own.unverified + own.withheld + own.unanchored + own.unresolved + own.wrapped + own.missing_glyphs + own.unknown_glyphs != 0
 }
 
 /// In the app's words.
@@ -132,6 +365,33 @@ pub fn RaidQuiet.words(quiet: RaidQuiet) -> str {
     }
 }
 
-/// What the report of the map says about raids. `Notes.first` are the lines about arrows and units, which M13 writes itself today. Never in a
-/// frame.
-pub fn RaidIcons.notes(made: RaidIcons, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+/// What the report of the map says about what holds for arrows and units. Never in a frame.
+pub fn RaidIcons.notes(made: RaidIcons, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let _ = hour
+    let notes = map.layers.run.Notes.nothing()
+    let told = map.base.Limitations.told([])
+    told.note_raid_arrows(made.begun.to_u64(), made.launched.to_u64())
+    notes.first = told.lines.clone()
+    notes
+}
+
+/// What a person should hear of icons and arrows that are missing or show less than the game knows, in the app's words: M23 puts it among the
+/// warnings of the picture. Never in a frame.
+pub fn RaidIcons.warnings(made: RaidIcons) -> Vec<str> {
+    let out: Vec<str> = []
+    if made.waits { out.push("Raid icons for this hour and viewing country are still being built; none are drawn yet.") }
+    let own = made.counts
+    let listed: Vec<str> = []
+    for gap in [
+        (own.unverified, "offers drawn grey with an unverified tint"), (own.withheld, "provinces withheld"), (own.unanchored, "icons with no anchor"), (own.unresolved, "raid targets with no province"), (own.wrapped, "byte counters wrapped")
+        (own.missing_glyphs, "icons drawn without their undeclared glyph"), (own.unknown_glyphs, "incoming raids of a type the port cannot use (refused content or a refused token), drawn with the unknown glyph")
+    ] { if gap.0 > 0 { listed.push("${gap.0} ${gap.1}") } }
+    if !listed.is_empty() { out.push("Raid icons: ${std.text.join(listed, ", ")}.") }
+    // Tokens that nobody can use come last.
+    made.reasons.for_each { why, count => if !why.starts_with(content.tables.REFUSED) { out.push("Raid icons: $why ($count)") } }
+    made.reasons.for_each { why, count => if why.starts_with(content.tables.REFUSED) { out.push("Raid icons: $count refused tokens: ${why[content.tables.REFUSED.len()..]}.") } }
+    if !made.no_arrows.is_empty() { out.push("Raid arrows are not drawn: ${made.no_arrows}.") }
+    made.arrow_reasons.for_each { why, count => out.push("Raid arrows: $count refused, $why.") }
+    if own.units_missing > 0 { out.push("Raid arrows: ${own.units_missing} launched raids are drawn without their unit: ${made.no_unit}.") }
+    out
+}
