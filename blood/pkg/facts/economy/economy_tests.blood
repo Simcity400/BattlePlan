@@ -80,6 +80,7 @@ test "resources are rounded as the trade screen does it, and what is gained stan
     assert answer.population.unplaced == 1
     let own = resources(tables, desk_at(tables), hour_of(10), facts.kit.Which.countries([5]))
     assert [resources_key(key) for key in own.keys] == ["5/3", "5/4"]
+    assert [resources_key(key) for key in resources(tables, desk_at(tables), hour_of(10), facts.kit.Which.countries([NO_SLOT.to_u32()])).keys] == ["r:3", "r:4"]
 }
 
 /// The game's key of a flow, whose places have 24 bits.

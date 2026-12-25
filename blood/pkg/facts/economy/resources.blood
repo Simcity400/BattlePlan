@@ -34,8 +34,8 @@ pub fn resources_reads() -> Vec<facts.kit.Field> {
 @derive(Copy)
 priv struct CountryRows { id: u32, from: u64, to: u64 }
 
-/// `which`: with some countries only their rows are worked out. The rows of the resources are not among them: `resource_list` has these. In
-/// a frame: a pass over the rows' keys when one of them moved, and the figures of the countries that were asked for.
+/// `which`: with some countries only their rows are worked out, and those of the resources only when `NO_SLOT` is one of them. In a frame:
+/// a pass over the rows' keys when one of them moved, and the figures of the countries that were asked for.
 pub fn resources(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
     let holding: view facts.kit.Holding = desk.holding()
     if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, RESOURCE_DECIMALS, why.clone()) }
@@ -68,7 +68,7 @@ pub fn resources(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         let (slot, own) = placed[place]
         push_balances(mut answer, table, rows.view_of()[own.from..own.to], slot, defined)
     }
-    if which is .All | .Keys(_) {
+    if which.takes_country(NO_SLOT.to_u32()) {
         for resource in defined.all() {
             answer.keys.push(facts.kit.RowKey { high: NO_SLOT, low: resource.id.to_u64() })
             answer.push(ResourceFigure.Slot.place(), .Nothing)

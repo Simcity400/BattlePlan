@@ -117,7 +117,8 @@ test "events that are dark in an hour that is read again are dark from the hour 
     start.joins(facts.kit.Seam { last: 115, first: 115, handed: 115 })
     let after = deals_in([ledger_tables(115, [], 0, true, .InPart)], 130)
     let next = deal_log(after, DealSpan { run: 1, first: 115, last: 130 }, move start)
-    assert [gap.first for gap in next.log.dark] == [116] && [change.hour for change in next.log.amended] == [116]
+    // In its first hour the run finds the contract among the terms, and in the next one its events are not known any more.
+    assert [gap.first for gap in next.log.dark] == [116] && [change.hour for change in next.log.amended] == [115, 116]
 }
 
 test "a deal goes on in the run that loads it, if the game still holds its terms" {
