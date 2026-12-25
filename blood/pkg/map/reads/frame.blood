@@ -4,11 +4,15 @@ namespace map.reads
 /// The tables that `reads` names out of the hour's columns, which the asking layer must have named too. Every row that a rule asks for is
 /// then put together from its columns, which costs milliseconds for the large tables: it is for a window, a hover or a rare case, never
 /// for the loop of a frame. A result that uses the frame's hour holds for that hour alone.
-pub fn frame_of(hour: map.hour.Hour, reads: [record.derive.Reads]) -> record.derive.Frame fails { map.hour.Withheld } {
+pub fn frame_of(hour: map.hour.Hour, reads: [record.derive.Reads]) -> record.derive.Frame fails { map.hour.Withheld } { frame_of_rows(hour, reads, { _, _ => true })? }
+
+/// The same with only the rows that `keep` wants, for a layer that asks about a few units: it looks at every key, and only what is kept costs
+/// more. The frame says of its tables that they are whole, so a rule that counts rows, or asks who is missing, gets what `keep` left it.
+pub fn frame_of_rows(hour: map.hour.Hour, reads: [record.derive.Reads], keep: (record.tables.Table, record.file.Key) -> bool) -> record.derive.Frame fails { map.hour.Withheld } {
     let .Some(now) = hour.hour() else { fail map.hour.Withheld { why: "no hour is shown" } }
     let frame = record.derive.Frame.empty(now)
     let (rows, room): (Vec<u32>, Vec<u8>) = ([], [])
-    for wanted in record.derive.gathered(reads) { frame.put(held_of(hour, wanted, mut rows, mut room)?) }
+    for wanted in record.derive.gathered(reads) { frame.put(held_of(hour, wanted, { key => keep(wanted.table, key) }, mut rows, mut room)?) }
     frame
 }
 
@@ -23,12 +27,13 @@ priv fn stand_of(seen: map.hour.Seen) -> record.derive.Stand {
     }
 }
 
-priv fn held_of(hour: map.hour.Hour, wanted: record.derive.Wanted, mut rows: Vec<u32>, mut room: Vec<u8>) -> record.derive.Held fails { map.hour.Withheld } {
+priv fn held_of(hour: map.hour.Hour, wanted: record.derive.Wanted, keep: record.file.Key -> bool, mut rows: Vec<u32>, mut room: Vec<u8>) -> record.derive.Held fails { map.hour.Withheld } {
     let table = wanted.table
     let stand = stand_of(hour.seen(table)?)
     if !stand.has_rows() { return record.derive.Held.without(table, stand) }
     let held = hour.known(table)?
-    let there = held.there(mut rows).to_vec()
+    let there: Vec<u32> = []
+    for row in held.there(mut rows) { if keep(held.key(row.to_u64())) { there.push(row) } }
     there.sort_by { a, b => held.key(a.to_u64()).cmp(held.key(b.to_u64())).then(a.cmp(b)) }
     let described = table.columns()
     let columns: Vec<record.file.Plane> = []

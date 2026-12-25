@@ -238,7 +238,7 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     let missing: Vec<(str, str)> = []
     let batch = library.read(shelf.layers, shelf.models, shelf.decode, wanted, shelf.is_recorded, mut missing)?
     for own in missing { library.failed.insert(own.0.clone(), own.1.clone()) }
-    if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing)? } }
+    if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing, mut batch)? } }
     tell(batch.movement_refusals, MOVEMENTS_REFUSED, mut notes)
     if !batch.attachment_refusals.is_empty() {
         let parts: Vec<str> = []
@@ -266,11 +266,11 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
 
 /// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing
 /// even so.
-priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
+priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>, mut batch: Batch) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
     let left: Vec<(str, str)> = []
     if !missing.is_empty() {
         let again: Vec<(str, str)> = []
-        let _ = library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?
+        batch.take_in(library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?)
     }
     for own in missing {
         if library.place(own.0) is .None {
@@ -280,8 +280,14 @@ priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.
         let _ = library.failed.remove(own.0)
         shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
     }
-    library.stand_ins(recorded, models, shelf.decode, first)?
+    library.stand_ins(recorded, models, shelf.decode, first, mut batch)?
     left
+}
+/// What was refused of the recording's own entities is said with the rest.
+priv fn Batch.take_in(mut batch: Batch, other: Batch) {
+    other.movement_refusals.for_each { path, why => if batch.movement_refusals.get_view(path) is .None { batch.movement_refusals.insert(path.clone(), why.clone()) } }
+    other.attachment_refusals.for_each { reason, count => count_up(mut batch.attachment_refusals, reason, count) }
+    other.unjointed.for_each { own => let _ = batch.unjointed.insert(own.clone()) }
 }
 priv const MOVEMENTS_REFUSED: str = "Model animations that do not read, so their entities stand in their bind pose: "
 
@@ -299,7 +305,7 @@ priv fn no_mesh_told(entity: content.map.mesh.descriptors.InheritedEntity, name:
 }
 
 /// Reads the recording's own entity beside each new one of a visual mod.
-priv fn Library.stand_ins(mut library: Library, recorded: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, first: u64) needs { map.world.Loading } fails { content.Failure } {
+priv fn Library.stand_ins(mut library: Library, recorded: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, first: u64, mut batch: Batch) needs { map.world.Loading } fails { content.Failure } {
     let names = [library.models[at].name.clone() for at in first..library.models.len() if library.models[at].is_visual]
     if names.is_empty() { return }
     let from_ = library.models.len()
@@ -308,6 +314,7 @@ priv fn Library.stand_ins(mut library: Library, recorded: content.layers.Layers,
     let made = try library.read(recorded, models, decode, names, true, mut dropped)
     library.places = shown
     if made is .Err(failure) { fail failure.clone() }
+    if made is .Ok(own) { batch.take_in(own) }
     for at in from_..library.models.len() {
         let own = library.places.lookup(library.models[at].name)
         if own is .Some(place) { library.models[(place - library.first.models).to_u64()].instead = .Some(library.first.models + at.to_u32()) }

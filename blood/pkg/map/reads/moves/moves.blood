@@ -5,6 +5,8 @@ namespace map.reads.moves
 /// What the rules need of the game's files.
 pub struct MoveContent {
     pub graph: view content.units.unit_path.MoveGraph
+    /// The provinces with their neighbours as the files have them, which `graph` was made of.
+    pub provinces: view content.map.province_graph.ProvinceGraph
     pub geometry: view content.map.province_geometry.ProvinceGeometry
     /// The strategic region of each province, the provinces of each state, and the states that nobody can enter.
     pub areas: view std.BTreeMap<u32, u32>
@@ -194,7 +196,9 @@ fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused 
 }
 priv fn area_sizes_of(frame: record.derive.Frame) -> Vec<i32> fails { content.Refused } {
     let sizes: Vec<i32> = []
-    for area in told(try frame.numbers(.Provinces, "controller_area"))? {
+    let areas = told(try frame.loose_column(.Provinces, "controller_area"))?
+    for place in 0..areas.len() {
+        let .Some(area) = told(try areas.optional(place))? else { continue }
         if area < 0 || area > 0xf_ffff { continue }
         while sizes.len() <= area.to_u64() { sizes.push(0) }
         sizes[area.to_u64()] += 1
@@ -212,15 +216,13 @@ priv fn armies_of(frame: record.derive.Frame, links: record.derive.Links, slots:
     let order = [provinces[at].to_u64() << 32 | at for at in 0..units.keys.len()]
     order.sort()
     let found: Vec<content.units.unit_path.Occupant> = Vec.with_capacity(units.keys.len())
-    let described = record.tables.Table.Divisions.columns()
-    let step = described[record.derive.column_at(.Divisions, "hit_points")].step
     let at: u64 = 0
     for i in 0..units.keys.len() {
         while at < moving.keys.len() && moving.keys[at] < units.keys[i] { at += 1 }
         if at == moving.keys.len() || moving.keys[at] != units.keys[i] { return refused("division ${record.derive.hex(units.keys[i].low)} has no movement row")? }
         let raw = owners[i].to_u32()
         let owner = if raw.to_u64() < slots.len() && slots[raw.to_u64()] != map.reads.NO_SLOT { slots[raw.to_u64()] } else { slot_in(links, raw)? }
-        found.push(content.units.unit_path.Occupant { owner, retreating: retreats[at] != 0, strength: if step is .Some(own) { told(try own.value(strengths[i]))? } else { strengths[i] } })
+        found.push(content.units.unit_path.Occupant { owner, retreating: retreats[at] != 0, strength: strengths[i] })
     }
     [((one >> 32).to_u32(), found[one & 0xffff_ffff]) for one in order]
 }

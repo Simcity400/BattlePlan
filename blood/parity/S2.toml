@@ -55,6 +55,7 @@ rows = [
   ["five hundred blocks of conditions in words", "500", "6.158", "37", "0.167", "0.105 to 0.218"],
 ]
 opening = "ours reads all texts and scripts of the content at once: 0.6 to 0.7 s of all threads, and 0.12 to 0.14 s for the first pass over every text; Rust reads when it is asked: 2.05 to 2.08 s for the same first pass"
+memory = "the most of a whole run over every text of the language at one hour of long8, with the recording open: ours 417 MB, Rust 927 MB"
 
 [reuse]
 rows = [
