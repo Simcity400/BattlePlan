@@ -376,5 +376,11 @@
  },
  "map-world-installed": {
   "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
+ },
+ "map-world-guns-theatres": {
+  "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding TableId::RailwayGunCounterInputs on province 1 with RAILWAY_GUN_HEADER_SINGLE localisation and TableId::FactionTheatres with one theatre on strategic region 1 and FACTION_PING_WINDOW sprite), its installation as DIR/game and DIR/user"
+ },
+ "map-world-icons": {
+  "by": "a folder like map-world: common::map::world_with(DIR/map.battleplan, adding BuildingRow entries and building definitions for naval headquarter, special project facility, rocket site, gun emplacement, radar station and strategic location on land provinces 1..=3 plus a TableId::NavalResults row on sea province 4), its installation as DIR/game and DIR/user"
  }
 }

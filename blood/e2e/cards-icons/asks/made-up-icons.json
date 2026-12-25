@@ -1,0 +1,36 @@
+{
+ "about": "In a small synthetic map world holding the remaining map icon window families (naval headquarter, facility, rocket site, gun emplacement, radar, strategic location and naval combat results), sweeping collects their cards and BaseIcons off changes the drawn picture",
+ "from": [],
+ "folders": {"world": "map-world-icons"},
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', native(world + '/game')), 'map.fog', False), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["session", "start", "map", "--size", "1280x720", "--scale", "1", "--idle", "30", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(world)/map.battleplan", "--hour", "0", "--timeout", "180"]],
+  [["app", "show", "map", "--timeout", "60"]],
+  [["app", "map", "--move", "32,32,120", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0 and it.report.counters.hour == 0"]},
+  [["app", "ui", "--match", "Map Surface"], "surface = it.nodes[0].box"],
+  [["app", "shot"], "icons_on = picture(it.path)"],
+  {"sweep": "$(grid(surface, 110))", "as": "default_cards",
+   "so": [
+    "len({card.title for card in it.values()}) >= 2"]},
+  [["app", "map", "--mode", "naval", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.modeShown == 'naval'"]},
+  {"sweep": "$(grid(surface, 110))", "as": "naval_cards",
+   "so": [
+    "len(it) >= 1"]},
+  [["app", "map", "--mode", "default", "--timeout", "120"]],
+  [["app", "settings", "--set", "map.baseIcons=off"]],
+  [["app", "wait", "--pictured", "--timeout", "60"]],
+  [["app", "shot"], "not (picture(it.path) == icons_on)"],
+  {"kept": "made-up-icons", "is": {"default": "$(default_cards)", "naval": "$(naval_cards)"}}
+ ]
+}
