@@ -222,7 +222,7 @@ test "a result has the event that made it" {
     results.insert(7, 8)
     let check = at_hour(7)
     let report = oracle.Report.new(.None)
-    check.take([event(1, 8, 7)], .Ok(results), .Ok(std.BTreeSet.new()), 8, mut report)
+    check.take([event(1, 8, 7)], .Ok(results.clone()), .Ok(std.BTreeSet.new()), 8, mut report)
     assert report.differences.is_empty() && check.events == 1 && check.pending.len() == 1
     check.forget_shown(results, 8)
     assert check.pending.len() == 0

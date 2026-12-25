@@ -73,7 +73,7 @@ test "a unit without its battles is told" {
     compare_packet(8, battles, .Value(.None), 0, "x", 0x1f, mut report)?
     let entry = record.tables.base.UnitCombatReference { combat: 7, kind: 0 }
     let packet = record.tables.base.UnitCombatReferences { sample_hour: .Host, entries: [entry] }
-    compare_packet(8, battles, .Value(.Some(packet)), 2, "x", 1, mut report)?
+    compare_packet(8, battles, .Value(.Some(packet.clone())), 2, "x", 1, mut report)?
     compare_packet(8, battles, .Value(.Some(packet)), 1, "x", 1, mut report)?
     assert report.differences == [
         "x 0x1f: replay \"unavailable\", save \"required same-hour complete native unit vector\""

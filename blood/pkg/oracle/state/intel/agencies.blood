@@ -209,7 +209,7 @@ priv fn level_row(ordinal: u32) -> record.tables.domains.intelligence.AgencyUpgr
 priv fn agency_with(upgrades: Vec<content.save.intel.AgencyUpgradeLevel>) -> content.save.intel.Agency {
     let nothing = content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: [] }
     content.save.intel.Agency {
-        name: .None, created: true, upgrade_progress: nothing, upgrade: .Some(b"UPGRADE_a".to_vec()), upgrades: upgrades.clone(), defense: nothing, active_count: 0, unknown_f0: 0, admission_ceiling: 0
+        name: .None, created: true, upgrade_progress: nothing.clone(), upgrade: .Some(b"UPGRADE_a".to_vec()), upgrades: upgrades.clone(), defense: nothing, active_count: 0, unknown_f0: 0, admission_ceiling: 0
         operatives: [], captured: [], recruitment: .None, cryptology: .None
     }
 }
@@ -226,7 +226,7 @@ test "rows whose upgrade is unknown are refused together" {
     assert (try levels_by_country([level_row(0), level_row(0)], agencies, countries)) is .Err(twice) && twice.why == "GER.upgrades has duplicate recorded ordinal 0"
 }
 test "upgrades are compared in their order" {
-    let saved = [content.save.intel.AgencyUpgradeLevel { token: b"upgrade_a".to_vec(), level: 3 }, content.save.intel.AgencyUpgradeLevel { token: b"upgrade_b".to_vec(), level: 1 }]
+    let saved: Vec<content.save.intel.AgencyUpgradeLevel> = [content.save.intel.AgencyUpgradeLevel { token: b"upgrade_a".to_vec(), level: 3 }, content.save.intel.AgencyUpgradeLevel { token: b"upgrade_b".to_vec(), level: 1 }]
     let country = content.save.intel.Country { agency: .Some(agency_with(saved)), ..content.save.intel.Country.default() }
     let report = oracle.Report.new(.None)
     assert compare_levels([level_row(0), level_row(4)], [0, 1], country, true, "GER.upgrades", agency_words(), mut report)? == 1

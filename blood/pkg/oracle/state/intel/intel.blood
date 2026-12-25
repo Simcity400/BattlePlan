@@ -123,7 +123,8 @@ test "the example knows its countries by all their numbers" {
     let hour = example_hour()?
     let countries = hour.countries()?
     assert countries.required_tag(105)?.view_of() == b"GER" && countries.required_tag(6)?.view_of() == b"POL" && countries.of_slot(2).is_some()
-    assert (try country_of(content.save.intel.Pack.default(), b"GER".to_vec())) is .Err(unknown) && unknown.why == "intel table references unknown saved country GER"
+    let empty = content.save.intel.Pack.default()
+    assert (try country_of(empty, b"GER".to_vec())) is .Err(unknown) && unknown.why == "intel table references unknown saved country GER"
     assert missing_word(hour) == "recorded lexical dictionary is unavailable; the dependent token name and fields remain unverified"
 }
 test "a word with a nul is no plain word" {

@@ -1,0 +1,20 @@
+/// Runs the command as `battleplan-cli dev oracle` does, with the same arguments. The last line is the refusal, or "done".
+namespace parity_saves_joined
+
+/// usage: RECORDING SAVE --game-dir DIR --user-dir DIR [--hour N] [--branch ID] [--recounted-country TAG]
+/// The hashes of the game's files are kept in the folder that BATTLEPLAN_CACHE names, as by the Rust app.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let cache: Result<str, str> = .Err("BATTLEPLAN_CACHE names no folder")
+    let given = std.sys.Env.var("BATTLEPLAN_CACHE")
+    if given is .Some(folder) && !folder.is_empty() { cache = .Ok(folder.clone()) }
+    let places = oracle.Places { game: .Err("--game-dir is missing"), user: .Err("--user-dir is missing"), cache }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native } {
+        oracle.command(args, places) catch { record.Invalid { why } => {
+            let _ = try std.sys.Stdio.write_out("refused: $why\n")
+            return 1
+        } }
+    }
+    let _ = try std.sys.Stdio.write_out("done\n")
+    0
+}

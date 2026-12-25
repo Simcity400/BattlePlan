@@ -97,8 +97,8 @@ test "advisors are compared place by place" {
     let saved = content.save.characters.AppointedAdvisor { slot: b"theorist".to_vec(), character: oracle.handle(73, 7) }
     let report = oracle.Report.new(.None)
     let unproven = Unproven { unjoined: [], cut: [] }
-    assert compare_country([row], [saved], .None, "x", mut unproven, mut report) == 1
+    assert compare_country([row.clone()], [saved.clone()], .None, "x", mut unproven, mut report) == 1
     assert report.differences.is_empty() && unproven.unjoined == ["x[0].idea"]
-    assert compare_country([row, row], [saved], .None, "x", mut unproven, mut report) == 1 && compare_country([], [saved], .None, "y", mut unproven, mut report) == 0
+    assert compare_country([row.clone(), row], [saved.clone()], .None, "x", mut unproven, mut report) == 1 && compare_country([], [saved], .None, "y", mut unproven, mut report) == 0
     assert report.differences == ["x count: replay 2, save 1", "x[1]: replay 7, save \"absent\"", "y count: replay 0, save 1", "y[0]: replay \"absent\", save 7"]
 }

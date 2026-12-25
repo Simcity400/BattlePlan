@@ -275,6 +275,6 @@ test "a number that a save has twice is refused" {
 test "damage is compared as far as both sides have it" {
     let report = oracle.Report.new(.None)
     let row = record.tables.domains.air.AirCombatDamage { cause: 3, amount: 5 }
-    compare_damage([row, row], [content.save.air.Damage { cause: 4, amount: content.save.zero() }], "x", mut report)
+    compare_damage([row.clone(), row], [content.save.air.Damage { cause: 4, amount: content.save.zero() }], "x", mut report)
     assert report.differences == ["x.count: replay 2, save 1", "x[0].cause: replay 3, save 4", "x[0].amount: replay 5, save 0"] && report.scalar_checks == 1
 }

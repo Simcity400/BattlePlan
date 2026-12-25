@@ -68,7 +68,7 @@ priv fn handle_text(handle: Option<u64>) -> str { if handle is .Some(own) { "typ
 
 test "fields are told as texts" {
     let report = oracle.Report.new(.None)
-    let tags = [b"GER".to_vec(), b"ITA".to_vec()]
+    let tags: Vec<Vec<u8>> = [b"GER".to_vec(), b"ITA".to_vec()]
     compare_field(false, { => told(tags) }, { => handle_text(.Some(0x5_0000_0007)) }, "x.y", mut report)
     compare_field(true, { => "" }, { => "" }, "x.y", mut report)
     assert report.scalar_checks == 2 && report.differences == ["x.y: replay \"[\\\"GER\\\", \\\"ITA\\\"]\", save \"type=7 id=5\""]
