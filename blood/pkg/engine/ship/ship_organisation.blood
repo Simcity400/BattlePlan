@@ -292,25 +292,26 @@ priv fn check_source(object: u64, table: exe.Rva) needs { engine.memory.Game } f
 
 /// A doctrine of the task force in the game's tree: how many ships of how many follow it, and what it adds.
 priv const DOCTRINE_COUNTS: u64 = 0x28
-priv fn tree_node(node: u64, why: str) -> TreeStep needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let place = the<engine.memory.TreeNode>(node)
-    let at = organisation_part(node, engine.memory.TreeNode.NIL.offset)?
-    let left = place.expect(engine.memory.TreeNode.LEFT, why)?.address
-    let .Some(nil) = engine.memory.read<u8>(at) else { fail engine.memory.Refused { why: why.clone() } }
+priv fn tree_node(tree: engine.memory.Tree, node: u64, why: str) -> TreeStep needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = organisation_part(node, engine.memory.TreeNode.NIL.offset)?
+    let left = tree_part(tree.link(node, engine.memory.TreeNode.LEFT), why)?
+    let nil = tree_part(tree.mark(node), why)?
     TreeStep { left, nil }
 }
 @derive(Copy)
 priv struct TreeStep { left: u64, nil: u8 }
+priv fn tree_part<T>(move read: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(part) = move read else { fail engine.memory.Refused { why: why.clone() } }
+    part
+}
 
 /// What the doctrines of the owner add to a task force. The tree is walked here and not by `TreeCursor`, which reads more
 /// of its first node than the game's own sum does.
 priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world.DefinitionMemo, mut keys: DoctrineKeys) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let header: [u8; 16] = [0; 16]
-    if !engine.memory.read_bytes(organisation_part(task, TaskForce.DOCTRINES.offset)?, mut header) { fail engine.memory.Refused { why: "ship organisation doctrine header unreadable" } }
-    let head = std.bytes.load_u64_le(header, 0)
-    let count = std.bytes.load_u64_le(header, 8)
+    let tree = tree_part(engine.memory.Tree.read(organisation_part(task, TaskForce.DOCTRINES.offset)?), "ship organisation doctrine header unreadable")?
+    let (head, count) = (tree.head, tree.count)
     if head == 0 { fail engine.memory.Refused { why: "ship organisation doctrine head invalid" } }
-    let first = tree_node(head, "ship organisation doctrine sentinel unreadable")?
+    let first = tree_node(tree, head, "ship organisation doctrine sentinel unreadable")?
     if first.nil != 1 { fail engine.memory.Refused { why: "ship organisation doctrine sentinel invalid" } }
     let total = NOTHING
     if count == 0 { return total }
@@ -321,12 +322,11 @@ priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world
         if visited == count { fail engine.memory.Refused { why: "ship organisation doctrine size mismatch" } }
         visited += 1
         let unreadable = "ship organisation doctrine node unreadable"
-        let place = the<engine.memory.TreeNode>(node)
         let doctrine = the<DoctrineNode>(node)
         let _ = organisation_part(node, engine.memory.TreeNode.NIL.offset)?
-        let parent = place.expect(engine.memory.TreeNode.PARENT, unreadable)?.address
-        let right = place.expect(engine.memory.TreeNode.RIGHT, unreadable)?.address
-        let nil = place.expect(engine.memory.TreeNode.NIL, unreadable)?
+        let parent = tree_part(tree.link(node, engine.memory.TreeNode.PARENT), unreadable)?
+        let right = tree_part(tree.link(node, engine.memory.TreeNode.RIGHT), unreadable)?
+        let nil = tree_part(tree.mark(node), unreadable)?
         let selector = doctrine.expect(DOCTRINE_SELECTOR, unreadable)?
         let modifier = doctrine.expect(DOCTRINE_MODIFIER, unreadable)?
         if nil != 0 { fail engine.memory.Refused { why: "ship organisation doctrine node invalid" } }
@@ -342,7 +342,7 @@ priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world
             let strength = effective_scalar(accumulator, dynamic[1], definitions)?
             total = plus(total, doctrine_share(raw, reach, strength, std.bytes.load_i32_le(counts, 0), std.bytes.load_i32_le(counts, 4)))
         }
-        node = next_node(node, parent, right, count)?
+        node = next_node(tree, node, parent, right)?
     }
     if visited != count { fail engine.memory.Refused { why: "ship organisation doctrine size mismatch" } }
     total
@@ -362,13 +362,13 @@ priv fn doctrine_share(raw: [i64; 4], reach: i64, strength: i64, whole: i32, par
     shares
 }
 /// The node behind this one. No branch of the tree is longer than the tree has nodes.
-priv fn next_node(node: u64, parent: u64, right: u64, count: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let below = tree_node(right, "ship organisation doctrine right unreadable")?
+priv fn next_node(tree: engine.memory.Tree, node: u64, parent: u64, right: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let below = tree_node(tree, right, "ship organisation doctrine right unreadable")?
     if below.nil == 0 {
         let found = right
         let left = below.left
-        for _ in 0..count {
-            let step = tree_node(left, "ship organisation doctrine left unreadable")?
+        for _ in 0..tree.count {
+            let step = tree_node(tree, left, "ship organisation doctrine left unreadable")?
             if step.nil != 0 { return found }
             found = left
             left = step.left
@@ -376,13 +376,12 @@ priv fn next_node(node: u64, parent: u64, right: u64, count: u64) -> u64 needs {
     } else {
         let from = node
         let above = parent
-        for _ in 0..count {
+        for _ in 0..tree.count {
             let _ = organisation_part(above, engine.memory.TreeNode.NIL.offset)?
-            let place = the<engine.memory.TreeNode>(above)
             let unreadable = "ship organisation doctrine parent unreadable"
-            let further = place.expect(engine.memory.TreeNode.PARENT, unreadable)?.address
-            let of_above = place.expect(engine.memory.TreeNode.RIGHT, unreadable)?.address
-            if place.expect(engine.memory.TreeNode.NIL, unreadable)? != 0 || of_above != from { return above }
+            let further = tree_part(tree.link(above, engine.memory.TreeNode.PARENT), unreadable)?
+            let of_above = tree_part(tree.link(above, engine.memory.TreeNode.RIGHT), unreadable)?
+            if tree_part(tree.mark(above), unreadable)? != 0 || of_above != from { return above }
             from = above
             above = further
         }

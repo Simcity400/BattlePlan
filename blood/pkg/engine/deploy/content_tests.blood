@@ -4,9 +4,7 @@ priv const MANAGER: u64 = 0x100
 
 priv fn put_text(mut bytes: Vec<u8>, at: u64, text: [u8]) {
     assert text.len() <= 15
-    sys.bytes.copy(mut bytes[at..at + text.len()], text)
-    bytes.put_u64_le(at + engine.memory.Text.LENGTH.offset, text.len())
-    bytes.put_u64_le(at + engine.memory.Text.CAPACITY.offset, engine.memory.Text.INLINE_CAPACITY)
+    sys.bytes.copy(mut bytes[at..at + engine.memory.Text.STRIDE], engine.memory.made_text(at, 0, text))
 }
 priv fn put_node(mut bytes: Vec<u8>, at: u64, left: u64, parent: u64, right: u64) {
     bytes.put_u64_le(at + engine.memory.TreeNode.LEFT.offset, left)

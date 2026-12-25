@@ -10,7 +10,11 @@ pub struct Shape<Of> {
     priv places: Vec<u16>
 }
 
+/// When one of the parts leads nowhere, no row is ever whole, and `Gathered.read` reads each field by itself.
 pub fn Shape.new<Of>(parts: [Part]) -> Shape<Of> {
+    for part in parts {
+        if part.from >= OUT_OF_REACH || part.length >= OUT_OF_REACH { return Shape { parts: [Part { from: OUT_OF_REACH, length: 1 }], stride: 1, places: [] } }
+    }
     let kept: Vec<Part> = []
     let places: Vec<u16> = []
     let stride: u64 = 0
@@ -49,19 +53,23 @@ pub fn MovedShape.new<Of>(kept: [Part], moved: [MovedPart]) -> MovedShape<Of> {
         original.push(part.original)
         postern.push(Part { from: part.original.from + 8, length: part.original.length })
     }
-    MovedShape.both(Shape.new(original), Shape.new(postern))
+    MovedShape { original: Shape.new(original), postern: Shape.new(postern) }
 }
-/// The same from parts in any order, given by their offsets in the builds before: those at `inserted` or behind it moved.
-pub fn MovedShape.behind<Of>(parts: [Part], inserted: u64) -> MovedShape<Of> {
-    let postern: Vec<Part> = []
-    for part in parts {
-        assert part.from >= inserted || part.from + part.length <= inserted
-        postern.push(if part.from >= inserted { Part { from: part.from + 8, length: part.length } } else { part })
-    }
-    MovedShape.both(Shape.new(parts), Shape.new(postern))
+/// A part in a list of all kinds: a `kept` one stays where it is, a `moved` one lies 8 bytes further on in Postern 1.20.2,
+/// and a `grown` one is 8 bytes longer there, because the new number lies in it.
+@derive(Copy, Eq)
+pub struct EitherPart { priv original: Part, priv shift: u64, priv growth: u64 }
+pub fn Part.kept(part: Part) -> EitherPart { EitherPart { original: part, shift: 0, growth: 0 } }
+pub fn Part.moved(part: Part) -> EitherPart { EitherPart { original: part, shift: 8, growth: 0 } }
+pub fn Part.grown(part: Part) -> EitherPart { EitherPart { original: part, shift: 0, growth: 8 } }
+pub fn MovedPart.moved(part: MovedPart) -> EitherPart { part.original.moved() }
+
+/// The same from parts of all kinds in the order in which a row shall keep them.
+pub fn MovedShape.ordered<Of>(parts: [EitherPart]) -> MovedShape<Of> {
+    let original: Vec<Part> = [part.original for part in parts]
+    let postern: Vec<Part> = [Part { from: part.original.from + part.shift, length: part.original.length + part.growth } for part in parts]
+    MovedShape { original: Shape.new(original), postern: Shape.new(postern) }
 }
-/// For a class where a part grew as well, so that the two rows differ in more than places.
-pub fn MovedShape.both<Of>(move original: Shape<Of>, move postern: Shape<Of>) -> MovedShape<Of> { MovedShape { original: move original, postern: move postern } }
 /// The fields where the game at hand keeps them.
 pub fn MovedShape.now<Of>(shape: MovedShape<Of>) -> view Shape<Of> from { shape } needs { exe.sites.Sites } {
     if exe.sites.Sites.is_postern_1_20_2() { shape.postern } else { shape.original }

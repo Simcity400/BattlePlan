@@ -28,9 +28,7 @@ pub fn Made.put_list(mut made: Made, at: u64, data: u64, count: u32) {
 /// A text of at most 15 bytes, in the object itself.
 pub fn Made.put_text(mut made: Made, at: u64, text: str) {
     assert text.len() <= 15
-    made.put_bytes(at, std.bytes.of_str(text))
-    made.put_u64(at + 16, text.len())
-    made.put_u64(at + 24, 15)
+    made.put_bytes(at, engine.memory.made_text(at, 0, std.bytes.of_str(text)))
 }
 /// Of words that were put twice the last one counts.
 pub fn Made.image(made: Made) -> engine.memory.Image {

@@ -162,7 +162,7 @@ priv fn event_number(name: engine.memory.Part) -> Option<u32> needs { engine.mem
     if dot == 0 { return .None }
     if bytes.len() - dot - 1 > std.i32.MAX.to_u64() { return refused("border demand suffix length invalid")? }
     let prefix = bytes[..dot]
-    for byte in prefix { if byte >= 0x80 { return refused("border demand namespace comparison locale unavailable")? } }
+    for byte in prefix { if byte >= 128 { return refused("border demand namespace comparison locale unavailable")? } }
     let namespaces = need(engine.memory.List.read(site(NAMESPACES_RVA, BORDER_BEHIND)?, NAMESPACE_STRIDE), "border demand namespace array unreadable or invalid")?
     let hash = name_hash(prefix)
     for ordinal in 0..namespaces.count {
@@ -187,12 +187,12 @@ priv fn number_in(namespace_ordinal: u32, digits: [u8]) -> Option<u32> {
     let first = ((namespace_ordinal + FIRST_NAMESPACE) * NAMESPACE_SPAN).to_i32()
     if first < 0 { return .None }
     let number: i32 = 0
-    for digit in digits { number = number * 10 + digit.to_i8().to_i32() - 0x30 }
+    for digit in digits { number = number * 10 + digit.to_i8().to_i32() - 48 }
     .Some((first + number).to_u32())
 }
 
 @inline
-priv fn lower_letter(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 0x20 } else { byte } }
+priv fn lower_letter(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte } }
 /// How much of a name is read and compared at once.
 priv const NAME_PIECE: u64 = 128
 
@@ -235,7 +235,7 @@ priv fn NameComparison.go_on(mut compared: NameComparison, piece: [u8], wanted: 
     for one in piece {
         let two: u8 = if compared.at < wanted.len() { wanted[compared.at] } else { 0 }
         compared.at += 1
-        if one >= 0x80 || two >= 0x80 { return refused("border demand name comparison locale unavailable")? }
+        if one >= 128 || two >= 128 { return refused("border demand name comparison locale unavailable")? }
         if lower_letter(one) != lower_letter(two) { compared.is_same = .Some(false) }
         else if one == 0 { compared.is_same = .Some(true) }
         if compared.is_same.is_some() { return }

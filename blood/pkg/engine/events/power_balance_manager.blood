@@ -83,10 +83,10 @@ pub fn PowerBalanceManager.walk(game_state: u64, mut output: PowerBalanceTables)
     let daily_flags = balance_modifier_flags(definitions, game.values.modifier_keys.POWER_BALANCE_DAILY)?
     let weekly_flags = balance_modifier_flags(definitions, game.values.modifier_keys.POWER_BALANCE_WEEKLY)?
     let countries = engine.country.CountryReader.new(game_state)?
-    let bytes: [u8; 0x190] = [0; 0x190]
+    let bytes: [u8; 512] = [0; 512]
     for record in 0..records.count {
-        fill(records.data + record.to_u64() * PowerBalanceRecord.STRIDE, mut bytes, "power balance record unreadable")?
-        if held(bytes, PowerBalanceRecord.VALID) == 0 { return refused("power balance record validity byte is zero")? }
+        fill(records.data + record.to_u64() * PowerBalanceRecord.STRIDE, mut bytes[..PowerBalanceRecord.STRIDE], "power balance record unreadable")?
+        if engine.memory.held(bytes, PowerBalanceRecord.VALID) == 0 { return refused("power balance record validity byte is zero")? }
         push_balance(bytes, record, mut output)?
         let members = balance_list(bytes, PowerBalanceRecord.MEMBERS, PowerBalanceRecord.MEMBER_COUNT, 4)?
         for ordinal in 0..members.count {
@@ -119,22 +119,22 @@ priv fn balance_modifier_flags(definitions: u64, key: u32) -> u32 needs { engine
 }
 /// A list inside a balance's record. Its capacity is not looked at.
 priv fn balance_list(record: [u8], data: engine.memory.Field<PowerBalanceRecord, u64>, count: engine.memory.Field<PowerBalanceRecord, i32>, stride: u64) -> engine.memory.List fails { engine.memory.Refused } {
-    let first = held(record, data)
-    let many = held(record, count)
+    let first = engine.memory.held(record, data)
+    let many = engine.memory.held(record, count)
     if many < 0 || (many != 0 && first == 0) { return refused("power balance child array invalid")? }
     let _ = plus(first, many.to_u64() * stride, "power balance child array address overflow")?
     engine.memory.List { data: first, count: many.to_u32() }
 }
 
 priv fn push_balance(bytes: [u8], record: u32, mut output: PowerBalanceTables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let balance = find_balance_name(held(bytes, PowerBalanceRecord.DEFINITION), SIDE_NAME_AT)?
-    let left = find_balance_name(held(bytes, PowerBalanceRecord.LEFT_SIDE), SIDE_NAME_AT)?
-    let right = find_balance_name(held(bytes, PowerBalanceRecord.RIGHT_SIDE), SIDE_NAME_AT)?
-    let trending = find_balance_name(held(bytes, PowerBalanceRecord.TRENDING_SIDE), SIDE_NAME_AT)?
-    let active_range = find_balance_name(held(bytes, PowerBalanceRecord.ACTIVE_RANGE), RANGE_NAME_AT)?
+    let balance = find_balance_name(engine.memory.held(bytes, PowerBalanceRecord.DEFINITION), SIDE_NAME_AT)?
+    let left = find_balance_name(engine.memory.held(bytes, PowerBalanceRecord.LEFT_SIDE), SIDE_NAME_AT)?
+    let right = find_balance_name(engine.memory.held(bytes, PowerBalanceRecord.RIGHT_SIDE), SIDE_NAME_AT)?
+    let trending = find_balance_name(engine.memory.held(bytes, PowerBalanceRecord.TRENDING_SIDE), SIDE_NAME_AT)?
+    let active_range = find_balance_name(engine.memory.held(bytes, PowerBalanceRecord.ACTIVE_RANGE), RANGE_NAME_AT)?
     let row = PowerBalanceRecordRow {
         ordinal: record
-        value_raw: held(bytes, PowerBalanceRecord.VALUE)
+        value_raw: engine.memory.held(bytes, PowerBalanceRecord.VALUE)
         balance: push_balance_name(balance, mut output.text)?
         left: push_balance_name(left, mut output.text)?
         right: push_balance_name(right, mut output.text)?
@@ -164,7 +164,7 @@ priv fn push_balance_ranges(bytes: [u8], record: u32, mut output: PowerBalanceTa
 }
 priv fn push_balance_overrides(bytes: [u8], record: u32, mut output: PowerBalanceTables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let overrides = balance_list(bytes, PowerBalanceRecord.OVERRIDES, PowerBalanceRecord.OVERRIDE_COUNT, OVERRIDE_STRIDE)?
-    let capacity = held(bytes, PowerBalanceRecord.OVERRIDE_CAPACITY)
+    let capacity = engine.memory.held(bytes, PowerBalanceRecord.OVERRIDE_CAPACITY)
     if capacity < 0 || overrides.count > capacity.to_u32() { return refused("power balance override capacity invalid")? }
     for ordinal in 0..overrides.count {
         let at = overrides.data + ordinal.to_u64() * OVERRIDE_STRIDE

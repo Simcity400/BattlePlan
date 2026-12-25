@@ -24,7 +24,7 @@ priv fn read_conference(pointer: u64, ordinal: u32, table: u64) -> PeaceConferen
     let head: [u8; 16] = [0; 16]
     fill(pointer, mut head, "peace conference identity unreadable")?
     if std.bytes.load_u64_le(head, 0) != table { return refused("peace conference vtable mismatch")? }
-    let id = held(head, engine.parts.PeaceConference.REFERENCE)
+    let id = engine.memory.held(head, engine.parts.PeaceConference.REFERENCE)
     if id == 0 { return refused("non-null peace conference has null handle")? }
     let behind = "peace conference object address overflow"
     let unread = "peace conference turn or finalized byte unreadable"
