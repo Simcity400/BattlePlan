@@ -405,7 +405,13 @@ pub fn Content.lend<R: ?Discard, E>(own: Content, f: (Lent) -> Result<R, E>) -> 
     let parts: view Parts = own.parts
     parts.texts { texts => parts.defines { defines => parts.key_names { key_names => parts.sprites { sprites => parts.states { states => parts.regions { regions => parts.leaders { leaders => parts.scripts { scripts =>
         f(Lent {
-            texts: texts.clone(), defines: defines.clone(), key_names: key_names.clone(), sprites: sprites.clone(), states: states.clone(), regions: regions.clone(), leaders: leaders.clone()
+            texts: if texts is .Ok(own) { .Ok(own) } else { .Err(why_not(texts)) }
+            defines: if defines is .Ok(own) { .Ok(own) } else { .Err(why_not(defines)) }
+            key_names: if key_names is .Ok(own) { .Ok(own) } else { .Err(why_not(key_names)) }
+            sprites: if sprites is .Ok(own) { .Ok(own) } else { .Err(why_not(sprites)) }
+            states: if states is .Ok(own) { .Ok(own) } else { .Err(why_not(states)) }
+            regions: if regions is .Ok(own) { .Ok(own) } else { .Err(why_not(regions)) }
+            leaders: if leaders is .Ok(own) { .Ok(own) } else { .Err(why_not(leaders)) }
             trigger_facts: if scripts is .Ok(own) { .Ok(own.facts) } else { .Err(why_not(scripts)) }, script_texts: if scripts is .Ok(own) { .Ok(own.texts) } else { .Err(why_not(scripts)) }
         })
     } } } } } } } }
