@@ -287,10 +287,11 @@ fn update_pill(updates: Option<update.State>, is_pending: bool) -> Option<Update
 }
 /// The box above the last row, when there is something to say of updates.
 fn update_line(updates: Option<update.State>, is_pending: bool) -> Option<tray.state.Notice> {
+    let failure = update_failure(updates)
     let .Some(state) = updates else { return .None }
     if !state.enabled || is_working(state) { return .None }
     let notice = tray.state.Notice.new(.Quiet, "")
-    if update_failure(updates) is .Some(failure) { notice = failure.clone() } else if state.downloaded_version is .Some(version) {
+    if failure is .Some(own) { notice = own.clone() } else if state.downloaded_version is .Some(version) {
         let title = "${offer_title(state)} $version Ready"
         notice = if blocked_reason(state) is .Some(reason) { tray.state.Notice { reason: .Some(reason), ..tray.state.Notice.new(.Warning, title) } } else { tray.state.Notice { fix: .Some(if state.downgrade { .Switch } else { .Restart }), ..tray.state.Notice.new(.Quiet, title) } }
     } else if state.available_version is .Some(version) {

@@ -5,7 +5,6 @@ namespace battleplan_recorder
 pub const MADE: update.Made = update.Made { version: "0.0.0", releases: .None, min_native: "0.0.0" }
 
 pub fn main() -> u8 {
-    let words = std.os.args()
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.Unsafe
         sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.blocks.Native, sys.pipes.Native, sys.maths.C, sys.maths.C64
@@ -14,6 +13,7 @@ pub fn main() -> u8 {
         publish.games.Native, recorder.session.Native, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks
         update.control.Pipes, update.control.Callbacks, update.saving.Native, update.saving.Callbacks, update.session.Native, update.session.Callbacks, update.install.Shell, tray.program.Native
     } {
+        let words = std.os.args()
         // Before anything else: the recorder starts this program again to do what may trap.
         if words.len() > 0 && words[0] == recorder.session.HELPER { return recorder.session.help(words[1..]) }
         tray.program.run(words, MADE)

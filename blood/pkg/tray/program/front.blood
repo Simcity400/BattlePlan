@@ -239,6 +239,7 @@ fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, act
     front.shown = std.mem.replace(mut front.kept, [])
     if front.shown.is_empty() {
         front.shown.push(Owned { model: tray.panel.Model.new(front.latest.clone(), front.can, is_compact, if front.can.updates { front.updates.clone() } else { .None }), panel })
+        front.panels[0].gets_another()
     } else { front.shown[0].model.status(front.latest.clone()) }
     let first = front.shown[0].model.first()
     front.asked_size = .None

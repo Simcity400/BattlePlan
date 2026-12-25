@@ -157,6 +157,14 @@ pub fn PanelWindow.take_fonts(mut panel: PanelWindow, fonts: glyph.InstalledFont
     panel.is_stale = true
 }
 
+/// The next turn gets another model than the ones before. What it shows is known by the model's own count of changes, and that begins anew with each.
+pub fn PanelWindow.gets_another(mut panel: PanelWindow) {
+    panel.is_stale = true
+    panel.told_edition = std.u64.MAX
+    panel.list = widget.core.PageScroll {}
+    panel.whole = widget.core.PageScroll {}
+}
+
 /// A flag that snapshots and lists name by its number. One that nobody has added is drawn as missing. Fitting it to its place, once for each size: 50 us. One that neither the
 /// snapshot nor the list names any more goes by itself. Add it before the model names it.
 pub fn PanelWindow.add_flag(mut panel: PanelWindow, move flag: tray.state.Flag) {

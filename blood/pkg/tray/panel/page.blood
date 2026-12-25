@@ -677,13 +677,15 @@ priv fn Page.front(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs 
         p.y += BODY_GAP
     }
     p.dim(at, is_asking)
-    let line: Option<tray.state.Notice> = if model.can.updates { update_line(model.updates, model.is_updating) } else { .None }
-    if line is .Some(own) {
-        p.status(at, mut letters, "update line", own, .Some(.UpdatePress), true)
-        p.y += BODY_GAP
-    }
+    if at.model.can.updates { p.update_line(at, mut letters) }
     p.footer(at, mut letters)
     p.undim()
+}
+priv fn Page.update_line(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    if update_line(at.model.updates, at.model.is_updating) is .Some(line) {
+        p.status(at, mut letters, "update line", line, .Some(.UpdatePress), true)
+        p.y += BODY_GAP
+    }
 }
 priv fn Page.dim(mut p: Page, at: At, is_asking: bool) {
     if !is_asking { return }
