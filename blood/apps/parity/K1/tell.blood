@@ -32,6 +32,12 @@ priv fn tell(case: Vec<u8>) -> str fails { Failure } {
         .MarketContractTerms => told_as<record.tables.domains.economy.MarketContractTermsRow>(table, case, mut cursor)?
         .LendLeaseAgreements => told_as<record.tables.domains.economy.LendLeaseAgreementRow>(table, case, mut cursor)?
         .DivisionHistory => told_as<record.tables.domains.land.DivisionHistoryRow>(table, case, mut cursor)?
+        // Read once a day, or never after the first time.
+        .ResearchSlots => told_as<record.tables.domains.politics.ResearchSlotRow>(table, case, mut cursor)?
+        .LexicalTokens => told_as<record.tables.domains.politics.LexicalTokenRow>(table, case, mut cursor)?
+        .StateAssignedManpower => told_as<record.tables.domains.politics.StateAssignedManpowerRow>(table, case, mut cursor)?
+        .LandTheatreGroups => told_as<record.tables.domains.land.LandTheatreGroupRow>(table, case, mut cursor)?
+        .ProductionLines => told_as<record.tables.domains.economy.ProductionLineRow>(table, case, mut cursor)?
         _ => fail Failure { text: "no such table here: ${table.name()}" }
     }
 }
@@ -47,10 +53,11 @@ priv fn told_as<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: r
         cursor.at += length
         for row in move block { pool.push(row) }
     }
+    let first = cursor.word(case)
     let seeds = cursor.word(case)
     let hours = cursor.word(case)
     let out = ""
-    for seed in 0..seeds {
+    for seed in first..first + seeds {
         out.push("seed $seed\n")
         if way <= MASKED { push_listed(table, case, mut cursor, way, pool, hours, mut out)? } else { push_covered(table, case, mut cursor, seed % 2 != 0, pool, hours, mut out)? }
     }
