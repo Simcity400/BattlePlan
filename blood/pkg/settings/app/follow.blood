@@ -34,19 +34,20 @@ priv fn App.follow_simulator(mut app: App, mut effects: Vec<AppEffect>) {
 }
 
 priv fn App.follow_settings(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
-    if app.settings.value().folders != before.folders {
-        let folders = app.folders()
-        let previous = app.session.over(before.folders.without(app.set_aside))
-        if folders.recordings != previous.recordings {
-            if folders.recordings is .Some(folder) { if (try app.library.set_folder(folder)) is .Ok(list) { take(mut effects, library_effects(list)) } } else { let _ = try app.library.clear() }
-        }
-        if folders.game != previous.game || folders.user != previous.user { app.simulator.forget() }
-        if (folders.game != previous.game || folders.user != previous.user) && app.map.is_failed() {
-            // The map may have failed for want of the right folder.
-            app.step_map(app.map_key(), .Retry, mut effects)
-        }
-    }
+    if app.settings.value().folders != before.folders { app.follow_folders(app.session.over(before.folders.without(app.set_aside)), mut effects) }
     if app.settings.value().channel != before.channel && (try app.update.follow_channel()) is .Ok(check) { effects.push(.Update(check)) }
+}
+/// `previous` are the folders that were used before.
+fn App.follow_folders(mut app: App, previous: settings.choices.Folders, mut effects: Vec<AppEffect>) {
+    let folders = app.folders()
+    if folders.recordings != previous.recordings {
+        if folders.recordings is .Some(folder) { if (try app.library.set_folder(folder)) is .Ok(list) { take(mut effects, library_effects(list)) } } else { let _ = try app.library.clear() }
+    }
+    if folders.game != previous.game || folders.user != previous.user { app.simulator.forget() }
+    if (folders.game != previous.game || folders.user != previous.user) && app.map.is_failed() {
+        // The map may have failed for want of the right folder.
+        app.step_map(app.map_key(), .Retry, mut effects)
+    }
 }
 
 priv fn App.follow_shown(mut app: App, before: Option<settings.details.Shown>, mut effects: Vec<AppEffect>) {

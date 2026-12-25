@@ -325,3 +325,10 @@ test "a number moves only when its part does" {
     let now = simulator.editions()
     assert simulator.follow(.None).is_empty() && simulator.editions() == now
 }
+test "a light copy has the battle and nothing large" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let _ = simulator.step(changed_to(battle_of(5, 4), .Some("ships")))?
+    let copy = simulator.light()
+    assert copy.setup() == simulator.setup() && copy.editions() == simulator.editions() && copy.is_running() && copy.shelf().kind() == simulator.shelf().kind()
+    assert copy.catalogue().is_none() && copy.report().is_none() && !copy.can_undo() && simulator.can_undo() && copy.follow(.None).is_empty()
+}

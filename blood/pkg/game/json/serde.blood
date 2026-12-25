@@ -10,7 +10,8 @@
 /// | `#[serde(skip)]` | `skip: true`; a case with it is never read, and writing one is a mistake of the program |
 /// | a case with named fields | a case that holds a struct, with `fields: true` |
 /// | `struct Id(String)` | a struct of one field, with `transparent: true` |
-/// | `BTreeMap`, `BTreeSet`, `usize`, `PathBuf` | `std.BTreeMap`, `std.BTreeSet`, `u64`, a type of one's own |
+/// | `BTreeMap`, `BTreeSet`, `PathBuf` | `std.BTreeMap`, `std.BTreeSet`, a type of one's own |
+/// | `usize`, also inside `Option`, `Vec` or a pair | `u64` with `usize: true` on the field or the case, so that a refusal calls it `usize` |
 namespace game.json
 
 pub struct SerdeAttrs {
@@ -25,6 +26,7 @@ pub struct SerdeAttrs {
     pub deny: bool = false
     pub fields: bool = false
     pub transparent: bool = false
+    pub usize: bool = false
 }
 
 /// The fields of a struct as the reader sees them, a bit for each, the lowest for the first. `lacks`: it may be left out.
@@ -34,7 +36,7 @@ pub struct Shape { pub count: u64, pub lacks: u64, pub nullable: u64, pub deny: 
 
 @deriver(game.json.derive_serde, attrs: game.json.SerdeAttrs, uses: [
     game.json.Shape, game.json.slot, game.json.is_called, game.json.read_fields, game.json.put_field, game.json.put_field_unless, game.json.push_text, game.json.Case, game.json.open_case,
-    game.json.unit_case, game.json.held_case, game.json.fields_case, game.json.open_items, game.json.read_item, game.json.close_items,
+    game.json.unit_case, game.json.held_case, game.json.fields_case, game.json.read_usize, game.json.held_usize, game.json.open_items, game.json.read_item, game.json.close_items,
     game.json.no_case, game.json.no_shape, game.json.no_field,
 ])
 pub trait Serde {
@@ -251,6 +253,13 @@ pub fn held_case<T: Serde>(found: Case, mut r: Reader, bytes: [u8]) -> T fails {
     let x: T = Serde.read<T>(mut r, bytes)?
     close_case(mut r, bytes)?
     x
+}
+/// A field whose numbers are `usize` in Rust: a refusal says so.
+pub fn read_usize<T: Serde>(mut r: Reader, bytes: [u8]) -> T fails { Unread } { Serde.read<T>(mut r, bytes) catch { unread => fail as_usize(unread) } }
+pub fn held_usize<T: Serde>(found: Case, mut r: Reader, bytes: [u8]) -> T fails { Unread } { held_case<T>(found, mut r, bytes) catch { unread => fail as_usize(unread) } }
+priv fn as_usize(unread: Unread) -> Unread {
+    if !unread.why.ends_with("expected u64") { return unread.clone() }
+    Unread { why: "${unread.why[..unread.why.len() - 3]}usize", line: unread.line, column: unread.column }
 }
 pub fn fields_case<T: Serde>(found: Case, mut r: Reader, bytes: [u8], what: str) -> T fails { Unread } {
     check_held(found, "struct variant")?

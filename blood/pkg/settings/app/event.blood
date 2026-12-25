@@ -11,8 +11,12 @@ fn no_launch_hour(branch: u64, hour: i32) -> str { "History $branch of this reco
 
 @derive(Eq, game.json.Serde)
 pub struct JoinChosen { pub role: settings.campaigns.Role, pub segment: str, pub parent: Option<str> }
+/// How a folder answered that the user has chosen. `Waiting`: not yet, so the earlier one stays in use until it does.
 @derive(Eq, game.json.Serde)
-pub struct CheckedFolders { pub token: settings.machine.Token, pub refused: Option<str> }
+pub enum FolderFound { Waiting, Taken, Refused(str) }
+/// Every folder of `AppEffect.CheckFolders` answers for itself, and `None` for one that isn't set.
+@derive(Eq, game.json.Serde)
+pub struct CheckedFolder { pub token: settings.machine.Token, pub folder: Option<settings.paths.Path>, pub found: FolderFound }
 @derive(Eq, game.json.Serde)
 pub enum PresetEvent { Use(str), Save(str), Delete(str) }
 @derive(Eq, game.json.Serde)
@@ -56,9 +60,11 @@ pub enum AppEvent {
     Leaving(LeavingEvent)
     Settings(settings.choices.Settings)
     MapChoice(settings.choices.MapChange)
-    @game.json.Serde(fields: true) FoldersChecked(CheckedFolders)
+    @game.json.Serde(fields: true) FolderChecked(CheckedFolder)
     /// The recorder has chosen folders.
     FoldersShared(settings.choices.Folders)
+    /// A saved folder that answered only now holds the app's own data.
+    FolderAside(settings.paths.Path)
     SettingsWrite(settings.machine.SaveEvent)
     Theme(settings.choices.ThemeEvent)
     Input(InputEvent)
@@ -81,7 +87,7 @@ pub fn AppEvent.of_json(value: std.json.Value) -> AppEvent fails { game.json.Unr
 /// Whether it still counts while the app is closing: an answer to a request, or something that asks for nothing new.
 fn AppEvent.counts_while_leaving(event: AppEvent) -> bool {
     match event {
-        .Leave(_) | .Leaving(_) | .Input(_) | .RecordingKey(_) | .GameKeys(_) | .Tick(_) | .Width(_) | .Room(_) | .TimelineSpan(_) | .Visible(_) | .MapBorrowed(_) | .FoldersChecked(_) | .FoldersShared(_) => true
+        .Leave(_) | .Leaving(_) | .Input(_) | .RecordingKey(_) | .GameKeys(_) | .Tick(_) | .Width(_) | .Room(_) | .TimelineSpan(_) | .Visible(_) | .MapBorrowed(_) | .FolderChecked(_) | .FoldersShared(_) | .FolderAside(_) => true
         .Campaign(_, own) => own.reply().is_some()
         .Header(_, own) => own.reply().is_some()
         .Map(_, own) => own.reply().is_some()
@@ -115,7 +121,8 @@ pub fn AppEvent.area(event: AppEvent) -> str {
         .ExportOf(_) | .Export(_) | .ExportWidget(_, _) | .ExportToPage(_) | .ExportPreset(_) => "export"
         .Update(_) => "update"
         .Leave(_) | .Leaving(_) => "leaving"
-        .Settings(_) | .MapChoice(_) | .FoldersChecked(_) | .FoldersShared(_) | .SettingsWrite(_) | .Theme(_) => "settings"
+        .Settings(_) | .MapChoice(_) | .FolderChecked(_) | .FoldersShared(_) | .SettingsWrite(_) | .Theme(_) => "settings"
+        .FolderAside(_) => "folder set aside"
         .Input(_) | .RecordingKey(_) => "input"
         .GameKeys(_) => "game keys"
         .Details(_) | .MapBorrowed(_) => "details"
@@ -137,7 +144,7 @@ pub enum AppEffect {
     Map(settings.map.MapSurface, settings.map.MapEffect)
     PopOut(settings.map.PopOutEffect)
     Files(FilesEffect)
-    Library(settings.library.ListFolder)
+    Library(settings.library.LibraryEffect)
     Edits(settings.library.RunJob)
     Notes(settings.machine.Write<settings.campaigns.CampaignNotes>)
     Layouts(settings.machine.Write<settings.pages.PagesDocument>)
@@ -146,6 +153,8 @@ pub enum AppEffect {
     Export(settings.export.ExportEffect)
     Update(UpdateEffect)
     Input(InputEffect)
+    /// Other folders are used now, though the settings are the same.
+    FollowInstall
     RetryArt
     Simulator(settings.simulator.SimulatorEffect)
     Exit

@@ -76,6 +76,18 @@ pub fn Simulator.new(move shelf: Shelf) -> Simulator {
     }
 }
 
+/// A copy for `App.light`. It has the battle, the view and the saved battles, but nothing large: not the game's ships, what came of battles and
+/// searches, recorded fleets or the steps back. So an event of the simulator itself is tried on a whole copy.
+pub fn Simulator.light(simulator: Simulator) -> Simulator {
+    let run = Run { token: simulator.run.token, report: .None, of: simulator.run.of, failed: simulator.run.failed.clone() }
+    let searching = Searching { token: simulator.searching.token, request: [], progress: [], failed: simulator.searching.failed.clone() }
+    Simulator {
+        content: simulator.content.clone(), catalogue: [], source: simulator.source.clone(), setup: simulator.setup.clone(), revision: simulator.revision, undo: [], redo: [], step: simulator.step.clone(), sailing: simulator.sailing.clone()
+        listing: simulator.listing, recorded: [], view: simulator.view, run, reports: [], hunt: simulator.hunt.clone(), limited: simulator.limited, searching, compared: [], shelf: simulator.shelf.clone(), mint: simulator.mint
+        editions: simulator.editions
+    }
+}
+
 /// The game's ships and all the rest, once they are read.
 pub fn Simulator.catalogue(simulator: Simulator) -> Option<view naval.setup.Catalogue> from { simulator } { if simulator.catalogue.len() > 0 { .Some(simulator.catalogue[0]) } else { .None } }
 /// They are being read or are about to be.

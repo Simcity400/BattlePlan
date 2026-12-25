@@ -209,39 +209,32 @@ pub fn Persisted.step<T: std.Eq + std.Clone>(mut p: Persisted<T>, event: SaveEve
         }
     }
 }
-/// The app has changed the document. One that breaks its rules is not taken.
-pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
-    Document.check<T>(value)?
-    let is_failed = p.stage is .Failed { .. }
-    if !is_failed && p.value == value { fail .Unchanged }
-    let before = move p.value
-    p.value = move value
+/// The document is another one now. `before` is what it was, unless that is kept already: as what is on its way, or as what the file holds.
+priv fn Persisted.follow<T: std.Eq + std.Clone>(mut p: Persisted<T>, move before: Option<T>) -> Vec<Write<T>> {
     if p.stage is .Saving { .. } {
-        if p.writing.is_none() { p.writing = .Some(move before) }
+        if p.writing.is_none() { p.writing = move before }
         return []
     }
-    if p.disk.is_none() { p.disk = .Some(move before) }
-    if is_failed && p.disk() == p.value {
+    if p.disk.is_none() { p.disk = move before }
+    if p.stage is .Failed { .. } && p.disk() == p.value {
         p.rest()
         return []
     }
     p.write()
 }
-/// The same for a change of one part, made where the document stands: while a write is on its way nothing is copied. `edit` says
-/// whether it changed anything. It keeps the document's rules, which are not looked at again.
+/// The app has changed the document. One that breaks its rules is not taken.
+pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
+    Document.check<T>(value)?
+    if !(p.stage is .Failed { .. }) && p.value == value { fail .Unchanged }
+    let before = move p.value
+    p.value = move value
+    p.follow(.Some(move before))
+}
+/// The same for a change of one part, made where the document stands. What it was is copied once for each write; while that write is on
+/// its way nothing is. `edit` says whether it changed anything. It keeps the document's rules, which are not looked at again.
 pub fn Persisted.change_with<T: std.Eq + std.Clone>(mut p: Persisted<T>, edit: (mut T) -> bool) -> Vec<Write<T>> fails { Undone } {
-    let is_saved = p.stage is .Saved
-    // The file holds what stood here before.
-    if is_saved { p.disk = .Some(p.value.clone()) }
-    let did_change = edit(mut p.value)
-    if p.stage is .Failed { .. } {
-        if p.disk() != p.value { return p.write() }
-        p.rest()
-        return []
-    }
-    if !did_change {
-        if is_saved { p.disk = .None }
-        fail .Unchanged
-    }
-    if is_saved { p.write() } else { [] }
+    let is_kept = if p.stage is .Saving { .. } { p.writing.is_some() } else { p.disk.is_some() }
+    let before: Option<T> = if is_kept { .None } else { .Some(p.value.clone()) }
+    if !edit(mut p.value) && !(p.stage is .Failed { .. }) { fail .Unchanged }
+    p.follow(move before)
 }

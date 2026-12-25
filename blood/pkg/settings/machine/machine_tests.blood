@@ -78,7 +78,7 @@ test "a failed write is kept and tried again" {
 }
 test "a part changed where it stands comes to the same" {
     let (whole, part) = (Persisted.loaded(sized(1)), Persisted.loaded(sized(1)))
-    for size in [1u8, 2, 2, 3] {
+    for size in [1u8, 2, 2, 3, 3, 1] {
         let expected = try whole.change(sized(size))
         assert (try part.change_with({ mut own => let is_other = own.size != size; own.size = size; is_other })) == expected && part == whole
     }

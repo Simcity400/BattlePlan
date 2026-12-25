@@ -32,6 +32,7 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let put_field = std.meta.declared_use(s, "game.json.put_field")?
     let put_unless = std.meta.declared_use(s, "game.json.put_field_unless")?
     let read_fields = std.meta.declared_use(s, "game.json.read_fields")?
+    let read_usize = std.meta.declared_use(s, "game.json.read_usize")?
     let no_field = std.meta.declared_use(s, "game.json.no_field")?
     let no_shape = std.meta.declared_use(s, "game.json.no_shape")?
     let x = std.meta.param(mut b, 0)
@@ -64,7 +65,8 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         nullable = quote { $nullable | $slot($place, $serde.is_nullable::<$(ty)>()) }
         where_is = quote { if $is_called($asked, $shown) { $place } else { $where_is } }
         name_of = quote { if $asked == $place { $shown } else { $name_of } }
-        takes = quote { if $at == $place { $x.$name = $serde.read::<$(ty)>(mut $from, $held)? } else { $takes } }
+        let taken = if std.meta.attr_bool(f.attrs, "usize")? { quote { $read_usize::<$(ty)>(mut $from, $held)? } } else { quote { $serde.read::<$(ty)>(mut $from, $held)? } }
+        takes = quote { if $at == $place { $x.$name = $taken } else { $takes } }
     }
     for f in fields {
         let ty = f.ty
@@ -239,6 +241,10 @@ priv fn take_case(mut b: std.meta.Builder, s: std.meta.Schema, case: std.meta.Va
         let ty = case.fields[0].ty
         let held_case = std.meta.declared_use(s, "game.json.held_case")?
         let value = quote { $held_case::<$(ty)>($found, mut $r, $bytes)? }
+        if std.meta.attr_bool(case.attrs, "usize")? {
+            let held_usize = std.meta.declared_use(s, "game.json.held_usize")?
+            value = quote { $held_usize::<$(ty)>($found, mut $r, $bytes)? }
+        }
         if std.meta.attr_bool(case.attrs, "fields")? {
             let fields_case = std.meta.declared_use(s, "game.json.fields_case")?
             let what = "struct variant $named::$variant"
