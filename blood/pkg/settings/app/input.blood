@@ -1,0 +1,214 @@
+/// Who gets the pointer, the wheel and the keys. What was pressed over something is released there.
+namespace settings.app
+
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+pub enum Field { Search, Other(u32) }
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+pub enum Surface { Chrome, Dashboard, Map(u32), Widget(settings.pages.PlacementId), Text(Field), Detail(settings.details.DetailId) }
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct PointerId { pub number: u64 }
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+pub enum Button { Primary, Secondary, Middle, Other(u16) }
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct Pressed { pub pointer: PointerId, pub button: Button, pub over: Surface }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Released { pub pointer: PointerId, pub button: Button }
+@derive(Copy, Eq, game.json.Serde)
+pub struct OfPointer { pub pointer: PointerId }
+@derive(Copy, Eq, game.json.Serde)
+pub struct MovedTo { pub pointer: PointerId, pub over: Option<Surface> }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Wheeled { pub pointer: PointerId, pub over: Surface }
+/// `code` is the place of the key on the keyboard, `key` what it means.
+@derive(Copy, Eq, game.json.Serde)
+pub struct KeyPressed { pub code: u32, pub key: settings.keys.Key, pub mods: settings.keys.Mods, pub repeat: bool }
+@derive(Copy, Eq, game.json.Serde)
+pub struct KeyReleased { pub code: u32 }
+/// The map takes the whole pointer, or gives it back.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Grabbed { pub surface: Surface, pub on: bool }
+@derive(Eq, game.json.Serde)
+pub enum InputEvent {
+    @game.json.Serde(fields: true) PointerDown(Pressed)
+    @game.json.Serde(fields: true) PointerUp(Released)
+    @game.json.Serde(fields: true) PointerCancel(OfPointer)
+    @game.json.Serde(fields: true) PointerMove(MovedTo)
+    @game.json.Serde(fields: true) Wheel(Wheeled)
+    @game.json.Serde(fields: true) KeyDown(KeyPressed)
+    @game.json.Serde(fields: true) KeyUp(KeyReleased)
+    Text(str)
+    Paste(str)
+    Compose(str)
+    Focus(Surface)
+    FocusLost
+    @game.json.Serde(fields: true) Grab(Grabbed)
+    /// The keys for the speed count now, or don't.
+    SpeedKeys(bool)
+}
+@derive(Eq)
+pub enum Delivery {
+    Down(Released)
+    Up(Released)
+    Move(PointerId)
+    Wheel(PointerId)
+    KeyDown(KeyPressed)
+    KeyUp(u32)
+    Text(str)
+    Paste(str)
+    Compose(str)
+}
+/// What was held by a pointer.
+@derive(Eq)
+pub struct HeldButtons { pub owner: Surface, pub pointer: PointerId, pub buttons: Vec<Button> }
+@derive(Eq)
+pub enum InputEffect {
+    Deliver { to: Surface, input: Delivery }
+    /// The window lost the keyboard: everything counts as released.
+    Released { pointers: Vec<HeldButtons>, keys: Vec<(Surface, u32)> }
+    Shortcut(settings.keys.Action)
+    Grab(bool)
+}
+
+@derive(Copy, Eq)
+priv enum Holder { Surface(Surface), Shortcut }
+@derive(Eq)
+priv struct Pointer { owner: Surface, buttons: std.BTreeSet<Button> }
+@derive(Eq)
+pub struct Input {
+    priv focus: Surface
+    priv pointers: std.BTreeMap<PointerId, Pointer>
+    priv keys: std.BTreeMap<u32, Holder>
+    priv grab: Option<Surface>
+    priv speed_keys: bool
+    priv keymap: settings.keys.Keymap
+    /// A key binding is being recorded, so no chord does anything.
+    priv recording: bool
+}
+pub fn Input.new() -> Input { Input { focus: .Chrome, pointers: std.BTreeMap.new(), keys: std.BTreeMap.new(), grab: .None, speed_keys: false, keymap: settings.keys.Keymap.usual(), recording: false } }
+pub fn Input.focus(input: Input) -> Surface { input.focus }
+pub fn Input.holder(input: Input, pointer: PointerId) -> Option<Surface> { if input.pointers.get_view(pointer) is .Some(held) { .Some(held.owner) } else { .None } }
+pub fn Input.is_typing(input: Input) -> bool { input.focus is .Text(_) }
+pub fn Input.has_speed_keys(input: Input) -> bool { input.speed_keys }
+pub fn Input.grab(input: Input) -> Option<Surface> { input.grab }
+pub fn Input.keymap(input: Input) -> view settings.keys.Keymap from { input } { input.keymap }
+pub fn Input.set_keymap(mut input: Input, move keymap: settings.keys.Keymap) { input.keymap = move keymap }
+pub fn Input.is_recording(input: Input) -> bool { input.recording }
+fn Input.set_recording(mut input: Input, recording: bool) { input.recording = recording }
+pub fn Input.kind(input: Input) -> str {
+    let is_free = input.pointers.is_empty() && input.keys.is_empty() && input.grab.is_none()
+    if input.is_typing() { if is_free { "typing" } else { "typing-holding" } } else if is_free { "idle" } else { "holding" }
+}
+
+/// What a key does for the app itself.
+priv fn Input.shortcut(input: Input, key: settings.keys.Key, mods: settings.keys.Mods) -> Option<settings.keys.Action> {
+    if input.recording { return .None }
+    let chord = settings.keys.Chord.of(key, mods)?
+    if input.keymap.action([.App], chord) is .Some(found) && (found is .Diagnostics || !input.is_typing()) { return .Some(found) }
+    if input.speed_keys && !input.is_typing() && input.grab.is_none() { input.keymap.action([.Playback], chord) } else { .None }
+}
+priv fn delivered(to: Surface, move input: Delivery) -> Vec<InputEffect> { [.Deliver { to, input: move input }] }
+
+pub fn Input.step(mut input: Input, event: InputEvent) -> Vec<InputEffect> fails { settings.machine.Undone } {
+    match event {
+        .PointerDown(e) => {
+            let held = input.pointers.remove(e.pointer) ?? Pointer { owner: e.over, buttons: std.BTreeSet.new() }
+            let _ = held.buttons.insert(e.button)
+            let owner = held.owner
+            input.pointers.insert(e.pointer, held)
+            delivered(owner, .Down(Released { pointer: e.pointer, button: e.button }))
+        }
+        .PointerUp(e) => {
+            let .Some(held) = input.pointers.get_cloned(e.pointer) else { fail .NotNow }
+            if !held.buttons.remove(e.button) { fail .NotNow }
+            let owner = held.owner
+            if held.buttons.is_empty() { let _ = input.pointers.remove(e.pointer) } else { input.pointers.insert(e.pointer, held) }
+            delivered(owner, .Up(e))
+        }
+        .PointerCancel(e) => {
+            let .Some(held) = input.pointers.remove(e.pointer) else { fail .NotNow }
+            [.Released { pointers: [HeldButtons { owner: held.owner, pointer: e.pointer, buttons: held.buttons.to_vec_cloned() }], keys: [] }]
+        }
+        .PointerMove(e) => {
+            let to = settings.machine.either(input.holder(e.pointer), e.over)
+            delivered(to ?? fail settings.machine.Undone.NotNow, .Move(e.pointer))
+        }
+        .Wheel(e) => delivered(input.holder(e.pointer) ?? e.over, .Wheel(e.pointer))
+        .KeyDown(e) => {
+            if e.repeat {
+                let .Some(holder) = input.keys.get_cloned(e.code) else { fail .NotNow }
+                let .Surface(owner) = holder else { fail .Unchanged }
+                return delivered(owner, .KeyDown(e))
+            }
+            let .Some(found) = input.shortcut(e.key, e.mods) else {
+                input.keys.insert(e.code, .Surface(input.focus))
+                return delivered(input.focus, .KeyDown(e))
+            }
+            input.keys.insert(e.code, .Shortcut)
+            let effects: Vec<InputEffect> = []
+            if found is .Search {
+                input.focus = .Text(.Search)
+                if input.grab.is_some() {
+                    input.grab = .None
+                    effects.push(.Grab(false))
+                }
+            }
+            effects.push(.Shortcut(found))
+            effects
+        }
+        .KeyUp(e) => {
+            let .Some(holder) = input.keys.remove(e.code) else { fail .NotNow }
+            if holder is .Surface(owner) { delivered(owner, .KeyUp(e.code)) } else { [] }
+        }
+        .Text(text) => input.type_text(text, .Text(text.clone()))?
+        .Paste(text) => input.type_text(text, .Paste(text.clone()))?
+        .Compose(text) => input.type_text(text, .Compose(text.clone()))?
+        .Focus(surface) => {
+            if input.focus == surface { fail .Unchanged }
+            input.focus = surface
+            if input.grab is .Some(holder) && holder != surface {
+                input.grab = .None
+                return [.Grab(false)]
+            }
+            []
+        }
+        .FocusLost => input.let_go()?
+        .Grab(e) => {
+            if !e.on {
+                if input.grab != .Some(e.surface) { fail .Unchanged }
+                input.grab = .None
+                return [.Grab(false)]
+            }
+            if input.focus != e.surface || !(e.surface is .Map(_)) { fail .NotNow }
+            if input.grab == .Some(e.surface) { fail .Unchanged }
+            input.grab = .Some(e.surface)
+            [.Grab(true)]
+        }
+        .SpeedKeys(live) => {
+            if input.speed_keys == live { fail .Unchanged }
+            input.speed_keys = live
+            []
+        }
+    }
+}
+priv fn Input.type_text(input: Input, text: str, move how: Delivery) -> Vec<InputEffect> fails { settings.machine.Undone } {
+    if text.is_empty() { fail .NotNow }
+    delivered(input.focus, move how)
+}
+priv fn Input.let_go(mut input: Input) -> Vec<InputEffect> fails { settings.machine.Undone } {
+    let effects: Vec<InputEffect> = []
+    if input.grab.is_some() { effects.push(.Grab(false)) }
+    input.grab = .None
+    if !input.pointers.is_empty() || !input.keys.is_empty() {
+        let pointers: Vec<HeldButtons> = []
+        for item in input.pointers.entries_cloned() { pointers.push(HeldButtons { owner: item.1.owner, pointer: item.0, buttons: item.1.buttons.to_vec_cloned() }) }
+        let keys: Vec<(Surface, u32)> = []
+        for item in input.keys.entries_cloned() { if item.1 is .Surface(owner) { keys.push((owner, item.0)) } }
+        input.pointers = std.BTreeMap.new()
+        input.keys = std.BTreeMap.new()
+        effects.push(.Released { pointers, keys })
+    }
+    if effects.is_empty() { fail .Unchanged }
+    effects
+}
