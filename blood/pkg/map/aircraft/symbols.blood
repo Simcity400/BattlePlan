@@ -117,28 +117,168 @@ fn SymbolsAsk.shows(ask: SymbolsAsk, symbol: Symbol) -> bool { if ask.is_on { sy
 /// Which of the three colours of its kind it has: ours, others, and the one that the pointer rests on.
 fn SymbolsAsk.color(ask: SymbolsAsk, symbol: Symbol) -> u64 { if !ask.is_on { 0 } else if ask.hovered == .Some((symbol.state, symbol.country)) { 2 } else if symbol.is_ours { 0 } else { 1 } }
 
+/// The corners of a sign: place on the ground, and in the picture. The game draws them as a strip.
+priv const SIGN_CORNERS: [[f32; 6]; 4] = [
+    [-0.5f32, 0.0f32, -0.5f32, 0.0f32, 1.0f32, 0.0f32], [0.5f32, 0.0f32, -0.5f32, 1.0f32, 1.0f32, 0.0f32]
+    [-0.5f32, 0.0f32, 0.5f32, 0.0f32, 0.0f32, 0.0f32], [0.5f32, 0.0f32, 0.5f32, 1.0f32, 0.0f32, 0.0f32]
+]
+const SIGN_BYTES: u64 = 24
+/// Its picture, then what every shader of the ground is given.
+priv const SIGN_SLOTS: [map.ground.Shown; 16] = [
+    .Nothing, .Own(0), .Shadow, .Paint(.Kinds), .Paint(.Heights), .Paint(.AtlasNormal), .Paint(.Slopes), .Paint(.Lean1)
+    .Paint(.Lean2), .LightData, .LightPlaces, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+/// The registers that hold a picture. The first one has none.
+priv const SIGN_FILLED: u32 = 0x7fe
+priv const SIGN_REGISTER: u32 = 4
+priv const SIGN_BLOCK: u32 = 48
+priv const SIGN_TIME: u32 = 32
+
+/// A sign on a copy of the map, and where its block stands.
+@derive(Copy, Eq)
+priv struct SignDraw { copy: u32, block: u32 }
+
 /// The signs of a kind as one view draws them (Rust: `radar_symbols::Pass`).
 pub struct SymbolsView {
     /// Why they are not drawn.
     pub refusals: Vec<str> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
     kind: SymbolKind = .Radar
     turning: Turning = Turning { random: map.models.Random.new(0) }
+    /// Whether chance has begun: with the clock of the first picture.
+    is_begun: bool = false
+    /// One, or none when they are refused.
+    tied: Vec<map.base.Tied> = []
+    stencil: u32 = 0
+    /// How it moves by its shader alone.
+    motion: map.base.Motion = .Still
+    picture: Vec<map.base.CardPicture> = []
+    size: f32 = 0.0f32
+    colors: [[f32; 4]; 3] = [[0.0f32; 4]; 3]
+    step: i64 = 0
+    corners: map.base.Growing = map.base.Growing { label: "map symbol quad", usage: wgpu.BufferUsage.VERTEX }
+    is_sent: bool = false
+    copies: Vec<f32> = []
+    draws: Vec<SignDraw> = []
+    drawn: Vec<SignDraw> = []
+    moving: map.base.Motion = .Still
 }
 
 /// Compiles and makes the pipeline: on the pool. The picture, its size and colours are M2's part.
-pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = SymbolsView { kind }
+    let told: view Result<map.view.SignLook, str> = match kind { .Radar => arrows.radar, .AirRange => arrows.air_range, .AirTransfer => arrows.air_transfer }
+    if told is .Err(why) { view_.refusals.push("${kind.label()}: 1 refused pass: $why") }
+    let .Ok(look) = told else { return view_ }
+    let shader = match kind { .Radar => "radar symbols", .AirRange => "air ranges", .AirTransfer => "air transfer progress" }
+    let ask = ArrowAsk { shader, is_sign: true, mode: .Main, slots: SIGN_SLOTS, filled: SIGN_FILLED, register: SIGN_REGISTER, block: SIGN_BLOCK, written: SIGN_BLOCK, time: SIGN_TIME, own: [look.picture.format] }
+    let opened = try opening.shaders.with_fall_back(arrows.effect, opening.basis.layers()) { effect => try made_arrow(relief, opening, effect, look.technique, ask) }
+    match move opened {
+        .Ok(own) => {
+            if own.by_texel is .Some(line) { view_.notes.push(line.clone()) }
+            view_.stencil = own.stencil
+            view_.motion = own.motion
+            view_.tied.push(own.tied)
+        }
+        .Err(fault) => {
+            view_.refusals.push("${kind.label()}: 1 refused pass: Map shader map arrows: 1 refused pass: ${fault.why}")
+            return view_
+        }
+    }
+    view_.picture.push(look.picture)
+    view_.size = look.size
+    view_.colors = look.colors
+    view_.step = look.step
+    view_
+}
 
 /// Turns them on by `elapsed` seconds and puts those in view among the constants. True means: commands finished ahead no longer fit. With `still`
 /// (a film, a comparison) they begin at angles that are the same every time. Nothing in view costs nothing; 0.1 us each otherwise.
-pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if view_.tied.is_empty() { return false }
+    let count: u64 = 0
+    for symbol in symbols.rows { if ask.shows(symbol) { count += 1 } }
+    if !view_.is_begun && !still && count > 0 {
+        // The app takes the time of day. The clock of the pictures and the time since the last one are as good a chance.
+        view_.is_begun = true
+        view_.turning.random = map.models.Random.from_counter(mix(time.to_bits().to_u64(), elapsed.to_bits().to_u64()).to_u32())
+    }
+    view_.turning.go_on(view_.kind, count, view_.step, elapsed, still)
+    std.mem.swap(mut view_.draws, mut view_.drawn)
+    view_.draws.clear()
+    view_.moving = .Still
+    if count == 0 { return !view_.drawn.is_empty() }
+    view_.copies.clear()
+    map.ground.copies_in_view(camera, size, mut view_.copies)
+    for copy in 0..view_.copies.len() {
+        let sides = map.base.side_planes(camera.moved(-view_.copies[copy]), size)
+        let slot: u64 = 0
+        for symbol in symbols.rows {
+            if !ask.shows(symbol) { continue }
+            let turn = slot
+            slot += 1
+            let (at, wide) = (symbol.position, symbol.diameter * view_.size)
+            let half = wide * 0.5f32
+            if !sides.admits_box([at[0] - half, at[1], at[2] - half], [at[0] + half, at[1] + 0.01f32, at[2] + half], 0.0f32) { continue }
+            let color = view_.colors[ask.color(symbol)]
+            let angle = if symbol.angle is .Some(fixed) { fixed.to_f64() } else { view_.turning.angles[turn] }
+            let block = constants.add_floats([color[0], color[1], color[2], color[3], at[0], at[1], at[2], wide, time, 0.0f32, 0.0f32, (angle / 100000.0).to_f32()])
+            view_.draws.push(SignDraw { copy: copy.to_u32(), block })
+            view_.moving = view_.moving.or(if symbol.angle is .None && view_.step != 0 { .Coverage } else { view_.motion })
+        }
+    }
+    constants.keep_behind(view_.tied[0].widest_block())
+    let changed = view_.draws != view_.drawn
+    if view_.draws.is_empty() { return changed }
+    if view_.corners.fit(card, 4 * SIGN_BYTES, 4 * SIGN_BYTES)? {
+        view_.is_sent = false
+        changed = true
+    }
+    if !view_.is_sent {
+        let words: Vec<u32> = []
+        for corner in SIGN_CORNERS { for value in corner { words.push(value.to_bits()) } }
+        writes.put(view_.corners.buffer(), 0, words)
+        view_.is_sent = true
+    }
+    changed
+}
 
-pub fn SymbolsView.bind(mut view_: SymbolsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn SymbolsView.bind(mut view_: SymbolsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.draws.is_empty() { return false }
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let own = map.ground.Own { pictures: [view_.picture[0].view_, none, none, none, none] }
+    let changed = view_.tied[0].bind_constants(card, constants.at_card(), .None)?
+    if view_.tied[0].bind_pictures(card, 0, map.ground.views_of(SIGN_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+    changed
+}
 
 /// One draw each, in a pass with the colours and the depth of the scene kept (Rust: `radar coverage map symbols`).
-pub fn SymbolsView.draw(view_: SymbolsView, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+pub fn SymbolsView.draw(view_: SymbolsView, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if view_.draws.is_empty() { return }
+    let tied: view map.base.Tied = view_.tied[0]
+    tied.begin(mut pass)
+    tied.set_pictures(mut pass, 0)
+    if view_.stencil != 0 { pass.set_stencil(view_.stencil) }
+    pass.set_vertex(0, view_.corners.buffer().whole())
+    for draw in view_.draws {
+        // Its own block stands at the register behind those that `Tied.set_constants` knows.
+        let offsets: [u32; 12] = [0; 12]
+        let count: u64 = 0
+        for block in tied.pass.blocks {
+            let register = block.binding / 2
+            offsets[count] = if register == 0 { constants.frame(draw.copy) } else if register == SIGN_REGISTER { draw.block } else { constants.light_grid }
+            count += 1
+        }
+        pass.set_group(0, tied.constants[0], offsets[0..count])
+        pass.draw(4, 1, 0, 0)
+    }
+    if view_.stencil != 0 { pass.set_stencil(0) }
+}
 
 /// Whether they still turn while the hour stands.
-pub fn SymbolsView.motion(view_: SymbolsView) -> map.base.Motion { sys.missing() }
+pub fn SymbolsView.motion(view_: SymbolsView) -> map.base.Motion { view_.moving }
 /// The app's lines about them.
 pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> {
     let label = view_.kind.label()
@@ -147,5 +287,11 @@ pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> {
     if symbols.rows.any({ symbol => symbol.angle is .None }) { out.push("$label rotation starts a fresh presentation: the game's unsaved initial angles are not recorded.") }
     out
 }
-pub fn SymbolsView.lost(mut view_: SymbolsView) { sys.missing() }
-pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } { sys.missing() }
+/// What was prepared last never reached the card.
+pub fn SymbolsView.lost(mut view_: SymbolsView) { view_.is_sent = false }
+/// Lets go of the pictures that the view is drawn into, before they are released.
+pub fn SymbolsView.untie(mut view_: SymbolsView) needs { wgpu.Gpu } { for own in mut view_.tied { own.release() } }
+pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } {
+    view_.untie()
+    view_.corners.release()
+}
