@@ -1,0 +1,188 @@
+/// Options that choose rows of a dataset: which row is meant, and what the menu lists.
+namespace views.shared
+
+/// The row that is shown. `row`: its place in the answer. `followed`: nobody chose it, a rule did.
+pub struct Picked { pub key: str, pub row: u32, pub label: value.Value<value.Text>, pub followed: bool }
+/// Several of them. `gone`: what is said of keys that are chosen and not there any more.
+pub struct Picks { pub every: bool, pub keys: Vec<str>, pub rows: Vec<u32>, pub gone: Option<str> }
+pub fn Picks.holds(picks: Picks, key: str) -> bool { picks.every || picks.keys.contains(key) }
+/// A row, or why a rule found none.
+pub enum Followed { Row(Picked), Absent(str) }
+
+/// The row of an option for one. `ask_at`: the question with its rows (`Asks.choices`). Fails with what the widget asks for when nothing
+/// is chosen, or when the chosen one is gone.
+///
+///     let division = picked_one(on, options, sheet.offer("division"), 0, mut work)?
+///
+/// In a frame: nothing while the answer stands; else the keys of its rows.
+pub fn picked_one(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Picked needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    match picked_or_absent(on, options, offer, ask_at, mut work)? {
+        .Row(own) => own
+        .Absent(_) => fail none_here(offer)
+    }
+}
+/// The same for a view that shows something else when a rule finds none.
+pub fn picked_or_absent(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Followed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let .Some(choices) = offer.choices() else { fail no_rows_offered(offer) }
+    let _ = work.answer(ask_at)?.keys.len()
+    if options.row(offer.name) is .Some(chosen) {
+        let wanted: str = chosen.to_owned()
+        for row in rows_keyed(on, choices, [wanted.clone()], ask_at, mut work)? {
+            if picked(on, choices, wanted, row, false, ask_at, mut work)? is .Some(own) { return .Row(own) }
+        }
+        fail chosen_gone(offer)
+    }
+    let leads = leads_of(on, options, choices, ask_at, work)?
+    if leads is .Absent(why) { return .Absent(why.clone()) }
+    let .Some(key) = first_key(on, choices, leads, ask_at, mut work)? else { fail choose_with(choices.choose) }
+    let row: u32 = if leads is .Rows(rows) { rows[0] } else { 0 }
+    let .Some(own) = picked(on, choices, key, row, true, ask_at, mut work)? else { fail chosen_gone(offer) }
+    .Row(own)
+}
+priv fn no_rows_offered(offer: Offer) -> Fault { not_recorded("The option ${offer.name} is not a choice of the recording's rows") }
+priv const NO_CHOICE_NAME: str = "The recording holds no name for this choice"
+/// The row with its label, or nothing for one that has none: it cannot be chosen.
+priv fn picked(on: Ground, choices: Choices, key: str, row: u32, followed: bool, ask_at: u64, mut work: Work) -> Option<Picked> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let label = choice_labels(on, choices, [row], ask_at, mut work)?[0].clone()
+    if label is .Some(own) { .Some(Picked { key: key.clone(), row, label: own.clone(), followed }) } else { .None }
+}
+/// The labels of some rows; nothing for a row without one.
+priv fn choice_labels(on: Ground, choices: Choices, rows: [u32], ask_at: u64, mut work: Work) -> Vec<Option<value.Value<value.Text>>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let label = work.columns(ask_at).text(choices.label)
+    let names = Work.names(on, mut work, ask_at, rows)?
+    names.texts[label].clone()
+}
+/// The keys by which these rows are chosen; nothing for a row whose key is not known.
+priv fn choice_keys(on: Ground, choices: Choices, rows: [u32], ask_at: u64, mut work: Work) -> Vec<Option<str>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    if choices.key.is_empty() { return [.Some(key.clone()) for key in Work.keys(on, mut work, ask_at, rows)?] }
+    let column = work.columns(ask_at).text(choices.key)
+    let names = Work.names(on, mut work, ask_at, rows)?
+    [known_words(own) for own in names.texts[column]]
+}
+priv fn known_words(own: Option<value.Value<value.Text>>) -> Option<str> {
+    let .Some(said) = own else { return .None }
+    if said is .Known(text) { .Some(text.text().to_owned()) } else { .None }
+}
+/// All rows with one of these keys, in the order of the answer.
+priv fn rows_keyed(on: Ground, choices: Choices, wanted: [str], ask_at: u64, mut work: Work) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
+    let keys = choice_keys(on, choices, every, ask_at, mut work)?
+    [row for row in every if keys[row.to_u64()] is .Some(key) && wanted.any({ own => own == key })]
+}
+/// What the rule chooses that stands in for a choice. It fails with what the widget asks for where there is none, or nothing to follow.
+priv fn leads_of(on: Ground, options: Options, choices: Choices, ask_at: u64, work: Work) -> Leads fails { Fault } {
+    match choices.unset {
+        .Follow(rule) => {
+            let .Some(tag) = options.country(COUNTRY) else { fail choose_with(choices.choose) }
+            led(rule, on.world.slots(tag), ask_at, work)
+        }
+        .Scoped { follow, .. } => {
+            let .Some(rule) = follow else { fail choose_with(choices.choose) }
+            let slots: Vec<u32> = match country_scope(options, choices.choose)? {
+                .One(tag) => on.world.slots(tag)
+                .Every => on.world.all_slots()
+                .Among(tags) => {
+                    let every: Vec<u32> = []
+                    for tag in tags { for slot in on.world.slots(tag) { if !every.contains(slot) { every.push(slot) } } }
+                    every
+                }
+            }
+            led(rule, slots, ask_at, work)
+        }
+        .Choose | .Every => fail choose_with(choices.choose)
+    }
+}
+priv fn led(rule: LeadRule, slots: [u32], ask_at: u64, work: Work) -> Leads {
+    let pick = rule.pick
+    let own = slots.to_vec()
+    pick(Leading { choices: work.given(ask_at), slots: own.view_of(), work }).clone()
+}
+priv fn first_key(on: Ground, choices: Choices, leads: Leads, ask_at: u64, mut work: Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let .Rows(rows) = leads else { return .None }
+    if rows.is_empty() { return .None }
+    choice_keys(on, choices, [rows[0]], ask_at, mut work)?[0].clone()
+}
+/// What was chosen is not there any more.
+priv fn chosen_gone(offer: Offer) -> Fault { asking(.Gone, titled("Chosen ${offer.label} Not Found", choose_action(offer))) }
+priv fn choose_action(offer: Offer) -> Option<value.body.Action> { if offer.choices() is .Some(choices) { .Some(.Choose(choices.choose.clone())) } else { .None } }
+/// The rows of an option for several.
+pub fn picked_rows(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Picks needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let .Some(choices) = offer.choices() else { fail no_rows_offered(offer) }
+    let count = work.answer(ask_at)?.keys.len()
+    let wanted = options.rows(offer.name).to_vec()
+    if wanted.is_empty() {
+        if choices.unset is .Every { return Picks { every: true, keys: [], rows: [row.to_u32() for row in 0..count], gone: .None } }
+        match leads_of(on, options, choices, ask_at, work)? {
+            .Absent(_) => fail none_here(offer)
+            .Rows(rows) => {
+                if rows.is_empty() { fail choose_with(choices.choose) }
+                for key in choice_keys(on, choices, rows, ask_at, mut work)? { if key is .Some(own) { wanted.push(own.clone()) } }
+            }
+        }
+    }
+    let every: Vec<u32> = rows_keyed(on, choices, wanted, ask_at, mut work)?
+    let labels = choice_labels(on, choices, every, ask_at, mut work)?
+    let rows: Vec<u32> = [every[at] for at in 0..every.len() if labels[at] is .Some(_)]
+    let there = choice_keys(on, choices, rows, ask_at, mut work)?
+    let (keys, gone): (Vec<str>, Vec<str>) = ([], [])
+    for key in wanted { if there.any({ own => own is .Some(held) && held == key }) { keys.push(key.clone()) } else { gone.push(key.clone()) } }
+    if keys.is_empty() { fail chosen_gone(offer) }
+    let why: Option<str> = if gone.is_empty() { .None } else { .Some("${offer.label} ${std.text.join(gone, ", ")} ${if gone.len() == 1 { "is" } else { "are" }} not in this recording at this hour") }
+    Picks { every: false, keys, rows, gone: why }
+}
+/// None of the choices is there: "No Commander", with the control to choose.
+pub fn none_here(offer: Offer) -> Fault { asking(.NotHere, titled("No ${offer.label}", choose_action(offer))) }
+/// Which row a rule chooses, for the second round of `Asks` (`Asks.led`).
+pub fn led_key(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let .Some(choices) = offer.choices() else { return .None }
+    if !choices.unset.follows() || work.answer_or_why(ask_at) is .Err(_) { return .None }
+    // Without anything to follow no row is chosen: the widget says so when it is made.
+    let leads: Leads = leads_of(on, options, choices, ask_at, work) catch { _ => return .None }
+    first_key(on, choices, leads, ask_at, mut work)?
+}
+
+/// An entry of the menu, grouped and in the order in which it is read. `missing`: why its label is not known.
+pub struct ListedChoice { pub key: str, pub label: str, pub missing: Option<str>, pub art: Option<value.Art>, pub group: Option<str> }
+/// All entries of an option's menu, for the rows of question `ask_at`. It names every row, so it is asked when the menu opens, not in a frame.
+/// `scope`: only rows of these countries.
+pub fn listed_choices(on: Ground, choices: Choices, scope: CountryScope, ask_at: u64, mut work: Work) -> Vec<ListedChoice> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
+    let columns = work.columns(ask_at)
+    let keys = choice_keys(on, choices, every, ask_at, mut work)?
+    let names = Work.names(on, mut work, ask_at, every)?
+    let label = columns.text(choices.label)
+    let country: Option<u64> = if choices.unset is .Scoped { country: column, .. } { if scope == .Every { .None } else { .Some(columns.text(column)) } } else { .None }
+    // A key is listed when one of its rows is a wanted country's.
+    let wanted: Set<str> = Set.new()
+    if country is .Some(column) {
+        for row in 0..every.len() { if keys[row] is .Some(key) && known_words(names.texts[column][row]) is .Some(tag) { if scope.holds(tag) { let _ = wanted.insert(key.clone()) } } }
+    }
+    let art: Option<u64> = if choices.art is .Some(column) { .Some(columns.art(column)) } else { .None }
+    let group: Option<u64> = if choices.group is .Some(column) { .Some(columns.text(column)) } else { .None }
+    let category: Option<u64> = if columns.has("category-key") { .Some(columns.text("category-key")) } else { .None }
+    let (listed, seen): (Vec<ListedChoice>, Set<str>) = ([], Set.new())
+    for row in 0..every.len() {
+        let .Some(own) = names.texts[label][row] else { continue }
+        let .Some(key) = keys[row] else { continue }
+        if !seen.insert(key.clone()) || (country is .Some(_) && !wanted.contains(key)) { continue }
+        listed.push(ListedChoice {
+            key: key.clone()
+            label: if own.measured() is .Some(text) { text.text().to_owned() } else { value.missing.BLANK.clone() }
+            missing: if own is .Absent { reason, .. } { .Some(reason.text().to_owned()) } else { .None }
+            art: if art is .Some(column) { names.arts[column][row].clone() } else { .None }
+            group: if lumps_types(names, category, row) { .None } else { words_at(names, group, row) }
+        })
+    }
+    listed.sort_by_key { own => ((own.group is .Some(_), own.group.clone() ?? ""), (own.missing is .Some(_), (own.label.clone(), own.key.clone()))) }
+    listed
+}
+priv fn words_at(names: facts.kit.Names, column: Option<u64>, row: u64) -> Option<str> {
+    let .Some(at) = column else { return .None }
+    let .Some(own) = names.texts[at][row] else { return .None }
+    if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
+}
+/// Its types come together under the category itself, so a heading would say the same once more.
+priv fn lumps_types(names: facts.kit.Names, category: Option<u64>, row: u64) -> bool {
+    let .Some(token) = words_at(names, category, row) else { return false }
+    if facts.shared.Category.of_token(token) is .Some(own) { own.lumps_types() } else { false }
+}

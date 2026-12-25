@@ -1,0 +1,135 @@
+/// What all forms of a breakdown are laid out from, the words and colours of its parts, and the list of them.
+namespace widget.breakdown
+
+/// All that laying out a level reads. `looked`: the part under the pointer or the keyboard, if it is on this level, and
+/// `lit` the key of the place.
+@derive(Copy)
+priv struct Scene {
+    own: view Breakdown
+    opened: view Opened
+    level: view Level
+    looked: view Option<Piece>
+    lit: Option<draw.marks.Key>
+    form: Form
+    size: widget.core.Size
+    scroll: f32
+    is_all: bool
+    is_cell: bool
+    is_legend_open: bool
+}
+/// The place that is looked at. On a ring the keyboard comes first, elsewhere the pointer.
+priv fn lit_place(list: widget.core.ListState, form: Form) -> Option<draw.marks.Key> {
+    let focus: Option<draw.marks.Key> = if list.keyboard { list.focus } else { .None }
+    if form is .Ring { if focus is .Some(_) { focus } else { list.hover } } else if list.hover is .Some(_) { list.hover } else { focus }
+}
+priv fn looked_at(level: Level, lit: Option<draw.marks.Key>, form: Form, is_cell: bool) -> Option<Piece> {
+    let .Some(key) = lit else { return .None }
+    for part in level.parts {
+        if is_piece_at(part.piece, key, form, is_cell) { return .Some(part.piece.clone()) }
+        for own in part.own { if is_piece_at(own.piece, key, form, is_cell) { return .Some(own.piece.clone()) } }
+    }
+    .None
+}
+/// The labels of a ring stand for their parts.
+priv fn is_piece_at(piece: Piece, key: draw.marks.Key, form: Form, is_cell: bool) -> bool { piece.place(is_cell) == key || form is .Ring && Piece.Legend(piece.id()).place(is_cell) == key }
+priv fn is_looked(c: Scene, piece: Piece) -> bool { if c.looked is .Some(own) { own == piece } else { false } }
+/// Everything else steps back while a part is looked at.
+priv fn is_dim(c: Scene, piece: Piece) -> bool { if c.looked is .Some(own) { own != piece } else { false } }
+priv fn is_compact(c: Scene) -> bool { !(c.size is .Wide) }
+priv fn body_size(body: draw.marks.Rect, cx: widget.core.Cx) -> widget.core.Size { let st = cx.styles.breakdown; widget.core.Size.at(widget.core.padded_width(body, cx), st.wide_min, st.medium_min, st.compressed_min) }
+
+@derive(Copy)
+priv struct Ink { primary: draw.marks.Rgba, secondary: draw.marks.Rgba, tertiary: draw.marks.Rgba }
+priv fn ink_of(cx: widget.core.Cx) -> Ink { let st = cx.styles.breakdown; Ink { primary: cx.ink(st.primary_ink), secondary: cx.ink(st.secondary_ink), tertiary: cx.ink(st.tertiary_ink) } }
+priv fn ground(cx: widget.core.Cx) -> draw.marks.Rgba { cx.ink(.GlassPanelFlat) }
+priv fn dimmed(own: draw.marks.Rgba, dim: bool, cx: widget.core.Cx) -> draw.marks.Rgba { if dim { own.with_alpha(cx.styles.breakdown.dim_opacity) } else { own } }
+priv fn seen_over(fill: draw.marks.Rgba, dim: bool, under: draw.marks.Rgba, cx: widget.core.Cx) -> draw.marks.Rgba { widget.core.over(dimmed(fill, dim, cx), under) }
+/// The ink that can be read on a filled place.
+priv fn ink_on(seen: draw.marks.Rgba, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } { let st = cx.styles.breakdown; widget.core.readable_on(seen, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark)) }
+/// The colour of a part as words can have it.
+priv fn accent_of(s: Shown, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    let primary = cx.ink(cx.styles.breakdown.primary_ink)
+    widget.core.readable_on(ground(cx), widget.core.mix(s.colour, primary, cx.styles.breakdown.dim_opacity), primary)
+}
+
+/// A figure in words, shorter where there is little room.
+priv fn figure_text(figure: value.Value<value.number.Fixed>, format: value.format.Format, is_short: bool) -> value.format.Formatted needs { value.missing.Met } {
+    let whole = value.format.printed(figure, format)
+    if !is_short || whole.look.is_missing() { return whole }
+    let .Some(x) = figure.figure() else { return whole }
+    let .Ok(short) = try value.format.format_compact(x, format) else { return whole }
+    if !short.compacted { return whole }
+    whole.drawn = if figure is .Part { bound: .AtLeast, .. } { "${short.text}${value.format.AT_LEAST}" } else { short.text.clone() }
+    whole
+}
+/// The words of an amount as they are drawn and as they are said; nothing where it is missing.
+priv fn drawn_figure(figure: value.Value<value.number.Fixed>, format: value.format.Format, is_short: bool) -> (str, str) needs { value.missing.Met } {
+    let text = figure_text(figure, format, is_short)
+    if text.look.is_missing() { ("", "") } else { (text.drawn.clone(), text.spoken.clone()) }
+}
+priv fn amount_words(c: Scene, s: Shown, is_short: bool) -> str needs { value.missing.Met } { drawn_figure(s.figure, c.own.spec.format, is_short).0 }
+priv fn share_words(s: Shown) -> Option<str> { if s.share is .Some(share) { .Some(value.format.format_part_share(share)) } else { .None } }
+priv fn with_unit(words: str, unit: Option<str>) -> str { if unit is .Some(own) { "$words $own" } else { words.clone() } }
+/// How many times the unit goes into a figure, with two places.
+priv fn each_words(figure: value.Value<value.number.Fixed>, count: value.Value<value.number.Fixed>, unit: Option<str>) -> Option<str> {
+    if count.is_below_zero() { return .None }
+    let ratio = value.ratio(figure, count) catch { std.Overflow {} => return .None }
+    let .Some(x) = ratio.figure() else { return .None }
+    (try value.format.format_rational_nearest(x.numerator(), x.denominator(), value.format.NumberFormat { decimals: value.format.MAX_DISPLAY_DECIMALS, unit: unit.clone() })).ok()
+}
+
+/// A part of a level by its number, or one of its own parts.
+priv fn shown_at(level: Level, at: (u64, Option<u64>)) -> view Shown from { level } { if at.1 is .Some(k) { own_at(level.parts[at.0], k) } else { level.parts[at.0] } }
+priv fn own_at(part: Shown, k: u64) -> view Shown from { part } { part.own[k] }
+/// The parts of a level one after the other, those of a split part in its place.
+priv fn segments(level: Level) -> Vec<(u64, Option<u64>)> {
+    let out: Vec<(u64, Option<u64>)> = []
+    for n in 0..level.parts.len() {
+        if level.parts[n].is_split && !level.parts[n].own.is_empty() { for k in 0..level.parts[n].own.len() { out.push((n, .Some(k))) } } else { out.push((n, .None)) }
+    }
+    out
+}
+priv fn shown_whether(c: Scene, mut marks: Vec<Mark>) { for at in segments(c.level) { let s = shown_at(c.level, at); marks.push(.Whether { subject: s.piece.id(), is_missing: is_missing(s) }) } }
+
+/// The picture of a part, and its flag alone.
+priv fn part_art(own: Breakdown, s: Shown) -> Option<value.Art> { if s.row is .Some(i) { own.parts[i].art.clone() } else { .None } }
+priv fn is_country(own: Breakdown, s: Shown) -> bool { if s.row is .Some(i) { own.parts[i].is_country } else { false } }
+priv fn flag_of(own: Breakdown, s: Shown) -> Option<value.Art> { if is_country(own, s) { part_art(own, s) } else { .None } }
+/// The picture beside the name of a part, with its size. What is no flag has one only on a whole page.
+priv struct RowArt { art: value.Art, width: f32, height: f32 }
+priv fn row_art(c: Scene, s: Shown, cx: widget.core.Cx) -> Option<RowArt> {
+    let .Some(art) = part_art(c.own, s) else { return .None }
+    if is_country(c.own, s) { return .Some(RowArt { width: cx.styles.breakdown.flag_w, height: cx.styles.breakdown.flag_h, art }) }
+    let edge = cx.styles.table.icon_size
+    if c.is_all && !art.handle.is_empty() && art.why_missing() is .None { .Some(RowArt { width: edge, height: edge, art }) } else { .None }
+}
+
+/// The two lines of a name whose wider one is the least wide.
+priv fn balanced_lines(label: str, role: draw.style.TypeRole, cx: widget.core.Cx) -> Option<(str, str, f32)> needs { draw.text.Measure } {
+    let best: Option<(str, str, f32)> = .None
+    let at: u64 = 0
+    while at < label.len() {
+        let c = std.text.decode_char(label, at)
+        if std.text.is_whitespace(c.c) {
+            let first = "${label[..at]}"
+            let last = "${game.text.trim_start("${label[at..]}")}"
+            let widest = cx.width(first, role).max(cx.width(last, role))
+            let is_less = if best is .Some(own) { widest < own.2 } else { true }
+            if is_less { best = .Some((first, last, widest)) }
+        }
+        at += c.len
+    }
+    best
+}
+/// A name in one line, or in two where it doesn't fit in one.
+priv fn caption(label: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> Option<Vec<draw.text.Line>> needs { draw.text.Measure } {
+    let lines: Vec<draw.text.Line> = []
+    if cx.fit_entire(label, role, width) is .Some(line) { lines.push(line); return .Some(lines) }
+    if cx.styles.breakdown.hole_name_line_count <= 1 { return .None }
+    let .Some(cut) = balanced_lines(label, role, cx) else { return .None }
+    let .Some(first) = cx.fit_entire(cut.0, role, width) else { return .None }
+    let .Some(last) = cx.fit_entire(cut.1, role, width) else { return .None }
+    lines.push(first)
+    lines.push(last)
+    .Some(lines)
+}

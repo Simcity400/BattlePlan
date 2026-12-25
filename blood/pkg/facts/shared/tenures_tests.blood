@@ -1,0 +1,50 @@
+namespace facts.shared
+
+/// Germany holds slot 5 all the time, and England slot 6 but for the hours from 20 to 29.
+priv fn scene(england: bool) -> Vec<facts.kit.TableAt> {
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ENG")])])
+    let names = facts.kit.made_table([facts.kit.HOLDING_READS[1]], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("DR1")])])
+    let made: Vec<facts.kit.TableAt> = [if england { holders } else { facts.kit.without(move holders, 1) }, names]
+    let fields: Vec<facts.kit.Field> = [field for field in facts.kit.HOLDING_READS]
+    facts.kit.standing(10, fields, made).held.clone()
+}
+priv fn found_in_scenes() -> TenureRows {
+    let sweep = TenureSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, scene(true))
+    for (hour, england) in [(10i32, true), (20, false), (30, true)] {
+        past.becomes(hour, 10, scene(england))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, 50)
+    TenureSweep.found(move sweep)
+}
+
+test "a run tells who held which slot, by the names its tags have" {
+    let found = found_in_scenes()
+    let letters: Vec<str> = [std.text.from_utf8_lossy(tag) for tag in found.tags]
+    let told: Vec<(u32, str, i32, i32)> = [(span.slot, letters[span.tag.to_u64()].clone(), span.first, span.last) for span in found.spans]
+    assert told == [(6, "ENG", 10, 19), (5, "DR1", 10, 50), (6, "ENG", 30, 50)]
+    assert found.is_sound(10, 50) && !found.is_sound(11, 50) && !found.is_sound(10, 49)
+    let bytes = facts.sweep.bytes_of(found)?
+    let again: Option<TenureRows> = facts.sweep.from_bytes(bytes, 10, 50)
+    assert again == .Some(found)
+}
+
+test "the runs of a line are put together, and what touches is one" {
+    let found = found_in_scenes()
+    // The second run begins where the line leaves the first.
+    let tenures = Tenures.over([TenureStretch { first: 10, last: 40, rows: found }, TenureStretch { first: 41, last: 45, rows: found }])
+    let told: Vec<(u32, i32, i32)> = [(tenure.slot, tenure.first, tenure.last) for tenure in tenures.list()]
+    assert told == [(5, 10, 45), (6, 10, 19), (6, 30, 45)]
+    assert tenures.only_tag(6, 19) == .Some("ENG") && tenures.only_tag(6, 20) is .None && tenures.held_at(5, 45) == ["DR1"]
+    assert tenures.slots_of("ENG") == [6u32] && tenures.slots_of("GER").is_empty() && tenures.of_slot(6).len() == 2
+    assert tenures.holds(6, "ENG", 30) == .Some(true) && tenures.holds(6, "ENG", 29) == .Some(false) && Tenures.none("no").holds(6, "ENG", 30) is .None
+    assert tenures.changes_in(10, 20) && !tenures.changes_in(30, 40) && tenures.changes_in(29, 30)
+}
+
+test "two tags on one slot leave nobody that it could be called after" {
+    let rows = TenureRows { spans: [TenureSpan { slot: 5, tag: 0, first: 1, last: 9 }, TenureSpan { slot: 5, tag: 1, first: 4, last: 9 }], tags: [std.bytes.of_str("GER"), std.bytes.of_str("SPR")] }
+    let tenures = Tenures.over([TenureStretch { first: 1, last: 9, rows }])
+    assert tenures.only_tag(5, 3) == .Some("GER") && tenures.only_tag(5, 4) is .None && tenures.held_at(5, 4) == ["GER", "SPR"]
+}

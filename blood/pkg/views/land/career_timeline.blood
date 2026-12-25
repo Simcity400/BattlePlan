@@ -1,0 +1,148 @@
+/// The formations that a commander led and the days on which his traits came, as a timeline.
+///
+/// In a frame: nothing until he is given another formation, a trait comes, or his career changes. Then a pass over the spans of the line for his
+/// own; names are asked for those alone.
+namespace views.land
+
+/// The lanes, by their keys.
+priv const COMMAND_LANE: str = "command"
+priv const TRAITS_LANE: str = "traits"
+priv const TRAINING_LANE: str = "training"
+priv const COMMAND_PAINT: widget.core.Paint = .Series(0)
+priv const GAINED_PAINT: widget.core.Paint = .Series(1)
+priv const HELD_PAINT: widget.core.Paint = .Series(2)
+fn career_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?.spans.len()
+    let picked = chosen_commander(options, on, 0, mut work)?
+    let .Some(leader) = number_of(picked.key) else { fail views.shared.not_recorded("Leader key \"${picked.key}\" is not a valid 64-bit reference") }
+    work.has_countries(on)
+    let first = line_began(on)
+    let wanted = facts.land.command_name_keys(work.spans(0)?, leader)
+    let called = command_words(on, wanted, mut work)?
+    let runs = career_runs(work.spans(0)?.spans, leader, first, on.hour(), called)
+    let career = career_told(on, leader, mut work)?
+    let choice = views.shared.Work.names(on, mut work, 0, [picked.row])?
+    let lanes: Vec<widget.timeline.Lane> = [
+        widget.timeline.Lane { key: value.RowKey.of("leader"), name: picked.label.clone(), kind: .Heading, icon: choice.arts[0][0].clone(), sub: heading_line(country_called(on, choice, CHOICE_COUNTRY, 0), career.standing, whole_at(work.answer(0)?, CHOICE_SERVING, picked.row.to_u64()) ?? 0), outcome: career.battles.clone() }
+        widget.timeline.Lane { key: value.RowKey.of(COMMAND_LANE), name: own_words("Command") }
+        widget.timeline.Lane { key: value.RowKey.of(TRAITS_LANE), name: own_words("Traits") }
+    ]
+    if !career.training.is_empty() { lanes.push(widget.timeline.Lane { key: value.RowKey.of(TRAINING_LANE), name: own_words("Training"), kind: .Group, opens: .Some(false) }) }
+    for at in 0..career.training.len() { lanes.push(widget.timeline.Lane { key: value.RowKey.of("$TRAINING_LANE:$at"), name: career.training[at].clone(), parent: .Some(value.RowKey.of(TRAINING_LANE)) }) }
+    let spec = widget.timeline.TimelineSpec { first, gaps: shown_gaps(views.shared.history_gaps(work.spans(0)?), first, on.hour()) }
+    spec.legend = [
+        widget.timeline.LegendWord { label: own_words("Command"), paint: .Some(COMMAND_PAINT) }
+        widget.timeline.LegendWord { label: own_words("Gained Trait"), paint: .Some(GAINED_PAINT) }
+        widget.timeline.LegendWord { label: own_words("Held Trait"), paint: .Some(HELD_PAINT) }
+    ]
+    if runs.is_empty() { spec.empty = "No Commands Or Traits Yet" }
+    views.shared.timeline_from(on, options, spec, move lanes, runs)?
+}
+/// Hours that are not known, cut to those that are shown.
+fn shown_gaps(gaps: [widget.chart.DarkSpan], first: i32, hour: i32) -> Vec<widget.chart.DarkSpan> {
+    let shown: Vec<widget.chart.DarkSpan> = []
+    for gap in gaps {
+        if (gap.last ?? std.i32.MAX) < first { continue }
+        let own = gap.clone()
+        own.first = std.num.max(gap.first, first)
+        if gap.last is .Some(last) { own.last = .Some(std.num.max(std.num.min(last, hour), own.first)) }
+        shown.push(own)
+    }
+    shown
+}
+
+/// What formations and traits are called, by their keys in rising order. `why`: nobody can tell.
+struct CommandWords { keys: Vec<facts.kit.RowKey>, names: Vec<Option<value.Value<value.Text>>>, why: Option<str> }
+priv fn command_words(on: views.shared.Ground, wanted: [facts.kit.RowKey], mut work: views.shared.Work) -> CommandWords needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (keys, rows, why): (Vec<facts.kit.RowKey>, Vec<u32>, Option<str>) = ([], [], .None)
+    match work.answer_or_why(1) {
+        .Err(missing) => why = .Some(missing.why.clone())
+        .Ok(answer) => for key in wanted {
+            let at = answer.keys.view_of().partition_point({ held => held < key })
+            if at < answer.keys.len() && answer.keys[at] == key { keys.push(key); rows.push(at.to_u32()) }
+        }
+    }
+    if why is .Some(_) { return CommandWords { keys, names: [], why } }
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    CommandWords { keys, names: names.texts[0].clone(), why }
+}
+/// The name, or `instead` with the reason why there is none. `unnamed`: what is said when the recording gives no reason.
+fn CommandWords.called(words: CommandWords, key: facts.kit.RowKey, instead: str, unnamed: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(unnamed)
+    if words.why is .Some(why) { reason = value.Reason.of(if game.text.trim(why).is_empty() { "The recording gives no reason." } else { why }) } else {
+        let at = words.keys.view_of().partition_point({ held => held < key })
+        if at < words.keys.len() && words.keys[at] == key {
+            if words.names[at] is .Some(name) {
+                if name.measured() is .Some(_) { return name.clone() }
+                if name is .Absent { gap: .NotRecorded, reason: why } { reason = why.clone() }
+            }
+        }
+    }
+    if own_text(instead) is .Some(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+
+/// The commander's formations and traits by their first hour, a formation before a trait of the same hour.
+fn career_runs(spans: [facts.kit.Span], leader: u64, first: i32, hour: i32, words: CommandWords) -> Vec<widget.timeline.Run> {
+    // By hour, then formations before traits, then id.
+    let ordered: Vec<((i32, u8, str), widget.timeline.Run)> = []
+    for span in spans {
+        if span.lane != leader || span.start > hour { continue }
+        if span.end is .Some(end) { if end < first { continue } }
+        match facts.land.command_of(span) {
+            .Trait { token, class } => {
+                if span.start < first { continue }
+                let is_held = class == game.model.leader_career.GAIN_HELD_BEFORE
+                let id = "t:${span.start}:$token:$class"
+                let label = words.called(facts.kit.RowKey { high: facts.land.TRAIT_SOURCE.to_u64(), low: token.to_u64() }, "Trait $token", UNNAMED_TRAIT)
+                ordered.push(((span.start, 1, id.clone()), widget.timeline.Run { lane: value.RowKey.of(TRAITS_LANE), id, start: span.start, end: .Some(span.start), shape: .Event, label: .Some(label), paint: .Some(if is_held { HELD_PAINT } else { GAINED_PAINT }), since: if is_held { .HeldBefore } else { .Seen } }))
+            }
+            .Formation { formation, kind, source } => {
+                let start = std.num.max(span.start, first)
+                let end: Option<i32> = if span.end is .Some(last) { .Some(std.num.max(std.num.min(last, hour), start)) } else { .None }
+                let id = "c:$source:$formation:${span.start}"
+                let instead: str = if kind == game.model.leader_career.COMMAND_NAVY { "Fleet $formation" } else { "Formation $formation" }
+                let label = words.called(facts.kit.RowKey { high: source.to_u64(), low: formation }, instead, "The formation's name was not recorded")
+                ordered.push(((start, 0, id.clone()), widget.timeline.Run {
+                    lane: value.RowKey.of(COMMAND_LANE), id, start, end, shape: if end == .Some(start) { .Event } else { .Bar }, label: .Some(label), paint: .Some(COMMAND_PAINT)
+                    since: views.shared.since_of(span), until: if end is .Some(_) { views.shared.until_of(span) } else { .Seen }
+                }))
+            }
+        }
+    }
+    ordered.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let (runs, seen): (Vec<widget.timeline.Run>, Set<str>) = ([], Set.new())
+    for own in ordered { if seen.insert(own.1.id.clone()) { runs.push(own.1.clone()) } }
+    runs
+}
+
+/// What the heading of the timeline says of a career. `training`: the names of the traits that the commander learns.
+struct CareerTold { standing: Option<str>, battles: Option<value.Value<value.Text>>, training: Vec<value.Value<value.Text>> }
+priv fn career_told(on: views.shared.Ground, leader: u64, mut work: views.shared.Work) -> CareerTold needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let told = CareerTold { standing: .None, battles: .None, training: [] }
+    let rows: Vec<u32> = match work.answer_or_why(2) { .Ok(answer) => facts.land.dossier_rows(answer, leader), .Err(_) => [] }
+    if rows.is_empty() { return told }
+    let names = views.shared.Work.names(on, mut work, 2, rows)?
+    let answer = work.answer(2)?
+    let own = rows[0].to_u64()
+    let parts: Vec<str> = []
+    if names.texts[CAREER_RANK][0] is .Some(rank) { if text_in(rank) is .Some(text) { parts.push(text) } }
+    if whole_at(answer, CAREER_SKILL, own) is .Some(skill) { parts.push(if whole_at(answer, CAREER_MOST, own) is .Some(most) { "★ $skill / $most" } else { "★ $skill" }) }
+    if !parts.is_empty() { told.standing = .Some(std.text.join(parts, JOIN)) }
+    if whole_at(answer, CAREER_FOUGHT, own) is .Some(fought) && whole_at(answer, CAREER_WON, own) is .Some(won) && whole_at(answer, CAREER_LOST, own) is .Some(lost) { told.battles = .Some(own_words(battle_line(fought, won, lost))) } else if !answer.is_nothing(CAREER_FOUGHT, own) { if answer.figure(CAREER_FOUGHT, own).reason() is .Some(why) { told.battles = .Some(value.not_recorded(why)) } }
+    for place in rows_about(answer, rows, 2) { told.training.push(views.shared.text_at(names, CAREER_NAME, place, UNNAMED_TRAIT)) }
+    told
+}
+/// "12 fought · 7 won · 3 lost · 2 unresolved · 70%": the share is of those that somebody won.
+fn battle_line(fought: i64, won: i64, lost: i64) -> str {
+    let decided = won + lost
+    let rate: str = if decided > 0 { value.format.percent_text((won.to_f64() / decided.to_f64() * 100.0).round().to_i64()) } else { "no results" }
+    "$fought fought$JOIN$won won$JOIN$lost lost$JOIN${std.num.max(fought - won - lost, 0)} unresolved$JOIN$rate"
+}
+/// The line below the commander's name. `serving`: 0 for one who serves no longer.
+fn heading_line(country: Option<str>, standing: Option<str>, serving: i64) -> Option<value.Value<value.Text>> {
+    let parts: Vec<str> = []
+    if country is .Some(own) { parts.push(own.clone()) }
+    if standing is .Some(own) { parts.push(own.clone()) }
+    if serving == 0 { parts.push(facts.land.NOT_SERVING.clone()) }
+    if parts.is_empty() { .None } else { .Some(own_words(std.text.join(parts, JOIN))) }
+}

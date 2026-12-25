@@ -1,0 +1,174 @@
+/// What a view is, how it asks, and how a page has all of its views made.
+///
+/// Every family has one enum with a case for each of its views, and four functions on it (`SharedView` in `shared_views.blood` is the
+/// pattern). `views.all` lists the families, so nobody but the family itself changes a file for a new view.
+///
+///     pub fn AirView.sheet(view: AirView) -> views.shared.Sheet
+///     pub fn AirView.ask(view: AirView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks)
+///     pub fn AirView.make(view: AirView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture
+///         needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault }
+///
+/// `ask` says what the view wants to know. `make` finds the answers by the numbers that `ask` got for its questions, 0 for the first of
+/// each kind, and builds the picture. It is only called when an answer, a name or an option is another one than the last time.
+///
+/// A page puts the questions of all its views together (`facts.all.joined`) and asks them in one go (`Campaign.answers`), so every section
+/// of the recording is read once.
+namespace views.shared
+
+@derive(Copy, Eq)
+pub enum Family { Bars, Table, Meter, Breakdown, Card, Flow, Matrix, Chart, Timeline, Lanes, Upgrades }
+
+/// A view as the list of all views and the settings know it. `label`: the word in the menu of views, such as "Race".
+pub struct Sheet {
+    pub kind: str
+    pub view: str
+    pub title: str
+    pub label: str
+    pub family: Family
+    pub offers: Vec<Offer>
+    pub prompt: Option<Prompt> = .None
+}
+/// What the widget says while `option` names nothing: "Choose a country to see its factories".
+pub struct Prompt { pub option: str, pub words: str }
+pub fn Sheet.reference(sheet: Sheet) -> settings.pages.ViewRef { settings.pages.ViewRef { kind: sheet.kind.clone(), view: sheet.view.clone() } }
+pub fn Sheet.offer(sheet: Sheet, name: str) -> Option<view Offer> from { sheet } {
+    let at = sheet.offers.find_index({ offer => offer.name == name }) ?? sheet.offers.len()
+    if at < sheet.offers.len() { .Some(sheet.offers[at]) } else { .None }
+}
+/// The option in the widget's head, if the view has one.
+pub fn Sheet.measure(sheet: Sheet) -> Option<view Offer> from { sheet } {
+    let at = sheet.offers.find_index({ offer => offer.kind is .Measure { .. } && offer.when is .None }) ?? sheet.offers.len()
+    if at < sheet.offers.len() { .Some(sheet.offers[at]) } else { .None }
+}
+priv const HEAD_ROWS: [(str, str); 5] = [("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions"), ("designs", "Designs"), ("templates", "Templates")]
+/// The rows chosen in the widget's head, such as commanders or regions, with the word for several of them.
+pub fn Sheet.head_rows(sheet: Sheet) -> Option<(str, str)> {
+    for offer in sheet.offers {
+        if offer.when is .Some(_) || !(offer.kind is .Row(_) | .Rows(_)) { continue }
+        for own in HEAD_ROWS { if own.0 == offer.name { return .Some((own.0.clone(), own.1.clone())) } }
+    }
+    if sheet.family != .Lanes { return .None }
+    for offer in sheet.offers { if offer.name == PICKED_REGIONS && offer.when is .None && offer.kind is .Rows(_) { return .Some((PICKED_REGIONS.clone(), "Regions")) } }
+    .None
+}
+pub fn Sheet.is_ranked(sheet: Sheet) -> bool { sheet.family == .Bars && (sheet.view == "race" || sheet.view == "mix") }
+/// The options about how it looks that a view has by itself: the highlighted country, changes of rank, names of countries.
+pub fn Sheet.looks(sheet: Sheet) -> Vec<Offer> {
+    let looks: Vec<Offer> = []
+    if (sheet.family is .Bars | .Table | .Chart) && sheet.offer(FOLLOW) is .Some(_) { looks.push(highlight_option()) }
+    if sheet.family == .Bars && sheet.view == "race" { looks.push(rank_changes_option()) }
+    if sheet.family != .Upgrades && sheet.offers.any({ offer => offer.kind is .Country | .Countries }) { looks.push(country_names_option()) }
+    looks
+}
+/// All options as the pages keep them, those about looks last.
+pub fn Sheet.entries(sheet: Sheet) -> Vec<settings.widgets.OptionEntry> {
+    let entries: Vec<settings.widgets.OptionEntry> = [offer.entry() for offer in sheet.offers]
+    for look in sheet.looks() { entries.push(look.entry()) }
+    entries
+}
+/// What has to be chosen before the view can be asked, or nothing when all is there.
+pub fn Sheet.prompt_for(sheet: Sheet, options: Options) -> Option<value.body.Choice> {
+    let .Some(prompt) = sheet.prompt else { return .None }
+    if sheet.offer(prompt.option) is .Some(offer) && offer.choices() is .Some(choices) {
+        // A rule may choose from the country in the header.
+        let is_led = choices.unset is .Follow(_) && options.country(COUNTRY) is .Some(_)
+        return if is_set(options, prompt.option) || is_led { .None } else { .Some(.Row { prompt: .None, action: choices.choose.clone() }) }
+    }
+    if options.country(prompt.option) is .Some(_) { return .None }
+    for offer in sheet.offers { if offer.choices() is .Some(choices) { if choices.unset.follows() && is_set(options, offer.name) { return .None } } }
+    .Some(.Country { prompt: .Some(prompt.words.clone()) })
+}
+priv fn is_set(options: Options, name: str) -> bool { options.row(name) is .Some(_) || !options.rows(name).is_empty() }
+
+/// Why a view was declared wrongly, for the test that goes through all of them.
+pub fn Sheet.fault(sheet: Sheet) -> Option<str> {
+    for at in 0..sheet.offers.len() {
+        let offer: view Offer = sheet.offers[at]
+        let earlier = sheet.offers.view_of()[..at]
+        let why: Option<str> = if earlier.any({ other => other.name == offer.name }) { .Some("it is offered twice") } else if hidden_wrongly(earlier, offer) is .Some(own) { .Some(own) } else { sheet.chosen_wrongly(offer) }
+        if why is .Some(own) { return .Some("${sheet.kind}/${sheet.view} offers the option ${offer.name}, and $own") }
+    }
+    if sheet.prompt is .Some(prompt) && sheet.offer(prompt.option) is .None { return .Some("${sheet.kind}/${sheet.view} asks for the option ${prompt.option}, which it does not offer") }
+    .None
+}
+/// Why it can never be known whether the option is offered.
+priv fn hidden_wrongly(earlier: [Offer], offer: Offer) -> Option<str> {
+    let .Some(when) = offer.when else { return .None }
+    let at = earlier.find_index({ other => other.name == when.option }) ?? earlier.len()
+    if at == earlier.len() { return .Some("it is shown by an option the view does not declare before it") }
+    let (choices, _) = earlier[at].worded()
+    match when.is_ {
+        .Toggle(_) => if earlier[at].kind is .Toggle { .. } { .None } else { .Some("it is shown by a value of another kind than its option holds") }
+        .Choices(wanted) => if choices.is_empty() { .Some("it is shown by a value of another kind than its option holds") } else if wanted.is_empty() || wanted.any({ own => !choices.any({ choice => choice.0 == own }) }) { .Some("it is shown by a value its option does not offer") } else { .None }
+    }
+}
+/// Why rows cannot be chosen by it.
+priv fn Sheet.chosen_wrongly(sheet: Sheet, offer: Offer) -> Option<str> {
+    let .Some(choices) = offer.choices() else { return .None }
+    let descriptor = choices.dataset.descriptor()
+    if !(descriptor.shape is .Table | .Countries { .. }) { return .Some("its choices dataset is not a table") }
+    let columns: Vec<str> = [column.key.clone() for column in descriptor.columns]
+    if !columns.contains(choices.label) || (!choices.key.is_empty() && !columns.contains(choices.key)) { return .Some("its choices dataset does not hold the column of its key or its label") }
+    let (has_country, has_several, has_scope) = (sheet.offer(COUNTRY) is .Some(_), sheet.offer(COUNTRIES) is .Some(_), sheet.offer(SCOPE) is .Some(_))
+    if choices.unset.follows() && !has_country { return .Some("it follows the header country, and the view has no country option to follow it with") }
+    if choices.unset is .Scoped { country, .. } {
+        if !columns.contains(country) { return .Some("its scope reads each row's country from a column its choices dataset does not hold") }
+        if has_scope && !(has_country && has_several) { return .Some("its scope can be one country or chosen countries, and the view lacks the country or countries option either needs") }
+    }
+    if offer.kind is .Row(_) && choices.unset is .Every { return .Some("a single choice cannot stand for every row when unset") }
+    .None
+}
+
+/// What is known before anything is asked: the hour, the countries, and who held what in all of the history. So a view asks for a
+/// country's rows or its page of a log at once, and nothing waits for a first answer.
+pub struct Known { pub hour: i32, pub world: view World, pub tenures: view facts.shared.Tenures, pub room: Room }
+/// How a widget's figures over time are asked: the points across its plot, and the hours that the page is zoomed to.
+@derive(Copy, Eq, Default)
+pub struct Room { pub across: u32 = 0, pub zoom: Option<(i32, i32)> = .None }
+
+/// The questions of a view, or of a page.
+pub struct Asks {
+    pub questions: facts.all.Questions
+    /// The view needs these answers before it knows the rest, because it follows a rule (`Unset.Follow`). It is asked once more
+    /// when they are there, with `led`.
+    pub waits: bool
+    /// By option: the key of the row that the rule chose. Empty the first time.
+    pub led: std.BTreeMap<str, str>
+}
+pub fn Asks.nothing() -> Asks { Asks { questions: facts.all.Questions {}, waits: false, led: std.BTreeMap.new() } }
+/// Each returns the number of the question among those of its kind.
+///
+///     let army = asks.rows(.Army { count: .Host, parts: .Line })          // 0
+///     let own = asks.rows_of(.Factories, facts.kit.Which.countries(slots))  // 1
+///     let line = asks.lines(.Fuel, chart_reach(options, on.room))          // 0 among the lines
+pub fn Asks.rows(mut asks: Asks, dataset: facts.all.Dataset) -> u64 { asks.put_rows(facts.all.Question { dataset }) }
+pub fn Asks.rows_of(mut asks: Asks, dataset: facts.all.Dataset, move which: facts.kit.Which) -> u64 { asks.put_rows(facts.all.Question { dataset, which }) }
+/// At another hour than the page's: where a range begins.
+pub fn Asks.rows_at(mut asks: Asks, dataset: facts.all.Dataset, move which: facts.kit.Which, hour: i32) -> u64 { asks.put_rows(facts.all.Question { dataset, which, hour: .Some(hour) }) }
+/// `lists`: what a dataset with free lists of choices is to count, each in rising order.
+pub fn Asks.rows_listed(mut asks: Asks, dataset: facts.all.Dataset, move lists: Vec<Vec<u32>>) -> u64 { asks.put_rows(facts.all.Question { dataset, lists }) }
+priv fn Asks.put_rows(mut asks: Asks, move question: facts.all.Question) -> u64 {
+    asks.questions.rows.push(question)
+    asks.questions.rows.len() - 1
+}
+pub fn Asks.lines(mut asks: Asks, dataset: facts.all.Dataset, reach: facts.kit.Reach) -> u64 { asks.lines_listed(dataset, reach, []) }
+pub fn Asks.lines_listed(mut asks: Asks, dataset: facts.all.Dataset, reach: facts.kit.Reach, move lists: Vec<Vec<u32>>) -> u64 {
+    asks.questions.lines.push(facts.all.LinesQuestion { dataset, reach, lists })
+    asks.questions.lines.len() - 1
+}
+pub fn Asks.page(mut asks: Asks, dataset: facts.all.Dataset, move ask: facts.kit.PageAsk) -> u64 {
+    asks.questions.pages.push(facts.all.PageQuestion { dataset, ask })
+    asks.questions.pages.len() - 1
+}
+/// A history: what held from when until when.
+pub fn Asks.spans(mut asks: Asks, dataset: facts.all.Dataset) -> u64 {
+    asks.questions.spans.push(facts.all.SpansQuestion { dataset })
+    asks.questions.spans.len() - 1
+}
+/// The rows of the country that is chosen, or none while its tag stands for nobody.
+pub fn Asks.rows_of_country(mut asks: Asks, dataset: facts.all.Dataset, options: Options, on: Known) -> u64 {
+    let slots: Vec<u32> = if options.country(COUNTRY) is .Some(tag) { if on.world.held().holds(on.hour) { on.world.slots(tag) } else { slots_ever(on.tenures, tag) } } else { [] }
+    asks.rows_of(dataset, facts.kit.Which.countries(slots))
+}
+/// The rows that an option chooses from.
+pub fn Asks.choices(mut asks: Asks, choices: Choices) -> u64 { asks.rows(choices.dataset) }

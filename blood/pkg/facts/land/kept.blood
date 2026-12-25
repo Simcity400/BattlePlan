@@ -1,0 +1,93 @@
+/// What the findings of the army keep alike: texts, each once; lists of numbers; and what the name of a place or a template follows from.
+namespace facts.land
+
+/// Texts of a finding. A number is one more than the place in the list, and 0 stands for none.
+struct TextBook { list: Vec<Vec<u8>>, numbers: Map<Vec<u8>, u32> }
+fn TextBook.nothing() -> TextBook { TextBook { list: [], numbers: Map.new() } }
+fn TextBook.keep(mut book: TextBook, text: [u8]) -> u32 {
+    let own = text.to_vec()
+    if book.numbers.get_cloned(own) is .Some(number) { return number }
+    book.list.push(own.clone())
+    let number = book.list.len().to_u32()
+    book.numbers.insert(own, number)
+    number
+}
+fn TextBook.keep_text(mut book: TextBook, text: str) -> u32 { let bytes = std.bytes.of_str(text); book.keep(bytes) }
+fn TextBook.keep_some(mut book: TextBook, text: Option<[u8]>) -> u32 { if text is .Some(own) { book.keep(own) } else { 0 } }
+/// What the name of a province follows from at the hour of the tables; 0 for no province. Equal places give equal numbers.
+fn TextBook.keep_place(mut book: TextBook, tables: facts.kit.Tables, desk: facts.shared.Desk, province: u32) -> u32 {
+    if province == 0 { return 0 }
+    let query = facts.shared.place_query(tables, desk, province).spelled()
+    book.keep_text(query)
+}
+
+/// Whether a number out of a file names one of so many texts, or none.
+fn is_kept(number: u32, count: u64) -> bool { number.to_u64() <= count }
+fn kept_bytes(texts: [Vec<u8>], number: u32) -> Option<[u8]> from { texts } { if number == 0 { .None } else { .Some(texts[number.to_u64() - 1].view_of()) } }
+/// Empty for none.
+fn kept_text(texts: [Vec<u8>], number: u32) -> str { if number == 0 { "" } else { std.text.from_utf8_lossy(texts[number.to_u64() - 1]) } }
+fn kept_place(texts: [Vec<u8>], number: u32) -> Option<facts.shared.PlaceQuery> {
+    if number == 0 { return .None }
+    let spelled = kept_text(texts, number)
+    facts.shared.PlaceQuery.read(spelled)
+}
+/// The name of a place that was kept.
+fn place_called(texts: [Vec<u8>], number: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let query = kept_place(texts, number)
+    if query is .Some(own) { facts.shared.province_name(own) } else { value.not_recorded(short_reason("Location not recorded")) }
+}
+/// A reason that stands in a cell as it is.
+fn short_reason(why: str) -> value.Reason { (try value.Reason.label(why)).ok() ?? value.Reason.of(why) }
+
+/// The numbers of a list that the recorder keeps four bytes each. Nothing when it ends inside one.
+fn small_list(bytes: [u8]) -> Option<Vec<u32>> {
+    if bytes.len() % 4 != 0 { return .None }
+    let numbers: Vec<u32> = Vec.with_capacity(bytes.len() / 4)
+    let at: u64 = 0
+    while at < bytes.len() {
+        numbers.push(std.bytes.load_u32_le(bytes, at))
+        at += 4
+    }
+    .Some(numbers)
+}
+/// A list of the recorder, or an empty one where there is none that can be read.
+fn small_numbers(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Vec<u32> {
+    let .Some(bytes) = table.bytes(field, row) else { return [] }
+    small_list(bytes) ?? []
+}
+/// A number that fits into 32 bits without a sign, if there is one.
+fn whole_number(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
+    let .Some(number) = table.number(field, row) else { return .None }
+    if number < 0 || number > std.u32.MAX.to_i64() { .None } else { .Some(number.to_u32()) }
+}
+/// The same for a slot, which the recorder gives as the highest number where nobody holds one.
+fn slot_number(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
+    let .Some(slot) = whole_number(table, field, row) else { return .None }
+    if slot == std.u32.MAX { .None } else { .Some(slot) }
+}
+
+/// Who holds what in the hour that a sweep has come to, laid out anew only when that may be another.
+struct Seating { holders: facts.sweep.Holders, desk: facts.shared.Desk }
+fn Seating.nothing() -> Seating { Seating { holders: facts.sweep.Holders.nothing(), desk: facts.shared.Desk.empty() } }
+fn Seating.follow(mut seating: Seating, past: facts.sweep.Past) {
+    let is_another = seating.holders.follow(past)
+    if is_another || past.moved(facts.kit.TAG_NAMES) { seating.desk = facts.shared.Desk.of(past.tables, [.Holding], record.file.RunHour { run: 0, hour: past.hour }) }
+}
+/// Why nobody can say who holds what, if so.
+fn Seating.refused(seating: Seating) -> Option<str> { if seating.holders.refused is .Some(why) { .Some(why.clone()) } else { .None } }
+/// The slot of a country by its number in the game: the first that its tag holds, or that of its link.
+fn Seating.slot_of(seating: Seating, tables: facts.kit.Tables, country: u32) -> Option<u32> {
+    if country == 0 { return .None }
+    let slots = seating.holders.slots_of(country)
+    if !slots.is_empty() { return .Some(slots[0]) }
+    linked_slot(tables, country)
+}
+/// The slot that the links alone give for a country.
+fn linked_slot(tables: facts.kit.Tables, country: u32) -> Option<u32> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if links.complete() { facts.kit.slot_of(links, country) } else { .None }
+}
+
+/// The run and the place in its finding that a row of a log is named from.
+fn found_place(answer: facts.kit.Answer, at: u64) -> (u32, u64) { let number = number_at(answer, at); ((number >> 32).to_u32(), number.to_u32().to_u64()) }
+fn found_id(run: u32, place: u32) -> u64 { (run.to_u64() << 32) | place.to_u64() }

@@ -1,0 +1,217 @@
+/// The rules of the division designer on small templates that were made up: what a change does to the grids, what it costs, and what a choice offers.
+namespace map.windows.division
+
+const INFANTRY: Unit = Unit { token: 10, local: 0 }
+const MOTORISED: Unit = Unit { token: 11, local: 0 }
+const TANK: Unit = Unit { token: 20, local: 1 }
+const ENGINEERS: Unit = Unit { token: 30, local: 0 }
+const SIGNALS: Unit = Unit { token: 31, local: 0 }
+
+/// A grid out of its columns.
+fn made_grid(rows: u32, columns: Vec<Vec<Unit>>) -> record.tables.base.TemplateGrid {
+    let grid = record.tables.base.TemplateGrid { columns: columns.len().to_u32(), rows, cells: [] }
+    for column in columns { for row in 0..rows.to_u64() {
+        grid.cells.push(if row < column.len() { record.tables.base.TemplateCell { token: column[row].token, local: column[row].local, occupied: true } } else { record.tables.base.TemplateCell { token: 0, local: 0, occupied: false } })
+    } }
+    grid
+}
+/// Three columns of up to four battalions, one of five companies, and two rows of regimental support.
+fn made_layout(line: Vec<Vec<Unit>>, support: Vec<Unit>) -> record.tables.base.TemplateLayout { record.tables.base.TemplateLayout { regiments: made_grid(4, line), support: made_grid(5, [support.clone()]), regimental_support: made_grid(2, [[], [], []]) } }
+fn units_of_column(layout: record.tables.base.TemplateLayout, column: u32) -> Vec<Unit> {
+    let units: Vec<Unit> = []
+    for row in 0..layout.regiments.rows { if cell_at(layout.regiments, column, row) is .Some(own) { units.push(own) } }
+    units
+}
+priv fn at_line(column: u8, row: u8) -> Slot { Slot { kind: LINE, column, row } }
+priv const OPEN: Limits = Limits { can_edit: true, is_hq: false, brigade_rows: [3, 3], regimental: .Some([1, 3]) }
+
+test "an edit has the bytes that the Rust app saves, and comes back from them" {
+    let edits: Vec<(Edit, str)> = [
+        (Edit {}, "{}")
+        (Edit { changes: [(at_line(0, 1), .Some(TANK)), (Slot { kind: SUPPORT, column: 0, row: 2 }, .None)] }, "{\"e\":[[[0,0,1],[20,1]],[[1,0,2],null]]}")
+        (Edit { open: .Some((at_line(2, 0), .None)), fill: true }, "{\"o\":[[0,2,0],null],\"f\":true}")
+        (Edit { open: .Some((at_line(2, 0), .Some(7))) }, "{\"o\":[[0,2,0],7]}")
+        (Edit { menu: .Some(.Symbols) }, "{\"menu\":\"Symbols\"}")
+        (Edit { menu: .Some(.Models { expanded: true }), model: .Some("") }, "{\"menu\":{\"Models\":{\"expanded\":true}},\"model\":\"\"}")
+        (Edit { menu: .Some(.Equipment([])) }, "{\"menu\":{\"Equipment\":[]}}")
+        (Edit { menu: .Some(.Equipment([4, 9])), excluded: .Some([1, 2]) }, "{\"menu\":{\"Equipment\":[4,9]},\"excluded\":[1,2]}")
+        (Edit { priority: .Some(2), icon: .Some(-1), niche: .Some(3), names: .Some("GER \"one\""), model_category: .Some(0), allow_new: .Some(false), allow_foreign: .Some(true), excluded: .Some([]) }, "{\"priority\":2,\"icon\":-1,\"niche\":3,\"names\":\"GER \\\"one\\\"\",\"model_category\":0,\"allow_new\":false,\"allow_foreign\":true,\"excluded\":[]}")
+    ]
+    for (edit, text) in edits {
+        assert edit.text() == text
+        assert Edit.read(.Some(text.clone()))? == edit
+    }
+    assert Edit.read(.None)? == (Edit {}) && Edit.read(.Some("{\"menu\":null,\"o\":null,\"other\":[1]}"))? == (Edit {})
+}
+test "a text that is no edit is refused" {
+    for text in ["", "[]", "{\"e\":null}", "{\"e\":[[[0,0],null]]}", "{\"e\":[[[0,0,256],null]]}", "{\"f\":1}", "{\"menu\":\"Others\"}", "{\"menu\":{\"Equipment\":[-1]}}", "{\"priority\":3000000000}", "{\"o\":[[0,0,0]]}"] {
+        let read = try Edit.read(.Some(text.clone()))
+        assert read is .Err(why) && why.why().starts_with("The division designer's view string is malformed (")
+    }
+}
+test "clicks lead to texts without a menu, and only what stays makes an edit" {
+    let edit = Edit { menu: .Some(.Names), niche: .Some(2) }
+    assert edit.is_edited() && !(Edit { menu: .Some(.Names), fill: true }).is_edited()
+    assert edit.closed() == (Edit { niche: .Some(2) }) && edit.with_menu(.Symbols) == (Edit { menu: .Some(.Symbols), niche: .Some(2) })
+    assert edit.opened(at_line(1, 0), .Some(5)) == (Edit { open: .Some((at_line(1, 0), .Some(5))), niche: .Some(2) })
+    assert edit.filling(at_line(1, 0)).fill && edit.picked(at_line(1, 0), .Some(TANK)).changes == [(at_line(1, 0), .Some(TANK))]
+}
+
+test "a unit that is taken out lets those below it move up, and nothing happens outside of the grids" {
+    let recorded = made_layout([[INFANTRY, MOTORISED, INFANTRY], [], []], [ENGINEERS])
+    let edit = Edit { changes: [(at_line(0, 0), .None), (at_line(2, 0), .Some(TANK)), (at_line(9, 0), .Some(TANK)), (Slot { kind: 7, column: 0, row: 0 }, .Some(TANK)), (Slot { kind: SUPPORT, column: 0, row: 0 }, .None)] }
+    let layout = edit.plain_layout(recorded)
+    assert units_of_column(layout, 0) == [MOTORISED, INFANTRY] && units_of_column(layout, 2) == [TANK] && count_in(layout.support, 0) == 0
+    assert (Edit {}).without_column(recorded, 0).text() == "{\"e\":[[[0,0,2],null],[[0,0,1],null],[[0,0,0],null]]}"
+    assert is_whole(recorded) && !is_whole(record.tables.base.TemplateLayout { support: record.tables.base.TemplateGrid { columns: 2, rows: 9, cells: [] }, ..recorded })
+}
+priv fn made_group(unit: Unit) -> Option<u32> { if unit.token < 20 { .Some(1) } else { .Some(2) } }
+test "battalions of another group become the first of their column, and at headquarters all of them" {
+    let grid = made_grid(4, [[TANK, INFANTRY, TANK], [INFANTRY, MOTORISED]])
+    even_out(mut grid, false, { own => made_group(own) })
+    assert units_in(grid) == [TANK, TANK, TANK, INFANTRY, MOTORISED]
+    even_out(mut grid, true, { own => made_group(own) })
+    assert units_in(grid) == [TANK, TANK, TANK, INFANTRY, INFANTRY]
+}
+test "what a square is follows from the units beside it and from how many rows are open" {
+    let layout = made_layout([[INFANTRY, INFANTRY], [], []], [ENGINEERS])
+    assert [state_of(layout, LINE, 0, row, OPEN) for row in 0u32..4] == [State.Filled, .Filled, .Addable, .Blocked]
+    // The next column can be begun, the one behind it not yet.
+    assert state_of(layout, LINE, 1, 0, OPEN) == .Addable && state_of(layout, LINE, 1, 1, OPEN) == .Locked && state_of(layout, LINE, 2, 0, OPEN) == .Locked && state_of(layout, LINE, 2, 1, OPEN) == .Empty && state_of(layout, LINE, 3, 0, OPEN) == .Unknown
+    let locked = Limits { can_edit: false, ..OPEN }
+    assert state_of(layout, LINE, 0, 2, locked) == .Locked && state_of(layout, LINE, 0, 3, locked) == .Empty
+    // Where nobody knows how many rows are open, only what is the same either way is told.
+    let unsure = Limits { brigade_rows: [2, 3], ..OPEN }
+    assert state_of(layout, LINE, 0, 1, unsure) == .Filled && state_of(layout, LINE, 0, 2, unsure) == .Unknown
+    // Two battalions open one row of regimental support.
+    assert state_of(layout, REGIMENTAL, 0, 0, OPEN) == .Addable && state_of(layout, REGIMENTAL, 0, 1, OPEN) == .Blocked && state_of(layout, REGIMENTAL, 1, 0, OPEN) == .Blocked
+    assert state_of(layout, REGIMENTAL, 0, 0, Limits { regimental: .None, ..OPEN }) == .Unknown && state_of(layout, SUPPORT, 0, 1, OPEN) == .Addable
+}
+test "regimental support goes when its column no longer allows it" {
+    let layout = made_layout([[INFANTRY], [INFANTRY, INFANTRY, INFANTRY], []], [])
+    layout.regimental_support = made_grid(2, [[ENGINEERS, SIGNALS], [ENGINEERS, SIGNALS], [ENGINEERS]])
+    let other: record.tables.base.TemplateLayout = layout.clone()
+    settle(mut layout, .Some([1, 3]), { _, _, _ => true })
+    assert units_in(layout.regimental_support) == [ENGINEERS, ENGINEERS, SIGNALS, ENGINEERS]
+    settle(mut other, .None, { _, own, column => own != ENGINEERS || column != 1 })
+    assert units_in(other.regimental_support) == [ENGINEERS, SIGNALS, SIGNALS, ENGINEERS]
+}
+test "the rows that are open follow from the country's modifier, and else from what the template has" {
+    let layout = made_layout([[INFANTRY, INFANTRY, INFANTRY], [], []], [])
+    assert open_rows(layout, .Some(2), .Some(5), .Some(100_000)) == [3u32, 3] && open_rows(layout, .Some(2), .Some(5), .Some(900_000)) == [4u32, 4]
+    assert open_rows(layout, .Some(2), .Some(5), .None) == [3u32, 4] && open_rows(layout, .None, .None, .None) == [4u32, 4]
+    assert brigade_height(-150_000, 4, 5) == 4 && brigade_height(150_000, 4, 6) == 5 && brigade_height(std.i64.MAX, 4, 5) == 5
+}
+test "a click copies the unit above, or the first one of the column to the left" {
+    let layout = made_layout([[INFANTRY, TANK], [], []], [ENGINEERS])
+    assert copied_into(layout, at_line(0, 2)) == .Some(TANK) && copied_into(layout, at_line(1, 0)) == .Some(INFANTRY) && copied_into(layout, at_line(0, 0)) is .None && copied_into(layout, Slot { kind: SUPPORT, column: 0, row: 1 }) is .None
+}
+
+/// Every unit costs what it is, tanks half as much again. Units from 20 on are of another group.
+struct MadePrices { has_groups: bool }
+impl Price for MadePrices {
+    fn factor(own: MadePrices, unit: Unit) -> Result<i64, str> { if unit.token == TANK.token { .Ok(50_000) } else if own.has_groups || unit.token > 0 { .Ok(0) } else { .Err("no unit") } }
+    fn group(own: MadePrices, unit: Unit) -> Result<u32, str> { if own.has_groups { .Ok(unit.token / 10) } else { .Err("no group") } }
+}
+priv const COSTS: CostRules = CostRules { change: 500_000, group: 2_000_000, support: 1_000_000, regimental: 50_000 }
+test "a change costs experience for what is new, and for a new group" {
+    let prices = MadePrices { has_groups: true }
+    let recorded = made_layout([[INFANTRY, INFANTRY], [], []], [ENGINEERS])
+    assert cost_of(recorded, recorded, prices, COSTS) == .Ok(0)
+    let more = made_layout([[INFANTRY, INFANTRY, INFANTRY], [], []], [ENGINEERS, SIGNALS])
+    assert cost_of_grid(LINE, recorded, more, prices, COSTS) == .Ok(500_000) && cost_of(recorded, more, prices, COSTS) == .Ok(1_500_000)
+    // A tank costs half as much again, and its group is new.
+    let tanks = made_layout([[INFANTRY, INFANTRY], [TANK], []], [ENGINEERS])
+    assert cost_of_grid(LINE, recorded, tanks, prices, COSTS) == .Ok(2_750_000) && cost_of_step(LINE, recorded, more, tanks, prices, COSTS) == .Ok(2_250_000)
+    // Fewer cost what is gone; the first group of an empty template costs nothing.
+    let nothing = made_layout([[], [], []], [ENGINEERS])
+    assert cost_of_grid(LINE, recorded, nothing, prices, COSTS) == .Ok(1_000_000) && cost_of_grid(LINE, nothing, recorded, prices, COSTS) == .Ok(1_000_000)
+    let companies = recorded.clone()
+    companies.regimental_support = made_grid(2, [[ENGINEERS], [], []])
+    assert cost_of_grid(REGIMENTAL, recorded, companies, prices, COSTS) == .Ok(500_000)
+    assert cost_of(recorded, more, MadePrices { has_groups: false }, COSTS) == .Err("no group") && cost_of(recorded, recorded, MadePrices { has_groups: false }, COSTS) == .Err("no group")
+}
+test "a cost is red when the country can't pay it with what it spent already" {
+    assert cost_colour(0, .Err("a"), .Err("b")) == .Ok("Y") && cost_colour(5, .Ok(10), .Ok(15)) == .Ok("G") && cost_colour(5, .Ok(10), .Ok(14)) == .Ok("R") && cost_colour(5, .Err("a"), .Err("b")) == .Err("a")
+}
+
+priv fn listed_as(unit: Unit, key: str, group: u32, is_support: bool) -> Listed { Listed { unit, key: key.clone(), group, group_key: "g$group", is_support, wants: [], fielding: .Fielded } }
+priv fn made_list() -> Vec<Listed> { [listed_as(INFANTRY, "infantry", 1, false), listed_as(MOTORISED, "motorised", 1, false), listed_as(TANK, "tank", 2, false), listed_as(ENGINEERS, "engineer", 3, true), listed_as(SIGNALS, "signal", 3, true)] }
+/// Knows the units of `made_list`, by the names of their tokens.
+struct MadeKnowledge { list: Vec<Listed>, rules: Vec<Rules> }
+impl Know for MadeKnowledge {
+    fn group_of(own: MadeKnowledge, unit: Unit) -> Option<u32> { if own.list.find_index({ one => one.unit.token == unit.token }) is .Some(at) { .Some(own.list[at].group) } else { .None } }
+    fn key_of(own: MadeKnowledge, token: u32) -> Option<str> { if own.list.find_index({ one => one.unit.token == token }) is .Some(at) { .Some(own.list[at].key.clone()) } else { .Some("g$token") } }
+    fn rules_of(own: MadeKnowledge, key: str) -> Option<Rules> { if own.list.find_index({ one => one.key == key }) is .Some(at) { .Some(own.rules[at].clone()) } else { .None } }
+}
+priv fn plain_rules() -> Vec<Rules> { [Rules {}, Rules {}, Rules {}, Rules {}, Rules {}] }
+
+test "the choice offers groups first, and below the first row only the group of the column" {
+    let list = made_list()
+    let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
+    let layout = made_layout([[INFANTRY], [], []], [ENGINEERS])
+    assert picker_of(at_line(1, 0), .None, layout, list, know.rules, false, know).entries == [Entry.Group(0), .Group(2)]
+    assert picker_of(at_line(1, 0), .Some(2), layout, list, know.rules, false, know).entries == [Entry.Unit(2)]
+    assert picker_of(at_line(0, 1), .None, layout, list, know.rules, false, know).entries == [Entry.Unit(0), .Unit(1)]
+    let own = picker_of(at_line(0, 0), .None, layout, list, know.rules, false, know)
+    assert own.current == .Some(INFANTRY) && own.entries[0] == .Remove
+    // At headquarters only units that say so.
+    assert picker_of(at_line(1, 0), .Some(1), layout, list, know.rules, true, know).entries.is_empty()
+}
+test "a company is not offered twice, nor beside one that it can't stand beside" {
+    let list = made_list()
+    let know = MadeKnowledge { list: made_list(), rules: plain_rules() }
+    let layout = made_layout([[INFANTRY], [], []], [ENGINEERS])
+    let free = Slot { kind: SUPPORT, column: 0, row: 1 }
+    assert picker_of(free, .None, layout, list, know.rules, false, know).entries == [Entry.Unit(4)]
+    know.rules[4].support_types = ["ENGINEER"]
+    assert picker_of(free, .None, layout, list, know.rules, false, know).entries.is_empty() && exclusive(list, know.rules, 3) == [4u64]
+    // In the place of the other one it can stand.
+    assert picker_of(Slot { row: 0, ..free }, .None, layout, list, know.rules, false, know).entries == [Entry.Remove, .Unit(4)]
+    // Beside battalions of some groups only.
+    know.rules[3].battalion_groups = ["g2"]
+    let regimental = Slot { kind: REGIMENTAL, column: 0, row: 0 }
+    assert picker_of(regimental, .None, layout, list, know.rules, false, know).entries == [Entry.Unit(4)]
+}
+
+priv fn known_unit(unit: Unit, group: u32, types: u64, listing: Option<(u32, bool)>) -> KnownUnit { KnownUnit { unit, group, types, wants: [], listing, cost_modifier: .NotRecorded, adjusters: .NotRecorded } }
+test "the list has the country's own units in their order and then the others, or only those it may use" {
+    let units = KnownUnits { all: [known_unit(INFANTRY, 1, 0, .None), known_unit(MOTORISED, 0, 0, .None), known_unit(ENGINEERS, 3, 4, .Some((0, true))), known_unit(Unit { token: 10, local: 1 }, 1, 0, .Some((5, false))), known_unit(TANK, 2, 0, .Some((1, true)))], shared: 3 }
+    let .Ok(all) = listing(units, 7, 4, false, { token => .Ok("w$token") }) else { assert false }
+    assert [own.unit for own in all] == [TANK, Unit { token: 10, local: 1 }, ENGINEERS] && all[2].is_support && all[2].group_key == "w3"
+    let .Ok(open) = listing(units, 7, 4, true, { token => .Ok("w$token") }) else { assert false }
+    assert [own.unit for own in open] == [TANK]
+    let none = KnownUnits { all: [], shared: 0 }
+    assert listing(none, 7, 4, true, { token => .Ok("w$token") }) == .Err(NO_LIST) && listing(none, 7, 4, false, { token => .Ok("w$token") }) == .Err(NO_SUBUNITS)
+    assert units.find(ENGINEERS) is .Some(_) && units.find(Unit { token: 10, local: 1 }) is .Some(_) && units.find(Unit { token: 30, local: 1 }) is .None
+}
+test "whether a unit can be equipped is told by designs, stock and shipments, and doubt never hides one" {
+    let supply = Supply { available: Set.new(), states: Map.new(), knows_states: true, stock: [], stock_gap: .None, incoming: Set.new(), has_unmapped: false, incoming_gap: .None }
+    let _ = supply.available.insert(1u32)
+    let _ = supply.incoming.insert(2u32)
+    supply.states.insert(3u32, 1u8)
+    supply.states.insert(4u32, 2u8)
+    assert supply.fielding([1, 2, 3]) == .Fielded && supply.fielding([4, 5]) == .Lacking && supply.fielding([1, 4]) is .Unknown(_)
+    supply.has_unmapped = true
+    assert supply.fielding([5]) is .Unknown(_)
+}
+
+test "a headquarters takes longer with more men, and halves are rounded away from zero" {
+    let rules = DeployRules { cooldown: 30, least: 4, reference: 1_000_000_000, exponent: 100_000 }
+    assert rules.days(10_000) == 30 && rules.days(0) == 30 && rules.days(100) == 4 && (DeployRules { cooldown: 0, ..rules }).days(10_000) == 0 && (DeployRules { reference: 0, ..rules }).days(10_000) == 30
+}
+test "amounts are written with one decimal that is cut" {
+    assert one_decimal(1_250_000) == "12.5" && one_decimal(1_259_999) == "12.5" && one_decimal(1_200_000) == "12" && one_decimal(-150_000) == "-1.5" && one_decimal(-50_000) == "0.5"
+    assert whole_up(100_001) == 2 && whole_up(100_000) == 1 && whole_up(-1) == 0 && whole_up(std.i64.MAX) == std.i32.MAX
+}
+test "a symbol has its number in its name, and a list of names tells whom it is for" {
+    assert symbol_number(b"GFX_div_templ_12_large") == .Some(12) && symbol_number(b"GFX_div_templ_12_small") is .None && symbol_number(b"GFX_div_templ__large") is .None && symbol_number(b"GFX_div_templ_70000_large") is .None && symbol_number(b"GFX_div_templ_large") is .None
+    let read = content.parser.parse("GER_1 = { name = \"One\" for_countries = { GER } can_use = { always = yes } } loose = 1 ALL = { name = \"All\" for_countries = { } }") catch { _ => assert false }
+    let groups: Vec<NameGroup> = []
+    for item in read.items { if group_of_item(item) is .Some(own) { groups.push(own) } }
+    assert groups.len() == 2 && groups[0].name == .Some("One") && groups[0].is_for("ger") && !groups[0].is_for("ENG") && groups[0].rule.len() == 1 && groups[1].is_for("ENG")
+}
+test "designs that are forbidden like the recorded ones are no change" {
+    let edit = Edit { menu: .Some(.Equipment([])) }
+    assert toggled(edit, [1, 2], [1], [2], true) == edit.text() && toggled(edit, [1], [1], [2, 1], false) == "{\"menu\":{\"Equipment\":[]},\"excluded\":[2,1]}"
+}

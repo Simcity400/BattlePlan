@@ -1,0 +1,320 @@
+/// Which formations a commander led and when each trait came: the history `land.leader-commands`, and `land.leader-command-names` with what
+/// these formations and traits are called. One finding holds both.
+namespace facts.land
+
+const SPAN_LEADER: facts.kit.Field = facts.kit.LEADER_COMMAND_SPANS.field("leader")
+const SPAN_FIRST: facts.kit.Field = facts.kit.LEADER_COMMAND_SPANS.field("first_hour")
+const SPAN_KIND: facts.kit.Field = facts.kit.LEADER_COMMAND_SPANS.field("kind")
+const SPAN_NAME: facts.kit.Field = facts.kit.LEADER_COMMAND_SPANS.field("name")
+const GAIN_CLASS: facts.kit.Field = facts.kit.LEADER_TRAIT_GAINS.field("class")
+const GAIN_SPELLING: facts.kit.Field = facts.kit.LEADER_TRAIT_GAINS.field("spelling")
+const COMMAND_READS: [facts.kit.Field; 6] = [SPAN_LEADER, SPAN_FIRST, SPAN_KIND, SPAN_NAME, GAIN_CLASS, GAIN_SPELLING]
+
+priv const SHARED_LANE: str = "Two formations are drawn together here, so which commander led each at this hour is not recorded"
+priv const UNNAMED_FORMATION: str = "The formation's name was not recorded"
+priv const UNREAD_FORMATION: str = "This formation's name could not be read from the recording"
+
+/// A formation or a trait that the run has seen, as it was last named. `source`: 0 or 1 for a formation, `TRAIT_SOURCE` for a trait, whose
+/// word is the name. `name`: 0, or one more than the place among `texts`; `UNREADABLE` for one that could not be read. `since`: the hour
+/// from which on it is called so, by which the rows stand in order.
+@derive(Copy, Eq, record.rows.Value)
+struct FoundCommandName { since: i32, id: u64, source: u32, kind: u32, name: u32 }
+/// The upper half of a trait's key in `land.leader-command-names`; the lower one is its token.
+pub const TRAIT_SOURCE: u32 = 2
+priv const UNREADABLE: u32 = std.u32.MAX
+
+/// What a run told of commands. The history leaves out nothing that the run cannot know: a trait that an earlier run saw already is told
+/// as first observed here too, and dropped where the line is put together (`commands_over`).
+@derive(Eq, record.rows.Value)
+pub struct LeaderCommands { spans: facts.kit.SpanRows, names: Vec<FoundCommandName>, texts: Vec<Vec<u8>>, dark: Vec<facts.kit.DarkHours>, reasons: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for LeaderCommands {
+    fn name() -> str { "leader-commands" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: LeaderCommands, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [name.since for name in found.names]
+        facts.sweep.is_sound_history(found.spans, first, through) && facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
+            && found.names.all({ name => name.source <= TRAIT_SOURCE && (name.name == UNREADABLE || name.name.to_u64() <= found.texts.len()) })
+    }
+    fn memory(found: LeaderCommands) -> u64 {
+        facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.names) + facts.sweep.texts_bytes(found.texts) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
+    }
+}
+
+/// What a span says, packed into its key as the Rust app does: agents and saved pages know these keys.
+@overflow(wrap)
+fn command_key(source: u8, kind: u8, formation: u64) -> u64 {
+    let most: u64 = (1u64 << 60) - 1
+    let folded = if formation <= most { formation } else { (formation ^ ((formation >> 60) * 0x9e37_79b9_7f4a_7c15)) & most }
+    ((kind & 3).to_u64() << 61) | ((source & 1).to_u64() << 60) | folded
+}
+@overflow(wrap)
+fn trait_key(leader: u64, token: u32, class: u8) -> u64 {
+    let x = leader ^ (token.to_u64() * 0x9e37_79b9_7f4a_7c15) ^ (class.to_u64() * 0xbf58_476d_1ce4_e5b9)
+    x = (x ^ (x >> 30)) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    x = x ^ (x >> 31)
+    (1u64 << 63) | (x & ((1u64 << 63) - 1))
+}
+fn trait_id(token: u32, class: u8) -> i64 { ((class.to_u64() << 32) | token.to_u64()).to_i64() }
+
+/// A command as it stands in one hour.
+@derive(Copy, Eq)
+priv struct Commanded { leader: u64, formation: u64, first: i32 }
+
+pub struct CommandSweep {
+    book: facts.sweep.SpanBook
+    held: std.BTreeMap<u64, Commanded>
+    /// The keys of the traits that were told in the last hour: they end in the next one.
+    told: Vec<u64>
+    seen: std.BTreeSet<(u64, u32)>
+    /// By source and id, the place of the last name.
+    named: Map<(u32, u64), u32>
+    names: Vec<FoundCommandName>
+    texts: Vec<Vec<u8>>
+    text_places: Map<Vec<u8>, u32>
+    /// Hours in which neither table can be read, for the names alone: they are told while one of the two is there.
+    nameless: facts.sweep.LogBook
+    hour: i32
+}
+pub fn CommandSweep.new() -> CommandSweep {
+    CommandSweep {
+        book: facts.sweep.SpanBook.new(), held: std.BTreeMap.new(), told: [], seen: std.BTreeSet.new(), named: Map.new(), names: [], texts: [], text_places: Map.new()
+        nameless: facts.sweep.LogBook.new(), hour: std.i32.MIN
+    }
+}
+pub fn CommandSweep.found(move sweep: CommandSweep) -> LeaderCommands {
+    let CommandSweep { book, names, texts, nameless, hour, .. } = move sweep
+    let (told, spans) = (move nameless, move book)
+    let (rows, _) = told.finish(hour)
+    LeaderCommands { spans: spans.finish(hour), names, texts, dark: rows.dark, reasons: rows.reasons }
+}
+
+impl facts.sweep.Sweep for CommandSweep {
+    fn reads(_sweep: CommandSweep) -> Vec<facts.kit.Field> { [field for field in COMMAND_READS] }
+    fn hour(mut sweep: CommandSweep, mut past: facts.sweep.Past) {
+        sweep.hour = past.hour
+        let spans: view facts.kit.TableAt = past.at(facts.kit.LEADER_COMMAND_SPANS)
+        let gains: view facts.kit.TableAt = past.at(facts.kit.LEADER_TRAIT_GAINS)
+        sweep.name_all(past)
+        let commands = commands_in(spans, past.hour)
+        let dark: Option<str> = if !spans.complete() { .Some(spans.refusal().why) } else if !gains.complete() { .Some(gains.refusal().why) } else if commands is .None { .Some(SHARED_LANE) } else { .None }
+        let was_dark = sweep.book.go_to(past.hour, dark)
+        let .Some(now) = commands else { sweep.forget_held(); return }
+        if dark is .Some(_) { sweep.forget_held(); return }
+        let gone: Vec<u64> = []
+        sweep.held.for_each { key, _ => if !now.contains(key) { gone.push(key) } }
+        for key in gone { sweep.book.ended(key) }
+        for (key, command) in now.entries_cloned() {
+            let is_same = sweep.held.get_cloned(key) == .Some(command)
+            sweep.book.holds(key, command.leader, command.formation.to_i64(), !was_dark && !past.whole && !is_same)
+        }
+        sweep.held = now
+        sweep.tell_traits(gains, past.hour)
+    }
+    /// A trait stands in the history for one hour, so the hour after it has to be seen.
+    fn wake(sweep: CommandSweep) -> i32 { if sweep.told.is_empty() { std.i32.MAX } else { sweep.hour.saturating_add(1) } }
+    fn remembers(_sweep: CommandSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: CommandSweep, through: i32) { sweep.hour = through }
+}
+priv fn CommandSweep.forget_held(mut sweep: CommandSweep) {
+    sweep.held = std.BTreeMap.new()
+    sweep.told = []
+}
+/// The commands of an hour by their keys, or nothing when two formations would stand under one key.
+priv fn commands_in(spans: facts.kit.TableAt, hour: i32) -> Option<std.BTreeMap<u64, Commanded>> {
+    let commands: std.BTreeMap<u64, Commanded> = std.BTreeMap.new()
+    if !spans.complete() { return .Some(commands) }
+    for row in spans.rows() {
+        let leader = (spans.number(SPAN_LEADER, row) ?? 0).to_u64()
+        if leader == 0 { continue }
+        let key = spans.key(row)
+        let first: i32 = if spans.number(SPAN_FIRST, row) is .Some(own) { own.to_i32() } else { hour }
+        let place = command_key(key.high.to_u8(), (spans.number(SPAN_KIND, row) ?? 0).to_u8(), key.low)
+        if commands.replace(place, Commanded { leader, formation: key.low, first }) is .Some(other) && other.formation != key.low { return .None }
+    }
+    .Some(commands)
+}
+priv fn CommandSweep.tell_traits(mut sweep: CommandSweep, gains: facts.kit.TableAt, hour: i32) {
+    let now: Vec<u64> = []
+    for row in gains.rows() {
+        let key = gains.key(row)
+        if (key.low >> 32).to_u32().to_i32() != hour { continue }
+        let .Some(raw) = gains.number(GAIN_CLASS, row) else { continue }
+        let (leader, token, class) = (key.high, key.low.to_u32(), raw.to_u8())
+        let is_fresh = sweep.seen.insert((leader, token))
+        if class != game.model.leader_career.GAIN_GAINED && !is_fresh { continue }
+        let place = trait_key(leader, token, class)
+        now.push(place)
+        sweep.book.holds(place, leader, trait_id(token, class), true)
+    }
+    for old in sweep.told { if !now.contains(old) { sweep.book.ended(old) } }
+    sweep.told = now
+}
+/// Notes what formations and traits are called in this hour. A name that was known once is not given up for one that is not.
+priv fn CommandSweep.name_all(mut sweep: CommandSweep, past: facts.sweep.Past) {
+    let spans: view facts.kit.TableAt = past.at(facts.kit.LEADER_COMMAND_SPANS)
+    let gains: view facts.kit.TableAt = past.at(facts.kit.LEADER_TRAIT_GAINS)
+    sweep.nameless.tell(past.hour, if spans.complete() || gains.complete() { .None } else { .Some(spans.refusal().why) })
+    if spans.complete() {
+        let all = past.whole || past.moves(facts.kit.LEADER_COMMAND_SPANS).stood
+        for row in (if all { spans.rows() } else { past.moves(facts.kit.LEADER_COMMAND_SPANS).touched.clone() }) {
+            let key = spans.key(row)
+            let read: Option<Result<Option<Vec<u8>>, record.Invalid>> = nested(spans, SPAN_NAME, row)
+            let name: u32 = match read { .Some(.Ok(.Some(text))) => sweep.text_place(text) + 1, .Some(.Err(_)) => UNREADABLE, _ => 0 }
+            sweep.name(key.high.to_u8().to_u32(), key.low, (spans.number(SPAN_KIND, row) ?? 0).to_u8().to_u32(), name, past.hour)
+        }
+    }
+    if gains.complete() {
+        let all = past.whole || past.moves(facts.kit.LEADER_TRAIT_GAINS).stood
+        for row in (if all { gains.rows() } else { past.moves(facts.kit.LEADER_TRAIT_GAINS).touched.clone() }) {
+            let name: u32 = if gains.bytes(GAIN_SPELLING, row) is .Some(text) { sweep.text_place(text.to_vec()) + 1 } else { 0 }
+            sweep.name(TRAIT_SOURCE, gains.key(row).low.to_u32().to_u64(), 0, name, past.hour)
+        }
+    }
+}
+priv fn CommandSweep.text_place(mut sweep: CommandSweep, text: Vec<u8>) -> u32 {
+    if sweep.text_places.get_cloned(text) is .Some(place) { return place }
+    let place = sweep.texts.len().to_u32()
+    sweep.texts.push(text.clone())
+    sweep.text_places.insert(text.clone(), place)
+    place
+}
+priv fn CommandSweep.name(mut sweep: CommandSweep, source: u32, id: u64, kind: u32, name: u32, since: i32) {
+    let next = FoundCommandName { since, id, source, kind, name }
+    if sweep.named.get_cloned((source, id)) is .Some(place) {
+        let held = sweep.names[place.to_u64()]
+        if held.kind == kind && held.name == name { return }
+        if source != TRAIT_SOURCE && !is_named(next, sweep.texts) && is_named(held, sweep.texts) { return }
+    }
+    sweep.named.insert((source, id), sweep.names.len().to_u32())
+    sweep.names.push(next)
+}
+/// Whether a formation has a name that can be shown.
+priv fn is_named(name: FoundCommandName, texts: [Vec<u8>]) -> bool {
+    if name.name == 0 || name.name == UNREADABLE { return false }
+    if utf8(texts[name.name.to_u64() - 1]) is .Some(text) { !game.text.trim(text).is_empty() } else { false }
+}
+
+// The history.
+
+/// What a span of `land.leader-commands` says: that the commander in `Span.lane` led a formation, or has a trait from its first hour on.
+/// `source`: 0 for an army or army group and 1 for a fleet, whose numbers may be the same. `class`: `GAIN_HELD_BEFORE`, `GAIN_GAINED` or
+/// `GAIN_FIRST_OBSERVED`.
+@derive(Copy, Eq)
+pub enum CommandSpan { Formation { formation: u64, kind: u8, source: u8 }, Trait { token: u32, class: u8 } }
+/// Free: it stands in the span's key and id.
+pub fn command_of(span: facts.kit.Span) -> CommandSpan {
+    if span.key >> 63 != 0 { return .Trait { token: span.id.to_u64().to_u32(), class: (span.id.to_u64() >> 32).to_u8() } }
+    .Formation { formation: span.id.to_u64(), kind: ((span.key >> 61) & 3).to_u8(), source: ((span.key >> 60) & 1).to_u8() }
+}
+/// The traits that a line has told of by an hour, by commander and word.
+pub struct KnownTraits { traits: std.BTreeSet<(u64, u32)> }
+pub fn KnownTraits.nothing() -> KnownTraits { KnownTraits { traits: std.BTreeSet.new() } }
+/// With those that a run told of up to an hour.
+pub fn KnownTraits.with(known: KnownTraits, found: LeaderCommands, hour: i32) -> KnownTraits {
+    let all = KnownTraits { traits: known.traits.clone() }
+    for span in found.spans.spans { if span.first <= hour && span.key >> 63 != 0 { let _ = all.traits.insert((span.lane, span.id.to_u64().to_u32())) } }
+    all
+}
+/// The history of a run for the line that goes through it. A trait that was only noticed is no news when an earlier run of the line knew it.
+pub fn LeaderCommands.span_rows(found: LeaderCommands, known: KnownTraits) -> facts.kit.SpanRows {
+    let rows = found.spans.clone()
+    rows.spans = [span for span in found.spans.spans if span.key >> 63 == 0 || (span.id.to_u64() >> 32).to_u8() == game.model.leader_career.GAIN_GAINED || !known.traits.contains((span.lane, span.id.to_u64().to_u32()))]
+    rows
+}
+
+// The names.
+
+/// What a formation or a trait is called on a line, as of its last hour: by source and id.
+pub struct CommandNames { names: std.BTreeMap<(u32, u64), CommandName> }
+struct CommandName { kind: u32, text: Option<Vec<u8>>, unreadable: bool }
+pub fn CommandNames.nothing() -> CommandNames { CommandNames { names: std.BTreeMap.new() } }
+/// With what a run told up to an hour. The line's next run goes on from the result.
+pub fn CommandNames.with(before: CommandNames, found: LeaderCommands, hour: i32) -> CommandNames {
+    let all = CommandNames { names: before.names.clone() }
+    for name in found.names {
+        if name.since > hour { break }
+        let text: Option<Vec<u8>> = if name.name == 0 || name.name == UNREADABLE { .None } else { .Some(found.texts[name.name.to_u64() - 1].clone()) }
+        if name.source != TRAIT_SOURCE && !is_named(name, found.texts) && all.names.get_view((name.source, name.id)) is .Some(held) && called(held) is .Known(_) { continue }
+        all.names.insert((name.source, name.id), CommandName { kind: name.kind, text, unreadable: name.name == UNREADABLE })
+    }
+    all
+}
+priv fn called(own: CommandName) -> value.Value<value.Text> {
+    if own.unreadable { return absent(UNREAD_FORMATION) }
+    let bytes: Vec<u8> = own.text.clone() ?? []
+    if bytes.is_empty() { return absent(UNNAMED_FORMATION) }
+    let .Some(text) = utf8(bytes) else { return absent("The formation's recorded name is not text") }
+    value.text_or(.Some(game.text.trim(text).to_owned()), value.Reason.of(UNNAMED_FORMATION))
+}
+
+/// `land.leader-command-names`: `RowKey.high` is the source of a formation and `low` the formation, or 2 and the token of a trait.
+/// `before`: what the runs before told.
+pub fn command_names(at: record.file.RunHour, found: LeaderCommands, before: CommandNames) -> facts.kit.Answer {
+    for hours in found.dark {
+        if hours.first > at.hour || hours.last < at.hour { continue }
+        let why: str = std.text.from_utf8_lossy(found.reasons[hours.why.to_u64()])
+        let answer = facts.kit.Answer.refused(at, [], if why.ends_with(value.missing.AT_HOUR_IN_PART) { value.missing.Missing.part(why) } else { value.missing.Missing.whole(why) })
+        // No table is read for these rows, so nothing else ends the reason.
+        answer.held = record.hour.Held { from: hours.first, until: hours.last.saturating_add(1) }
+        return answer
+    }
+    let answer = facts.kit.Answer.new(at, [])
+    for (key, own) in before.with(found, at.hour).names.entries_cloned() {
+        answer.keys.push(facts.kit.RowKey { high: key.0.to_u64(), low: key.1 })
+        answer.ids.push(.Number(if key.0 == TRAIT_SOURCE { 3 } else { own.kind.to_u64() }))
+        if key.0 == TRAIT_SOURCE {
+            let word: Option<str> = if own.text is .Some(bytes) { some_text(bytes) } else { .None }
+            let token: facts.kit.NameId = if word is .Some(text) { answer.word(text) } else { .Nothing }
+            answer.ids.push(token)
+            continue
+        }
+        let name = called(own)
+        let shown: facts.kit.NameId = if name.measured() is .Some(text) { answer.word(text.text().to_owned()) } else if name.reason() is .Some(reason) { .Said(answer.say(.NotRecorded, reason)) } else { .Nothing }
+        answer.ids.push(shown)
+    }
+    // Held until the finding tells of another name or of dark hours.
+    let from = found.names.view_of().partition_point({ name => name.since <= at.hour })
+    let until = if from < found.names.len() { found.names[from].since } else { std.i32.MAX }
+    for hours in found.dark { if hours.first > at.hour { until = std.num.min(until, hours.first) } }
+    answer.held = record.hour.Held { from: at.hour, until }
+    answer
+}
+/// The name, the kind in a word, and the picture of a trait.
+pub fn command_names_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    for row in rows {
+        let at = row.to_u64() * 2
+        let kind = number_at(answer, at)
+        if kind == 3 {
+            let word = word_at(answer, at + 1)
+            names.texts[0].push(.Some(if word is .Some(key) { facts.kit.text_of(key) } else { absent(BAD_TRAIT) }))
+            names.texts[1].push(.Some(plain("trait")))
+            names.arts[0].push(if word is .Some(key) { .Some(facts.shared.trait_picture(key)) } else { .None })
+            continue
+        }
+        names.texts[0].push(.Some(if word_at(answer, at + 1) is .Some(text) { plain(text) } else { absent(said_at(answer, at + 1) ?? UNNAMED_FORMATION) }))
+        names.texts[1].push(.Some(plain(if kind == game.model.leader_career.COMMAND_ARMY_GROUP.to_u64() { "army-group" } else if kind == game.model.leader_career.COMMAND_NAVY.to_u64() { "fleet" } else { "army" })))
+        names.arts[0].push(.None)
+    }
+    names
+}
+/// `c:0:281474976710700` for a formation, `t:1204` for a trait.
+pub fn command_names_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    if key.high == TRAIT_SOURCE.to_u64() { "t:${key.low}" } else { "c:${key.high}:${key.low}" }
+}
+/// The rows of `land.leader-command-names` that name what one commander led and learned, each once, for `Which.Keys`.
+pub fn command_name_keys(commands: facts.kit.Spans, leader: u64) -> Vec<facts.kit.RowKey> {
+    let keys: Vec<facts.kit.RowKey> = []
+    for span in commands.spans {
+        if span.lane != leader { continue }
+        keys.push(match command_of(span) {
+            .Formation { formation, source, .. } => facts.kit.RowKey { high: source.to_u64(), low: formation }
+            .Trait { token, .. } => facts.kit.RowKey { high: TRAIT_SOURCE.to_u64(), low: token.to_u64() }
+        })
+    }
+    keys.sort()
+    keys.dedup()
+    keys
+}

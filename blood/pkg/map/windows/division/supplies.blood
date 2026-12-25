@@ -1,0 +1,148 @@
+/// The equipment that a template needs, against what the recorded one needed and what the country has, and the resources it is made of.
+namespace map.windows.division
+
+priv const NO_DIVISIONS: str = "How many divisions use this template is read from the recorded divisions, which are not complete at this hour"
+priv const NO_STOCKPILE: str = "The country's stock of this equipment is read from the recorded stockpile by design, which is not complete at this hour"
+priv const NO_RESOURCES: str = "The strategic resources a template's equipment needs are read from the recorded mod stack's equipment and resource definitions"
+
+/// What the hour says of a template's owner: worked out once, because it goes through all divisions and designs.
+struct Supplies {
+    /// The place of each type of equipment in the game's order.
+    order: Map<u32, u32>
+    /// How many divisions of the owner use the template.
+    divisions: Result<i32, str>
+    /// The owner's stock by type of equipment, or none where an amount was not recorded.
+    stock: Map<u32, Option<i64>>
+    stock_gap: Option<str>
+}
+fn Supplies.read(frame: record.derive.Frame, template: u64, owner: u32) -> Supplies {
+    let supplies = Supplies { order: Map.new(), divisions: .Ok(0), stock: Map.new(), stock_gap: .None }
+    if (try frame.column(.LogisticsEquipment, "token")) is .Ok(tokens) {
+        // Every country has the same order, and the last one counts.
+        for place in 0..tokens.len() { supplies.order.insert(tokens.number(place).to_u32(), tokens.keys()[place].low.to_u32()) }
+    }
+    supplies.divisions = match (try count_divisions(frame, template, owner)) { .Ok(count) => .Ok(count), .Err(refused) => .Err("$NO_DIVISIONS: ${refused.why}") }
+    if (try supplies.add_stock(frame, owner)) is .Err(refused) { supplies.stock_gap = .Some("$NO_STOCKPILE: ${refused.why}") }
+    supplies
+}
+priv fn count_divisions(frame: record.derive.Frame, template: u64, owner: u32) -> i32 fails { record.Invalid } {
+    let templates = frame.column(.Divisions, "template")?
+    let owners = frame.column(.Divisions, "roster_owner")?
+    let count: i32 = 0
+    for place in 0..templates.len() { if templates.number(place).to_u64() == template && owners.number(place).to_u32() == owner { count = count.saturating_add(1) } }
+    count
+}
+priv fn Supplies.add_stock(mut supplies: Supplies, frame: record.derive.Frame, owner: u32) fails { record.Invalid } {
+    frame.check_complete(.StockByVariant)?
+    let kinds = frame.column(.VariantDefinitions, "archetype_token")?
+    let .Some(slot) = slot_of_country(frame, owner) else {
+        supplies.stock_gap = .Some(NO_STOCKPILE)
+        return
+    }
+    let rows: Vec<record.tables.derived.StockByVariantRow> = frame.between(record.file.Key { high: slot.to_u64(), low: 0 }, record.file.Key { high: slot.to_u64(), low: std.u64.MAX })?
+    for row in rows {
+        let .Some(at) = kinds.find(row.variant) else { continue }
+        let kind = kinds.number(at).to_u32()
+        let held: Option<i64> = supplies.stock.get_cloned(kind) ?? .Some(0)
+        let next: Option<i64> = if held is .Some(sum) && row.amount is .Value(amount) { .Some(sum.wrapping_add(amount)) } else { .None }
+        supplies.stock.insert(kind, next)
+    }
+}
+priv fn Supplies.stock_of(supplies: Supplies, kind: u32) -> Result<i32, str> {
+    if supplies.stock_gap is .Some(why) { return .Err(why.clone()) }
+    let held: Option<i64> = supplies.stock.get_cloned(kind) ?? .Some(0)
+    if held is .Some(sum) { .Ok(whole_up(sum)) } else { .Err(NO_STOCKPILE) }
+}
+/// Whole pieces, a begun one counted.
+fn whole_up(raw: i64) -> i32 {
+    let whole = raw / 100_000 + (if raw % 100_000 > 0 { 1 } else { 0 })
+    if whole < std.i32.MIN.to_i64() || whole > std.i32.MAX.to_i64() { std.i32.MAX } else { whole.to_i32() }
+}
+
+/// A type of equipment that the template needs. `was`: as it was recorded.
+@derive(Eq)
+struct Need { key: str, now: i32, was: i32, units: Result<i32, str>, stock: Result<i32, str> }
+/// In the game's order; those that are not in it come last.
+fn needs_of(around: Around, hour: DivisionHour, designer: facts.land.Designer, layout: Option<view record.tables.base.TemplateLayout>) -> Result<Vec<Need>, str> {
+    if around.gap is .Some(why) { return .Err(why.clone()) }
+    let .Some(own) = layout else { return .Err(NOT_READ) }
+    let now = needed(hour, designer, around.template.locals_of, facts.land.grouped(own))?
+    let was = needed(hour, designer, around.template.locals_of, around.template.subunits)?
+    let found: Vec<(u32, u64, Need)> = []
+    for at in 0..now.len() {
+        let amount = whole_up(now[at].amount_raw)
+        if amount == 0 { continue }
+        let kind = now[at].archetype
+        let before = if std.slice.find_index(was, { held => held.archetype == kind }) is .Some(place) { whole_up(was[place].amount_raw) } else { 0 }
+        let .Some(key) = map.windows.host.word_of(hour.frame, kind) else { return .Err("Lexical tokens do not spell equipment type token $kind, which the template needs") }
+        found.push((around.supplies.order.get_cloned(kind) ?? std.u32.MAX, at, Need { key, now: amount, was: before, units: around.supplies.divisions.clone(), stock: around.supplies.stock_of(kind) }))
+    }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    .Ok([own.2.clone() for own in found])
+}
+/// What so many units need by the game's own reckoning.
+fn needed(hour: DivisionHour, designer: facts.land.Designer, country: u32, units: [record.tables.base.TemplateSubunit]) -> Result<Vec<facts.land.EquipmentNeed>, str> { match (try designer.needs(hour.tables, country, units)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) } }
+
+/// The icons of the resources, each once, in the order in which the equipment names them.
+fn resources_of(given: DivisionGiven, around: Around, layout: Option<view record.tables.base.TemplateLayout>) -> Result<str, str> {
+    let .Some(own) = layout else { return .Err(NOT_READ) }
+    match given.content.sheets { .Ok(sheets) => icons_with(given, around, sheets, own), .Err(why) => .Err("$NO_RESOURCES: ${no_sheets(why)}") }
+}
+priv fn icons_with(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<str, str> {
+    if given.designs.resources is .Err(why) { return .Err("$NO_RESOURCES: $why") }
+    if (try given.hour.frame.check_complete(.LexicalTokens)) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
+    let kinds = needed_kinds(given.hour.frame, around, sheets, layout)?
+    resource_icons(kinds, sheets.equipment, given.designs)
+}
+/// The types of equipment that the units of a template need, each once, in the order in which they are met.
+priv fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<Vec<str>, str> {
+    let is_recorded = frame.is_complete(.SubunitDesigns)
+    let kinds: Vec<str> = []
+    for unit in facts.land.grouped(layout) {
+        let known: Option<view KnownUnit> = if is_recorded { around.units.find(Unit { token: unit.token, local: unit.local }) } else { .None }
+        let wanted = if known is .Some(held) { spelled_kinds(frame, held.wants)? } else { authored_kinds(frame, sheets, around.template.locals_of, unit)? }
+        for kind in wanted { if !kinds.any({ one => std.text.eq_ignore_ascii_case(one, kind) }) { kinds.push(kind.clone()) } }
+    }
+    .Ok(kinds)
+}
+priv fn spelled_kinds(frame: record.derive.Frame, kinds: [u32]) -> Result<Vec<str>, str> {
+    let words: Vec<str> = []
+    for kind in kinds {
+        let .Some(word) = map.windows.host.word_of(frame, kind) else { return .Err("Lexical tokens do not spell equipment token $kind") }
+        words.push(word)
+    }
+    .Ok(words)
+}
+/// What the files say that a unit needs, where the hour does not.
+priv fn authored_kinds(frame: record.derive.Frame, sheets: script.texts.sub_units.Content, country: u32, unit: record.tables.base.TemplateSubunit) -> Result<Vec<str>, str> {
+    let links = match (try record.derive.Links.read(frame)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
+    let sources = match (try script.texts.sub_units.Sources.read(frame, links)) { .Ok(own) => own, .Err(refused) => return .Err("$NO_RESOURCES: ${refused.why}") }
+    let .Some(key) = map.windows.host.word_of(frame, unit.token) else { return .Err("Lexical tokens do not spell sub-unit token ${unit.token}") }
+    let .Some(subunit) = sheets.subunit(key) else { return .Err("$NO_RESOURCES: sub-unit $key is not defined in the recorded mod stack") }
+    let identity: script.texts.sub_units.Definition = .Global(unit.token)
+    if unit.local != 0 {
+        let .Some(slot) = links.slot(country) else { return .Err("$NO_RESOURCES: the template's country has no recorded country link") }
+        identity = .Local { country: slot, token: unit.token }
+    }
+    match (try sheets.requirements(identity, subunit, sources)) { .Ok(own) => .Ok([need.0.clone() for need in own]), .Err(refused) => .Err("$NO_RESOURCES: ${refused.why}") }
+}
+priv fn resource_icons(kinds: [str], equipment: content.names.equipment.Database, designs: map.windows.equipment.DesignFiles) -> Result<str, str> {
+    let .Ok(resources) = designs.resources else { return .Err(NO_RESOURCES) }
+    let seen: Vec<Vec<u8>> = []
+    let line = ""
+    for name in kinds {
+        let .Some(at) = equipment.get(name) else { return .Err("$NO_RESOURCES: equipment $name is not defined in the recorded mod stack") }
+        for own in equipment.equipment[at].resources {
+            if seen.contains(own.0) { continue }
+            seen.push(own.0.clone())
+            let frame: Option<u32> = .None
+            for declared in resources.numbered() { if content.parser.same_word(declared.token, own.0) {
+                frame = declared.icon_frame
+                break
+            } }
+            let .Some(number) = frame else { return .Err("$NO_RESOURCES: strategic resource ${std.text.from_utf8_lossy(own.0)} has no icon frame in the recorded mod stack") }
+            line.push("\u{13}resources_strip|$number ")
+        }
+    }
+    .Ok(line)
+}

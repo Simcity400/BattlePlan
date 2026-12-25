@@ -1,0 +1,262 @@
+/// Division templates: what stands in them, how the game treats them, and the figures of the division designer. What divisions are
+/// equipped with is in `equipment.blood`, those in training in `training.blood`.
+///
+/// `facts.all` asks these functions, one line for each dataset; pages ask `Campaign.answers`.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+const TEMPLATE_OWNER: facts.kit.Field = facts.kit.DIVISION_TEMPLATES.field("owner")
+const TEMPLATE_WIDTH: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("base_width")
+const TEMPLATE_GRIDS: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("grids")
+const TEMPLATE_UNREADABLE: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("model_unreadable")
+const TEMPLATE_SETTINGS: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("settings")
+const TEMPLATE_SUBUNITS: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("subunits")
+const TEMPLATE_COUNTRY: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("country")
+const TEMPLATE_EXCLUDED: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("excluded_variants")
+
+/// Where the game's calendar has no date: the first of its years ended.
+priv const NULL_DATE: i32 = game.time.HOUR_EPOCH + game.time.DAYS_PER_YEAR * game.time.HOURS_PER_DAY
+const UNDATED_OBSOLETE: str = "The game holds no date for this template's obsolete mark"
+const MODEL_UNREADABLE: str = "Template composition could not be read at capture"
+priv const TEMPLATE_NOT_READ: str = "The template's composition and settings were not read at this hour"
+priv const NO_GROUPED: str = "The template's grouped sub-units were not recorded at this hour"
+
+/// The figures before those of the designer: fielded, width, ordinal, obsolete, locked, recruits, new and foreign equipment, manpower,
+/// obsolete since, priority level, training time.
+priv const OWN_FIGURES: u64 = 12
+priv fn template_decimals() -> Vec<u8> {
+    let decimals: Vec<u8> = [0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for _ in 0..DESIGNER_STATS.len() { decimals.push(5) }
+    decimals
+}
+
+priv fn templates_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.DIVISION_TEMPLATES] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Division templates are")) } }
+    .None
+}
+
+/// The row of a template's settings and composition, or why there is none.
+priv fn icon_row(icons: facts.kit.TableAt, template: u64) -> Result<u32, str> {
+    if !icons.complete() { return .Err("$TEMPLATE_NOT_READ: ${icons.refusal().why}") }
+    if icons.find(0, template) is .Some(row) { .Ok(row) } else { .Err(TEMPLATE_NOT_READ) }
+}
+fn settings_in(icons: facts.kit.TableAt, row: u32) -> Result<record.tables.base.TemplateSettings, str> {
+    let read: Option<Result<Option<record.tables.base.TemplateSettings>, record.Invalid>> = nested(icons, TEMPLATE_SETTINGS, row)
+    match move read {
+        .None => .Err("The template's settings were not recorded at this hour")
+        .Some(.Err(_)) => .Err("The template's settings could not be read from the recording")
+        .Some(.Ok(.None)) => .Err("The template's settings were refused at capture")
+        .Some(.Ok(.Some(settings))) => .Ok(settings)
+    }
+}
+/// What the designer needs of a recorded template.
+fn units_in(icons: facts.kit.TableAt, row: u32, owner: u32) -> Result<TemplateUnits, str> {
+    let read: Option<Result<Vec<record.tables.base.TemplateSubunit>, record.Invalid>> = nested(icons, TEMPLATE_SUBUNITS, row)
+    let subunits = match move read {
+        .Some(.Ok(own)) => own
+        .Some(.Err(_)) => return .Err("The template's sub-units could not be read from the recording")
+        .None => return .Err(NO_GROUPED)
+    }
+    let .Some(country) = icons.number(TEMPLATE_COUNTRY, row) else { return .Err(NO_GROUPED) }
+    let .Some(excluded) = long_list(icons.bytes(TEMPLATE_EXCLUDED, row) ?? []) else { return .Err("The template's excluded designs could not be read from the recording") }
+    .Ok(TemplateUnits { subunits, locals_of: country.to_u32(), owner, excluded })
+}
+
+/// What `land.templates` keeps from hour to hour, for one recording: which designs were picked, and the figures of the templates with what
+/// they were made from. When only divisions were counted anew, a template then costs a look at four cells instead of about 5 us.
+pub struct TemplatesKept { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures> }
+/// `units`, `excluded`: as recorded.
+@derive(Eq)
+priv struct MadeFrom { owner: u32, country: Option<i64>, units: Option<Vec<u8>>, excluded: Option<Vec<u8>> }
+priv struct KeptFigures { made_from: MadeFrom, figures: Result<DesignerFigures, str> }
+pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { run: 0, designer: [], figures: Map.new() } }
+/// Afterwards there is a designer for the hour of the tables. The figures go with it, because they rest on the designs it picked.
+priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, at: record.file.RunHour) needs { facts.kit.Content } {
+    if kept.run == at.run && !kept.designer.is_empty() && kept.designer[0].held.holds(at.hour) { return }
+    kept.run = at.run
+    kept.designer = [Designer.at(tables)]
+    kept.figures = Map.new()
+}
+
+/// `land.templates`: a row for each template whose owner somebody holds, keyed by the owner's slot and the template. Its last 26 figures
+/// are those of `DESIGNER_STATS`, in their order.
+///
+/// They make most of the work, about 5 us for a template, whenever the designs or the templates change. So `which` counts here: a widget
+/// for one country has only that country's templates worked out, and an hour in which nothing changed costs nothing (`Answer.held`).
+pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    let kept = TemplatesKept.nothing()
+    templates_with(tables, desk, at, count, which, mut kept)
+}
+/// The same for whoever asks at one hour after the other and holds `kept` meanwhile.
+pub fn templates_with(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { facts.kit.Content } {
+    if templates_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, template_decimals(), why) }
+    let answer = facts.kit.Answer.new(at, template_decimals())
+    let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)
+    let side = if count == .Host { HOST_SIDE } else { OWNER_SIDE }
+    kept.go_to(tables, at)
+    let unplaced: u32 = 0
+    for row in roster.rows() {
+        let template = roster.key(row).low
+        let owner = roster.number(TEMPLATE_OWNER, row) ?? 0
+        if owner == 0 { continue }
+        let .Some(slot) = desk.standing_slot(tables, owner.to_u32()) else { unplaced += 1; continue }
+        let key = facts.kit.RowKey { high: slot.to_u64(), low: template }
+        if !which.takes(.Some(slot), key) { continue }
+        answer.keys.push(key)
+        answer.ids.push(.Number(template))
+        answer.ids.push(.Number(slot.to_u64()))
+        answer.push(0, fielded(tables, slot, side, template))
+        put_template(tables, template, owner.to_u32(), mut kept, mut answer)
+    }
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates are not listed because their country is not known at this hour")) }
+    answer
+}
+/// How many divisions of a template the recorder counted for a country.
+priv fn fielded(tables: facts.kit.Tables, slot: u32, side: u8, template: u64) -> facts.kit.Figure {
+    let counts: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_COUNTS)
+    let by: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_EQUIPMENT_BY_TEMPLATE)
+    if !counts.complete() || !by.complete() { return unknown("Divisions were not counted at this hour") }
+    if unresolved_in(counts, slot, side) { return unknown("Fielded counts are not known because a division's country is not known at this hour") }
+    let .Some(row) = by.find((slot.to_u64() << 8) | side.to_u64(), template) else { return .Known(0) }
+    figure_or(by.number(OF_DIVISIONS, row), unknown("The template's division count was not recorded at this hour"))
+}
+/// All figures behind the first one.
+priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut kept: TemplatesKept, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    let row = match icon_row(icons, template) {
+        .Ok(own) => own
+        .Err(why) => {
+            let said = answer.say(.NotRecorded, value.Reason.of(why))
+            for column in 1..OWN_FIGURES + DESIGNER_STATS.len() { answer.push_said(column, 0, said) }
+            return
+        }
+    }
+    answer.push(1, figure_or(icons.number(TEMPLATE_WIDTH, row), unknown("The template's base combat width was not recorded at this hour")))
+    match settings_in(icons, row) {
+        .Err(why) => {
+            let said = answer.say(.NotRecorded, value.Reason.of(why))
+            for column in 2..OWN_FIGURES { answer.push_said(column, 0, said) }
+        }
+        .Ok(own) => {
+            answer.push(2, .Known(own.roster_ordinal.to_i64()))
+            answer.push(3, yes_or_no(own.obsolete))
+            answer.push(4, yes_or_no(own.locked))
+            answer.push(5, yes_or_no(own.force_allow_recruiting))
+            answer.push(6, yes_or_no(own.allow_new_equipment))
+            answer.push(7, yes_or_no(own.allow_foreign_equipment))
+            answer.push(8, .Known(own.total_manpower.to_i64()))
+            answer.push(9, if own.obsolete == 0 { not_for("The template is not obsolete") } else if own.obsolete_change_date == NULL_DATE { not_for(UNDATED_OBSOLETE) } else { .Known(own.obsolete_change_date.to_i64()) })
+            answer.push(10, .Known(own.priority.to_i64()))
+            answer.push(11, .Known(own.training_time.to_i64()))
+        }
+    }
+    let figures: Result<DesignerFigures, str> = if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { .Err(MODEL_UNREADABLE) } else { designed(icons, row, template, owner, tables, mut kept) }
+    match figures {
+        .Err(why) => {
+            let said = answer.say(.NotRecorded, value.Reason.of(why))
+            for stat in 0..DESIGNER_STATS.len() { answer.push_said(OWN_FIGURES + stat, 0, said) }
+        }
+        .Ok(own) => {
+            for stat in 0..DESIGNER_STATS.len() { answer.push(OWN_FIGURES + stat, match own.raw(stat) { .Ok(raw) => facts.kit.Figure.Known(raw), .Err(why) => unknown(why) }) }
+        }
+    }
+}
+priv fn yes_or_no(flag: u8) -> facts.kit.Figure { .Known(if flag != 0 { 1 } else { 0 }) }
+/// The rules and tables are asked before the template itself is looked at, so that their reason comes first.
+priv fn designed(icons: facts.kit.TableAt, row: u32, template: u64, owner: u32, tables: facts.kit.Tables, mut kept: TemplatesKept) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
+    if kept.designer[0].refused is .Some(why) { return .Err(why.clone()) }
+    let made_from = MadeFrom { owner, country: icons.number(TEMPLATE_COUNTRY, row), units: own_bytes(icons, TEMPLATE_SUBUNITS, row), excluded: own_bytes(icons, TEMPLATE_EXCLUDED, row) }
+    if kept.figures.get_view(template) is .Some(held) && held.made_from == made_from { return held.figures.clone() }
+    let figures: Result<DesignerFigures, str> = match units_in(icons, row, owner) {
+        .Ok(units) => kept.designer[0].reckoned(tables, units)
+        .Err(why) => .Err(why)
+    }
+    kept.figures.insert(template, KeptFigures { made_from, figures: figures.clone() })
+    figures
+}
+priv fn own_bytes(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> { if table.bytes(field, row) is .Some(bytes) { .Some(bytes.to_vec()) } else { .None } }
+pub fn templates_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), designer_reads(), [
+        TEMPLATE_OWNER, TEMPLATE_WIDTH, TEMPLATE_UNREADABLE, TEMPLATE_SETTINGS, TEMPLATE_SUBUNITS, TEMPLATE_COUNTRY, TEMPLATE_EXCLUDED, COUNT_UNRESOLVED, OF_DIVISIONS
+    ], [field for field in facts.kit.COUNTRY_READS]])
+}
+pub fn templates_name_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), [field for field in TEMPLATE_LOOKS], [TEMPLATE_GRIDS, TEMPLATE_UNREADABLE, TEMPLATE_SETTINGS, facts.shared.LITERAL]])
+}
+
+/// Six texts: the country, the name, all battalions, the priority, the line battalions and the support companies; the counter.
+pub fn templates_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 1)
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    for row in rows {
+        let (template, slot) = (number_at(answer, row.to_u64() * 2), number_at(answer, row.to_u64() * 2 + 1).to_u32())
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, tag_spots(0, .None), mut names)
+        names.texts[1].push(.Some(template_name(tables, tag_in(desk, slot), template)))
+        names.arts[0].push(template_counter(tables, template))
+        let parts: [value.Value<value.Text>; 3] = match icon_row(icons, template) {
+            .Err(why) => [absent(why), absent(why), absent(why)]
+            .Ok(own) => compositions(tables, icons, own)
+        }
+        names.texts[2].push(.Some(parts[0].clone()))
+        names.texts[3].push(.Some(match icon_row(icons, template) {
+            .Err(why) => absent(why)
+            .Ok(own) => match settings_in(icons, own) { .Ok(settings) => priority_name(settings.priority), .Err(why) => absent(why) }
+        }))
+        names.texts[4].push(.Some(parts[1].clone()))
+        names.texts[5].push(.Some(parts[2].clone()))
+    }
+    names
+}
+priv fn priority_name(priority: i32) -> value.Value<value.Text> needs { facts.kit.Content } { if priority >= 0 && priority <= 2 { facts.kit.text_of("TEMPLATE_PRIO_$priority") } else { absent("Template priority $priority has no proved name") } }
+
+/// Some battalions or companies of one kind under their name.
+priv struct NamedUnits { name: value.Value<value.Text>, count: i32, support: bool }
+/// The whole composition, the line battalions and the support companies.
+priv fn compositions(tables: facts.kit.Tables, icons: facts.kit.TableAt, row: u32) -> [value.Value<value.Text>; 3] needs { facts.kit.Content } {
+    if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { return [absent(MODEL_UNREADABLE), absent(MODEL_UNREADABLE), absent(MODEL_UNREADABLE)] }
+    let read: Option<Result<record.tables.base.TemplateGrids, record.Invalid>> = nested(icons, TEMPLATE_GRIDS, row)
+    let .Some(result) = read else {
+        let why = "The template's composition was not recorded at this hour"
+        return [absent(why), absent(why), absent(why)]
+    }
+    let .Ok(grids) = result else {
+        let why = "The template's composition could not be read from the recording"
+        return [absent(why), absent(why), absent(why)]
+    }
+    let units: Vec<NamedUnits> = []
+    name_units(tables, grids.regiments, false, mut units)
+    name_units(tables, grids.regimental_support, false, mut units)
+    name_units(tables, grids.support, true, mut units)
+    let line: Vec<NamedUnits> = [unit.clone() for unit in units if !unit.support]
+    let support: Vec<NamedUnits> = [unit.clone() for unit in units if unit.support]
+    [composition(units), part_of_template(line), part_of_template(support)]
+}
+priv fn name_units(tables: facts.kit.Tables, cells: [record.tables.base.TemplateSubunit], support: bool, mut units: Vec<NamedUnits>) needs { facts.kit.Content } {
+    for cell in cells {
+        if cell.token == 0 { continue }
+        units.push(NamedUnits { name: if template_word(tables, cell.token) is .Ok(key) { facts.kit.text_of(key) } else { absent("Sub-unit names are not known") }, count: cell.count, support })
+    }
+}
+priv fn part_of_template(units: [NamedUnits]) -> value.Value<value.Text> { if units.is_empty() { inapplicable("The template has none") } else { composition(units) } }
+/// `Infantry ×9, Artillery ×2 · Engineers`, in part where a name is not known.
+priv fn composition(units: [NamedUnits]) -> value.Value<value.Text> {
+    if units.is_empty() { return plain("Empty") }
+    let (line, support, missing): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for unit in units {
+        let .Known(text) = unit.name else {
+            let why: str = if unit.name.reason() is .Some(reason) { reason.text().to_owned() } else { "A sub-unit's name was not recorded" }
+            if !missing.contains(why) { missing.push(why) }
+            continue
+        }
+        let name: str = game.text.trim(text.text()).to_owned()
+        if unit.support { support.push(if unit.count == 1 { name } else { "$name \u{d7}${unit.count}" }) } else { line.push("$name \u{d7}${unit.count}") }
+    }
+    let parts: Vec<str> = [std.text.join(part, ", ") for part in [line, support] if !part.is_empty()]
+    let text = std.text.join(parts, " \u{b7} ")
+    if missing.is_empty() { return if game.text.trim(text).is_empty() { plain("Empty") } else { plain(text) } }
+    let reason = value.Reason.of(std.text.join(missing, "; "))
+    if (try value.Text.of(text)) is .Ok(own) { .Part { value: own, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}

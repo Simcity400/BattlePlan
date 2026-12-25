@@ -1,0 +1,128 @@
+/// A template as it was recorded, with the words for what is missing of it.
+namespace map.windows.division
+
+const NOT_READ: str = "The template's composition was not read at this hour"
+const NO_SETTINGS: str = "The template's settings were not read at this hour"
+priv const NO_WIDTH: str = "The template's base combat width was not recorded at this hour"
+
+struct Template {
+    id: u64
+    owner: u32
+    /// The country whose own sub-units it may hold.
+    locals_of: u32
+    /// What a player or the game called it, or the key of its name; an empty one when neither is there.
+    name: Result<str, str>
+    model: Option<str>
+    model_category: Option<u64>
+    symbol: i32
+    /// The unit after which it is drawn.
+    unit: str
+    layout: Result<record.tables.base.TemplateLayout, str>
+    /// The same units, each once with its count, as the recorder counted them.
+    subunits: Vec<record.tables.base.TemplateSubunit>
+    settings: Result<record.tables.base.TemplateSettings, str>
+    /// In 1/100,000.
+    width: Result<i64, str>
+    excluded: Vec<u64>
+}
+
+priv fn utf8_of(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+
+/// The row with this number, also of a table that is there in part. An error where the table does not tell.
+fn told_row<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, id: u64) -> Result<Option<T>, str> from {} {
+    let table = record.derive.Tabled.table<T>()
+    let .Some(held) = frame.table(table) else { return .Err("${table.name()} is not recorded at this hour") }
+    let lacking: u32 = 0
+    match held.stand {
+        .Complete => ()
+        .Truncated { missing } => { lacking = missing }
+        .Unavailable { reason } => return .Err(reason.clone())
+        .NotRecorded { .. } => return .Err("${table.name()} is not recorded at this hour")
+    }
+    let read: Result<Option<T>, record.Invalid> = try held.find(frame.hour, record.file.Key { high: 0, low: id })
+    match move read {
+        .Err(refused) => .Err(refused.why.clone())
+        .Ok(found) => if found is .None && held.stand is .Truncated { .. } { .Err("${table.name()} is truncated ($lacking rows omitted) and does not witness this key") } else { .Ok(found) }
+    }
+}
+
+/// Fails when the hour does not have the template. Whatever else is missing costs only its place.
+fn Template.read(frame: record.derive.Frame, id: u64) -> Template fails { map.windows.host.Unshown } {
+    let named: Result<Option<record.tables.base.DivisionTemplateRow>, str> = told_row(frame, id)
+    let roster = match move named {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => fail map.windows.host.Unshown.Refused("Division template $id is not recorded at this hour.")
+        .Err(why) => fail map.windows.host.Unshown.Refused("Division templates are not recorded at this hour: $why")
+    }
+    let icons: Result<Option<record.tables.domains.presentation.DivisionTemplateIconRow>, str> = told_row(frame, id)
+    let why = if icons is .Err(refused) { "$NOT_READ: $refused" } else { NOT_READ.clone() }
+    let template = Template {
+        id, owner: roster.owner, locals_of: 0, name: name_of(roster), model: .None, model_category: .None, symbol: -1, unit: "", layout: .Err(why.clone()), subunits: [], settings: .Err(why.clone()), width: .Err(why.clone()), excluded: []
+    }
+    if icons is .Ok(.Some(row)) { template.take(row) }
+    template
+}
+priv fn name_of(roster: record.tables.base.DivisionTemplateRow) -> Result<str, str> {
+    if utf8_of(roster.name) is .Some(name) && !name.is_empty() { return .Ok(name) }
+    if roster.name_key is .Value(key) { .Err(std.text.from_utf8_lossy(key)) } else { .Err("") }
+}
+priv fn Template.take(mut template: Template, row: record.tables.domains.presentation.DivisionTemplateIconRow) {
+    template.locals_of = row.country.to_u32()
+    if row.model_unreadable == 0 { template.model = utf8_of(row.model_entity) }
+    template.model_category = row.model_category
+    template.symbol = row.custom_icon
+    template.unit = std.text.from_utf8_lossy(row.priority_unit_name)
+    template.layout = .Err(NOT_READ)
+    // Grids that are not as large as they say can't be walked through.
+    if row.layout is .Value(.Some(layout)) && is_whole(layout) { template.layout = .Ok(layout.clone()) }
+    template.subunits = row.subunits.clone()
+    template.settings = if row.settings is .Value(.Some(settings)) { .Ok(settings.clone()) } else { .Err(NO_SETTINGS) }
+    template.width = if row.base_width is .Value(.Some(raw)) { .Ok(raw) } else { .Err(NO_WIDTH) }
+    template.excluded = row.excluded_variants.clone()
+}
+fn Template.is_hq(template: Template) -> bool { if template.settings is .Ok(own) { own.is_army_hq != 0 } else { false } }
+fn Template.is_locked(template: Template) -> bool { if template.settings is .Ok(own) { own.locked != 0 } else { false } }
+fn Template.priority(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.priority) } else { .None } }
+fn Template.niche(template: Template) -> Option<i32> { if template.settings is .Ok(own) { .Some(own.equipment_niche.to_i8().to_i32()) } else { .None } }
+/// The list that its divisions take their names from.
+fn Template.names(template: Template) -> Option<str> {
+    let .Ok(own) = template.settings else { return .None }
+    let .Some(group) = own.names_group else { return .None }
+    let name = utf8_of(group)?
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The key of the template's symbol: its own, if the game has it, else that of its unit.
+fn symbol_of(symbol: i32, unit: str, form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> str {
+    let instead = "GFX_unit_${unit}_icon_medium"
+    // The game keeps sixteen bits of the number.
+    let own = symbol.to_i16()
+    if own < 0 { return instead }
+    form.first_sprite(given, ["GFX_div_templ_${own}_large"]) ?? instead
+}
+
+/// A country's tag at the hour, or an empty one.
+fn tag_of(frame: record.derive.Frame, country: u32) -> str {
+    let .Some(slot) = slot_of_country(frame, country) else { return "" }
+    let countries: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid> = try frame.complete()
+    let .Ok(rows) = countries else { return "" }
+    for row in rows { if row.canonical_slot == slot { return utf8_of(content.parser.c_string(row.tag)) ?? "" } }
+    ""
+}
+/// The place in the list of countries that a country's number stands for. None too when the links are not all there.
+fn slot_of_country(frame: record.derive.Frame, country: u32) -> Option<u32> {
+    let read: Result<Option<record.tables.domains.world.CountryLinkRow>, record.Invalid> = try frame.find_by(country.to_u64())
+    if read is .Ok(.Some(link)) { .Some(link.canonical_slot) } else { .None }
+}
+
+/// A unit under the name that the game's files give it, or why the recording does not tell.
+fn unit_name(frame: record.derive.Frame, unit: Unit) -> Result<str, str> { if map.windows.host.word_of(frame, unit.token) is .Some(word) { .Ok(word) } else { .Err("Lexical tokens do not spell sub-unit token ${unit.token}") } }
+/// Why no unit has a name at this hour, if that is so.
+fn names_gap(frame: record.derive.Frame) -> Option<str> {
+    let .Some(held) = frame.table(.LexicalTokens) else { return .Some("Sub-unit names are not recorded at this hour: LexicalTokens is not recorded at this hour") }
+    match held.stand {
+        .Complete | .Truncated { .. } => .None
+        .Unavailable { reason } => .Some("Sub-unit names are not recorded at this hour: $reason")
+        .NotRecorded { .. } => .Some("Sub-unit names are not recorded at this hour: LexicalTokens is not recorded at this hour")
+    }
+}

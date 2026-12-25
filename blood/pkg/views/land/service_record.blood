@@ -1,0 +1,198 @@
+/// The record of one division as a table: what it is on top, and below it its battles, the entries of its history and its medals.
+///
+/// In a frame: nothing while the page and the division's row stand.
+namespace views.land
+
+const DIVISION: str = "division"
+const SHOW: str = "show"
+priv const CAREER_ONLY: str = "career"
+priv const AWARDS_ONLY: str = "awards"
+fn service_record_sheet() -> views.shared.Sheet {
+    let show = choice_option(SHOW, "Show", [("both", "Career And Awards"), (CAREER_ONLY, "Career"), (AWARDS_ONLY, "Awards")])
+    views.shared.Sheet {
+        kind: "division-service-record", view: "default", title: "Division Service Record", label: "Log", family: .Table
+        offers: [views.shared.search_option(), views.shared.country_option(), division_offer(), show]
+        prompt: .Some(views.shared.Prompt { option: DIVISION.clone(), words: "Choose Division" })
+    }
+}
+/// While nobody chooses, the country's most decorated division.
+fn division_offer() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .DivisionChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Division", find: "Find A Division", unset: .Follow(views.shared.LeadRule { pick: most_decorated }) }
+    views.shared.Offer { name: DIVISION.clone(), label: "Division", kind: .Row(Box.new(choices)) }
+}
+
+/// The columns of `land.division-choices` by their places among its figures and its texts.
+const SERVING: u64 = 0
+const LAST_SEEN: u64 = 1
+const MEDALS: u64 = 2
+const EXPERIENCE: u64 = 3
+const CASUALTIES_TAKEN: u64 = 5
+const ENEMY_KILLED: u64 = 6
+const RECORD_ENTRIES: u64 = 7
+const DIVISION_NAME: u64 = 0
+const DIVISION_COUNTRY: u64 = 1
+const DIVISION_TEMPLATE: u64 = 2
+const DIVISION_REMOVED: u64 = 3
+const DIVISION_LEVEL: u64 = 4
+const DIVISION_AWARDS: u64 = 5
+
+/// The division with the most medals; of several one that serves, then the one with the longest record.
+fn most_decorated(leading: views.shared.Leading) -> views.shared.Leads {
+    let answer: view facts.kit.Answer = leading.choices.answer
+    let (is_there, best, chosen): (bool, Option<(i64, i64, i64)>, u32) = (false, .None, 0)
+    for row in 0..answer.keys.len() {
+        let .Some(slot) = facts.land.division_choice_slot(answer, row) else { continue }
+        if !leading.slots.any({ own => own == slot }) { continue }
+        is_there = true
+        let .Some(medals) = whole_at(answer, MEDALS, row) else { continue }
+        let rank = (medals, if whole_at(answer, SERVING, row) == .Some(1) { 1i64 } else { 0i64 }, whole_at(answer, RECORD_ENTRIES, row) ?? 0)
+        let is_better = if best is .Some(held) { rank > held } else { true }
+        if is_better { best = .Some(rank); chosen = row.to_u32() }
+    }
+    if !is_there { return .Absent("This country has no divisions at this hour") }
+    .Rows(if best is .Some(_) { [chosen] } else { [] })
+}
+/// The number that a key stands for, `8589934700`.
+fn number_of(key: str) -> Option<u64> {
+    let number: Option<u64> = try std.num.parse_u64(key)
+    number
+}
+
+/// The division's own row, or those of the country that a rule chooses from; then its entries. While the rule has not chosen yet the page is
+/// asked for nobody.
+fn ask_service_record(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let wanted: Option<u64> = .None
+    if options.row(DIVISION) is .Some(key) {
+        wanted = number_of(key)
+        let own: Vec<facts.kit.RowKey> = if wanted is .Some(division) { [facts.land.division_row(division)] } else { [] }
+        let _ = asks.rows_of(.DivisionChoices, .Keys(own))
+    } else {
+        let _ = asks.rows_of_country(.DivisionChoices, options, on)
+        if asks.led.get_cloned(DIVISION) is .Some(key) { wanted = number_of(key) } else { asks.waits = options.country(views.shared.COUNTRY) is .Some(_) }
+    }
+    let show = options.choice(SHOW)
+    let column = if show == CAREER_ONLY { facts.land.SERVICE_CAREER } else if show == AWARDS_ONLY { facts.land.SERVICE_AWARDS } else { facts.land.SERVICE_ALL }
+    let divisions: Vec<u64> = if wanted is .Some(division) { [division] } else { [] }
+    let ask = views.shared.log_ask(options, on, [], .None)
+    ask.filter = .Some(facts.kit.Filter.of(column, divisions))
+    let _ = asks.page(.ServiceRecord, ask)
+}
+
+/// The columns of `land.service-record`.
+const ENTRY_DATE: u64 = 0
+const ENTRY_OWNER: u64 = 1
+const ENTRY_OTHER: u64 = 2
+const ENTRY_KIND: u64 = 1
+const ENTRY_TITLE: u64 = 2
+const ENTRY_STATUS: u64 = 3
+const ENTRY_PLACE: u64 = 4
+priv const REMOVED: str = "removed"
+priv const NO_ENTRIES: str = "No Service Record Entries"
+/// The key of the row on top.
+priv const SUMMARY: str = "__summary"
+priv struct RecordColumns { date: widget.table.Col<widget.table.Moment>, entry: widget.table.Col<widget.table.Who>, country: widget.table.Col<widget.table.Listed<widget.table.Who>>, place: widget.table.Col<widget.table.Words>, status: widget.table.Col<widget.table.Status> }
+fn service_record(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let picked = views.shared.picked_one(on, options, division_offer(), 0, mut work)?
+    work.has_countries(on)
+    let own_names = views.shared.Work.names(on, mut work, 0, [picked.row])?
+    let rows = page_rows(work.page(0)?)
+    let names = views.shared.Work.page_names(on, mut work, 0, page_places(rows))?
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let table = views.shared.log_table(on, options, [], page)
+    let columns = RecordColumns { date: table.dates("date", "Date"), entry: table.names("entry", "Entry"), country: table.flags("country", "Country"), place: table.words("place", "Place"), status: table.statuses("status", "Status") }
+    table.columns[columns.status.at].can_hide = false
+    table.spec.title = .Some("Division service record")
+    table.push(summary_line(on, columns, work.answer(0)?, own_names, picked.row.to_u64()))
+    for at in 0..rows.len() {
+        let row = rows[at].first.to_u64()
+        let born = rows[at].born
+        let line = widget.table.Line.new("$born-${rows[at].id}")
+        line.at_hour(columns.date, hour_at(answer, ENTRY_DATE, row) ?? born)
+        let place = views.shared.text_at(names, ENTRY_PLACE, at, NOT_AT_THIS_HOUR)
+        line.put(columns.entry, widget.table.Who { name: views.shared.text_at(names, ENTRY_TITLE, at, NOT_AT_THIS_HOUR), art: names.arts[0][at].clone(), note: if place.measured() is .Some(text) { .Some(text.to_owned()) } else { .None } })
+        let is_removed = if names.texts[ENTRY_KIND][at] is .Some(kind) { text_in(kind) == .Some(REMOVED.clone()) } else { false }
+        line.put(columns.country, widget.table.Listed { items: entry_flags(country_or_why(on, answer, row, ENTRY_OWNER, born), country_or_why(on, answer, row, ENTRY_OTHER, born), is_removed) })
+        line.put(columns.place, widget.table.Words { text: place })
+        line.put(columns.status, entry_status(views.shared.text_at(names, ENTRY_STATUS, at, NOT_AT_THIS_HOUR)))
+        table.push(move line)
+    }
+    views.shared.log_counted(page, "Service Record Entry", "Service Record Entries", mut table)
+    views.shared.log_built(on, options, move table, page, NO_ENTRIES, NO_ENTRIES, false)?
+}
+/// The division's country and the other one of an entry; whoever destroyed the division stands first.
+fn entry_flags(owner: Option<widget.table.Who>, other: Option<widget.table.Who>, is_removed: bool) -> Vec<widget.table.Who> {
+    let flags: Vec<widget.table.Who> = []
+    if is_removed && other is .Some(killer) {
+        flags.push(killer.clone())
+        if owner is .Some(own) { flags.push(own.clone()) }
+        return flags
+    }
+    let called: Option<str> = .None
+    if owner is .Some(own) { called = text_in(own.name); flags.push(own.clone()) }
+    if other is .Some(more) { if text_in(more.name) != called { flags.push(more.clone()) } }
+    flags
+}
+fn entry_status(word: value.Value<value.Text>) -> widget.table.Status {
+    let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match text_in(word) ?? "" {
+        "Awarded" | "Cited" => (.Fill, .Positive)
+        "Took Part" => (.Outline, .Plain)
+        "Destroyed" | "Overrun" | "Lost" => (.Cross, .Negative)
+        _ => (.Outline, .Grey)
+    }
+    widget.table.Status { word: word.clone(), mark, tone }
+}
+
+priv const OWNER_UNNAMED: str = "The recording names no country by this division's owner tag at this hour"
+/// The division itself. `row`: its place in the answer; it is the only one of `names`.
+priv fn summary_line(on: views.shared.Ground, columns: RecordColumns, answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> widget.table.Line {
+    let line = widget.table.Line.new(SUMMARY)
+    line.info.is_total = true
+    let (medals, killed, casualties) = (views.shared.figure_at(answer, MEDALS, row, NOT_AT_THIS_HOUR), views.shared.figure_at(answer, ENEMY_KILLED, row, NOT_AT_THIS_HOUR), views.shared.figure_at(answer, CASUALTIES_TAKEN, row, NOT_AT_THIS_HOUR))
+    line.put(columns.date, widget.table.Moment { hour: value.not_applicable((try value.Reason.label("Division summary")).ok() ?? value.Reason.of("")) })
+    line.put(columns.entry, widget.table.Who { name: views.shared.text_at(names, DIVISION_NAME, 0, NOT_AT_THIS_HOUR), sub: .Some(summary_words(medals, killed, casualties)), art: names.arts[0][0].clone() })
+    line.put(columns.country, widget.table.Listed { items: [owner_flag(on, names, DIVISION_COUNTRY, 0, OWNER_UNNAMED)] })
+    line.put(columns.place, widget.table.Words { text: value.not_applicable(value.Reason.of("The division summary has no place")) })
+    let removed = views.shared.text_at(names, DIVISION_REMOVED, 0, NOT_AT_THIS_HOUR)
+    let serves = whole_at(answer, SERVING, row) == .Some(1)
+    line.put(columns.status, if serves { widget.table.Status { word: own_words("Active"), mark: .Half, tone: .Positive } } else { entry_status(removed) })
+    line.info.tips = [
+        widget.table.TipLine.words("Template", views.shared.text_at(names, DIVISION_TEMPLATE, 0, NOT_AT_THIS_HOUR))
+        widget.table.TipLine.words("Experience level", views.shared.text_at(names, DIVISION_LEVEL, 0, NOT_AT_THIS_HOUR))
+        widget.table.TipLine.amount("Experience", views.shared.figure_at(answer, EXPERIENCE, row, NOT_AT_THIS_HOUR), .Amount)
+    ]
+    if medals.figure() is .Some(count) { if !count.is_zero() { line.info.tips.push(widget.table.TipLine.words("Honours", views.shared.text_at(names, DIVISION_AWARDS, 0, NOT_AT_THIS_HOUR))) } }
+    if serves { return line }
+    line.info.tips.push(widget.table.TipLine.words("Removal", removed))
+    if whole_at(answer, LAST_SEEN, row) is .Some(hour) { if game.number.fit_i32(hour) is .Some(day) { line.info.tips.push(widget.table.TipLine.words("Last Seen", own_words(value.date.format_day(day)))) } }
+    line
+}
+/// The flag of a row whose country the names have as a tag in `column` and as their second picture. `place`: of the row among the names.
+fn owner_flag(on: views.shared.Ground, names: facts.kit.Names, column: u64, place: u64, unnamed: str) -> widget.table.Who {
+    let name = no_words(unnamed)
+    if tag_at(names, column, place) is .Some(tag) { if on.world.tag_name(tag) is .Some(own) { name = own_words(own) } }
+    widget.table.Who { name, art: names.arts[1][place].clone() }
+}
+/// The tag of a row's country without its slot, if it is known.
+fn tag_at(names: facts.kit.Names, column: u64, place: u64) -> Option<str> {
+    let .Some(own) = names.texts[column][place] else { return .None }
+    if text_in(own) is .Some(tag) { .Some(views.shared.tag_part(tag).to_owned()) } else { .None }
+}
+/// "3 medals · 1,204 kills · 880 casualties", with the reasons of those that are not known.
+fn summary_words(medals: value.Value<value.number.Fixed>, killed: value.Value<value.number.Fixed>, casualties: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let (parts, missing): (Vec<str>, Vec<str>) = ([], [])
+    count_words(medals, ("medal", "medals", "Medals"), mut parts, mut missing)
+    count_words(killed, ("kill", "kills", "Kills"), mut parts, mut missing)
+    count_words(casualties, ("casualty", "casualties", "Casualties"), mut parts, mut missing)
+    let why = std.text.join(missing, "; ")
+    if parts.is_empty() { return no_words(why) }
+    let .Some(text) = own_text(std.text.join(parts, " · ")) else { return no_words("Summary figures could not be formatted") }
+    if missing.is_empty() { .Known(text) } else { .Part { value: text, reason: value.Reason.of(why), bound: .Partial } }
+}
+/// `words`: one of them, many, and their heading.
+priv fn count_words(figure: value.Value<value.number.Fixed>, words: (str, str, str), mut parts: Vec<str>, mut missing: Vec<str>) {
+    let count: Option<i64> = if figure.figure() is .Some(x) { whole_of(x) } else { .None }
+    if count is .Some(n) { parts.push("${value.format.grouped_signed(n)} ${if n == 1 { words.0 } else { words.1 }}"); return }
+    let why: str = if figure.reason() is .Some(own) { own.text().to_owned() } else { "not recorded" }
+    missing.push("${words.2}: $why")
+}

@@ -43,6 +43,16 @@ fn record.file.Recording.reads_again(recording: record.file.Recording, run: reco
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
+/// Whether the counters of `run` at an hour go on from those that `before` has there, whatever became of `before` afterwards. False when
+/// nobody can say.
+pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, before: record.file.Run, run: record.file.Run, hour: i32) -> bool needs { record.file.Reading } {
+    let unpacker = recording.container.unpacker()
+    defer unpacker.close()
+    let then = Counters.of_run(recording.container, before, hour, mut unpacker)
+    let now = Counters.of_run(recording.container, run, hour, mut unpacker)
+    then is .Some(from) && now is .Some(to) && follows(from, to)
+}
+
 /// What the counters of two runs say about one going on from the other.
 @derive(Copy, Eq)
 enum Verdict {

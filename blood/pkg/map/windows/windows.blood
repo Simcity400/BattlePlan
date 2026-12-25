@@ -3,6 +3,7 @@
 namespace map.windows
 
 pub enum AnyWindow {
+    Division(Box<map.windows.division.DivisionWindow>)
     Equipment(Box<map.windows.equipment.EquipmentWindow>)
     Event(Box<map.windows.event.EventWindow>)
     Organisation(Box<map.windows.organisation.OrganisationWindow>)
@@ -10,10 +11,16 @@ pub enum AnyWindow {
 }
 /// What all of them have: the form with the finished window. How one is filled in differs, so for that match the case and call its `show`.
 pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } {
+    if division_of(window) is .Some(own) { return form_of_division(own) }
     if event_of(window) is .Some(own) { return form_of_event(own) }
     if organisation_of(window) is .Some(own) { return form_of_organisation(own) }
     let .Some(own) = refusal_of(window) else { assert false }
     form_of_refusal(own)
+}
+priv fn division_of(window: AnyWindow) -> Option<view Box<map.windows.division.DivisionWindow>> from { window } { match window { .Division(own) => .Some(own), _ => .None } }
+priv fn form_of_division(own: Box<map.windows.division.DivisionWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.division.DivisionWindow = own.view()
+    window.form
 }
 priv fn event_of(window: AnyWindow) -> Option<view Box<map.windows.event.EventWindow>> from { window } { match window { .Event(own) => .Some(own), _ => .None } }
 priv fn form_of_event(own: Box<map.windows.event.EventWindow>) -> view map.windows.host.Form from { own } {
