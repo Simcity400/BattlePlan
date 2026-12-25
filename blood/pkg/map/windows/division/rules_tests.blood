@@ -196,7 +196,7 @@ test "whether a unit can be equipped is told by designs, stock and shipments, an
     assert supply.fielding([5]) is .Unknown(_)
 }
 
-test "a headquarters takes longer with more men, and halves are rounded away from zero" {
+test "a headquarters takes as long as its men ask, and never less than the least" {
     let rules = DeployRules { cooldown: 30, least: 4, reference: 1_000_000_000, exponent: 100_000 }
     assert rules.days(10_000) == 30 && rules.days(0) == 30 && rules.days(100) == 4 && (DeployRules { cooldown: 0, ..rules }).days(10_000) == 0 && (DeployRules { reference: 0, ..rules }).days(10_000) == 30
 }
