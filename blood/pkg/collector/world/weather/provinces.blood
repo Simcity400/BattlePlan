@@ -76,20 +76,29 @@ fn Provinces.read(mut provinces: Provinces, reader: engine.world.WeatherManagerR
     provinces.read_clocks(reader, list.count, reach.gates)?
     provinces.read_modifiers(list, fresh)
     provinces.read_statics(list, keeps_statics)
-    let shown = try display_of(reader)
-    match move shown {
-        .Ok(display) => {
-            provinces.display = .Some(move display)
-            provinces.display_failure = .None
-        }
-        .Err(refused) => {
-            provinces.display = .None
-            provinces.display_failure = .Some(refused.why.clone())
-        }
-    }
+    provinces.read_display(reader)
     provinces.fresh = move fresh
     is_proved
 }
+/// The edge of the display's grid. A read that met the game at work on it begins once more.
+fn Provinces.read_display(mut provinces: Provinces, reader: engine.world.WeatherManagerReader) needs { engine.memory.Game } {
+    for _ in 0..2 {
+        let shown = try display_of(reader)
+        match move shown {
+            .Ok(display) => {
+                provinces.display = .Some(move display)
+                provinces.display_failure = .None
+            }
+            .Err(refused) => {
+                provinces.display = .None
+                provinces.display_failure = .Some(refused.why.clone())
+            }
+        }
+        if !provinces.awaits_display() { return }
+    }
+}
+/// Whether the grid couldn't be read only because the game is at work on it.
+fn Provinces.awaits_display(provinces: Provinces) -> bool { if provinces.display_failure is .Some(why) { engine.world.WeatherManager.is_display_being_redrawn(why) } else { false } }
 priv fn Provinces.make_room(mut provinces: Provinces, fresh: [engine.world.WeatherManagerProvinceWeatherRow]) {
     provinces.rows = fresh.to_vec()
     provinces.modifiers = Spans.of(fresh.len())
