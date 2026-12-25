@@ -217,7 +217,7 @@ test "an hour that does not follow, or has no clock of its own, is refused" {
         let _ = answer_to(mut run, mut frames, FIRST_HOUR, .NotRecorded)?
         let wrong = an_hour(FIRST_HOUR + 1)?
         if wrong.tables[0] is .Whole(.Clock(clock)) {
-            let other = clock[0].clone()
+            let other = clock[0]
             other.hour = FIRST_HOUR
             wrong.tables[0] = .Whole(.Clock([other]))
         }
@@ -307,6 +307,7 @@ priv fn a_spool() -> record.frame.FrameWriter {
 }
 
 /// What became of the second hour.
+@derive(Copy)
 priv enum Lost { Run, Frames, RunHour, FrameHour }
 
 /// Four hours of provinces. After the second one something was lost, and the third says what changed since the second if the run holds
