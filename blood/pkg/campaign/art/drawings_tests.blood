@@ -54,7 +54,7 @@ test "a sprite that plays its frames is on its way to the next, and one of anoth
     assert sprite_constants(plain, .None, [8, 8], [0.25, 0.5], 7).view_of()[20..24].to_vec() == [0.75f32, 0.5, 0.0, 1.0]
     let turned = sprite_corners(plain, playing, [32, 8], [0.25, 1.0])
     assert turned[0][3] == 1.0f32 && turned[2][3] == 0.75f32 && sprite_corners(plain, .None, [32, 8], [0.25, 1.0])[2][3] == 0.25f32
-    assert counted_effect(.Plain(Box.new(plain))) is .None && counted_effect(.Plain(Box.new(content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [moving(1)], ..plain }))) is .Some(_)
+    assert counted_effect(.Plain(Box.new(plain.clone()))) is .None && counted_effect(.Plain(Box.new(content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [moving(1)], ..plain }))) is .Some(_)
 }
 test "pictures that move over a sprite are given as they stand in their first moment" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
@@ -85,7 +85,7 @@ test "a flag lies in the middle of its shield, and the picture is as large as bo
     let flag = Image { name: "gfx/flags/GER.tga", pixels: painted(["##", "##"]) }
     let own = shield.drawing(flag)
     assert own.what == "shield GFX_shield" && own.file == "GFX_shield gfx/flags/GER.tga" && own.size == [8, 6] && own.layered && own.draws.len() == 2 && own.pictures.len() == 3
-    let (first, second): (view shade.ArtDraw, view shade.ArtDraw) = (own.draws[0], own.draws[1])
+    let (first, second) = (own.draws[0].clone(), own.draws[1].clone())
     assert first.effect == shield.effect && first.textures == [(0u32, Option<u64>.Some(0)), (1u32, Option<u64>.Some(1))] && !first.pixel_constants && second.textures == [(0u32, Option<u64>.Some(2)), (1u32, Option<u64>.Some(1))] && second.pixel_constants
     assert first.corners[0] == [2.0f32, 0.0, 1.0, 0.0, 1.0] && first.corners[3] == [6.0f32, 4.0, 1.0, 1.0, 0.0] && second.corners[0] == [0.0f32, -1.0, 1.0, 0.0, 1.0] && second.corners[3] == [8.0f32, 5.0, 1.0, 1.0, 0.0]
     // The whole flag is its rectangle, and the frame's colour changes nothing.
