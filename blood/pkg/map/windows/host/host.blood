@@ -7,13 +7,14 @@
 ///
 /// From a window's code to the screen:
 ///
-///     let given = host.given(texts, .None, view_.scale)       // views, Copy
+///     let art = host.window_art(.None, view_.scale)            // Copy; it has to live as long as `given`
+///     let given = host.given(texts, art)                       // views, Copy
 ///     form.begin(given, "default_info_popup_window", view_)    // for a new hour, and whenever it may show something else
 ///     form.text(given, "title", "Event")
 ///     form.lay(given)                                          // behind it the rows, which need to know where
 ///     match form.finish(given)? {
 ///         .Same => ()                                          // what is on the card is right
-///         .New => panel.show(form, given.pictures.art)?
+///         .New => panel.show(form)
 ///         .Waits => ask(form.take_wanted())                    // the old picture stays; `host.read` beside the pictures, `host.arrive` between two, then once more
 ///     }
 ///
@@ -35,13 +36,23 @@ pub enum Unshown {
     /// Something went wrong that should not.
     Failed(str)
 }
-pub fn Unshown.why(own: Unshown) -> str { sys.missing() }
+pub fn Unshown.why(own: Unshown) -> str { match own { .Refused(why) | .Failed(why) => why.clone() } }
 /// The refusal of a window that the interface files don't declare.
-pub fn no_window(name: str) -> Unshown { sys.missing() }
+pub fn no_window(name: str) -> Unshown { .Refused("Game window '$name' is not declared in the loaded interface files (unsupported mod or missing game files).") }
 /// What a row names behind its prefix, `17` of `mio:17`. `what` is for the refusal: That row names no `what`.
-pub fn subject_of(subject: str, prefix: str, what: str) -> str fails { Unshown } { sys.missing() }
+pub fn subject_of(subject: str, prefix: str, what: str) -> str fails { Unshown } {
+    if !std.text.starts_with(subject, prefix) || subject.len() == prefix.len() { fail Unshown.Refused("That row names no $what.") }
+    subject[prefix.len()..].clone()
+}
 /// How the game spells a token at the hour, out of `LexicalTokens` of the frame. None for 0 and for one that no row spells. A search.
-pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> { sys.missing() }
+pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> {
+    if token == 0 { return .None }
+    let held = frame.table(.LexicalTokens)?
+    if !held.stand.has_rows() { return .None }
+    let literal = held.bytes(held.column_number("literal")?, held.place(record.file.Key { high: 0, low: token.to_u64() })?)?
+    let read = try std.text.from_utf8_slice(content.parser.c_string(literal))
+    if read is .Ok(word) && !word.is_empty() { .Some(word.clone()) } else { .None }
+}
 
 /// What the windows of one campaign are made of: the interface files at the size `VIEWPORT`, their pictures, letters and shaders on the card,
 /// and the game's tooltip. One for all windows of a campaign that stand by themselves. The map has its own, with other files (`Basis.interface`).
@@ -70,33 +81,95 @@ pub struct HostGiven {
     pub map_size: [u32; 2]
     pub shaders: view shade.Store
 }
+/// Pictures, letters and shaders come from where the interface itself came from.
+priv fn HostGiven.art(given: HostGiven, interface: map.gui.files.Interface) -> map.gui.sprites.ArtGiven from { given, interface } {
+    map.gui.sprites.ArtGiven { layers: interface.stack(given.layers), registry: interface.registry, recorded: if interface.recorded is .Some(own) { .Some(own) } else { .None }, decode: given.decode, language: given.language, map_size: given.map_size, shaders: given.shaders }
+}
 
 /// Reads the interface files and what every window needs. The uploads have to be sent before the first window is drawn.
 /// Never in a frame: M11 measured 0.8 to 1.1 s of all threads for the files alone, until blood/content keeps them.
-pub fn Host.open(given: HostGiven, card: wgpu.Card, mut uploads: map.base.Uploads) -> Host needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn Host.open(given: HostGiven, card: wgpu.Card, mut uploads: map.base.Uploads) -> Host needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let interface = map.gui.files.Interface.read_at(given.layers, VIEWPORT)?
+    let from = given.art(interface)
+    let art = map.gui.sprites.Art.begin(from)
+    errdefer art.release()
+    art.light(card, mut uploads)?
+    let assets = map.gui.files.Assets.new()
+    let _ = assets.add_window(interface, given.texts, if interface.number(map.gui.files.TOOLTIP) is .Some(_) { map.gui.files.TOOLTIP } else { map.gui.files.TOOLTIP_FALLBACK })
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    let read = art.read(from, map.gui.sprites.Wanted { sprites, fonts, textures }, true)?
+    read.light(card, mut uploads)?
+    art.take(move read)
+    let rules: Result<map.gui.sprites.TooltipDefines, str> = match (try map.gui.sprites.TooltipDefines.read(given.defines)) {
+        .Ok(own) => .Ok(own)
+        .Err(failure) => .Err("The mod stack's tooltip defines fail to load (${failure.why}): a tooltip opens at once and keeps no screen margin.")
+    }
+    let host = Host { interface, art, rules, tip: .Err(""), stills: [], warnings: [] }
+    host.tip = host.tooltip(given.texts)
+    host.tell()
+    host
+}
+/// The game's tooltip made ready, or why there is none.
+priv fn Host.tooltip(host: Host, texts: content.texts.localisation.Localisation) -> Result<map.gui.files.Window, str> {
+    let art = host.window_art(.None, 1.0)
+    let made = try map.gui.files.Window.tooltip(host.given(texts, art))
+    match move made {
+        .Ok(window) => if window.element(window.root()).text_sprite() is .Some(_) { .Ok(window) } else { .Err("${window.element(window.root()).path} is not a textBoxType") }
+        .Err(_) => .Err("the interface declares neither the ToolTip nor the defaultTextBox text box")
+    }
+}
+/// Gathers what a person should hear about the files.
+priv fn Host.tell(mut host: Host) {
+    host.warnings.clear()
+    for line in host.interface.warnings { host.warnings.push(line.clone()) }
+    if host.art.uncovered_note("Game windows") is .Some(line) { host.warnings.push(line) }
+    if host.rules is .Err(why) { host.warnings.push(why.clone()) }
+    for line in host.art.warnings { host.warnings.push(line.clone()) }
+}
 pub fn Host.close(move host: Host) needs { wgpu.Gpu } {
-    let Host { .. } = move host
-    sys.missing()
+    let Host { art, .. } = move host
+    art.release()
 }
 /// Bytes on the card. Rust keeps up to 128 MiB of windows that nobody looks at; whoever owns the host closes it with the last window when it is
 /// above that, and opens it again with the next one.
-pub fn Host.bytes(host: Host) -> u64 { sys.missing() }
+pub fn Host.bytes(host: Host) -> u64 { host.art.bytes() }
 
-/// What windows are laid out and drawn with. `flags` are those that a window names itself (`Host.name_flags`), `scale` how many pixels of the
-/// screen one of the interface has. Costs nothing.
-pub fn Host.given(host: Host, texts: content.texts.localisation.Localisation, flags: Option<view NamedFlags>, scale: f32) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { host, texts, flags } { sys.missing() }
+/// The pictures that windows are laid out and drawn with. `flags` are those that a window names itself (`Host.name_flags`), `scale` how many
+/// pixels of the screen one of the interface has. Costs nothing.
+pub fn Host.window_art(host: Host, flags: Option<view NamedFlags>, scale: f32) -> map.gui.sprites.WindowArt from { host, flags } {
+    let own = even_scale(scale)
+    map.gui.sprites.WindowArt {
+        art: host.art, flags: if flags is .Some(named) { .Some(map.gui.sprites.WindowFlags { small: named.flags, large: named.flags, countries: named.countries }) } else { .None }
+        physical_viewport: .Some([(VIEWPORT[0].to_f32() * own).round().to_i32(), (VIEWPORT[1].to_f32() * own).round().to_i32()])
+    }
+}
+/// What windows are laid out and drawn with, `art` being what `window_art` gave.
+///
+///     let art = host.window_art(.None, view_.scale)
+///     let given = host.given(texts, art)
+pub fn Host.given(host: Host, texts: content.texts.localisation.Localisation, art: view map.gui.sprites.WindowArt) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { host, texts, art } { map.gui.files.Given { interface: host.interface, texts, pictures: art } }
 
 /// Pictures, letters and shaders that windows asked for, for `Host.arrive`.
 pub linear struct HostArrival { read: map.gui.sprites.Delivery, uploads: map.base.Uploads }
 /// Reads what forms are waiting for. On any thread, one at a time; it borrows the host only to read, so pictures go on meanwhile. Milliseconds.
-pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> HostArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> HostArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let uploads = map.base.Uploads.new(card)
+    errdefer uploads.discard()
+    host.art.want_again(mut wanted)
+    let read = host.art.read(given.art(host.interface), wanted, false)?
+    read.light(card, mut uploads)?
+    HostArrival { read, uploads }
+}
 /// Puts it among what is shown, between two pictures. Every form that waits is filled once more afterwards.
 pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
-    arrival.discard()
-    sys.missing()
+    let HostArrival { read, uploads } = move arrival
+    host.art.take(move read)
+    host.tell()
+    uploads.send(mut card)?
 }
 pub fn HostArrival.discard(move arrival: HostArrival) needs { wgpu.Gpu } {
-    let HostArrival { uploads, .. } = move arrival
+    let HostArrival { read, uploads } = move arrival
+    read.pictures.release()
     uploads.discard()
 }
 
@@ -109,15 +182,66 @@ pub struct Still { pub picture: map.gui.files.PictureId, pub size: [u32; 2] }
 ///     form.picture(form.rect("header_container/leader_attacker"), portrait)
 ///
 /// Not in every frame: each call goes through all texels to compare them.
-pub fn Host.hold(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> Still needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn Host.hold(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> Still needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let digest = digest_of(picture)
+    if std.slice.find_index(host.stills, { own => own.digest == digest }) is .Some(at) { return host.stills[at].still }
+    let still = Still { picture: host.art.add_picture(card, mut uploads, picture)?, size: [picture.width, picture.height] }
+    host.stills.push(HeldStill { digest, still })
+    still
+}
+/// Equal for pictures that are equal in shape and in every texel.
+fn digest_of(picture: content.image.Texture) -> [u8; 32] {
+    let head = std.bytes.Bytes.new()
+    head.push_str(picture.format.name())
+    for value in [picture.width, picture.height, picture.faces] { head.push_u32_le(value) }
+    for face in picture.mips { for level in face {
+        for value in [level.width, level.height] { head.push_u32_le(value) }
+        let own = std.crypto.sha256(level.data)
+        head.push_bytes(own[..])
+    } }
+    std.crypto.sha256(head.view_of())
+}
 /// Lets all of them go but these.
-pub fn Host.keep_only(mut host: Host, shown: [Still]) needs { wgpu.Gpu } { sys.missing() }
+pub fn Host.keep_only(mut host: Host, shown: [Still]) needs { wgpu.Gpu } {
+    for own in host.stills { if !std.slice.any(shown, { still => still == own.still }) { host.art.drop_picture(own.still.picture) } }
+    host.stills.retain { own => std.slice.any(shown, { still => still == own.still }) }
+}
 
 /// Flags that texts name by a key and that the window brings along itself, because no hour of a recording has their countries.
 pub struct NamedFlags { flags: map.gui.sprites.Flags, countries: map.gui.sprites.CountryFlags }
 /// Each with the key that texts name it by, 10 by 7 pixels large. Once for a set of countries, between two pictures.
 ///
 ///     let flags = host.name_flags(card, mut uploads, [("GER", small_flag)])?
-///     let given = host.given(texts, .Some(flags), scale)      // now a text and a tooltip may name GER's flag
-pub fn Host.name_flags(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, named: [(str, content.image.Rgba)]) -> NamedFlags needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
-pub fn NamedFlags.release(flags: NamedFlags, mut host: Host) needs { wgpu.Gpu } { sys.missing() }
+///     let art = host.window_art(.Some(flags), scale)      // now a text and a tooltip may name GER's flag
+pub fn Host.name_flags(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, named: [(str, content.image.Rgba)]) -> NamedFlags needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let made = flags_of(named, map.base.page_limit(card))?
+    made.flags.light(card, mut uploads, mut host.art)?
+    made
+}
+priv const TEXT_FLAG: [u32; 2] = [10, 7]
+/// M12's flags are found among the game's files and read from them. Here they are named as if they were such files, and handed over as if they had
+/// been read. They count in the order of their names, as `Flags.find` puts them.
+fn flags_of(named: [(str, content.image.Rgba)], limit: u32) -> NamedFlags fails { content.Failure } {
+    let set: content.gui.flags.FlagSet = .Small
+    let cell: [u32; 2] = if named.len() > 0 { [named[0].1.width, named[0].1.height] } else { TEXT_FLAG }
+    let pictures: std.BTreeMap<str, content.image.Rgba> = std.BTreeMap.new()
+    for (key, picture) in named {
+        let plain = game.text.upper(key)
+        if plain.is_empty() || plain.contains("/") { fail content.Failure.invalid("a flag's name '$key' is none") }
+        if picture.width != cell[0] || picture.height != cell[1] || picture.pixels.len() != cell[0].to_u64() * cell[1].to_u64() * 4 { fail content.Failure.invalid("the flag of $key is ${picture.width} x ${picture.height}, not ${cell[0]} x ${cell[1]}") }
+        pictures.insert(plain, picture.clone())
+    }
+    let paths = map.gui.sprites.FlagPaths { all: [] }
+    let delivery = map.gui.sprites.FlagDelivery { places: [], read: [], warnings: [] }
+    let countries: Vec<Option<map.gui.sprites.CountryFlag>> = []
+    pictures.for_each { key, picture =>
+        paths.all.push((std.bytes.of_str("${set.directory()}$key.tga"), false))
+        delivery.places.push(delivery.places.len().to_u32())
+        delivery.read.push(.Some(picture.clone()))
+        countries.push(.Some(map.gui.sprites.CountryFlag { tag: key.clone(), keys: [key.clone()], refusal: .None }))
+    }
+    let flags = map.gui.sprites.Flags.find(paths, set, cell, limit)?
+    flags.take(move delivery)
+    NamedFlags { flags, countries: map.gui.sprites.CountryFlags { slots: countries } }
+}
+pub fn NamedFlags.release(flags: NamedFlags, mut host: Host) needs { wgpu.Gpu } { for page in flags.flags.on_card { host.art.drop_picture(page) } }
