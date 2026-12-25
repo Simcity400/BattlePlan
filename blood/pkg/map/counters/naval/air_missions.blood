@@ -29,13 +29,15 @@ pub struct AirMissions {
     pub supply_unrecorded: bool
     /// Why something is left out, with its count, for the report.
     pub gaps: Vec<(str, u64)>
+    /// By region and mission why nobody can tell whether an alert is shown, for its card.
+    doubts: Vec<(u32, u32, str)>
     priv rows: Vec<u32>
     /// The wings of ours that have a mission: the region, the place in the game's register, the number and the missions as bits.
     priv flying: Vec<(u32, u32, u64, u32)>
     /// The numbers that stand for our country, rising.
     priv numbers: Vec<u64>
 }
-pub fn AirMissions.nothing() -> AirMissions { AirMissions { areas: [], withheld: .None, all_supply: false, supply_unrecorded: false, gaps: [], rows: [], flying: [], numbers: [] } }
+pub fn AirMissions.nothing() -> AirMissions { AirMissions { areas: [], withheld: .None, all_supply: false, supply_unrecorded: false, gaps: [], doubts: [], rows: [], flying: [], numbers: [] } }
 
 priv const MISSION_ORDINAL: map.hour.NumberColumn = map.hour.number(.AirRegionalMissions, "ordinal")
 priv const FLYING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
@@ -85,6 +87,7 @@ pub fn AirMissions.build(mut out: AirMissions, given: map.layers.run.LayerGiven)
     out.all_supply = false
     out.supply_unrecorded = false
     out.gaps.clear()
+    out.doubts.clear()
     out.flying.clear()
     if !given.mode().is(.StrategicAir) { return }
     let (hour, ours, still) = (given.hour, given.vision()?.seen.ours, given.world.counters()?)
@@ -103,6 +106,22 @@ pub fn AirMissions.build(mut out: AirMissions, given: map.layers.run.LayerGiven)
 pub fn AirMissions.find(made: AirMissions, area: u32) -> Option<AreaAir> {
     let at = std.slice.partition_point(made.areas, { own => own.area < area })
     if at < made.areas.len() && made.areas[at].area == area { .Some(made.areas[at]) } else { .None }
+}
+
+/// Our wings with a mission over a region, by their numbers in the order of the game's register.
+fn AirMissions.wings_with(made: AirMissions, area: u32, mission: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = std.slice.partition_point(made.flying, { own => own.0 < area })
+    while at < made.flying.len() && made.flying[at].0 == area {
+        if made.flying[at].3 >> mission & 1 == 1 { out.push(made.flying[at].2) }
+        at += 1
+    }
+    out
+}
+/// Why nobody can tell whether a mission shows an alert.
+fn AirMissions.doubt_about(made: AirMissions, area: u32, mission: u32) -> Option<str> {
+    for own in made.doubts { if own.0 == area && own.1 == mission { return .Some(own.2.clone()) } }
+    .None
 }
 
 /// The place of a region, which is entered when nobody has asked for it yet.
@@ -250,6 +269,7 @@ priv fn AirMissions.find_alerts(mut out: AirMissions, hour: map.hour.Hour, ours:
             if reason is .Some(why) {
                 out.areas[at].uncertain = out.areas[at].uncertain | 1u32 << kind.to_u32()
                 count_line(mut out.gaps, "${record.derive.air.MISSION_ENTRY_TEMPLATE} fragment withheld: $why", 1)
+                out.doubts.push((area, kind.to_u32(), why.clone()))
             }
         }
         from_ = to
