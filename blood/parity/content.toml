@@ -3,6 +3,7 @@ folders = ["pkg/content/kept", "pkg/content/layers", "pkg/content/gui", "pkg/con
 compare = "the comparisons of C1, C3, M1 and M11 (their own toml), ours twice in each: the second time from what the first has kept (M1_CACHE, M11_KEPT)"
 again = "parity_content again GAME USER CACHE OUT: every kept piece decoded and written once more, the same bytes"
 cost = "parity_content whole|apart|mount GAME USER CACHE OUT beside the Rust program of M1 (`opening GAME USER CACHE OUT`), in turn"
+wrong = "python blood/apps/parity/content/wrong.py TREE"
 note = "What the game's own files give is kept in the app's cache folder between starts, nothing of a recording. `Layers.kept` and `Layers.kept_on` say how."
 
 # Every reuse between two starts that the Rust app has, and ours.

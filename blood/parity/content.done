@@ -1,0 +1,35 @@
+What the game's content costs at an opening: pkg/content/kept, pkg/content/layers, and the readers that use them in pkg/map/world, pkg/map/gui/files
+and pkg/content/gui.
+
+commit     the merge of blood/map-joined 5e8a9fb32a (7439527669) and what stands behind it: this file, content.toml and wrong.py.
+           Compared before that merge, which changed none of what C1 and C3 are made of: C1 and C3. M1 and M11 before it, and a sample again on it.
+reference  C1: the app's own crates out of blood-reference, the hash book out of a build of main from #2137 on. C3, M1, M11: the programs of these units.
+compiler   C1, C3 and the timed programs: the pinned one, --final. The sample on the merged state: our patched one, FRESH=1.
+reader     none yet
+
+COMPARED, ours twice where it says so: made anew, then from what the first run had kept
+C1, on Windows (its links and its listings of folders)
+    changes   0 of 8449 lines differ, besides 57 on purpose. One of these is new and not judged yet: `replaced-carried-in-place` (C1.toml)
+    sizes 3087, helpers 88398, packs 1703, visual 40888, extra 235832, mounts 18158, recorded 55607 lines: 0 differ
+    hashes    0 of 42546 lines and rows differ
+    places    not run: it cuts the app's functions out of crates/, which this worktree does not hold. Nothing that it reads was touched
+C3, on Boat, both sides on the same machine
+    vanilla   windows 17828, shaders 25035, models 3822, provinces 16610, rest 18152 lines, small games 0 to 25 26895: 0 differ, one line on purpose (C3.toml)
+    campaign  windows 17849, sprites 74674, models 3822, texts 108213, rest 18157: 0 differ
+    made      windows 17248, sprites 65958, models 3822: 0 differ
+    not ended in ten minutes and not asked again: vanilla sprites and texts, campaign shaders, made shaders, texts and rest, the other small games
+M1, on Windows, against the Rust answers of its own report (under Wine the system's sines differ, M1.toml), ours twice
+    basis of vanilla, campaign, modded, odd, pow2, broken, typo, visual: 32 pieces each, 0 differ, both times
+    facts of vanilla and odd: 11 pieces each, 0 differ, both times
+    changed:moving: 8 lines, one of them with its new number (28 pieces are kept, there were 5)
+M11, on Boat, 24 steps a window, ours twice
+    vanilla 0/16, modded 3/16, odd12 5/16, oddv12 5/16, odds12 0/16: 133,005 lines, 0 differ, both times; the second time no piece was made
+again      vanilla, campaign, modded, uk: 26 of 26 pieces decoded and written once more are the same bytes. `provinces` and `terrain-marks` are not asked
+
+wrong.py   14 of 14 wrong values are found: a to h, j, k, m, n on Boat, i and l on Windows. i was missed at first, on Boat, where a folder hears of
+           everything; l until its test looked at the state that is noted and not only at what is read
+
+FOUND BY THE COMPARISON AND REPAIRED
+    a file with a second name that is written through it: validate did not notice (C1, two cases). Noted one by one now
+    a file that another program holds open and writes: the mount never settled (C1, six lines). Asked itself now, as in Rust
+    each mount of a new stack opened every kept layer of the cache folder, 1,445 of them in C1's round. Tidied after the first picture now, as in Rust
