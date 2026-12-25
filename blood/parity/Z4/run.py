@@ -61,7 +61,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-escaped trap-read trap-held trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
     blocked quit quit-reading repeat
-    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files between
+    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files between
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy

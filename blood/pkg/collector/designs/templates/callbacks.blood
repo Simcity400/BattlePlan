@@ -198,6 +198,8 @@ pub fn distribute_hq_equipment_after(mut call: collector.core.Call) -> bool need
     if left is .None || (left ?? 0) < call.arguments[3].to_i64() { headquarters_change(call.arguments[0]) }
     true
 }
+/// It belongs to a family of its own: its function is so short that a build may not show where it lies. Then only the headquarters are read whole, and the
+/// templates, orders and occupations are watched all the same.
 pub fn add_hq_manpower_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if call.arguments[1].to_i32() > 0 { headquarters_change(call.arguments[0]) }; true }
 /// It answers how many it took.
 pub fn accept_hq_manpower_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if call.result.to_i32() > 0 { headquarters_change(call.arguments[0]) }; true }

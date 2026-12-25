@@ -26,8 +26,8 @@ Recording read_recording(const std::wstring &replay);
 struct Look { uint64_t inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; int64_t reader_priority; uint64_t reader_sets; uint32_t reader_set[64]; uint64_t telling; };
 enum Place : uint32_t { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, AT_TELL, AT_WAITS };
 enum What : uint32_t { NOTHING, TRAP, WAIT, ALWAYS };
-constexpr int64_t FAMILIES = 9, TURNS = 3;
-enum Hook : uint32_t { SET_STOCK, GRANT, LEVY, TRIBUTE, RENAME, STRIKE, FORECAST, DRILL, REPAIR, BUILD, RAZE, FULL_HOUSE, FULL_HOUSE_ODD, PASSAGE, SURVEY, WORLD_RESET, WORLD_DELETE, WORLD_LOAD, BATCH, HOURLY, HOOKS };
+constexpr int64_t FAMILIES = 10, TURNS = 3;
+enum Hook : uint32_t { SET_STOCK, GRANT, LEVY, TRIBUTE, RENAME, STRIKE, FORECAST, DRILL, REPAIR, BUILD, RAZE, MUSTER, FULL_HOUSE, FULL_HOUSE_ODD, PASSAGE, SURVEY, WORLD_RESET, WORLD_DELETE, WORLD_LOAD, BATCH, HOURLY, HOOKS };
 
 struct Recorder {
     std::wstring dll, replay, session, bin;

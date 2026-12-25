@@ -127,6 +127,10 @@ CONTROLS = {
         ("native/gate.c", "    read_in_time(core_world_unread);\n", "")]),
     "forgets-the-events-world": ("load", "each event says in which world it happened", "an event doesn't say where it belongs", [
         ("native/ledger.c", "    event->world = world;\n", "    event->world = 0;\n")]),
+    "wants-the-beginning": ("kinds", "each of", "a hook whose function is known only by the one call of it stays out", [
+        ("hook/hook.blood", "    if code[0] != 0xe8 || kind == .PushFrame { return .None }\n", "    if code[0] != 0xe8 || kind != .PushFrame { return .None }\n")]),
+    "vouches-without-the-one": ("refused-alone", "the forts are read whole at each", "a table doesn't know that a hook of another family changes it", [
+        ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(musters))", "MARKS(fort_marks, forts)")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
         ("native/shells.c", "if (marked_by[table] == family) core_marks_blind(table);", "if (marked_by[table] == family + 100) core_marks_blind(table);")]),
     "leaves-the-dependent": ("refused-family", "its whole family stays out, and so do the names", "a family stays although one that it stands on is missing", [
