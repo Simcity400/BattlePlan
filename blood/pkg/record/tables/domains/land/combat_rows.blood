@@ -304,7 +304,7 @@ impl record.rows.Value for LandCombatSideDetails {
         let commander_name_token: Vec<u8> = record.rows.take_held(flags, 16, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
         let commander_formation: u64 = record.rows.take_held(flags, 17, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
         let blank_presentation: CombatCommanderPresentation = record.rows.Value.zero()
-        let presentation: CombatCommanderPresentation = if (flags >> 18) & 1 == 0 { blank_presentation } else { record.rows.Value.take(bytes, mut at)? }
+        let presentation: CombatCommanderPresentation = if (flags >> 18) & 1 == 0 { blank_presentation.clone() } else { record.rows.Value.take(bytes, mut at)? }
         if presentation == blank_presentation && (flags >> 18) & 1 != 0 { fail record.Invalid { why: LAND_COMBAT_SIDE_DETAILS_EMPTY } }
         let traits: Vec<LandCombatCommanderTrait> = record.rows.take_held(flags, 19, bytes, mut at, LAND_COMBAT_SIDE_DETAILS_EMPTY)?
         LandCombatSideDetails { committed, reserves, tactic_id, tactic_kind, tactic_counter_id, tactic_token, air_counts, anti_air_attack: record.rows.Value.zero(), air_kills, damage: [damage_0, damage_1], ground_damage: record.rows.Value.zero(), prevented_damage: record.rows.Value.zero(), organisation_loss_sum, organisation_loss_count, commander, commander_skill, commander_category, commander_country, commander_experience: record.rows.Value.zero(), commander_name_token, commander_description_token: record.rows.Value.zero(), commander_formation, presentation, traits, timed_traits: record.rows.Value.zero(), learning_traits: record.rows.Value.zero() }

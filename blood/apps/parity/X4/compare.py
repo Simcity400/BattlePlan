@@ -67,31 +67,20 @@ WRONG_MADE = [
     ("scopes.blood", "if left.is_empty() { return known }", "if left.len() < 9 { return known }", "rules"),
 ]
 
-# Each in a program of its own, because only pictures show them and one would hide another.
 WRONG_DRAWN = [
     ("blocks.blood", "if global.storage != IN_UNIFORM || edit.from.made_by(global.ty)", "if global.storage != 99 || edit.from.made_by(global.ty)", "draw tint"),
     ("passes.blood", "if a.rows != b.rows || a.stream_by_rows", "if a.stream_by_rows", "draw rows"),
     ("pass.blood", "std.slice.find_index(state.samplers, { own => own.binding == binding }) else {", "std.slice.find_index(state.samplers, { own => own.binding > 0 }) else {", "draw plain"),
 ]
 
-# Techniques of made.py that the Rust app refuses and ours draws, each with the word of its reason.
 LOOSER = {
     "Broken": "not_declared", "More": "MissingSpecialType", "Lod": "ImageQueryLod", "Bones": "MemberOverlap", "Cover": "InvalidBuiltInType", "Nested": "invalid access Bitcast",
     "Slot": "InvalidType",
 }
-# What the reviewers' and our own trials found besides: a list of targets, frexp, `bool3 && bool`, a written division of whole numbers by
-# nothing, and numbers that are written as infinite or as none.
-# Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
-# makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
 STRICTER_DRAWN = {"NoInline": "function of its own"}
-# Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
-# value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
-# A texel beside a place (`load-offset` in X4.toml): the Rust app's library forgets the step, so there the first of these is drawn like the
-# second. Ours has to draw it as the Rust app draws the last one.
 BESIDE = ("Beside", "Unmoved", "Stepped")
-# Seven shaders, two of them by the interface's names for them as well.
 UNSTEADY = {
     "gfx_FX_radar.shader", "gfx_FX_radar5_1.shader", "gfx_FX_radar5_2.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader", "gfx_FX_progress.shader",
     "gfx_FX_progress.lua", "gfx__FX__progress.lua", "gfx_FX_progress_minmax.shader", "gfx_FX_progress_minmax.lua",
@@ -360,7 +349,6 @@ def takes_the_step(theirs, ours, lines):
     asked, forgot, wrong = pictures(lines[1], first), 0, 0
     for form, number in asked:
         rust, unmoved, right = [Path(f"{theirs}.px", f"{name}.{form}.{number}.bin").read_bytes() for name in (first, without, stepped)]
-        # Ours writes a picture only where it isn't the one the Rust app drew.
         own = Path(f"{ours}.px", f"{first}.{form}.{number}.bin")
         wrong += len(pixels_apart(own.read_bytes() if own.exists() else rust, right))
         forgot += len(pixels_apart(rust, right))
@@ -429,7 +417,6 @@ def counted_apart(ours, theirs, runs):
     one of the pictures that the Rust app makes in RUNS runs, or is no further from one of them than two of its runs are apart in this or
     another picture of the shader."""
     lines = ours.read_text(encoding="utf-8").splitlines()
-    # How far two runs of the Rust app are apart in any picture of each shader.
     apart = collections.Counter()
     for path in Path(f"{runs[0]}.px").glob("*.bin"):
         drawn = [Path(f"{side}.px", path.name).read_bytes() for side in (theirs, *runs)]
@@ -466,7 +453,6 @@ def rule_is_wrong(work):
             lines.append(line + (f" DIFFERENT {own}, the first at 0, 0" if own else ""))
             right.append(line if own <= excused else lines[-1])
     ours.write_text("\n".join(lines) + "\n", newline="\n")
-    # What it says of made-up pictures isn't for anybody's eyes.
     with contextlib.redirect_stdout(io.StringIO()): judged = counted_apart(ours, theirs, runs)
     return sum(a != b for a, b in zip(judged.read_text().splitlines(), right, strict=True))
 
@@ -547,7 +533,6 @@ def main():
         elif kind == "effects":
             look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
             run = subprocess.run([args.rust, "effects", *look, theirs], **rust, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-            # What the Rust app says of the shaders in its log alone.
             logged = sorted({line for line in run.stderr.splitlines() if re.match(r"map shader .*runs as written|shader .*its edited form", line)})
             theirs.write_text(theirs.read_text(encoding="utf-8") + "".join(f"log {line}\n" for line in logged), encoding="utf-8", newline="\n")
             subprocess.run([args.blood, "effects", *look, ours], check=True, timeout=3600)
@@ -608,7 +593,6 @@ def main():
             files = counts[0]
             once_more = f"compiled 1, from files {files - 1},"
             right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(f" {waiting - files} waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and files <= waiting <= texts
-            # A second start knows every text as it stands and writes nothing; what was cut off is written again.
             right = right and ties[0] > files and sizes[1] == sizes[0] and ties[4] >= ties[0]
             right = right and told_lines[2][1].startswith(once_more) and told_lines[3][1].startswith(once_more) and told_lines[4][1].startswith(f"compiled 0, from files {files},") and counts == [files, files, files + 1, files + 1, files + 1]
             for line in told_lines:

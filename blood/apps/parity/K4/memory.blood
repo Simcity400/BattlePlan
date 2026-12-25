@@ -1,0 +1,95 @@
+/// The memory of a made-up game, which the game's functions write to while it is played.
+namespace parity_k4
+
+/// What the comparison does to it.
+service World {
+    fn put(address: u64, bytes: [u8])
+    /// Nobody can read it from now on.
+    fn forget(address: u64, length: u64)
+    fn reads() -> u64
+}
+layer Changing(move stretches: Vec<engine.memory.Stretch>): engine.memory.Memory, World {
+    let state: Shared<Mutex<Pages>> = Pages.shared(move stretches)
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        let known = Shared.with_mutex(state) { mut pages => pages.read(address, mut bytes[..width]) }
+        if known { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let bytes = Vec.zeroed_u8(to.len())
+        let known = Shared.with_mutex(state) { mut pages => pages.read(address, mut bytes[..]) }
+        if known { sys.bytes.copy(mut to, bytes) }
+        known
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                let bytes = Vec.zeroed_u8(part.length)
+                let address = objects[i].wrapping_add(part.from)
+                let known = objects[i] != 0 && Shared.with_mutex(state) { mut pages => pages.read(address, mut bytes[..]) }
+                if !known { return i }
+                sys.bytes.copy(mut to[at..at + part.length], bytes)
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+    fn put(address: u64, bytes: [u8]) { Shared.with_mutex(state) { mut pages => pages.put(address, bytes) } }
+    fn forget(address: u64, length: u64) { Shared.with_mutex(state) { mut pages => pages.forget(address, length) } }
+    fn reads() -> u64 { Shared.with_mutex(state) { mut pages => pages.reads } }
+}
+
+priv const PAGE: u64 = 4096
+priv struct Pages { places: Map<u64, u64>, bytes: Vec<u8>, known: Vec<u8>, reads: u64 }
+priv fn Pages.shared(move stretches: Vec<engine.memory.Stretch>) -> Shared<Mutex<Pages>> {
+    let pages = Pages { places: Map.new(), bytes: [], known: [], reads: 0 }
+    for stretch in stretches { pages.put(stretch.address, stretch.bytes) }
+    Shared.new_mutex(pages)
+}
+priv fn Pages.place(mut pages: Pages, number: u64) -> u64 {
+    if pages.places.lookup(number) is .Some(at) { return at }
+    let at = pages.bytes.len()
+    let _ = pages.places.insert(number, at)
+    pages.bytes.resize_u8(at + PAGE, 0)
+    pages.known.resize_u8(at + PAGE, 0)
+    at
+}
+priv fn Pages.put(mut pages: Pages, address: u64, bytes: [u8]) {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let here = address + done
+        let place = pages.place(here / PAGE) + here % PAGE
+        let length = std.num.min(bytes.len() - done, PAGE - here % PAGE)
+        for i in 0..length {
+            pages.bytes[place + i] = bytes[done + i]
+            pages.known[place + i] = 1
+        }
+        done += length
+    }
+}
+priv fn Pages.forget(mut pages: Pages, address: u64, length: u64) {
+    for here in address..address + length {
+        let at = pages.place(here / PAGE) + here % PAGE
+        pages.known[at] = 0
+    }
+}
+priv fn Pages.read(mut pages: Pages, address: u64, mut to: [u8]) -> bool {
+    if to.len() == 0 { return true }
+    pages.reads += 1
+    if !engine.memory.is_readable_range(address, to.len()) { return false }
+    let done: u64 = 0
+    while done < to.len() {
+        let here = address + done
+        let .Some(first) = pages.places.lookup(here / PAGE) else { return false }
+        let place = first + here % PAGE
+        let length = std.num.min(to.len() - done, PAGE - here % PAGE)
+        for i in 0..length {
+            if pages.known[place + i] == 0 { return false }
+            to[done + i] = pages.bytes[place + i]
+        }
+        done += length
+    }
+    true
+}

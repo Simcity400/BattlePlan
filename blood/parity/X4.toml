@@ -88,7 +88,7 @@ table = [
     "words for a plain pass: 783, 6498, 8.6 times (7.3 to 8.8); by rows: 1324, 28400, 22 times; many sprites: 1254, 24288, 19 times (18 to 21)",
     "slower than Rust by about 15 cycles a sprite: Compiled.settles, which a frame asks for each sprite: 0.09, 0.08",
     "streams of 6 vertices: 0.5, 1.1, 2.2 times; 600: 7.5, 19.5, 2.6 times; 60000: 2015, 2942, 1.5 times (1.1 to 1.9); without gaps: 1588, 2795, 1.7 times; written in 60000 pieces: 4734, 11176, 2.3 times",
-    "vertices of a line of text, 6: 0.5, 0.7, 1.5 times; 600: 36, 66, 1.9 times; 60000: 4006, 6587, 1.6 times",
+    "vertices of a line of text, on the map's joined tree, where Packing.put goes vertex by vertex and word by word (M12), three runs: 6: 0.4, 0.4, 1.1 times (0.6 to 1.1); 600: 40, 34, SLOWER, 0.8 times (0.6 to 1.6); 60000: 6335, 4961, SLOWER, 0.8 times (0.5 to 1.0). Before, one number of all vertices after the other: 0.5, 38 and 2725 in the same runs",
 ]
 memory = "`parity_x4 grow`: one store holds 93 MB after the second and after the tenth load of the game's 46 files (500 techniques each) whose effects are released"
 under_ten = """

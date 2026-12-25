@@ -1,0 +1,42 @@
+/// usage: w5 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part with another name than PARTS is a view of a
+/// recording, and its file begins with its family and the number of its widgets. One whose name begins with `cost-` is measured.
+namespace parity.w5
+
+priv const PARTS: [str; 6] = ["breakdowns", "lanes", "matrices", "cells", "held-lanes", "held-matrices"]
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    provide { sys.maths.C, sys.maths.C64 } { all_parts() }
+}
+priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.maths.C, sys.maths.C64 } {
+    try {
+        let given = std.os.args()
+        if given.len() == 0 { return 2 }
+        let design = draw.style.Design.built_in()
+        let looks = both_looks(design)
+        let parts: Vec<str> = if given.len() > 1 { given.view_of()[1..].to_vec() } else { PARTS.to_vec() }
+        for part in parts {
+            let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
+            let out: str = ""
+            if part.starts_with("cost-") {
+                provide { value.missing.Met.Nowhere, Ruled } { provide { Pictures } { measure(mut g, mut out, looks, design) } }
+                std.sys.write_text("${given[0]}/$part.ns", out)?
+                continue
+            }
+            let name = part.clone()
+            if !PARTS.to_vec().contains(part) { name = g.word(); let _ = g.number() }
+            let family: Family = match name { "breakdowns" | "Breakdown" => .Breakdowns, "lanes" | "held-lanes" | "HeatLanes" => .Lanes, _ => .Matrices }
+            provide { value.missing.Met.Nowhere, Ruled } {
+                provide { Pictures } {
+                    let number: u64 = 0
+                    while g.at + 1 < g.words.len() {
+                        out.push("widget $number\n")
+                        drive(family, mut g, mut out, looks, design)
+                        number += 1
+                    }
+                }
+            }
+            std.sys.write_text("${given[0]}/$part.blood", out)?
+        }
+        0
+    } catch { std.sys.IoError { .. } => 1, std.Malformed { .. } => 1 }
+}

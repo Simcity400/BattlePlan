@@ -9,6 +9,8 @@ pub enum Coverage {
     Partial
     /// They are the rows that changed, and these keys are gone.
     Changes { removed: Vec<uint.U128> }
+    /// The same, and the batch knows the slot of each row. The rows in these slots are gone.
+    Found { gone: Vec<u32> }
 }
 
 /// One column of a batch.
@@ -32,7 +34,11 @@ struct Fill { column: u64, value: Option<i32> }
 
 pub struct Batch {
     keys: Vec<uint.U128>
+    /// The slot of each row, or `NEW`, where `push_at` told it.
+    slots: Vec<u32>
     columns: Vec<Given>
+    /// Columns that narrower tables don't use.
+    spare: Vec<Given>
     /// Whether texts are numbered column by column, not row by row. The Rust app does it where it was told which cells differ.
     by_columns: bool
     fill: Option<Fill>
@@ -40,14 +46,26 @@ pub struct Batch {
 
 pub fn Batch.new(kinds: [record.rows.Kind], by_columns: bool) -> Batch {
     Batch {
-        keys: [], by_columns, fill: .None
-        columns: [Given { kind, rows: [], sparse: false, states: [], count: 0, numbers: [], ends: [], heap: [] } for kind in kinds]
+        keys: [], slots: [], by_columns, fill: .None, spare: []
+        columns: [Given.new(kind) for kind in kinds]
     }
 }
 
-/// Empties the batch for the next table and keeps its room.
+priv fn Given.new(kind: record.rows.Kind) -> Given { Given { kind, rows: [], sparse: false, states: [], count: 0, numbers: [], ends: [], heap: [] } }
+
+/// Empties the batch for a table with other columns, and keeps its room.
+pub fn Batch.begin(mut batch: Batch, kinds: [record.rows.Kind], by_columns: bool) {
+    batch.by_columns = by_columns
+    while batch.columns.len() > kinds.len() { if batch.columns.try_pop() is .Some(given) { batch.spare.push(given) } }
+    while batch.columns.len() < kinds.len() { batch.columns.push(batch.spare.try_pop() ?? Given.new(.U8)) }
+    for i in 0..kinds.len() { batch.columns[i].kind = kinds[i] }
+    batch.clear()
+}
+
+/// Empties the batch for the next hour of its table and keeps its room.
 pub fn Batch.clear(mut batch: Batch) {
     batch.keys.clear()
+    batch.slots.clear()
     batch.fill = .None
     for given in mut batch.columns {
         given.rows.clear()
@@ -68,6 +86,29 @@ pub fn Batch.fill(mut batch: Batch, column: u64, value: Option<i32>) fails { rec
     if column >= batch.columns.len() || batch.columns[column].kind != .OptionalI32 { fail record.Invalid { why: "A uniform fill targets another column kind" } }
     batch.fill = .Some(Fill { column, value })
 }
+
+/// Adds a row whose slot is known, `record.rows.NEW_ROW` for one that is new.
+pub fn Batch.push_at(mut batch: Batch, slot: u32, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {
+    batch.push(key, cells)?
+    batch.slots.push(slot)
+}
+
+/// Has room for so many rows more, as far as that can be told before they come.
+pub fn Batch.make_room(mut batch: Batch, rows: u64) {
+    batch.keys.reserve(rows)
+    batch.slots.reserve(rows)
+    for given in mut batch.columns { if given.kind.is_number() { given.numbers.reserve(rows) } else { given.ends.reserve(rows) } }
+}
+
+/// The memory it keeps.
+pub fn Batch.bytes(batch: Batch) -> u64 {
+    let bytes = batch.keys.cap() * 16 + batch.slots.cap() * 4
+    for given in batch.columns { bytes += given.bytes_kept() }
+    for given in batch.spare { bytes += given.bytes_kept() }
+    bytes
+}
+
+priv fn Given.bytes_kept(given: Given) -> u64 { given.rows.cap() * 4 + given.states.cap() + given.numbers.cap() * 8 + given.ends.cap() * 4 + given.heap.cap() }
 
 /// Adds a row. A cell that is `Absent` stays as it was, which a new row can't say.
 pub fn Batch.push(mut batch: Batch, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {

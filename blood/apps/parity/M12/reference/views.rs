@@ -18,7 +18,6 @@ use viewer_runtime::unit_rules::NavalMember;
 
 fn notes(own: &BTreeMap<String, usize>, out: &mut Vec<String>) { out.extend(own.iter().map(|(line, count)| format!("note {count} {}", word(line.as_bytes())))) }
 
-/// All elements of a window whose path is theirs alone.
 fn elements(root: &Element) -> Vec<&Element> {
     let mut all = Vec::new();
     fn walk<'a>(own: &'a Element, all: &mut Vec<&'a Element>) { all.push(own); for child in &own.children { walk(child, all) } }
@@ -104,7 +103,6 @@ fn pools(read: &Read, dice: &mut Dice, out: &mut Vec<String>) -> io::Result<()> 
                     if owner % 7 == 3 { return Err(format!("nobody knows {owner}")) }
                     Ok(())
                 };
-                // As the layers do it: a window that stands is painted once, and moved when it stands elsewhere.
                 let mut show = |own_drawn: &Drawn, kept: Option<(u64, &mut Painted<u32, Option<IconAnchor>>)>| {
                     out.push(format!("shown {} {} {}", own_drawn.owner, own_drawn.origin[0], own_drawn.origin[1]));
                     let mut batch = Batch::default();

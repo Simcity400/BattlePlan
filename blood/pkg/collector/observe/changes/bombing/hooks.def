@@ -1,0 +1,2 @@
+FAMILY(building_bombing, "building_bombing", OPTIONAL)
+HOOK(apply_building_damage, building_bombing, NO_MARKS, WRITES, BOTH, 0x1163cd0, u64, 6, (u64, u64, u64, u64, u64, u64))

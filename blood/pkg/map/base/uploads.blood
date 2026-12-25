@@ -119,9 +119,10 @@ pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, pictur
 fn Uploads.fill(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     for face in 0..picture.mips.len() {
         for level in 0..picture.mips[face].len() {
-            let mip: view content.image.MipLevel = picture.mips[face][level]
+            let mip = picture.mips[face][level]
+            let texels = picture.texels(mip)
             let to = wgpu.Texels { texture, mip: level.to_u32(), z: first + face.to_u32() }
-            if sixteen_bit_texels(picture.format, mip.data) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, mip.data, format, mip.width, mip.height)? }
+            if sixteen_bit_texels(picture.format, texels) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, texels, format, mip.width, mip.height)? }
         }
     }
 }
@@ -235,11 +236,11 @@ fn Uploads.unpack(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, 
     let plain = without_srgb(format)
     for face in 0..picture.mips.len() {
         for level in 0..picture.mips[face].len() {
-            let mip: view content.image.MipLevel = picture.mips[face][level]
+            let mip = picture.mips[face][level]
             let (width, height) = (mip_side(mip.width, 4) * 4, mip_side(mip.height, 4) * 4)
             let padded = card.new_texture(wgpu.TextureAsk { label: "BC padded staging mip", size: wgpu.Extent { width, height }, format: plain, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
             defer padded.release()
-            uploads.level(card, wgpu.Texels.of(padded), mip.data, plain, width, height)?
+            uploads.level(card, wgpu.Texels.of(padded), picture.texels(mip), plain, width, height)?
             let source = card.new_view(padded, wgpu.ViewAsk { format: plain })?
             defer source.release()
             let destination = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, base_mip: level.to_u32(), base_layer: first + face.to_u32() })?

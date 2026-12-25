@@ -32,7 +32,6 @@ KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:
 CAMERAS = 4000
 
 
-# What our program does by itself, with the lines that have to come out.
 ALONE = {
     "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
                        "a change under the load is told as one", re.compile(r"[1-9]\d+ files are kept of what did not"), "a load that nobody wants ends"],
@@ -41,8 +40,6 @@ ALONE = {
 }
 
 
-# The pinned reference has the power function of before pull request #2060, ours has that request's (`movement` in M1.toml). It moves some arrival
-# times at these hours of the twenty, by at most two in ten thousand. Against a reference with #2060's game-base none may differ.
 FORMER_POWER = {"5 60815653 movement", "5 60817106 movement", "7 60821858 movement", "7 60822113 movement", "7 60823270 movement", "7 60823752 movement", "0 60816634 movement"}
 
 
@@ -132,7 +129,6 @@ def odd_stack(work, stacks, game):
     (mod / "map/strategicregions" / regions.name).write_bytes(regions.read_bytes().replace(b"provinces", b"provinces", 1) + b"\nstrategic_region = { id = 1 name = \"twice\" provinces = { 1 2 3 } }\n")
     with_mod(user, stacks, "odd")
     settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
-    # Every value another one, so that none can stand in for its neighbour.
     own = {"camera_tilt": "37.25", "zoom_speed": "41.5", "camera_speed": "62.25", "scroll_speed": "13.75", "corner_scrolling": "no", "strategic_regions": "yes", "draw_map_full_res": "no", "master_volume": "81.5",
            "ambient_volume": "72.5", "sound_fx_volume": "63.5", "voice_volume": "54.5", "music_volume": "45.5", "dev_master_volume": "36.5"}
     for key, value in own.items():

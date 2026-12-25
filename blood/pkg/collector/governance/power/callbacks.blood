@@ -1,0 +1,104 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
+namespace collector.governance.power
+
+pub fn add_political_power_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddPoliticalPower), false, mut call) }
+pub fn add_political_power_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddPoliticalPower), true, mut call) }
+pub fn add_political_power_no_deficit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddPoliticalPowerNoDeficit), false, mut call) }
+pub fn add_political_power_no_deficit_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddPoliticalPowerNoDeficit), true, mut call) }
+pub fn clear_politics_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ClearPolitics), false, mut call) }
+pub fn clear_politics_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ClearPolitics), true, mut call) }
+pub fn reset_country_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Resets, false, mut call) }
+pub fn reset_country_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Resets, true, mut call) }
+pub fn add_command_power_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddCommandPower), false, mut call) }
+pub fn add_command_power_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AddCommandPower), true, mut call) }
+pub fn spend_command_power_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.SpendCommandPower), false, mut call) }
+pub fn spend_command_power_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.SpendCommandPower), true, mut call) }
+pub fn allocate_command_power_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AllocateCommandPower), false, mut call) }
+pub fn allocate_command_power_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.AllocateCommandPower), true, mut call) }
+pub fn release_command_power_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ReleaseCommandPower), false, mut call) }
+pub fn release_command_power_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ReleaseCommandPower), true, mut call) }
+pub fn activate_ability_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ActivateAbility), false, mut call) }
+pub fn activate_ability_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.ActivateAbility), true, mut call) }
+pub fn pay_ground_crew_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.GroundCrew), false, mut call) }
+pub fn pay_ground_crew_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Pays(.GroundCrew), true, mut call) }
+
+pub fn politics_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Daily, false, mut call) }
+pub fn politics_daily_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Daily, true, mut call) }
+/// The game also asks for these costs to show them. They count only while a day's costs are added up.
+pub fn improve_relation_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.Relation), true, mut call) }
+pub fn boost_party_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.Relation), true, mut call) }
+pub fn mio_research_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.MioResearch), true, mut call) }
+pub fn mio_production_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerDaily.load() == 0 || look(.Costs(.MioProduction), true, mut call) }
+
+pub fn add_idea_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.AddIdea), false, mut call) }
+pub fn add_idea_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.AddIdea), true, mut call) }
+pub fn remove_idea_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.RemoveIdea), false, mut call) }
+pub fn remove_idea_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.RemoveIdea), true, mut call) }
+pub fn replace_idea_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ReplaceIdea), false, mut call) }
+pub fn replace_idea_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ReplaceIdea), true, mut call) }
+pub fn hire_advisor_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.HireAdvisor), false, mut call) }
+pub fn hire_advisor_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.HireAdvisor), true, mut call) }
+pub fn replace_advisor_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ReplaceAdvisor), false, mut call) }
+pub fn replace_advisor_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ReplaceAdvisor), true, mut call) }
+pub fn take_decision_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Decision), false, mut call) }
+pub fn take_decision_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Decision), true, mut call) }
+pub fn time_out_decision_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.DecisionTimeout), false, mut call) }
+pub fn time_out_decision_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.DecisionTimeout), true, mut call) }
+pub fn execute_diplomacy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Diplomacy), false, mut call) }
+pub fn execute_diplomacy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Diplomacy), true, mut call) }
+pub fn execute_scripted_diplomacy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ScriptedDiplomacy), false, mut call) }
+pub fn execute_scripted_diplomacy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.ScriptedDiplomacy), true, mut call) }
+pub fn promote_unit_leader_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.LeaderPromotion), false, mut call) }
+pub fn promote_unit_leader_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.LeaderPromotion), true, mut call) }
+pub fn buy_leader_trait_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.LeaderTrait), false, mut call) }
+pub fn buy_leader_trait_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.LeaderTrait), true, mut call) }
+pub fn start_focus_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Focus), false, mut call) }
+pub fn start_focus_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.Focus), true, mut call) }
+pub fn refund_focus_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.FocusRefund), false, mut call) }
+pub fn refund_focus_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Runs(.FocusRefund), true, mut call) }
+/// What an ability costs is asked by whoever shows it, too. It counts only within a payment.
+pub fn ability_cost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerPending.load() == 0 || look(.AbilityCost, true, mut call) }
+
+pub fn complete_coup_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.CoupCompletion, mut call) }
+pub fn complete_coup_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn start_civil_war_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.causes.scope_begins(.CivilWar, mut call)
+    go_under(.CivilWar, mut call)
+}
+pub fn start_civil_war_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.causes.scope_ends(call)
+    come_back(call)
+}
+pub fn set_politics_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.SetPoliticsEffect, mut call) }
+pub fn set_politics_effect_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn peace_force_government_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.PeaceForceGovernment, mut call) }
+pub fn peace_force_government_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn subject_government_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.SubjectGovernment, mut call) }
+pub fn subject_government_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn console_government_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.Console, mut call) }
+pub fn console_government_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn console_subject_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { go_under(.Console, mut call) }
+pub fn console_subject_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { come_back(call) }
+pub fn on_action_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.causes.scope_begins(.OnAction, mut call)
+    look(.OnAction, false, mut call)
+}
+pub fn on_action_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.causes.scope_ends(call)
+    come_back(call)
+}
+
+pub fn set_political_power_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.SetEffect, false, mut call) }
+pub fn set_political_power_effect_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.SetEffect, true, mut call) }
+
+pub fn political_power_set_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.PowerSet, notice) }
+pub fn ability_kept_up_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.AbilityKeptUp, notice) }
+pub fn ruling_party_set_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.RulingPartySet, notice) }
+pub fn ruling_party_forced_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.RulingPartyForced, notice) }
+pub fn politics_set_up_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.PoliticsSetUp, notice) }
+pub fn ruling_party_fallen_back_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.RulingPartyFallenBack, notice) }
+pub fn daily_political_rate_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.DailyRate, notice) }
+pub fn daily_power_modifier_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.DailyModifier, notice) }
+/// The game tells its windows of the new balance, which only matters within a payment.
+pub fn power_signal_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerPending.load() == 0 || look_at(.Signal, notice) }
+pub fn power_signal_no_deficit_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { collector.slots.Local.PowerPending.load() == 0 || look_at(.Signal, notice) }

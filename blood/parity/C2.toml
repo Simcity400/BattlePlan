@@ -30,8 +30,6 @@ inputs = "a mounted stack (vanilla, or the modded stack), read through the mount
 compares = """every define under every type; all key names, and which buildings stand in provinces as trigger_key_names says; ideologies, resources, modifiers, tags, aliases; scripted effects and triggers,
 each also looked up alone; buildings; every piece of equipment with its lineage, modules, reworks, validity under four fittings and composed stats;
 modules, upgrades, groups; commanders' traits and levels; sub-unit needs; characters, advisors, templates; every event and option"""
-allowed = """the Rust app looks 130 of 956 scripted triggers up as empty, which is always true (bugs-found.md 18). compare.py wants the
-body there that the Rust app's own read() gives, and says how many lines it put right; any other body differs"""
 
 [[case]]
 kind = "odd"
@@ -47,3 +45,11 @@ inputs = "vanilla; 6,000 of the made texts; two visual mods with defines; the ga
 compares = """what nothing else asks for: defines under a visual mod, effects read for a kind of scope, triggers whose names come later, the
 reader walked by hand, scripted keys, conditions on DLC, scopes, categories by token, places of buildings, groups, the needs of
 sub-units that recordings carry"""
+
+[[allowed]]
+case = "names"
+line = "the body of a scripted trigger that is looked up alone and that the Rust app finds empty: 130 in vanilla, 130 with the campaign's mod"
+lines = 260
+reason = "The Rust app's LazyScriptedTriggers::lookup gives an empty body, which is always true, for 130 of vanilla's 956 scripted triggers (bugs-found.md 18). Ours gives the body that the Rust app's own read() gives. compare.py wants that body there and says how many lines it put right; any other body differs"
+approved = true
+agreed = "the lead, 2026-12-24, 07:52: the right body, as read() gives it, and the difference is listed"

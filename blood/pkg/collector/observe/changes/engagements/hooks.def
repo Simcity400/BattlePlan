@@ -1,0 +1,7 @@
+FAMILY(combat_engagement_refreshes, "combat_engagement_refreshes", OPTIONAL)
+HOOK(combatant_add_unit, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0x147d030, u64, 4, (u64, u64, u64, u64))
+HOOK(combatant_remove_unit, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0x147f390, u64, 4, (u64, u64, u64, u64))
+HOOK(naval_add_transfer, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0x16b4740, u64, 4, (u64, u64, u64, u64))
+HOOK(change_country_controller, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0x11dcfb0, u64, 4, (u64, u64, u64, u64))
+HOOK(update_shared_vision, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0xc0e940, u64, 4, (u64, u64, u64, u64))
+HOOK(combat_manager_hour, combat_engagement_refreshes, NO_MARKS, WRITES, BOTH, 0xc0c660, u64, 4, (u64, u64, u64, u64))

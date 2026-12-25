@@ -1,0 +1,106 @@
+namespace collector.world.factories
+
+priv fn group(base: i32) -> engine.equipment.FactoryGroup {
+    engine.equipment.FactoryGroup {
+        levels: base, total_raw: base.to_i64() * 100_000 + 1, controlled_raw: std.i64.MIN, owned_raw: std.i64.MAX, damaged_raw: -1
+        used: base + 1, unavailable: base + 2, from_subjects: base + 3, to_overlord: base + 4, from_others: base + 5, to_others: base + 6
+    }
+}
+priv fn counted(country: u32) -> engine.equipment.FactoryRow {
+    engine.equipment.FactoryRow {
+        country, military: group(10), naval: group(20), civilian: group(30), civilian_license_exports: 41, civilian_trade_exports: 42
+        consumer_goods: 43, special_projects: 44, license_imports: 45, trade_imports: 46, contract_payments: std.i32.MIN
+    }
+}
+priv fn used() -> record.tables.domains.economy.CivilianFactorySinks {
+    record.tables.domains.economy.CivilianFactorySinks {
+        projects: [], projects_failure: std.bytes.of_str("modifier breakdown null node or ancestor cycle").clone()
+        construction: [record.tables.domains.economy.ConstructionFactoryUse { kind: 0, building_type: 7, repairing: true, factories: 15 }], construction_failure: []
+    }
+}
+priv fn tell(mut factories: Factories, hour: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    factories.hour = hour
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { factories.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
+}
+
+test "each kind of factory keeps its own counts, and what uses them stands beside" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let factories = Factories.new()
+        factories.counts = [counted(17), counted(18)]
+        factories.sinks = [used(), no_sinks()]
+        factories.counts_went = .Rows(2)
+        let told = tell(mut factories, 1)
+        assert told.building_inputs is .NotRead && told.logistics is .NotRead && told.availability is .NotRead
+        let .Whole(rows) = told.factories else { assert false; return }
+        let row = rows[0]
+        assert row.country == 17 && row.military_levels == 10 && row.naval_levels == 20 && row.civilian_levels == 30
+        assert row.naval_total_raw == 2_000_001 && row.civilian_controlled_raw == std.i64.MIN && row.military_owned_raw == std.i64.MAX && row.military_damaged_raw == -1
+        assert row.military_used == 11 && row.military_unavailable == 12 && row.military_from_subjects == 13 && row.military_to_overlord == 14 && row.military_from_others == 15 && row.military_to_others == 16
+        assert row.naval_used == 21 && row.naval_to_others == 26 && row.civilian_used == 31 && row.civilian_from_others == 35
+        assert row.civilian_license_exports == 41 && row.civilian_trade_exports == 42 && row.consumer_goods == 43 && row.special_projects == 44 && row.license_imports == 45 && row.trade_imports == 46 && row.contract_payments == std.i32.MIN
+        assert row.sinks == used() && rows[1].sinks == no_sinks()
+        // The same again, but for what the second country builds.
+        factories.sinks = [used(), used()]
+        assert tell(mut factories, 2).factories is .Changed { on, rows, gone, .. } && on == 1 && rows.len() == 1 && rows[0].country == 18 && gone.is_empty()
+    }
+}
+
+test "a table of once a day is told whole in its hour and then not looked at" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let factories = Factories.new()
+        factories.inputs = Daily.of(.Ok(()), [engine.world.StateBuildingInputsRow {
+            state: 9, owner: 3, controller: 4, extra_shared_slots: -1, owner_state: .Some([200_000, -50_000]), owner_country: .None, controller_state: .Some([-30_000, 10_000, 5]), controller_country: .Some(0), energy_factor: .None
+        }])
+        factories.logistics = Daily.of(.Ok(()), [
+            engine.land.LogisticsStatusRow { country: 4, archetype: 1, token: 0x5002, balance_raw: -11_200_000, stock_raw: 0, balance_history: 1, balance_values: 2, available_raw: .Some(0) }
+            engine.land.LogisticsStatusRow { country: 4, archetype: 0, token: 0x5001, balance_raw: std.i64.MIN, stock_raw: 14_507_500_000, balance_history: 1, balance_values: 2, available_raw: .None }
+        ])
+        factories.availability = Daily.of(.Ok(()), [engine.land.LogisticsStatusAvailabilityRow { country: 7, archetype: 0, token: 0x5001, state: engine.land.LogisticsStatusAvailability.UNDECIDED }])
+        let told = tell(mut factories, 0)
+        assert told.building_inputs == .Whole([record.tables.domains.economy.StateBuildingInputRow {
+            state: 9, owner: 3, controller: 4, extra_shared_slots: -1, local_building_slots: .Some(200_000), local_building_slots_factor: .Some(-50_000), global_building_slots: .None, global_building_slots_factor: .None
+            local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None
+        }])
+        assert told.logistics == .Whole([
+            record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 0, token: 0x5001, balance_raw: std.i64.MIN, stock_raw: 14_507_500_000, available_raw: .Value(.None) }
+            record.tables.domains.economy.LogisticsEquipmentRow { country: 4, archetype: 1, token: 0x5002, balance_raw: -11_200_000, stock_raw: 0, available_raw: .Value(.Some(0)) }
+        ])
+        assert told.availability == .Whole([record.tables.domains.economy.EquipmentAvailabilityRow { country: 7, archetype: 0, token: 0x5001, state: 2 }])
+        let next = tell(mut factories, 1)
+        assert next.building_inputs is .NotRead && next.logistics is .NotRead && next.availability is .NotRead
+    }
+}
+
+test "a game that can't be read refuses each table in the hours in which it is due" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.balance.Balances, std.sys.Clock.Live } {
+        let factories = Factories.new()
+        for (hour, is_forced, has_inputs, has_logistics) in [(0i32, false, false, true), (1, false, false, false), (14, false, true, false), (15, true, true, true)] {
+            provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let times = collector.timing.TableTimes.new()
+                factories.read(collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced }, mut times)
+            }
+            let told = tell(mut factories, hour)
+            assert told.factories is .Unavailable(_)
+            assert (told.building_inputs is .Unavailable(_)) == has_inputs && (told.building_inputs is .NotRead) != has_inputs
+            assert (told.logistics is .Unavailable(_)) == has_logistics && (told.availability is .Unavailable(_)) == has_logistics
+        }
+    }
+}
+
+/// Countries 1 and 2. Only the second uses civilian factories, and its production can't be read.
+test "what uses factories follows the game's list of countries, and a reason stands in the row that lacks it" {
+    let (made, _) = collector.world.Made.with_countries(2, 0x1600)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let (idle, busy) = (counted(1), counted(2))
+        idle.special_projects = 0
+        idle.civilian.used = 0
+        busy.special_projects = 0
+        let lines: Vec<engine.production.FactoryUse> = []
+        let sinks = sinks_of(collector.world.GAME, [idle.clone(), busy.clone()], mut lines)?
+        assert sinks[0] == no_sinks() && sinks[1].construction_failure == std.bytes.of_str("production status pointer unreadable or null") && sinks[1].projects_failure.is_empty()
+        assert (try sinks_of(collector.world.GAME, [busy.clone(), idle.clone()], mut lines)) is .Err(refused) && refused.why == "factory rows do not follow the country table's order"
+        // Nobody uses any, so nobody looks at the countries.
+        assert sinks_of(0, [idle.clone(), idle], mut lines)? == [no_sinks(), no_sinks()]
+    }
+}

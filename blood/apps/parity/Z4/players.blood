@@ -1,0 +1,119 @@
+/// Who plays which country in a running game: `game.py` lets no hour pass before the computer plays them all.
+///
+/// `observe`, typed into the game's console, hands the country that is played here to the computer (1.20.1 at 0x140285760, 1.20.2.1 at
+/// 0x140285ab4). The played country becomes none (`LOCAL_PLAYER_COUNTRY`), the one it was is only looked at from then on
+/// (`OBSERVED_COUNTRY`), and one person less plays it (`HUMAN_STATUS`). The word is no switch: said again it changes nothing.
+/// `tag XXX` takes a country again. A save doesn't keep it: its head names the country that was looked at as the
+/// player's, and whoever loads it plays that one.
+namespace parity_z4
+
+/// Windows' calls that read another process. Nothing here writes, and the process is opened for nothing else.
+pub shareable extern service Windows {
+    priv fn open(access: u32, inherits: i32, process: u32) -> u64 = "OpenProcess"
+    priv fn read(process: u64, address: u64, @ptr mut to: [u8], length: u64, mut got: u64) -> i32 = "ReadProcessMemory"
+    priv fn close(handle: u64) -> i32 = "CloseHandle"
+}
+priv const READ_ONLY: u32 = 0x10
+
+/// The memory of another process.
+layer Elsewhere(process: u64): engine.memory.Memory needs { Windows } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if !reaches(process, address, mut bytes[..width]) { return .None }
+        .Some(std.bytes.load_u64_le(bytes, 0))
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { to.len() == 0 || reaches(process, address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !reaches(process, objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn reaches(process: u64, address: u64, mut to: [u8]) -> bool needs { Windows } {
+    let got: u64 = 0
+    let length = to.len()
+    Windows.read(process, address, mut to, length, mut got) != 0 && got == length
+}
+
+priv struct Players {
+    /// The country that is played on this computer, and the one that is only looked at. 0 is none.
+    played: u32
+    viewed: u32
+    /// The countries that people play, here or elsewhere.
+    people: Vec<u32>
+    countries: u64
+    by_computer: u64
+}
+priv fn told(played: u32, viewed: u32, people: [u32]) -> str {
+    let named = if people.is_empty() { "nobody" } else { std.text.join(["$country" for country in people], " ") }
+    "played $played, viewed $viewed, people play $named"
+}
+
+priv fn players_of(state: u64) -> Players needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let here = engine.world.GameState.local_player(state)?
+    let reader = engine.country.CountryReader.new(state)?
+    let control = engine.world.AiControl.read(state)?
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: state }
+    let .Some(counts) = world.list(engine.world.GameState.HUMAN_STATUS, 1) else { fail engine.memory.Refused { why: "human-controller counts invalid" } }
+    let players = Players { played: here[0], viewed: here[1], people: [], countries: 0, by_computer: 0 }
+    for slot in 1..reader.count() {
+        let .Some(country) = reader.at(slot)? else { continue }
+        players.countries += 1
+        if control.autonomous(reader, country.id, slot)? { players.by_computer += 1 }
+        if counts.element(slot, 1) is .Some(at) {
+            let .Some(count) = engine.memory.read<u8>(at) else { fail engine.memory.Refused { why: "human-controller count unreadable" } }
+            if count != 0 { players.people.push(country.id) }
+        }
+    }
+    players
+}
+
+priv fn located_at(path: str, base: u64) -> exe.sites.Located needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, base) catch { exe.Withheld { part, reason } => fail Problem { why: "$part: $reason" } }
+    located.layouts() catch { exe.Withheld { part, reason } => fail Problem { why: "$part: $reason" } }
+    located
+}
+
+/// Who plays in the game that runs as `process`, with its program at `base`.
+priv fn players_now(path: str, process: u32, base: u64) needs { std.sys.Fs, std.sys.Stdio, Windows } fails { Problem, std.sys.IoError } {
+    let located = located_at(path, base)?
+    let words = exe.sites.FixedWords.Unknown
+    let game = Windows.open(READ_ONLY, 0, process)
+    if game == 0 { fail Problem { why: "process $process can't be read" } }
+    defer { let _ = Windows.close(game) }
+    provide { Elsewhere(game), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+        let .Some(clock) = engine.world.GameState.read_clock() else { fail Problem { why: "the game shows no campaign" } }
+        let players = players_of(clock.game_state) catch { engine.memory.Refused { why } => fail Problem { why } }
+        std.sys.Stdio.write_out("${told(players.played, players.viewed, players.people)}, the computer ${players.by_computer} of ${players.countries} countries\n")?
+    }
+}
+
+/// The same from a recorded run of the game, at its first capture, to hold against what today's app recorded then. The hour goes
+/// to the error output.
+priv fn players_traced(path: str, recorded: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let file = std.sys.Fs.read(recorded)?
+    let trace = engine.trace.File.open(move file) catch { halt => fail Problem { why: halt.text() } }
+    let located = located_at(path, trace.base)?
+    let words = exe.sites.FixedWords.Unknown
+    let text = provide { engine.trace.Replayed(move trace) } {
+        let step = first_capture()?
+        let state = step.word(0) catch { halt => fail Problem { why: halt.text() } }
+        let read = provide { exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { try players_of(state) }
+        // The player answers a read that the trace doesn't hold like one the game refused, and names it with the next step.
+        let _ = engine.trace.Replay.next() catch { halt => fail Problem { why: halt.text() } }
+        match read {
+            .Ok(players) => {
+                std.sys.Stdio.eprintln("hour ${step.hour}, the computer ${players.by_computer} of ${players.countries} countries; ${reads_told()}")
+                told(players.played, players.viewed, players.people)
+            }
+            .Err(refused) => fail Problem { why: refused.why.clone() }
+        }
+    }
+    std.sys.Stdio.write_out("$text\n")?
+}

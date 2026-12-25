@@ -1,0 +1,35 @@
+namespace collector.observe.changes.orders
+
+priv const GROUP: u64 = 0x10000
+priv const ORDER: u64 = 0x20000
+
+test "an order leads to the group that it belongs to" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(ORDER + engine.equipment.OrderInstance.OWNER.offset, GROUP)
+    made.put_64(ORDER + 0x1000 + engine.equipment.OrderInstance.OWNER.offset, 0)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([ORDER_MEMBERS, ORDER_GROUPS])
+        let call = collector.observe.changes.call_of(.AddAssignedMember, [ORDER])
+        assert add_assigned_member_before(mut call) && collector.observe.changes.taken(ORDER_MEMBERS, mut look) == [GROUP]
+        // The list of those who carry it out lies inside the order.
+        call = collector.observe.changes.call_of(.AppendAssignedMember, [ORDER + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset])
+        assert append_assigned_member_before(mut call) && collector.observe.changes.taken(ORDER_MEMBERS, mut look) == [GROUP]
+        // One that belongs to nobody, and one that can't be read.
+        for order in [ORDER + 0x1000, ORDER + 0x2000] {
+            call = collector.observe.changes.call_of(.DestroyOrder, [order])
+            assert destroy_order_before(mut call) && collector.observe.changes.taken(ORDER_MEMBERS, mut look) == [collector.observe.changes.EVERY]
+        }
+        collector.observe.changes.end([ORDER_MEMBERS, ORDER_GROUPS])
+    }
+}
+
+test "the daily update counts for a group that trains until it is trained, and for one that can't be read" {
+    let made = collector.observe.changes.Made.new()
+    let groups = [(0u8, 1u8), (1, 0), (1, 1)]
+    for i in 0u64..3 {
+        let (training, stops) = groups[i]
+        made.put_8(GROUP + i * 0x1000 + engine.army.OrdersGroup.TRAINING.offset, training)
+        made.put_8(GROUP + i * 0x1000 + engine.army.OrdersGroup.STOP_AT_MAXIMUM.offset, stops)
+    }
+    provide { engine.memory.Memory.Recorded(made.image()) } { assert [trains_to_maximum(GROUP + i * 0x1000) for i in 0u64..4] == [false, false, true, true] }
+}

@@ -60,7 +60,9 @@ part = "damage"
 what = "fonts with some bytes changed: what is left of them, and that reading and shaping go on"
 
 [[allowed]]
-part = "lay"
-line = "a text with two or more signs above a Thai or Lao letter before SARA AM"
+case = "lay"
+line = "a text with two or more signs above a Thai or Lao letter before SARA AM: one in each of the two runs with installed fonts"
+lines = 2
 reason = "harfrust 0.13.3 copies the first of these signs over the others (ot_shaper_thai.rs, a copy that runs the wrong way); HarfBuzz does not"
-agreed = "the lead, 2026-12-24, 07:02"
+approved = true
+agreed = "the lead, 2026-12-24, 07:02: ours draws the right signs"

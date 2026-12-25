@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <windows.h>
 
-enum { SLOTS = 2048, LOCALS = 64 };
+enum { SLOTS = 2048, LOCALS = 128 };
 static __declspec(align(64)) _Atomic(uint64_t) slots[SLOTS];
 static __declspec(thread) uint64_t locals[LOCALS];
 

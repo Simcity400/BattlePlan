@@ -1,0 +1,14 @@
+namespace collector.economy
+
+/// The words in which a hook of a family has said why it couldn't tell something. They are let go of once the frame is staged: a frame that is lost gets the same events again.
+struct Pages { priv kept: Vec<u64> }
+fn Pages.none() -> Pages { Pages { kept: [] } }
+/// The pages of this hour's events, in place of those of the last.
+fn Pages.begin(mut pages: Pages, events: [collector.core.Event], family: collector.timing.Family) {
+    pages.kept.clear()
+    for event in events { if collector.timing.Hook.of(event.hook).family() == family && event.fields[0] & 0xff == collector.observe.changes.REFUSED { pages.kept.push(event.fields[1]) } }
+}
+fn Pages.settled(mut pages: Pages) needs { collector.memory.Keeping } {
+    for page in pages.kept { collector.memory.let_go(page) }
+    pages.kept.clear()
+}

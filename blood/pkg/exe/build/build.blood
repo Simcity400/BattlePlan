@@ -68,14 +68,16 @@ pub fn Build.matches(build: Build, identity: Identity) -> bool {
 pub fn Identity.is_postern_1_20_2(identity: Identity) -> bool {
     BUILD_1_20_2.matches(identity) || BUILD_1_20_2_1.matches(identity)
 }
+/// The two builds of the same version for Linux. Their words and stats are those of Windows, and nothing lies in the same place.
+pub fn Identity.is_native_1_20_2(identity: Identity) -> bool { exe.linux.Layout.of(identity).is_some() }
 pub fn Identity.is_recognised(identity: Identity) -> bool {
-    CURRENT_BUILD.matches(identity) || PINNED_BUILD.matches(identity)
+    CURRENT_BUILD.matches(identity) || PINNED_BUILD.matches(identity) || identity.is_native_1_20_2()
 }
 
 /// What to tell the user about a build this release does not know. It is never a refusal.
 pub fn Identity.warning(identity: Identity, version: Option<str>) -> Option<str> {
     if identity.is_recognised() { return .None }
-    .Some("Unrecognised game build: this release was made for version ${CURRENT_BUILD.version} (${described(CURRENT_BUILD.identity())}), but the game is ${named(identity, version)}. Parts that fail their own checks on this build are withheld.")
+    .Some("Unrecognised game build: this release was made for version ${CURRENT_BUILD.version}. The game is ${named(identity, version)}. Parts that fail their own checks on this build are withheld.")
 }
 
 /// The build a recording was made with.
@@ -91,7 +93,7 @@ priv fn named(identity: Identity, version: Option<str>) -> str {
 }
 
 priv fn described(identity: Identity) -> str {
-    let text = "hoi4.exe of ${identity.size} bytes, SHA-256 "
+    let text = "executable of ${identity.size} bytes, SHA-256 "
     for byte in identity.sha256[..6] { push_hex(mut text, byte) }
     text.push("\u{2026}")
     text
