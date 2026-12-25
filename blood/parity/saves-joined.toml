@@ -52,3 +52,10 @@ what = "a recounted country (--recounted-country ENG) at the load hour, and the 
 case = "changed, changed-large"
 line = "`.. is unavailable: row 318 column hover: truncated field` where Rust says `.. is unavailable: truncated field`"
 reason = "A damaged value is refused with its row and column, as everywhere since R1 (R1.md, repair 2): it says more and hides nothing. judge.py leaves the place out on both sides and compares the rest"
+
+[[allowed]]
+case = "changed-large"
+line = "`VariantBonusSnapshots is unavailable: nested collection length exceeds remaining payload` where Rust says `truncated field`, and the same for NavalCombatDetails"
+lines = 6
+reason = "Damaged bytes inside a nested list. record/rows/value.blood (R1) refuses a list as soon as its count can't fit what is left; Rust reads on until the bytes end. Both refuse the table. judge.py shows it as a difference"
+approved = false

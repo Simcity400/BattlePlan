@@ -20,7 +20,7 @@ def lines(path):
             told = json.loads(line)
             line = "done" if told["ok"] else "refused: " + told["error"]["message"]
         line = re.sub(r"^(Oracle elapsed: ).*", r"\1", line)
-        line = re.sub(r"( is unavailable: )row \d+ column [^ ]+: ", r"\1", line)
+        line = re.sub(r"( is unavailable: |^    ScriptVariables: )row \d+ column [^ ]+: ", r"\1", line)
         out.extend(re.sub(r"^(Content verified .* bytes, )\d+ ms$", r"\1", line).split("\n"))
     while out and not out[-1]:
         out.pop()
