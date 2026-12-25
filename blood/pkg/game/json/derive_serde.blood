@@ -30,6 +30,7 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let shape = std.meta.declared_use(s, "game.json.Shape")?
     let put = std.meta.declared_use(s, "game.json.push_text")?
     let put_field = std.meta.declared_use(s, "game.json.put_field")?
+    let put_unless = std.meta.declared_use(s, "game.json.put_field_unless")?
     let read_fields = std.meta.declared_use(s, "game.json.read_fields")?
     let no_field = std.meta.declared_use(s, "game.json.no_field")?
     let no_shape = std.meta.declared_use(s, "game.json.no_shape")?
@@ -75,7 +76,8 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         let leaves = std.meta.attr_bool(f.attrs, "leave_out")?
         let leave_out = std.meta.bool_lit(mut b, leaves)
         let quoted = "${std.json.encode(shown)}:"
-        puts.push(quote { $put_field(mut $written, $quoted, $x.$name, $leave_out) })
+        let left_out_at = std.meta.attr_str(f.attrs, "leave_out_at", "")?
+        puts.push(if left_out_at == "" { quote { $put_field(mut $written, $quoted, $x.$name, $leave_out) } } else { quote { $put_unless(mut $written, $quoted, $x.$name, $left_out_at) } })
         is_empty = quote { $is_empty && $serde.is_empty($x.$name) }
     }
     puts.push(quote { $put(mut $written, "}") })

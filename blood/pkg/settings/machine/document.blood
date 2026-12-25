@@ -227,3 +227,21 @@ pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, m
     }
     p.write()
 }
+/// The same for a change of one part, made where the document stands: while a write is on its way nothing is copied. `edit` says
+/// whether it changed anything. It keeps the document's rules, which are not looked at again.
+pub fn Persisted.change_with<T: std.Eq + std.Clone>(mut p: Persisted<T>, edit: (mut T) -> bool) -> Vec<Write<T>> fails { Undone } {
+    let is_saved = p.stage is .Saved
+    // The file holds what stood here before.
+    if is_saved { p.disk = .Some(p.value.clone()) }
+    let did_change = edit(mut p.value)
+    if p.stage is .Failed { .. } {
+        if p.disk() != p.value { return p.write() }
+        p.rest()
+        return []
+    }
+    if !did_change {
+        if is_saved { p.disk = .None }
+        fail .Unchanged
+    }
+    if is_saved { p.write() } else { [] }
+}

@@ -111,6 +111,7 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
         }
         .Input(own) => "input ${input_text(own)}"
         .RetryArt => "retry art"
+        .Simulator(_) => "simulator"
         .Exit => "exit"
     }
 }
