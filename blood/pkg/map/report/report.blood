@@ -49,8 +49,44 @@ pub struct MapReport {
 /// ```
 ///
 /// Only when somebody has asked: up to 1 ms.
-pub fn MapReport.json(report: MapReport, feedback: settings.map.ViewerFeedback, refused: Option<view str>, layers_refused: Option<view str>, hour_of: (i32) -> std.json.Value) -> std.json.Value { sys.missing() }
+pub fn MapReport.json(report: MapReport, feedback: settings.map.ViewerFeedback, refused: Option<view str>, layers_refused: Option<view str>, hour_of: (i32) -> std.json.Value) -> std.json.Value {
+    let shown: std.json.Value = .Null
+    if report.shown is .Some((branch, hour, is_stale)) { shown = sys.json.object([("branch", sys.json.value(branch)), ("hour", hour_of(hour)), ("stale", sys.json.value(is_stale))]) }
+    let province: view Option<ProvinceTold> = report.province
+    sys.json.object([
+        ("shown", shown), ("loaded", sys.json.value(report.is_loaded)), ("waiting", texts_of(report.waiting)), ("side", texts_of([])), ("mode", sys.json.value(report.mode)), ("modeShown", text_of(report.mode_shown))
+        ("modeLine", sys.json.value(report.mode_line)), ("modes", modes_of(feedback)), ("layersHour", sys.json.value(report.layers_hour)), ("layers", layers_of(report.layers))
+        ("province", if province is .Some(own) { own.json() } else { .Null }), ("counters", report.counters.json()), ("refused", said(refused)), ("layersRefused", said(layers_refused)), ("warnings", texts_of(report.warnings))
+    ])
+}
+priv fn said(text: Option<view str>) -> std.json.Value { if text is .Some(own) { sys.json.value(own.to_owned()) } else { .Null } }
+priv fn text_of(text: Option<str>) -> std.json.Value { if text is .Some(own) { sys.json.value(own) } else { .Null } }
+priv fn texts_of(lines: [str]) -> std.json.Value {
+    let out: Vec<str> = []
+    for own in lines { out.push(own.clone()) }
+    sys.json.value(out)
+}
+priv fn modes_of(feedback: settings.map.ViewerFeedback) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for own in feedback.modes {
+        let why: Option<str> = if own.unavailable is .Some(words) { .Some(plain(words)) } else { .None }
+        out.push(sys.json.object([("token", sys.json.value(own.token)), ("label", sys.json.value(own.label)), ("unavailable", text_of(why))]))
+    }
+    std.json.Value.List { items: move out }
+}
+priv fn layers_of(layers: [LayerTold]) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for own in layers { out.push(sys.json.object([("name", sys.json.value(own.name)), ("ready", sys.json.value(own.is_ready)), ("hour", sys.json.value(own.hour)), ("refused", text_of(own.refused))])) }
+    std.json.Value.List { items: move out }
+}
+priv fn ProvinceTold.json(own: ProvinceTold) -> std.json.Value { sys.json.object([("id", sys.json.value(own.id)), ("owner", sys.json.value(own.owner)), ("controller", sys.json.value(own.controller)), ("painted", text_of(own.painted))]) }
+priv fn CountersTold.json(own: CountersTold) -> std.json.Value {
+    sys.json.object([
+        ("hour", sys.json.value(own.hour)), ("land", sys.json.value(own.land)), ("naval", sys.json.value(own.naval)), ("landCombats", sys.json.value(own.land_combats)), ("navalCombats", sys.json.value(own.naval_combats))
+        ("questionMarked", sys.json.value(own.question_marked)), ("unplaced", sys.json.value(own.unplaced)), ("units", texts_of(own.units))
+    ])
+}
 
 /// A text of the game without its colours and pictures, for whoever reads it out or prints it (Rust: `embed::plain`): "The map can't show Supply: ${plain(why)}". One that can't be read stays
 /// as it is. A walk over its letters.
-pub fn plain(text: str) -> str { sys.missing() }
+pub fn plain(text: str) -> str { content.texts.localisation.plain_text(text) catch { content.Refused { .. } => text.clone() } }
