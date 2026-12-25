@@ -1,0 +1,335 @@
+/// The game's sprites and masked shields as pixels: each is drawn by the game's own shader into a picture of its own, on a hand of the card
+/// that is apart from the frames, and read back.
+///
+///     let artwork = Artwork.open(.None)                                     // once for the whole app, beside its one `Store`
+///     artwork.take_card(.Some(card.again()))                                // as soon as there is a card
+///     let drawn = artwork.draw(store, layers, globals, pictures, asks)      // from any task: all that is wanted, in one go
+///     artwork.rest(store)                                                   // when a campaign's files are closed, and before the end
+///     artwork.close()
+///
+/// Nothing here is for a frame: `draw` waits for the card, and for the compiler when a shader is new. It belongs to the tasks that hold the
+/// game's files. Tasks that draw at the same time take turns on the card, and nobody waits for a shader that another one has compiled.
+namespace shade
+
+/// What the game writes into constant block `slot` before the draw: `values` from the first byte of the block on, of which it writes the
+/// bytes in `known`. A shader that reads another byte of them is refused, because nobody can say what stands there. What lies behind
+/// `values` reads as nothing, as in Direct3D.
+pub struct ArtConstants { pub slot: u32, pub values: Vec<f32>, pub known: Vec<ByteRange> }
+
+/// One draw of a rectangle, with the technique `Up` of a shader file.
+pub struct ArtDraw {
+    /// The file as the sprite names it.
+    pub effect: Vec<u8>
+    /// Defines of this draw alone, such as `MASKING`.
+    pub defines: Vec<str>
+    /// A strip of two triangles. Each corner is a place of three numbers and a place in the picture. The matrix in `constants` turns the
+    /// first into the card's square, whose lowest row is the last of the pixels.
+    pub corners: [[f32; 5]; 4]
+    pub constants: Vec<ArtConstants>
+    /// The pixel stage gets the same blocks as the vertex stage. Else it gets none.
+    pub pixel_constants: bool
+    /// Slots of the pixel stage, each with the place of its picture among the `pictures` of the call. `.None`: the game binds nothing.
+    pub textures: Vec<(u32, Option<u64>)>
+}
+
+/// One picture to be drawn, by its draws one over the other.
+///
+/// `layered`: the draws are blended, and the picture will lie over others itself. So the opacity is gathered, and at the end the colours are
+/// divided by it. Only a shader that blends its colours source over can be drawn that way; another one is refused. Not `layered`: what the
+/// shader writes is the pixel, its opacity too.
+pub struct ArtAsk { pub size: [u32; 2], pub layered: bool, pub draws: Vec<ArtDraw> }
+
+/// Rows from the top, four bytes a pixel, the colours not multiplied with the opacity.
+@derive(Eq)
+pub struct ArtPixels { pub size: [u32; 2], pub rgba: Vec<u8> }
+
+/// What draws them, with all that the next call can use again: shaders, pipelines, and pictures that lie on the card (64 MiB at most, those
+/// that were not used for the longest time go first). There is one for the whole app, which every campaign and the installed game share.
+pub linear struct Artwork { priv bench: std.sync.Mutex<ArtBench> }
+
+/// `card`: a hand of its own on the app's card (`wgpu.Card.again`), or none yet. Does nothing on the card.
+pub fn Artwork.open(move card: Option<wgpu.Card>) -> Artwork { Artwork { bench: std.sync.Mutex.new(ArtBench.new(one_card(move card))) } }
+
+priv fn one_card(move card: Option<wgpu.Card>) -> Vec<wgpu.Card> {
+    let cards: Vec<wgpu.Card> = Vec.new_linear()
+    if move card is .Some(own) { cards.push_linear(move own) }
+    cards
+}
+
+/// Another hand, or none, in place of the one it has, which is given back with all that lies on the card. The shaders stay.
+///
+/// After a loss of the card every ask is refused in the card's words. Then call this with `.None` BEFORE the new card is opened, for with
+/// Direct3D 12 no window can be set up while any hand holds the old one, and again with a hand on the new one.
+pub fn Artwork.take_card(artwork: Artwork, move card: Option<wgpu.Card>) needs { wgpu.Gpu } {
+    let cards = one_card(move card)
+    artwork.bench.with { mut bench =>
+        bench.clear()
+        std.mem.swap(mut bench.cards, mut cards)
+    }
+    for before in move cards { before.close() }
+}
+
+/// Whether there is a card that draws. What was refused while there is none may be had in a moment.
+pub fn Artwork.is_ready(artwork: Artwork) -> bool needs { wgpu.Gpu } { artwork.bench.with { mut bench => bench.why_idle() is .None } }
+
+/// Gives everything on the card back, and waits for the card to finish what it has. Where the store lives on call `rest` first.
+pub fn Artwork.close(move artwork: Artwork) needs { wgpu.Gpu } {
+    let Artwork { bench } = move artwork
+    ArtBench.close(bench.into_inner())
+}
+
+/// Lets go of what is only kept for speed: the pictures on the card, the pipelines, and the shaders, of which the store hears
+/// (`Store.release`), for it holds what it knows of a shader until then. The next `draw` makes all of it anew, without the compiler, also
+/// one that is on its way in another task, and tries once more what had failed. For when the files of a campaign are closed, or nobody has
+/// asked for a while.
+pub fn Artwork.rest(artwork: Artwork, store: Store) needs { wgpu.Gpu } {
+    let effects: Vec<Effect> = artwork.bench.with { mut bench =>
+        bench.clear()
+        bench.shaders.forget()
+    }
+    for effect in effects { store.release(effect) }
+}
+
+/// Draws every ask. The answers come in the order of the asks. One that can't be drawn says why, and the others are drawn all the same.
+///
+/// - `store`: the one of the whole app. `globals`: `map_defines` for the size of the campaign's map.
+/// - `layers`: the files that the pictures were read from. A shader is taken from them as it stands there. Whoever shows visual mods and is
+///   refused draws the whole sprite once more from the recorded files alone, as the Rust app does: `layers.without_overlays()`. When their
+///   stop was asked for, what is not drawn yet is refused.
+/// - `pictures`: what the draws name by its place. One that several draws name goes to the card once, and one that is there from an earlier
+///   call not at all.
+///
+/// Up to 16 MiB of pictures go in one list of commands, with one wait and one reading back. So give it everything that is wanted, not one ask
+/// after the other.
+///
+///     // Frame 2 of a sprite, and a flag in its shield, which are two draws over one another.
+///     let asks: [ArtAsk; 2] = [ArtAsk { size: [32, 32], layered: false, draws: [own] }, ArtAsk { size: [82, 52], layered: true, draws: [flag, overlay] }]
+///     let drawn = artwork.draw(store, layers, globals, [sheet, german, mask, frame], asks)
+///     if drawn[0] is .Err(fault) { .. fault.why .. }
+///
+/// One picture takes 4 to 5 ms with the reading of its file and the wait for the card, 60 shields 31 ms, when their shaders were compiled at an
+/// earlier start; a new shader as long as the compiler takes, once on a computer. Never in a frame.
+pub fn Artwork.draw(artwork: Artwork, store: Store, layers: content.layers.Layers, globals: [str], pictures: [content.image.Texture], asks: [ArtAsk]) -> Vec<Result<ArtPixels, ShaderFault>> needs { content.Reading, Compiling, wgpu.Gpu, sys.maths.C } {
+    let files = layers.context_digest()
+    // The shader of every draw, and where those of each ask begin and the last ones end.
+    let (wanted, starts): (Vec<ArtWanted>, Vec<u64>) = ([], [])
+    for ask in asks {
+        starts.push(wanted.len())
+        for draw in ask.draws { wanted.push(ArtWanted.of(files, globals, draw.effect, draw.defines)) }
+    }
+    starts.push(wanted.len())
+    let answers: Vec<Option<Result<ArtPixels, ShaderFault>>> = Vec.filled(asks.len(), .None)
+    let (from, why): (u64, str) = (0, "")
+    while from < asks.len() {
+        if artwork.hindrance(layers) is .Some(own) {
+            why = own
+            break
+        }
+        // All of them at once, so that new ones are compiled side by side. Another task may have had them thrown away since the last round.
+        artwork.bring(store, layers, globals, wanted)
+        let to = end_of_go(pictures, asks, from)
+        let done = artwork.bench.with { mut bench =>
+            let is_there = !bench.cards.is_empty() && bench.shaders.hold(wanted.view_of()[starts[from]..starts[to]])
+            if is_there { bench.draw_go(pictures, asks, wanted, starts, from, to, mut answers) }
+            is_there
+        }
+        if done { from = to }
+    }
+    let out: Vec<Result<ArtPixels, ShaderFault>> = Vec.with_capacity(asks.len())
+    for answer in move answers {
+        let own: Result<ArtPixels, ShaderFault> = match move answer { .Some(done) => done, .None => .Err(ShaderFault { why: why.clone() }) }
+        out.push(own)
+    }
+    out
+}
+
+/// Fails unless a shield's shader does nothing with the flag's rectangle (bytes 64 to 80 of the vertex stage's block 0) but to find the place
+/// in the flag: the corner's place in the picture times the rectangle's size, and its beginning added. And the pixel stage may read the
+/// picture in slot 0 at that place alone, by plain sampling.
+///
+/// Ask before the first shield of an effect. A shield is drawn with the whole flag as the rectangle, where the game gives a place among many
+/// flags, so a mod's shader that used it otherwise would give a wrong picture without a word.
+///
+///     artwork.check_flag(store, layers, globals, shield.effect_file)?
+///
+/// Worked out once for a shader and kept until `rest`: less than 1 ms (reckoned) beside what `draw` tells of shaders. Never in a frame.
+pub fn Artwork.check_flag(artwork: Artwork, store: Store, layers: content.layers.Layers, globals: [str], effect: [u8]) needs { content.Reading, Compiling } fails { ShaderFault } {
+    let wanted: Vec<ArtWanted> = [ArtWanted.of(layers.context_digest(), globals, effect, [])]
+    loop {
+        layers.check_stop() catch { content.Failure { why, .. } => fail ShaderFault { why } }
+        artwork.bring(store, layers, globals, wanted)
+        // Nothing when another task had the shader thrown away in between.
+        let answer = artwork.bench.with { mut bench => bench.shaders.flag_answer(wanted[0].name) }
+        let .Some(why) = answer else { continue }
+        if why.is_empty() { return }
+        fail ShaderFault { why }
+    }
+}
+
+/// Why nothing can be drawn now.
+priv fn Artwork.hindrance(artwork: Artwork, layers: content.layers.Layers) -> Option<str> needs { wgpu.Gpu } {
+    let going = try layers.check_stop()
+    if going is .Err(failure) { return .Some(failure.why.clone()) }
+    artwork.bench.with { mut bench => bench.why_idle() }
+}
+
+// Shaders
+
+/// The shader that a draw wants: the file as the sprite names it, and the defines of the draw.
+struct ArtWanted {
+    /// Names what the files, the defines and the shader's own name make of it: another set of mods has another one.
+    name: Name
+    effect: Vec<u8>
+    defines: Vec<str>
+}
+
+fn ArtWanted.of(files: [u8; 32], globals: [str], effect: [u8], defines: [str]) -> ArtWanted {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(files)
+    bytes.push_u64_le(effect.len())
+    bytes.push_bytes(effect)
+    push_texts(mut bytes, globals)
+    push_texts(mut bytes, defines)
+    ArtWanted { name: Name.of(std.crypto.sha256(bytes.view_of())), effect: effect.to_vec(), defines: defines.to_vec() }
+}
+
+priv fn push_texts(mut bytes: std.bytes.Bytes, texts: [str]) {
+    bytes.push_u64_le(texts.len())
+    for text in texts {
+        bytes.push_u64_le(text.len())
+        bytes.push_str(text)
+    }
+}
+
+/// A shader as it is drawn with. Either there is one technique and the effect it belongs to, or neither, and `why`.
+struct ArtShader {
+    effects: Vec<Effect>
+    techniques: Vec<ArtTechnique>
+    why: str
+}
+
+/// The technique `Up`.
+struct ArtTechnique {
+    compiled: Compiled
+    state: State
+}
+
+/// Why the shader does something else with the flag's rectangle than to map the flag by it, or why there is no shader. Empty when all is well.
+fn ArtShader.why_not_mapped(shader: ArtShader) -> str {
+    if shader.techniques.is_empty() { return shader.why.clone() }
+    let checked = try shader.techniques[0].compiled.check_mapped()
+    match checked {
+        .Ok(_) => ""
+        .Err(fault) => "effect ${game.text.quoted(shader.effects[0].program.effect)}: ${fault.why}"
+    }
+}
+
+/// The shaders that were asked for since the last `rest`, by their names.
+struct ArtShaders {
+    held: Map<Name, ArtShader>
+    /// What `ArtShader.why_not_mapped` said.
+    checked: Map<Name, str>
+    /// The sets of files that they were taken from. With one that isn't here what had failed is tried once more.
+    seen: Set<Name>
+}
+
+fn ArtShaders.new() -> ArtShaders { ArtShaders { held: Map.new(), checked: Map.new(), seen: Set.new() } }
+
+/// Which of `wanted` are not there, each once, and whether nothing was taken from these files before. Then what had failed is forgotten.
+fn ArtShaders.lacking(mut shaders: ArtShaders, files: Name, wanted: Vec<ArtWanted>) -> (bool, Vec<u64>) {
+    let is_new = shaders.seen.insert(files)
+    if is_new {
+        shaders.held.retain { _, own => !own.techniques.is_empty() }
+        shaders.checked = Map.new()
+    }
+    let (out, seen): (Vec<u64>, Set<Name>) = ([], Set.new())
+    for at in 0..wanted.len() { if !shaders.held.contains(wanted[at].name) && seen.insert(wanted[at].name) { out.push(at) } }
+    (is_new, out)
+}
+
+/// Takes shaders in, and answers the effects of those that another task has brought meanwhile.
+fn ArtShaders.take_in(mut shaders: ArtShaders, made: Vec<(Name, ArtShader)>) -> Vec<Effect> {
+    let twice: Vec<Effect> = []
+    for (name, shader) in made {
+        if shaders.held.contains(name) {
+            for effect in shader.effects { twice.push(effect.clone()) }
+        } else {
+            shaders.held.insert(name, shader.clone())
+        }
+    }
+    twice
+}
+
+/// Whether all of them are there or known to fail.
+fn ArtShaders.hold(shaders: ArtShaders, wanted: [ArtWanted]) -> bool { std.slice.all(wanted, { one => shaders.held.contains(one.name) }) }
+
+fn ArtShaders.technique(shaders: ArtShaders, name: Name) -> view ArtTechnique from { shaders } fails { ShaderFault } {
+    let .Some(shader) = shaders.held.get_view(name) else { fail ShaderFault { why: "the shader is not there" } }
+    if shader.techniques.is_empty() { fail ShaderFault { why: shader.why.clone() } }
+    shader.techniques[0]
+}
+
+/// As `ArtShader.why_not_mapped`, worked out once. Nothing when the shader is not there.
+fn ArtShaders.flag_answer(mut shaders: ArtShaders, name: Name) -> Option<str> {
+    if shaders.checked.lookup(name) is .Some(known) { return .Some(known) }
+    let found: Option<str> = match shaders.held.get_view(name) {
+        .Some(shader) => .Some(shader.why_not_mapped())
+        .None => .None
+    }
+    if found is .Some(why) { shaders.checked.insert(name, why.clone()) }
+    found
+}
+
+/// Lets go of all of them, and answers which effects the store need not hold any more.
+fn ArtShaders.forget(mut shaders: ArtShaders) -> Vec<Effect> {
+    let effects: Vec<Effect> = []
+    shaders.held.for_each { _, own => for effect in own.effects { effects.push(effect.clone()) } }
+    shaders.held = Map.new()
+    shaders.checked = Map.new()
+    shaders.seen = Set.new()
+    effects
+}
+
+/// Makes those shaders that nobody has asked for yet. One that can't be had is kept as well, with its reason. Nothing is locked meanwhile.
+priv fn Artwork.bring(artwork: Artwork, store: Store, layers: content.layers.Layers, globals: [str], wanted: Vec<ArtWanted>) needs { content.Reading, Compiling } {
+    let files = Name.of(layers.context_digest())
+    let (is_new, lacking) = artwork.bench.with { mut bench => bench.shaders.lacking(files, wanted) }
+    if lacking.is_empty() { return }
+    // With every new set of files what failed is tried once more, as in the Rust app: the compiler may have been missing.
+    if is_new { store.retry_failures() }
+    let (fresh, texts, made): (Vec<(Name, Effect)>, Vec<StageText>, Vec<(Name, ArtShader)>) = ([], [], [])
+    for at in lacking {
+        let read = try store.effect_alone(layers, wanted[at].effect, globals, wanted[at].defines)
+        match read {
+            .Ok(effect) => {
+                for text in effect.texts(["Up"]) { texts.push(text.clone()) }
+                fresh.push((wanted[at].name, effect.clone()))
+            }
+            .Err(fault) => made.push((wanted[at].name, ArtShader { effects: [], techniques: [], why: fault.why.clone() }))
+        }
+    }
+    store.prepare(texts)
+    for (name, effect) in fresh { made.push((name, store.shader_of(effect))) }
+    // What failed because somebody stopped it says nothing about the file.
+    if (try layers.check_stop()) is .Err(_) { made.retain { one => !one.1.techniques.is_empty() } }
+    // Another task may have made the same meanwhile.
+    let twice = artwork.bench.with { mut bench => bench.shaders.take_in(made) }
+    for effect in twice { store.release(effect) }
+}
+
+/// A shader file as it stands in these files: nothing is left out of it, and nothing takes its place where it fails.
+priv fn Store.effect_alone(store: Store, layers: content.layers.Layers, file: [u8], globals: [str], defines: [str]) -> Effect needs { content.Reading } fails { ShaderFault } {
+    let program = content.gui.pdxshader.program.read_reported(layers, file) catch { content.Refused { why } => fail ShaderFault { why } }
+    if program.technique("Up") is .None { fail ShaderFault { why: "effect ${game.text.quoted(program.effect)} has no Up technique; a preceding program is unavailable to isolated artwork" } }
+    Effect { program, number: store.next_effect(), globals: globals.to_vec(), caller: defines.to_vec(), edited: [], recorded: .None }
+}
+
+priv fn Store.shader_of(store: Store, effect: Effect) -> ArtShader needs { Compiling, std.sys.Fs } {
+    let made = try store.technique_up(effect)
+    match made {
+        .Ok(own) => ArtShader { effects: [effect.clone()], techniques: [own.clone()], why: "" }
+        .Err(fault) => ArtShader { effects: [], techniques: [], why: fault.why.clone() }
+    }
+}
+
+priv fn Store.technique_up(store: Store, effect: Effect) -> ArtTechnique needs { Compiling, std.sys.Fs } fails { ShaderFault } { ArtTechnique { compiled: store.compiled(effect, "Up")?, state: effect.state("Up")? } }

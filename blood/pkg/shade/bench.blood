@@ -1,0 +1,524 @@
+/// The card's side of `Artwork`: what lies on the card, and how a round of asks is drawn and read back. One task at a time works here.
+namespace shade
+
+/// How much of the uploaded pictures stays for the next call, as in the Rust app.
+priv const KEPT_BYTES: u64 = 64 << 20
+/// How much one list of commands brings to the card and back. The Rust app draws every sprite by itself; so many at once that this is more
+/// would only hold memory.
+priv const GO_BYTES: u64 = 16 << 20
+/// What draws that lie over one another gather in.
+priv const LAYER: wgpu.TextureFormat = .Rgba16Float
+priv const NO_CARD: str = "there is no graphics card to draw it with yet"
+
+/// How colours have to be laid over what is there, and how the opacity is gathered then.
+priv const LAID_OVER: wgpu.BlendPart = wgpu.BlendPart { source: .SrcAlpha, destination: .OneMinusSrcAlpha }
+priv const GATHERED: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha }
+
+linear struct ArtBench {
+    /// One, or none.
+    cards: Vec<wgpu.Card>
+    passes: Passes
+    shaders: ArtShaders
+    uploads: Vec<ArtUpload>
+    /// Counts how often a picture was asked for.
+    clock: u64
+    /// For slots to which the game binds nothing: a flat picture and a deep one.
+    nothing: [Option<ArtNothing>; 2]
+}
+
+/// A picture on the card, by the hash of its texels.
+@derive(Copy)
+priv struct ArtUpload {
+    name: Name
+    texture: wgpu.Texture
+    view: wgpu.TextureView
+    format: wgpu.TextureFormat
+    bytes: u64
+    used: u64
+}
+
+@derive(Copy)
+priv struct ArtNothing {
+    texture: wgpu.Texture
+    view: wgpu.TextureView
+}
+
+fn ArtBench.new(move cards: Vec<wgpu.Card>) -> ArtBench {
+    ArtBench { cards, passes: Passes.open(), shaders: ArtShaders.new(), uploads: [], clock: 0, nothing: [.None, .None] }
+}
+
+/// Gives back all that lies on the card. The card itself keeps each thing until it has done what it was sent.
+fn ArtBench.clear(mut bench: ArtBench) needs { wgpu.Gpu } {
+    bench.let_uploads_go()
+    for one in bench.nothing { if one is .Some(own) {
+        own.view.release()
+        own.texture.release()
+    } }
+    bench.nothing = [.None, .None]
+    let before = std.mem.replace(mut bench.passes, Passes.open())
+    Passes.close(move before)
+}
+
+fn ArtBench.close(move bench: ArtBench) needs { wgpu.Gpu } {
+    bench.clear()
+    let ArtBench { cards, passes, .. } = move bench
+    Passes.close(move passes)
+    for card in move cards { card.close() }
+}
+
+fn ArtBench.why_idle(bench: ArtBench) -> Option<str> needs { wgpu.Gpu } {
+    if bench.cards.is_empty() { return .Some(NO_CARD.clone()) }
+    let there = try bench.cards[0].check()
+    if there is .Err(fault) { .Some(fault.why.clone()) } else { .None }
+}
+
+// Pictures
+
+/// The bytes that a picture takes on the card.
+fn texture_bytes(texture: content.image.Texture) -> u64 {
+    let sum: u64 = 0
+    if texture.mips.is_empty() { return 0 }
+    for level in texture.mips[0] { sum += level.data.len() }
+    if texture.format is .B5G6R5 | .B5G5R5A1 { sum * 8 } else { sum }
+}
+
+/// Names a picture by what it holds.
+fn name_of_texture(texture: content.image.Texture) -> Name {
+    let hash = std.hash.Blake3.new()
+    let kind: u32 = match texture.format {
+        .Rgba8 => 0
+        .Bc1 => 1
+        .Bc2 => 2
+        .Bc3 => 3
+        .Bc7 { srgb } => if srgb { 5 } else { 4 }
+        .B5G6R5 => 6
+        .B5G5R5A1 => 7
+    }
+    let head: Vec<u8> = []
+    for number in [kind, texture.width, texture.height] { head.push_u32_le(number) }
+    hash.update(head)
+    if !texture.mips.is_empty() { for level in texture.mips[0] {
+        let own: Vec<u8> = []
+        own.push_u32_le(level.width)
+        own.push_u32_le(level.height)
+        own.push_u64_le(level.data.len())
+        hash.update(own)
+        hash.update(level.data)
+    } }
+    Name.of(hash.finish())
+}
+
+priv fn format_on_card(format: content.image.TextureFormat) -> wgpu.TextureFormat {
+    match format {
+        .Rgba8 => .Rgba8Unorm
+        .Bc1 => .Bc1RgbaUnorm
+        .Bc2 => .Bc2RgbaUnorm
+        .Bc3 => .Bc3RgbaUnorm
+        .Bc7 { srgb } => if srgb { .Bc7RgbaUnormSrgb } else { .Bc7RgbaUnorm }
+        .B5G6R5 | .B5G5R5A1 => .Rgba32Float
+    }
+}
+
+/// Texels of sixteen bits as four floats each. No card is asked for the game's two formats of that kind.
+fn spread(format: content.image.TextureFormat, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() * 8)
+    for at in 0..data.len() / 2 {
+        for part in format.sample_16(std.bytes.load_u16_le(data, at * 2)) ?? [0.0f32; 4] { out.push_u32_le(part.to_bits()) }
+    }
+    out
+}
+
+/// How many blocks of `side` texels a side takes.
+priv fn blocks_along(texels: u32, side: u32) -> u32 { texels / side + if texels % side != 0 { 1 } else { 0 } }
+
+priv fn on_card(why: str) -> ShaderFault { ShaderFault { why: "artwork GPU: $why" } }
+
+priv fn new_upload(card: wgpu.Card, name: Name, texture: content.image.Texture, used: u64) -> ArtUpload needs { wgpu.Gpu } fails { ShaderFault, wgpu.CardFault } {
+    if texture.mips.is_empty() || texture.mips[0].is_empty() { fail ShaderFault { why: "a picture without texels can't be drawn" } }
+    if texture.format.block_bytes() is .Some(_) && !card.has(wgpu.Feature.TEXTURE_COMPRESSION_BC) { fail ShaderFault { why: "artwork adapter lacks native BC texture sampling" } }
+    let (format, mips) = (format_on_card(texture.format), texture.mips[0].len().to_u32())
+    let own = card.new_texture(wgpu.TextureAsk { label: "native artwork texture", size: wgpu.Extent { width: texture.width, height: texture.height }, format, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer own.release()
+    let (side, unit) = texture.format.unit()
+    let is_spread = texture.format is .B5G6R5 | .B5G5R5A1
+    for mip in 0..mips {
+        let level: view content.image.MipLevel = texture.mips[0][mip.to_u64()]
+        let (across, down) = (blocks_along(level.width, side), blocks_along(level.height, side))
+        if across == 0 || down == 0 { continue }
+        let (to, size) = (wgpu.Texels { texture: own, mip }, wgpu.Extent { width: across * side, height: down * side })
+        if is_spread { card.write_texture(to, spread(texture.format, level.data), across * 16, down, size)? } else { card.write_texture(to, level.data, across * unit.to_u32(), down, size)? }
+    }
+    let view = card.new_view(own, wgpu.ViewAsk { format, mips })?
+    ArtUpload { name, texture: own, view, format, bytes: texture_bytes(texture), used }
+}
+
+/// The picture on the card, brought there when it isn't.
+priv fn ArtBench.upload(mut bench: ArtBench, name: Name, texture: content.image.Texture) -> ArtUpload needs { wgpu.Gpu } fails { ShaderFault } {
+    bench.clock += 1
+    if std.slice.find_index(bench.uploads, { own => own.name == name }) is .Some(at) {
+        bench.uploads[at].used = bench.clock
+        return bench.uploads[at]
+    }
+    let made = new_upload(bench.cards[0], name, texture, bench.clock) catch {
+        ShaderFault { why, .. } => fail ShaderFault { why }
+        wgpu.CardFault { why, .. } => fail on_card(why)
+    }
+    bench.uploads.push(made)
+    made
+}
+
+priv fn ArtBench.let_uploads_go(mut bench: ArtBench) needs { wgpu.Gpu } { bench.keep_uploads(0) }
+
+/// Lets those go that were not used for the longest time, until the rest takes no more than `most` bytes.
+priv fn ArtBench.keep_uploads(mut bench: ArtBench, most: u64) needs { wgpu.Gpu } {
+    let sum: u64 = 0
+    for own in bench.uploads { sum += own.bytes }
+    while !bench.uploads.is_empty() && (sum > most || most == 0) {
+        let oldest: u64 = 0
+        for at in 1..bench.uploads.len() { if bench.uploads[at].used < bench.uploads[oldest].used { oldest = at } }
+        let gone = bench.uploads[oldest]
+        let _ = try bench.uploads.swap_remove(oldest)
+        gone.view.release()
+        gone.texture.release()
+        sum -= gone.bytes
+    }
+}
+
+/// What a slot shows to which the game binds nothing: no colour and no opacity.
+priv fn ArtBench.empty_view(mut bench: ArtBench, kind: TextureKind) -> wgpu.TextureView needs { wgpu.Gpu } fails { ShaderFault } {
+    if kind == .Cube { return bench.passes.empty_cube(bench.cards[0])? }
+    let at: u64 = if kind == .D3 { 1 } else { 0 }
+    if bench.nothing[at] is .Some(own) { return own.view }
+    let made = new_nothing(bench.cards[0], kind) catch { wgpu.CardFault { why, .. } => fail on_card(why) }
+    bench.nothing[at] = .Some(made)
+    made.view
+}
+
+/// The card's textures begin empty.
+priv fn new_nothing(card: wgpu.Card, kind: TextureKind) -> ArtNothing needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "native null texture", size: wgpu.Extent { width: 1, height: 1 }, dimension: if kind == .D3 { .D3 } else { .D2 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer texture.release()
+    let view = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, dimension: if kind == .D3 { .D3 } else { .D2 } })?
+    ArtNothing { texture, view }
+}
+
+// What an ask needs, before anything is recorded
+
+/// A draw with its pass and its pictures. Its constants and corners stand among the bytes of the round.
+priv struct ArtPlan {
+    pass: Pass
+    /// Where each constant block begins, in the order of the pass's blocks.
+    offsets: Vec<u32>
+    pictures: Vec<wgpu.Entry>
+    corners: u64
+    corner_bytes: u64
+}
+
+/// The draws of the ask at a place.
+priv struct ArtPlans {
+    ask: u64
+    draws: Vec<ArtPlan>
+}
+
+/// What is bound at a slot of the pixel stage.
+@derive(Copy)
+priv struct ArtBound {
+    binding: u32
+    /// None where the game binds nothing.
+    upload: Option<ArtUpload>
+}
+
+/// How an ask's draws write their pixels.
+priv fn target_of(own: ArtTechnique, layered: bool) -> wgpu.ColorTarget fails { ShaderFault } {
+    if !layered { return wgpu.ColorTarget { format: .Rgba8Unorm } }
+    if own.state.blend is .Some(blend) && blend.color == LAID_OVER && own.state.mask & 7 == 7 { return wgpu.ColorTarget { format: LAYER, blend: .Some(wgpu.Blend { color: LAID_OVER, alpha: GATHERED }) } }
+    fail ShaderFault { why: "${own.compiled.name} does not blend its colours source over; only such a pass flattens into an image composited later" }
+}
+
+priv fn format_at_binding(bound: Vec<ArtBound>, binding: u32) -> Option<wgpu.TextureFormat> {
+    for own in bound { if own.binding == binding && own.upload is .Some(upload) { return .Some(upload.format) } }
+    .None
+}
+
+priv fn art_pass(passes: Passes, card: wgpu.Card, own: ArtTechnique, layered: bool, bound: Vec<ArtBound>) -> Pass needs { wgpu.Gpu, sys.maths.C } fails { ShaderFault } {
+    let ask = PassAsk { streams: [own.compiled.vertex.facts.packed_stream()], topology: .TriangleStrip, targets: [target_of(own, layered)?] }
+    let pass = passes.pass(card, own.compiled, own.state, ask)?
+    let by_hand = pass.by_hand(card, { binding => format_at_binding(bound, binding) })
+    if by_hand == 0 { return pass }
+    ask.by_hand = by_hand
+    passes.pass(card, own.compiled, own.state, ask)?
+}
+
+/// Fills `bytes` up to a place where a constant block may begin.
+priv fn start_anew(mut bytes: Vec<u8>) { while bytes.len() % wgpu.OFFSET_STEP != 0 { bytes.push(0) } }
+
+/// Puts the constants of a draw behind `bytes`, and answers where each block of the pass begins.
+fn put_blocks(draw: ArtDraw, blocks: Vec<PassBlock>, mut bytes: Vec<u8>) -> Vec<u32> fails { ShaderFault } {
+    let offsets: Vec<u32> = []
+    for block in blocks {
+        let (slot, is_pixel) = (block.binding / 2, block.binding % 2 == 1)
+        // Of two for one slot the later counts.
+        let given: Option<u64> = .None
+        for at in 0..draw.constants.len() { if draw.constants[at].slot == slot && (!is_pixel || draw.pixel_constants) { given = .Some(at) } }
+        let .Some(at) = given else { fail ShaderFault { why: "native constant buffer $slot has not been bound" } }
+        let held = draw.constants[at].values.len() * 4
+        Block { binding: block.binding, size: block.size, reads: block.reads.clone() }.check_written(std.num.min(held, std.u32.MAX.to_u64()).to_u32(), draw.constants[at].known)?
+        start_anew(mut bytes)
+        offsets.push(bytes.len().to_u32())
+        let end = bytes.len() + block.size.to_u64()
+        for value in draw.constants[at].values { if bytes.len() + 4 <= end { bytes.push_u32_le(value.to_bits()) } }
+        while bytes.len() < end { bytes.push(0) }
+    }
+    offsets
+}
+
+/// Puts the corners behind `bytes` as the vertex stage takes them, and answers where they begin and how long they are.
+fn put_corners(inputs: Vec<VertexInput>, corners: [[f32; 5]; 4], mut bytes: Vec<u8>) -> (u64, u64) fails { ShaderFault } {
+    let written: Vec<u8> = []
+    for corner in corners { for value in corner { written.push_u32_le(value.to_bits()) } }
+    start_anew(mut bytes)
+    let at = bytes.len()
+    let packing = Packing.of(.Sprite, inputs)?
+    packing.put(written, 20, 4, mut bytes)?
+    // A stage that takes nothing has a stream all the same.
+    if bytes.len() == at { for _ in 0u64..16 { bytes.push(0) } }
+    (at, bytes.len() - at)
+}
+
+/// The pictures of a draw by their bindings, all on the card. `known`: names of pictures that were worked out in this round.
+priv fn ArtBench.bind_pictures(mut bench: ArtBench, pictures: [content.image.Texture], draw: ArtDraw, mut known: Map<u64, Name>) -> Vec<ArtBound> needs { wgpu.Gpu } fails { ShaderFault } {
+    let out: Vec<ArtBound> = []
+    for (slot, place) in draw.textures {
+        let own = ArtBound { binding: binding_of(slot, .Pixel), upload: .None }
+        if place is .Some(at) {
+            if at >= pictures.len() { fail ShaderFault { why: "a draw names picture $at of ${pictures.len()}" } }
+            let name = known.lookup(at) ?? name_of_texture(pictures[at])
+            known.insert(at, name)
+            own.upload = .Some(bench.upload(name, pictures[at])?)
+        }
+        // Of two for one slot the later counts.
+        out.retain { one => one.binding != own.binding }
+        out.push(own)
+    }
+    out
+}
+
+priv fn ArtBench.plan_draw(mut bench: ArtBench, pictures: [content.image.Texture], draw: ArtDraw, layered: bool, name: Name, mut known: Map<u64, Name>, mut bytes: Vec<u8>) -> ArtPlan needs { wgpu.Gpu, sys.maths.C } fails { ShaderFault } {
+    // What the shader itself is refused for comes first.
+    let inputs = bench.shaders.technique(name)?.compiled.vertex.facts.inputs.clone()
+    let bound = bench.bind_pictures(pictures, draw, mut known)?
+    let pass = art_pass(bench.passes, bench.cards[0], bench.shaders.technique(name)?, layered, bound)?
+    let entries: Vec<wgpu.Entry> = []
+    for slot in pass.textures {
+        let .Some(at) = std.slice.find_index(bound, { one => one.binding == slot.binding }) else { fail ShaderFault { why: "native texture binding ${slot.binding} has not been supplied" } }
+        let view = if bound[at].upload is .Some(own) { own.view } else { bench.empty_view(slot.kind)? }
+        entries.push(wgpu.Entry { binding: slot.place, bound: .View(view) })
+    }
+    let offsets = put_blocks(draw, pass.blocks, mut bytes)?
+    let (corners, corner_bytes) = put_corners(inputs, draw.corners, mut bytes)?
+    ArtPlan { pass, offsets, pictures: entries, corners, corner_bytes }
+}
+
+priv fn ArtBench.plan(mut bench: ArtBench, pictures: [content.image.Texture], ask: ArtAsk, wanted: [ArtWanted], mut known: Map<u64, Name>, mut bytes: Vec<u8>) -> Vec<ArtPlan> needs { wgpu.Gpu, sys.maths.C } fails { ShaderFault } {
+    if ask.draws.is_empty() { fail ShaderFault { why: "empty artwork submission" } }
+    let most = bench.cards[0].limits.texture_side
+    if ask.size[0] == 0 || ask.size[1] == 0 || ask.size[0] > most || ask.size[1] > most { fail ShaderFault { why: "a picture of ${ask.size[0]}x${ask.size[1]} pixels can't be drawn, only of up to $most each way" } }
+    let out: Vec<ArtPlan> = []
+    for at in 0..ask.draws.len() {
+        let own = bench.plan_draw(pictures, ask.draws[at], ask.layered, wanted[at].name, mut known, mut bytes)?
+        out.push(own)
+    }
+    out
+}
+
+// Drawing
+
+/// What a round makes and gives back.
+priv struct ArtHeld {
+    buffers: Vec<wgpu.Buffer> = []
+    textures: Vec<wgpu.Texture> = []
+    views: Vec<wgpu.TextureView> = []
+    groups: Vec<wgpu.BindGroup> = []
+}
+
+priv fn ArtHeld.release(held: ArtHeld) needs { wgpu.Gpu } {
+    for group in held.groups { group.release() }
+    for view in held.views { view.release() }
+    for texture in held.textures { texture.release() }
+    for buffer in held.buffers { buffer.release() }
+}
+
+priv fn ArtHeld.room(mut held: ArtHeld, card: wgpu.Card, size: u64, usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: "artwork", size, usage })?
+    held.buffers.push(buffer)
+    buffer
+}
+
+/// An ask with everything that its commands name.
+priv struct ArtReady {
+    ask: u64
+    size: [u32; 2]
+    layered: bool
+    target: wgpu.Texture
+    view: wgpu.TextureView
+    /// Where its pixels go among those of the round, and the bytes from one row to the next.
+    at: u64
+    row: u64
+    draws: Vec<ArtReadyDraw>
+}
+
+priv struct ArtReadyDraw {
+    pass: Pass
+    offsets: Vec<u32>
+    constants: wgpu.BindGroup
+    pictures: wgpu.BindGroup
+    corners: wgpu.Span
+}
+
+priv fn pixel_bytes(layered: bool) -> u64 { if layered { 8 } else { 4 } }
+
+/// `from`: the buffer with the round's constants and corners.
+priv fn new_ready(card: wgpu.Card, mut held: ArtHeld, from: wgpu.Buffer, ask: ArtAsk, plans: ArtPlans, at: u64) -> ArtReady needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let format: wgpu.TextureFormat = if ask.layered { LAYER } else { .Rgba8Unorm }
+    let target = card.new_texture(wgpu.TextureAsk { label: "artwork output", size: wgpu.Extent { width: ask.size[0], height: ask.size[1] }, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    held.textures.push(target)
+    let view = card.new_view(target, wgpu.ViewAsk { format })?
+    held.views.push(view)
+    let draws: Vec<ArtReadyDraw> = []
+    for own in plans.draws {
+        let blocks: Vec<wgpu.Entry> = [wgpu.Entry { binding: block.place, bound: .Buffer(wgpu.Span { buffer: from, at: 0, len: block.size.to_u64() }) } for block in own.pass.blocks]
+        let constants = card.new_group(own.pass.layouts[0], blocks)?
+        held.groups.push(constants)
+        let pictures = card.new_group(own.pass.layouts[1], own.pictures)?
+        held.groups.push(pictures)
+        draws.push(ArtReadyDraw { pass: own.pass.clone(), offsets: own.offsets.clone(), constants, pictures, corners: wgpu.Span { buffer: from, at: own.corners, len: own.corner_bytes } })
+    }
+    ArtReady { ask: plans.ask, size: ask.size, layered: ask.layered, target, view, at, row: wgpu.rows_size(ask.size[0].to_u64() * pixel_bytes(ask.layered), 1), draws }
+}
+
+/// Draws an ask and copies its pixels into `to`.
+priv fn ArtReady.record(own: ArtReady, mut encoder: wgpu.Encoder, to: wgpu.Buffer) needs { wgpu.Gpu } {
+    let on = encoder.render("artwork", [wgpu.ColorAttachment { view: own.view, load: .Clear }], .None)
+    on.set_blend(wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+    for draw in own.draws {
+        on.set_pipeline(draw.pass.pipeline)
+        on.set_group(0, draw.constants, draw.offsets)
+        on.set_group(1, draw.pictures, [])
+        on.set_group(2, draw.pass.samplers, [])
+        on.set_vertex(0, draw.corners)
+        on.draw(4, 1, 0, 0)
+    }
+    wgpu.RenderPass.end(move on)
+    encoder.copy_to_buffer(wgpu.Texels.of(own.target), to, own.at, own.row.to_u32(), own.size[1], wgpu.Extent { width: own.size[0], height: own.size[1] })
+}
+
+/// Where a round ends that begins with the ask at `from`.
+fn end_of_go(pictures: [content.image.Texture], asks: [ArtAsk], from: u64) -> u64 {
+    let (to, sum, seen): (u64, u64, Set<u64>) = (from, 0, Set.new())
+    while to < asks.len() {
+        let more = weight_of(pictures, asks[to], mut seen)
+        sum = sum.saturating_add(more)
+        if sum > GO_BYTES && to > from { break }
+        to += 1
+    }
+    to
+}
+
+/// The bytes that an ask brings to the card and back, when none of its pictures is there but those in `seen`.
+priv fn weight_of(pictures: [content.image.Texture], ask: ArtAsk, mut seen: Set<u64>) -> u64 {
+    let sum = ask.size[0].to_u64().saturating_mul(ask.size[1].to_u64()).saturating_mul(pixel_bytes(ask.layered))
+    for draw in ask.draws { for (_, place) in draw.textures { if place is .Some(at) && at < pictures.len() && seen.insert(at) { sum = sum.saturating_add(texture_bytes(pictures[at])) } } }
+    sum
+}
+
+/// Draws the asks from `from` to before `to`, and puts what comes of them into `answers`. The shaders have to be there.
+fn ArtBench.draw_go(mut bench: ArtBench, pictures: [content.image.Texture], asks: [ArtAsk], wanted: Vec<ArtWanted>, starts: Vec<u64>, from: u64, to: u64, mut answers: Vec<Option<Result<ArtPixels, ShaderFault>>>) needs { wgpu.Gpu, sys.maths.C } {
+    let held = ArtHeld {}
+    let done = try bench.draw_held(mut held, pictures, asks, wanted, starts, from, to, mut answers)
+    held.release()
+    let .Err(fault) = done else {
+        bench.keep_uploads(KEPT_BYTES)
+        return
+    }
+    // As in the Rust app the pictures come to the card anew after that.
+    bench.let_uploads_go()
+    let left: Vec<u64> = [at for at in from..to if answers[at] is .None]
+    if left.len() > 1 && !fault.lost {
+        // The card doesn't say which one it was, so each is drawn by itself.
+        for at in left { bench.draw_go(pictures, asks, wanted, starts, at, at + 1, mut answers) }
+        return
+    }
+    for at in left { answers[at] = .Some(.Err(on_card(fault.why))) }
+}
+
+priv fn ArtBench.draw_held(mut bench: ArtBench, mut held: ArtHeld, pictures: [content.image.Texture], asks: [ArtAsk], wanted: Vec<ArtWanted>, starts: Vec<u64>, from: u64, to: u64, mut answers: Vec<Option<Result<ArtPixels, ShaderFault>>>) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let (plans, bytes, known): (Vec<ArtPlans>, Vec<u8>, Map<u64, Name>) = ([], [], Map.new())
+    for at in from..to {
+        let made = try bench.plan(pictures, asks[at], wanted.view_of()[starts[at]..starts[at + 1]], mut known, mut bytes)
+        match made {
+            .Ok(draws) => plans.push(ArtPlans { ask: at, draws: draws.clone() })
+            .Err(fault) => answers[at] = .Some(.Err(fault.clone()))
+        }
+    }
+    if plans.is_empty() { return }
+    start_anew(mut bytes)
+    let given = held.room(bench.cards[0], bytes.len(), wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_DST)?
+    bench.cards[0].write(given, 0, bytes)?
+    let (ready, total): (Vec<ArtReady>, u64) = ([], 0)
+    for own in plans {
+        let made = try new_ready(bench.cards[0], mut held, given, asks[own.ask], own, total)
+        match made {
+            .Ok(one) => {
+                total += one.row * one.size[1].to_u64()
+                ready.push(one.clone())
+            }
+            .Err(fault) => {
+                if fault.lost { fail fault.clone() }
+                answers[own.ask] = .Some(.Err(on_card(fault.why)))
+            }
+        }
+    }
+    if ready.is_empty() { return }
+    let read = held.room(bench.cards[0], total, wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC)?
+    let encoder = bench.cards[0].encoder()
+    for own in ready { own.record(mut encoder, read) }
+    let commands = encoder.finish()?
+    let _ = bench.cards[0].send_one(move commands)?
+    let pixels = bench.cards[0].read_buffer(read, total)?
+    for own in ready { answers[own.ask] = .Some(.Ok(ArtPixels { size: own.size, rgba: pixels_of(own.size, own.layered, own.row, pixels.view_of()[own.at..own.at + own.row * own.size[1].to_u64()]) })) }
+}
+
+// Pixels
+
+/// The rows without what lies between them, four bytes a pixel.
+fn pixels_of(size: [u32; 2], layered: bool, row: u64, bytes: [u8]) -> Vec<u8> {
+    let (width, height) = (size[0].to_u64(), size[1].to_u64())
+    let out: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        let line = bytes[y * row..y * row + width * pixel_bytes(layered)]
+        if layered { for x in 0..width { for part in straight(line, x * 8) { out.push(part) } } } else { out.push_bytes(line) }
+    }
+    out
+}
+
+/// Four gathered half floats as a pixel, the colours divided by the opacity.
+priv fn straight(line: [u8], at: u64) -> [u8; 4] {
+    let opacity = half_float(std.bytes.load_u16_le(line, at + 6))
+    let out: [u8; 4] = [0, 0, 0, stored_byte(opacity)]
+    if opacity > 0.0f32 { for k in 0u64..3 { out[k] = stored_byte(half_float(std.bytes.load_u16_le(line, at + k * 2)) / opacity) } }
+    out
+}
+
+/// From nothing to one as a byte. What is no number is nothing.
+priv fn stored_byte(value: f32) -> u8 { if value >= 1.0f32 { 255 } else if value > 0.0f32 { (value * 255.0f32).round().to_u8() } else { 0 } }
+
+fn half_float(bits: u16) -> f32 {
+    let word = bits.to_u32()
+    let (sign, exponent, mantissa): (u32, u32, u32) = ((word & 0x8000) << 16, word >> 10 & 31, word & 0x3ff)
+    if exponent == 0 {
+        // 2^-24 for each step.
+        let small = mantissa.to_f32() * 5.960_464_5e-8f32
+        return if sign == 0 { small } else { -small }
+    }
+    std.f32.from_bits(sign | (if exponent == 31 { 255u32 } else { exponent + 112 }) << 23 | mantissa << 13)
+}

@@ -1,6 +1,6 @@
 """Unit X4's comparison: what pkg/shade makes of every shader file against what the Rust app's own code makes of it.
 
-    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts words source effects order rule]
+    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts words read source effects order rule]
 
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
@@ -11,6 +11,8 @@ facts   every technique of every shader file with every set of defines the app h
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
         With --texts it keeps the words of every form, and valid.py holds each module to the rules of SPIR-V
 words   walk.py over the words of every form of every program, those `facts` kept for --texts, and valid.py once more
+read    `facts` twice with a store that keeps its answers in a file: the second start takes them all from there, compiles nothing but what DXC
+        refuses, and says the same as the Rust app. With the shaders of `made` too, where whole texts have answers of their own
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
 order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged answer and one that was cut off
@@ -322,7 +324,8 @@ def looser(theirs, ours):
                 kept.append(line)
         copies.append(path.with_name(path.name + ".both"))
         copies[-1].write_text("\n".join(kept), encoding="utf-8", errors="surrogateescape", newline="\n")
-    for folder in (Path(f"{theirs}.wgsl"), Path(f"{ours}.spv")):
+    # `read` keeps no words.
+    for folder in filter(Path.exists, (Path(f"{theirs}.wgsl"), Path(f"{ours}.spv"))):
         for left in os.listdir(folder):
             if left.split(".")[0] in gone: (folder / left).unlink()
     if wrong:
@@ -472,6 +475,24 @@ def changed_stages(args, user, held):
     return stages_waiting((work / "told").read_text(encoding="utf-8").split("\n"))
 
 
+def read_again(args, places, stack, theirs, ours, rust):
+    """Two starts with one file of answers. What the second one reads there has to be what the Rust app has."""
+    shutil.rmtree(args.work / "read", ignore_errors=True)
+    did = []
+    for _ in range(2):
+        run = subprocess.run([args.blood, "read", *places, ours], check=True, timeout=3600, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        told = next(line for line in run.stderr.splitlines() if " compiled, " in line)
+        did.append((int(told.split(" compiled, ")[0].split()[-1]), int(told.split(" from files, ")[0].split()[-1])))
+    right = did[0][0] > 0 and did[0][1] == 0 and did[1] == (0, did[0][0])
+    print(f"{'PASS' if right else 'FAIL'} {stack} read: the first start compiled {did[0][0]} stages, the second {did[1][0]} and took {did[1][1]} from the file")
+    if not theirs.exists() or args.made:
+        subprocess.run([args.rust, "facts", *places, theirs], **rust)
+    theirs, ours, others = looser(theirs, ours) if args.made else (theirs, ours, 0)
+    count, found = differences(f"{stack} read", ours, theirs)
+    if not right: found["read again"] = 1
+    return count + others + (not right), found
+
+
 def stages_waiting(lines):
     did = next(at for at, line in enumerate(lines) if line.startswith("compiled "))
     return [line.split(" ", 2)[2] for line in lines[1:did]], lines[did]
@@ -495,7 +516,7 @@ def main():
     if args.kinds == ["made"]:
         args.shaders = args.work / "made-shaders"
         made.write(args.shaders)
-        args.texts, args.kinds, args.made = True, ["facts", "words"], True
+        args.texts, args.kinds, args.made = True, ["facts", "words", "read"], True
         LOOSE_WORDS.append(True)
     if args.shaders:
         args.work = args.work / args.shaders.name
@@ -504,7 +525,7 @@ def main():
     rust = {"check": True, "env": quiet(args.work)}
     failed, kinds, stack = 0, collections.Counter(), user.name
     places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
-    for kind in args.kinds or ["facts", "words", "source", "effects", "order", "rule"]:
+    for kind in args.kinds or ["facts", "words", "read", "source", "effects", "order", "rule"]:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
@@ -530,6 +551,8 @@ def main():
             print(f"{'FAIL' if count else 'PASS'} {stack} words: {found['words outputs']} outputs of {found['words stages']} different pairs of stages")
             found["rules"] = valid.told(f"{stack} {kind}", f"{facts}.blood.spv")
             count += found["rules"]
+        elif kind == "read":
+            count, found = read_again(args, places, stack, theirs, ours, rust)
         elif kind == "effects":
             look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
             run = subprocess.run([args.rust, "effects", *look, theirs], **rust, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")

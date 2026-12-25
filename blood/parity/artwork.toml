@@ -1,0 +1,135 @@
+unit = "artwork"
+folders = ["pkg/campaign/art", "pkg/shade/artwork.blood", "pkg/shade/bench.blood", "pkg/shade/flag.blood"]
+compare = "python blood/apps/parity/artwork/compare.py --rust ORACLE --blood PARITY_ARTWORK --dxc DXC --game GAME --inputs RECORDINGS --stacks STACKS --work WORK [--cases plain,look] pictures find flags held. It needs a card ticket, WGPU_ADAPTER_NAME and WGPU_BACKEND; `cost --cases plain --rounds 3` for the times"
+reference = """
+The example `artwork` of crates/reference on the branch blood/artwork-reference: python tools/boat.py build --release -p reference --example
+artwork --out DIR. It calls the app's own code: `art::dispatch` and `Loader::shield` with `shield_flag::fit`, `resolve_native_equipment_icon`, and
+`flag_rectangle_mapped`. Opened for it in app-content: `catalogue_of`, and `loader_over`, which is the second half of `read_native`, so that visual
+mods can be laid over the content between the two. It names every sprite, shield and resource, and compare.py chooses among them: no input comes
+from our side. Both programs draw on the card that WGPU_ADAPTER_NAME names; the Rust side asks it for what `Renderer::new` asks for."""
+
+[[case]]
+name = "plain pictures"
+kind = "pictures"
+what = "fixture8 and the plain game, 2,631 pictures as a page asks for them, to the last bit of every pixel: every sprite with a mask, a shader of its own, frames that play or lie one below the other, a sample of those with pictures that move over them and of the plain ones, up to eight frames of each, frames that don't exist, 60 flags in the top bar's shield at three sizes, flags, resources, icons of texts, units, templates, portraits, files, badges, faint ones and what stands in; name, size, reason and note as words"
+
+[[case]]
+name = "mod pictures"
+kind = "pictures"
+what = "the same with long8, a large recording made with a mod"
+
+[[case]]
+name = "look pictures"
+kind = "pictures"
+what = "a visual mod over it (made.py): other pictures and another number of frames under the game's names, sprites of its own with a mask, with two pictures that move, with one that turns, larger than a page shows them, and with frames that play, another shield, and a shader that changes red and green over"
+
+[[case]]
+name = "broken pictures"
+kind = "pictures"
+what = "a visual mod with a texture that is no picture, one that is not there, a shield without a mask that can be read and a shader that no compiler takes: the recorded picture is drawn, and each is noted"
+
+[[case]]
+name = "misuse pictures"
+kind = "pictures"
+what = "a visual mod whose shield shader paints with the flag's rectangle: the recorded shield is drawn"
+
+[[case]]
+name = "unread pictures"
+kind = "pictures"
+what = "a visual mod whose file of sprites ends in the middle"
+
+[[case]]
+name = "withheld pictures"
+kind = "pictures"
+what = "the look mod, and both programs told that nobody verified what the recording was made with: names are withheld, pictures are not"
+
+[[case]]
+name = "find"
+kind = "words"
+what = "where the picture of an equipment comes from, about 720 sprites and files in every case above: which file and layer, or why not"
+
+[[case]]
+name = "flags"
+kind = "words"
+what = "check_flag against flag_rectangle_mapped for the shaders of all 13 maskedShieldTypes, all other shader files of the game and the 46 of made.py that map a flag in other ways or misuse its rectangle, with a visual mod and from the recorded files. Nothing is drawn with them"
+
+[[case]]
+name = "held"
+kind = "scenario"
+what = "ours alone: 18 pictures without a card, with one, after a stop, on a lost card and on another one. Whatever may come in a moment says so, and what comes is the same each time"
+
+[[case]]
+name = "X4 read"
+kind = "texts"
+what = "X4's comparison with a store that keeps its answers in a file: the second start compiles nothing and says of every technique what the Rust app says, for the game's shaders and for those of X4's made.py, where whole texts have answers of their own"
+
+[cost]
+how = """
+25 December 2026, both programs in turn on one computer, three rounds behind one that fills the folders for compiled shaders, on fixture8 and an
+RTX 5090 with Vulkan. The computer was full of other work: waiting for a processor is in the first pair of numbers. Milliseconds that went by, ours
+and Rust's, then milliseconds of all processors, which are counted in steps of 16. As in the app the Rust side has four threads that take a picture
+each. The second table was measured with notes/units/needs/artwork-for-C3.patch."""
+table = [
+    "the first sprite of a program, with the interface's sprite files: 491, 73; 391, 47",
+    "one more sprite: 35, 48; below 16, 16. It took 4 to 5 ms on both sides when the computer was quieter",
+    "the first shield: 619, 91; 469, 47",
+    "60 shields: 156, 78; 78, 141",
+    "the seven resources: 503, 84; 578, 63",
+    "30 sprites: 35, 70; 47, 109. 300 sprites: 2518, 816; 656, 1172",
+    "60 frames of one sheet: 215, 226; 16, 188",
+    "any of them asked for again: below 0.3, 40 to 115; 300 of them 8, 142",
+]
+table_with_the_patch = [
+    "the first sprite: 208, 44; 359, 31. The first shield: 169, 48; 547, 47. The seven resources: 126, 72; 406, 47",
+    "60 shields: 31, 48; 47, 141. 30 sprites: 18, 73; 47, 125. 300 sprites: 283, 915; 578, 1219. 60 frames of one sheet: 8, 253; below 16, 188",
+]
+memory = """
+Private bytes before and after 300 sprites: 253 to 326 MB, Rust's 158 to 219; both keep 64 MiB of pictures on the card. Before the rounds
+(`Known.bring_round`) ours went to 396, with 427 at the most. 60 frames of one sheet add nothing: the sheet is read and lies in memory once. Before
+the first picture ours holds 75 MB more than Rust: the sprites' declarations, of which Rust has a compact table in its cache folder."""
+under_ten = """
+Slower than Rust, all of it before the first pixel and once for a program: (1) the interface's sprite files are parsed at each start, where Rust reads
+a table from its cache folder; the part `.Sprites` belongs to the content, which reads it at the opening for names too. (2) To find the window of the
+shield and that of the resources every one of the 455 .gui files is opened, twice; Rust keeps an index. The patch for C3 takes the slow search away, a
+reader for several windows at once would halve the rest. Both stand under needs in notes/units/artwork.md.
+Pages of sprites are two to four times as fast as Rust's: files are read and hashed, and the card is waited for once in sixteen sheets."""
+reuse = "ResolvedArtCache and SpriteImages: `Pictures.kept`. InstalledCaches, map size, programs: `Known`. Textures by hash, 64 MiB: `ArtBench.uploads`. Pipelines: `Passes`. A sheet that several frames share: read and uploaded once, which Rust does for each frame"
+
+[[allowed]]
+part = "shader-name"
+approved = false
+agreed = "asked of the lead, 2026-12-25"
+reason = """
+A reason why a shield's shader doesn't map its flag names the shader file. Rust keeps shaders by what is in them, so gfx/FX/x.shader is called
+gfx/FX/x.lua there when that name of the same file was asked for first. Ours says the name that was asked for. `names_the_asked` in compare.py holds
+the rest of the words to Rust's."""
+
+[[allowed]]
+part = "one-alone"
+approved = true
+agreed = "the lead, 2026-12-25, 15:22"
+reason = "One picture that can't be drawn leaves the others of the same load alone. In Rust a submission fails as a whole; the app hands in one picture at a time, so nobody sees a difference."
+
+[[allowed]]
+part = "panel"
+approved = false
+agreed = "asked of the lead, 2026-12-25"
+reason = """
+`ShieldStyle::load` unpacks the shield's overlay for a panel that no part of the app shows, and so refuses a shield whose overlay is BC7. Ours has no
+panel and draws it. No shield of the game or of our mods has such an overlay: read in the code, not run."""
+
+[[allowed]]
+part = "card-words"
+approved = false
+agreed = "asked of the lead, 2026-12-25"
+reason = "What the graphics card refuses, and a shield whose shader doesn't blend source over, is told in our own words. The comparison meets neither."
+
+[[allowed]]
+part = "let-go"
+approved = false
+agreed = "asked of the lead, 2026-12-25"
+reason = """
+Rust keeps finished pictures as PNGs of 6 MiB at the most (dashboard-text/src/artwork.rs:107), but remembers for good that a picture is done. One that
+was let go and is asked for again, at another size say, is refused: "Rendered artwork .. is no longer available in memory". Seen in the first run of
+this comparison, 59 of 2,631 pictures. Ours draws it. compare.py asks for all of one sprite together, so that Rust still has it; the entry is in
+notes/bugs-found.md."""
