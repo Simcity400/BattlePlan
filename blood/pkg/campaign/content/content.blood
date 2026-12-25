@@ -15,7 +15,7 @@
 ///
 /// The task that draws, in every frame that asks something:
 ///
-///     provide { campaign.content.Recorded(own, countries, telling, recording, kept, line, shows_hidden) } { campaign.turn(..) }
+///     provide { campaign.content.Recorded(own, countries, telling, recording, line, shows_hidden) } { campaign.turn(..) }
 ///
 /// Afterwards the worker goes on, and between two frames the task that draws takes in what is new:
 ///
