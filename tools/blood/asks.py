@@ -608,7 +608,7 @@ class Table:
     def __init__(self, script, program, folder, environment, recording, schema=None, place="", freezing=False, patience=1):
         self.script, self.program, self.folder = script, program, folder
         self.place, self.freezing, self.recorder, self.programs, self.patience = place, freezing, None, started.Programs(), patience
-        self.within = ANSWERS_WITHIN * patience
+        self.within, self.over = ANSWERS_WITHIN * patience, None
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
         # Each data folder keeps what was worked out for itself, as in the Rust tests. In one place for all of them a table could be
         # answered from what another profile saw, with another game or mod.
@@ -668,7 +668,15 @@ class Table:
     def shim(self):
         return {**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}
 
+    def start(self, command, **options):
+        """Starts a program of this table, unless its programs have worked for too long already."""
+        if self.over:
+            raise Cut(self.over)
+        return self.programs.start(command, **options)
+
     def call(self, words):
+        if self.over:
+            raise Cut(self.over)
         done = self.programs.run(self.command(words), MINUTES * 60, env=self.shim(), cwd=self.folder)
         return self.answer(words, done.returncode, done.stdout, done.stderr)
 
@@ -848,7 +856,7 @@ class Table:
 
     def do_begin(self, step):
         words = self.words(step["begin"])
-        self.begun[step["as"]] = words, self.programs.start(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.begun[step["as"]] = words, self.start(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def do_ended(self, step):
         words, child = self.begun.pop(step["ended"])
@@ -873,7 +881,7 @@ class Table:
         standin.end(int(self.filled(step["crash"])))
 
     def do_serve(self, step):
-        self.servers[step["serve"]] = Server(self.programs.start, self.command(["mcp", *self.filled(step.get("words", []))]), self.shim(), self.within)
+        self.servers[step["serve"]] = Server(self.start, self.command(["mcp", *self.filled(step.get("words", []))]), self.shim(), self.within)
 
     def do_tell(self, step):
         server = self.servers[step["tell"]]
@@ -923,7 +931,7 @@ class Table:
         if reader is not None:
             os.close(reader)
         program = [str(self.program.with_name(step["of"] + self.program.suffix)), *words] if "of" in step else self.command(words)
-        child = self.programs.start(program, env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        child = self.start(program, env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
         if reader is not None:
             os.close(writer)
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
@@ -938,7 +946,7 @@ class Table:
     def do_sweep(self, step):
         """The places are asked through one server that stays, because each of them takes three commands."""
         found, number = Fields(), 0
-        server = Server(self.programs.start, self.command(["mcp", "--groups", "app"]), self.shim(), self.within)
+        server = Server(self.start, self.command(["mcp", "--groups", "app"]), self.shim(), self.within)
 
         def ask(name, **given):
             nonlocal number
@@ -979,7 +987,7 @@ class Table:
         environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if value is not None and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
         words = [str(self.program), *([] if window else ["--headless"]), *([] if window or "profile" in step and "end" not in step else ["--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
                  "--script", str(script), "--size", step.get("size", "1280x800"), *(["--scale", POINTS] if step.get("points") else []), *map(str, asked.get("with", []))]
-        child = self.programs.start(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child = self.start(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if "beside" not in step:
             return self.ended_run(child, step, name, taken, last, *child.communicate(timeout=MINUTES * 60))
         lines, wrong = queue.Queue(), []
@@ -1053,12 +1061,12 @@ class Table:
     @contextlib.contextmanager
     def limited(self, seconds):
         """Ends the table's programs when they have worked for so many seconds of a processor, waiting not counted, and says so with Cut."""
-        done, cut = threading.Event(), threading.Event()
+        done = threading.Event()
 
         def watch():
             while not done.wait(1):
                 if self.programs.worked() > seconds:
-                    cut.set()
+                    self.over = f"more than {seconds} s of its programs' own work"
                     self.programs.end()
                     return
 
@@ -1068,8 +1076,8 @@ class Table:
         try:
             yield
         except Exception:
-            if cut.is_set():
-                raise Cut(f"more than {seconds} s of its programs' own work") from None
+            if self.over:
+                raise Cut(self.over) from None
             raise
         finally:
             done.set()

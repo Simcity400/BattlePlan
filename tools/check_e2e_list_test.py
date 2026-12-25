@@ -233,8 +233,11 @@ class Runs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             table = self.table(folder)
             with self.assertRaises(asks.Cut), table.limited(1):
-                table.programs.run([sys.executable, "-c", "while True: pass"], 60)
+                table.start([sys.executable, "-c", "while True: pass"]).wait()
                 raise asks.Wrong("it gave no answer")
+            for again in (table.start, table.call):
+                with self.assertRaises(asks.Cut):
+                    again([sys.executable, "-c", ""])
             table.end()
             table = self.table(folder)
             with table.limited(1):
