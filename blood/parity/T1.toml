@@ -36,10 +36,10 @@ agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours 
 
 [[allowed]]
 case = "cards-units"
-line = "cards of railway guns when map.railwayGunCounters is off"
+line = "cards of railway guns when map.railwayGunCounters is off, and of factions' theatres when map.theatrePins is off"
 lines = 0
-shown = "e2e/cards-units/asks/guns-and-theatres.json: map.railwayGunCounters=off"
-reason = "The same fault of the Rust app as with naval counters, seen in a made-up world: the gun's counter is gone and its card still answers the pointer."
+shown = "e2e/cards-units/asks/guns-and-theatres.json: map.railwayGunCounters=off, map.theatrePins=off"
+reason = "The same fault of the Rust app as with naval counters, seen in a made-up world: gun and theatre still answer the pointer with their cards. All other lines of the table are so in the Rust app."
 approved = true
 agreed = "the lead, 2026-12-25, cards of a map layer that is switched off: ours shows none; the Rust app still shows those of naval counters and land battle markers"
 

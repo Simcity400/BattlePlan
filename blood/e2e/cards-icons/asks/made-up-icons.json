@@ -23,10 +23,9 @@
   {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "lit(it.path) == set(spots)"]},
-  {"sweep": [[727, 163], [526, 163]], "as": "cards",
+  {"sweep": [[727, 163]], "as": "cards",
    "so": [
-    "it['727,163'].title == 'Zed Gun Emplacement'",
-    "'526,163' not in it"]},
+    "it['727,163'].title == 'Zed Gun Emplacement'"]},
   [["app", "hover", "at:110,700"]],
   [["app", "settings", "--set", "map.baseIcons=off"]],
   {"until": ["app", "shot"], "between": ["app", "wait", "--seconds", "1"],

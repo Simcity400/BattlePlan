@@ -1,11 +1,11 @@
 {
- "about": "Command-line export refusals: a configured FFmpeg encoder that does not exist fails with encoder.unavailable naming the path, a whole recording renders the same page cleanly as control, and rendering a damaged widget fails with export.failed for the unavailable reading without writing an output file",
+ "about": "Command-line export refusals: a configured FFmpeg encoder that does not exist fails with encoder.unavailable naming the path, and a page renders at the last hour, but at the first hour, whose reading the recording does not have, it fails with export.failed and writes no file",
  "from": [],
- "recordings": {"campaign": "two-days", "whole": "fixture8", "damaged": "damaged-fixture8"},
+ "recordings": {"campaign": "two-days", "real": "fixture8"},
  "folders": {"world": "map-world"},
  "drawn": true,
  "steps": [
-  {"pages": {"alpha": ["factories/race"], "partial": ["production-lines/default"]}},
+  {"pages": {"alpha": ["factories/race"], "spending": ["political-power-spending/default"]}},
   {"settings": "$(changed(changed(defaults.settings, 'export_backend', {'Ffmpeg': native(run + '/no-such-ffmpeg')}), 'folders.game', native(world + '/game')))"},
   {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
   {"write": "$(run)/private/roaming/$('BattlePlan' if windows else 'battleplan')/content.json", "json": {"game_dir": "$(native(world + '/game'))", "user_dir": "$(native(world + '/user'))"}},
@@ -13,12 +13,12 @@
     "fails encoder.unavailable",
     "'no-such-ffmpeg' in error.message",
     "not exists(run + '/no-encoder.mp4')"],
-  [["recording", "info", "$(damaged)", "--data", "$(run)/data"], "last = it.span.last.hour"],
-  [["render", "$(whole)", "--target", "page:partial", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/whole.png"],
-    "size_of(run + '/whole.png') == [320, 180]"],
-  [["render", "$(damaged)", "--target", "page:partial", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/damaged.png"],
+  [["recording", "info", "$(real)", "--data", "$(run)/data"], "first = it.span.first.hour", "last = it.span.last.hour"],
+  [["render", "$(real)", "--target", "page:spending", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/last.png"],
+    "size_of(run + '/last.png') == [320, 180]"],
+  [["render", "$(real)", "--target", "page:spending", "--hour", "$(first)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/first.png"],
     "fails export.failed",
     "'not available at this hour' in error.message",
-    "not exists(run + '/damaged.png')"]
+    "not exists(run + '/first.png')"]
  ]
 }

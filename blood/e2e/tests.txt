@@ -734,12 +734,12 @@ the_native_map_warns_only_when_the_installed_executable_differs_from_the_recordi
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/loading | cameras | script | cameras/loading | waits for ours
 cameras/pop-out | cameras | script | cameras/pop-out | waits for ours
-cards-icons/made-up-icons | cards-icons | script | cards-icons/made-up-icons | waits for made
+cards-icons/made-up-icons | cards-icons | script | cards-icons/made-up-icons | waits for ours
 cards-icons/operatives | cards-icons | script | cards-icons/operatives | passes Rust
 cards-icons/real-map-icons | cards-icons | script | cards-icons/real-map-icons | passes Rust
 cards-icons/resistance | cards-icons | script | cards-icons/resistance | passes Rust
 cards-units/fleets | cards-units | script | cards-units/fleets | waits for ours
-cards-units/guns-and-theatres | cards-units | script | cards-units/guns-and-theatres | waits for made
+cards-units/guns-and-theatres | cards-units | script | cards-units/guns-and-theatres | waits for ours
 cards-units/land | cards-units | script | cards-units/land | waits for ours
 cards-units/made-up | cards-units | script | cards-units/made-up | passes Rust
 cards-units/ports | cards-units | script | cards-units/ports | passes Rust
@@ -761,13 +761,13 @@ export/finish-failed | export | script | export/finish-failed | waits for ours
 export/map-dialog-and-command | export | script | export/map-dialog-and-command | waits for ours
 export/on-screen | export | script | export/on-screen | passes Rust
 export/presets | export | script | export/presets | passes Rust
-export/refused | export | script | export/refused | waits for ours
-export/save-partial | export | script | export/save-partial | waits for ours
+export/refused | export | script | export/refused | passes Rust
+export/save-partial | export | script | export/save-partial | waits for made
 export/viewport-and-follow | export | script | export/viewport-and-follow | waits for ours
 library/failed-opens | library | script | library/failed-opens | waits for ours
 library/row-menu | library | script | library/row-menu | waits for ours
 map-controls/minimap-pings | map-controls | script | map-controls/minimap-pings | waits for ours
-map-controls/mode-bar | map-controls | script | map-controls/mode-bar | waits for ours
+map-controls/mode-bar | map-controls | script | map-controls/mode-bar | passes Rust
 map-controls/mode-bar-slots | map-controls | script | map-controls/mode-bar-slots | waits for ours
 map-modes/strikes-and-explosions | map-modes | script | map-modes/strikes-and-explosions | waits for made
 pages/added-views | pages | script | pages/added-views | passes Rust

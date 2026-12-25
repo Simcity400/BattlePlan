@@ -1,30 +1,30 @@
 {
- "about": "The icons of a strait and of a canal: the provinces that their rule names are outlined while the pointer is over the icon, and no longer once it has left",
+ "about": "The icons of a strait and of a canal: the provinces that their rule names are outlined while the pointer is over the icon, and no longer once it has left. The outline lies beside the pointer, there where a card would be; divisions are switched off because one stands on the canal",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
   ["app", "show", "map", "--timeout", "600"],
-  ["app", "settings", "--set", "map.fog=off"],
+  ["app", "settings", "--set", "map.fog=off", "--set", "map.landCounters=off"],
   ["app", "map", "--mode", "strategic_navy", "--timeout", "120"],
   ["app", "map", "--move", "2705,1246,250", "--timeout", "120"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "gibraltar"},
   ["app", "hover", "map:2705,1246"],
   ["app", "wait", "--seconds", "1"],
-  {"keep": "gibraltar-over"},
+  {"keep": "gibraltar-over", "card": [1027, 571]},
   ["app", "hover", "at:110,700"],
   ["app", "wait", "--seconds", "1"],
-  {"keep": "gibraltar-left", "against": "gibraltar-over"},
+  {"keep": "gibraltar-left", "against": "gibraltar-over", "card": [1027, 571]},
   ["app", "map", "--move", "3308,1150,250", "--timeout", "120"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "suez"},
   ["app", "hover", "map:3308,1150"],
   ["app", "wait", "--seconds", "1"],
-  {"keep": "suez-over"},
+  {"keep": "suez-over", "card": [1027, 571]},
   ["app", "hover", "at:110,700"],
   ["app", "wait", "--seconds", "1"],
-  {"keep": "suez-left", "against": "suez-over"}
+  {"keep": "suez-left", "against": "suez-over", "card": [1027, 571]}
  ]
 }

@@ -395,6 +395,9 @@
  "map-world-icons": {
   "by": "a folder like map-world: made_worlds.rs (icons), its installation with the files of blood/parity/T1-made/worlds/map-world-icons"
  },
+ "reading-lost": {
+  "by": "nobody yet: a recording of two days whose capture of politics no longer accounts for every change of political power from hour 12 on, so that political-power-spending/default is drawn up to hour 11 and refuses from then on (PoliticsCaptureCoverage; power_spending_checks_the_saved_hour_and_the_pause_independently in agent_cli.rs writes such rows)"
+ },
  "map-world-strikes": {
   "by": "nobody yet: blood/e2e/README.md says what it has to hold"
  },

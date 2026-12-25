@@ -266,19 +266,21 @@ index b5e72e959b..530fe0c019 100644
 +    judged(&["=expand-play.battleplan"], dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size);
 +}
 diff --git a/crates/app-shell/tests/integration/common/map.rs b/crates/app-shell/tests/integration/common/map.rs
-index a010e1ea10..4400a03b82 100644
+index a010e1ea10..124f5efa8f 100644
 --- a/crates/app-shell/tests/integration/common/map.rs
 +++ b/crates/app-shell/tests/integration/common/map.rs
-@@ -66,6 +66,8 @@ pub struct Variant<'a> {
+@@ -66,6 +66,10 @@ pub struct Variant<'a> {
      pub raid_cache: Option<&'a str>,
      pub truncated: Option<(TableId, i32, u32)>,
      pub unavailable: Option<(TableId, std::ops::RangeInclusive<i32>, &'a str)>,
 +    /// As in pull request #1949: the recording carries no content and relies on the installed game.
 +    pub install_backed: bool,
++    /// Rows of its own over those of every hour.
++    pub dressed: Option<&'a dyn Fn(DecodedFrame) -> DecodedFrame>,
  }
  
  pub struct Drawn<'a> {
-@@ -141,14 +143,18 @@ fn record(recording: &Path, game: &synthetic_game::Built, variant: &Variant<'_>,
+@@ -141,16 +145,26 @@ fn record(recording: &Path, game: &synthetic_game::Built, variant: &Variant<'_>,
      identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
      let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
      let recorded = variant.unrecorded.map_or_else(|| Ok(engine_executable::executable_tables::recorded::encode(tables)), |reason| Err(reason.to_owned()));
@@ -303,8 +305,17 @@ index a010e1ea10..4400a03b82 100644
 +        )
 +    }
      .expect("the game facts of the synthetic map installation are packed");
-     let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(of_campaign(campaign, frame(hour)), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
+-    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(of_campaign(campaign, frame(hour)), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
++    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS)
++        .map(|hour| unavailable(truncated(settled(raided(of_campaign(campaign, frame(hour)), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref()))
++        .map(|frame| match variant.dressed {
++            Some(dress) => dress(frame),
++            None => frame,
++        })
++        .collect());
      let Record::SessionStart(session) = &mut records[0] else {
+         unreachable!("a capture's records start with its session")
+     };
 diff --git a/crates/app-shell/tests/integration/common/mod.rs b/crates/app-shell/tests/integration/common/mod.rs
 index 2059737d83..0acb6765da 100644
 --- a/crates/app-shell/tests/integration/common/mod.rs
@@ -364,7 +375,7 @@ index d9e0d22d95..f65485b73f 100644
 +    crate::made::from(&["designs.battleplan"], a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed);
 +}
 diff --git a/crates/app-shell/tests/integration/export_map.rs b/crates/app-shell/tests/integration/export_map.rs
-index 125d6d413c..aee13b3730 100644
+index 125d6d413c..1c058d1057 100644
 --- a/crates/app-shell/tests/integration/export_map.rs
 +++ b/crates/app-shell/tests/integration/export_map.rs
 @@ -123,6 +123,7 @@ fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_wher
@@ -383,6 +394,15 @@ index 125d6d413c..aee13b3730 100644
      session.start(&game);
      let picture = session.folder.join("map.png");
      let made = session.cli(&["render", recording.to_str().unwrap(), "--target", "map", "--hour", "0", "--camera", "16,16,30", "--size", "640x360", "--out", picture.to_str().unwrap(), "--session", name]);
+@@ -199,7 +201,7 @@ const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
+     techniques: &["PdxMeshStandard", "PdxMeshStandardShadow", "PdxMeshColor", "PdxMeshColorShadow"],
+ };
+ 
+-fn flat_roof(side: f32) -> Vec<u8> {
++pub(crate) fn flat_roof(side: f32) -> Vec<u8> {
+     fn property(out: &mut Vec<u8>, name: &str, kind: u8, values: &[[u8; 4]]) {
+         out.extend([b'!', name.len() as u8]);
+         out.extend(name.as_bytes());
 @@ -309,6 +311,7 @@ impl Filmed {
          let session = common::map::Session::new(name);
          let recording = session.folder.join("map.battleplan");
@@ -436,10 +456,10 @@ index 28112915bb..6400411ebe 100644
 +}
 diff --git a/crates/app-shell/tests/integration/made.rs b/crates/app-shell/tests/integration/made.rs
 new file mode 100644
-index 0000000000..b15e8f91f5
+index 0000000000..bcb86f5fcd
 --- /dev/null
 +++ b/crates/app-shell/tests/integration/made.rs
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,365 @@
 +//! Keeps what these tests write for themselves, under the names of blood/e2e/made.json.
 +//!
 +//! BATTLEPLAN_MADE_INTO=DIR writes the recordings, page documents and folders there. A test runs until the last one it is asked
@@ -579,7 +599,7 @@ index 0000000000..b15e8f91f5
 +    done();
 +}
 +
-+fn installation(game: &synthetic_game::Built, root: &Path) {
++pub fn installation(game: &synthetic_game::Built, root: &Path) {
 +    copy_all(&game.game_dir, &root.join("game"));
 +    copy_all(&game.user_dir, &root.join("user"));
 +}
@@ -788,6 +808,7 @@ index 0000000000..b15e8f91f5
 +    plain();
 +    seen_in_part();
 +    folders();
++    crate::made_worlds::made();
 +    crate::acceptance::made();
 +    crate::agent_cli::made();
 +    crate::agent_changes::made();
@@ -804,15 +825,193 @@ index 0000000000..b15e8f91f5
 +    let failed = FAILED.take();
 +    assert!(failed.is_empty(), "not made: {failed:?}");
 +}
+diff --git a/crates/app-shell/tests/integration/made_worlds.rs b/crates/app-shell/tests/integration/made_worlds.rs
+new file mode 100644
+index 0000000000..eba4a3af9c
+--- /dev/null
++++ b/crates/app-shell/tests/integration/made_worlds.rs
+@@ -0,0 +1,171 @@
++//! Worlds of the made-up map that no Rust test has: what lies in an installation beside the map's own files comes from
++//! BATTLEPLAN_MADE_WORLDS/NAME (blood/parity/T1-made/worlds), the rows of the recording from here.
++
++use crate::common::map;
++use dashboard_base::test_fixtures as fixtures;
++use replay_data::rows::*;
++use replay_data::scope::CaptureMode;
++use replay_frame::frame::{DecodedFrame, TableView};
++use std::path::Path;
++
++const ZZA: u32 = 701;
++const ZZB: u32 = 801;
++const WALKERS: u32 = 10;
++const GUN: u64 = 31;
++const FACTION: u64 = 5;
++const HEADQUARTER: u32 = 61;
++const FACILITY: u32 = 62;
++const ROCKETS: u32 = 63;
++const GUNS: u32 = 64;
++const RADAR: u32 = 65;
++const HARBOUR: u32 = 66;
++const RESULT: u64 = 71;
++const NAVAL_HEADQUARTERS: u32 = 0x8000;
++const FULL: i64 = 100_000;
++
++fn put(frame: &mut DecodedFrame, rows: TableRows) {
++    let at = rows.table().index();
++    frame.tables[at] = TableView::Complete(rows).into();
++    frame.metrics.table_ns[at] = 1;
++}
++
++fn token(token: u32, literal: &str) -> LexicalTokenRow {
++    LexicalTokenRow { token, literal: literal.as_bytes().to_vec() }
++}
++
++/// One colour, `frames` beside each other, as an uncompressed DDS picture.
++fn plate(width: u32, height: u32, frames: u32) -> Vec<u8> {
++    let mut out = b"DDS ".to_vec();
++    let mut words = |list: &[u32]| list.iter().for_each(|word| out.extend_from_slice(&word.to_le_bytes()));
++    words(&[124, 0x100f, height, width * frames, width * frames * 4, 0, 1]);
++    words(&[0; 11]);
++    words(&[32, 0x41, 0, 32, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000, 0x1000, 0, 0, 0, 0]);
++    out.extend(std::iter::repeat_n([255_u8; 4], (width * frames * height) as usize).flatten());
++    out
++}
++
++fn files_of(name: &str) -> Vec<(String, Vec<u8>)> {
++    fn below(root: &Path, folder: &Path, out: &mut Vec<(String, Vec<u8>)>) {
++        let mut entries: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
++        entries.sort();
++        for path in entries {
++            if path.is_dir() {
++                below(root, &path, out);
++            } else {
++                out.push((path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&path).unwrap()));
++            }
++        }
++    }
++    let root = std::path::PathBuf::from(std::env::var_os("BATTLEPLAN_MADE_WORLDS").expect("BATTLEPLAN_MADE_WORLDS names the worlds' files")).join(name);
++    let mut out = Vec::new();
++    below(&root, &root, &mut out);
++    out
++}
++
++fn world(name: &str, dress: &dyn Fn(DecodedFrame) -> DecodedFrame) {
++    crate::made::at(&format!("{name}/"), |root| {
++        let mut files = files_of(name);
++        files.push(("gfx/interface/zz_counter.dds".into(), plate(48, 16, 1)));
++        files.push(("gfx/interface/zz_icon.dds".into(), plate(24, 24, 12)));
++        files.push(("gfx/models/zz_roof.mesh".into(), crate::export_map::flat_roof(6.0)));
++        let models: Vec<(&str, &[u8])> = files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())).collect();
++        let game = map::world_with(&root.join("map.battleplan"), &map::Variant { models: &models, dressed: Some(dress), ..Default::default() });
++        crate::made::installation(&game, root);
++    });
++}
++
++fn guns_and_theatres(mut frame: DecodedFrame) -> DecodedFrame {
++    let mut orders = frame.complete::<tables::ProvinceUnitOrder>().unwrap().to_vec();
++    orders.iter_mut().find(|order| order.province == 2).expect("a division stands in province 2").mixed.push(GUN);
++    let gun = RailwayGunCounterInputRow {
++        gun: GUN,
++        roster_owner: ZZA,
++        logical_owner: ZZA,
++        province: 2,
++        subunit_token: WALKERS,
++        current_strength: FULL,
++        maximum_strength: FULL,
++        received_supply_ratio: FULL,
++        name: Recorded::Value(Some(b"Zed Cannon".to_vec())),
++        ..Default::default()
++    };
++    let theatre = FactionTheatreRow {
++        faction: FACTION,
++        icon: b"GFX_zz_emblem".to_vec(),
++        regions: vec![1],
++        country_count: 1,
++        name: Recorded::Value(b"Zed Theatre".to_vec()),
++        owner: Recorded::Value(ZZA),
++        commander: Recorded::Value(None),
++        countries: Recorded::Value(vec![ZZA]),
++        ..Default::default()
++    };
++    for rows in [
++        TableRows::ProvinceUnitOrder(orders),
++        TableRows::RailwayGunCounterInputs(vec![gun]),
++        TableRows::FactionMembers(vec![FactionMemberRow { country: ZZA, faction: FACTION, ordinal: 0 }]),
++        TableRows::FactionTheatres(vec![theatre]),
++    ] {
++        put(&mut frame, rows);
++    }
++    frame
++}
++
++fn icons(mut frame: DecodedFrame) -> DecodedFrame {
++    let building = |location: u32, building_type: u32, status_flags: u32| BuildingRow { location, building_type, status_flags, country: ZZA, level: 1, healthy_level: 1, active: true, ..Default::default() };
++    let site = |id: u64, kind: i32| AirBaseRow { id, state: Some(1), province: Some(1), kind, capacity: 1, ..Default::default() };
++    let cores = |state: u32, country: u32, locations: Vec<u64>| StateCoreRow {
++        state,
++        cores: vec![country],
++        claims: Recorded::Value(Vec::new()),
++        strategic_locations: Recorded::Value(Vec::new()),
++        province_strategic_locations: Recorded::Value(locations),
++    };
++    let listed = |list: u8, country: u32| NavalResultCountryRow { result: RESULT, country, ordinal: 0, list };
++    for rows in [
++        TableRows::LexicalTokens(vec![
++            token(WALKERS, "zz_walkers"),
++            token(HEADQUARTER, "zz_headquarter"),
++            token(FACILITY, "zz_facility"),
++            token(ROCKETS, "zz_rockets"),
++            token(GUNS, "zz_guns"),
++            token(RADAR, "zz_radar"),
++            token(HARBOUR, "zz_harbour"),
++        ]),
++        TableRows::SimulationFeatures(vec![SimulationFeatureRow { dlc_mask: NAVAL_HEADQUARTERS, ..Default::default() }]),
++        TableRows::ProvinceBuildings(vec![building(1, FACILITY, 1), building(2, HEADQUARTER, 1)]),
++        TableRows::StateBuildings(vec![building(1, ROCKETS, 0), building(1, GUNS, 0), building(1, RADAR, 0)]),
++        TableRows::FacilityMapFlags(vec![FacilityMapFlagRow { province: 1, flag: 1 }]),
++        TableRows::AirBases(vec![site(61, 1), site(62, 2)]),
++        TableRows::RadarCoverage(vec![RadarCoverageRow { country: ZZA, ordinal: 0, state: Some(1), provinces: vec![2], radius: Some(20 * FULL) }]),
++        TableRows::StateCores(vec![cores(1, ZZA, Vec::new()), cores(2, ZZB, vec![3 << 32 | u64::from(HARBOUR)])]),
++        TableRows::NavalResults(vec![NavalResultRow { id: RESULT, province: 4, result_hour: 0, retire_hour: 10_000, winning_side: 1, losing_side: 2, ..Default::default() }]),
++        TableRows::NavalResultMembers(vec![NavalResultMemberRow { result: RESULT, member: 21, presence_value: 1, ordinal: 0, side: 0 }]),
++        TableRows::NavalResultCountries(vec![listed(0, ZZA), listed(1, ZZB), listed(2, ZZA)]),
++    ] {
++        put(&mut frame, rows);
++    }
++    frame
++}
++
++/// Every table is there, or is one that the recording says it doesn't keep.
++fn clean(path: &Path) {
++    let frames = (0..25)
++        .map(|hour| {
++            let mut frame = fixtures::source(1, hour, Some(0));
++            for table in TableId::ALL {
++                if !table.is_derived() && matches!(&*frame.tables[table.index()], TableView::Unavailable { .. }) {
++                    frame.tables[table.index()] = TableView::NotRecorded { mode: CaptureMode::Full }.into();
++                }
++            }
++            frame
++        })
++        .collect();
++    replay_live::fixtures::record(path, recorder_derive::writers(), fixtures::CAMPAIGN, &[fixtures::records(1, frames)]).unwrap();
++}
++
++pub(crate) fn made() {
++    world("map-world-guns-theatres", &guns_and_theatres);
++    world("map-world-icons", &icons);
++    crate::made::at("clean-metrics.battleplan", clean);
++}
 diff --git a/crates/app-shell/tests/integration/main.rs b/crates/app-shell/tests/integration/main.rs
-index 1fbac0f858..12a5a1aec4 100644
+index 1fbac0f858..7e07e0ebfc 100644
 --- a/crates/app-shell/tests/integration/main.rs
 +++ b/crates/app-shell/tests/integration/main.rs
-@@ -57,6 +57,7 @@ mod form_rows;
+@@ -57,6 +57,8 @@ mod form_rows;
  mod game_clock;
  mod identity;
  mod live_charts;
 +mod made;
++mod made_worlds;
  mod map_sweep;
  mod mod_stack;
  #[cfg(windows)]
