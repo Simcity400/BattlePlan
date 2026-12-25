@@ -2,12 +2,12 @@
 namespace map.cards
 
 /// The columns that the card of a counter on land looks at, besides those of arrivals, templates and the panel.
-const LAND_READS: [record.derive.Reads; 34] = [
+const LAND_READS: [record.derive.Reads; 33] = [
     record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .DivisionStatus, columns: "*" }, record.derive.Reads { table: .DivisionPanelStats, columns: "*" }
     record.derive.Reads { table: .DivisionMovement, columns: "*" }, record.derive.Reads { table: .DivisionTemplates, columns: "*" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
     record.derive.Reads { table: .ArmyIconInputs, columns: "*" }, record.derive.Reads { table: .OrdersGroups, columns: "*" }, record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "*" }
     record.derive.Reads { table: .UnitLeaders, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .Countries, columns: "*" }
-    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .ProvinceNames, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }, record.derive.Reads { table: .States, columns: "*" }
     record.derive.Reads { table: .StateFlags, columns: "*" }, record.derive.Reads { table: .Clock, columns: "*" }, record.derive.Reads { table: .CountryIntel, columns: "*" }
     record.derive.Reads { table: .LexicalTokens, columns: "*" }, record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }, record.derive.Reads { table: .RailCooldowns, columns: "*" }
     record.derive.Reads { table: .LandCombats, columns: "*" }, record.derive.Reads { table: .LandCombatSides, columns: "*" }, record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
