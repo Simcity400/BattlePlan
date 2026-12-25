@@ -146,6 +146,12 @@ pub fn Sprites.window_art(part: Sprites, countries: Option<view CountryFlags>, w
 /// What somebody looked for in vain, or asked for ahead, read beside the drawing.
 pub linear struct SpriteArrival { read: Delivery, small: FlagDelivery, medium: FlagDelivery, large: FlagDelivery, uploads: map.base.Uploads }
 
+/// Nobody wants it any more: the map was closed, or the card was lost.
+pub fn SpriteArrival.discard(move own: SpriteArrival) needs { wgpu.Gpu } {
+    let SpriteArrival { uploads, .. } = move own
+    uploads.discard()
+}
+
 /// Whether a sprite or a flag was looked for in vain, or a flag asked for, since the last `read_asked`: a look in every picture.
 pub fn Sprites.is_waiting(part: Sprites) -> bool { has_bits(part.art.asked) || part.small_flags.is_asked() || part.medium_flags.is_asked() || part.large_flags.is_asked() }
 /// Whether there is something that the system did not let us read. Each `read_asked` tries it again; without another reason to call it, call it

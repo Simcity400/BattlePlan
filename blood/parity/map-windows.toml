@@ -1,0 +1,33 @@
+unit = "map-windows"
+folders = ["pkg/map/windows", "pkg/map/raids"]
+compare = "python blood/apps/parity/map-windows/compare.py OURS RUST blood/apps/parity/map-windows/long8.txt [--show N] [--kinds value,quad,..]"
+rust = "the app's own viewer, with blood/apps/parity/map-windows/reference laid in (python blood/apps/parity/map-windows/reference.py TREE OUT): with MW_CASES and MW_OUT set, `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720 --presentation-time 0 --game-dir GAME --user-dir USER --out UNUSED` writes each window of the list down and ends"
+build = "python tools/blood.py build parity_map_windows.main -o OURS"
+wrong = "not written yet"
+inputs = """
+long8.txt names the windows of hour 60792793 of the recording long8: GAME USER CACHE OUT DXC RECORDING 60792793 long8.txt are the words of our program. A picture that is no file has no name on
+either side; which layer a sprite lies on counts otherwise on each side and is left out. Both need a graphics card."""
+
+[[case]]
+name = "windows"
+kind = "texts"
+what = "a battle on land (with and without its list of tactics), one at sea, an air region, a state and a sea region: what is said of each element by its path, hovers with their places, lists and scroll buttons, sprites with vertices, constants, pictures, shader and technique, and the lines of the report"
+
+[[case]]
+name = "controls"
+kind = "texts"
+what = "the bar of map modes, the small map and the search in one picture: places that can be pressed, hovers, sprites"
+
+[[allowed]]
+part = "the picture of a sea region in which a battle is fought"
+approved = true
+agreed = "the task of 25 December, 2026: the game's own file proves it (bugs-found.md)"
+reason = """
+Ours shows the battle, the app refuses the picture. The game's interface/countrystateview.gfx declares 40 pictures GFX_terrain_ongoing_sea_battle_* for this place."""
+
+[[allowed]]
+part = "shared slots of a state: buildings under construction"
+approved = false
+reason = """
+The app's map never reads the table BuildingConstruction, so its window always refuses the sentence ("Table not selected for reconstruction"), although state_view/buildings.rs:518 shows what is
+being built. Ours reads the table. bugs-found.md."""
