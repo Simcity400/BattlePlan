@@ -145,7 +145,7 @@ test "a recording that adds a part to the file leaves the installed game's other
 /// Reads some files by themselves, as one of several readers whose parts lie in one file. The names of those that had to be made.
 fn shares(mount: Mount, names: [str]) needs { content.Reading } fails { content.Failure } {
     let layers = mount.layers()
-    let paths = [std.bytes.of_str("common/ideas/$name").to_vec() for name in names]
+    let paths = [std.bytes.of_str("common/ideas/$name") for name in names]
     let shelf = layers.shelf("shared", "1", [])
     shelf.is_shared = true
     let (held, left) = layers.taken<str>(shelf, paths)
