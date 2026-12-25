@@ -327,7 +327,12 @@ pub fn casualty_breakdown_names(tables: facts.kit.Tables, desk: facts.shared.Des
         let art: Option<value.Art> = .None
         match breakdown_row(answer, row.to_u64()) {
             .Status => { push_part_texts(mut names, .None, .None, .Some(part_text("Casualties Status"))) }
-            .Whole(_) => { push_part_texts(mut names, .None, .None, .Some(whole_name(desk, answer, at, hour, mut names))) }
+            .Whole(_) => {
+                let identity = whole_identity(desk, answer, at, hour, mut names)
+                push_part_texts(mut names, .None, .None, .Some(identity.name.clone()))
+                paint = facts.shared.recorded_paint(identity.paint)
+                art = identity.art.clone()
+            }
             .War { war, .. } => { push_part_texts(mut names, .Some(war.text()), .None, .Some(called.get_cloned(row) ?? value.not_recorded(value.Reason.of(NO_WAR_LABEL)))) }
             .Enemy { war, .. } => {
                 let identity = enemy_identity(desk, answer, at, hour, mut names)
@@ -348,10 +353,10 @@ priv fn push_part_texts(mut names: facts.kit.Names, part: Option<str>, parent: O
     names.texts[PARTS_PARENT].push(if parent is .Some(own) { .Some(part_text(own)) } else { .None })
     names.texts[PARTS_NAME].push(name.clone())
 }
-/// What the country of a whole is called at the hour.
-priv fn whole_name(desk: facts.shared.Desk, answer: facts.kit.Answer, at: u64, hour: i32, mut names: facts.kit.Names) -> value.Value<value.Text> needs { facts.kit.Content } {
+/// What the country of a whole is called at the hour, with its colour and flag.
+priv fn whole_identity(desk: facts.shared.Desk, answer: facts.kit.Answer, at: u64, hour: i32, mut names: facts.kit.Names) -> facts.rules.Identity needs { facts.kit.Content } {
     names.held = names.held.and(facts.kit.Content.countries_held(hour))
-    if told_country(answer, at) is .Some(told) { facts.shared.country_identity(desk, told.slot, hour).name } else { value.not_recorded(value.Reason.of(UNNAMED_ENEMY)) }
+    if told_country(answer, at) is .Some(told) { facts.shared.country_identity(desk, told.slot, hour) } else { facts.rules.Identity { name: value.not_recorded(value.Reason.of(UNNAMED_ENEMY)), paint: .None, art: .None } }
 }
 /// An enemy that still fights is called as it is now, one that does not as when it fought last, or as long as it stood.
 priv fn enemy_identity(desk: facts.shared.Desk, answer: facts.kit.Answer, at: u64, hour: i32, mut names: facts.kit.Names) -> facts.rules.Identity needs { facts.kit.Content } {

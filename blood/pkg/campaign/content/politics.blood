@@ -354,6 +354,11 @@ fn Content.event(own: Content, token: str) -> Option<facts.rules.Event> fails { 
     }
     .Some(texts)
 }
+/// Whether the player never sees an event. It may be known although the event itself cannot be read.
+fn Content.event_hidden(own: Content, token: str) -> bool fails { content.Refused } {
+    own.check_key(.Events, token)?
+    own.with_event(token, { held => match held.is_hidden { .Ok(is_hidden) => .Ok(is_hidden), .Err(why) => .Err(refusal(why.clone())) } })?
+}
 /// The keys of an event's texts. The picture is named here, not yet looked for.
 priv fn texts_of(token: str, event: content.events.Event) -> facts.rules.Event {
     let option_keys: Vec<Result<Option<str>, str>> = []

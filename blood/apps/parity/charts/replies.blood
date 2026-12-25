@@ -91,7 +91,7 @@ priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: fact
         push_page(mut out, dataset, given.pages[0].page, names)
         return out.into_vec()
     }
-    let rows = own.told_order(line, mut given, 0) catch { why => return std.bytes.of_str(why.text()) }
+    let rows = own.told_rows(line, mut given, 0) catch { why => return std.bytes.of_str(why.text()) }
     let names = own.names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
     let keys = own.keys(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
     let answer: view facts.kit.Answer = given.of[0].answer

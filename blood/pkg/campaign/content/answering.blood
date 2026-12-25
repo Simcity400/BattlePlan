@@ -60,6 +60,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn focus(token: str) -> Result<Option<str>, str> { told(try own.focus_name_key(token)) }
     fn focus_details(token: str, continuous: bool, tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> { told(try own.focus_details(token, continuous, tag)) }
     fn event(token: str) -> Result<Option<facts.rules.Event>, str> { told(try own.event(token)) }
+    fn event_hidden(token: str) -> Result<bool, str> { told(try own.event_hidden(token)) }
     fn ace_event(token: str) -> Result<bool, str> { told(try own.is_ace_event(token)) }
     fn ideology(token: str) -> Result<Option<facts.rules.Ideology>, str> { told(try own.ideology(token)) }
     fn autonomy_tiers() -> Result<Vec<str>, str> { told(try own.autonomy_tiers()) }

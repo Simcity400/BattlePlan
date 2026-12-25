@@ -72,6 +72,14 @@ pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec
 /// The colour that the recording has for something, or one of those that charts give out by number.
 @derive(Copy, Eq)
 pub enum PartPaint { Recorded(Rgb), Series(u8) }
+/// The colours of factions, which the game gives none, as the Rust app has them: `widget.core.FactionColours` of the built-in design, worked
+/// out once. `views/shared` holds them against it.
+pub const FACTION_COLOURS: [Rgb; 7] = [
+    Rgb { red: 0x34, green: 0x9e, blue: 0x82 }, Rgb { red: 0xbf, green: 0x5e, blue: 0x79 }, Rgb { red: 0xcf, green: 0x74, blue: 0x49 }, Rgb { red: 0, green: 0, blue: 0 }
+    Rgb { red: 0x78, green: 0x8a, blue: 0x2e }, Rgb { red: 0x71, green: 0xb1, blue: 0x63 }, Rgb { red: 0, green: 0, blue: 0 }
+]
+/// The colour of a faction by its number in the game.
+pub fn faction_paint(faction: u64) -> PartPaint { .Recorded(FACTION_COLOURS[faction % 7]) }
 /// A colour as the recording has it.
 @derive(Copy, Eq)
 pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }

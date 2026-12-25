@@ -153,6 +153,7 @@ pub const SPENDING_NAME: u64 = 3
 pub const SPENDING_COMPOSITION: u64 = 4
 priv const NAMELESS_TARGET: str = "Target country has no name at this hour"
 priv const NOT_SAID_WHAT: str = "What this was spent on was not recorded"
+priv const BLANK_WORDS: str = "This text is blank in the recording"
 priv const NOT_AN_IDEA: str = "This idea is not in the recording's game content"
 priv const UNSUPPORTED_CAUSE: str = "This power spending cause is not supported by this app."
 priv const NO_COUNTRY_NAME: str = "The recording holds no name for this country"
@@ -174,9 +175,9 @@ pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row
     let slot = (answer.keys[row].high >> 32).to_u32()
     names.texts[SPENDING_OWNER].push(.Some(text_said(facts.shared.country_key(desk.holding(), slot), NO_COUNTRY_NAME)))
     let (part, above) = (word_at(answer, row, 1), word_at(answer, row, 2))
-    names.texts[SPENDING_PART].push(if part is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
-    names.texts[SPENDING_PARENT].push(if above is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
-    names.texts[SPENDING_COMPOSITION].push(if said_beside(answer, row) is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
+    names.texts[SPENDING_PART].push(if part is .Some(own) { .Some(text_said(own, BLANK_WORDS)) } else { .None })
+    names.texts[SPENDING_PARENT].push(if above is .Some(own) { .Some(text_said(own, BLANK_WORDS)) } else { .None })
+    names.texts[SPENDING_COMPOSITION].push(if said_beside(answer, row) is .Some(own) { .Some(text_said(own, BLANK_WORDS)) } else { .None })
     let .Some(word) = part else {
         let who = facts.kit.Names.with(2, 1, 1, 0)
         facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots.FIRST, mut who)
@@ -197,25 +198,25 @@ pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row
     }
     names.arts[0].push(.None)
     names.paints[0].push(.None)
-    let name: value.Value<value.Text> = if (answer.keys[row].high >> 30) & 3 == 3 { kind_text(word, slot, item) } else if item is .Some(own) && found is .Some(all) { all.item_text(own, currency) } else { text_said("While Running", NOT_SAID_WHAT) }
+    let name: value.Value<value.Text> = if (answer.keys[row].high >> 30) & 3 == 3 { kind_text(word, slot, item) } else if item is .Some(own) && found is .Some(all) { all.item_text(own, currency) } else { text_said("While Running", BLANK_WORDS) }
     names.texts[SPENDING_NAME].push(.Some(name))
 }
 /// The run in which the item of a row was charged first.
 pub fn spending_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * IDS + 4) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
 
 priv fn category_text(word: str, item: Option<FoundItem>) -> value.Value<value.Text> needs { facts.kit.Content } {
-    if word == "laws" { return text_said("Laws", NOT_SAID_WHAT) }
-    if word == "organisationUpkeep" { return text_said("Organisation Upkeep", NOT_SAID_WHAT) }
-    if word == "dailyCosts" { return text_said("Daily Costs", NOT_SAID_WHAT) }
+    if word == "laws" { return text_said("Laws", BLANK_WORDS) }
+    if word == "organisationUpkeep" { return text_said("Organisation Upkeep", BLANK_WORDS) }
+    if word == "dailyCosts" { return text_said("Daily Costs", BLANK_WORDS) }
     if word.starts_with("ideas:") { return facts.kit.text_of("${word["ideas:".len()..]}") }
     let .Some(at) = CATEGORIES.find_index({ own => own.0 == word }) else { let _ = item; return text_missing(UNSUPPORTED_CAUSE) }
     if word == "diplomacy" { return text_or_words("TOPBAR_DIPLOMACY", CATEGORIES[at].1) }
-    if word == "decisions" { text_or_words("TOPBAR_DECISIONVIEW", CATEGORIES[at].1) } else { text_said(CATEGORIES[at].1, NOT_SAID_WHAT) }
+    if word == "decisions" { text_or_words("TOPBAR_DECISIONVIEW", CATEGORIES[at].1) } else { text_said(CATEGORIES[at].1, BLANK_WORDS) }
 }
 /// The game's text for a key, or these words where it has none.
 priv fn text_or_words(key: str, words: str) -> value.Value<value.Text> needs { facts.kit.Content } {
     if facts.kit.Content.withheld(key) is .Some(_) { return facts.kit.text_of(key) }
-    if facts.kit.Content.text(key) is .Text(text) { text_said(text, NOT_SAID_WHAT) } else { text_said(words, NOT_SAID_WHAT) }
+    if facts.kit.Content.text(key) is .Text(text) { text_said(text, BLANK_WORDS) } else { text_said(words, BLANK_WORDS) }
 }
 priv fn series_of(word: str, item: Option<FoundItem>) -> u8 {
     if word == "organisationUpkeep" { return ORGANISATION_SERIES }
@@ -224,7 +225,7 @@ priv fn series_of(word: str, item: Option<FoundItem>) -> u8 {
     if CATEGORIES.find_index({ own => own.0 == word }) is .Some(at) { CATEGORIES[at].2 } else { NO_SERIES }
 }
 priv fn kind_text(word: str, slot: u32, item: Option<FoundItem>) -> value.Value<value.Text> needs { facts.kit.Content } {
-    if word == SAVED { return text_said("Saved Days", NOT_SAID_WHAT) }
+    if word == SAVED { return text_said("Saved Days", BLANK_WORDS) }
     if word.starts_with("advisor:") { return facts.kit.text_of("${word["advisor:".len()..]}") }
     let key = "${word["decision:".len()..]}"
     if item is .Some(own) { text_fired(key, fired_by(.Some(slot), own.hour)) } else { facts.kit.text_of(key) }
@@ -236,7 +237,7 @@ priv fn Spending.said_text(found: Spending, said: FoundSaid, cause: u16) -> valu
     match said.how {
         1 => facts.kit.text_of(own)
         2 => facts.shared.text_with(own, [facts.rules.Fill { name: "ARG", with: .Text(found.text(said.with)) }])
-        3 => text_said(own, NOT_SAID_WHAT)
+        3 => text_said(own, BLANK_WORDS)
         5 => text_in_part(if cause == ADVISOR || cause == ADVISOR_REMOVAL { "Unnamed Advisor" } else if cause == 17 || cause == 18 { "Unnamed Scientist" } else { "Unnamed Commander" }, own)
         _ => text_missing(own)
     }
@@ -257,8 +258,8 @@ priv fn aimed_at(name: value.Value<value.Text>, target: Option<value.Value<value
 priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency) -> value.Value<value.Text> needs { facts.kit.Content } {
     if item.state != 0 { return text_missing(if item.state == 1 { NOT_AMONG } else { found.text(item.token) }) }
     if item.cause == 0 { return text_missing(NO_CAUSE) }
-    if item.cause == ABILITY_UPKEEP { return text_said("Ability Upkeep", NOT_SAID_WHAT) }
-    if currency == .Command && item.cause == DAILY_GAIN { return text_said("Daily Deficit", NOT_SAID_WHAT) }
+    if item.cause == ABILITY_UPKEEP { return text_said("Ability Upkeep", BLANK_WORDS) }
+    if currency == .Command && item.cause == DAILY_GAIN { return text_said("Daily Deficit", BLANK_WORDS) }
     let word: Option<str> = if item.worded == 1 { .Some(found.text(item.token)) } else { .None }
     let unworded: str = if item.worded == 2 { found.text(item.token) } else { NOT_SAID_WHAT }
     let is_diplomatic = item.cause == DIPLOMACY_CAUSE
@@ -331,7 +332,7 @@ priv fn Spending.idea_text(found: Spending, item: FoundItem, token: str, tag: Op
     let known = Look { cosmetic: found.text(drawn[0]), name_tag: found.text(drawn[1]), original: found.text(drawn[2]) }
     match facts.kit.Content.idea_name(country.query(known, token)) {
         .Ok(.Some(.Key(key))) => text_by_tag(key, tag, item.hour)
-        .Ok(.Some(.Generated(text))) => text_said(text, NOT_SAID_WHAT)
+        .Ok(.Some(.Generated(text))) => text_said(text, BLANK_WORDS)
         .Ok(.None) => text_missing(NOT_AN_IDEA)
         .Err(why) => text_missing(why)
     }

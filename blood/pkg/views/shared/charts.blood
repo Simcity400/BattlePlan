@@ -120,7 +120,7 @@ pub struct LineBreakdown { pub from: u32, pub format: value.format.Format, pub s
 pub struct LineOverlay { pub key: u64, pub id: str, pub name: str, pub paint: widget.core.Paint, pub role: widget.chart.Role }
 /// By its key as `widget.core.slot_of` gives colours: factions.
 @derive(Copy, Eq)
-pub enum LinePaint { BySlot }
+pub enum LinePaint { ByFaction }
 
 /// The key of the line that has all hours which nobody can be given, and the one of all other countries.
 pub const UNATTRIBUTED_KEY: str = "unattributed"

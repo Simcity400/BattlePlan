@@ -60,3 +60,10 @@ test "a log is asked for the slots that a country has taken by the hour" {
     let tenures = facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 90, rows }])
     assert slots_by(tenures, "GER", 20) == [1u32] && slots_by(tenures, "GER", 60) == [1u32, 7] && slots_by(tenures, "GER#7", 20) == [7u32] && slots_by(tenures, "ENG", 60).is_empty()
 }
+
+test "factions have the colours that the design sets apart for them" {
+    provide { sys.maths.C64 } {
+        let own = widget.core.FactionColours.of(draw.style.Design.built_in())
+        for faction in 0..14u64 { assert paint_of(facts.kit.faction_paint(faction)) == own.paint(faction) }
+    }
+}

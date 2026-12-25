@@ -297,7 +297,7 @@ pub fn side_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, answer: fa
             names.paints[SIDE_PAINT].push(.None)
         } else if recipe.starts_with("f") {
             names.texts[SIDE_NAME].push(.Some(factions_named(desk, recipe)))
-            names.paints[SIDE_PAINT].push(.None)
+            names.paints[SIDE_PAINT].push(if side_colour_faction(answer, row.to_u64()) is .Some(faction) { .Some(facts.kit.faction_paint(faction)) } else { .None })
         } else {
             push_country_side(desk, recipe, answer.at.hour, mut names)
         }

@@ -84,6 +84,8 @@ pub service Content {
     fn focus(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
     fn focus_details(_token: str, _continuous: bool, _tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> { .Err(facts.rules.NOT_OPENED) }
     fn event(_token: str) -> Result<Option<facts.rules.Event>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// Whether the player never sees an event, also where the event itself cannot be told.
+    fn event_hidden(_token: str) -> Result<bool, str> { .Err(facts.rules.NOT_OPENED) }
     fn ace_event(_token: str) -> Result<bool, str> { .Err(facts.rules.NOT_OPENED) }
     fn ideology(_token: str) -> Result<Option<facts.rules.Ideology>, str> { .Err(facts.rules.NOT_OPENED) }
     /// In the game's order.

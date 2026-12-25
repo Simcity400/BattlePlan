@@ -142,7 +142,7 @@ priv fn feed_descriptor() -> Descriptor {
             politics_text("event", "Event", "The event's item: a decision's or event's localised name from the recording's own content (or partial naming why), a window's recorded title, a nuclear weapon's localised name, a faction's name, or a special project's name; not applicable for a kind that names none; on a child row, the detail in words")
             politics_figure("actor", "Country", "The acting country's holder slot at the event's hour; on a child row, the country the detail names; not applicable naming why, or not recorded naming why")
             politics_figure("target", "Target", "The target country's holder slot at the event's hour; not applicable naming why, or not recorded naming why")
-            politics_figure("amount", "Amount", "On a child row, the detail's figure in the unit its kind names; not recorded naming why; not applicable where the detail is no figure")
+            Column { figure_decimals: .Some(7), ..politics_figure("amount", "Amount", "On a child row, the detail's figure in the unit its kind names; not recorded naming why; not applicable where the detail is no figure") }
             Column { is_indexed: true, ..politics_figure("country", "country", "Every holder slot the event involves: the column a view filters on") }
             politics_art("art", "Icon", "The decision icon or event picture sprite handle from the recording's own definitions; empty for other kinds or when absent or refused")
         ]

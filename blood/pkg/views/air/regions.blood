@@ -289,7 +289,7 @@ priv fn side_areas(options: views.shared.Options, on: views.shared.Ground, areas
     bars
 }
 /// The colour that the app gives a faction by its number.
-fn side_faction_paint(faction: u64) -> widget.core.Paint { widget.core.slot_of(faction) }
+fn side_faction_paint(faction: u64) -> widget.core.Paint { views.shared.paint_of(facts.kit.faction_paint(faction)) }
 
 priv const BELOW_NOTHING: str = "The recorded air statistics value is negative, so butterfly bars cannot draw it."
 priv const NO_READING: str = "air.statistics holds no reading for this country in this region at this hour"

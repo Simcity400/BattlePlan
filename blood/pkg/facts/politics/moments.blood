@@ -83,13 +83,15 @@ priv const KINDS_BY_CODE: [(u8, FeedKind); 19] = [
     (8, FeedKind.CountryEvent), (9, FeedKind.WorldNews), (128, FeedKind.CeasedToExist), (129, FeedKind.Guaranteed), (200, FeedKind.WarStarted), (201, FeedKind.Capitulated), (202, FeedKind.Peace)
     (203, FeedKind.JoinedFaction), (204, FeedKind.LeftFaction), (205, FeedKind.BecameSubject), (207, FeedKind.NuclearStrike)
 ]
+/// Whether the game never shows an event. One of which nobody knows it is shown.
+fn is_hidden_event(token: str) -> bool needs { facts.kit.Content } { facts.kit.Content.event_hidden(token) is .Ok(true) }
 /// What the game's files say of an event, kept while the marks of a line are made: each event comes many times.
 pub struct EventsKnown { priv held: Map<str, (bool, bool)>, priv shows_hidden: bool }
 pub fn EventsKnown.new() -> EventsKnown needs { facts.kit.Content } { EventsKnown { held: Map.new(), shows_hidden: facts.kit.Content.shows_hidden() } }
 /// Whether the app leaves an event out, and whether it tells of an air ace.
 fn EventsKnown.of(mut known: EventsKnown, token: str) -> (bool, bool) needs { facts.kit.Content } {
     if known.held.get_cloned(token) is .Some(own) { return own }
-    let is_hidden = if known.shows_hidden { false } else if facts.kit.Content.event(token) is .Ok(.Some(event)) { event.hidden } else { false }
+    let is_hidden = if known.shows_hidden { false } else { is_hidden_event(token) }
     let own = (is_hidden, facts.kit.Content.ace_event(token) is .Ok(true))
     known.held.insert(token.clone(), own)
     own

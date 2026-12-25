@@ -1,8 +1,8 @@
 """charts.py OURS RUST [--show N] [--only NAME]: what every dataset answers, held against the replies of the Rust app.
 
 OURS is what `parity_charts replies` wrote, RUST what `reference answers --full on` wrote: DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json.
-Rows are found by their keys and columns by theirs, those of charts by the country's slot; reasons are compared as words. A name, a colour
-or a picture that ours cannot know without the game's files is counted and not compared. A line for each dataset: in how many answers
+Rows are found by their keys and columns by theirs, those of charts by the country's slot; reasons are compared as words. With
+`--no-game` a name, a colour or a picture that ours cannot know without the game's files is counted and not compared; else it is a difference. A line for each dataset: in how many answers
 nothing differs, and else which columns do, with the first rows that show it; the equal ones that hold nothing are named. Exit 1 when anything differs."""
 import argparse
 import collections
@@ -41,9 +41,16 @@ def own_cell(value):
     return (tuple(own_cell(one) for one in value) or None) if isinstance(value, list) else cell(value, [])
 
 
+HAS_GAME = True
+
+
 def is_unread(value):
-    """Whether ours waits for the game's files here, which the program of this comparison does not have."""
-    return isinstance(value, tuple) and any(isinstance(one, tuple) and is_unread(one) or isinstance(one, str) and UNREAD.search(one) for one in value) or isinstance(value, str) and bool(UNREAD.search(value))
+    """Whether ours lacks the game's files here, in a comparison whose program was given none."""
+    return not HAS_GAME and says_unread(value)
+
+
+def says_unread(value):
+    return isinstance(value, tuple) and any(isinstance(one, tuple) and says_unread(one) or isinstance(one, str) and UNREAD.search(one) for one in value) or isinstance(value, str) and bool(UNREAD.search(value))
 
 
 def app_table(reply):
@@ -91,7 +98,7 @@ class Found:
 
     def __init__(self, dataset):
         self.dataset = dataset
-        self.wrong, self.unread = collections.defaultdict(list), collections.Counter()
+        self.wrong, self.unread, self.left_to_the_chart = collections.defaultdict(list), collections.Counter(), 0
 
     def note(self, what, where, own, other):
         self.wrong[what].append((where, own, other))
@@ -101,7 +108,7 @@ class Found:
             own = ours.get(name, "no such column")
             if own == other or name == "name" and other == NAMELESS or (self.dataset, name) in DECIDED:
                 continue
-            if is_unread(own) or own is None and (isinstance(other, str) and ("/" in other or other.startswith(("#", "series ")))):
+            if is_unread(own) or not HAS_GAME and own is None and (isinstance(other, str) and ("/" in other or other.startswith(("#", "series ")))):
                 self.unread[name] += 1
             else:
                 self.note(f"column {name}", where, own, other)
@@ -181,7 +188,7 @@ def differences(hour, ours, theirs, free, named):
             out.note(f"note {name}", "", ours[name], notes.get(name))
     if rows and all({"slot", "part", "key"} <= row.keys() for row in rows.values()):
         figures = [column["key"] for column in theirs["columns"] if column["kind"] == "value" and column["key"] not in ("slot", "part", "key")]
-        by_part = {}
+        by_part, seen = {}, set()
         for key, cells in own.items():
             slot, _, part = key.rpartition("#")[2].partition(":")
             if slot.isdigit():
@@ -193,13 +200,19 @@ def differences(hour, ours, theirs, free, named):
             if mine is None:
                 out.note("rows of the app alone", key, None, {name: row[name] for name in names})
                 continue
+            seen.add((int(row["key"]), 0) if row["slot"] is None else (int(row["slot"]), int(row["part"] or 0)))
             for name in names:
                 held = mine.get(name, "no such column")
                 if held != row[name] and not is_unread(held):
                     out.note(f"figure {name}", key, held, row[name])
+            # Ours gives a chart's line its name, colour and flag only when it is drawn.
+            out.left_to_the_chart += sum(row[name] is not None for name in ("name", "paint", "art") if name in row)
+        for place in by_part.keys() - seen:
+            out.note("rows of ours alone", "%d:%d" % place, {name: by_part[place].get(name) for name in figures}, None)
         return out
     if own and all(key.startswith("#") for key in own) and any(re.match(r"[A-Z0-9]{3}#", key) for key in rows):
         # Lines of a chart: ours leaves the country's name, colour and flag to the chart.
+        out.left_to_the_chart += sum(row[name] is not None for row in rows.values() for name in ("name", "paint", "art") if name in row)
         rows = {key[key.index("#"):]: {name: held for name, held in row.items() if name not in ("name", "paint", "art")} for key, row in rows.items()}
     for key in rows.keys() - own.keys():
         # Three tables of the app list places that are only kept free for a country, as the recorder stored them.
@@ -257,7 +270,11 @@ def main():
     asked.add_argument("--instead", type=pathlib.Path, help="replies of the app made with --every-hour on: they stand for those of the same name")
     asked.add_argument("--show", type=int, default=2)
     asked.add_argument("--only", default="")
+    asked.add_argument("--no-game", action="store_true", help="ours was made by a program without the game's files (`replies .. -`)")
     asked = asked.parse_args()
+    global HAS_GAME
+    HAS_GAME = not asked.no_game
+    left = 0
     sys.stdout.reconfigure(encoding="utf-8")
     equal, wrong, absent, empty, waiting, free = 0, 0, [], [], collections.Counter(), {}
     for folder in sorted(path for path in asked.rust.iterdir() if path.is_dir() and path.name.startswith(asked.only)):
@@ -276,6 +293,7 @@ def main():
             full += holds_something(theirs)
             same += not one.wrong
             unread.update(one.unread)
+            left += one.left_to_the_chart
             for what, places in one.wrong.items():
                 found[what] += [(path.stem, *place) for place in places]
         waiting.update(unread)
@@ -292,7 +310,10 @@ def main():
                 print(f"    {what}: {len(places)}")
                 for hour, where, own, other in places[:asked.show]:
                     print(f"        {hour} {where}\n            ours {str(own)[:300]}\n            app  {str(other)[:300]}")
-    print(f"not compared, because the program has no game: {sum(waiting.values())} cells, {dict(waiting.most_common(12))}")
+    if asked.no_game:
+        print(f"not compared, because the program has no game: {sum(waiting.values())} cells, {dict(waiting.most_common(12))}")
+    if left:
+        print(f"not compared: {left} names, colours and flags of lines of charts, which ours gives when a chart is drawn")
     if empty:
         print(f"equal, but empty on both sides at every hour, so nothing is shown: {len(empty)}: {' '.join(empty)}")
     print(f"{equal} equal, {wrong} differ, {len(absent)} not answered by ours: {' '.join(absent)}")

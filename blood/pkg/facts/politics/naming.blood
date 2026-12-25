@@ -229,7 +229,7 @@ pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number
 pub fn is_hidden_choice(answer: facts.kit.Answer, row: u64) -> bool needs { facts.kit.Content } {
     let .Some(token) = choice_token(answer, row) else { return false }
     if facts.kit.Content.shows_hidden() { return false }
-    if facts.kit.Content.event(token) is .Ok(.Some(event)) { event.hidden } else { false }
+    is_hidden_event(token)
 }
 
 // `politics.decisions`.

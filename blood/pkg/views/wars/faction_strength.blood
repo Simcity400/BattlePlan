@@ -34,7 +34,7 @@ priv fn named_factions(on: views.shared.Ground, options: views.shared.Options, n
 
 fn strength_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let look = views.shared.ChartLook { measure: chosen_strength(options).called().0, format: .Integer, scale: .Decimal(0), absent: "The faction has no member at this hour", steps: true }
-    let lines = views.shared.LinesLook { of: .Rows { ask: 0 }, chosen: .Some(options.rows(FACTIONS).to_vec()), paint: .Some(.BySlot) }
+    let lines = views.shared.LinesLook { of: .Rows { ask: 0 }, chosen: .Some(options.rows(FACTIONS).to_vec()), paint: .Some(.ByFaction) }
     let chart = views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
     // A line of rows has their name; the flag is that of the leader, whom only the members tell.
     let (places, numbers): (Vec<u64>, Vec<u64>) = ([], [])

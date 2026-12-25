@@ -249,7 +249,8 @@ priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
         let read: Vec<(str, HeldEvent)> = []
         for token in given.before.asked.events {
             let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
-            read.push((token.clone(), HeldEvent { event }))
+            let is_hidden: Result<bool, str> = match (try given.files.events.is_hidden(given.layers, names, std.bytes.of_str(token))) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
+            read.push((token.clone(), HeldEvent { event, is_hidden }))
         }
         Result<Vec<(str, HeldEvent)>, content.Failure>.Ok(read)
     })

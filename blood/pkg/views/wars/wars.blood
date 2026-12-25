@@ -337,7 +337,7 @@ fn row_who(options: views.shared.Options, names: facts.kit.Names, name: u64, pla
     who.painted(options, key)
 }
 /// The colour of a faction, which the game gives none.
-fn faction_paint(faction: u64) -> widget.core.Paint { widget.core.slot_of(faction) }
+fn faction_paint(faction: u64) -> widget.core.Paint { views.shared.paint_of(facts.kit.faction_paint(faction)) }
 
 /// Whether a row is that of a country as pages name it: `GER` is every country with this tag, `GER#1` the one in this slot, also when it is gone
 /// and its row is called `GER#1@60823000`. `tag`: the tag that people read, `GER` or `GER#1`.

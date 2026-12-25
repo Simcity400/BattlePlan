@@ -113,7 +113,8 @@ struct Scripts {
     texts: script.texts.Content
 }
 /// An event that somebody asked for.
-struct HeldEvent { event: Result<content.events.Event, str> }
+/// `is_hidden`: whether the player never sees it, which the index of the files knows also of an event that cannot be read whole.
+struct HeldEvent { event: Result<content.events.Event, str>, is_hidden: Result<bool, str> }
 
 /// What was read of one part. The large ones lie in a box, because a `match` copies what a case holds.
 enum Piece {

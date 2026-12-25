@@ -509,7 +509,7 @@ fn Plot.who(plot: Plot, options: Options, work: Work, looks: PartLooks, rows: [(
             if plot.has_tenures { return nobodys(.Primary) }
             let at = rows.find_index({ own => own.0 == key }) ?? rows.len()
             let who = if at < rows.len() { LineWho { name: rows[at].1.name.clone(), paint: rows[at].1.paint, art: rows[at].1.art.clone(), role: .Primary } } else { LineWho { name: value.not_recorded(value.Reason.of(tenancy.refused.clone() ?? NOBODYS)), paint: .None, art: .None, role: .Primary } }
-            if who.paint is .None { if plot.look.paint is .Some(.BySlot) { who.paint = .Some(widget.core.slot_of(plot.owner(key))) } }
+            if who.paint is .None { if plot.look.paint is .Some(.ByFaction) { who.paint = .Some(paint_of(facts.kit.faction_paint(plot.owner(key)))) } }
             who
         }
         .Country(country) => country_who(options, tenancy, country, .None, .Primary)

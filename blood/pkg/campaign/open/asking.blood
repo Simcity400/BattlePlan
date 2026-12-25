@@ -110,13 +110,24 @@ pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, 
     keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     keys
 }
-/// Its rows in the order in which whoever reads a whole dataset gets them (`data read`): as they stand, but for the four tables that the
-/// Rust app puts together out of what each run saw. Behind a load their rows go by their keys as they are spelled, `#100` before `#15`.
-pub fn Campaign.told_order(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// Its rows as whoever reads a whole dataset gets them (`data read`): as they stand, but for two kinds. A series has a line for every place of
+/// a country, also those that are only kept free for one; pages ask for the countries that they show, and here those places are left out. And
+/// four tables the Rust app puts together out of what each run saw: behind a load their rows go by their keys as they are spelled, `#100`
+/// before `#15`.
+pub fn Campaign.told_rows(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let rows: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
-    let run = out.of[place].answer.at.run
-    let is_joined = campaign.lines[line].joins.any({ join => join.child == run })
-    if !is_joined || !is_united(out.of[place].dataset) { return rows }
+    let (at, dataset) = (out.of[place].answer.at, out.of[place].dataset)
+    if dataset.descriptor().shape == .Series {
+        let tables = facts.kit.Tables.none()
+        tables.bring(campaign.recording, campaign.kept, facts.kit.wanted(facts.shared.desk_reads([.Holding, .Vacant])), at)?
+        // Where nobody can say who holds what, nobody can say who holds nothing.
+        if !tables.at(facts.kit.TAG_HOLDERS).complete() { return rows }
+        let standing = facts.kit.standing_slots(tables)
+        let given: view facts.kit.Answer = out.of[place].answer
+        return [row for row in rows if (if dataset.country_of(given, row.to_u64()) is .Some(slot) { standing.view_of().partition_point({ own => own < slot }) < standing.view_of().partition_point({ own => own <= slot }) } else { true })]
+    }
+    let is_joined = campaign.lines[line].joins.any({ join => join.child == at.run })
+    if !is_joined || !is_united(dataset) { return rows }
     let keys = campaign.keys(line, mut out, place, rows)?
     rows.sort_by_key { row => keys.spelled[row.to_u64()].clone() }
     rows
