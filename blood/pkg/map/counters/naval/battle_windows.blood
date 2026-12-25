@@ -8,7 +8,7 @@ namespace map.counters.naval
 const BATTLE_GRID_FULL: str = "a naval combat grid item is past its grid's slot limits, which do not add it; not drawn"
 
 /// Whether a battle goes on. None where nobody can tell.
-fn SeaBattles.goes_on(battles: SeaBattles, battle: u64) -> Option<bool> { if battles.live is .Some(live) { .Some(is_among(live, battle)) } else { .None } }
+fn SeaBattles.goes_on(battles: SeaBattles, battle: u64) -> Option<bool> { if is_among(battles.live, battle) { .Some(true) } else if battles.live_gap.is_empty() { .Some(false) } else { .None } }
 /// The place of a battle's bars, for an icon at the battle's own place in which we take part.
 fn SeaBattles.bars_at(battles: SeaBattles, battle: u64) -> Option<u64> {
     let at = std.slice.partition_point(battles.bars, { own => own.battle < battle })
@@ -21,10 +21,10 @@ struct BattleOwner { province: u32, battle: u64 }
 
 /// Whether the picture of an icon counts as set from now on. The first one of an icon whose history nobody knows does not: it is set again and again.
 @derive(Copy, Eq)
-priv enum Framing { Set, Open, AsBefore }
+enum Framing { Set, Open, AsBefore }
 
 /// An icon in this picture. `icon` is its place among those of the hour, none for one that only goes on.
-priv struct ShownBattle {
+struct ShownBattle {
     owner: BattleOwner
     icon: Option<u32>
     place: [f32; 3]
@@ -34,10 +34,29 @@ priv struct ShownBattle {
     keeps_frame: bool
     framing: Framing
     is_small: bool
+    /// Whether picture, bars and ships in its window are its own. An icon away from its battle leaves in all three what the window had.
+    owns_parts: bool
+    /// Why nobody knows its picture, its bars or its ships, and why nobody knows its ships; empty where all is known.
+    parts_gap: str
+    ships_gap: str
     /// Why it is not drawn, empty for one that is; and whether the hour's report tells of that already.
     why: str
     is_told: bool
     stamp: u64
+}
+fn ShownBattle.at(owner: BattleOwner, place: [f32; 3], ordinal: u32) -> ShownBattle {
+    ShownBattle { owner, icon: .None, place, ordinal, frame: .None, keeps_frame: false, framing: .AsBefore, is_small: true, owns_parts: false, parts_gap: "", ships_gap: "", why: "", is_told: false, stamp: FRESH }
+}
+/// Nobody knows what the icon shows. One that stands at its battle's own place takes that along for whoever has its window next.
+priv fn ShownBattle.withhold(mut own: ShownBattle, why: str, is_home: bool) {
+    own.why = why.clone()
+    own.owns_parts = is_home
+    if is_home {
+        own.framing = .Open
+        own.parts_gap = why.clone()
+        own.ships_gap = why.clone()
+    }
+    own.stamp = stamped_text(stamped(own.stamp, if is_home { 1 } else { 0 }), why)
 }
 /// The icons that have a window: where they stand, and whether their picture was set since they got it.
 @derive(Copy)
@@ -72,8 +91,21 @@ priv struct BattleSlot {
     /// What it was filled from, and what was missing then. That is told in every picture.
     filled_of: Option<u64>
     lacking: Vec<(Tally, str, u64)>
+    /// Why nobody knows picture, bars or ships in this window, until an icon at its battle's own place writes them. Empty where they are known.
+    parts_gap: str
+    /// Why nobody knew once what the counters in it show. One that is made later might be an older one in the game.
+    ships_gap: str
 }
-priv fn BattleSlot.new() -> BattleSlot { BattleSlot { ships: [[], []], convoys: [[], []], ship_places: [[], []], convoy_places: [[], []], placed: .None, filled_of: .None, lacking: [] } }
+priv fn BattleSlot.new() -> BattleSlot { BattleSlot { ships: [[], []], convoys: [[], []], ship_places: [[], []], convoy_places: [[], []], placed: .None, filled_of: .None, lacking: [], parts_gap: "", ships_gap: "" } }
+/// Nobody knows any more what the counters in this window show.
+priv fn BattleSlot.doubt_ships(mut slot: BattleSlot, why: str) {
+    let gap = grids_gap(why)
+    slot.filled_of = .None
+    for side in 0u64..2 { for at in 0..slot.ships[side].len() { slot.ships[side][at].doubt(gap) } }
+    slot.ships_gap = gap
+}
+/// What is told of the counters in a window whose grids nobody knows.
+fn grids_gap(why: str) -> str { "its icon's grids are not reproduced ($why)" }
 
 struct BattleWindows {
     view_: map.gui.sprites.PoolView<BattleOwner>
@@ -87,6 +119,10 @@ struct BattleWindows {
     known_before: Vec<KnownBattle>
     owners: Vec<map.gui.sprites.Owner<BattleOwner>>
     result_owners: Vec<map.gui.sprites.Owner<u32>>
+    /// Whose the windows were in the last picture, by slot.
+    seats: Vec<Option<BattleOwner>>
+    /// Why the game may have given out its windows in another way than ours, once that is so.
+    diverged: str
     slots: Vec<BattleSlot>
     /// The counters of both sides of the battles in view.
     flotillas: Flotillas
@@ -98,7 +134,7 @@ struct BattleWindows {
 }
 fn BattleWindows.new() -> BattleWindows {
     BattleWindows {
-        view_: map.gui.sprites.PoolView.new(), results: map.gui.sprites.PoolView.new(), spots: .None, convoys: ConvoyKit.new(), shown: [], known: [], known_before: [], owners: [], result_owners: [], slots: [], flotillas: Flotillas.new(), members: []
+        view_: map.gui.sprites.PoolView.new(), results: map.gui.sprites.PoolView.new(), spots: .None, convoys: ConvoyKit.new(), shown: [], known: [], known_before: [], owners: [], result_owners: [], seats: [], diverged: "", slots: [], flotillas: Flotillas.new(), members: []
         scratch: std.BTreeMap.new(), walk: map.gui.files.Walk.new(), are_tiles_running: false
     }
 }
@@ -116,6 +152,8 @@ fn BattleWindows.clear(mut windows: BattleWindows) {
 fn BattleWindows.renew(mut windows: BattleWindows) {
     windows.spots = .None
     windows.slots.clear()
+    windows.seats.clear()
+    windows.diverged = ""
     windows.known.clear()
     windows.convoys.renew()
 }
@@ -134,8 +172,8 @@ fn BattleWindows.show(mut windows: BattleWindows, ask: NavyAsk, mut canvas: Canv
         if map.counters.land.is_near(now.camera, ask.defines.naval_combat_cutoff) {
             take_told(mut canvas.notes.battle_gaps, all.gaps)
             take_told(mut canvas.notes.battle_limits, all.limits)
-            canvas.notes.counts.unavailable_battles += all.unplaced
-            for lost in all.lost { canvas.notes.counts.unavailable_battles += if now.admits(lost.province) { 1u64 } else { 0u64 } }
+            // Of the hour, whether the camera sees their provinces or not.
+            canvas.notes.counts.unavailable_battles += all.unplaced + all.lost.len()
             windows.find_shown(all, ask, mut canvas.notes)
         }
     }
@@ -147,15 +185,32 @@ priv fn BattleWindows.known_at(windows: BattleWindows, owner: BattleOwner) -> Op
     for own in windows.known { if own.owner == owner { return .Some(own) } }
     .None
 }
+priv fn BattleWindows.is_shown(windows: BattleWindows, owner: BattleOwner) -> bool { windows.shown.find_index({ own => own.owner == owner }) is .Some(_) }
+
+/// Finds out whether the game may give out its windows in another way than ours from here on: it has icons that we cannot place, or lets some go that
+/// we keep. That stays so, for the slots go round.
+priv fn BattleWindows.find_divergence(mut windows: BattleWindows, all: SeaBattles, now: Picture) {
+    for lost in all.lost { if lost.place is .None && now.admits(lost.province) {
+        windows.diverged = "an icon of combat ${lost.battle} with no decided place is not requested"
+        return
+    } }
+    for before in windows.known { if all.goes_on(before.owner.battle) is .None {
+        windows.diverged = "combat ${before.owner.battle}'s icon is kept though whether it resolves is undecided"
+        return
+    } }
+}
+
 /// The icons in view: those of the hour, those whose place is known although they are not drawn, and those that go on without the hour's word.
 priv fn BattleWindows.find_shown(mut windows: BattleWindows, all: SeaBattles, ask: NavyAsk, mut notes: SeaNotes) {
     let now = ask.now
     let is_coarse = ask.defines.is_coarse(now.camera.height, now.options.mode.shows().strategic_grouping)
+    windows.find_divergence(all, now)
     for at in 0..all.icons.len() {
         let icon = all.icons[at]
         if !now.admits(icon.province) || all.goes_on(icon.battle) == .Some(false) { continue }
         let owner = BattleOwner { province: icon.province, battle: icon.battle }
-        let own = ShownBattle { owner, icon: .Some(at.to_u32()), place: icon.place, ordinal: icon.ordinal, frame: .None, keeps_frame: false, framing: .AsBefore, is_small: true, why: "", is_told: false, stamp: FRESH }
+        let own = ShownBattle.at(owner, icon.place, icon.ordinal)
+        own.icon = .Some(at.to_u32())
         let known = windows.known_at(owner)
         let was_framed = known is .Some(before) && before.is_framed
         match icon.frame {
@@ -174,56 +229,68 @@ priv fn BattleWindows.find_shown(mut windows: BattleWindows, all: SeaBattles, as
         windows.shown.push(own)
     }
     for lost in all.lost {
-        let .Some((place, ordinal)) = lost.place else { continue }
         if !now.admits(lost.province) || all.goes_on(lost.battle) == .Some(false) { continue }
-        windows.shown.push(ShownBattle { owner: BattleOwner { province: lost.province, battle: lost.battle }, icon: .None, place, ordinal, frame: .None, keeps_frame: false, framing: if lost.is_home { .Open } else { .AsBefore }, is_small: true, why: lost.why.clone(), is_told: true, stamp: stamped_text(FRESH, lost.why) })
+        let owner = BattleOwner { province: lost.province, battle: lost.battle }
+        // One without a place gets no window. One that has a window keeps it, at its old place.
+        let spot: Option<([f32; 3], u32)> = lost.place
+        if spot is .None && windows.known_at(owner) is .Some(before) { spot = .Some((before.place, before.ordinal)) }
+        let .Some((place, ordinal)) = spot else { continue }
+        if windows.is_shown(owner) { continue }
+        let own = ShownBattle.at(owner, place, ordinal)
+        own.withhold(lost.why, lost.is_home)
+        own.is_told = true
+        windows.shown.push(own)
     }
     for before in windows.known {
         let owner = before.owner
-        if !now.admits(owner.province) || is_among(all.gated, owner.battle) { continue }
-        if windows.shown.find_index({ own => own.owner == owner }) is .Some(_) { continue }
+        if !now.admits(owner.province) || is_among(all.gated, owner.battle) || windows.is_shown(owner) { continue }
         let goes_on = all.goes_on(owner.battle)
         if goes_on == .Some(false) { continue }
-        let why: str = if goes_on is .None { "icon omitted: whether its combat resolves is undecided: ${all.live_gap}" } else { "" }
-        let own = ShownBattle { owner, icon: .None, place: before.place, ordinal: before.ordinal, frame: .None, keeps_frame: false, framing: if goes_on is .None { .Open } else { .AsBefore }, is_small: true, why, is_told: false, stamp: stamped_text(FRESH, why) }
-        if own.why.is_empty() { own.judge_headquarters(all) }
+        let own = ShownBattle.at(owner, before.place, before.ordinal)
+        if goes_on is .None { own.withhold("icon omitted: whether its combat resolves is undecided: ${all.live_gap}", true) } else { own.judge_headquarters(all) }
         windows.shown.push(own)
     }
-    windows.shown.sort_by { a, b => a.owner.province.cmp(b.owner.province).then(a.owner.battle.cmp(b.owner.battle)) }
 }
 
 /// Finds out whether all of an icon is known, and gives a number for what it shows.
 priv fn BattleWindows.judge(windows: BattleWindows, mut own: ShownBattle, icon: BattleIcon, all: SeaBattles, is_coarse: bool) {
+    own.owns_parts = icon.is_home
     own.stamp = stamped(stamped(FRESH, if icon.is_home { 1 } else { 0 }), if own.frame is .Some(frame) { frame.to_u32().to_u64() + 1 } else { 0 })
     if icon.is_home && icon.progress is .Some(progress) {
-        let .Some(told) = all.bars_at(icon.battle) else {
-            own.why = "icon omitted: its progress bar is undecided: the hour tells nothing of the battle's sides"
-            own.stamp = stamped_text(own.stamp, own.why)
-            return
-        }
-        let bars: view BattleBars = all.bars[told]
-        // The game asks for a second battle only near the ground.
-        if !is_coarse {
-            match bars.has_second {
-                .Ok(second) => { own.is_small = second }
-                .Err(why) => { own.why = "icon omitted: its progress bar is undecided: $why" }
-            }
-        }
-        match bars.is_turned {
-            .Ok(turned) => { own.stamp = stamped(own.stamp, if turned { 2 } else { 1 }) }
-            .Err(why) => if own.why.is_empty() { own.why = "icon omitted: its progress bar is undecided: $why" }
+        if all.bars_at(icon.battle) is .Some(told) { own.judge_parts(all.bars[told], is_coarse) } else {
+            own.parts_gap = "icon omitted: its progress bar is undecided: the hour tells nothing of the battle's sides"
+            own.ships_gap = own.parts_gap.clone()
         }
         own.stamp = stamped(stamped(own.stamp, progress.to_u64()), if own.is_small { 1 } else { 0 })
-        if own.why.is_empty() && !own.is_small {
-            match bars.sides {
-                .Err(why) => { own.why = "icon omitted: its grids are undecided: $why" }
-                .Ok(_) => {}
+    }
+    own.judge_headquarters(all)
+}
+/// What is not known of the bar and the ships.
+fn ShownBattle.judge_parts(mut own: ShownBattle, bars: BattleBars, is_coarse: bool) {
+    // The game asks for a second battle only near the ground.
+    if !is_coarse {
+        match bars.has_second {
+            .Ok(second) => { own.is_small = second }
+            .Err(why) => {
+                own.parts_gap = "icon omitted: its progress bar is undecided: $why"
+                own.ships_gap = "icon omitted: its grids are undecided: $why"
             }
         }
     }
-    if own.why.is_empty() { own.judge_headquarters(all) } else { own.stamp = stamped_text(own.stamp, own.why) }
+    match bars.is_turned {
+        .Ok(turned) => { own.stamp = stamped(own.stamp, if turned { 2 } else { 1 }) }
+        .Err(why) => if own.parts_gap.is_empty() { own.parts_gap = "icon omitted: its progress bar is undecided: $why" }
+    }
+    if own.is_small { return }
+    match bars.sides {
+        .Err(why) => { own.ships_gap = "icon omitted: its grids are undecided: $why" }
+        .Ok(_) => {}
+    }
 }
-priv fn ShownBattle.judge_headquarters(mut own: ShownBattle, all: SeaBattles) {
+/// Whether the frame of headquarters is known, and which reason is told where something is not: that of the ships before that of the frame, and that
+/// one before the bar's.
+fn ShownBattle.judge_headquarters(mut own: ShownBattle, all: SeaBattles) {
+    own.why = own.parts_gap.clone()
     let at = std.slice.partition_point(all.headquarters, { one => one.0 < own.owner.battle })
     if at == all.headquarters.len() || all.headquarters[at].0 != own.owner.battle { own.why = "icon omitted: HQ frame undecided: the NavalCombatDetails table has no row for combat ${own.owner.battle}" } else {
         match all.headquarters[at].1 {
@@ -231,7 +298,11 @@ priv fn ShownBattle.judge_headquarters(mut own: ShownBattle, all: SeaBattles) {
             .Err(why) => { own.why = "icon omitted: HQ frame undecided: $why" }
         }
     }
-    if !own.why.is_empty() { own.stamp = stamped_text(own.stamp, own.why) }
+    if !own.ships_gap.is_empty() {
+        own.why = own.ships_gap.clone()
+        own.parts_gap = own.ships_gap.clone()
+    }
+    if !own.why.is_empty() { own.stamp = stamped_text(stamped_text(own.stamp, own.why), own.parts_gap) }
 }
 priv fn shown_among(shown: [ShownBattle], owner: BattleOwner) -> Option<u64> {
     let at = std.slice.partition_point(shown, { own => own.owner.province < owner.province || own.owner.province == owner.province && own.owner.battle < owner.battle })
@@ -246,6 +317,7 @@ priv fn BattleWindows.show_battles(mut windows: BattleWindows, battles: Option<v
         windows.view_.drawn.clear()
         windows.view_.is_running = false
         windows.known.clear()
+        windows.seats.clear()
         return
     }
     let presenting = now.presenting(ask.made)
@@ -258,20 +330,35 @@ priv fn BattleWindows.show_battles(mut windows: BattleWindows, battles: Option<v
         let framed = try window.frame(window.root(), now.extent())
         if framed is .Ok(frame) { size = frame.size }
     }
+    // Within a province they ask for windows in the order of its stack. Who asks first decides which window each gets, and so which picture it keeps.
+    windows.shown.sort_by { a, b => a.owner.province.cmp(b.owner.province).then(a.ordinal.cmp(b.ordinal)).then(a.owner.battle.cmp(b.owner.battle)) }
     for own in windows.shown { windows.owners.push(map.gui.sprites.Owner { id: own.owner, screen: screen_of(now.icon_point(own.place, own.ordinal, size), size), dirty: true, version: .Some(own.stamp) }) }
+    windows.shown.sort_by { a, b => a.owner.province.cmp(b.owner.province).then(a.owner.battle.cmp(b.owner.battle)) }
     let given = now.given()
     let shown: [ShownBattle] = windows.shown
+    let seats: [Option<BattleOwner>] = windows.seats
     let spots = windows.spots
+    let diverged: view str = windows.diverged
     let walk = std.mem.replace(mut windows.walk, map.gui.files.Walk.new())
+    let slots = std.mem.replace(mut windows.slots, [])
     windows.scratch = std.BTreeMap.new()
-    windows.view_.present(presenting, plan, windows.owners, { owner, _, mut instance, window =>
+    windows.view_.present(presenting, plan, windows.owners, { owner, slot, mut instance, window =>
         let (.Some(parts), .Some(all), .Some(at)) = (spots, battles, shown_among(shown, owner)) else { return .None }
-        shown[at].put(mut instance, window, parts, all, given, mut walk)
+        while slots.len() <= slot.at.to_u64() { slots.push(BattleSlot.new()) }
+        if !diverged.is_empty() && !has_seat(seats, slot, owner) {
+            slots[slot.at.to_u64()].parts_gap = "icon omitted: $SLOT_DOUBT$diverged"
+            slots[slot.at.to_u64()].doubt_ships("$SLOT_DOUBT$diverged")
+        }
+        shown[at].put(mut slots[slot.at.to_u64()], mut instance, window, parts, all, given, mut walk)
     }, mut canvas.walk, mut windows.scratch)
     windows.walk = walk
+    windows.slots = slots
     windows.remember()
     // The report names the battles behind most of these lines, so they are told where the icons are drawn. Those about the pool are not.
     windows.scratch.for_each { line, count => if line.contains(" pool ") { canvas.notes.count(.Windows, line, count) } }
+    if !windows.owners.is_empty() && windows.view_.failed is .Some(why) { canvas.notes.count(.Windows, "the naval map-icon windows are not built: $why", 1) }
+    if windows.view_.retry() is .Some(_) { windows.diverged = GROWTH_FRAME.clone() }
+    note_seats(windows.view_, mut windows.seats)
 }
 
 /// Notes which icons have a window now, for the next picture.
@@ -289,7 +376,9 @@ priv fn BattleWindows.remember(mut windows: BattleWindows) {
 }
 
 /// Writes an icon into its window, or says why it is not drawn.
-priv fn ShownBattle.put(own: ShownBattle, mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: BattleSpots, all: SeaBattles, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) -> Option<str> {
+priv fn ShownBattle.put(own: ShownBattle, mut slot: BattleSlot, mut instance: map.gui.files.Instance, window: map.gui.files.Window, spots: BattleSpots, all: SeaBattles, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) -> Option<str> {
+    if own.owns_parts { slot.parts_gap = own.parts_gap.clone() }
+    if !own.ships_gap.is_empty() { slot.doubt_ships(own.ships_gap) }
     if own.frame is .Some(frame) { put_frame(mut instance, window, spots.background, frame) }
     if own.icon is .Some(at) && all.icons[at.to_u64()].is_home {
         let icon = all.icons[at.to_u64()]
@@ -305,7 +394,10 @@ priv fn ShownBattle.put(own: ShownBattle, mut instance: map.gui.files.Instance, 
                     match (try map.gui.files.drawable_extent(given, window, bar, mut walk)) {
                         .Ok(.Some(extent)) => { offset = [extent[0], 0i32.wrapping_sub(extent[1])] }
                         .Ok(.None) => {}
-                        .Err(refused) => return .Some("icon omitted: ${map.gui.files.NAVAL_COMBAT_WINDOW} does not update: ${refusals_text(map.gui.files.NAVAL_COMBAT_WINDOW, refused.all)}")
+                        .Err(refused) => {
+                            slot.parts_gap = "icon omitted: ${map.gui.files.NAVAL_COMBAT_WINDOW} does not update: ${refusals_text(map.gui.files.NAVAL_COMBAT_WINDOW, refused.all)}"
+                            return .Some(slot.parts_gap.clone())
+                        }
                     }
                 }
                 instance.control(window, bar, { mut control =>
@@ -318,7 +410,8 @@ priv fn ShownBattle.put(own: ShownBattle, mut instance: map.gui.files.Instance, 
     }
     if !own.why.is_empty() { return .Some(own.why.clone()) }
     for one in all.headquarters { if one.0 == own.owner.battle && one.1 is .Ok(takes_part) { put_flagged(mut instance, window, spots.headquarters, takes_part) } }
-    .None
+    // What the icon leaves in the window as it was may be nothing that anybody knows.
+    if slot.parts_gap.is_empty() { .None } else { .Some(slot.parts_gap.clone()) }
 }
 priv const HALF_TURN: f32 = 3.141_592_7f32
 
@@ -464,7 +557,11 @@ priv fn BattleWindows.fill_ships(mut windows: BattleWindows, slot: u64, side: u6
         let counter = all.counters[counters.from.to_u64() + at]
         for member in counter.from..counter.to { windows.members.push(member) }
         let number = windows.flotillas.add_in_port(all.ships, windows.members, ask.made, ask.now.world)
-        if windows.slots[slot].ships[side].len() == at { windows.slots[slot].ships[side].push(navy.tile(true)) }
+        if windows.slots[slot].ships[side].len() == at {
+            let tile = navy.tile(true)
+            if !windows.slots[slot].ships_gap.is_empty() { tile.doubt(windows.slots[slot].ships_gap) }
+            windows.slots[slot].ships[side].push(tile)
+        }
         navy.write_held(mut windows.slots[slot].ships[side][at], windows.flotillas.at(number), room.opacity, ask, mut canvas.walk)
     }
     windows.slots[slot].ship_places[side] = places

@@ -436,7 +436,11 @@ fn WingGrid.tell(grid: WingGrid, name: str, grid_name: str, mut notes: SeaNotes)
     if !grid.refused.is_empty() { notes.count(.MapIcons, "$name $grid_name withheld: ${grid.refused}", 1) }
     for at in 0..grid.shown.len() {
         for (why, count) in grid.shown[at].summary.gaps { notes.count(.MapIcons, why, count) }
-        if at < grid.tiles.len() { for line in grid.tiles[at].lacking { notes.count(.MapIcons, line, 1) } }
+        if at >= grid.tiles.len() { continue }
+        for line in grid.tiles[at].lacking { notes.count(.MapIcons, line, 1) }
+        // The app leaves out the whole icon then, ours the counter alone.
+        let refused = grid.tiles[at].instance.refused()
+        if refused.len() > 0 { notes.count(.MapIcons, "$name withheld: ${refusals_text(map.gui.files.AIR_WING_WINDOW, refused)}", 1) }
     }
 }
 

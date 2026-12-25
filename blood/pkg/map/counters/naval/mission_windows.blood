@@ -12,6 +12,7 @@ priv const ESCORT_ALERT_UNKNOWN: str = "P3 escort alert needs complete efficienc
 /// What stands in one row under the missions: mines, battles, results and accidents.
 priv const STATUS_NAMES: [str; 4] = ["mine_status_container", "ongoing_combat_container", "combat_results_container", "accidents_container"]
 priv const GRID_NAMES: [str; 3] = ["unit_grid", "enemy_unit_grid", "enemy_convoy_grid"]
+priv const GRIDS_NOTE: str = "regional naval grids: "
 
 /// The elements of the region's window. The game's file (interface/mapicons.gui) has all of them in its content. The app looks there only for what it
 /// hides and moves, and fills mines, accidents and the grids of ships only where they lie directly in the window: so it never shows them, though the
@@ -333,7 +334,8 @@ priv fn AreaOffer.make_stamp(offer: AreaOffer, all: map.layers.counters.NavalMis
     }
     out = stamped(out, match status.accidents { .Ok(count) => count.to_u32().to_u64() + 1, .Err(_) => 0 })
     out = stamped(out, counted(status.battles) << 32 | counted(status.results))
-    stamped(stamped(out, offer.ours.len() << 32 | offer.enemies.len()), counted(status.raiders) << 1 | (if offer.ours_gap { 1u64 } else { 0u64 }))
+    // As many slots as `lay_status` gives the grids: ships that nobody knows take one, none take none.
+    stamped(stamped(out, offer.ours.len() << 32 | grid_count(status.enemies, offer)), grid_count(status.raiders, offer) << 1 | (if offer.ours_gap { 1u64 } else { 0u64 }))
 }
 priv fn told_result(told: Result<bool, str>) -> u64 { match told { .Ok(yes) => if yes { 2 } else { 1 }, .Err(_) => 0 } }
 /// How many there are, 0 where nobody knows.
@@ -703,10 +705,13 @@ priv fn MissionWindows.fill_grids(mut windows: MissionWindows, own: map.gui.spri
     let .Some(number) = offer.status else { return }
     let stamp = stamped(stamped(stamped(ask.shared, own.version), ask.made.versions[11]), ask.now.picked.version)
     stamp = stamped(stamped(stamped(stamp, ask.made.versions[0]), ask.made.versions[1]), offer.area.to_u64())
+    // Another height of the camera may group the ships in another way and still make as many counters.
+    stamp = stamped(stamp, (if offer.grouping.coarse { 1u64 } else { 0u64 }) | (if offer.grouping.by_allegiance { 2u64 } else { 0u64 }))
     if windows.slots[slot].filled_of == .Some(stamp) { return }
     windows.slots[slot].filled_of = .Some(stamp)
     let lacking = std.mem.replace(mut windows.slots[slot].lacking, [])
-    lacking.retain({ line => line.0 == .MissionGaps })
+    // What was missing when the window was written stands, what was missing in the grids is found again.
+    lacking.retain({ line => line.0 == .MissionGaps && !line.1.starts_with(GRIDS_NOTE) })
     for grid in 0u64..3 { windows.slots[slot].places[grid].clear() }
     if offer.is_detailed {
         let status: view AreaStatus = areas.areas[number.to_u64()]
@@ -722,7 +727,7 @@ priv fn MissionWindows.places_in(windows: MissionWindows, grid: map.gui.files.Sp
     let .Some(window) = windows.view_.window() else { return }
     let laid = try tiles_in_grid(window, grid, room, count, at, size, mut places)
     if laid is .Err(missing) {
-        lacking.push((.MissionGaps, "regional naval grids: ${missing.why}", 1))
+        lacking.push((.MissionGaps, "$GRIDS_NOTE${missing.why}", 1))
         return
     }
     if places.len() < count { lacking.push((.BattleGrids, BATTLE_GRID_FULL.clone(), count - places.len())) }

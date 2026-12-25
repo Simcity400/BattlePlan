@@ -93,8 +93,9 @@ pub struct SeaBattles {
     pub numbers: Vec<u64>
     /// Provinces with results that have no icon, and why.
     pub lost_results: Vec<(u32, str)>
-    /// The battles that go on at this hour, in rising order. Nothing when not all are recorded: then an icon without a battle stays. `live_gap` says why.
-    pub live: Option<Vec<u64>>
+    /// The battles that go on at this hour, in rising order. `live_gap` says why not all are recorded, and is empty when they are: an icon whose battle
+    /// is not among them goes only then.
+    pub live: Vec<u64>
     pub live_gap: str
     /// Those of them with a side that has no country, in rising order: their icons go.
     pub gated: Vec<u64>
@@ -109,7 +110,7 @@ priv struct BattleRoom { rows: Vec<u32>, bytes: Vec<u8>, bonds: Bonds, results: 
 
 pub fn SeaBattles.nothing() -> SeaBattles {
     SeaBattles {
-        icons: [], bars: [], ships: SeaForces.nothing(), counters: [], lost: [], headquarters: [], results: [], numbers: [], lost_results: [], live: .None, live_gap: "", gated: [], gaps: [], limits: [], unplaced: 0
+        icons: [], bars: [], ships: SeaForces.nothing(), counters: [], lost: [], headquarters: [], results: [], numbers: [], lost_results: [], live: [], live_gap: "", gated: [], gaps: [], limits: [], unplaced: 0
         room: BattleRoom { rows: [], bytes: [], bonds: Bonds.nothing(), results: Results.nothing() }
     }
 }
@@ -150,7 +151,7 @@ priv fn SeaBattles.clear(mut out: SeaBattles) {
     out.headquarters.clear()
     out.results.clear()
     out.numbers.clear()
-    out.live = .None
+    out.live.clear()
     out.live_gap = ""
     out.gaps.clear()
     out.limits.clear()
@@ -168,10 +169,10 @@ pub fn SeaBattles.build(mut out: SeaBattles, given: map.layers.run.LayerGiven) n
     out.clear()
     out.room.bonds.read_links(hour)?
     let census = read_census(hour, mut out.room.rows, mut out.room.bytes)?
-    let live = [own.id for own in census.battles]
+    for own in census.battles { out.live.push(own.id) }
     match move lack_of(hour, .NavalCombats)? {
         .Some(why) => { out.live_gap = why }
-        .None => { out.live = .Some(live) }
+        .None => {}
     }
     let details = read_details(hour, mut out.room.rows, mut out.room.bytes)?
     for own in details { if !own.is_admitted() { out.gated.push(own.battle) } }

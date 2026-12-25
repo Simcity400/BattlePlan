@@ -114,20 +114,34 @@ fn SeaPlateWindows.renew(mut own: SeaPlateWindows) {
     own.pointed = .None
 }
 
-/// Lets go of the windows whose task force is gone. As long as not all were recorded nobody knows which are.
+/// Lets go of the windows whose task force is gone. As long as not all were recorded nobody knows which are, nor what those show that are missing.
 priv fn SeaPlateWindows.let_go(mut own: SeaPlateWindows, made: map.layers.counters.Made) {
     let .Some(forces) = made.naval_forces else {
         // The layer may count anew when it comes back.
         own.kept_for = 0
         return
     }
-    if !forces.are_all_recorded || own.kept_for == made.versions[9] { return }
+    if own.kept_for == made.versions[9] { return }
     own.kept_for = made.versions[9]
+    own.doubt_unplaced(forces.refused)
+    own.doubt_unplaced(forces.port_refused)
+    if !forces.are_all_recorded {
+        for one in mut own.tiles { if !is_among(forces.recorded, one.source) { one.tile.doubt("its task force's row is absent from an incomplete TaskForces census") } }
+        return
+    }
     let count = own.tiles.len()
     own.tiles.retain({ tile => is_among(forces.recorded, tile.source) })
     if own.tiles.len() == count { return }
     own.by_source.clear()
     for at in 0..own.tiles.len() { own.by_source.insert(own.tiles[at].source, at.to_u32()) }
+}
+
+/// The game goes on with the counter of a force that the hour cannot place. What it shows meanwhile nobody knows.
+priv fn SeaPlateWindows.doubt_unplaced(mut own: SeaPlateWindows, refused: [(str, Vec<u64>)]) {
+    for one in refused { for force in one.1 {
+        let known = own.by_source.get_cloned(force)
+        if known is .Some(at) { own.tiles[at.to_u64()].tile.doubt("its task force is not placed: ${one.0}") }
+    } }
 }
 
 fn SeaPlateWindows.draw(mut own: SeaPlateWindows, ask: NavyAsk, plates: SeaPlates, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {

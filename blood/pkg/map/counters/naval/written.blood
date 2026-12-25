@@ -34,15 +34,54 @@ fn coloured(text: str, letter: str) -> str {
 enum Part { Plate, PlateFrame, Bars, Supply, Carrier, CarrierSprite, Capitals, Count, Orders, Pride, Marker, Flag, Ideology, TypeSprite, Frame, Progress, Ships, HeadquartersFrame, Sprite, Whole }
 
 /// What is not known of a window. Nearly always nothing, and then it takes no memory.
-struct Gaps { parts: Vec<Part>, why: str }
-fn Gaps.none() -> Gaps { Gaps { parts: [], why: "" } }
+struct Gaps {
+    parts: Vec<Part>
+    why: str
+    /// What was refused and not written since, with its reason. A part of these may be hidden, and so not keep the window from being drawn.
+    open: Vec<(Part, str)>
+}
+fn Gaps.none() -> Gaps { Gaps { parts: [], why: "", open: [] } }
 /// The last reason is the one that is told.
 fn Gaps.refuse(mut gaps: Gaps, part: Part, why: str) {
     gaps.why = why.clone()
     if !gaps.parts.contains(part) { gaps.parts.push(part) }
+    gaps.forget(part)
+    gaps.open.push((part, why.clone()))
 }
-/// A part was written, or is hidden, which makes no difference: nobody sees an old value.
-fn Gaps.settle(mut gaps: Gaps, part: Part) { if !gaps.parts.is_empty() { gaps.parts.retain({ own => own != part }) } }
+/// A part was written.
+fn Gaps.settle(mut gaps: Gaps, part: Part) {
+    gaps.hide(part)
+    gaps.forget(part)
+}
+priv fn Gaps.forget(mut gaps: Gaps, part: Part) { if !gaps.open.is_empty() { gaps.open.retain({ own => own.0 != part }) } }
+/// A part is hidden: nobody sees an old value, as long as it is.
+fn Gaps.hide(mut gaps: Gaps, part: Part) { if !gaps.parts.is_empty() { gaps.parts.retain({ own => own != part }) } }
+/// The game leaves a part as it was. What nobody knew then nobody knows now.
+fn Gaps.keep(mut gaps: Gaps, part: Part) {
+    let found = gaps.open.find_index({ own => own.0 == part })
+    let .Some(at) = found else { return }
+    let why = gaps.open[at].1.clone()
+    gaps.refuse(part, why)
+}
+
+/// Why an icon that got its window only now may have another one than in the game, in the app's words. From then on what a window shows of the icon
+/// before it is not known.
+const SLOT_DOUBT: str = "its pool slot may not be the game's: "
+const GROWTH_FRAME: str = "the frame the pool's growth completes is not recorded"
+/// Notes after a picture whose windows the slots of a pool are.
+fn note_seats<K: std.Copy + std.Storable + Eq + Hash>(windows: map.gui.sprites.PoolView<K>, mut seats: Vec<Option<K>>) {
+    for at in 0..seats.len() { seats[at] = .None }
+    if windows.pools.is_empty() { return }
+    for (slot, owner) in windows.pools[0].live {
+        while seats.len() <= slot.at.to_u64() { seats.push(.None) }
+        seats[slot.at.to_u64()] = .Some(owner.clone())
+    }
+}
+/// Whether an icon had this window in the last picture already.
+fn has_seat<K: std.Copy + std.Storable + Eq + Hash>(seats: [Option<K>], slot: map.gui.files.SlotId, owner: K) -> bool {
+    let at = slot.at.to_u64()
+    if at < seats.len() && seats[at] is .Some(held) { held == owner } else { false }
+}
 
 /// The size of the interface that lies over the picture.
 fn Picture.extent(now: Picture) -> [i32; 2] { map.gui.files.gui_viewport(now.viewport, now.ui_scale) }

@@ -27,6 +27,24 @@ test "a counter is left out as long as one part of it is unknown" {
     assert gaps.parts.is_empty()
 }
 
+test "a part that the game leaves as it was stays unknown until it is written" {
+    let gaps = Gaps.none()
+    gaps.refuse(.TypeSprite, "first")
+    gaps.hide(.TypeSprite)
+    assert gaps.parts.is_empty()
+    gaps.keep(.TypeSprite)
+    assert gaps.parts == [Part.TypeSprite] && gaps.why == "first"
+    gaps.settle(.TypeSprite)
+    gaps.keep(.TypeSprite)
+    assert gaps.parts.is_empty() && gaps.open.is_empty()
+}
+
+test "whose window a slot was in the last picture" {
+    let seats: Vec<Option<u32>> = [.None, .Some(7)]
+    let (first, second, far) = (map.gui.files.SlotId { at: 0 }, map.gui.files.SlotId { at: 1 }, map.gui.files.SlotId { at: 5 })
+    assert has_seat(seats, second, 7u32) && !has_seat(seats, second, 8u32) && !has_seat(seats, first, 7u32) && !has_seat(seats, far, 7u32)
+}
+
 test "a window that is asked for at a pixel begins there" {
     for point in [[0i32, 0], [17, -5], [-301, 88]] { for size in [[64i32, 40], [65, 41], [0, 0]] { assert map.gui.sprites.window_point(screen_of(point, size), size, CENTRED) == point } }
 }
@@ -293,11 +311,33 @@ test "the signs of a sea region stand in one row around their middle" {
 
 test "whether a battle goes on" {
     let battles = SeaBattles.nothing()
-    assert battles.goes_on(5) is .None
-    battles.live = .Some([3u64, 5])
+    battles.live = [3u64, 5]
+    battles.live_gap = "not all were recorded"
+    // One that was recorded goes on all the same.
+    assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) is .None
+    battles.live_gap = ""
     assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) == .Some(false) && battles.bars_at(5) is .None
     battles.bars.push(BattleBars { battle: 5, is_turned: .Ok(false), has_second: .Ok(false), sides: .Err("because") })
     assert battles.bars_at(5) == .Some(0) && battles.bars_at(4) is .None && battles.bars_at(6) is .None
+}
+
+test "the last reason is told why the icon of a battle is not drawn" {
+    let battles = SeaBattles.nothing()
+    let staff: Vec<(u64, Result<bool, str>)> = [(5, .Ok(true))]
+    battles.headquarters = staff
+    let bars = BattleBars { battle: 5, is_turned: .Err("turn"), has_second: .Ok(false), sides: .Err("ships") }
+    let owner = BattleOwner { province: 1, battle: 5 }
+    let near = ShownBattle.at(owner, [0.0f32, 0.0f32, 0.0f32], 0)
+    near.judge_parts(bars, false)
+    near.judge_headquarters(battles)
+    assert !near.is_small && near.why == "icon omitted: its grids are undecided: ships" && near.parts_gap == near.why && near.ships_gap == near.why
+    // From high above nobody asks for a second battle, nor for the ships.
+    let absent: Vec<(u64, Result<bool, str>)> = [(5, .Err("staff"))]
+    battles.headquarters = absent
+    let far = ShownBattle.at(owner, [0.0f32, 0.0f32, 0.0f32], 0)
+    far.judge_parts(bars, true)
+    far.judge_headquarters(battles)
+    assert far.is_small && far.why == "icon omitted: HQ frame undecided: staff" && far.parts_gap == "icon omitted: its progress bar is undecided: turn" && far.ships_gap.is_empty() && far.stamp != near.stamp
 }
 
 priv const TEST_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }

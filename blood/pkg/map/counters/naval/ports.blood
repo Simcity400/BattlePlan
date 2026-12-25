@@ -42,8 +42,14 @@ priv fn PortSpots.of(window: map.gui.files.Window) -> PortSpots fails { NoElemen
 }
 
 /// The counters in one window. They stay with the window, whoever has it, as the game's do: what a counter leaves as it was is what the one before
-/// it has shown.
-priv struct PortSlot { tiles: Vec<NavyTile>, places: Vec<[i32; 2]>, laid_of: Option<u64>, why: str }
+/// it has shown. `gap` says why nobody knew once what that was: a counter that is made later might be an older one in the game.
+priv struct PortSlot { tiles: Vec<NavyTile>, places: Vec<[i32; 2]>, laid_of: Option<u64>, why: str, gap: str }
+priv fn PortSlot.new() -> PortSlot { PortSlot { tiles: [], places: [], laid_of: .None, why: "", gap: "" } }
+priv fn PortSlot.doubt(mut slot: PortSlot, why: str) {
+    let gap = grids_gap(why)
+    for tile in mut slot.tiles { tile.doubt(gap) }
+    slot.gap = gap
+}
 
 struct PortWindows {
     view_: map.gui.sprites.PoolView<u32>
@@ -54,6 +60,10 @@ struct PortWindows {
     flotillas: Flotillas
     laid: Option<LaidPorts>
     owners: Vec<map.gui.sprites.Owner<u32>>
+    /// Whose the windows were in the last picture, by slot.
+    seats: Vec<Option<u32>>
+    /// Why the game may have given out its windows in another way than ours, once that is so.
+    diverged: str
     slots: Vec<PortSlot>
     /// Which counters the camera sees goes by the ports, and what the report counts of them.
     refused: Vec<(str, Vec<u64>)>
@@ -69,7 +79,7 @@ struct PortWindows {
 }
 fn PortWindows.new() -> PortWindows {
     PortWindows {
-        view_: map.gui.sprites.PoolView.new(), spots: .None, offers: [], items: [], flotillas: Flotillas.new(), laid: .None, owners: [], slots: [], refused: [], number: .None, keys: [], order: [], ends: [], members: []
+        view_: map.gui.sprites.PoolView.new(), spots: .None, offers: [], items: [], flotillas: Flotillas.new(), laid: .None, owners: [], seats: [], diverged: "", slots: [], refused: [], number: .None, keys: [], order: [], ends: [], members: []
         walk: map.gui.files.Walk.new(), are_tiles_running: false
     }
 }
@@ -88,6 +98,8 @@ fn PortWindows.clear(mut ports: PortWindows) {
 fn PortWindows.renew(mut ports: PortWindows) {
     ports.spots = .None
     ports.slots.clear()
+    ports.seats.clear()
+    ports.diverged = ""
 }
 fn PortWindows.is_running(ports: PortWindows) -> bool { ports.are_tiles_running || ports.view_.is_running() }
 
@@ -96,9 +108,12 @@ priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.laye
     let mode = now.options.mode.shows()
     let is_shown = mode.province_icons && map.counters.land.is_near(now.camera, defines.naval_base_cutoff)
     let forces: Option<view SeaForces> = if now.options.overlay.ports { made.naval_forces } else { .None }
-    // Without the list of bases nobody knows which provinces have one, and so none has a window.
-    let is_cut = forces is .Some(all) && !all.are_bases_whole
-    if is_shown && is_cut { canvas.notes.count(.Windows, BASES_CUT, 1) }
+    // Without the list of bases nobody knows which provinces have one, and so none has a window, also where nobody asks for the ships in them.
+    let is_cut = made.naval_forces is .Some(own) && !own.are_bases_whole
+    if is_shown && is_cut {
+        canvas.notes.count(.Windows, BASES_CUT, 1)
+        ports.diverged = BASES_CUT.clone()
+    }
     if !is_shown || is_cut {
         ports.offers.clear()
         ports.laid = .None
@@ -112,6 +127,7 @@ priv fn PortWindows.lay_out(mut ports: PortWindows, now: Picture, made: map.laye
     if !stands {
         ports.laid = .Some(key)
         ports.list_bases(now, made, still, forces)
+        if forces is .Some(all) && all.unplaced_ports != 0 { ports.diverged = "${all.unplaced_ports} naval base icons with no port anchor are not requested" }
     }
     let .Some(all) = forces else { return }
     // How ships are grouped goes by the height. A free camera has another one for each port.
@@ -225,6 +241,7 @@ fn PortWindows.show(mut ports: PortWindows, now: Picture, made: map.layers.count
         // Nobody wants a window and nobody has one.
         ports.view_.drawn.clear()
         ports.view_.is_running = false
+        ports.seats.clear()
         return
     }
     let is_strategic = now.options.mode.shows().priorities == .StrategicNavy
@@ -247,6 +264,19 @@ fn PortWindows.show(mut ports: PortWindows, now: Picture, made: map.layers.count
     }, mut canvas.walk, mut canvas.notes.held[tally_at(.MapIcons)])
     ports.walk = walk
     ports.spots = spots
+    ports.note_new()
+}
+/// A base that gets its window after the game may have given out its own in another way finds counters in it of which nobody knows what they show.
+priv fn PortWindows.note_new(mut ports: PortWindows) {
+    if !ports.diverged.is_empty() && !ports.view_.pools.is_empty() {
+        for (slot, province) in ports.view_.pools[0].live {
+            if has_seat(ports.seats, slot, province) { continue }
+            while ports.slots.len() <= slot.at.to_u64() { ports.slots.push(PortSlot.new()) }
+            ports.slots[slot.at.to_u64()].doubt("$SLOT_DOUBT${ports.diverged}")
+        }
+    }
+    if ports.view_.retry() is .Some(_) { ports.diverged = GROWTH_FRAME.clone() }
+    note_seats(ports.view_, mut ports.seats)
 }
 
 /// Writes the icon of a base into its window.
@@ -341,11 +371,11 @@ priv fn PortWindows.put_base_hits(ports: PortWindows, own: map.gui.sprites.Drawn
 priv fn PortWindows.draw_items(mut ports: PortWindows, own: map.gui.sprites.Drawn<u32>, place: u64, spots: PortSpots, priority: i8, ask: NavyAsk, mut navy: NavyKit, mut wings: WingKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
     let now = ask.now
     let slot = own.slot.at.to_u64()
-    while ports.slots.len() <= slot { ports.slots.push(PortSlot { tiles: [], places: [], laid_of: .None, why: "" }) }
+    while ports.slots.len() <= slot { ports.slots.push(PortSlot.new()) }
     if !ports.offers[place].undecided.is_empty() {
         // What stood in the window before is not what lies there now.
-        let count = ports.slots[slot].places.len()
-        if count > 0 { canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: its icon's grids are not reproduced (${ports.offers[place].undecided})", count) }
+        ports.slots[slot].doubt(ports.offers[place].undecided)
+        canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: ${ports.slots[slot].gap}", ports.slots[slot].places.len())
         return
     }
     let items = ports.offers[place].items
@@ -372,7 +402,11 @@ priv fn PortWindows.draw_items(mut ports: PortWindows, own: map.gui.sprites.Draw
     if shown < items.len() { canvas.notes.count(.Counters, PORT_GRID_FULL, items.len() - shown) }
     let number = ports.number ?? batch.new_view()
     ports.number = .Some(number)
-    while ports.slots[slot].tiles.len() < shown { ports.slots[slot].tiles.push(navy.tile(true)) }
+    while ports.slots[slot].tiles.len() < shown {
+        let tile = navy.tile(true)
+        if !ports.slots[slot].gap.is_empty() { tile.doubt(ports.slots[slot].gap) }
+        ports.slots[slot].tiles.push(tile)
+    }
     for at in 0..shown {
         let flotilla = ports.flotillas.at(ports.items[items.from.to_u64() + at])
         let key = map.gui.sprites.WindowKey { view_: number, id: own.slot.at.to_u64() << 32 | at }
