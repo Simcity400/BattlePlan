@@ -1,0 +1,41 @@
+/// The recording's file as its writer knows it, also when somebody gives it another name meanwhile.
+namespace publish.live
+
+linear struct Wrote {
+    /// The name that it goes by, spelled as the recorder was given it.
+    path: str
+    /// The same file for reading. None as long as there is no file.
+    priv fd: Option<std.os.Fd>
+}
+
+fn Wrote.at(path: str) -> Wrote { Wrote { path: path.clone(), fd: .None } }
+
+fn Wrote.close(move wrote: Wrote) needs { publish.Outside } {
+    let Wrote { fd, .. } = move wrote
+    if move fd is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+fn Wrote.has_file(wrote: Wrote) -> bool { wrote.fd.is_some() }
+
+/// Learns the file from the open one that is written.
+fn Wrote.hold(mut wrote: Wrote, file: std.os.Fd) needs { publish.Outside } fails { Failed } {
+    let found = sys.opened.read_again(file)
+    let again: std.os.Fd = if move found is .Some(fd) { fd } else { std.sys.Fs.open(wrote.path, .Read) catch { error => fail .Unopened(.File(error)) } }
+    if std.mem.replace(mut wrote.fd, .Some(move again)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+}
+
+/// Where the file is now. Nothing when it was deleted, or is not there yet.
+fn Wrote.now(wrote: Wrote) -> Option<str> needs { publish.Outside } {
+    let found: Option<str> = if wrote.fd is .Some(fd) { sys.opened.place_of(fd, wrote.path) } else { .None }
+    let .Some(place) = found else { return .None }
+    let (.Some(folder), .Some(other)) = (game.text.parent_path(wrote.path), game.text.parent_path(place)) else { return .Some(place) }
+    let is_beside = (try sys.files.canonical(folder)) is .Ok(own) && (try sys.files.canonical(other)) is .Ok(there) && own == there
+    .Some(if is_beside { game.text.join_path(folder, game.text.path_name(place)) } else { place })
+}
+
+/// Whether somebody gave it another name, by which it goes from now on.
+fn Wrote.was_renamed(mut wrote: Wrote) -> bool needs { publish.Outside } {
+    let .Some(now) = wrote.now() else { return false }
+    let before = std.mem.replace(mut wrote.path, now)
+    game.text.path_name(before) != game.text.path_name(wrote.path)
+}
