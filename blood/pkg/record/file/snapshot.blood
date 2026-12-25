@@ -183,18 +183,21 @@ fn read_packed_numbers(mut c: Cursor, held: u64, count: u64, mut numbers: Vec<i6
 }
 
 /// The same when the least of them is known.
-fn read_packed(mut c: Cursor, base: i64, held: u64, count: u64, mut numbers: Vec<i64>) fails { Refused } {
+fn read_packed(mut c: Cursor, base: i64, held: u64, count: u64, mut numbers: Vec<i64>) fails { Refused } { read_packed_part(mut c, base, held, 0, count, mut numbers)? }
+
+/// The same from number `from` on and before `to`.
+fn read_packed_part(mut c: Cursor, base: i64, held: u64, from: u64, to: u64, mut numbers: Vec<i64>) fails { Refused } {
     let width = c.u8()?.to_u64()
     if width > 64 { fail damaged("a section", "packs values wider than 64 bits") }
     let bytes = c.raw((held * width + 7) / 8)?
-    numbers.reserve(count)
+    numbers.reserve(to - from)
     match width {
-        0 => for _ in 0..count { numbers.push(base) }
-        8 => for at in 0..count { numbers.push(base.wrapping_add(bytes[at].to_i64())) }
-        16 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u16_le(bytes, 2 * at).to_i64())) }
-        32 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u32_le(bytes, 4 * at).to_i64())) }
-        64 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * at).to_i64())) }
-        _ => for at in 0..count { numbers.push(base.wrapping_add(packed_at(bytes, width, at).to_i64())) }
+        0 => for _ in from..to { numbers.push(base) }
+        8 => for at in from..to { numbers.push(base.wrapping_add(bytes[at].to_i64())) }
+        16 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u16_le(bytes, 2 * at).to_i64())) }
+        32 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u32_le(bytes, 4 * at).to_i64())) }
+        64 => for at in from..to { numbers.push(base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * at).to_i64())) }
+        _ => for at in from..to { numbers.push(base.wrapping_add(packed_at(bytes, width, at).to_i64())) }
     }
 }
 

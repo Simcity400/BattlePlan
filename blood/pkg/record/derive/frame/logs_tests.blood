@@ -76,6 +76,56 @@ test "damage refuses a log by its words, but not the reason why it was not read"
     }
 }
 
+/// A log at an hour in words: how it stands, and its rows cell by cell.
+priv fn shown(held: Held) -> str {
+    let stand = match held.stand { .Complete => "whole", .Truncated { missing } => "lacks $missing", .Unavailable { reason } => reason.clone(), .NotRecorded { .. } => "not recorded" }
+    let rows: Vec<str> = []
+    for at in 0..held.len() {
+        let place = held.places[at].to_u64()
+        rows.push("${held.keys[at].high} ${held.keys[at].low}: ${std.text.join([if plane.state(place) == .Value { "${plane.numbers[place]}" } else if plane.state(place) == .Unrecorded { "?" } else { "-" } for plane in held.columns], " ")}")
+    }
+    "$stand | ${std.text.join(rows, " | ")}"
+}
+
+test "several logs at several hours are what each is alone" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/logs.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = opened(mut unpacker)?
+        defer on.close()
+        let tables: Vec<record.tables.Table> = [.LeaderBattles, .LeaderTraitGains, .CombatLogBattleModifiers, .NuclearStrikes]
+        let asked: Vec<(u32, Vec<i32>)> = [(1, [100, 101, 102, 103, 104, 105, 106, 107]), (1, [107, 102, 99, 108]), (1, [105, 105]), (9, [102, 103]), (1, [])]
+        for (run, hours) in asked {
+            let found = held_of_logs(on, tables, run, hours)
+            assert found.len() == 4
+            let rows: u64 = 0
+            for one in 0..tables.len() {
+                assert found[one].len() == hours.len()
+                for at in 0..hours.len() {
+                    assert found[one][at].table == tables[one] && shown(found[one][at]) == shown(held_of_log(on, tables[one], record.file.RunHour { run, hour: hours[at] }))
+                    rows += found[one][at].len()
+                }
+            }
+            assert (rows > 0) == (run == 1 && hours.len() > 2)
+        }
+        // Of two blocks one is damaged: only the hours of that one are refused.
+        let .Some(table) = on.runs[0].directory.table(.Recorded(473)) else { assert false; return }
+        assert table.log_blocks.len() == 2
+        let place = table.log_blocks[1].section.extent.offset + 8
+        let whole = shown(held_of_log(on, .LeaderBattles, record.file.RunHour { run: 1, hour: 102 }))
+        let spoiled = file.clone()
+        spoiled[place] = spoiled[place] ^ 0x55
+        std.sys.Fs.write("s", spoiled)?
+        let hurt = record.file.Recording.open_runs("s", .Today, mut unpacker)?
+        defer hurt.close()
+        for own in held_of_logs(hurt, [.LeaderBattles], 1, [102, 103, 105]) {
+            assert shown(own[0]) == whole && why(own[1]).starts_with("damaged: The recording is damaged: ") && why(own[2]) == "the battles were not read"
+        }
+    }
+}
+
 test "what a table lacks is told by column, and the supply of a division also when it is written as nothing" {
     let rows: Vec<record.tables.domains.land.DivisionStatusRow> = []
     for division in 1u64..4 {
