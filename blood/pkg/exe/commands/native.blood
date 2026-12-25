@@ -31,7 +31,45 @@ pub fn CommandTables.decode_native(file: exe.elf.File) -> CommandTables fails { 
     }
     if kinds.is_empty() { fail invalid("command type catalog missing or duplicated") }
     if objects.is_empty() { fail invalid("command operand identities missing") }
-    CommandTables { kinds, objects }
+    let tables = CommandTables { kinds, objects }
+    verify_native_catalog(tables)?
+    tables
+}
+
+/// Checks that no command or operand family of the known native builds disappeared (for instance when `.rela.dyn` loses a class's base).
+priv fn verify_native_catalog(tables: CommandTables) fails { exe.Invalid } {
+    let seen: Map<str, u64> = Map.new()
+    for kind in tables.kinds {
+        let count = seen.lookup(kind.name) ?? 0
+        seen.insert(kind.name.clone(), count + 1)
+    }
+    let missing: Vec<str> = []
+    let missing_total: u64 = 0
+    for (expected, expected_count) in NATIVE_COMMANDS {
+        let got = seen.lookup(expected) ?? 0
+        if got < expected_count {
+            missing.push(expected.clone())
+            missing_total += expected_count - got
+        }
+    }
+    if missing_total > 0 {
+        let shown: Vec<str> = [missing[i].clone() for i in 0..std.num.min(missing.len(), 5)]
+        let names = std.text.join(shown, ", ")
+        let more = if missing.len() > 5 { " and ${missing.len() - 5} more" } else { "" }
+        fail invalid("native command catalog missing $names$more (${tables.kinds.len()} of $NATIVE_COMMAND_COUNT commands)")
+    }
+    if tables.objects.len() < NATIVE_OBJECT_COUNT {
+        fail invalid("native command operand identities incomplete (${tables.objects.len()} of $NATIVE_OBJECT_COUNT)")
+    }
+    let bits = [0u64; 25]
+    for (_, mask) in tables.objects {
+        for bit in 0..NATIVE_OBJECT_BITS.len() { if mask & (1u32 << bit.to_u32()) != 0 { bits[bit] += 1 } }
+    }
+    for bit in 0..NATIVE_OBJECT_BITS.len() {
+        if bits[bit] < NATIVE_OBJECT_BITS[bit] {
+            fail invalid("native command operand identities incomplete for family $bit (${bits[bit]} of ${NATIVE_OBJECT_BITS[bit]})")
+        }
+    }
 }
 
 /// Whether a class stems from the command base, and what kinds of object it and those it stems from are, up to that base.
