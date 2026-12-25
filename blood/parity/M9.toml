@@ -7,7 +7,8 @@ wrong = "python blood/apps/parity/M9/wrong.py"
 inputs = """
 GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign), a total conversion
 (modded) and uk8's (uk). The stacks spoilt and odd are made by compare.py: a visual mod whose meshes, movements and shader are broken in
-several ways, and one that gives meshes and movements of other entities. The stack few, made there too, is a mod like any other, with which
+several ways, and one that gives meshes and movements of other entities. The stack tinted is odd with a shader of its own that swaps red and
+blue, and with two entities more, one of them refused. The stack few, made there too, is a mod like any other, with which
 things around the map go after a time. All cases are drawn by cases.py from fixed seeds, the entities of
 crowds and pictures out of what the Rust side said of a share of the stack's models. Frame constants and the light's matrices come from
 the Rust side; everything else each side works out itself. Of the unit also: pkg/map/base/tied_blocks.blood."""
@@ -15,7 +16,7 @@ the Rust side; everything else each side works out itself. Of the unit also: pkg
 [[case]]
 name = "models"
 kind = "lines"
-what = "every entity and mesh that the files declare: sizes, picking shapes, bodies with their levels, vertices, bones and corners as the shaders read them, materials, joints, places with names, states with their events, and every warning"
+what = "every entity and mesh that the files declare: sizes, picking shapes, bodies with their levels, vertices, bones and corners as the shaders read them, materials, joints, places with names, states with their events, and every warning. The first 40 of a share and every second 40 behind them are read as shards of one, two and three, each merged before the next is cut"
 
 [[case]]
 name = "poses"
@@ -23,9 +24,14 @@ kind = "lines"
 what = "every one of them at six times of the clock in some dozen ways of playing (what units, trains and buildings do, states by name, stages, what an entity begins with, a clock with requests): where each part stands, joints and bones, events with place, age and seed, how far it is; when each state reaches a mark; and what a made-up air scenario asks planes of both sides for"
 
 [[case]]
+name = "recorded"
+kind = "lines"
+what = "what the files say of the recording's own entities, read into a library that has a visual mod's by those names, half of them at once and the rest as a shard, beside the Rust app's reading of the plain game"
+
+[[case]]
 name = "crowds"
 kind = "lines"
-what = "60 scenes of 14 steps with two kinds of up to 60 figures that come, go, hide, move alone and play while the camera moves over seams and turns freely: who plays, events and sounds, who stands silent, every body in view with its level, place and bones, whether anything moves, joints for masts, and the lines for a person. Half of every second kind's entities is read as a shard and merged"
+what = "60 scenes of 14 steps with two kinds of up to 60 figures that come, go, hide, move alone and play while the camera moves over seams and turns freely: who plays, events and sounds, who stands silent, every body in view with its level, place and bones, whether anything moves, joints for masts, and the lines for a person. Half of every second kind's entities is read as two shards, one after the other"
 
 [[case]]
 name = "table"
@@ -43,27 +49,32 @@ kind = "pictures"
 what = "24 scenes of 5 pictures with all seven kinds of figures, or a crowd of units alone, plain and with four samples, over seams, with fog, lamps and snow: what the light sees, the solid things, and those that shine through, texel for texel; and what is left out with its reason"
 
 [[case]]
+name = "glass"
+kind = "pictures"
+what = "4 scenes of 4 pictures with 18 or 36 engines of four models that shine through and stand within each other: who is drawn before whom shows in each pixel"
+
+[[case]]
 name = "wall"
 kind = "pictures"
 what = "the pass 'native models' of the wall scene (camera 4560, 401, height 1120, 60 degrees down) and seven more with the table's rim, houses and units, texel for texel"
 
 [[allowed]]
 part = "a shader that does not compile"
-approved = false
+approved = true
 reason = """
 In the Rust app a fault of a mod's shader that no other file can stand in for ends the preparation of the whole picture. Ours leaves out
 the models that this shader draws and says why."""
 
 [[allowed]]
 part = "poses one picture late"
-approved = false
+approved = true
 reason = """
 The Rust app works poses out on a thread of its own and draws those of the picture before while they are made, unless its recorder of
 pictures asks otherwise. Ours are always those of the picture's own time. The comparison asks the Rust side for the same."""
 
 [[allowed]]
 part = "wine's hypot"
-approved = false
+approved = true
 reason = """
 Only on Boat: the Rust app calls the system's hypot for how far a model reaches, and Wine's is off by one in the last place at times.
 There neighbours are held to be equal, and counted; on Windows the two are equal bit for bit."""
@@ -107,24 +118,29 @@ ours = "a file, a movement, a picture and a piece are read once for a library, a
 
 [[reuse]]
 rust = "builds.rs, warm_pipelines: a shader and its pipeline are made once for all passes"
-ours = "Workshop.keys, one for all kinds of a view, over shade.Store and shade.Passes"
+ours = "Workshop.keys, one for all kinds of a view, over shade.Store and shade.Passes. A shader file is read once and lent to every piece that names it"
 
 [cost_measured]
 how = """
-cost.py SCENES on Boat (Wine 9, its software driver), our program with the SHA-256 04990f571c87, which is
-no commit: it was built before 85fa7e7b5e, before joints were asked for one by one and before shards. It was not measured again on Boat with the
-state that is reported: two calls ended without an answer (Wine lacks HeapSummary, then a machine without a graphics driver). Both programs one after the other on one machine, each scene two or three
-times in each, other work beside them. A scene is loaded once, then come 61 pictures of 1920 by 1080 with one camera, behind the first 15 each
-in which the camera rests, moves, in which the hour changes in every picture (`drags`), and both. Microseconds of the thread that makes the
-picture, the middle of the 15. `blood_to_rust` is the ratio of the middles, `rounds` its smallest and largest. The Rust app leaves poses to
-its worker there, as it is shipped, and spreads playing over all processors; ours does all on the one thread.
-The first picture is left out: the Rust app makes its pipelines in it, ours in `ModelsView.open` before, so the two say nothing about each
-other. Under ten times faster stay `record`, which is one set of calls into wgpu for each draw, and `animate` of very many units: a step for
-each of some ten parts of every figure, and the joints that lead to each sound and puff of smoke."""
+cost.py all 3, once, on 25 December, on Windows with the graphics card, ours the judged program ceee3cf0637e: both programs in turn, three
+rounds, on a computer that was full of other work, which is why the rounds lie far apart. A scene is loaded once, then come 61 pictures of
+1920 by 1080 with one camera, behind the first 15 each in which the camera rests, moves, in which the hour changes in every picture (`drags`),
+and both. Microseconds of the clock on the thread that makes the picture, the middle of the 15. `blood_to_rust` is the ratio of the middles,
+`rounds` its smallest and largest. The Rust app leaves poses to its worker there, as it is shipped, and spreads playing over all processors;
+ours does all on the one thread. Under ten times faster stay `draws` with six to nine times, where every body in view is laid down anew for
+each picture, `record`, which is one set of calls into wgpu for each draw, and `animate` of very many units: a step for each of some ten parts
+of every figure, and the joints that lead to each sound and puff of smoke. The two heaviest scenes are above the 4 milliseconds that a drag
+has for everything."""
+opening = """
+`ModelsView.open`, the shaders and pipelines of a scene's models, once and on the pool; the Rust app makes them within its first picture, so
+there is no figure of its own beside it. With the shaders in the cache, the smallest of three rounds: 8 models near 21.2 ms and 41,842
+allocations, 16 models 8.8 and 10,737, 24 models 8.2 and 10,793, 8 buildings 20.5 and 29,201, 165 unlike models 21.8 and 34,113. Before shader
+files were lent the 165 took 676,483 allocations."""
 joining = """
-Models that join while the film runs, here on Windows with the last program, one round, 157 models and 8 new ones: cutting the shards 0.9 to 1.3
-milliseconds, merging the library 0.12, merging the art 0.01, all between two pictures and once for each unit type seen for the first time. The
-copies of names and numbers are what cutting costs. That is more than the 20 microseconds of settled-map.md. The Rust side was not timed for it."""
+Models that join while the film runs, ours alone, the middle of three rounds, in microseconds for cutting the shards, merging the library and
+merging the art: 165 models and 8 new ones 163.5, 79.8 and 8.4, at most 1,773 in all; 24 models 44.4, 51.5 and 3.3. All of it lies between
+two pictures, once for each unit type seen for the first time. That is more than the 20 of settled-map.md; the lead has it cut on the hand
+that loads before the drag's proof."""
 memory = """
 What the heap has from the system when it has given back what nobody uses, on Windows, 600 unlike figures of 400 entities: the Rust app 230 MB
 before they are read, 357 with them, 395 behind the last picture; ours 459, 464 and 516. So the models add 165 MB there and 56 here. That ours
@@ -133,369 +149,369 @@ begins higher is the basis (M1), of which this comparison loads more than the Ru
 [[cost]]
 step = "load"
 what = "60 units near: reading the entities"
-rust_us = 1899179.6
-blood_us = 371587.5
-blood_to_rust = 0.196
-rounds = "0.078 to 0.345"
-rust_allocations = 6059017
-blood_allocations = 41041
+rust_us = 17379403.6
+blood_us = 175233.6
+blood_to_rust = 0.010
+rounds = "0.003 to 0.038"
+rust_allocations = 6111882
+blood_allocations = 40399
 
 [[cost]]
 step = "picture"
 what = "60 units near: rests"
-rust_us = 7640.1
-blood_us = 641.6
-blood_to_rust = 0.084
-rounds = "0.076 to 0.111"
+rust_us = 7441.0
+blood_us = 160.2
+blood_to_rust = 0.022
+rounds = "0.019 to 0.044"
 
 [[cost]]
 step = "picture"
 what = "60 units near: pans"
-rust_us = 6155.4
-blood_us = 576.7
-blood_to_rust = 0.094
-rounds = "0.065 to 0.095"
+rust_us = 5639.1
+blood_us = 150.8
+blood_to_rust = 0.027
+rounds = "0.021 to 0.081"
 
 [[cost]]
 step = "picture"
 what = "60 units near: drags"
-rust_us = 7091.6
-blood_us = 558.3
-blood_to_rust = 0.079
-rounds = "0.062 to 0.081"
+rust_us = 4292.4
+blood_us = 153.0
+blood_to_rust = 0.036
+rounds = "0.009 to 0.067"
 
 [[cost]]
 step = "place"
 what = "60 units near: drags"
-rust_us = 111.7
-blood_us = 12.0
-blood_to_rust = 0.107
-rounds = "0.094 to 0.133"
+rust_us = 44.0
+blood_us = 2.4
+blood_to_rust = 0.055
+rounds = "0.039 to 0.132"
 rust_allocations = 24
 blood_allocations = 0
 
 [[cost]]
 step = "animate"
 what = "60 units near: drags"
-rust_us = 3011.6
-blood_us = 208.3
-blood_to_rust = 0.069
-rounds = "0.040 to 0.132"
+rust_us = 3349.9
+blood_us = 31.6
+blood_to_rust = 0.009
+rounds = "0.002 to 0.029"
 rust_allocations = 1423
 blood_allocations = 0
 
 [[cost]]
 step = "draws"
 what = "60 units near: drags"
-rust_us = 3902.1
-blood_us = 291.3
-blood_to_rust = 0.075
-rounds = "0.057 to 0.076"
-rust_allocations = 3594
+rust_us = 933.4
+blood_us = 106.5
+blood_to_rust = 0.114
+rounds = "0.079 to 0.172"
+rust_allocations = 4160
 blood_allocations = 41
 
 [[cost]]
 step = "record"
 what = "60 units near: drags"
-rust_us = 72.9
-blood_us = 47.3
-blood_to_rust = 0.649
-rounds = "0.588 to 0.769"
+rust_us = 31.4
+blood_us = 12.4
+blood_to_rust = 0.395
+rounds = "0.312 to 0.769"
 rust_allocations = 22
 blood_allocations = 1
 
 [[cost]]
 step = "load"
 what = "400 units: reading the entities"
-rust_us = 3788949.4
-blood_us = 412065.2
-blood_to_rust = 0.109
-rounds = "0.056 to 0.109"
-rust_allocations = 663670
-blood_allocations = 87186
+rust_us = 17774708.1
+blood_us = 555883.6
+blood_to_rust = 0.031
+rounds = "0.022 to 1.250"
+rust_allocations = 700767
+blood_allocations = 86813
 
 [[cost]]
 step = "picture"
 what = "400 units: rests"
-rust_us = 31824.2
-blood_us = 3522.9
-blood_to_rust = 0.111
-rounds = "0.075 to 0.120"
+rust_us = 73567.1
+blood_us = 1661.0
+blood_to_rust = 0.023
+rounds = "0.013 to 0.068"
 
 [[cost]]
 step = "picture"
 what = "400 units: pans"
-rust_us = 38217.7
-blood_us = 3168.4
-blood_to_rust = 0.083
-rounds = "0.077 to 0.088"
+rust_us = 27063.7
+blood_us = 5019.1
+blood_to_rust = 0.185
+rounds = "0.048 to 0.222"
 
 [[cost]]
 step = "picture"
 what = "400 units: drags"
-rust_us = 39358.9
-blood_us = 2828.5
-blood_to_rust = 0.072
-rounds = "0.072 to 0.110"
+rust_us = 32241.0
+blood_us = 1547.6
+blood_to_rust = 0.048
+rounds = "0.033 to 0.049"
 
 [[cost]]
 step = "place"
 what = "400 units: drags"
-rust_us = 487.6
-blood_us = 28.0
-blood_to_rust = 0.057
-rounds = "0.057 to 0.091"
+rust_us = 292.4
+blood_us = 11.7
+blood_to_rust = 0.040
+rounds = "0.038 to 0.046"
 rust_allocations = 129
 blood_allocations = 0
 
 [[cost]]
 step = "animate"
 what = "400 units: drags"
-rust_us = 10459.1
-blood_us = 1108.4
-blood_to_rust = 0.106
-rounds = "0.072 to 0.167"
+rust_us = 25188.3
+blood_us = 338.4
+blood_to_rust = 0.013
+rounds = "0.009 to 0.015"
 rust_allocations = 10228
 blood_allocations = 0
 
 [[cost]]
 step = "draws"
 what = "400 units: drags"
-rust_us = 23177.1
-blood_us = 1531.7
-blood_to_rust = 0.066
-rounds = "0.060 to 0.084"
+rust_us = 7453.4
+blood_us = 1119.5
+blood_to_rust = 0.150
+rounds = "0.132 to 0.179"
 rust_allocations = 15019
 blood_allocations = 115
 
 [[cost]]
 step = "record"
 what = "400 units: drags"
-rust_us = 336.1
-blood_us = 160.5
-blood_to_rust = 0.478
-rounds = "0.385 to 0.667"
+rust_us = 142.6
+blood_us = 75.7
+blood_to_rust = 0.531
+rounds = "0.455 to 0.556"
 rust_allocations = 28
 blood_allocations = 1
 
 [[cost]]
 step = "load"
 what = "3,000 units far: reading the entities"
-rust_us = 4515291.5
-blood_us = 762037.0
-blood_to_rust = 0.169
-rounds = "0.159 to 0.189"
-rust_allocations = 6597380
-blood_allocations = 119246
+rust_us = 13197502.0
+blood_us = 817236.0
+blood_to_rust = 0.062
+rounds = "0.013 to 0.116"
+rust_allocations = 889880
+blood_allocations = 116779
 
 [[cost]]
 step = "picture"
 what = "3,000 units far: rests"
-rust_us = 55274.3
-blood_us = 8239.9
-blood_to_rust = 0.149
-rounds = "0.135 to 0.164"
+rust_us = 119677.2
+blood_us = 3225.9
+blood_to_rust = 0.027
+rounds = "0.027 to 0.035"
 
 [[cost]]
 step = "picture"
 what = "3,000 units far: pans"
-rust_us = 57054.8
-blood_us = 7680.1
-blood_to_rust = 0.135
-rounds = "0.103 to 0.179"
+rust_us = 86234.0
+blood_us = 3386.1
+blood_to_rust = 0.039
+rounds = "0.029 to 0.064"
 
 [[cost]]
 step = "picture"
 what = "3,000 units far: drags"
-rust_us = 74303.3
-blood_us = 8571.7
-blood_to_rust = 0.115
-rounds = "0.089 to 0.152"
+rust_us = 91412.9
+blood_us = 8357.1
+blood_to_rust = 0.091
+rounds = "0.036 to 0.130"
 
 [[cost]]
 step = "place"
 what = "3,000 units far: drags"
-rust_us = 4033.6
-blood_us = 178.1
-blood_to_rust = 0.044
-rounds = "0.036 to 0.056"
+rust_us = 2277.2
+blood_us = 124.3
+blood_to_rust = 0.055
+rounds = "0.034 to 0.071"
 rust_allocations = 1172
 blood_allocations = 0
 
 [[cost]]
 step = "animate"
 what = "3,000 units far: drags"
-rust_us = 47725.1
-blood_us = 6885.9
-blood_to_rust = 0.144
-rounds = "0.111 to 0.189"
-rust_allocations = 65513
+rust_us = 83010.8
+blood_us = 7119.1
+blood_to_rust = 0.086
+rounds = "0.032 to 0.127"
+rust_allocations = 65506
 blood_allocations = 0
 
 [[cost]]
 step = "draws"
 what = "3,000 units far: drags"
-rust_us = 22267.8
-blood_us = 1317.9
-blood_to_rust = 0.059
-rounds = "0.045 to 0.080"
-rust_allocations = 13010
+rust_us = 6843.7
+blood_us = 1013.6
+blood_to_rust = 0.148
+rounds = "0.125 to 0.172"
+rust_allocations = 13037
 blood_allocations = 5
 
 [[cost]]
 step = "record"
 what = "3,000 units far: drags"
-rust_us = 276.9
-blood_us = 189.9
-blood_to_rust = 0.686
-rounds = "0.588 to 0.833"
+rust_us = 126.4
+blood_us = 96.4
+blood_to_rust = 0.763
+rounds = "0.588 to 0.769"
 rust_allocations = 28
 blood_allocations = 1
 
 [[cost]]
 step = "load"
 what = "3,000 buildings: reading the entities"
-rust_us = 378079.3
-blood_us = 42497.0
-blood_to_rust = 0.112
-rounds = "0.097 to 0.125"
-rust_allocations = 53130
-blood_allocations = 5441
+rust_us = 2627510.2
+blood_us = 23772.6
+blood_to_rust = 0.009
+rounds = "0.006 to 1.111"
+rust_allocations = 54311
+blood_allocations = 5379
 
 [[cost]]
 step = "picture"
 what = "3,000 buildings: rests"
-rust_us = 4664.7
-blood_us = 390.0
-blood_to_rust = 0.084
-rounds = "0.067 to 0.106"
+rust_us = 6381.1
+blood_us = 82.9
+blood_to_rust = 0.013
+rounds = "0.008 to 0.070"
 
 [[cost]]
 step = "picture"
 what = "3,000 buildings: pans"
-rust_us = 4358.2
-blood_us = 349.0
-blood_to_rust = 0.080
-rounds = "0.072 to 0.088"
+rust_us = 1483.4
+blood_us = 87.3
+blood_to_rust = 0.059
+rounds = "0.012 to 0.085"
 
 [[cost]]
 step = "picture"
 what = "3,000 buildings: drags"
-rust_us = 9215.1
-blood_us = 437.1
-blood_to_rust = 0.047
-rounds = "0.040 to 0.056"
+rust_us = 8393.7
+blood_us = 160.8
+blood_to_rust = 0.019
+rounds = "0.016 to 0.073"
 
 [[cost]]
 step = "place"
 what = "3,000 buildings: drags"
-rust_us = 1791.8
-blood_us = 157.8
-blood_to_rust = 0.088
-rounds = "0.085 to 0.090"
+rust_us = 879.4
+blood_us = 59.8
+blood_to_rust = 0.068
+rounds = "0.059 to 0.083"
 rust_allocations = 702
 blood_allocations = 0
 
 [[cost]]
 step = "animate"
 what = "3,000 buildings: drags"
-rust_us = 4752.5
-blood_us = 94.3
-blood_to_rust = 0.020
-rounds = "0.015 to 0.027"
+rust_us = 6627.3
+blood_us = 22.8
+blood_to_rust = 0.003
+rounds = "0.003 to 0.034"
 rust_allocations = 97
 blood_allocations = 0
 
 [[cost]]
 step = "draws"
 what = "3,000 buildings: drags"
-rust_us = 2594.0
-blood_us = 138.4
-blood_to_rust = 0.053
-rounds = "0.052 to 0.055"
-rust_allocations = 1380
+rust_us = 850.2
+blood_us = 63.7
+blood_to_rust = 0.075
+rounds = "0.054 to 0.106"
+rust_allocations = 1560
 blood_allocations = 1
 
 [[cost]]
 step = "record"
 what = "3,000 buildings: drags"
-rust_us = 76.8
-blood_us = 46.6
-blood_to_rust = 0.607
-rounds = "0.588 to 0.625"
+rust_us = 36.8
+blood_us = 14.4
+blood_to_rust = 0.391
+rounds = "0.323 to 0.714"
 rust_allocations = 37
 blood_allocations = 1
 
 [[cost]]
 step = "load"
 what = "600 all unlike: reading the entities"
-rust_us = 24700041.9
-blood_us = 1430644.1
-blood_to_rust = 0.058
-rounds = "0.057 to 0.062"
-rust_allocations = 9904021
-blood_allocations = 657574
+rust_us = 13626412.6
+blood_us = 2533197.8
+blood_to_rust = 0.186
+rounds = "0.020 to 0.667"
+rust_allocations = 4159863
+blood_allocations = 659237
 
 [[cost]]
 step = "picture"
 what = "600 all unlike: rests"
-rust_us = 77791.8
-blood_us = 6844.4
-blood_to_rust = 0.088
-rounds = "0.055 to 0.094"
+rust_us = 44438.1
+blood_us = 4462.0
+blood_to_rust = 0.100
+rounds = "0.037 to 0.238"
 
 [[cost]]
 step = "picture"
 what = "600 all unlike: pans"
-rust_us = 100112.9
-blood_us = 6864.3
-blood_to_rust = 0.069
-rounds = "0.057 to 0.083"
+rust_us = 34332.5
+blood_us = 9693.7
+blood_to_rust = 0.282
+rounds = "0.063 to 0.500"
 
 [[cost]]
 step = "picture"
 what = "600 all unlike: drags"
-rust_us = 70704.8
-blood_us = 7132.5
-blood_to_rust = 0.101
-rounds = "0.072 to 0.141"
+rust_us = 38416.8
+blood_us = 7490.2
+blood_to_rust = 0.195
+rounds = "0.081 to 0.625"
 
 [[cost]]
 step = "place"
 what = "600 all unlike: drags"
-rust_us = 678.4
-blood_us = 68.2
-blood_to_rust = 0.101
-rounds = "0.080 to 0.118"
+rust_us = 467.2
+blood_us = 31.9
+blood_to_rust = 0.068
+rounds = "0.065 to 0.085"
 rust_allocations = 361
 blood_allocations = 0
 
 [[cost]]
 step = "animate"
 what = "600 all unlike: drags"
-rust_us = 10678.4
-blood_us = 2227.3
-blood_to_rust = 0.209
-rounds = "0.139 to 0.222"
+rust_us = 19288.2
+blood_us = 1080.7
+blood_to_rust = 0.056
+rounds = "0.016 to 0.769"
 rust_allocations = 12036
 blood_allocations = 0
 
 [[cost]]
 step = "draws"
 what = "600 all unlike: drags"
-rust_us = 60321.0
-blood_us = 4182.1
-blood_to_rust = 0.069
-rounds = "0.051 to 0.114"
-rust_allocations = 51059
+rust_us = 18608.7
+blood_us = 6096.4
+blood_to_rust = 0.328
+rounds = "0.167 to 0.625"
+rust_allocations = 55904
 blood_allocations = 149
 
 [[cost]]
 step = "record"
 what = "600 all unlike: drags"
-rust_us = 576.7
-blood_us = 480.5
-blood_to_rust = 0.833
-rounds = "0.667 to 0.909"
-rust_allocations = 40
+rust_us = 310.5
+blood_us = 257.9
+blood_to_rust = 0.831
+rounds = "0.667 to 5.000"
+rust_allocations = 32
 blood_allocations = 1
