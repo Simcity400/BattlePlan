@@ -108,6 +108,9 @@ class Found:
             own = ours.get(name, "no such column")
             if own == other or name == "name" and other == NAMELESS or (self.dataset, name) in DECIDED:
                 continue
+            # A picture that does not apply is no picture: ours has no words beside pictures, and the app draws none.
+            if own is None and name.endswith("art") and isinstance(other, tuple) and other[0][0] == "notApplicable":
+                continue
             if is_unread(own) or not HAS_GAME and own is None and (isinstance(other, str) and ("/" in other or other.startswith(("#", "series ")))):
                 self.unread[name] += 1
             else:

@@ -142,8 +142,7 @@ test "a sunk ship that the game lists again after a load counts once" {
     let next = ShipsLost.nothing()
     // The old one once more, then another of the same design, and at last the first entry with one ship more.
     next.sunk = [FoundSunk { hour: 21, ..ship }, FoundSunk { hour: 25, signature: 71, ..ship }, FoundSunk { hour: 30, count: 2, ..ship }]
-    let count = { hour => before.sunk_by(next, hour, .All).get_cloned((3u32, 3u32, 5u64)) }
-    assert count(20) == .Some(1) && count(21) == .Some(1) && count(25) == .Some(2) && count(30) == .Some(3)
+    for (hour, count) in [(20i32, 1i64), (21, 1), (25, 2), (30, 3)] { assert before.sunk_by(next, hour, .All).get_cloned((3u32, 3u32, 5u64)) == .Some(count) }
 }
 
 test "an answer holds on its own side of every change" {

@@ -64,6 +64,6 @@ test "a log is asked for the slots that a country has taken by the hour" {
 test "factions have the colours that the design sets apart for them" {
     provide { sys.maths.C64 } {
         let own = widget.core.FactionColours.of(draw.style.Design.built_in())
-        for faction in 0..14u64 { assert paint_of(facts.kit.faction_paint(faction)) == own.paint(faction) }
+        for faction in 0..22u64 { assert paint_of(facts.kit.faction_paint(faction)) == own.paint(faction) }
     }
 }
