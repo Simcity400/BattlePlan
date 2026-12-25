@@ -14,7 +14,9 @@ fn Sheet.of(interface: map.gui.files.Interface, window: str) -> Option<Sheet> fr
 }
 /// A parent before what lies in it, in the order of the file. The window itself has no name here.
 priv fn gather(element: content.gui.native.Element, path: str, mut out: Sheet) {
-    for child in element.nested() {
+    let parts = element.nested()
+    for at in 0..parts.len() {
+        let child: view content.gui.native.Element = parts[at]
         let name = child.name()
         let own = if path.is_empty() { name.clone() } else { "$path/$name" }
         out.paths.push(own.clone())
@@ -43,18 +45,19 @@ fn said(desk: map.windows.land_combat.host.Desk, prefix: str, key: str, argument
 
 /// Gives every text box and button the text that the file names. What `own` answers for a key counts instead of its text.
 fn seed(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, sheet: Sheet, not_text: str, prefix: str, own: str -> Option<str>) {
-    for part in sheet.parts {
+    for at in 0..sheet.paths.len() {
+        let element: view content.gui.native.Element = sheet.elements[at]
         let key: Vec<u8> = []
-        if part.element.text_box() is .Some(field) { key = field.text.clone() } else if part.element.button() is .Some(button) { key = button.text.clone() } else { continue }
+        if element.text_box() is .Some(field) { key = field.text.clone() } else if element.button() is .Some(button) { key = button.text.clone() } else { continue }
         let word = std.text.from_utf8_slice(key) catch {
             std.Malformed { .. } => {
-                out.bind(part.path, .Text(.Err(map.cards.refused(not_text))))
+                out.bind(sheet.paths[at], .Text(.Err(map.cards.refused(not_text))))
                 continue
             }
         }
         let fixed = if word.is_empty() { Option.Some("") } else { own(word) }
         let text: Result<str, content.Refused> = if fixed is .Some(text) { .Ok(text) } else { try said(desk, prefix, word, []) }
-        out.bind(part.path, .Text(text))
+        out.bind(sheet.paths[at], .Text(text))
     }
 }
 
