@@ -1,12 +1,24 @@
 KEY	KIND	NATIVE	FROM
 0x1b74a0	function	0x20add20	engine-sites/linux.rs MODIFIER_FLAGS_GETTER
+0x1d7890	function	0x20dc0e0	file, the constructor of CGameState, called at 0x20dbd47 by that of CCurrentGameState
+0x1f34d0	function	0x20f7b80	file, writes the checksum's "Hourly tick on " and "gamestate.yearly", and calls the hour's work at 0x20f8638
 0x3271ae	return	0xc63891	engine-events/building_damage_sites.rs Cause::Scripted, BUILDING_DAMAGE_RETURNS[6]
 0xa2bb51	return	0xdc7a1c	engine-events/building_damage_sites.rs Cause::Weekly, BUILDING_DAMAGE_RETURNS[5]
+0xed861e	return	0xfdeba1	file, behind the call of a line's slot 0xd0, whose answer it tests
+0xfeedc7	return	0xf989cb	file, behind the call of the building line's slot 0x78, 0xf987f0
+0xfef2ec	return	0xf98ffc	file, behind the call of 0xfe2e60 for a linked building
 0x10002cb	return	0x1b1b78a	engine-events/building_damage_sites.rs Cause::AirMission, BUILDING_DAMAGE_RETURNS[1]
+0x148a51d	return	0x1b90fce	file, behind the first of the two calls of slot 0xa8 in the end of a border war, 0x1b90f70
+0x148a52d	return	0x1b90fdd	file, behind the second of the two calls of slot 0xa8 in the end of a border war, 0x1b90f70
 0x1a0f0db	return	0x1accbb0	engine-events/building_damage_sites.rs Cause::AirNaval, BUILDING_DAMAGE_RETURNS[0]
+0x29c1178	class	11TNullObjectI18CSubUnitDefinitionS0_E	file, the method table 0x448ac30, templates have no name of Windows
+0x29cfa28	data	0x376f2d8	engine-sites/linux.rs MOVE_ORGANISATION_THRESHOLD
+0x29cfa30	data	0x376f2e0	engine-sites/linux.rs MOVE_STRENGTH_THRESHOLD
+0x29d6f78	class	5CArmy+1	file, the table 0x4424c18 at 0x10 of an army, one of four
 0x29ddc90	data	0x37d2d20	engine-sites/linux.rs WAR_NAME_PREFIX
 0x29ec188	data	0x3706f04	engine-sites/linux.rs PEACE_TAKE_NAVY_LABEL
 0x29f5b58	data	0x398320f	engine-sites/linux.rs OCEAN_KEY
+0x30fd1a0	data	0x454c960	file, what the constructor of CVariables, 0x2592420, puts at 0x10
 0x30ff228	data	0x453cd04	engine-sites/linux.rs NEXT_UNIT_ID
 0x30ff22c	data	0x453cd08	engine-sites/linux.rs THEATER_GROUP_INDEX
 0x30ff230	data	0x454f5f4	recorder-linux/native/game/features.rs ORDER_INDEX
@@ -16,6 +28,80 @@ KEY	KIND	NATIVE	FROM
 0x3129388	data	0x453cd00	engine-sites/linux.rs EQUIPMENT_VARIANT_INDEX
 0x31293b8	data	0x453ce60	engine-sites/linux.rs MILITARY_DEPLOYMENT_LINE_INDEX
 0x31293bc	data	0x453ce64	engine-sites/linux.rs MILITARY_DEPLOYMENT_CONVEYOR_INDEX
+0x33dd268	data	0x454d360	recorder-linux/native/game.rs BUILDING_DATABASE
+0x33dd2d0	data	0x454db48	file, written at 0x203c2d4 behind the constructor of CNameGroupDatabase
+0x33dd3e0	data	0x454d580	recorder-linux/native/game/supply/occupation.rs LAW_DATABASE
+0x33dd4b8	data	0x454d4a0	recorder-linux/native/game/cores/territory.rs STATE_DATABASE
+0x33dd4d8	data	0x454db38	recorder-linux/native/game/land/templates.rs DATABASE
+0x33dd4f0	data	0x454d920	file, written at 0x2038acc behind the constructor of CTerrainDatabase
+0x33dd6b0	data	0x45b6a70	recorder-linux/native/game.rs CURRENT_GAME
+0x33dd6d4	data	0x45b6b60	file, exchanged at 0x20e3afa while a state is handed over, and waited for by 0x21135b0
+0x33dd888	data	0x45b6d20	recorder-linux/native/game.rs SESSION_STARTED
 0x33ddaa2	data	0x45a1792	engine-sites/linux/candidates.rs ADMISSION_OVERRIDE
+0x33ddaaa	data	0x45a179a	recorder-linux/native/game/equipment.rs FOG_OF_WAR
+0x33de940	data	0x45a0ca0	recorder-linux/native/game/land/status.rs CATEGORIES
+0x33dea38	data	0x45a0f60	recorder-linux/native/game/battle_sounds.rs BATTLE_SOUND_MANAGER
+0x33df180	data	0x45a1890	file, what the getter of the tactics, 0x1c20e50, makes and hands out
+0x33dfbe8	data	0x45b4908	recorder-linux/native/game/land/railway/eta.rs MAXIMUM_LEVEL, NSupply MAX_RAILWAY_LEVEL
+0x33e0008	data	0x45b1358	recorder-linux/native/game/land/status.rs attrition_threshold, NMilitary UNIT_UPKEEP_ATTRITION
+0x33e0898	data	0x45b1458	recorder-linux/native/game/land/status.rs low_organisation, NMilitary LOW_ORG_FOR_ATTACK
+0x33e0ae0	data	0x45b1498	recorder-linux/native/game/land/railway/eta.rs RAIL_MAX, NMilitary STRATEGIC_SPEED_RAIL_MAX
+0x33e1000	data	0x45acc28	recorder-linux/native/game/land/speed/transport.rs MINIMUM_INTEL, NIntel NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MIN_INTEL_FOR_BONUS
+0x33e1088	data	0x45acc38	recorder-linux/native/game/land/speed/transport.rs MAXIMUM_INTEL, NIntel NAVY_INTEL_MINE_DAMAGE_REDUCTION_FACTOR_MAX_INTEL_FOR_BONUS
+0x33e10c8	data	0x45b09b8	recorder-linux/native/game/land/railway/eta.rs LAND_SCALE, NMilitary LAND_SPEED_MODIFIER
+0x33e1140	data	0x45b09c8	recorder-linux/native/game/features.rs river_small, NMilitary RIVER_CROSSING_PENALTY
+0x33e11d8	data	0x45b09d8	recorder-linux/native/game/features.rs river_large, NMilitary RIVER_CROSSING_PENALTY_LARGE
+0x33e1520	data	0x45b0a38	recorder-linux/native/game/features.rs fort, NMilitary BASE_FORT_PENALTY
+0x33e1658	data	0x45ab208	recorder-linux/native/game/land/status.rs show_camouflage, NGraphics ACCLIMATIZATION_CAMO_SHOW_AT
+0x33e1830	data	0x45b1608	recorder-linux/native/game/features.rs air_defense_reduction, NMilitary ENEMY_AIR_SUPERIORITY_DEFENSE
+0x33e1850	data	0x45b0a98	recorder-linux/native/game/features.rs air_speed, NMilitary ENEMY_AIR_SUPERIORITY_SPEED_IMPACT
+0x33e18b8	data	0x45b1618	recorder-linux/native/game/features.rs air_defense_denominator, NMilitary ENEMY_AIR_SUPERIORITY_DEFENSE_STEEPNESS
+0x33e1ac8	data	0x45b0ad8	recorder-linux/native/game/land/speed/reserve.rs SLOWEST_SPEED, NMilitary SLOWEST_SPEED
+0x33e1d68	data	0x45b2d58	recorder-linux/native/game/land/speed/transport.rs MAXIMUM_MINES, NNavy NAVAL_MINES_IN_REGION_MAX
+0x33e1fb8	data	0x45b0b58	recorder-linux/native/game/land/orders/counters.rs DEPLOY_DAYS, NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY
+0x33e2024	data	0x45b0b68	recorder-linux/native/game/land/orders/counters.rs DEPLOY_MINIMUM, NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_ON_DEPLOY_MIN
+0x33e2200	data	0x45b2dc8	recorder-linux/native/game/land/speed/transport.rs INTEL_REDUCTION, NNavy NAVAL_MINES_INTEL_DIFF_FACTOR
+0x33e22a8	data	0x45b0ba8	recorder-linux/native/game/land/orders/counters.rs REFERENCE_MANPOWER, NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_REFERENCE_MANPOWER
+0x33e2338	data	0x45b0bb8	recorder-linux/native/game/land/orders/counters.rs MANPOWER_EXPONENT, NMilitary UNIT_LEADER_MODIFIER_COOLDOWN_MANPOWER_EXPONENT
+0x33e2cc0	data	0x45b2ee8	recorder-linux/native/game/land/railway/eta.rs NAVAL_SCALE, NNavy NAVAL_SPEED_MODIFIER
+0x33e2cd8	data	0x45b4ce8	recorder-linux/native/game/supply/network.rs TRUCK_COST, NSupply SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST
+0x33e3278	data	0x45b0d58	recorder-linux/native/game/features.rs night, NMilitary BASE_NIGHT_ATTACK_PENALTY
+0x33e3598	data	0x45ab6a8	recorder-linux/native/game/supply/logistics/trade.rs BAD_EFFICIENCY_THRESHOLD, NGraphics TRADE_ROUTE_BAD_EFFICIENCY_THRESHOLD
+0x33e3678	data	0x45b0dc8	recorder-linux/native/game/features.rs SUPPLY_GRACE, NMilitary SUPPLY_GRACE
+0x33e36d0	data	0x45b4498	recorder-linux/native/game/land/railway/eta.rs SUPPLY_PENALTY, NRailwayGun OUT_OF_SUPPLY_SPEED
+0x33e3844	data	0x45b0df8	recorder-linux/native/game/features.rs MAX_OUT_OF_SUPPLY_DAYS, NMilitary MAX_OUT_OF_SUPPLY_DAYS
+0x33e3908	data	0x45b0e08	recorder-linux/native/game/features.rs out_of_supply_attrition, NMilitary OUT_OF_SUPPLY_ATTRITION
+0x33e3990	data	0x45b0e18	recorder-linux/native/game/features.rs out_of_supply_speed, NMilitary OUT_OF_SUPPLY_SPEED
+0x33e3a20	data	0x45b0e28	recorder-linux/native/game/land/speed/reserve.rs NON_CORE_SUPPLY, NMilitary NON_CORE_SUPPLY_SPEED
+0x33e3ad0	data	0x45b0e38	recorder-linux/native/game/land/speed/reserve.rs NON_CORE_AIR_SUPPLY, NMilitary NON_CORE_SUPPLY_AIR_SPEED
+0x33e3c20	data	0x45b0e58	recorder-linux/native/game/features.rs retreat_speed, NMilitary RETREAT_SPEED_FACTOR
+0x33e3cb8	data	0x45b0e68	recorder-linux/native/game/features.rs withdrawal_speed, NMilitary WITHDRAWING_SPEED_FACTOR
+0x33e3e60	data	0x45b1ac8	recorder-linux/native/game/features.rs fuel_capacity_scale, NMilitary FUEL_PENALTY_START_RATIO
+0x33e3ff4	data	0x45b0ec8	recorder-linux/native/game/land/status.rs training_maximum, NMilitary TRAINING_MAX_LEVEL
+0x33e40b0	data	0x45b0ed8	recorder-linux/native/game/land/status.rs training_minimum, NMilitary TRAINING_MIN_STRENGTH
+0x33e4690	data	0x45b1b98	recorder-linux/native/game/features.rs out_of_fuel_speed, NMilitary OUT_OF_FUEL_SPEED_MULT
+0x33e5080	data	0x45b04e8	recorder-linux/native/game.rs INFRASTRUCTURE_MOVEMENT_SPEED_IMPACT, NMilitary INFRASTRUCTURE_MOVEMENT_SPEED_IMPACT
+0x33e5274	data	0x45a8ac0	recorder-linux/native/game.rs MAX_BUILDING_LEVELS, NBuildings MAX_BUILDING_LEVELS
+0x33e59cc	data	0x45a8b80	recorder-linux/native/game/buildings/infrastructure.rs SHARED_LIMIT, NBuildings MAX_SHARED_SLOTS
+0x33e6ec0	data	0x45b0ea8	recorder-linux/native/game/land/status.rs UNIT_EXP_LEVELS, NMilitary UNIT_EXP_LEVELS
+0x33e7be0	data	0x454d4f0	file, written at 0x24c8310 with the empty CSubUnitDefinition
+0x33ea870	data	0x45a1818	recorder-linux/native/game/combat_log/battles.rs RECORDS
+0x33ea888	data	0x45a1830	recorder-linux/native/game/combat_log/battles.rs REFERENCE_COUNTS
+0x33ea8a0	data	0x45a1848	recorder-linux/native/game/combat_log/battles.rs OCCUPIED
+0x33ead00	data	0x45a0510	file, the map mode that 0x1a6fb4e writes; #1949 takes it out of rax
+0x33eaf50	data	0x4551ea8	engine-native-land/supply_route.rs EMPTY
+0x33eb2b0	data	0x45b5b28	recorder-linux/native/game/scripts/targets.rs NAMES
+0x34f83a8	data	0x47e47d8	file, what the getter of the content manager, 0x31348c0, makes and hands out
 0x34fff20	data	0x45be658	recorder-linux/native/game/features.rs DEBUG_CURRENT_REF_ID
 0x3500360	data	0x45d4d08	recorder-linux/native/game/features.rs MULTIPLAYER_RANDOM_COUNT
+0x368f570	data	0x4817d7c	recorder-linux/native/game/lexical.rs INITIALIZED
+0x368f574	data	0x4817d68	recorder-linux/native/game/lexical.rs MAXIMUM
+0x368f57c	data	0x4817d48	recorder-linux/native/game/lexical.rs STATIC_MAXIMUM
+0x368f580	data	0x4817d50	recorder-linux/native/game/lexical.rs DYNAMIC_TOKENS
+0x368f588	data	0x4817d58	file, the capacity behind the pointer to the dynamic tokens, read by 0x3603ae0
+0x368f58c	data	0x4817d5c	file, the count behind the pointer to the dynamic tokens, tested by 0x3603f20
+0x368f59c	data	0x4817d74	recorder-linux/native/game/lexical.rs WRITER
+0x368f5a0	data	0x4817d30	recorder-linux/native/game/lexical.rs TOKEN_NAMES
+0x368f5a8	data	0x4817d38	file, the capacity behind the pointer to the names, written by 0x3603f20
+0x368f5ac	data	0x4817d3c	file, the count behind the pointer to the names, read by 0x3603f20
+0x36917a8	data	0x481a3f0	file, the list that 0x3664ef0 frees and fetches again, as 0x36678b0 reads it
