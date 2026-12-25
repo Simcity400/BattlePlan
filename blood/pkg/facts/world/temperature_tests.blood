@@ -22,7 +22,7 @@ priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<
         walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
     }
     walk.fill_to(through + 1)
-    let found = Temperatures { run: 0, first: hours[0].0, areas: of.areas.clone(), means: [], dark: [], reasons: [], last: [] }
+    let found = Temperatures { run: 0, first: hours[0].0, areas: of.areas.clone(), means: [], dark: [], reasons: [] }
     found.take(move walk)
     found
 }
@@ -47,4 +47,20 @@ test "without the game's files, or with those of another map, nothing is told" {
     assert unread.place_of(10) is .Err(why) && why.why == "no files"
     let shorter = walked([(10, hourly([5, -100], .Complete))], 10, .Ok(small_map()))
     assert shorter.place_of(10) is .Err(other) && other.why == "the weather content has 3 provinces, the recording 2"
+}
+test "hours before the content was there say why, and the others are told" {
+    let of = AreaPlan.of(.Ok(small_map()))
+    let found = Temperatures { run: 0, first: 10, areas: of.areas.clone(), means: [], dark: [], reasons: [] }
+    for (first, last, plan) in [(10i32, 11i32, of.unknown("not read yet")), (12, 13, of)] {
+        let walk = RegionWalk.new(plan, first)
+        let table = hourly([5, -100, 2], .Complete)
+        let past = facts.sweep.Past.starting([table.clone()])
+        let out = facts.kit.Points.new(first, last, .None)
+        past.becomes(first, first, [table])
+        walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+        walk.fill_to(last + 1)
+        found.take(move walk)
+    }
+    assert found.place_of(11) is .Err(why) && why.why == "not read yet"
+    assert degrees_at(found, 12) == .Some([3, -100]) && degrees_at(found, 13) == .Some([3, -100]) && degrees_at(found, 14) is .None
 }

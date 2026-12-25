@@ -179,7 +179,8 @@ priv fn bytes_of(column: record.file.ColumnDirectory) -> u64 {
     for page in column.held { if page is .Some(held) && held is .Epochs(list) { epochs += list.entries.len() } }
     EPOCH_BYTES * epochs + 40 * column.years.len()
 }
-/// Lets go of what can be had again from the file: held columns, and with `all` also what the lines bring along. Findings stay, for
+/// Lets go of what can be had again from the file: held columns, and with `all` also what the lines bring along and what
+/// their players ordered. Findings stay, for
 /// they belong to the open recording as its directories do. It is `missing` afterwards. Until columns are held again answers are as exact as
 /// before and read the file; a dataset whose lines bring something along is `.Making` until that is made again. The memory goes back to the
 /// system when somebody beside the frames calls `sys.heap.return_freed`.
@@ -188,6 +189,9 @@ priv fn bytes_of(column: record.file.ColumnDirectory) -> u64 {
 pub fn Campaign.release(mut campaign: Campaign, all: bool) {
     campaign.kept = record.hour.Kept.nothing()
     campaign.shelf = Shelf { columns: [], runs: [] }
-    if all { campaign.forget_all() }
+    if all {
+        campaign.forget_all()
+        campaign.forget_orders()
+    }
     campaign.count_anew()
 }

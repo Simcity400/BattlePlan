@@ -6,6 +6,8 @@ namespace facts.all
 pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands, pub played: facts.players.Played }
 /// While nothing is known of either. `why`: what a dataset says that rests on one of them.
 pub fn LineFacts.none(why: str) -> LineFacts { LineFacts.of(facts.shared.Tenures.none(why), facts.shared.Commands.none(why)) }
+/// Whether what a dataset tells goes by the orders of players, which stand in no table and in no finding.
+pub fn Dataset.goes_by_orders(dataset: Dataset) -> bool { match dataset { .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => true, _ => false } }
 /// Beside the frames: `played` is a pass over all orders.
 pub fn LineFacts.of(move tenures: facts.shared.Tenures, move commands: facts.shared.Commands) -> LineFacts {
     let played = facts.players.Played.of(commands)

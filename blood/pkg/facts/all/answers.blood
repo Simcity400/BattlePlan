@@ -8,7 +8,8 @@ pub struct Ask { pub dataset: Dataset, pub which: facts.kit.Which, pub at: recor
 pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width>, kept: AnswerKept }
+/// `is_new`: the last question had to be worked out; what stood there did not answer it.
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width>, kept: AnswerKept, pub is_new: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
 pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
@@ -115,6 +116,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         if !open.contains(place) {
             out.of[place].answer.at = ask.at
             out.of[place].hour = hour
+            out.of[place].is_new = false
             continue
         }
         let known = out.known.place(ask.dataset)
@@ -139,6 +141,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         out.of[place].hour = hour
         out.of[place].answer = move next
         out.of[place].kept = move kept
+        out.of[place].is_new = true
     }
 }
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }

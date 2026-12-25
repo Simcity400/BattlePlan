@@ -260,6 +260,7 @@ pub fn Campaign.choose_joins(mut campaign: Campaign, joins: std.BTreeMap<str, st
 pub fn Campaign.renew(mut campaign: Campaign) {
     campaign.renewed += 1
     campaign.forget_all()
+    campaign.forget_temperatures()
     campaign.enter_state()
 }
 /// Everything may be told otherwise than before, and nothing is known to stand in the way of making it.

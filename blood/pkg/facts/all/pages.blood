@@ -28,6 +28,7 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             let given: view GivenPage = out.pages[place]
             if given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && given.page.answer.held.holds(at.hour) {
                 out.pages[place].page.answer.at = at
+                out.pages[place].is_new = false
                 continue
             }
         }
@@ -46,6 +47,7 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         out.pages[place].ask = question.ask.clone()
         out.pages[place].line = line.id
         out.pages[place].page = move page
+        out.pages[place].is_new = true
         out.put_back(place, is_aside, move laid)
     }
 }

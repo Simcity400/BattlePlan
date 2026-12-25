@@ -9,10 +9,11 @@ pub linear struct Campaign {
     pub histories: record.hour.Histories
     /// The histories that hold hours, in the order of their last runs.
     pub lines: Vec<record.hour.Line>
-    /// What belongs to a line as a whole: first what is said while nothing is known, then that of each line. `has_tenures`: it was made of what
-    /// was found in this state of the campaign.
+    /// What belongs to a line as a whole: first what is said while nothing is known, then that of each line. `has_tenures`,
+    /// `has_orders`: that part of it was made in this state of the campaign.
     of_lines: Vec<facts.all.LineFacts>
     has_tenures: bool
+    has_orders: bool
     /// Columns that stay in memory for as long as their page is shown, and which they are.
     kept: record.hour.Kept
     shelf: Shelf
@@ -93,7 +94,7 @@ fn Campaign.new(move recording: record.file.Recording, move histories: record.ho
     let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in recording.runs]
     let state = state_of(recording.container.revision(), lines, 0)
     Campaign {
-        recording: move recording, histories: move histories, lines: move lines, of_lines: [nothing_of_a_line()], has_tenures: false, kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
+        recording: move recording, histories: move histories, lines: move lines, of_lines: [nothing_of_a_line()], has_tenures: false, has_orders: false, kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
         entries: [], places: Map.new(), unsure: [], joins: std.BTreeMap.new(), choices: [], told: [], wants: Wants.nothing(), state, renewed: 0, moves: 0
         coming: [], came_from: 0, anew_from: std.i32.MIN
     }
@@ -166,6 +167,11 @@ fn Campaign.forget_all(mut campaign: Campaign) {
     for entry in mut campaign.entries { entry = facts.all.Entry { brought: .Nothing, lost: true } }
     campaign.places = Map.new()
     campaign.unsure.clear()
+}
+/// Lets go of the one finding that may go by the game's files.
+fn Campaign.forget_temperatures(mut campaign: Campaign) {
+    for found in mut campaign.found { found.temperatures = .None }
+    campaign.swept.retain { own => own.1 != .Temperatures }
 }
 /// Which entry is that of a line's run, or nothing when the dataset was never made ready.
 fn Campaign.entry(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { campaign.places.get_cloned(EntryKey { line, stretch, dataset }) }
