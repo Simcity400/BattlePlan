@@ -60,6 +60,24 @@ test "things by their group keep their order" {
     assert first == [0u32, 0, 0] && items.is_empty()
 }
 
+test "the way of a task force at sea" {
+    let forces = SeaForces.nothing()
+    forces.steps = [5u32, 6, 7, 8]
+    forces.sea_ways = [
+        ForceWay { target: 9, combat_role: 0, path: map.gui.files.Span { from: 0, to: 2 }, alternate: map.gui.files.Span { from: 2, to: 2 } }
+        ForceWay { target: 0, combat_role: 1, path: map.gui.files.Span { from: 2, to: 3 }, alternate: map.gui.files.Span { from: 3, to: 4 } }
+    ]
+    let plain = forces.route_of(0)
+    assert plain.target == 9 && plain.combat_count == 0 && plain.path_total == 2 && plain.alternate_total == 0 && plain.shown_path() == [5u32, 6]
+    // Another way that the recording has is shown in place of the plain one.
+    let fighting = forces.route_of(1)
+    assert fighting.combat_count == 1 && fighting.path_total == 1 && fighting.alternate_total == 1 && fighting.shown_path() == [8u32]
+}
+
+test "a region without battles raises no alert" {
+    assert was_attacked([], .None, 1, 1, .Err("unknown")) == .Ok(false)
+}
+
 test "a reason is told once, with everything it is about" {
     let told: Vec<(str, Vec<u64>)> = []
     tell(mut told, "second", 5)

@@ -1,5 +1,4 @@
-/// What the navy of the country that looks does in each sea region (naval_missions.rs, naval_mission_inputs.rs, naval_regional.rs,
-/// naval_mine_badges.rs).
+/// The missions that the navy of the country that looks has in each sea region (naval_missions.rs and naval_mission_inputs.rs without its cards).
 namespace map.counters.naval
 
 /// One mission in one region. An `Err` says why the recording does not tell.
@@ -29,37 +28,279 @@ pub struct SeaMissions {
     pub unavailable: Option<str>
     /// What was missing, with its count, for the report.
     pub gaps: Vec<(str, u64)>
-    /// Distances over the sea. They rest on the map alone and stay from hour to hour.
-    ways: Vec<content.units.naval_path.Distances>
+    /// Distances over the sea. They rest on the map and its ports and stay from hour to hour.
+    ways: SeaWays
+    priv ledgers: Ledgers
+    priv facts: MissionFacts
+    priv bonds: Bonds
+    priv ports: PortRoom
 }
-pub fn SeaMissions.nothing() -> SeaMissions { SeaMissions { areas: [], entries: [], unavailable: .None, gaps: [], ways: [] } }
-pub fn SeaMissions.reads() -> Vec<record.file.Column> { sys.missing() }
+pub fn SeaMissions.nothing() -> SeaMissions {
+    SeaMissions { areas: [], entries: [], unavailable: .None, gaps: [], ways: SeaWays.new(), ledgers: Ledgers.nothing(), facts: MissionFacts.nothing(), bonds: Bonds.nothing(), ports: PortRoom.nothing() }
+}
+
+/// A mission of a region as its icon was drawn.
+fn SeaMissions.entry_of(made: SeaMissions, area: u32, kind: u32) -> Option<view MissionEntry> from { made } {
+    let at = std.slice.partition_point(made.areas, { own => own.area < area })
+    if at == made.areas.len() || made.areas[at].area != area { return .None }
+    for place in made.areas[at].entries.from..made.areas[at].entries.to { if made.entries[place.to_u64()].kind == kind { return made.entries.get_view(place.to_u64()) } }
+    .None
+}
+
+/// The columns that `build` reads. Its layer names them.
+pub fn SeaMissions.reads() -> Vec<record.file.Column> {
+    let columns = Ledgers.reads()
+    for own in Bonds.name_reads() { columns.push(own) }
+    for own in MissionFacts.reads() { columns.push(own) }
+    columns.push(PRIDE_SHIP.column)
+    columns
+}
+
+/// Which task forces a country registered for missions in which regions, region by region.
+struct Ledgers {
+    /// `forces` are places in `handles`.
+    rows: Vec<Ledger>
+    handles: Vec<u64>
+    /// The same, rising and each once.
+    registered: Vec<u64>
+    /// Why the missions of the hour are unknown.
+    lack: Option<str>
+    priv order: Vec<u32>
+    priv bytes: Vec<u8>
+}
+@derive(Copy)
+struct Ledger { area: u32, forces: map.gui.files.Span, is_tracked: bool, positive: i32, total: i32 }
+
+priv const LEDGER_FORCES: map.hour.ByteColumn = map.hour.bytes(.NavalMissionLedgers, "task_forces")
+priv const LEDGER_RING: map.hour.NumberColumn = map.hour.number(.NavalMissionLedgers, "ring")
+priv const LEDGER_POSITIVE: map.hour.NumberColumn = map.hour.number(.NavalMissionLedgers, "positive")
+priv const LEDGER_TOTAL: map.hour.NumberColumn = map.hour.number(.NavalMissionLedgers, "total")
+
+fn Ledgers.nothing() -> Ledgers { Ledgers { rows: [], handles: [], registered: [], lack: .None, order: [], bytes: [] } }
+fn Ledgers.reads() -> Vec<record.file.Column> { [LEDGER_FORCES.column, LEDGER_RING.column, LEDGER_POSITIVE.column, LEDGER_TOTAL.column, rows_of(.TaskForceMissions), rows_of(.TaskForces)] }
+
+/// Those of the country with the number `own`.
+fn Ledgers.read(mut out: Ledgers, hour: map.hour.Hour, own: Option<u32>) fails { map.hour.Withheld } {
+    out.rows.clear()
+    out.handles.clear()
+    out.registered.clear()
+    out.lack = .None
+    if !is_whole(hour, .TaskForceMissions)? || !is_whole(hour, .TaskForces)? {
+        out.lack = .Some("the task-force mission or task-force census is incomplete")
+        return
+    }
+    let .Some(table) = complete(hour, .NavalMissionLedgers)? else {
+        out.lack = .Some("NavalMissionLedgers is incomplete")
+        return
+    }
+    let .Some(number) = own else { return }
+    let (lists, rings) = (table.bytes(LEDGER_FORCES)?, table.numbers(LEDGER_RING)?)
+    let (positives, totals) = (table.numbers(LEDGER_POSITIVE)?, table.numbers(LEDGER_TOTAL)?)
+    by_key(table, mut out.order)
+    for at in out.order {
+        let (row, key) = (at.to_u64(), table.key(at.to_u64()).low)
+        if (key >> 32).to_u32() != number { continue }
+        let from_ = out.handles.len().to_u32()
+        if lists.value(row, mut out.bytes) is .Some(list) { for place in 0..list.len() / 8 { out.handles.push(std.bytes.load_u64_le(list, 8 * place)) } }
+        out.rows.push(Ledger { area: key.to_u32(), forces: map.gui.files.Span { from: from_, to: out.handles.len().to_u32() }, is_tracked: cell(rings, row) != 0, positive: cell(positives, row).to_i32(), total: cell(totals, row).to_i32() })
+    }
+    for own in out.handles { out.registered.push(own) }
+    out.registered.sort()
+    out.registered.dedup()
+    let forces = hour.whole(.TaskForces)?
+    for own in out.registered { if forces.find(key_of(own)) is .None { out.lack = .Some("a naval ledger registration has no task force") } }
+}
+
+/// Not none, not that of reserves, and not moving to another base.
+priv fn is_counted(mission: u32) -> bool { mission != 0 && mission != 8 && mission != 10 }
+const PATROLS: u32 = 1
+const STRIKERS: u32 = 2
+
+priv const ACTIVE_UNKNOWN: str = "P2 active registrations need complete native range operands"
+priv const RAIDING_UNKNOWN: str = "P3 raiding efficiency needs complete native operands"
+priv const PRIDE_UNLINKED: str = "a registered task force's roster owner is not linked to a recorded country"
+priv const PRIDE_UNRECORDED: str = "a registered task force's country has no recorded pride of the fleet"
+priv const PRIDE_SHIPS_CUT: str = "the pride of the fleet is absent from an incomplete Ships census"
+priv const ENGAGEMENT_UNKNOWN: str = "a registered task force has no TaskForceCounterInputs engagement rule"
+
 /// Needs the layer `Vision`.
-pub fn SeaMissions.build(mut out: SeaMissions, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
-
-/// What the icon of a region shows besides its missions in the mode of strategic navy.
-pub struct AreaStatus {
-    pub area: u32
-    /// Our own mines and those of enemies as shares of the most there can be. Nothing where there are none.
-    pub mines: Result<Option<[f32; 2]>, str>
-    pub accidents: Result<i32, str>
-    /// Places in `SeaAreas.numbers`.
-    pub battles: Result<map.gui.files.Span, str>
-    pub results: Result<map.gui.files.Span, str>
-    /// Task forces of ours, of enemies, and raiders: places in `SeaAreas.forces`.
-    pub ours: Result<map.gui.files.Span, str>
-    pub enemies: Result<map.gui.files.Span, str>
-    pub raiders: Result<map.gui.files.Span, str>
+pub fn SeaMissions.build(mut out: SeaMissions, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let hour = given.hour
+    out.areas.clear()
+    out.entries.clear()
+    out.gaps.clear()
+    out.facts.clear()
+    out.bonds.read_links(hour)?
+    out.bonds.read_numbers(hour)?
+    out.ledgers.read(hour, out.bonds.number(given.vision()?.seen.ours))?
+    out.unavailable = if out.ledgers.lack is .Some(why) { .Some(why.clone()) } else { .None }
+    if out.unavailable is .Some(_) || out.ledgers.rows.is_empty() { return }
+    out.facts.gather_forces(hour, out.ledgers.registered)?
+    // Whether each force refuses every enemy, and whether the pride of its country's fleet sails in it, side by side with `facts.forces`.
+    let refusals: Vec<Result<bool, str>> = [if own.inputs is .Some(inputs) { .Ok(inputs.1 == 0) } else { .Err(ENGAGEMENT_UNKNOWN) } for own in out.facts.forces]
+    let prides = prides_of(hour, out.facts, out.bonds)?
+    let engagements: Vec<Result<bool, str>> = []
+    for ledger in out.ledgers.rows {
+        let from_ = out.entries.len().to_u32()
+        let members: Vec<u32> = []
+        for at in ledger.forces.from..ledger.forces.to { if out.facts.find(out.ledgers.handles[at.to_u64()]) is .Some(place) { members.push(place.to_u32()) } }
+        list_missions(ledger.area, members, out.facts.forces, prides, refusals, mut out.entries, mut engagements)
+        out.areas.push(AreaMissions { area: ledger.area, entries: map.gui.files.Span { from: from_, to: out.entries.len().to_u32() } })
+    }
+    let told = try out.decorate(given, engagements)
+    if told is .Err(refused) { count_line(mut out.gaps, refused.why, 1) }
 }
 
-/// The sea regions in view, for the mode of strategic navy alone. In every other mode it is empty.
-pub struct SeaAreas {
-    pub areas: Vec<AreaStatus>
-    pub forces: Vec<SeaForce>
-    /// The numbers of battles and results.
-    pub numbers: Vec<u64>
+/// Whether the pride of the fleet of its country sails in each force.
+priv fn prides_of(hour: map.hour.Hour, facts: MissionFacts, bonds: Bonds) -> Vec<Result<bool, str>> fails { map.hour.Withheld } {
+    let (counters, ships, are_whole) = (recorded(hour, .CountryCounterInputs)?, recorded(hour, .Ships)?, is_whole(hour, .Ships)?)
+    let out: Vec<Result<bool, str>> = []
+    // The forces of a fleet are led by one country, and nearly all others by the same.
+    let (last, ship): (Option<u32>, Result<u64, str>) = (.None, .Err(PRIDE_UNLINKED))
+    for own in facts.forces {
+        if last != .Some(own.roster) {
+            last = .Some(own.roster)
+            ship = .Err(PRIDE_UNLINKED)
+            if (try mission_country(bonds, own.roster)) is .Ok(number) {
+                ship = .Err(PRIDE_UNRECORDED)
+                if counters is .Some(table) && table.find(key_of(number.to_u64())) is .Some(row) { ship = .Ok(cell(table.numbers(PRIDE_SHIP)?, row).to_u64()) }
+            }
+        }
+        match ship {
+            .Err(why) => out.push(.Err(why.clone()))
+            .Ok(number) => out.push(if pride_in(own.id, number, are_whole, ships)? is .Some(yes) { .Ok(yes) } else { .Err(PRIDE_SHIPS_CUT) })
+        }
+    }
+    out
 }
-pub fn SeaAreas.nothing() -> SeaAreas { SeaAreas { areas: [], forces: [], numbers: [] } }
-pub fn SeaAreas.reads() -> Vec<record.file.Column> { sys.missing() }
-/// Needs the layers `Relations` and `Vision`. It asks for the mode and the ground in view.
-pub fn SeaAreas.build(mut out: SeaAreas, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The missions in a region in the order of their buttons: what is known without the orders of the forces. `members` are the places among
+/// `forces` of those that are registered there, `prides` and `refusals` stand side by side with `forces`, and `engagements` gets for each
+/// mission whether one of them refuses every enemy.
+fn list_missions(area: u32, members: Vec<u32>, forces: Vec<MissionForce>, prides: Vec<Result<bool, str>>, refusals: Vec<Result<bool, str>>, mut entries: Vec<MissionEntry>, mut engagements: Vec<Result<bool, str>>) {
+    let pride: Result<Option<u32>, str> = .Ok(.None)
+    for member in members {
+        let at = member.to_u64()
+        if !is_counted(forces[at].mission) { continue }
+        match prides[at] {
+            .Ok(yes) => if yes { pride = .Ok(.Some(forces[at].mission)) }
+            .Err(why) => { pride = .Err(why.clone()) }
+        }
+    }
+    for sprite in MISSION_SPRITES {
+        let kind = sprite.0
+        let (total, patrolling): (u32, u32) = (0, 0)
+        let refuses: Result<bool, str> = .Ok(false)
+        for member in members {
+            let at = member.to_u64()
+            if forces[at].mission != kind { continue }
+            total += 1
+            if forces[at].current == area { patrolling += 1 }
+            // One that surely refuses decides. Otherwise the first unknown one does.
+            if refusals[at] == .Ok(true) { refuses = .Ok(true) } else if refuses == .Ok(false) { refuses = refusals[at].clone() }
+        }
+        if total == 0 && kind != RAIDERS && kind != ESCORTS { continue }
+        let needs_ranges = kind == 2 || kind == 9
+        let alert: Result<bool, str> = .Ok(false)
+        if kind == PATROLS { alert = .Ok(patrolling < 1) } else if kind == ESCORTS { alert = .Err(ESCORT_ALERT_UNKNOWN) } else if needs_ranges || kind == RAIDERS {
+            alert = if refuses != .Ok(false) { refuses.clone() } else if kind == RAIDERS { .Err(RAIDING_UNKNOWN) } else { .Err(ACTIVE_UNKNOWN) }
+        }
+        entries.push(MissionEntry {
+            kind, total, active: if kind == PATROLS { .Ok(.Some(patrolling)) } else if needs_ranges { .Err(ACTIVE_UNKNOWN) } else { .Ok(.None) }
+            pride: match pride { .Ok(chosen) => .Ok(chosen == .Some(kind)), .Err(why) => .Err(why.clone()) }, alert
+            efficiency: if kind == RAIDERS { .Some(.Err(RAIDING_UNKNOWN)) } else if kind == ESCORTS { .Some(.Err(ESCORT_UNKNOWN)) } else { .None }
+        })
+        engagements.push(refuses)
+    }
+}
+
+/// Works out who is at work, and how well raiders and escorts do. A fault in one mission leaves it as it was.
+priv fn SeaMissions.decorate(mut out: SeaMissions, given: map.layers.run.LayerGiven, engagements: Vec<Result<bool, str>>) fails { map.hour.Withheld } {
+    let hour = given.hour
+    let parts = given.world.naval_counters()?
+    let rules: view MissionRules = match parts.missions { .Ok(own) => own, .Err(why) => fail map.hour.Withheld { why: why.clone() } }
+    let still = given.world.counters()?
+    out.facts.gather_orders(hour, out.bonds)?
+    let land = try sea_map(given.world)
+    if (try out.ports.read(hour)) is .Err(refused) { out.facts.lacks.ports = .Some(refused.why.clone()) }
+    if land is .Ok(own) { out.ways.begin(given.world, own, still, out.ports.ports) }
+    let ground = MissionGround { rules, basis: given.world.basis(), still, bonds: out.bonds }
+    for at in 0..out.areas.len() {
+        let ledger = out.ledgers.rows[at]
+        let forces = [out.ledgers.handles[place.to_u64()] for place in ledger.forces.from..ledger.forces.to]
+        for place in out.areas[at].entries.from..out.areas[at].entries.to {
+            let number = place.to_u64()
+            let kind = out.entries[number].kind
+            let told: Result<(), record.Invalid> = .Ok(())
+            if kind == 2 || kind == 9 {
+                let count = try count_active(kind, ledger.area, forces, given, ground, land, mut out.facts, mut out.ways)
+                match count {
+                    .Ok(active) => {
+                        out.entries[number].active = .Ok(.Some(active))
+                        out.entries[number].alert = if active < out.entries[number].total { .Ok(true) } else { engagements[number].clone() }
+                    }
+                    .Err(refused) => { told = .Err(record.Invalid { why: refused.why.clone() }) }
+                }
+            } else if kind == RAIDERS {
+                let mean = try raiders_mean(forces, ground, mut out.facts)
+                match mean {
+                    .Ok(value) => {
+                        out.entries[number].efficiency = .Some(.Ok(value))
+                        out.entries[number].alert = if value < 100_000 { .Ok(true) } else { engagements[number].clone() }
+                    }
+                    .Err(refused) => { told = .Err(record.Invalid { why: refused.why.clone() }) }
+                }
+            } else if kind == ESCORTS {
+                let best = try escorts_best(forces, ground, mut out.facts)
+                match best {
+                    .Ok(value) => {
+                        let presence = record.derive.naval.presence(ledger.is_tracked, ledger.positive, ledger.total)
+                        out.entries[number].efficiency = .Some(.Ok(record.derive.naval.escort_shown(value, presence)))
+                        out.entries[number].alert = .Ok(record.derive.naval.escort_alert(value, presence, rules.missions))
+                    }
+                    .Err(refused) => { told = .Err(record.Invalid { why: refused.why.clone() }) }
+                }
+            }
+            if told is .Err(refused) { count_line(mut out.gaps, "region ${ledger.area} mission $kind: ${refused.why}", 1) }
+        }
+    }
+}
+
+/// How many of the forces with the mission `kind` are at work in a region.
+priv fn count_active(kind: u32, area: u32, forces: [u64], given: map.layers.run.LayerGiven, ground: MissionGround, land: Result<SeaMap, map.hour.Withheld>, mut facts: MissionFacts, mut ways: SeaWays) -> u32 fails { record.Invalid } {
+    let count: u32 = 0
+    for own in forces {
+        let at = facts.place(own)?
+        if facts.forces[at].mission != kind { continue }
+        let map_: SeaMap = match land { .Ok(known) => known, .Err(refused) => fail record.Invalid { why: refused.why.clone() } }
+        if facts.is_active(at, area, ground, map_, mut ways, { rule, owner, is_submarine => (try admits_ships(given, map_, ground.bonds, rule, owner, is_submarine)).map_err({ move refused => refused.why }) })? { count += 1 }
+    }
+    count
+}
+/// Whether the rule of a strait lets the ships of a country pass.
+priv fn admits_ships(given: map.layers.run.LayerGiven, land: SeaMap, bonds: Bonds, rule: str, owner: u32, is_submarine: bool) -> bool fails { content.Refused } {
+    let .Some(at) = land.graph.rules.find_index({ own => own.name == rule }) else { fail content.Refused { why: "naval adjacency rule $rule is undefined" } }
+    if land.graph.rules[at].unsupported is .Some(why) { fail content.Refused { why: "adjacency rule $rule: $why" } }
+    let .Some(slot) = bonds.links.slot(owner) else { fail content.Refused { why: "country $owner has no CountryLinks row" } }
+    land.graph.rules[at].permits(strait_verdict(given, at, slot)?, if is_submarine { content.map.adjacency_rules.SUBMARINE } else { content.map.adjacency_rules.NAVY })
+}
+
+priv fn raiders_mean(forces: [u64], ground: MissionGround, mut facts: MissionFacts) -> i64 fails { record.Invalid } {
+    let values: Vec<i64> = []
+    for own in forces {
+        let at = facts.place(own)?
+        if facts.forces[at].mission == RAIDERS { values.push(facts.raiding(at, ground)?) }
+    }
+    record.derive.naval.raiding_ledger(values)
+}
+priv fn escorts_best(forces: [u64], ground: MissionGround, mut facts: MissionFacts) -> i64 fails { record.Invalid } {
+    let registrations: Vec<record.derive.naval.Registration> = []
+    let places: Vec<u64> = []
+    for own in forces {
+        let at = facts.place(own)?
+        places.push(at)
+        let force = facts.forces[at]
+        registrations.push(record.derive.naval.Registration { kind: force.mission, fleet: force.fleet, convoys: if force.mission == ESCORTS { facts.orders_of(at)?.convoys } else { 0 } })
+    }
+    record.derive.naval.escort_ledger(registrations, { place => try facts.escort(places[place], ground) })?
+}

@@ -2,16 +2,19 @@
 /// air_missions.rs and air_grid/prepared.rs). In the Rust app they are made at every hour for all icons; here for the one that is asked for.
 ///
 /// Every function takes a `Frame` with the columns that its `.._reads` names, and refuses one that lacks some. They are for a pointer that rests
-/// and for a window, never for the loop of a picture: they read rows, and a way over the sea may have to be searched.
+/// and for a window, never for the loop of a picture: they read rows. A card that belongs to an icon takes the hour's result that the icon was drawn
+/// from, so that both say the same and nothing is worked out twice.
 ///
 /// ```
-/// let frame = map.reads.frame_of(hour, map.counters.naval.mission_card_reads())?
+/// let frame = map.reads.frame_of(hour, map.counters.naval.mission_card_reads(hit))?
 /// let asked = CardGiven { frame, links, world, viewer, vision, scripts }
-/// let card = map.counters.naval.mission_card(asked, hit, mut ways)
+/// let card = map.counters.naval.mission_card(asked, missions, hit)
 /// ```
+/// Whoever makes the frame notes in it when NavalSupremacy was read (`record.derive.note_sampled`): the card of a patrol asks who controls the sea.
 namespace map.counters.naval
 
-/// What all of them are given. `scripts` is the world of the scripts at the same hour, for straits whose rules ask triggers.
+/// What all of them are given. `scripts` is the world of the scripts at the same hour, for straits whose rules ask triggers; only `dominance_of` asks
+/// it.
 @derive(Copy)
 pub struct CardGiven {
     pub frame: view record.derive.Frame
@@ -20,29 +23,670 @@ pub struct CardGiven {
     pub viewer: view map.reads.Viewer
     pub vision: view map.reads.Vision
     pub scripts: script.triggers.Given
+    /// Finds the words of names that the game wrote into the recording in another language than the one that is shown. Without it such a name is
+    /// refused.
+    pub labels: Option<view map.base.RecordedLabels> = .None
 }
 
-/// Distances over the sea that were worked out once. They rest on the map alone: keep one as long as the map is open.
-pub struct SeaWays { held: Vec<content.units.naval_path.Distances> }
-pub fn SeaWays.new() -> SeaWays { SeaWays { held: [] } }
-
 /// A mission of the navy in a region: its button, its state, or the pride of the fleet. What the recording does not tell is refused in the card,
-/// line by line.
-pub fn mission_card(given: CardGiven, hit: MissionHit, mut ways: SeaWays) -> map.base.Tooltip { sys.missing() }
-pub fn mission_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+/// line by line. `made` is the hour's result that the icon was drawn from.
+pub fn mission_card(given: CardGiven, made: SeaMissions, hit: MissionHit) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let .Some(entry) = made.entry_of(hit.area, hit.mission) else { return out }
+    let words = words_of(given)
+    match hit.part {
+        .Button => {
+            say_line(words, mut out, false, 0, "HEADER", [("KEY", mission_word(entry.kind))])
+            if entry.kind == PATROLS {
+                put_text(mut out, false, "\n")
+                let told = try tell_patrol(given, words, hit.area, mut out)
+                if told is .Err(refused) { out.refuse("regional patrol spotting", refused.why) }
+            }
+            say_line(words, mut out, true, 0, "RMB_TO_SELECT_ALL", [])
+        }
+        .Status => {
+            let told = try tell_status(given, words, hit.area, entry, mut out)
+            if told is .Err(refused) { out.refuse("naval mission status", refused.why) }
+        }
+        .Pride => {
+            let told = try tell_pride(given, words, mut out)
+            if told is .Err(refused) { out.refuse("SPECIFIC_NAVY_CONTAINS_PRIDE_OF_FLEET", refused.why) }
+        }
+    }
+    out
+}
+/// What the card of a hit looks at. Most need a few tables, the button of patrols most of all.
+pub fn mission_card_reads(hit: MissionHit) -> Vec<record.derive.Reads> {
+    match hit.part {
+        .Button => if hit.mission == PATROLS { raiders_card_reads() } else { [] }
+        .Status => if hit.mission == RAIDERS || hit.mission == ESCORTS { convoy_reads() } else if hit.mission == STRIKERS || hit.mission == SUPPORTERS { [own.clone() for own in REGISTER_READS] } else { [] }
+        .Pride => [own.clone() for own in PRIDE_READS]
+    }
+}
+/// What the states of raiders and of escorts look at.
+priv fn convoy_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    add_reads(mut reads, GATHER_READS)
+    add_reads(mut reads, REGISTER_READS)
+    add_reads(mut reads, ESCORT_READS)
+    reads
+}
+// A row gives a default for a column that nobody read, so every card asks first whether the frame has all of its columns.
+priv const REGISTER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(REGISTER_READS)
+priv const PRIDE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(PRIDE_READS)
+priv const CONVOY_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(convoy_reads())
+/// For patrols too.
+priv const HUNT_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(raiders_card_reads())
+priv const AIR_WORK_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(air_mission_card_reads())
+priv const WING_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(wings_card_reads())
+priv const DOMINANCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(dominance_reads())
+/// The mission of ships that support a landing.
+const SUPPORTERS: u32 = 9
+priv const REGISTER_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .NavalMissionLedgers, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "mission" }
+    record.derive.Reads { table: .TaskForceCounterInputs, columns: "engagement_rule name" }
+]
+priv const ESCORT_READS: [record.derive.Reads; 3] = [
+    FEATURE_READS, record.derive.Reads { table: .Fleets, columns: "name" }, record.derive.Reads { table: .NavalPatrolMissionInputs, columns: "mission_owner" }
+]
+priv const PRIDE_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryCounterInputs, columns: "pride_of_the_fleet pride_name" }, record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .TaskForceCounterInputs, columns: "name" }
+]
+
+priv fn mission_word(kind: u32) -> CardValue { .Key(game.values.naval_orders.mission_name(kind) ?? "") }
+
+/// What the country that looks registered for a region.
+priv fn CardMissions.ledger_of(mut missions: CardMissions, given: CardGiven, area: u32) -> record.tables.domains.naval.NavalMissionLedgerRow fails { record.Invalid } {
+    missions.read_countries(given)?
+    let owner = needed(missions.bonds.number(given.vision.seen.ours), "viewing navy country is unavailable")?
+    let row: Option<record.tables.domains.naval.NavalMissionLedgerRow> = given.frame.find(record.derive.pair_key(owner, area))?
+    needed(row, "sea region $area has no NavalMissionLedgers row of country $owner")?
+}
+/// The name that the game keeps of a task force.
+priv fn force_name(frame: record.derive.Frame, id: u64) -> CardValue fails { record.Invalid } {
+    let row: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = frame.find_available(id)?
+    let .Some(own) = row else { fail record.Invalid { why: "task force ${record.derive.hex(id)} has no cached name row" } }
+    let .Some(bytes) = own.name.require("TaskForceCounterInputs.name")? else { fail record.Invalid { why: "task force cached name read was refused" } }
+    .Stored(bytes.clone(), "task force cached name")
+}
+
+/// Whom a patrol may find in its region, how likely, and whom each task force has in its sights.
+priv fn tell_patrol(given: CardGiven, words: script.texts.variants.Words, area: u32, mut out: map.base.Tooltip) fails { record.Invalid } {
+    given.frame.check_reads(HUNT_NEEDS)?
+    let missions = CardMissions.nothing()
+    let ledger = missions.ledger_of(given, area)?
+    missions.gather(given.frame, ledger.task_forces)?
+    match (try missions.chance(given, area, ledger.task_forces, [200_000, 200_000], 0, false)) {
+        .Ok(chance) => chance.tell(words, mut out, false)
+        .Err(refused) => out.refuse("regional patrol spotting", refused.why)
+    }
+    match (try hidden_forces(given, area)) {
+        .Ok(count) => if count > 0 { say_line(words, mut out, false, 1, "NAVAL_SPOTTING_STATE", [("NUM", CardValue.number(count))]) }
+        .Err(refused) => out.refuse("undetected regional naval occurrences", refused.why)
+    }
+    for id in ledger.task_forces {
+        match (try in_sight(given, area, id)) {
+            .Ok(values) => if !values.is_empty() { say_line(words, mut out, false, 1, "SPOTTING_DETECTION_PROCESS_PER_TASK_FORCE", values) }
+            .Err(refused) => out.refuse("ordered patrol target progress", refused.why)
+        }
+    }
+}
+/// Whom a patrol has in its sights, and how far it is. Empty for one that has nobody, or somebody in another region.
+priv fn in_sight(given: CardGiven, area: u32, id: u64) -> Vec<(str, CardValue)> fails { record.Invalid } {
+    let packet = patrol_of(given.frame, id)?
+    let target = needed(packet.target, "patrol retained target reference is unavailable")?
+    if target == 0 || needed(packet.target_live, "patrol retained target lifetime is unavailable")? == 0 { return [] }
+    let force = force_row(given.frame, target)?
+    if card_still(given)?.region(force.province) != .Some(area) { return [] }
+    let (name, other) = (force_name(given.frame, id)?, force_name(given.frame, target)?)
+    let progress = needed(packet.progress, "patrol retained progress is unavailable")?
+    let chance = needed(packet.chance, "patrol retained detection chance is unavailable")?
+    [("NAME", name), ("VALUE", CardValue.amount(shown_chance(progress))), ("CHANCE", CardValue.amount(shown_chance(chance))), ("TARGET", other)]
+}
+
+/// How many of the forces with a mission are at work, or why nobody can tell.
+priv fn at_work(entry: MissionEntry, lack: str) -> Result<u32, str> {
+    match entry.active {
+        .Ok(told) => if told is .Some(count) { .Ok(count) } else { .Err(lack.clone()) }
+        .Err(why) => .Err(why.clone())
+    }
+}
+priv fn tell_assigned(words: script.texts.variants.Words, mut out: map.base.Tooltip, entry: MissionEntry, gap: u64) {
+    say_line(words, mut out, false, gap, "CURRENT_ASSIGNED_TASK_FORCE_FOR_MISSION", [("MISSION", mission_word(entry.kind)), ("NUM", CardValue.number(entry.total.to_i32()))])
+}
+priv fn tell_active(words: script.texts.variants.Words, mut out: map.base.Tooltip, active: u32, total: u32, gap: u64) {
+    let key = if active == total { "CURRENT_ALL_ACTIVE_TASK_FORCE_FOR_MISSION" } else if active == 0 { "CURRENT_NO_ACTIVE_TASK_FORCE_FOR_MISSION" } else { "CURRENT_ACTIVE_TASK_FORCE_FOR_MISSION" }
+    say_line(words, mut out, false, gap, key, [("NUM", CardValue.number(active.to_i32()))])
+}
+
+priv fn tell_status(given: CardGiven, words: script.texts.variants.Words, area: u32, entry: MissionEntry, mut out: map.base.Tooltip) fails { record.Invalid } {
+    if entry.kind == PATROLS { tell_patrols(words, entry, mut out) } else if entry.kind == RAIDERS { tell_raiders(given, words, area, entry, mut out)? } else if entry.kind == ESCORTS { tell_escorts(given, words, area, entry, mut out)? } else if entry.kind == STRIKERS || entry.kind == SUPPORTERS { tell_strikers(given, words, area, entry, mut out)? } else {
+        tell_assigned(words, mut out, entry, 0)
+        tell_active(words, mut out, entry.total, entry.total, 0)
+    }
+}
+fn tell_patrols(words: script.texts.variants.Words, entry: MissionEntry, mut out: map.base.Tooltip) {
+    let active = at_work(entry, "patrol active count is unavailable")
+    if active == .Ok(0u32) {
+        say_line(words, mut out, false, 0, "REGION_WITH_NO_PATROL", [])
+        put_text(mut out, false, "\n")
+    }
+    say_line(words, mut out, false, 2, "CURRENT_ASSIGNED_TASK_FORCE_FOR_PATROL", [("NUM", CardValue.number(entry.total.to_i32()))])
+    match active {
+        .Ok(count) => tell_active(words, mut out, count, entry.total, 1)
+        .Err(why) => out.refuse("patrol active status", why)
+    }
+}
+/// Strike forces, and ships that support a landing.
+priv fn tell_strikers(given: CardGiven, words: script.texts.variants.Words, area: u32, entry: MissionEntry, mut out: map.base.Tooltip) fails { record.Invalid } {
+    given.frame.check_reads(REGISTER_NEEDS)?
+    let missions = CardMissions.nothing()
+    let ledger = missions.ledger_of(given, area)?
+    let active = at_work(entry, "naval mission active count is unavailable")
+    if active is .Ok(count) && count < entry.total {
+        say_line(words, mut out, false, 0, if entry.kind == STRIKERS { "CURRENT_ACTIVE_TASK_FORCE_FOR_DOMINANCE_WARNING" } else { "CURRENT_ACTIVE_TASK_FORCE_FOR_NAVAL_INVASION_SUPPORT_WARNING" }, [])
+        put_gap(mut out, false, 1)
+    }
+    tell_timid(given.frame, words, ledger.task_forces, entry.kind, mut out)
+    tell_assigned(words, mut out, entry, 2)
+    match active {
+        .Err(why) => out.refuse("naval mission active status", why)
+        .Ok(count) => tell_strength(words, entry, count, mut out)
+    }
+}
+fn tell_strength(words: script.texts.variants.Words, entry: MissionEntry, active: u32, mut out: map.base.Tooltip) {
+    if active >= entry.total { tell_active(words, mut out, active, entry.total, 1) } else if entry.kind == STRIKERS {
+        say_line(words, mut out, false, 1, if active == 0 { "CURRENT_NO_ACTIVE_TASK_FORCE_FOR_DOMINANCE" } else { "CURRENT_ACTIVE_TASK_FORCE_FOR_DOMINANCE" }, [("NUM", CardValue.number(active.to_i32()))])
+    } else { say_line(words, mut out, false, 1, "CURRENT_NO_ACTIVE_TASK_FORCE_FOR_NAVAL_INVASION_SUPPORT", []) }
+    if entry.kind == SUPPORTERS { put_gap(mut out, false, 1) }
+}
+/// The forces that refuse every enemy although their mission is to look for some.
+priv fn tell_timid(frame: record.derive.Frame, words: script.texts.variants.Words, registered: Vec<u64>, kind: u32, mut out: map.base.Tooltip) {
+    let key = "AGRESSIVE_MISSION_WITH_NO_AGGRESSIVENESS"
+    for id in registered {
+        match (try timid_name(frame, id, kind)) {
+            .Err(refused) => out.refuse(key, refused.why)
+            .Ok(values) => {
+                if values.is_empty() { continue }
+                say_line(words, mut out, false, 0, key, values)
+                put_gap(mut out, false, 1)
+            }
+        }
+    }
+}
+/// The name of such a force, nothing for another one.
+priv fn timid_name(frame: record.derive.Frame, id: u64, kind: u32) -> Vec<(str, CardValue)> fails { record.Invalid } {
+    if force_row(frame, id)?.mission != kind { return [] }
+    let row: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = frame.find_available(id)?
+    let .Some(own) = row else { fail record.Invalid { why: "task force engagement rule is unavailable" } }
+    if own.engagement_rule != 0 { return [] }
+    [("NAME", force_name(frame, id)?)]
+}
+
+priv fn card_rules(given: CardGiven) -> view MissionRules from { given } fails { record.Invalid } {
+    let parts = given.world.naval_counters() catch { refused => fail withheld_rows(refused) }
+    parts.mission_rules()?
+}
+
+priv fn tell_raiders(given: CardGiven, words: script.texts.variants.Words, area: u32, entry: MissionEntry, mut out: map.base.Tooltip) fails { record.Invalid } {
+    given.frame.check_reads(CONVOY_NEEDS)?
+    let missions = CardMissions.nothing()
+    let ledger = missions.ledger_of(given, area)?
+    tell_timid(given.frame, words, ledger.task_forces, RAIDERS, mut out)
+    missions.gather(given.frame, ledger.task_forces)?
+    // By raider its place among the forces and how well it does.
+    let raiders: Vec<(u64, i64)> = []
+    for id in ledger.task_forces {
+        let at = missions.facts.place(id)?
+        if missions.facts.forces[at].mission == RAIDERS { raiders.push((at, missions.efficiency(given, at, RAIDERS)?)) }
+    }
+    let efficiency = record.derive.naval.raiding_ledger([own.1 for own in raiders])
+    if efficiency < 100_000 { say_line(words, mut out, false, 0, "TOO_MANY_REGIONS_FOR_CONVOY_RAID_WARNING", []) }
+    tell_assigned(words, mut out, entry, 2)
+    tell_active(words, mut out, entry.total, entry.total, 1)
+    say_line(words, mut out, false, 2, "CONVOY_RAIDING_EFFICIENCY_IN_REGION", [("VALUE", CardValue.share(efficiency))])
+    put_gap(mut out, false, 2)
+    let rules = card_rules(given)?.missions
+    for own in raiders {
+        let force = missions.facts.forces[own.0]
+        if force.fleet == 0 { continue }
+        let orders = missions.facts.orders_of(own.0)?
+        if orders.range_end.wrapping_sub(orders.range_begin) == 0 { continue }
+        let count = missions.facts.siblings(own.0, RAIDERS)?.len().to_i32()
+        let ratio = record.derive.naval.raid_region_ratio(missions.term(given, own.0, COORDINATION)?, rules)
+        let covered = times(times(count.to_i64().wrapping_mul(100_000), ratio), orders.raiding_factor.wrapping_add(100_000))
+        say_line(words, mut out, false, 0, "CONVOY_RAIDING_TASK_FORCE_EFFICIENCY_DESC", [("TASK_FORCE", force_name(given.frame, force.id)?), ("NUM", CardValue.number(count)), ("EFFICIENCY", CardValue.share(own.1)), ("REGIONS", CardValue.amount(covered))])
+        put_text(mut out, false, "\n")
+    }
+}
+
+priv fn tell_escorts(given: CardGiven, words: script.texts.variants.Words, area: u32, entry: MissionEntry, mut out: map.base.Tooltip) fails { record.Invalid } {
+    given.frame.check_reads(CONVOY_NEEDS)?
+    let missions = CardMissions.nothing()
+    let ledger = missions.ledger_of(given, area)?
+    missions.gather(given.frame, ledger.task_forces)?
+    // One force of each fleet stands for it.
+    let (fleets, chosen): (Vec<u64>, Vec<(u64, i64)>) = ([], [])
+    let (best, convoys): (i64, i32) = (-100_000, -1)
+    for id in ledger.task_forces {
+        let at = missions.facts.place(id)?
+        let force = missions.facts.forces[at]
+        if force.mission != ESCORTS || fleets.contains(force.fleet) { continue }
+        fleets.push(force.fleet)
+        let efficiency = missions.efficiency(given, at, ESCORTS)?
+        best = std.num.max(best, efficiency)
+        convoys = std.num.max(convoys, missions.facts.orders_of(at)?.convoys)
+        chosen.push((at, efficiency))
+    }
+    let efficiency: i64 = if best == -100_000 || convoys == -1 { -100_000 } else { best }
+    let presence = record.derive.naval.presence(ledger.ring, ledger.positive, ledger.total)
+    tell_escort_state(words, card_rules(given)?.missions, entry.total, efficiency, presence, mut out)
+    if efficiency != -100_000 {
+        if convoys < 1 { say_line(words, mut out, false, 0, "CONVOY_ESCORT_EFFICIENCY_NO_CONVOY_IN_FLEETS_AOO", []) } else { say_line(words, mut out, false, 0, "CONVOY_ESCORT_EFFICIENCY_CONVOYS_IN_AREA_OF_OPERATION", [("VALUE", CardValue.number(convoys))]) }
+        put_gap(mut out, false, 2)
+        for own in chosen {
+            match (try missions.escort_values(given, own.0, own.1)) {
+                .Err(refused) => out.refuse("CONVOY_ESCORT_EFFICIENCY_FLEET_DESC", refused.why)
+                .Ok(values) => {
+                    say_line(words, mut out, false, 0, "CONVOY_ESCORT_EFFICIENCY_FLEET_DESC", values)
+                    put_gap(mut out, false, 1)
+                }
+            }
+        }
+        put_gap(mut out, false, 2)
+        match (try missions.sources_text(given, words, ledger.task_forces)) {
+            .Err(refused) => out.refuse("CONVOY_ESCORT_EFFICIENCY sources", refused.why)
+            .Ok(text) => put_text(mut out, false, text)
+        }
+    }
+    put_gap(mut out, false, 2)
+    tell_presence(words, ledger.positive, ledger.total, presence, mut out)
+}
+/// The warnings about escorts, and how well they do on the whole.
+fn tell_escort_state(words: script.texts.variants.Words, rules: record.derive.naval.MissionDefines, total: u32, efficiency: i64, presence: i64, mut out: map.base.Tooltip) {
+    // One below nothing, which stands for no escorts, is not warned of.
+    if efficiency.to_u64() < 100_000 {
+        say_line(words, mut out, false, 0, "TOO_MANY_CONVOYS_FOR_CONVOY_ESCORT", [])
+        put_text(mut out, false, "\n")
+    }
+    if presence >= 0 && presence < rules.convoy_escort_presence_warning_threshold {
+        say_line(words, mut out, false, 0, "NOT_ENOUGH_TASK_FORCES_FOR_CONVOY_ESCORT", [])
+        put_text(mut out, false, "\n")
+    }
+    say_line(words, mut out, false, 2, "CONVOY_ESCORT_TASK_FORCES_IN_REGION_COUNT", [("COUNT", CardValue.number(total.to_i32()))])
+    say_line(words, mut out, false, 1, "CONVOY_ESCORT_MISSION_EFFECTIVENESS", [("VALUE", CardValue.share(times(presence, efficiency)))])
+    say_line(words, mut out, false, 1, "CONVOY_ESCORT_EFFICIENCY_IN_REGION", [("VALUE", CardValue.share(efficiency))])
+    say_line(words, mut out, false, 1, "CONVOY_ESCORT_PRESENCE_IN_REGION", [("VALUE", CardValue.share(presence))])
+    put_gap(mut out, false, 2)
+}
+/// In how many hours somebody was there, and what helps.
+fn tell_presence(words: script.texts.variants.Words, positive: i32, total: i32, presence: i64, mut out: map.base.Tooltip) {
+    let hours = CardValue.words(coloured("$positive", if positive == total { "Y" } else { "R" }))
+    say_line(words, mut out, false, 0, "CONVOY_ESCORT_PRESENCE_IN_REGION_EXPANDED", [("HOURS_WITH", hours), ("HOURS_TOTAL", CardValue.number(total)), ("PERCENT", CardValue.share(presence))])
+    for key in ["TOO_MANY_CONVOYS_FOR_CONVOY_ESCORT_DETAILED", "TOO_MANY_CONVOYS_FOR_CONVOY_ESCORT_REMEDY", "NOT_ENOUGH_TASK_FORCES_FOR_CONVOY_ESCORT_DETAILED", "NOT_ENOUGH_TASK_FORCES_FOR_CONVOY_ESCORT_REMEDY"] { say_line(words, mut out, true, 2, key, []) }
+}
+
+/// What the escorts of a fleet can cover. `at` is one of its forces.
+priv fn CardMissions.escort_values(mut missions: CardMissions, given: CardGiven, at: u64, efficiency: i64) -> Vec<(str, CardValue)> fails { record.Invalid } {
+    let rules = card_rules(given)?.missions
+    let orders = missions.facts.orders_of(at)?
+    let escorts = missions.facts.siblings(at, ESCORTS)?
+    let (ships, capacity): (u32, i64) = (0, 0)
+    for own in escorts {
+        ships = ships.wrapping_add(missions.facts.ships_of(own.to_u64())?.len().to_u32())
+        let more = record.derive.naval.escort_capacity(missions.term(given, own.to_u64(), COORDINATION)?, rules)
+        capacity = capacity.wrapping_add(more)
+    }
+    let count = escorts.len().to_i32()
+    let all = count.to_i64().wrapping_mul(100_000)
+    let mean: i64 = if all == 0 { 0 } else { quotient(capacity, all) }
+    let factor = missions.facts.country_value(missions.bonds, orders.owner, ESCORT)?.wrapping_add(100_000)
+    let convoys = times(ships.to_i32().to_i64().wrapping_mul(mean), factor)
+    let ratio = record.derive.naval.escort_region_ratio(missions.term(given, at, COORDINATION)?, rules)
+    let areas = times(times(ratio, all), factor)
+    let row: Option<record.tables.domains.naval.FleetRow> = given.frame.find_by(missions.facts.forces[at].fleet)?
+    let .Some(fleet) = row else { fail record.Invalid { why: "escort fleet cached name is unavailable" } }
+    let .Some(name) = fleet.name.require("Fleets.name")? else { fail record.Invalid { why: "escort fleet cached name read was refused" } }
+    [
+        ("FLEET", CardValue.Stored(name.clone(), "fleet cached name")), ("NUM", CardValue.number(ships.to_i32())), ("COVERED_CONVOY", CardValue.amount(convoys)), ("NUM_TASKFORCES", CardValue.number(count))
+        ("COVERED_REGION", CardValue.amount(areas)), ("EFFICIENCY", CardValue.share(efficiency))
+    ]
+}
+/// Where the escort efficiency of the country comes from whose mission the first registered force has. Empty where there is none.
+priv fn CardMissions.sources_text(missions: CardMissions, given: CardGiven, words: script.texts.variants.Words, registered: Vec<u64>) -> str fails { record.Invalid } {
+    if registered.is_empty() { return "" }
+    let frame = given.frame
+    let owner: Option<u32> = .None
+    if frame.table(.NavalMissionTaskForces) is .Some(held) {
+        let row: Option<record.tables.domains.naval.NavalMissionTaskForceRow> = held.find(frame.hour, key_of(registered[0]))?
+        if row is .Some(own) { owner = .Some(own.mission_owner) }
+    }
+    if owner is .None {
+        let row: Option<record.tables.domains.naval.NavalPatrolMissionInputRow> = frame.find_by(registered[0])?
+        if row is .Some(own) { owner = own.mission_owner }
+    }
+    let raw = needed(owner, "first escort-ledger registration mission owner is unavailable")?
+    if missions.facts.country_value(missions.bonds, raw, ESCORT)? == 0 { return "" }
+    let number = mission_country(missions.bonds, raw)?
+    let row: Option<record.tables.domains.naval.NavalMissionCountryRow> = frame.find_by(number.to_u64())?
+    let .Some(country) = row else { fail record.Invalid { why: "country $number has no NavalMissionCountries row" } }
+    let .Some(nodes) = country.escort_tree.require("NavalMissionCountries.escort_tree")? else { fail record.Invalid { why: "escort modifier source tree was refused at capture" } }
+    let found: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY.to_u64())?
+    let .Some(definition) = found else { fail record.Invalid { why: "escort modifier definition is unavailable" } }
+    escort_sources(words, given.labels, definition, nodes) catch { content.Refused { why } => fail record.Invalid { why } }
+}
+
+/// In which task force the pride of the fleet sails. It says nothing where the country has none, or where it is no ship any more.
+priv fn tell_pride(given: CardGiven, words: script.texts.variants.Words, mut out: map.base.Tooltip) fails { record.Invalid } {
+    given.frame.check_reads(PRIDE_NEEDS)?
+    let missions = CardMissions.nothing()
+    missions.read_countries(given)?
+    let owner = needed(missions.bonds.number(given.vision.seen.ours), "viewing navy country is unavailable")?
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = given.frame.find_by(owner.to_u64())?
+    let .Some(country) = row else { fail record.Invalid { why: "viewing navy pride reference is unavailable" } }
+    if country.pride_of_the_fleet == 0 { return }
+    let found: Option<record.tables.domains.naval.ShipRow> = given.frame.find_by(country.pride_of_the_fleet)?
+    let .Some(ship) = found else { return }
+    let .Some(name) = country.pride_name.require("CountryCounterInputs.pride_name")? else { fail record.Invalid { why: "pride ship cached name read was refused" } }
+    say_line(words, mut out, false, 0, "SPECIFIC_NAVY_CONTAINS_PRIDE_OF_FLEET", [("NAVY_NAME", force_name(given.frame, ship.task_force)?), ("NAME", CardValue.Stored(name.clone(), "pride ship cached name"))])
+}
 
 /// A task force that raids convoys in a region (`AreaControl.Raiders`). None where the game shows no card.
-pub fn raiders_card(given: CardGiven, area: u32, force: u64, mut ways: SeaWays) -> Option<map.base.Tooltip> { sys.missing() }
+pub fn raiders_card(given: CardGiven, area: u32, force: u64) -> Option<map.base.Tooltip> {
+    let out = map.base.Tooltip.default()
+    if (try given.frame.check_reads(HUNT_NEEDS)) is .Err(refused) {
+        out.refuse("convoy spotting", refused.why)
+        return .Some(out)
+    }
+    let .Ok(.Some(row)) = try raiding_row(given.frame, area, force) else { return .None }
+    let words = words_of(given)
+    let .Some(progress) = row.raiding_spotting else {
+        out.refuse("NAVAL_SPOTTING_PROGRESS", "convoy spotting progress is unavailable")
+        return .Some(out)
+    }
+    let missions = CardMissions.nothing()
+    let told = try missions.tell_hunt(given, words, area, force, row, progress, mut out)
+    if told is .Err(refused) {
+        tell_progress(words, mut out, progress)
+        out.refuse("convoy spotting speed", refused.why)
+    }
+    .Some(out)
+}
+pub fn raiders_card_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    add_reads(mut reads, GATHER_READS)
+    add_spotting_reads(mut reads)
+    reads
+}
+/// The orders of a force that has found convoys in a region.
+priv fn raiding_row(frame: record.derive.Frame, area: u32, force: u64) -> Option<record.tables.domains.naval.NavalMissionTaskForceRow> fails { record.Invalid } {
+    if force_row(frame, force)?.mission != RAIDERS { return .None }
+    let row = orders_row(frame, force)?
+    let counter: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = frame.find_available(force)?
+    let is_there = if counter is .Some(own) { own.is_in_regions != 0 } else { false }
+    if is_raiding(is_there, row.raiding_region, row.raiding_targets, area) ?? false { .Some(row) } else { .None }
+}
+/// How fast the force closes in, and how likely it finds somebody at all. It fails before it has written anything.
+priv fn CardMissions.tell_hunt(mut missions: CardMissions, given: CardGiven, words: script.texts.variants.Words, area: u32, force: u64, row: record.tables.domains.naval.NavalMissionTaskForceRow, progress: i64, mut out: map.base.Tooltip) fails { record.Invalid } {
+    let ledger = missions.ledger_of(given, area)?
+    missions.gather(given.frame, ledger.task_forces)?
+    let at = missions.facts.place(force)?
+    let hunt = missions.hunt(given, at, row)?
+    let rules = card_spotting(given)?.convoys
+    rules.speed(hunt).tell(words, mut out, progress, hunt.design is .Some(_), rules.sub)
+    put_text(mut out, true, "\n")
+    let .Some(design) = hunt.design else { return }
+    let line = "convoy spotting base chance"
+    let .Some(target) = row.raiding_target_country else {
+        out.refuse(line, "convoy spotting target country is unavailable")
+        return
+    }
+    let decryption: i64 = 0
+    match (try missions.decryption(given, row.mission_owner, target)) {
+        .Ok(own) => { decryption = own }
+        .Err(refused) => {
+            out.refuse(line, refused.why)
+            return
+        }
+    }
+    match (try missions.chance(given, area, ledger.task_forces, [times(design[0], rules.visibility), 0], decryption, true)) {
+        .Ok(chance) => chance.tell(words, mut out, true)
+        .Err(refused) => out.refuse(line, refused.why)
+    }
+}
 
 /// An air mission, the supply of its region or its ground crews. `made` is the hour's result that the icon was drawn from.
-pub fn air_mission_card(given: CardGiven, made: AirMissions, hit: AirMissionHit) -> map.base.Tooltip { sys.missing() }
-pub fn air_mission_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+pub fn air_mission_card(given: CardGiven, made: AirMissions, hit: AirMissionHit) -> map.base.Tooltip {
+    let words = words_of(given)
+    let nothing = map.base.Tooltip.default()
+    match hit.part {
+        .Supply => if made.all_supply { supply_card(words, (if made.find(hit.area) is .Some(own) { own.supply } else { .None }) ?? NO_SUPPLY) } else { nothing }
+        .GroundCrews => if made.find(hit.area) is .Some(own) && own.ground_crews is .Some(button) { crews_card(given, words, hit.area, button) } else { nothing }
+        .Mission(kind) => if made.find(hit.area) is .Some(own) && kind.to_u64() < record.derive.air.MISSIONS && own.counts[kind.to_u64()] >= 0 {
+            air_work_card(words, kind, own.has_alert(kind), try mission_efficiency(given, made, hit.area, kind), made.doubt_about(hit.area, kind))
+        } else { nothing }
+    }
+}
+/// Only the card of a mission looks at rows.
+pub fn air_mission_card_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = [record.derive.Links.READS.clone()]
+    add_reads(mut reads, record.derive.air.SORTIE_READS)
+    add_reads(mut reads, record.derive.air.BASE_READS)
+    reads
+}
 
-/// Some wings on a base or a carrier. `wings` are those of `SeaHits.wings_of`.
-pub fn wings_card(given: CardGiven, wings: [u64]) -> map.base.Tooltip { sys.missing() }
-pub fn wings_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+priv const AIR_WORK: [str; 18] = [
+    "AIRWING_MISSION_TYPE_AIR_SUPERIORITY", "AIRWING_MISSION_TYPE_CAS", "AIRWING_MISSION_TYPE_INTERCEPTION", "AIRWING_MISSION_TYPE_STRATEGIC_BOMBER", "AIRWING_MISSION_TYPE_NAVAL_BOMBER", "AIRWING_MISSION_TYPE_DROP_NUKE"
+    "AIRWING_MISSION_TYPE_PARADROP", "AIRWING_MISSION_TYPE_NAVAL_KAMIKAZE", "AIRWING_MISSION_TYPE_PORT_STRIKE", "AIRWING_MISSION_TYPE_ATTACK_LOGISTICS", "AIRWING_MISSION_TYPE_AIR_SUPPLY", "AIRWING_MISSION_TYPE_TRAINING"
+    "AIRWING_MISSION_TYPE_NAVAL_MINE_PLANTING", "AIRWING_MISSION_TYPE_NAVAL_MINE_SWEEPING", "AIRWING_MISSION_TYPE_RECON", "AIRWING_MISSION_TYPE_NAVAL_PATROL", "AIRWING_MISSION_TYPE_BARRAGE", "AIRWING_MISSION_TYPE_SAM"
+]
+/// The text of a key, or why it cannot be told, for a line with a name of its own in the report.
+priv fn said(words: script.texts.variants.Words, key: str, values: [(str, CardValue)]) -> Result<str, str> { (try say(words, key, values)).map_err({ move refused => refused.why }) }
+
+/// `doubt` says why nobody can tell whether interceptors met the planes.
+fn air_work_card(words: script.texts.variants.Words, kind: u32, is_warned: bool, efficiency: Result<Option<i64>, record.Invalid>, doubt: Option<str>) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    out.line(false, 0, "mission name", said(words, "HEADER", [("KEY", CardValue.Key(AIR_WORK[kind.to_u64()].clone()))]))
+    if is_warned { out.line(false, 1, "interception warning", said(words, "AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_ENEMY", [])) }
+    match efficiency {
+        .Ok(told) => if told is .Some(value) { out.line(false, 1, "mission efficiency", said(words, "AIRWING_MISSION_EFFICIENCY", [("AMOUNT", CardValue.amount(value))])) }
+        .Err(refused) => out.refuse("mission efficiency", refused.why)
+    }
+    if doubt is .Some(why) { out.refuse("mission count and alert", why) }
+    out.line(true, 0, "mission selection hint", said(words, "LMB_TO_SELECT_ALL", []))
+    out
+}
+/// How well our wings with a mission do it over a region, by their planes.
+priv fn mission_efficiency(given: CardGiven, made: AirMissions, area: u32, kind: u32) -> Option<i64> fails { record.Invalid } {
+    let frame = given.frame
+    frame.check_reads(AIR_WORK_NEEDS)?
+    let sorties = record.derive.air.Sorties.read(frame)?
+    let .Some(registry) = record.derive.air.AirRegistry.read(frame)? else { fail record.Invalid { why: "air base registry is incomplete" } }
+    let countries = record.derive.air.MissionCountries.read(frame, given.links)?
+    let rules = map.reads.air.read_sortie_defines(given.world.basis().rules) catch { failure => fail record.Invalid { why: failure.why.clone() } }
+    let values: Vec<(i32, i64)> = []
+    for id in made.wings_with(area, kind) {
+        let row: Option<record.tables.domains.air.AirWingRow> = frame.find_by(id)?
+        let .Some(wing) = row else { fail record.Invalid { why: "registered wing $id has no AirWings row" } }
+        let own: i64 = if wing.planes == 0 { 0 } else { sorties.wing_efficiency(wing, given.links, registry, countries, rules.fuel_penalty_raw)? }
+        values.push((wing.planes, own))
+    }
+    mean_efficiency(values)
+}
+/// The mean of what wings do, each by its planes. Nothing without planes.
+fn mean_efficiency(wings: [(i32, i64)]) -> Option<i64> {
+    let (planes, sum): (i32, i64) = (0, 0)
+    for own in wings {
+        planes = planes.wrapping_add(own.0)
+        sum = sum.wrapping_add(own.0.to_i64().wrapping_mul(own.1).wrapping_mul(100_000) / 100_000)
+    }
+    if planes <= 0 { .None } else { .Some(quotient(sum, planes.to_i64() * 100_000)) }
+}
+
+fn supply_card(words: script.texts.variants.Words, supply: record.tables.domains.air.AirSupplySummary) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let key = if supply.severity == 0 { "AIR_SUPPLY_VERY_LOW_SUPPLY" } else if supply.severity == 1 { "AIR_SUPPLY_LOW_SUPPLY" } else { "AIR_SUPPLY_NORMAL_SUPPLY" }
+    out.line(false, 0, "regional Air supply", said(words, key, [("NEED", CardValue.amount(supply.deficit)), ("VAL", CardValue.amount(supply.supplied)), ("MAX", CardValue.amount(supply.needed))]))
+    out
+}
+
+priv fn crews_card(given: CardGiven, words: script.texts.variants.Words, area: u32, button: GroundCrews) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let told = try tell_crews_of(given, words, area, button, mut out)
+    if told is .Err(refused) { out.refuse("ground crews", refused.why) }
+    out
+}
+priv fn tell_crews_of(given: CardGiven, words: script.texts.variants.Words, area: u32, button: GroundCrews, mut out: map.base.Tooltip) fails { record.Invalid } {
+    let still = card_still(given)?
+    let .Some(region_) = given.world.basis().regions.get_view(area) else { fail record.Invalid { why: "strategic region name is unavailable" } }
+    match still.ground_crews {
+        .Err(why) => fail record.Invalid { why: why.clone() }
+        .Ok(rules) => tell_crews(words, region_.name_key, rules, button, mut out)
+    }
+}
+/// `name` is the key of the region's name.
+fn tell_crews(words: script.texts.variants.Words, name: str, rules: map.counters.base.GroundCrewRules, button: GroundCrews, mut out: map.base.Tooltip) {
+    let line = "ground crews"
+    out.line(false, 0, line, said(words, "HEADER", [("KEY", CardValue.Key("AIR_MORE_GROUND_CREWS"))]))
+    // The third picture stands for crews that are there already.
+    if button.frame == 3 { out.line(true, 0, line, said(words, "AIR_MORE_GROUND_CREWS_CANCEL_DESC", [("NAME", CardValue.Key(name.clone()))])) } else {
+        out.line(true, 0, line, said(words, "AIR_MORE_GROUND_CREWS_DESC", [("NAME", CardValue.Key(name.clone())), ("VALUE", CardValue.amount(rules.cost)), ("VAL", CardValue.amount(rules.boost))]))
+    }
+    if button.enabled { return }
+    put_text(mut out, true, "\n")
+    out.line(true, 0, line, said(words, "AIR_MORE_GROUND_CREWS_NOT_ENOUGH", []))
+}
+
+/// Some wings on a base or a carrier. `made` is the hour's result that the counter was drawn from, `wings` are those of `SeaHits.wings_of`, and
+/// `is_nato` is the player's setting for the pictures of units.
+pub fn wings_card(given: CardGiven, made: WingGrids, wings: [u64], is_nato: bool) -> map.base.Tooltip {
+    let looks = made.looks_of(wings)
+    let words = words_of(given)
+    if looks.is_empty() { return map.base.Tooltip.default() }
+    let name = try wings_name(given, words, wings, looks[0])
+    let icon: Option<i32> = .None
+    if looks[0].archetype is .Some(place) && given.world.basis().names.equipment.equipment.get_view(place.to_u64()) is .Some(own) { icon = .Some(wing_frame(own.air_map_icon_frame, is_nato)) }
+    wings_text(words, name.map_err({ move refused => refused.why }), icon, looks)
+}
+pub fn wings_card_reads() -> Vec<record.derive.Reads> { [record.derive.Reads { table: .AirWings, columns: "name pool_subunit" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }] }
+
+/// What the wings with these numbers are. One that the hour does not know is left out.
+priv fn WingGrids.looks_of(made: WingGrids, wings: [u64]) -> Vec<WingLook> {
+    let out: Vec<WingLook> = []
+    for id in wings { if made.wings.find_index({ own => own == id }) is .Some(at) { out.push(made.looks[at]) } }
+    out
+}
+/// The head of the card: the name of a single wing, or the kind of several and how many they are.
+priv fn wings_name(given: CardGiven, words: script.texts.variants.Words, wings: [u64], first: WingLook) -> str fails { record.Invalid } {
+    given.frame.check_reads(WING_NEEDS)?
+    let row: Option<record.tables.domains.air.AirWingRow> = given.frame.find_by(wings[0])?
+    let .Some(wing) = row else { fail record.Invalid { why: "wing ${wings[0]} has no AirWings row" } }
+    if wings.len() == 1 {
+        let bytes: Vec<u8> = if wing.name is .Value(.Some(own)) { own.clone() } else { fail record.Invalid { why: "wing's stored name is unavailable" } }
+        let text = std.text.from_utf8_slice(content.parser.c_string(bytes)) catch { std.Malformed {} => fail record.Invalid { why: "wing's stored name is not UTF-8" } }
+        return say_or_why(words, "HEADER", [("KEY", CardValue.words(text))])?
+    }
+    let index: u32 = if wing.pool_subunit is .Value(.Some(own)) { own } else { fail record.Invalid { why: "pool type is unavailable" } }
+    let still = card_still(given)?
+    if still.wing_types is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let kind = ""
+    if still.wing_types is .Ok(units) {
+        let .Some(named) = units.name(index) else { fail record.Invalid { why: "wing type index is absent from content" } }
+        match named {
+            .Ok(own) => { kind = own.clone() }
+            .Err(why) => fail record.Invalid { why: why.clone() }
+        }
+    }
+    let tag = country_tag(given.frame, first.country)?
+    let short = map.base.wing_short_name(words.localisation, tag, kind) catch { content.Refused { why } => fail record.Invalid { why } }
+    let head = say_or_why(words, "AIRWING_MAP_STACK_HEADER", [("TYPE", CardValue.words(short)), ("COUNT", CardValue.number(wings.len().to_i32()))])?
+    "$head\n"
+}
+priv fn say_or_why(words: script.texts.variants.Words, key: str, values: [(str, CardValue)]) -> str fails { record.Invalid } { say(words, key, values) catch { content.Refused { why } => fail record.Invalid { why } } }
+/// The tag of the country in a slot.
+priv fn country_tag(frame: record.derive.Frame, slot: Option<u32>) -> str fails { record.Invalid } {
+    let missing = "effective country is unavailable"
+    let own = needed(slot, missing)?
+    let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let .Some(at) = rows.find_index({ row => row.canonical_slot == own }) else { fail record.Invalid { why: missing } }
+    let tag = std.text.from_utf8_slice(rows[at].tag) catch { std.Malformed {} => fail record.Invalid { why: "country tag is not UTF-8" } }
+    tag.clone()
+}
+/// The card out of what is known. `icon` is the picture of their kind of plane. `looks` has at least one.
+fn wings_text(words: script.texts.variants.Words, name: Result<str, str>, icon: Option<i32>, looks: [WingLook]) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let (planes, room): (i32, Option<i32>) = (0, .Some(0))
+    for own in looks {
+        planes = planes.wrapping_add(own.planes)
+        room = if room is .Some(sum) && own.capacity is .Some(size) { .Some(sum.wrapping_add(size)) } else { .None }
+    }
+    out.line(false, 0, "Air grid header", name)
+    out.line(true, 0, "Air grid type icon", if icon is .Some(frame) { said(words, "AIRWING_STACK_INFO_MAP_ICON", [("ICONFRAME", CardValue.number(frame))]) } else { .Err("primary archetype icon frame is unavailable") })
+    let strength: Result<str, str> = .Err("wing capacity is unavailable")
+    if room is .Some(limit) {
+        let share = wing_ratio(planes, limit)
+        let key = if share < 50_000 { "AIRWING_R_STR" } else if share == 50_000 { "AIRWING_H_STR" } else { "AIRWING_G_STR" }
+        strength = said(words, key, [("COUNT", CardValue.number(planes)), ("LIMIT", CardValue.number(limit)), ("VALUE", CardValue.amount(share))])
+    }
+    out.line(true, 0, "Air grid strength", strength)
+    out
+}
+
+/// A sign on a counter of wings (`SiteTarget.WingSign`): what they lack, or that they train. It looks at no row.
+pub fn wing_sign_card(given: CardGiven, made: WingGrids, wings: [u64], sign: WingSign) -> map.base.Tooltip { sign_text(words_of(given), made.looks_of(wings), sign) }
+fn sign_text(words: script.texts.variants.Words, looks: [WingLook], sign: WingSign) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    if looks.is_empty() { return out }
+    match sign {
+        .NoMission => say_line(words, mut out, true, 0, "AIR_WING_NO_MISSION", [])
+        .NoArea => match looks[0].is_covered {
+            .Some(yes) => say_line(words, mut out, true, 0, if yes { "AIR_WING_NO_REGION" } else { "AIR_WING_NO_COVERAGE" }, [])
+            .None => out.refuse("AIR_WING_NO_REGION", "representative's retained coverage byte is unavailable")
+        }
+        .Training => {
+            say_line(words, mut out, true, 0, "AIR_WING_TRAINING", [])
+            if summary_of(looks[0].group, looks, []).markers[3] == .Some(true) { out.line(true, 2, "training stop", said(words, "AIRWING_MISSION_TRAINING_WILL_STOP_AT_MAX", [])) }
+        }
+    }
+    out
+}
 
 /// What patrols, strike forces and enemy raiders give to the dominance of a sea region, for the card and the window of the region. A region in
 /// which nobody works has `NO_DOMINANCE`.
-pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } { sys.missing() }
-pub fn dominance_reads() -> Vec<record.derive.Reads> { sys.missing() }
+pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } {
+    given.frame.check_reads(DOMINANCE_NEEDS)?
+    let ours = given.vision.seen.ours
+    let missions = CardMissions.nothing()
+    missions.read_countries(given)?
+    let .Some(owner) = missions.bonds.number(ours) else { fail record.Invalid { why: "naval dominance source viewer country unavailable" } }
+    let enemies: Vec<u32> = []
+    for raw in record.derive.naval.raw_roster(given.frame, ours, record.tables.domains.air.AirCountryRelationRow.ENEMY)? { enemies.push(mission_country(missions.bonds, raw)?) }
+    // Each country has at most one register for a region.
+    given.frame.check_complete(.NavalMissionLedgers)?
+    let registers: Vec<(u32, Vec<u64>)> = []
+    registers.push((owner, registered_in(given.frame, owner, area)?))
+    for enemy in enemies { registers.push((enemy, registered_in(given.frame, enemy, area)?)) }
+    if registers.all({ own => own.1.is_empty() }) { return map.reads.counters.NO_DOMINANCE }
+    let handles: Vec<u64> = []
+    for own in registers { for id in own.1 { handles.push(id) } }
+    missions.gather(given.frame, handles)?
+    missions.begin_ways(given, mut ways)?
+    let still = card_still(given)?
+    let (patrol, friends, raiding, strikes): (i64, i64, i64, i64) = (0, 0, 0, 0)
+    for at in 0..registers.len() { for id in registers[at].1 {
+        let place = missions.facts.place(id)?
+        let force = missions.facts.forces[place]
+        if at == 0 {
+            if force.mission == PATROLS { patrol = patrol.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { friends = friends.wrapping_add(missions.strike(given, place, area, mut ways)?) }
+        } else if force.mission == RAIDERS && still.region(force.province) == .Some(area) { raiding = raiding.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { strikes = strikes.wrapping_add(missions.strike(given, place, area, mut ways)?) }
+    } }
+    map.reads.counters.DominanceSources { patrol, strike_multiplier: 100_000i64.wrapping_add(friends), enemy_raiding: 100_000i64.wrapping_add(strikes).wrapping_mul(raiding) / 100_000 }
+}
+pub fn dominance_reads() -> Vec<record.derive.Reads> {
+    let reads = CardMissions.way_reads()
+    add_reads(mut reads, GATHER_READS)
+    reads.push(FEATURE_READS.clone())
+    add_reads(mut reads, record.derive.naval.CONTROL_READS)
+    reads
+}

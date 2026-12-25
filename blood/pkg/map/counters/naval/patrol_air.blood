@@ -1,0 +1,307 @@
+/// What the planes of the country that looks add to the search of a sea region (patrol_air.rs). For cards: it reads the rows of a `Frame`.
+///
+/// The app reads the wings of all regions once an hour. A card asks for one region, so only the wings over it are looked at.
+namespace map.counters.naval
+
+/// What `air_density` looks at besides `map.reads.air.{DETECTION_READS, RANGE_READS}`.
+const AIR_SEARCH_READS: [record.derive.Reads; 14] = [
+    record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .AirMissionInputs, columns: "*" }
+    record.derive.Reads { table: .AirBases, columns: "*" }, record.derive.Reads { table: .AirReferenceWitnesses, columns: "*" }, record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .TaskForces, columns: "province mission" }, record.derive.Reads { table: .Provinces, columns: "port_sea" }, record.derive.Reads { table: .WeatherRegions, columns: "map_modifiers_known naval_detection air_attack air_defence" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "clock.local_hour clock.night_factor clock.source" }, record.derive.Reads { table: .RaidAirScores, columns: "air_spotting_scale" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "air_modifiers air_superiority_efficiency air_intercept_efficiency air_cas_efficiency air_nav_efficiency air_attack_factor air_defence_factor air_strategic_bomber_defence_factor air_combat_modifiers_known" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// The region that the game takes for the home of a wing without a base.
+priv const NO_HOME: u32 = 170
+/// The missions whose planes meet interceptors, and those of them that do not count here.
+priv const DISTURBED: u32 = 0x1_f7fa
+priv const UNDISTURBED: u32 = 0x4400
+
+/// One question to the hour, with what its wings have in common.
+priv struct AirSearch {
+    given: CardGiven
+    still: view map.counters.base.Counters
+    rules: view AirSearchRules
+    countries: Result<map.reads.air.Countries, record.Invalid>
+    sources: map.reads.air.FrameSources
+    /// The rows of the countries that wings obey, by slot. Most wings obey the same.
+    rows: Vec<(u32, Result<record.tables.domains.presentation.CountryCounterInputRow, record.Invalid>)>
+}
+
+/// How densely our planes search a region for what is seen so well: ships, then submarines. Nothing where none of them does.
+fn air_density(given: CardGiven, still: map.counters.base.Counters, rules: AirSearchRules, area: u32, visibility: [i64; 2]) -> Option<i64> fails { record.Invalid } {
+    let wings = wings_over(given, area)?
+    if wings.is_empty() { return .None }
+    let search = AirSearch { given, still, rules, countries: try map.reads.air.Countries.read(given.frame), sources: map.reads.air.FrameSources.read(given.frame)?, rows: [] }
+    let sums: [i64; 2] = [0, 0]
+    for id in wings {
+        let row: Option<record.tables.domains.air.AirMissionInputRow> = given.frame.find_by(id)?
+        let .Some(input) = row else { fail record.Invalid { why: "Air patrol mission operands are absent" } }
+        let .Some(mask) = input.current_type.require("AirMissionInputs.current_type")? else { fail record.Invalid { why: "Air patrol current execution is unavailable" } }
+        let .Some(kind) = only_mission(mask) else { continue }
+        if kind >= rules.mission_factors.len() || rules.mission_factors[kind] == 0 { continue }
+        let .Some(planes) = input.effective_aircraft.require("AirMissionInputs.effective_aircraft")? else { fail record.Invalid { why: "Air patrol retained aircraft are unavailable" } }
+        if planes == 0 { continue }
+        let left: i64 = 100_000
+        if mask & DISTURBED != 0 {
+            let raw = needed(raw_told(input.patrol_disruption_raw, "AirMissionInputs.patrol_disruption_raw")?, "Air patrol raw mission disruption is unavailable")?
+            if raw != 0 && mask & UNDISTURBED == 0 && planes > 0 { left = search.left_of(area, id, input, mask, raw, planes)? }
+        }
+        let weight = rules.weight(planes, rules.mission_factors[kind], left)
+        let ships = needed(raw_told(input.detection_stat_13, "AirMissionInputs.detection_stat_13")?, "Air patrol surface aircraft detection statistic is unavailable")?
+        sums[0] = sums[0].wrapping_add(times(weight, ships))
+        let submarines = needed(raw_told(input.detection_stat_14, "AirMissionInputs.detection_stat_14")?, "Air patrol submarine aircraft detection statistic is unavailable")?
+        sums[1] = sums[1].wrapping_add(times(weight, submarines))
+    }
+    if sums[0].wrapping_add(sums[1]) == 0 { return .None }
+    let scale = spotting_scale(given, area)?
+    .Some(times(times(times(sums[0], visibility[0]).wrapping_add(times(sums[1], visibility[1])), scale), rules.detection))
+}
+
+/// Our wings over a region in the order of the game's register. A gap in the register of any of our regions refuses all of them, as in the app.
+priv fn wings_over(given: CardGiven, area: u32) -> Vec<u64> fails { record.Invalid } {
+    let (owners, areas) = (given.frame.loose_column(.AirWings, "owner")?, given.frame.loose_column(.AirWings, "mission_region")?)
+    let registered: Vec<record.tables.domains.air.AirRegionalMissionRow> = given.frame.complete()?
+    let ours: Vec<(u32, u32, u64)> = []
+    for own in registered {
+        let .Some(at) = owners.find(own.wing) else { fail record.Invalid { why: "Air patrol registration has no wing" } }
+        if given.links.slot((owners.optional(at) ?? 0).to_u32()) != .Some(given.vision.seen.ours) { continue }
+        let .Some(where_) = areas.optional(at) else { fail record.Invalid { why: "Air patrol registration has no region" } }
+        ours.push((where_.to_u32(), own.ordinal, own.wing))
+    }
+    ours.sort()
+    in_register(ours, area)?
+}
+/// The wings of one region out of a list of region, place and wing, which rises. The places of each region have to begin at 0 and leave none out.
+fn in_register(ours: [(u32, u32, u64)], area: u32) -> Vec<u64> fails { record.Invalid } {
+    let (out, place): (Vec<u64>, u32) = ([], 0)
+    for at in 0..ours.len() {
+        place = if at > 0 && ours[at - 1].0 == ours[at].0 { place + 1 } else { 0 }
+        if ours[at].1 != place { fail record.Invalid { why: "Air patrol regional registration order is incomplete" } }
+        if ours[at].0 == area { out.push(ours[at].2) }
+    }
+    out
+}
+
+/// How well our planes find anything in a region at all.
+priv fn spotting_scale(given: CardGiven, area: u32) -> i64 fails { record.Invalid } {
+    given.frame.check_complete(.RaidAirScores)?
+    let (is_told, scale): (bool, Option<i64>) = (false, .Some(0))
+    if given.frame.table(.RaidAirScores) is .Some(scores) {
+        for number in given.links.raws_of(given.vision.seen.ours) {
+            if !scores.holds_first(number) { continue }
+            is_told = true
+            let row: Option<record.tables.domains.projects.RaidAirScoreRow> = given.frame.find(record.derive.pair_key(number, area))?
+            if row is .Some(own) { scale = own.air_spotting_scale }
+        }
+    }
+    if !is_told { fail record.Invalid { why: "Air patrol regional scale has no country witness" } }
+    needed(scale, "Air patrol regional spotting scale is unavailable")?
+}
+
+/// What interceptors leave of a wing's work.
+priv fn AirSearch.left_of(mut search: AirSearch, area: u32, id: u64, input: record.tables.domains.air.AirMissionInputRow, mask: u32, raw: i64, planes: i32) -> i64 fails { record.Invalid } {
+    let provinces = search.still.region_provinces(area)
+    if provinces.is_empty() { fail record.Invalid { why: "Air patrol sampled region has no content provinces" } }
+    let turn = search.given.frame.hour.wrapping_sub(record.tables.base.day_night.EPOCH) % provinces.len().to_i32()
+    if turn < 0 { fail record.Invalid { why: "Air patrol sampled province has no native index" } }
+    let province = provinces[turn.to_u64()]
+    let row: Option<record.tables.domains.air.AirWingRow> = search.given.frame.find_by(id)?
+    let .Some(wing) = row else { fail record.Invalid { why: "Air patrol registration has no wing" } }
+    let slot = needed(map.reads.air.RangeSources.slot(search.sources, record.derive.air.effective_country(wing)), "Air patrol effective country is unresolved")?
+    search.learn(slot)
+    let fight = search.fight(area, province, wing, slot, input, mask)?
+    if fight[1] <= 0 { return 100_000 }
+    let speed = search.speed(wing, slot, input)?
+    search.rules.disruption(raw, planes, fight[0], fight[1], speed)
+}
+
+/// Reads the row of a country, unless a wing before asked for it.
+priv fn AirSearch.learn(mut search: AirSearch, slot: u32) { if !search.rows.any({ own => own.0 == slot }) { search.rows.push((slot, try counters_of(search.given, slot))) } }
+priv fn counters_of(given: CardGiven, slot: u32) -> record.tables.domains.presentation.CountryCounterInputRow fails { record.Invalid } {
+    given.frame.check_complete(.CountryCounterInputs)?
+    // Of two numbers in one slot the later one counts.
+    let found: Option<u64> = .None
+    if given.frame.table(.CountryCounterInputs) is .Some(held) {
+        for key in held.keys {
+            let .Some(own) = given.links.slot(key.low.to_u32()) else { fail record.Invalid { why: "Air patrol counter country is unresolved" } }
+            if own == slot { found = .Some(key.low) }
+        }
+    }
+    let missing = "Air patrol effective country has no counter accumulator"
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = given.frame.find_by(needed(found, missing)?)?
+    needed(row, missing)?
+}
+/// What a modifier of a country counts, or its raw value.
+priv fn AirSearch.country_term(search: AirSearch, slot: u32, key: u32, is_raw: bool) -> i64 fails { record.Invalid } {
+    for at in 0..search.rows.len() {
+        if search.rows[at].0 != slot { continue }
+        let row: view record.tables.domains.presentation.CountryCounterInputRow = record.derive.kept(search.rows[at].1)?
+        let raw = record.derive.told(try row.air_combat_modifier(key))?
+        return if is_raw { raw ?? 0 } else { search.effective(key, raw)? }
+    }
+    fail record.Invalid { why: "Air patrol effective country has no counter accumulator" }
+}
+/// What a raw value counts by the definition of its modifier.
+priv fn AirSearch.effective(search: AirSearch, key: u32, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    // The app asks its list of countries, which has to be readable.
+    let _ = record.derive.kept(search.countries)?
+    if raw is .None { return 0 }
+    let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = search.given.frame.find_by(key.to_u64())?
+    let .Some(definition) = row else { fail record.Invalid { why: "Air modifier definition $key is missing" } }
+    record.derive.modifiers.effective(definition, record.derive.modifiers.features_of(search.given.frame), raw)?
+}
+/// The ace of a wing, if he lives.
+priv fn AirSearch.ace(search: AirSearch, wing: record.tables.domains.air.AirWingRow) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {
+    if wing.ace == 0 { return .None }
+    let found = map.reads.air.RangeSources.ace(search.sources, wing.ace)?
+    if found is .Some(own) && own.alive != 0 { .Some(own) } else { .None }
+}
+priv fn AirSearch.ace_bonus(search: AirSearch, slot: u32) -> i64 fails { record.Invalid } { needed(map.reads.air.RangeSources.air_ace_bonuses_factor(search.sources, slot)?, "Air patrol ace country bonus is unavailable")? }
+
+/// Attack and defence of a wing in a province, as parts of the most that a wing can have.
+priv fn AirSearch.fight(search: AirSearch, area: u32, province: u32, wing: record.tables.domains.air.AirWingRow, slot: u32, input: record.tables.domains.air.AirMissionInputRow, mask: u32) -> [i64; 2] fails { record.Invalid } {
+    let keys: [u32; 2] = [game.values.modifier_keys.AIR_ATTACK_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR]
+    let factors: [i64; 2] = [0, 0]
+    let attack = needed(raw_told(input.patrol_wing_attack_raw, "AirMissionInputs.patrol_wing_attack_raw")?, "Air patrol wing combat attack modifier is unavailable")?
+    factors[0] = 100_000i64.wrapping_add(attack).wrapping_add(search.country_term(slot, keys[0], true)?)
+    let defence = needed(raw_told(input.patrol_wing_defence_raw, "AirMissionInputs.patrol_wing_defence_raw")?, "Air patrol wing combat defence modifier is unavailable")?
+    factors[1] = 100_000i64.wrapping_add(defence).wrapping_add(search.country_term(slot, keys[1], true)?)
+    if search.ace(wing)? is .Some(ace) {
+        if ace.combat_modifiers_known != .Value(true) { fail record.Invalid { why: "Air patrol living ace combat accumulator is unavailable" } }
+        let scale = map.reads.air.ace_scale(ace.wing, search.rules.ace, search.sources)?
+        factors[0] = factors[0].wrapping_add(times(raw_told(ace.attack_modifier_raw, "attack_modifier_raw")? ?? 0, scale))
+        factors[1] = factors[1].wrapping_add(times(raw_told(ace.defence_modifier_raw, "defence_modifier_raw")? ?? 0, scale))
+        if record.derive.told(try ace.type_attack_positive())? { factors[0] = factors[0].wrapping_add(search.ace_bonus(slot)?) }
+        if record.derive.told(try ace.type_defence_positive())? { factors[1] = factors[1].wrapping_add(search.ace_bonus(slot)?) }
+    }
+    let mission: i64 = 0
+    if wing.mission_region is .Some(_) && province > 0 {
+        if mission_key(mask) is .Some(key) { mission = search.country_term(slot, key, false)? }
+        if mask == STRATEGIC_BOMBERS { factors[1] = factors[1].wrapping_add(search.country_term(slot, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, false)?) }
+        let around = search.surroundings(area, province, wing, input, keys)?
+        for at in 0..2u64 { factors[at] = factors[at].wrapping_add(around[at]) }
+        let home = search.home_area(wing)?
+        if area != 0 && home != 0 {
+            let term = search.country_term(slot, if area == home { game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR } else { game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR }, false)?
+            for at in 0..2u64 { factors[at] = factors[at].wrapping_add(term) }
+        }
+    }
+    let own_attack = needed(raw_told(input.patrol_attack_raw, "AirMissionInputs.patrol_attack_raw")?, "Air patrol cached attack is unavailable")?
+    let own_defence = needed(raw_told(input.patrol_defence_raw, "AirMissionInputs.patrol_defence_raw")?, "Air patrol cached defence is unavailable")?
+    [quotient(times(factors[0].wrapping_add(mission), own_attack), search.rules.most_attack), quotient(times(factors[1].wrapping_add(mission), own_defence), search.rules.most_defence)]
+}
+priv const STRATEGIC_BOMBERS: u32 = 8
+/// The modifier of a country for a mission: interception, superiority, support on the ground, and at sea.
+priv fn mission_key(mask: u32) -> Option<u32> {
+    if mask & 4 != 0 { return .Some(game.values.modifier_keys.AIR_INTERCEPT_EFFICIENCY) }
+    if mask & 1 != 0 { return .Some(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY) }
+    if mask & 2 != 0 { return .Some(game.values.modifier_keys.AIR_CAS_EFFICIENCY) }
+    if mask & 0x110 != 0 { .Some(game.values.modifier_keys.AIR_NAV_EFFICIENCY) } else { .None }
+}
+
+/// What weather and night add to attack and defence.
+priv fn AirSearch.surroundings(search: AirSearch, area: u32, province: u32, wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionInputRow, keys: [u32; 2]) -> [i64; 2] fails { record.Invalid } {
+    let out: [i64; 2] = [0, 0]
+    let .Some(normalized) = input.normalization.require("AirMissionInputs.normalization")? else { fail record.Invalid { why: "Air patrol normalization is unavailable" } }
+    let countries: view map.reads.air.Countries = record.derive.kept(search.countries)?
+    let left = map.reads.air.wing_weather(wing, normalized, search.rules.ace, countries, search.sources)?
+    let row: Option<record.tables.domains.weather.WeatherRegionRow> = search.given.frame.find_by(area.to_u64())?
+    let .Some(weather) = row else { fail record.Invalid { why: "Air patrol regional weather is absent" } }
+    if weather.map_modifiers_known != .Value(true) { fail record.Invalid { why: "Air patrol regional weather accumulator is unavailable" } }
+    let (attack, defence) = (raw_told(weather.air_attack, "air_attack")?, raw_told(weather.air_defence, "air_defence")?)
+    out[0] = times(search.effective(keys[0], attack)?, left)
+    out[1] = times(search.effective(keys[1], defence)?, left)
+    let (clock, is_worked_out) = province_clock(search.given, province, search.rules.day_night, AIR_CLOCK)?
+    if clock.night_factor <= search.rules.night_threshold { return out }
+    let is_at_work = false
+    if search.base(wing)? is .Some(base) && search.carrier_force(base)? is .Some(force) { is_at_work = force.mission != 0 }
+    let dark = map.reads.air.wing_night(wing, normalized, is_at_work, search.rules.ace, countries, search.sources)?
+    for at in 0..2u64 {
+        let applied: Option<i64> = if is_worked_out { .Some(clock.night_factor) } else { raw_told(input.patrol_night_applied_raw, "AirMissionInputs.patrol_night_applied_raw")? }
+        let raw = search.rules.night_term(applied, at)?
+        if raw == 0 { continue }
+        let found: Option<record.tables.domains.politics.ModifierDefinitionRow> = search.given.frame.find_by(keys[at].to_u64())?
+        let .Some(definition) = found else { fail record.Invalid { why: "Air patrol night modifier definition is absent" } }
+        if definition.category_mask == 0 { continue }
+        out[at] = out[at].wrapping_add(times(search.effective(keys[at], .Some(raw))?, dark))
+    }
+    out
+}
+
+/// The speed of a wing as part of the most that a wing can have.
+priv fn AirSearch.speed(search: AirSearch, wing: record.tables.domains.air.AirWingRow, slot: u32, input: record.tables.domains.air.AirMissionInputRow) -> i64 fails { record.Invalid } {
+    let factor: i64 = 100_000
+    if search.ace(wing)? is .Some(ace) {
+        if ace.combat_modifiers_known != .Value(true) { fail record.Invalid { why: "Air patrol living ace speed accumulator is unavailable" } }
+        let raw = search.effective(game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR, raw_told(ace.speed_modifier_raw, "speed_modifier_raw")?)?
+        let scale = map.reads.air.ace_scale(ace.wing, search.rules.ace, search.sources)?
+        let more = needed(map.reads.air.RangeSources.ace_effectiveness_factor(search.sources, ace.canonical_slot)?, "Air patrol ace effectiveness is unavailable")?
+        factor = factor.wrapping_add(times(more.wrapping_add(100_000), times(raw, scale)))
+        let kind = record.derive.told(try ace.type_speed_modifier())?
+        if search.effective(game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR, kind)? != 0 { factor = factor.wrapping_add(search.ace_bonus(slot)?) }
+    }
+    let own = needed(raw_told(input.patrol_speed_raw, "AirMissionInputs.patrol_speed_raw")?, "Air patrol default cached speed is unavailable")?
+    quotient(times(factor, own), search.rules.most_speed)
+}
+
+/// Where a wing is based.
+@derive(Copy)
+priv struct WingHome { kind: i32, state: Option<u32>, province: Option<u32>, host: u64 }
+priv fn AirSearch.base(search: AirSearch, wing: record.tables.domains.air.AirWingRow) -> Option<WingHome> fails { record.Invalid } {
+    if wing.air_base == 0 { return .None }
+    let listed: Option<record.tables.domains.air.AirBaseRow> = search.given.frame.find_by(wing.air_base)?
+    if listed is .Some(own) { return .Some(WingHome { kind: own.kind, state: own.state, province: own.province, host: own.host }) }
+    let told: Option<record.tables.domains.air.AirReferenceWitnessRow> = search.given.frame.find_by(wing.air_base)?
+    let .Some(own) = told else { return .None }
+    .Some(WingHome { kind: needed(own.base_kind, "Air patrol base subtype is unavailable")?, state: own.state, province: own.province, host: needed(own.host, "Air patrol base host is unavailable")? })
+}
+/// The task force of the ship that carries a base.
+priv fn AirSearch.carrier_force(search: AirSearch, base: WingHome) -> Option<record.tables.domains.naval.TaskForceRow> fails { record.Invalid } {
+    if base.host == 0 { return .None }
+    let ship: Option<record.tables.domains.naval.ShipRow> = search.given.frame.find_by(base.host)?
+    let .Some(own) = ship else { return .None }
+    let force: Option<record.tables.domains.naval.TaskForceRow> = search.given.frame.find_by(own.task_force)?
+    if force is .None { fail record.Invalid { why: "Air patrol carrier has no task force" } }
+    force
+}
+/// The region that a wing is at home in.
+priv fn AirSearch.home_area(search: AirSearch, wing: record.tables.domains.air.AirWingRow) -> u32 fails { record.Invalid } {
+    let .Some(base) = search.base(wing)? else { return NO_HOME }
+    let province: u32 = 0
+    if base.state is .Some(state) {
+        if base.province is .Some(own) { province = own } else {
+            let kind: map.base.SiteKind = if base.kind == 1 { .RocketSite } else if base.kind == 2 { .GunEmplacement } else { .AirBase }
+            let .Some(first) = search.still.sites.first_province(state, kind) else { fail record.Invalid { why: "Air patrol base has no content province list" } }
+            province = needed(first, map.base.SITE_UNDECIDED)?
+        }
+    } else {
+        let .Some(force) = search.carrier_force(base)? else { return NO_HOME }
+        let row: Option<record.tables.domains.world.ProvinceRow> = search.given.frame.find_by(force.province.to_u64())?
+        let .Some(own) = row else { fail record.Invalid { why: "Air patrol carrier province is absent" } }
+        // In a port it counts for the sea before it.
+        province = if search.still.province_kind(force.province) == .Some(.Land) { own.port_sea.to_u32() } else { force.province }
+    }
+    needed(search.still.region(province), "Air patrol base province has no strategic region")?
+}
+
+/// Why nobody can tell how dark it is: the province has no row, no place on the map, or no recorded clock.
+priv const AIR_CLOCK: [str; 3] = ["Air patrol sampled province clock is absent", "Air patrol sampled province centroid is absent", "Air patrol sampled province clock was not recorded"]
+/// How dark it is in a province, and whether that was worked out for the hour instead of held by the game. `whys` as `AIR_CLOCK`.
+fn province_clock(given: CardGiven, province: u32, rules: record.tables.base.day_night.Defines, whys: [str; 3]) -> (record.tables.base.day_night.Clock, bool) fails { record.Invalid } {
+    let row: Option<record.tables.domains.weather.WeatherProvinceRow> = given.frame.find_by(province.to_u64())?
+    let .Some(own) = row else { fail record.Invalid { why: whys[0].clone() } }
+    match record.derive.told(try own.clock().state(province))? {
+        .Held(clock) => (clock, false)
+        .NotRecorded => fail record.Invalid { why: whys[2].clone() }
+        .Updated => {
+            let land = sea_map(given.world) catch { refused => fail withheld_rows(refused) }
+            let .Some(centroid) = land.geometry.centroids.get_cloned(province) else { fail record.Invalid { why: whys[1].clone() } }
+            let now = record.derive.told(try record.tables.base.day_night.HourOperands.new(given.frame.hour, rules))?
+            let clock = record.tables.base.day_night.ProvinceClock.new(centroid, [land.geometry.width, land.geometry.height], rules)
+            (clock.update(now), true)
+        }
+    }
+}
