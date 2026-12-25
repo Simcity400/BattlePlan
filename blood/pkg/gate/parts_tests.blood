@@ -94,5 +94,9 @@ test "a picture that says the same has the same number, and any other has anothe
     let same = said_of(5, "Divisions", "24", 10.2f32)
     assert same == said_of(5, "Divisions", "24", 9.8f32)
     for other in [said_of(6, "Divisions", "24", 10.0f32), said_of(5, "Division", "s24", 10.0f32), said_of(5, "Divisions", "25", 10.0f32), said_of(5, "Divisions", "24", 11.0f32)] { assert other != same }
+    let (land, sea) = (Said.new(5, .None), Said.new(5, .None))
+    land.add_card("Algerian Desert")
+    sea.add_card("Reading...")
+    assert land.digest() != sea.digest() && land.digest() != Said.new(5, .None).digest()
     assert Said.new(5, .None).digest() != Said.new(5, .Some(settings.map.Place { x: 0.0f32, z: 0.0f32, height: 0.0f32 })).digest()
 }

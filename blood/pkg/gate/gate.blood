@@ -329,8 +329,9 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
 }
 /// Whether `pace` times the scene that is done now.
 priv fn Gate.is_timed(gate: Gate) -> bool { gate.is_paced && gate.rows.timed == .Some(gate.at) }
-/// Where a round may take as long as it likes, time that plays stands still until the picture is whole: else it would be that of a later hour, and not the one that the Rust app answers with.
-priv fn Gate.holds_time(gate: Gate, stands: Stands) -> bool needs { pace.Harness } { gate.is_timed() && stands.sample is .Some(sample) && sample.playing && pace.settled() }
+/// Where a round may take as long as it likes, a frame stays that frame and time that plays stands still until the picture is whole: else it would be that of a later hour or of a camera that glided
+/// on, and not the one that the Rust app answers with.
+priv fn Gate.holds_time(gate: Gate, stands: Stands) -> bool { gate.is_timed() && gate.rows.is_settled && (gate.rows.is_frame || (stands.sample is .Some(sample) && sample.playing)) }
 priv fn Gate.pass(mut gate: Gate) {
     gate.at += 1
     gate.part = .Common
@@ -442,7 +443,8 @@ pub struct Stands {
     /// The playhead of what is SHOWN, not of what was asked for: nothing until the page or the map is that of the open recording (`measure::playhead`).
     pub sample: Option<game.time.Sample> = .None
     pub extent: Option<game.time.Extent> = .None
-    /// The widgets that can be seen, or 1 for the map; how many of them don't show the hour yet, or as `app.agent.Standing` calls it are `.Pending`; and how many hours the farthest is off.
+    /// The widgets that can be seen, or 1 for the map; how many of them don't show the hour yet, or as `app.agent.Standing` calls it are `.Pending`; and how many hours the farthest is off. The map is
+    /// pending as well while its card says that it is still read, or its window is not whole.
     pub visible: u32 = 0
     pub pending: u32 = 0
     pub behind: u32 = 0
@@ -455,7 +457,7 @@ pub struct Stands {
     /// The widget whose card is shown under the pointer, if the card says more than the mark itself does, and whether a click there leads a step down.
     pub card_of: Option<settings.pages.PlacementId> = .None
     pub leads_down: bool = false
-    /// A window of the map is open and whole.
+    /// A window of the map is open and whole, the state's among them: a click on land opens that one.
     pub has_map_window: bool = false
     pub expanded: Option<settings.pages.PlacementId> = .None
     /// The widget that shows a step below its subject.
@@ -479,6 +481,7 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 ///
 ///     let said = gate.Said.new(hour, camera)
 ///     for node in app.agent.seen.nodes(parts) { said.add(node.role, node.name, node.value ?? "", node.rect) }
+///     for line in .. the lines of the map's card, where the map is the page .. { said.add_card(line) }
 ///     stands.said = .Some(said.digest())
 @derive(Copy)
 pub struct Said { priv digest: u64 }
@@ -496,5 +499,8 @@ pub fn Said.add(mut said: Said, role: str, name: str, value: str, rect: [f32; 4]
     said.fold(value)
     for side in rect { said.digest = pace.folded(said.digest, side.round().to_i64().to_u64()) }
 }
+/// A line of the card under the pointer on the map, as `app hover` gives it: without the marks of its colours, trimmed, no line of dashes alone. Behind all nodes, for `app ui` does not list it: without
+/// it all places on the map would say the same.
+pub fn Said.add_card(mut said: Said, line: str) { said.add("card", line, "", [0.0f32, 0.0f32, 0.0f32, 0.0f32]) }
 priv fn Said.fold(mut said: Said, text: str) { said.digest = pace.folded(said.digest, pace.hash(std.bytes.of_str(text))) }
 pub fn Said.digest(said: Said) -> u64 { said.digest }

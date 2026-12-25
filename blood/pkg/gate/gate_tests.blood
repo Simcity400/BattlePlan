@@ -83,10 +83,37 @@ test "a turn may begin with any input, and the round is the same" {
             conducted(mut whole, mut first)
             apart.begin_turn(turn_of(48, 7, 1))
             conducted(mut apart, mut second)
-            assert asked_hour(first) == asked_hour(second) && asked_hour(first) >= FIRST
-            hours.push(asked_hour(first))
+            assert first.position == second.position && first.told == 8 && second.told == 1
+            hours.push(first.position.to_i32())
         }
         assert hours[0] == hours[1]
+    }
+}
+
+test "a frame that may take as long as it likes is still that frame, and a click waits for its window" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        // A notch on the map, a scrolled page, a frame while time plays: what is shown comes some turns later.
+        for row in [38u32, 11, 9] {
+            let (gate, own) = (paced_gate(), MadeUp { lags: 60 })
+            gate.begin_turn(turn_of(row, 2, 1))
+            gate.rows.is_settled = true
+            conducted(mut gate, mut own)
+            assert own.told == 1 && own.left == 0 && own.last.seconds == 0.0
+            // One frame at 168 hours a second behind the hour from which this one plays.
+            if row == 9 { assert (own.position - (hour_at(own.stands().extent ?? game.time.Extent { first: 0, last: 0 }, 0.25) + played(2)).to_f64() - 2.8).abs() < 0.001 }
+        }
+        for is_settled in [false, true] {
+            let (gate, own) = (paced_gate(), MadeUp { window_late: 5 })
+            gate.begin_turn(turn_of(46, 0, 1))
+            gate.rows.is_settled = is_settled
+            conducted(mut gate, mut own)
+            assert own.told == 1 && own.stands().has_map_window == is_settled
+        }
+        // Beside it: until the window is there, however many turns that takes.
+        let (gate, own) = (paced_gate(), MadeUp { window_late: 5 })
+        gate.begin_turn(turn_of(46 + BESIDE, 0, 1))
+        conducted(mut gate, mut own)
+        assert own.told == 1 && own.stands().has_map_window
     }
 }
 

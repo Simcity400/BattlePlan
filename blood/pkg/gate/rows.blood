@@ -116,6 +116,10 @@ struct Rows {
     turn: pace.Turn
     left: u32
     done: u32
+    /// `pace.settled`: the rounds of this turn may take as long as they like and have to end with the exact picture.
+    is_settled: bool
+    /// The round is one frame that is waited for all the same, so nothing glides on meanwhile.
+    is_frame: bool
     row: Option<Row>
     /// The row's scenes, those of them that are timed, and the last that was done.
     course: Vec<Scene>
@@ -146,7 +150,7 @@ struct Rows {
 priv enum Asked { Nothing, Widgets, Room, MapRoom, Slider }
 fn Rows.new(subject: Subject) -> Rows {
     Rows {
-        subject: subject.clone(), turn: pace.Turn { operation: 0, input: 0, rounds: 0 }, left: 0, done: 0, row: .None, course: [], timed_ones: [], last: .None, timed: .None, input: 0, home: .Nowhere, has_recording: false, has_map: false
+        subject: subject.clone(), turn: pace.Turn { operation: 0, input: 0, rounds: 0 }, left: 0, done: 0, is_settled: false, is_frame: false, row: .None, course: [], timed_ones: [], last: .None, timed: .None, input: 0, home: .Nowhere, has_recording: false, has_map: false
         has_dialog: false, is_used: false, extent: .None, range: .None, camera: .None, map_room: .None, slider: .None, asked: .Nothing, is_seen: false, off: 0, refused: .None
     }
 }
@@ -194,6 +198,7 @@ fn Gate.begin_turn(mut gate: Gate, turn: pace.Turn) needs { pace.Harness } {
     gate.rows.turn = turn
     gate.rows.left = turn.rounds
     gate.rows.done = 0
+    gate.rows.is_settled = pace.settled()
 }
 /// All that a program can say to the harness, with the values that `pace.py prove` knows.
 priv fn say_everything(at: u32) needs { pace.Harness } {
@@ -320,10 +325,13 @@ priv fn Gate.lay_out(mut gate: Gate) needs { pace.Harness } {
     let at = gate.rows.timed_ones[gate.rows.input]
     gate.scenes = scenes_to(gate.rows.course, gate.rows.last, at)
     let end = gate.scenes.len() - 1
-    if pace.settled() && gate.scenes[end].until is .Turn {
+    gate.rows.is_frame = gate.rows.is_settled && gate.scenes[end].until is .Turn
+    if gate.rows.is_frame {
         let exact = gate.scenes[end].exact.clone()
         gate.scenes[end].until = move exact
     }
+    // The script's click is over when no task works. The window it opens may come some turns later.
+    if gate.rows.is_settled && gate.scenes[end].until is .Still { gate.scenes[end].until = .Quiet(1) }
     gate.rows.timed = .Some(end)
     gate.rows.last = .Some(at)
 }
