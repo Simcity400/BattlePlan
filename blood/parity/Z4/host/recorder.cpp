@@ -153,7 +153,10 @@ struct Helper {
         SetHandleInformation(answers, HANDLE_FLAG_INHERIT, 0);
         std::wstring line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId());
         PROCESS_INFORMATION child;
-        if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); process = child.hProcess; } else error = GetLastError();
+        for (int tries = 0; tries < 5 && !process; tries++) {
+            if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child)) { CloseHandle(child.hThread); process = child.hProcess; }
+            else { error = GetLastError(); Sleep(50); }
+        }
         CloseHandle(start.hStdInput);
         CloseHandle(start.hStdOutput);
     }
