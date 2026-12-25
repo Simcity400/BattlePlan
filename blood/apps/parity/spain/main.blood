@@ -80,12 +80,12 @@ priv fn mark(path: str, into: str) needs { Working, std.sys.Stdio } fails { Fail
 priv fn put_mark(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
     let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
     defer container.close()
-    let last: u32 = 0
-    for run in container.runs { last = std.num.max(last, run.run) }
+    let last: (u32, i32) = (0, 0)
+    for run in container.runs { if run.run >= last.0 { last = (run.run, run.through) } }
     let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }
     let writer = record.write.Writer.resume(move file, container, record.write.LIVE_RULES)?
     defer writer.close()
-    writer.put_named(record.session.OURS_NAME, record.session.ours_section(last))?
+    writer.put_named(record.session.OURS_NAME, record.session.ours_section(last.0, last.1))?
     writer.commit()?
 }
 
