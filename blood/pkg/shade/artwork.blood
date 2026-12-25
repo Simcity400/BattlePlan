@@ -107,8 +107,8 @@ pub fn Artwork.rest(artwork: Artwork, store: Store) needs { wgpu.Gpu } {
 ///     let drawn = artwork.draw(store, layers, globals, [sheet, german, mask, frame], asks)
 ///     if drawn[0] is .Err(fault) { .. fault.why .. }
 ///
-/// Reckoned and not measured: 1 to 3 ms for a wait, and what the pictures weigh; about 0.2 ms once for a shader that was compiled at an
-/// earlier start; for a new one as long as the compiler takes, once on a computer. Never in a frame.
+/// One picture takes 4 to 5 ms with the reading of its file and the wait for the card, 60 shields 31 ms, when their shaders were compiled at an
+/// earlier start; a new shader as long as the compiler takes, once on a computer. Never in a frame.
 pub fn Artwork.draw(artwork: Artwork, store: Store, layers: content.layers.Layers, globals: [str], pictures: [content.image.Texture], asks: [ArtAsk]) -> Vec<Result<ArtPixels, ShaderFault>> needs { content.Reading, Compiling, wgpu.Gpu, sys.maths.C } {
     let files = layers.context_digest()
     // The shader of every draw, and where those of each ask begin and the last ones end.
