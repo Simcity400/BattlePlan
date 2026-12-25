@@ -150,10 +150,9 @@ OWN = f'''
 	}}
 	spriteType = {{ name = "GFX_look_masked" texturefile = "gfx/interface/look.tga" masking_texture = "gfx/interface/look_mask.tga" noOfFrames = 2 legacy_lazy_load = no }}
 	spriteType = {{ name = "GFX_look_large" texturefile = "gfx/interface/look_large.tga" noOfFrames = 3 }}
+	frameAnimatedSpriteType = {{ name = "GFX_look_waiting" texturefile = "gfx/interface/look.tga" noOfFrames = 4 animation_rate_fps = 8 looping = yes play_on_show = no pause_on_loop = 0.0 effectFile = "gfx/FX/buttonstate_blendframes.lua" }}
 	frameAnimatedSpriteType = {{ name = "GFX_look_played" texturefile = "gfx/interface/look.tga" noOfFrames = 4 animation_rate_fps = 8 looping = yes play_on_show = yes pause_on_loop = 0.0 effectFile = "gfx/FX/buttonstate_blendframes.lua" }}
 '''
-LOOK_SPRITES = {"GFX_look_moving": 3, "GFX_look_turning": 1, "GFX_look_masked": 2, "GFX_look_large": 3, "GFX_look_played": 4}
-
 
 def look(game, mod):
     general = (game / GENERAL).read_text(encoding="latin-1")

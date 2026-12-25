@@ -3,7 +3,7 @@
 /// content-art, dashboard-base/src/world/country_flags.rs.
 namespace campaign.art
 
-/// What `shade.Artwork` gets for one picture. Its draws name `pictures` by their places here.
+/// What `shade.Artwork` gets for one picture. Its draws name pictures by their places in the `Batch`.
 struct Drawing {
     /// Which picture this is, in words, and what stands before that when it can't be drawn.
     what: str
@@ -13,8 +13,13 @@ struct Drawing {
     size: [u32; 2]
     layered: bool
     draws: Vec<shade.ArtDraw>
+}
+/// What is drawn of the same pictures, each of which lies here once: frames of one sprite, or flags in the shield. Each drawing has a number of
+/// its caller's.
+struct Batch {
     pictures: Vec<content.image.Texture>
-    /// Whether it was read from files over which visual mods lie. Its shader comes from the same files.
+    drawings: Vec<(u64, Drawing)>
+    /// Whether they were read from files over which visual mods lie. The shaders come from the same files.
     shows_mods: bool
 }
 
@@ -60,8 +65,10 @@ fn counted_effect(kind: content.gui.native.sprites.SpriteKind) -> Option<Vec<u8>
     }
 }
 
-/// A frame of a sprite. `declared_in`: where its declaration stands. `slots`: what `picture_slots` said of its shader, if it was asked.
-fn sprite_drawing(stack: content.layers.Layers, sprite: Sprite, kind: content.gui.native.sprites.SpriteKind, declared_in: Option<Origin>, decode: content.image.Decode, slots: Option<Result<u32, str>>) -> Drawing needs { campaign.content.Reading } fails { Unfound } {
+/// Frames of one sprite, which `wanted` names. `declared_in`: where its declaration stands. `slots`: what `picture_slots` said of its shader, if
+/// it was asked. Where it fails the words are those of the first of them.
+fn sprite_batch(stack: content.layers.Layers, wanted: [(u64, Sprite)], kind: content.gui.native.sprites.SpriteKind, declared_in: Option<Origin>, decode: content.image.Decode, slots: Option<Result<u32, str>>) -> Batch needs { campaign.content.Reading } fails { Unfound } {
+    let sprite: view Sprite = wanted[0].1
     let what = "sprite ${sprite.name}"
     let animation: Option<content.gui.native.sprites.FrameAnimation> = if kind is .FrameAnimated { animation, .. } { .Some(animation) } else { .None }
     if !(kind is .Plain(_) | .FrameAnimated { .. }) { fail Unfound { lack: .Refused, reason: "$what: ${kind.keyword()} needs native sprite rendering", construct: kind.keyword(), origin: declared_in.clone() } }
@@ -90,7 +97,13 @@ fn sprite_drawing(stack: content.layers.Layers, sprite: Sprite, kind: content.gu
         let count = match slots ?? picture_slots(stack, effect) { .Ok(own) => own, .Err(why) => fail unrendered("$what: $why") }
         if count >= 5 { add_animations(stack, plain, sheet, decode, mut draw, mut pictures) catch { missing => fail Unfound { reason: "$what: ${missing.reason}", ..missing.clone() } } }
     }
-    Drawing { what, before: sprite.before.clone(), file: found.file, size, layered: false, draws: [draw], pictures, shows_mods: stack.shows_visual_mods() }
+    let drawings: Vec<(u64, Drawing)> = []
+    for (number, frame) in wanted {
+        let own = draw.clone()
+        own.constants[0].values = sprite_constants(plain, animation, size, part, frame.frame)
+        drawings.push((number, Drawing { what: what.clone(), before: frame.before.clone(), file: found.file.clone(), size, layered: false, draws: [own] }))
+    }
+    Batch { pictures, drawings, shows_mods: stack.shows_visual_mods() }
 }
 
 /// The part of the sheet that a frame takes, from nothing to one, as the game works it out.
@@ -243,8 +256,8 @@ fn Known.created_sprite(known: Known, own: campaign.content.Content, is_shown: b
 
 /// A flag in the shield: the flag where the mask lets it through, in the middle of the frame, and the frame over it. The game takes the flag
 /// out of a sheet of many. Here it is a picture of its own, all of which is shown, which is why the shader is asked first
-/// (`Artwork.check_flag`).
-fn Shield.drawing(shield: Shield, flag: Image) -> Drawing {
+/// (`Artwork.check_flag`). `flag`: its name. `at`: its place among the pictures, of which the first are the mask and the frame.
+fn Shield.drawing(shield: Shield, flag: str, at: u64) -> Drawing {
     let (over, mask): ([f32; 2], [f32; 2]) = ([shield.overlay.width.to_f32(), shield.overlay.height.to_f32()], [shield.mask.width.to_f32(), shield.mask.height.to_f32()])
     // Each as where it begins and how large it is.
     let frame: [f32; 4] = [0.0f32, -1.0, over[0], over[1]]
@@ -259,17 +272,23 @@ fn Shield.drawing(shield: Shield, flag: Image) -> Drawing {
     for value in [0.0f32, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0] { first.push(value) }
     for value in [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] { second.push(value) }
     let flag_draw = shade.ArtDraw {
-        effect: shield.effect.clone(), defines: [], corners: corners_of(inner), pixel_constants: false, textures: [(0, .Some(0)), (1, .Some(1))]
+        effect: shield.effect.clone(), defines: [], corners: corners_of(inner), pixel_constants: false, textures: [(0, .Some(at)), (1, .Some(0))]
         constants: [shade.ArtConstants { slot: 0, values: first, known: [shade.ByteRange { start: 0, end: 96 }] }]
     }
     let frame_draw = shade.ArtDraw {
-        effect: std.bytes.of_str(content.gui.native.resources.SHIELD_OVERLAY_EFFECT), defines: [], corners: corners_of(frame), pixel_constants: true, textures: [(0, .Some(2)), (1, .Some(1))]
+        effect: std.bytes.of_str(content.gui.native.resources.SHIELD_OVERLAY_EFFECT), defines: [], corners: corners_of(frame), pixel_constants: true, textures: [(0, .Some(1)), (1, .Some(0))]
         constants: [shade.ArtConstants { slot: 0, values: second, known: [shade.ByteRange { start: 0, end: 104 }] }]
     }
-    Drawing {
-        what: "shield ${shield.name}", file: "${shield.name} ${flag.name}", size, layered: true, draws: [flag_draw, frame_draw], shows_mods: shield.shows_mods
-        pictures: [content.image.Texture.from_rgba(flag.pixels.clone()), shield.mask.clone(), shield.overlay.clone()]
+    Drawing { what: "shield ${shield.name}", file: "${shield.name} $flag", size, layered: true, draws: [flag_draw, frame_draw] }
+}
+fn Shield.batch(shield: Shield, move flags: Vec<(u64, Image)>) -> Batch {
+    let (pictures, drawings): (Vec<content.image.Texture>, Vec<(u64, Drawing)>) = ([shield.mask.clone(), shield.overlay.clone()], [])
+    for (number, flag) in move flags {
+        let Image { name, pixels, .. } = move flag
+        drawings.push((number, shield.drawing(name, pictures.len())))
+        pictures.push(content.image.Texture.from_rgba(pixels))
     }
+    Batch { pictures, drawings, shows_mods: shield.shows_mods }
 }
 /// From pixels, of which the first stands at `low`, to the card's square.
 priv fn shield_matrix(size: [u32; 2], low: [f32; 2]) -> Vec<f32> {
@@ -293,19 +312,21 @@ priv fn corners_of(place: [f32; 4]) -> [[f32; 5]; 4] {
 
 /// Draws all of them in one go, with the shaders of `stack`. Answers each with its number and what it is, and with the picture or why there
 /// is none. A sprite is no larger than `ICON_EDGE`.
-fn drawn(artwork: shade.Artwork, shaders: shade.Store, stack: content.layers.Layers, globals: [str], move drawings: Vec<(u64, Drawing)>) -> Vec<(u64, str, Result<Image, str>)> needs { Loading } {
+fn drawn(artwork: shade.Artwork, shaders: shade.Store, stack: content.layers.Layers, globals: [str], move batches: Vec<Batch>) -> Vec<(u64, str, Result<Image, str>)> needs { Loading } {
     let (pictures, asks, heads): (Vec<content.image.Texture>, Vec<shade.ArtAsk>, Vec<(u64, str, str, str)>) = ([], [], [])
-    for one in move drawings {
-        let (number, drawing) = move one
-        let Drawing { what, before, file, size, layered, draws, pictures: own, .. } = move drawing
+    for batch in move batches {
+        let Batch { pictures: own, drawings, .. } = move batch
         let from = pictures.len()
         for picture in move own { pictures.push(picture) }
-        for k in 0..draws.len() { for s in 0..draws[k].textures.len() {
-            let (slot, place) = draws[k].textures[s]
-            if place is .Some(at) { draws[k].textures[s] = (slot, .Some(at + from)) }
-        } }
-        asks.push(shade.ArtAsk { size, layered, draws })
-        heads.push((number, what, before, file))
+        for (number, drawing) in move drawings {
+            let Drawing { what, before, file, size, layered, draws } = move drawing
+            for k in 0..draws.len() { for s in 0..draws[k].textures.len() {
+                let (slot, place) = draws[k].textures[s]
+                if place is .Some(at) { draws[k].textures[s] = (slot, .Some(at + from)) }
+            } }
+            asks.push(shade.ArtAsk { size, layered, draws })
+            heads.push((number, what, before, file))
+        }
     }
     let out: Vec<(u64, str, Result<Image, str>)> = []
     let answers = artwork.draw(shaders, stack, globals, pictures, asks)
@@ -350,6 +371,6 @@ priv fn checked_shield(known: Known, stack: content.layers.Layers, own: campaign
     artwork.check_flag(shaders, stack, globals, shield.effect) catch { shade.ShaderFault { why } => fail content.Refused { why: "shield ${shield.name}: $why" } }
     if !shield.shows_mods { return shield }
     let white = Image { name: "", pixels: content.image.Rgba { width: 1, height: 1, pixels: std.Vec.filled(4, 255u8) } }
-    for (_, _, image) in drawn(artwork, shaders, stack, globals, [(0, shield.drawing(white))]) { if image is .Err(why) { fail content.Refused { why: why.clone() } } }
+    for (_, _, image) in drawn(artwork, shaders, stack, globals, [shield.batch([(0, white)])]) { if image is .Err(why) { fail content.Refused { why: why.clone() } } }
     shield
 }

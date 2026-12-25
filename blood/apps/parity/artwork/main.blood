@@ -38,15 +38,17 @@ priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
     defer own.close()
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let .Some(records) = own.records() else { fail broken("${asked.recording} does not say what it was recorded with") }
+    let .Some(told_of) = own.records() else { fail broken("${asked.recording} does not say what it was recorded with") }
+    let records = told_of.to_owned()
+    if std.sys.Env.var("ARTWORK_WITHHELD") is .Some(_) { records.identity.verification = .Unverified { reason: "made up for a comparison", launcher: record.identity.Roster { dlc: [], mods: [] }, memory: record.identity.Roster { dlc: [], mods: [] } } }
     let (from, worked) = (std.sys.Clock.now(), sys.process.process_ns())
     let stop = content.layers.Stop.new()
     let memory = content.layers.Memory.new()
     let files = campaign.content.Files.open(own.recording, records, asked.places, stop, mut memory, mut unpacker)
     if files.refusal() is .Some(why) { std.sys.Stdio.eprintln("withheld: $why") }
-    let told = try over(mut files, asked, args[0], from, worked, stop)
+    let answer = try over(mut files, asked, args[0], from, worked, stop)
     files.close()
-    told?
+    answer?
 }
 
 /// With the visual mods over the files.

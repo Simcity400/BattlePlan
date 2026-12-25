@@ -40,8 +40,7 @@ CASES = {
     "broken": ("fixture8", "vanilla", ["broken"]),
     "misuse": ("fixture8", "vanilla", ["misuse"]),
     "unread": ("fixture8", "vanilla", ["unread"]),
-    "withheld": ("main7", "vanilla", []),
-    "withheld-look": ("main7", "vanilla", ["look"]),
+    "withheld": ("fixture8", "vanilla", ["look"]),
 }
 PLAIN_EFFECT = "gfx/FX/buttonstate_onlydisable.lua"
 
@@ -72,7 +71,9 @@ class Case:
         out.unlink(missing_ok=True)
         places = [str(place).replace("\\", "/") for place in (self.recording, self.args.game, self.user, self.work)]
         program = [self.args.rust, kind, *places] if side == "rust" else [self.args.blood, kind, *places, self.args.dxc]
-        done = subprocess.run([*map(str, program), str(given), str(out), *(self.mods if mods is None else mods)], env={**quiet(self.args.work), **(env or {})}, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=1500)
+        # Both programs then take the recording for one whose content nobody verified. None of ours is.
+        withheld = {"ARTWORK_WITHHELD": "1"} if self.name == "withheld" else {}
+        done = subprocess.run([*map(str, program), str(given), str(out), *(self.mods if mods is None else mods)], env={**quiet(self.args.work), **withheld, **(env or {})}, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=1500)
         said = [line for line in done.stderr.splitlines() if line.strip()]
         for line in said[:12]:
             print(f"  {side}: {line[:300]}")
@@ -117,8 +118,8 @@ def asks(case, listed, plain=600, moving=260):
     sprites = [row for row in listed if row[0] == "sprite"]
     special = [row for row in sprites if is_special(row)]
     rare = [row for row in special if row[7] == "0"]
-    own = [row for row in special if row[1].startswith("GFX_look_")]
-    chosen = rare + own + some([row for row in special if row[7] != "0" and row not in own], moving) + some([row for row in sprites if not is_special(row)], plain)
+    own = [row for row in sprites if row[1].startswith("GFX_look_")]
+    chosen = [row for row in rare if row not in own] + own + some([row for row in special if row[7] != "0" and row not in own], moving) + some([row for row in sprites if not is_special(row) and row not in own], plain)
     for name in ("GFX_resources_strip", "GFX_closebutton"):
         chosen += [row for row in sprites if row[1] == name]
     out = [f"picture\t96\t96\tsprite/1/{frame}/{row[1]}" for row in chosen for frame in range(min(frames_of(row), 8))]
@@ -338,9 +339,9 @@ def cost(case):
 
 # Wrong values, all in one program: file, right, wrong, and the case and kind that have to find it, with what differs there.
 WRONG = [
-    ("campaign/art/drawings.blood", "(0.0f32 - (shown - 1).to_f32() * playing.seconds_per_frame)", "(0.0f32 - shown.to_f32() * playing.seconds_per_frame)", "look", "pictures", "pixels: .*GFX_look_played"),
+    ("campaign/art/drawings.blood", "(0.0f32 - (shown - 1).to_f32() * playing.seconds_per_frame)", "(0.0f32 - shown.to_f32() * playing.seconds_per_frame)", "look", "pictures", "pixels: .*GFX_look_waiting"),
     ("campaign/art/drawings.blood", 'draw.defines = ["MASKING"]', "draw.defines = []", "look", "pictures", "pixels: .*GFX_look_masked"),
-    ("campaign/art/drawings.blood", "data.rotation_offset[0], data.rotation_offset[1]", "data.rotation_offset[1], data.rotation_offset[0]", "look", "pictures", "pixels: .*GFX_look_moving"),
+    ("campaign/art/drawings.blood", "data.rotation_offset[0], data.rotation_offset[1]", "data.rotation_offset[1], data.rotation_offset[0]", "look", "pictures", "pixels: .*GFX_look_turning"),
     ("campaign/art/drawings.blood", "(over[1] - mask[1]) * 0.5f32 - 1.0f32", "(over[1] - mask[1]) * 0.5f32", "look", "pictures", "(pixels|size): shield"),
     ("campaign/art/pictures.blood", "known.with_sprites(own, stack.sees != .RecordedOnly, { sprites => .Ok(texture_in(sprites, name)) })", "known.with_sprites(own, false, { sprites => .Ok(texture_in(sprites, name)) })", "look", "find", "gfx/interface/look.tga"),
     ("campaign/art/pictures.blood", "    frame - 1\n}", "    frame\n}", "look", "pictures", "(pixels|answer): .*resource/"),
@@ -395,8 +396,7 @@ def main():
             # Without names there is no player's file for shaders to come from, and one look at the shaders is enough.
             if kind == "flags" and name not in ("plain", "mod") or kind in ("held", "cost") and name not in ("plain", "look", "withheld"):
                 continue
-            wrong, _ = KINDS[kind](Case(args, name))
-            failed += wrong > 0
+            failed += KINDS[kind](Case(args, name))[0] > 0
     sys.exit(1 if failed else 0)
 
 

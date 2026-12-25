@@ -414,19 +414,20 @@ priv fn ArtReady.record(own: ArtReady, mut encoder: wgpu.Encoder, to: wgpu.Buffe
 
 /// Where a round ends that begins with the ask at `from`.
 fn end_of_go(pictures: [content.image.Texture], asks: [ArtAsk], from: u64) -> u64 {
-    let (to, sum) = (from + 1, weight_of(pictures, asks[from]))
+    let (to, sum, seen): (u64, u64, Set<u64>) = (from, 0, Set.new())
     while to < asks.len() {
-        sum = sum.saturating_add(weight_of(pictures, asks[to]))
-        if sum > GO_BYTES { break }
+        let more = weight_of(pictures, asks[to], mut seen)
+        sum = sum.saturating_add(more)
+        if sum > GO_BYTES && to > from { break }
         to += 1
     }
     to
 }
 
-/// The bytes that an ask brings to the card and back, when none of its pictures is there.
-priv fn weight_of(pictures: [content.image.Texture], ask: ArtAsk) -> u64 {
+/// The bytes that an ask brings to the card and back, when none of its pictures is there but those in `seen`.
+priv fn weight_of(pictures: [content.image.Texture], ask: ArtAsk, mut seen: Set<u64>) -> u64 {
     let sum = ask.size[0].to_u64().saturating_mul(ask.size[1].to_u64()).saturating_mul(pixel_bytes(ask.layered))
-    for draw in ask.draws { for (_, place) in draw.textures { if place is .Some(at) && at < pictures.len() { sum = sum.saturating_add(texture_bytes(pictures[at])) } } }
+    for draw in ask.draws { for (_, place) in draw.textures { if place is .Some(at) && at < pictures.len() && seen.insert(at) { sum = sum.saturating_add(texture_bytes(pictures[at])) } } }
     sum
 }
 

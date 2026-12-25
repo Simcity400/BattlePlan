@@ -126,6 +126,8 @@ priv fn flag_file(width: u8, height: u8, colour: u8) -> str {
     for _ in 0..width.to_u64() * height.to_u64() * 3 { out.push_byte(colour) }
     out
 }
+/// The same as a picture that is known for one whatever name it is asked by: the reader looks at the end of the file.
+priv fn picture_file(width: u8, height: u8, colour: u8) -> str { "${flag_file(width, height, colour)}TRUEVISION-XFILE.\0" }
 priv const CELLS: [[u32; 2]; 3] = [[4, 2], [3, 2], [2, 1]]
 priv fn write_file(path: str, bytes: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let end = path.len()
@@ -171,7 +173,7 @@ test "a flag is the first of its names that can be read, and a small one stands 
 test "a picture in a file of its own is found by the names that the game tries, or it is told why not" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         let settings: Option<Result<content.image.Decode, str>> = .Some(.Ok(content.image.Decode { force_pow2_textures: false }))
-        let told: Vec<str> = with_files([("gfx/tank.tga", flag_file(4, 2, 5))], { layers => [
+        let told: Vec<str> = with_files([("gfx/tank.tga", picture_file(4, 2, 5))], { layers => [
             told_image(file_image(.None, layers, "gfx/tank.dds")), told_image(file_image(settings, layers, "gfx//tank.dds")), told_image(file_image(settings, layers, "gfx/ship.dds"))
             told_image(file_image(settings, layers, "gfx/ship")), told_image(file_image(.Some(.Err("settings.txt is unavailable: locked")), layers, "gfx/tank.dds"))
         ] })?

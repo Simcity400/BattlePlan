@@ -121,9 +121,18 @@ test "a round ends before it weighs too much, and one that is too heavy goes alo
     let heavy = light.clone()
     heavy.draws[0].textures = [(0, .Some(1))]
     let huge = ArtAsk { size: [std.u32.MAX, std.u32.MAX], ..light.clone() }
-    assert texture_bytes(pictures[0]) == 64 && texture_bytes(pictures[1]) == 8 << 20 && weight_of(pictures, light) == 128 && weight_of(pictures, huge) == std.u64.MAX
+    let seen: Set<u64> = Set.new()
+    let first = weight_of(pictures, light, mut seen)
+    let second = weight_of(pictures, light, mut seen)
+    // A picture that several name goes to the card once.
+    assert texture_bytes(pictures[0]) == 64 && texture_bytes(pictures[1]) == 8 << 20 && first == 128 && second == 64
+    assert weight_of(pictures, huge, mut seen) == std.u64.MAX
+    pictures.push(pictures[1].clone())
+    pictures.push(pictures[1].clone())
+    let other = light.clone()
+    other.draws[0].textures = [(0, .Some(2)), (1, .Some(3))]
     assert end_of_go(pictures, [light.clone(), light.clone(), light.clone()], 1) == 3
-    assert end_of_go(pictures, [light.clone(), heavy.clone(), heavy.clone(), light.clone()], 0) == 2
+    assert end_of_go(pictures, [light.clone(), heavy.clone(), heavy.clone(), other.clone(), light.clone()], 0) == 3
     assert end_of_go(pictures, [huge.clone(), light.clone()], 0) == 1 && end_of_go(pictures, [light, huge], 0) == 1
 }
 
