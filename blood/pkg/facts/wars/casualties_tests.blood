@@ -63,6 +63,21 @@ test "a war goes on over a load, and one that ended before it stays counted" {
     assert lives_at(after, ended, Front { hour: 135, war: false }) == [(.Some((10i64, 20i64)), false, false, 100)]
 }
 
+test "what unknown attackers took is a lower bound behind hours that no run read, not behind one that was read in part" {
+    let before = casualties_in([Front { hour: 100 }], 130)
+    let next = casualties_in([Front { hour: 131, germans: 30, italians: 40 }], 140)
+    let tables = facts.kit.Tables { hour: 125, held: front_tables(Front { hour: 125 }) }
+    // The tables of the last hours were not whole, so those of an earlier one are handed over.
+    let in_part = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 125 }, from: 131, whole: false, joined: false, seam: .Some(facts.kit.Seam { last: 130, first: 131, handed: 130 }) }
+    let known = CasualtyEntry.first(100, .Some(before)).handed_on(tables, in_part, before, .Some(next))
+    assert known.unknown.len() == 2 && known.unknown.all({ one => one is .Some(own) && !own.lower }) && !known.gapped
+    // A war that was over after them may have cost more all the same.
+    assert known.began_dark
+    let gone = facts.kit.Handover { from: 140, seam: .Some(facts.kit.Seam { last: 130, first: 140, handed: 130 }), ..in_part }
+    let missed = CasualtyEntry.first(100, .Some(before)).handed_on(tables, gone, before, .Some(next))
+    assert missed.unknown.all({ one => one is .Some(own) && own.lower }) && missed.gapped
+}
+
 test "who came into a slot after another is told by a number" {
     let found = casualties_in([Front { hour: 100 }, Front { hour: 110, italy: false }], 130)
     assert [(held.slot, held.country, held.first, held.last) for held in found.holders] == [(5u32, 1u32, 100, facts.kit.STILL), (6, 2, 100, 109)]
