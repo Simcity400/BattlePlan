@@ -1,0 +1,144 @@
+namespace exe.linux
+
+test "the later build has pieces of its code further on, and its data in the same places" {
+    for (first, later) in [(0xa3769fu32, 0xa3769fu32), (0xa376a0, 0xa376d0), (0x1171660, 0x11716a0), (0x119ff60, 0x119ffc0), (0x1d0c640, 0x1d0c6d0), (0x21b1004, 0x21b1098), (0x21b1005, 0x21b1095)
+        (0x21b15c0, 0x21b1690), (0x2f35dd0, 0x2f35eb0), (0x368effd, 0x368f0dd), (0x368effe, 0x368effe), (0x453cd04, 0x453cd04)] {
+        assert Layout.Hotfix.address(first) == later && Layout.Initial.address(first) == first
+    }
+    assert Layout.Hotfix.span(0x22184b0, 0x2237087) == (0x2218580, 0x2237157)
+    assert Layout.of(BUILD_1_20_2.identity()) == .Some(.Initial) && Layout.of(BUILD_1_20_2_1.identity()) == .Some(.Hotfix)
+    assert Layout.of(exe.build.BUILD_1_20_2.identity()).is_none()
+    let changed = BUILD_1_20_2_1.identity()
+    changed.sha256[0] = changed.sha256[0] ^ 1
+    assert Layout.of(changed).is_none() && (try Layout.of_file(exe.synthetic_elf.Synthetic.new().read()?, changed)).is_err()
+}
+
+test "the program is the one for Windows if both are there" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("game")?
+        assert program_in("game") == std.path.join("game", "hoi4.exe")
+        std.sys.Fs.write(std.path.join("game", "hoi4"), b"native")?
+        let own = if std.os.target() is .Windows { "hoi4.exe" } else { "hoi4" }
+        assert program_in("game") == std.path.join("game", own)
+        std.sys.Fs.write(std.path.join("game", "hoi4.exe"), b"windows")?
+        assert program_in("game") == std.path.join("game", "hoi4.exe")
+    }
+}
+
+priv fn auxv(headers: u64) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for word in [6u64, 4096, 3, headers, 0, 0] { bytes.push_u64_le(word) }
+    bytes.into_vec()
+}
+priv const MAPS: str = "1000-2000 r--p 00000000 08:01 17 /lib/other\n3000-4000 r--p 00000000 00:2a 17 /games/hoi4\n4000-6000 r-xp 00001000 00:2a 17 /games/hoi4\n6000-6800 r-xp 00003000 00:2a 17 /games/hoi4\n7000-8000 r--p 00000000 00:2a 17 /games/hoi4\n9000-a000 rw-p 00000000 00:00 0\nodd line"
+test "the program is the mapping that holds its headers, whatever disk it is said to lie on" {
+    let running = Running.read(MAPS, auxv(0x3040), 17)?
+    assert running.base == 0x3000 && running.code == [Stretch { address: 0x4000, end: 0x6000, offset: 0x1000 }, Stretch { address: 0x6000, end: 0x6800, offset: 0x3000 }]
+    assert (try Running.read(MAPS, auxv(0x8040), 17)).is_err() && (try Running.read(MAPS, auxv(0x3040), 42)).is_err()
+    assert (try Running.read(MAPS, [], 17)).is_err() && (try Running.read("", auxv(0x3040), 17)).is_err()
+}
+test "a span is the program's code if every byte of it comes from where it should" {
+    let running = Running.read(MAPS, auxv(0x3040), 17)?
+    assert running.holds(0x4000, 5) && running.holds(0x5ffe, 5) && running.holds(0x67fb, 5)
+    assert !running.holds(0x67fc, 5) && !running.holds(0x3ffe, 5) && !running.holds(0x2000, 5) && !running.holds(0x4000, 0) && !running.holds(0x4000, std.u64.MAX)
+    running.code[1].offset = 0x3800
+    assert !running.holds(0x5ffe, 5) && !running.holds(0x6000, 5) && running.holds(0x5ff0, 5)
+}
+test "the program is asked for through its folder in the system" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("game", b"x")?
+        std.sys.Fs.make_dir_all("proc")?
+        std.sys.Fs.write("proc/auxv", auxv(0x3040))?
+        let inode = std.sys.Fs.stat("game")?.inode
+        let own: str = MAPS.replace(" 17 ", " $inode ")
+        std.sys.Fs.write("proc/maps", std.bytes.of_str(own))?
+        let running = Running.of("proc", "game")?
+        assert running.base == 0x3000 && running.code.len() == 2
+        std.sys.Fs.write("proc/maps", std.bytes.of_str(MAPS))?
+        let other = try { Running.of("proc", "game")?.base } catch {
+            std.sys.IoError { .. } => 1u64
+            exe.Withheld { .. } => 2
+        }
+        let gone = try { Running.of("proc", "gone")?.base } catch {
+            std.sys.IoError { .. } => 1u64
+            exe.Withheld { .. } => 2
+        }
+        assert (other == 2 || inode == 17) && gone == 1
+    }
+}
+
+priv const FIRST: u32 = 0x1000
+priv const SECOND: u32 = 0x1100
+priv const THIRD: u32 = 0x1200
+/// `lea rax, [data]`, `mov ecx, number`, `call target`, `ret`: 18 bytes.
+priv fn piece(at: u32, data: u32, number: u8, target: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.rip([0x48, 0x8d, 0x05], data)
+    code.raw([0xb9, number, 0, 0, 0])
+    code.call(target)
+    code.ret()
+    code
+}
+priv fn three_pieces() -> exe.program.Program fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(piece(FIRST, 0x5010, 1, SECOND))
+    image.function(piece(SECOND, 0x5020, 1, THIRD))
+    image.function(piece(THIRD, 0x5010, 2, THIRD + 5))
+    let file = image.read()?
+    file.program
+}
+test "code is known by itself, wherever it and what it uses lie" {
+    let program = three_pieces()?
+    let first = code_hash(program, FIRST, FIRST + 18)?
+    assert first == code_hash(program, SECOND, SECOND + 18)? && first != code_hash(program, THIRD, THIRD + 18)?
+    // The call inside of itself counts, for it can't have moved.
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(piece(THIRD, 0x5010, 2, THIRD + 4))
+    assert code_hash(image.read()?.program, THIRD, THIRD + 18)? != code_hash(program, THIRD, THIRD + 18)?
+}
+test "in a build that nobody knows code is found once, or not at all" {
+    let program = three_pieces()?
+    let wanted: Set<(u32, u64)> = Set.new()
+    let twice = (18u32, code_hash(program, FIRST, FIRST + 18)?)
+    let once = (18u32, code_hash(program, THIRD, THIRD + 18)?)
+    for one in [twice, once, (18, 5), (7, 5)] { let _ = wanted.insert(one) }
+    let starts = starts_of(program, wanted)
+    assert starts.lookup(twice) == .Some(.Err(.Ambiguous)) && starts.lookup(once) == .Some(.Ok(THIRD)) && starts.lookup((18, 5)).is_none()
+    let finder = finder_for(program, .None, [0x1accbb0])
+    assert find_code(finder, program, 0x1accbb1) == .Err(.Unrecorded) && find_data(finder, program, 5) == .Err(.Unrecorded)
+}
+
+priv const HOOKED: exe.Rva = exe.Rva { at: 0x1163cd0 }
+priv fn line(place: u32, way: Way, jump: u32, is_end: bool) -> Line { Line { site: HOOKED.at.to_u32(), place, way, jump, is_end } }
+test "a hook goes in where its lines say, with the bytes that lie there" {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(piece(FIRST, 0x5010, 1, SECOND))
+    let file = image.read()?
+    let known = exe.sites.NativeSites { places: [], missing: [], proven: Set.new(), unproven: Set.new(), is_known: true }
+    let located = exe.sites.Located.of_native(file, known, BUILD_1_20_2.exe_sha256, 0x10000000)
+    let found = entries_at(file.program, located, HOOKED, [line(FIRST, .Here, FIRST, false), line(FIRST + 12, .After, FIRST + 7, false), line(FIRST + 17, .Padding, FIRST + 18, true)])?
+    assert found.len() == 3 && found[0].code.address == 0x10001000 && found[0].jump.address == 0x10001000 && !found[0].is_end
+    assert found[1].code.address == 0x1000100c && found[1].jump.address == 0x10001007 && found[1].jump.original(5)? == [0xb9, 1, 0, 0, 0] && found[1].way == .After
+    assert found[2].is_end && found[2].jump.function == 0x10001012 && found[2].jump.original(5)? == [0xcc, 0xcc, 0xcc, 0xcc, 0xcc]
+    // A jump that would lie behind its place or in another function, and a place outside the code.
+    for wrong in [line(FIRST + 7, .After, FIRST + 12, false), line(FIRST + 7, .After, FIRST + 0x20, false), line(0x2000, .Here, 0x2000, false)] {
+        assert (try entries_at(file.program, located, HOOKED, [line(FIRST, .Here, FIRST, false), wrong])).is_err()
+    }
+    assert (try entries_at(file.program, located, HOOKED, [])).is_err()
+    let unknown = exe.sites.Located.of_native(file, known, [1u8; 32], 0)
+    assert (try entries_at(file.program, unknown, HOOKED, [line(FIRST, .Here, FIRST, false)])).is_err()
+}
+
+test "every line of sites.tsv and linux.def stands in its order" {
+    for i in 1..SITES.len() { assert SITES[i - 1].0 < SITES[i].0 || (SITES[i - 1].0 == SITES[i].0 && SITES[i - 1].2 < SITES[i].2) }
+    for i in 1..KNOWN_CODE.len() { assert KNOWN_CODE[i - 1].0 < KNOWN_CODE[i].0 }
+}
+test "the code at every place is recorded for other builds" {
+    // If this fails, `parity_lx3 known` has to write known.blood again.
+    for (_, kind, native) in SITES {
+        let is_recorded = known_code(native).is_some()
+        if kind == .Data { for user in KNOWN_USERS { if user.0 == native { is_recorded = true } } }
+        assert is_recorded
+    }
+    for line in LINES { assert known_code(line.place).is_some() && known_code(line.jump).is_some() }
+}

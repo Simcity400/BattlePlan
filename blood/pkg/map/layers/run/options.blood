@@ -1,0 +1,155 @@
+/// What somebody chose to see, and how high the camera stands.
+namespace map.layers.run
+
+/// Whose view of the war the map shows.
+@derive(Eq)
+pub enum Country {
+    /// The one that the recording's own player had.
+    Recorded
+    Tag(str)
+    Slot { slot: u32, tag: str }
+}
+
+/// The parts that lie over the ground (crates/viewer-layer-core/src/scene_content.rs).
+@derive(Eq)
+pub struct Overlay {
+    pub pins: bool
+    pub bases: bool
+    pub raids: bool
+    pub raids_hovered: bool
+    pub labels: bool
+    pub land: bool
+    pub railway_guns: bool
+    pub naval: bool
+    pub ports: bool
+    /// Only the counters of these countries, or of all.
+    pub owners: Option<Vec<u32>>
+    pub land_combats: bool
+    pub naval_markers: bool
+}
+
+pub fn Overlay.shown(graphics: content.settings.map_display.MapGraphics, move owners: Option<Vec<u32>>) -> Overlay {
+    Overlay {
+        pins: graphics.counter(graphics.theatre_pins), bases: graphics.counter(graphics.base_icons), raids: graphics.counter(graphics.raid_icons), raids_hovered: true
+        labels: graphics.city_names, land: graphics.counter(graphics.land_counters), railway_guns: graphics.counter(graphics.railway_gun_counters)
+        naval: graphics.counter(graphics.naval_counters), ports: graphics.counter(graphics.port_counters), owners
+        land_combats: graphics.counter(graphics.land_combat_markers), naval_markers: graphics.counter(graphics.naval_markers)
+    }
+}
+
+@derive(Eq)
+pub struct MapOptions {
+    pub mode: map.modes.MapMode
+    pub country: Country
+    /// Whether the viewing country's fog of war hides what it did not see.
+    pub fog: bool
+    pub graphics: content.settings.map_display.MapGraphics
+    pub sound: bool
+    pub audio: content.settings.map_display.MapAudio
+    pub overlay: Overlay
+    pub player_counters: bool
+    /// The slot of the country that was clicked in the diplomacy mode.
+    pub selected: Option<u32>
+    /// Whether somebody looks at the list of what the map does not show. Then everything is read that has a line in it.
+    pub report: bool = false
+}
+
+/// What a layer can ask of the options, one question for each part.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Choice { Mode, Country, Fog, Graphics, Sound, Audio, Overlay, PlayerCounters, Selected }
+
+/// Several of them.
+@derive(Copy, Eq)
+struct Choices { bits: u32 }
+
+fn Choice.bit(choice: Choice) -> u32 { 1u32 << std.arena.Ordinal.index(choice).to_u32() }
+
+fn Choices.meet(choices: Choices, others: Choices) -> bool { (choices.bits & others.bits) != 0 }
+
+/// The parts in which two options are not the same. Whether somebody looks at the report is none of them: it says which layers are
+/// shown and what is read, and no layer can ask for it.
+fn MapOptions.others(options: MapOptions, before: MapOptions) -> Choices {
+    let bits: u32 = 0
+    for (choice, same) in [
+        (Choice.Mode, options.mode == before.mode), (Choice.Country, options.country == before.country), (Choice.Fog, options.fog == before.fog)
+        (Choice.Graphics, options.graphics == before.graphics), (Choice.Sound, options.sound == before.sound), (Choice.Audio, options.audio == before.audio)
+        (Choice.Overlay, options.overlay == before.overlay), (Choice.PlayerCounters, options.player_counters == before.player_counters), (Choice.Selected, options.selected == before.selected)
+    ] { if !same { bits = bits | choice.bit() } }
+    Choices { bits }
+}
+
+/// The height of the camera's eye, and of the place it glides to.
+@derive(Copy, Eq)
+pub struct Heights {
+    pub height: f32
+    pub target: Option<f32>
+}
+
+pub fn Heights.below(camera: Heights, limit: f32) -> bool { camera.height < limit || (camera.target is .Some(target) && target < limit) }
+
+pub fn Heights.reaches(camera: Heights, limit: f32) -> bool { camera.height >= limit || (camera.target is .Some(target) && target >= limit) }
+
+/// The ground that a camera shows, in map units, with room for what stands just outside of it.
+@derive(Copy, Eq)
+pub struct Ground {
+    pub west: f32
+    pub east: f32
+    pub south: f32
+    pub north: f32
+}
+
+/// Whether a province has some of its box in the ground, also where the camera looks over the seam between the map's east and west end.
+/// False for a province without pixels. It is wider than the camera, which `Admission` tells.
+pub fn Ground.shows(ground: Ground, basis: map.world.Basis, province: u32) -> bool { if basis.box_of(province) is .Some(bounds) { ground.meets(bounds, basis.size().x()) } else { false } }
+
+/// Whether the ground has something of a box on it: its west, south, east and north end. The map goes round and round and is `width` wide.
+fn Ground.meets(ground: Ground, bounds: [f32; 4], width: f32) -> bool {
+    if !(bounds[1] <= ground.north && ground.south <= bounds[3]) { return false }
+    if bounds[0] <= ground.east && ground.west <= bounds[2] { return true }
+    if !(width > 0.0f32) || (ground.west >= 0.0f32 && ground.east <= width) { return false }
+    // The first copy of the box that does not end west of the ground.
+    let copy = ((ground.west - bounds[2]) / width).ceil() * width
+    bounds[0] + copy <= ground.east && ground.west <= bounds[2] + copy
+}
+
+/// The heights from which on something is not drawn any more, from the game's settings (NDefines.NGraphics), which mods change.
+@derive(Eq)
+pub struct Limits {
+    /// UNITS_ICONS_DISTANCE_CUTOFF
+    pub counters: f32
+    /// UNITS_DISTANCE_CUTOFF
+    pub units: f32
+    /// SHIPS_DISTANCE_CUTOFF
+    pub ships: f32
+    /// UNIT_ARROW_DISTANCE_CUTOFF
+    pub unit_arrows: f32
+    /// LAND_COMBAT_DISTANCE_CUTOFF
+    pub land_combats: f32
+    /// NAVAL_COMBAT_DISTANCE_CUTOFF
+    pub naval_combats: f32
+    /// NAVAL_MISSION_ICONS_DISTANCE_CUTOFF
+    pub naval_missions: f32
+    /// The highest of AIRBASE_ICON_, NAVALBASE_ICON_, RADAR_ICON_ and FACILITY_DISTANCE_CUTOFF
+    pub bases: f32
+    /// DRAW_MAP_OBJECTS_CUTOFF
+    pub map_objects: f32
+    /// The height below which towns spread (`MapDefines.sprawl_cutoff`)
+    pub sprawl: f32
+    /// RAILWAY_CAMERA_CUTOFF
+    pub railways: f32
+    /// WEATHER_DISTANCE_CUTOFF, or WEATHER_ZOOM_IN_CUTOFF where a mod puts that higher
+    pub weather: f32
+    /// DRAW_FOW_CUTOFF
+    pub fog: f32
+    /// PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF
+    pub map_text: f32
+    /// The highest of the limits for capitals and towns with victory points
+    pub labels: f32
+    /// DRAW_COUNTRY_NAMES_CUTOFF: names are drawn from here up.
+    pub names: f32
+    /// The top of the highest volume in which the colours are graded by the snow around the eye.
+    pub snow_grade: f32
+}
+
+/// The height of the water, which the game takes from the eye's before it compares.
+const WATER_HEIGHT: f32 = 9.5f32

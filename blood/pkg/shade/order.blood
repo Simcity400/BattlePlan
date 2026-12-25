@@ -1,0 +1,224 @@
+/// The order of a stage's instructions. A card's driver decides by it which product of a sum it joins with the addition, and that
+/// decides the last bit of a pixel: the compiler's own order gave another one in 3 of 13,849,985 pixels of a full frame. The Rust
+/// app hands its shaders over as text, in which a value that is used once is written where it is used. So the instructions come
+/// in the order in which that text would be read.
+namespace shade
+
+priv struct Order {
+    /// How often the text names each value.
+    uses: Vec<u32>
+    done: Vec<bool>
+    out: Vec<u32>
+    next: u32
+    /// What each block hands on to the values behind it that depend on where the program came from, and under which other number.
+    handed: Map<u32, Vec<u32>>
+    /// Values that are worked out where their block ends.
+    last: Set<u32>
+    renamed: Map<(u32, u32), u32>
+    /// Values still to be written, and the numbers that written ones have where they are read. Each instruction uses their ends.
+    ids: Vec<u32>
+    given: Vec<(u32, u32)>
+}
+
+/// The values an instruction reads, as often and in the order as the text has them. Of a choice what stands where the condition
+/// fails comes first. One number for a whole vector is written once. A vector put together from two others names one of them for
+/// every component. They go behind what `out` holds.
+fn Spirv.read_in_order(spirv: Spirv, i: u64, mut out: Vec<u32>) {
+    let words = spirv.at(i)
+    match words[0] & 0xffff {
+        SELECT => {
+            for at in [5u64, 4, 3] { out.push(words[at]) }
+            return
+        }
+        CONSTRUCT => if words.len() > 3 && spirv.made_by(words[1]) == TYPE_VECTOR && words.len() - 3 == spirv.parts(words[1]) && std.slice.all(words[3..], { id => id == words[3] }) {
+            out.push(words[3])
+            return
+        }
+        SHUFFLE => {
+            let first = spirv.parts(spirv.type_of(words[3])).to_u32()
+            if std.slice.all(words[5..], { pick => pick < first || pick == NOWHERE }) {
+                out.push(words[3])
+                return
+            }
+            for pick in words[5..] { out.push(if pick < first || pick == NOWHERE { words[3] } else { words[4] }) }
+            return
+        }
+        INSERT => if spirv.made_by(words[1]) == TYPE_VECTOR {
+            for k in 0..spirv.parts(words[1]) {
+                out.push(words[4])
+                if k.to_u32() == words[5] { out.push(words[3]) }
+            }
+            return
+        }
+        _ => ()
+    }
+    let opcode = words[0] & 0xffff
+    for at in 1..words.len() { if is_read(opcode, at) { out.push(words[at]) } }
+}
+
+/// How often the instructions from `first` on name each value.
+fn Spirv.count_uses(spirv: Spirv, first: u64) -> Vec<u32> {
+    let uses: Vec<u32> = Vec.filled(spirv.makers.len(), 0u32)
+    let read: Vec<u32> = []
+    for i in first..spirv.count() {
+        read.clear()
+        spirv.read_in_order(i, mut read)
+        for id in read { uses[id.to_u64()] += 1 }
+    }
+    uses
+}
+
+priv fn ends_block(opcode: u32) -> bool { opcode >= 249 && opcode <= 255 }
+
+/// What stays at its own place: reading memory and pictures, slopes, and places in memory.
+priv fn stays(opcode: u32) -> bool {
+    match opcode {
+        LOAD | VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE | PHI | CALL => true
+        _ => opcode >= SAMPLE && opcode <= 107 || opcode >= 207 && opcode <= 215
+    }
+}
+
+fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
+    let first = spirv.code
+    if first == spirv.count() { fail ShaderFault { why: "The compiled shader holds no function" } }
+    let order = Order { uses: spirv.count_uses(first), ids: [], given: [], done: Vec.filled(spirv.makers.len(), false), out: Vec.with_capacity(spirv.words.len() + 256), next: spirv.words[3], handed: Map.new(), last: Set.new(), renamed: Map.new() }
+    for own in spirv.last { let _ = order.last.insert(own.1) }
+    for i in first..spirv.count() {
+        if spirv.opcode(i) != PHI { continue }
+        let words = spirv.at(i)
+        for k in 0..(words.len() - 3) / 2 {
+            let (id, from) = (words[3 + 2 * k], words[4 + 2 * k])
+            let held = order.handed.remove(from) ?? []
+            held.push(id)
+            order.handed.insert(from, held)
+        }
+    }
+    let head = spirv.words.view_of()[..spirv.starts[first]]
+    for word in head { order.out.push(word) }
+    let label: u32 = 0
+    for i in first..spirv.count() {
+        let words = spirv.at(i)
+        let opcode = words[0] & 0xffff
+        if opcode == LABEL { label = words[1] }
+        if opcode == 246 || opcode == 247 {
+            // Between this one and the end of the block nothing may stand, so the condition is worked out before.
+            order.hand_on(spirv, first, label)
+            let base = order.write_reads(spirv, first, i + 1)
+            order.append(words)
+            order.put(spirv, i + 1, .None, base)
+        } else if ends_block(opcode) {
+            if spirv.opcode(i - 1) == 246 || spirv.opcode(i - 1) == 247 { continue }
+            order.hand_on(spirv, first, label)
+            let base = order.write_reads(spirv, first, i)
+            order.put(spirv, i, .None, base)
+        } else if result_at(opcode) != 2 || opcode == FUNCTION || opcode == PARAMETER {
+            let base = order.write_reads(spirv, first, i)
+            order.put(spirv, i, .None, base)
+        } else if !order.is_inline(spirv, i) && !order.last.contains(words[2]) {
+            order.done[words[2].to_u64()] = true
+            order.write_as(spirv, first, i, words[2])
+        }
+        // Anything else is written where it is read; what nobody reads is not written at all.
+    }
+    order.out[3] = order.next
+    order.rename_handed()
+    Spirv.of(order.out.clone())?
+}
+
+priv fn Order.append(mut order: Order, words: [u32]) { for word in words { order.out.push(word) } }
+
+/// Whether a value is written with a number of its own at a place of its own, whoever reads it.
+fn Spirv.stands(spirv: Spirv, id: u32) -> bool { std.slice.any(spirv.placed, { range => id >= range.0 && id < range.1 }) }
+
+/// Whether the text has no name for a value: it is read once, or a mere part of another one, which is written out every time.
+priv fn Order.is_inline(order: Order, spirv: Spirv, i: u64) -> bool {
+    let (opcode, id) = (spirv.opcode(i), spirv.at(i)[2])
+    if order.last.contains(id) { return false }
+    if opcode == EXTRACT { return true }
+    if stays(opcode) { return false }
+    let uses = order.uses[id.to_u64()]
+    uses == 0 || uses == 1 && !spirv.stands(id)
+}
+
+priv fn Order.hand_on(mut order: Order, spirv: Spirv, first: u64, label: u32) {
+    let held = order.handed.lookup(label) ?? []
+    for id in held {
+        let own = order.write(spirv, first, id)
+        if own != id { order.renamed.insert((label, id), own) }
+    }
+    for own in spirv.last { if own.0 == label { if spirv.maker(own.1) is .Some(i) {
+        order.done[own.1.to_u64()] = true
+        order.write_as(spirv, first, i, own.1)
+    } } }
+}
+
+/// Gives the values that depend on where the program came from what was written for them under another number.
+priv fn Order.rename_handed(mut order: Order) {
+    let at = HEADER
+    while at < order.out.len() {
+        let (opcode, length) = (order.out[at] & 0xffff, (order.out[at] >> 16).to_u64())
+        if opcode == 245 { for k in 0..(length - 3) / 2 {
+            let place = at + 3 + 2 * k
+            if order.renamed.lookup((order.out[place + 1], order.out[place])) is .Some(own) { order.out[place] = own }
+        } }
+        at += length
+    }
+}
+
+/// Writes what makes a value, if the text has it where it is read, and answers the number it has there: a new one each time, as
+/// what is written in one block doesn't hold in every other.
+priv fn Order.write(mut order: Order, spirv: Spirv, first: u64, id: u32) -> u32 {
+    let .Some(i) = spirv.maker(id) else { return id }
+    if i < first || result_at(spirv.opcode(i)) != 2 || spirv.opcode(i) == FUNCTION || spirv.opcode(i) == PARAMETER || !order.is_inline(spirv, i) { return id }
+    let own = id
+    if order.done[id.to_u64()] {
+        own = order.next
+        order.next += 1
+    }
+    order.done[id.to_u64()] = true
+    order.write_as(spirv, first, i, own)
+    own
+}
+
+priv fn Order.write_as(mut order: Order, spirv: Spirv, first: u64, i: u64, own: u32) {
+    let base = order.write_reads(spirv, first, i)
+    order.put(spirv, i, .Some(own), base)
+}
+
+/// Writes what an instruction reads. From the answer on `given` holds the numbers that its values have here.
+priv fn Order.write_reads(mut order: Order, spirv: Spirv, first: u64, i: u64) -> u64 {
+    let (base, from) = (order.given.len(), order.ids.len())
+    if spirv.opcode(i) == PHI { return base }
+    spirv.read_in_order(i, mut order.ids)
+    for at in from..order.ids.len() {
+        let id = order.ids[at]
+        if order.number_here(base, id) is .Some(_) { continue }
+        let own = order.write(spirv, first, id)
+        order.given.push((id, own))
+    }
+    order.ids.truncate(from)
+    base
+}
+
+priv fn Order.number_here(order: Order, base: u64, id: u32) -> Option<u32> {
+    for at in base..order.given.len() { if order.given[at].0 == id { return .Some(order.given[at].1) } }
+    .None
+}
+
+/// The instruction itself behind what it reads, with the numbers its values have here, and under another number if it is to have one.
+priv fn Order.put(mut order: Order, spirv: Spirv, i: u64, own: Option<u32>, base: u64) {
+    let (words, start) = (spirv.at(i), order.out.len())
+    order.append(words)
+    let opcode = words[0] & 0xffff
+    if opcode != PHI {
+        // A shuffle that takes nothing from its second vector need not have one.
+        if opcode == SHUFFLE && order.number_here(base, words[4]) is .None { order.out[start + 4] = words[3] }
+        for at in 1..words.len() {
+            if !is_read(opcode, at) { continue }
+            let id = order.out[start + at]
+            if order.number_here(base, id) is .Some(number) { order.out[start + at] = number }
+        }
+    }
+    if own is .Some(number) { order.out[start + 2] = number }
+    order.given.truncate(base)
+}

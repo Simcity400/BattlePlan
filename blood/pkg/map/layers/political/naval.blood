@@ -1,0 +1,9 @@
+/// The naval layer. Unit M13 writes it.
+namespace map.layers.political
+
+/// What it makes of an hour.
+pub struct Naval {}
+
+pub fn Naval.nothing() -> Naval { Naval {} }
+
+pub fn Naval.build(mut out: Naval, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

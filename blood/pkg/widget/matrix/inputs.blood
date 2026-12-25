@@ -1,0 +1,237 @@
+/// A matrix that is pointed at, clicked, walked and put in another order with the mouse, and its hover cards.
+namespace widget.matrix
+
+/// The rows of a layout as a list. A cell belongs to its row, the heads of the columns to the first and the legend to the last.
+@derive(Copy)
+pub struct Rows { pub given: view Given, pub laid: view Layout }
+/// What a key of the body stands for.
+pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> { target_at(rows.given.now, rows.laid, key) }
+priv fn target_at(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<Target> {
+    if l.cell is .Some(open) { return if open.laid.piece(key) is .Some(piece) { .Some(.Part(piece)) } else { .None } }
+    // An entry of the legend is known also while there is no room for it.
+    if named_place(5, widget.core.MORE_ID) == key { return .Some(.Legend(widget.core.MORE_ID.clone())) }
+    for category in own.spec.categories { if named_place(5, category.key) == key { return .Some(.Legend(category.key.clone())) } }
+    target_in(l.work, l.grid, l.visible, key)
+}
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.rows.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.work.rows[rows.laid.grid.rows[at]].place }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.given.now, rows.laid, key) }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { (at.to_f32() * rows.laid.geo.cell.1, rows.laid.geo.cell.1) }
+    fn name(rows: Rows, at: u64) -> str { known_name(rows.given.now.rows[rows.laid.grid.rows[at]].name) }
+    fn track(rows: Rows) -> widget.core.Track { track_of(rows.laid) }
+}
+priv fn track_of(l: Layout) -> widget.core.Track { widget.core.Track.even(l.geo.cell.1, l.geo.extent.1, l.geo.grid.height()) }
+priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Part { value: text, .. } => "${text.text()}", .Absent { .. } => "" } }
+priv fn row_of_key(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<u64> {
+    let .Some(target) = target_at(own, l, key) else { return .None }
+    match target {
+        .Row(row) | .Cell(row, _) => index_in(l.rows, row)
+        .Margin(row) => if l.geo.margin is .Some(_) { index_in(l.rows, row) } else { .None }
+        .Column(_) => .Some(0)
+        .Legend(_) => if l.rows.is_empty() { .None } else { .Some(l.rows.len() - 1) }
+        .Part(_) => .None
+    }
+}
+/// What a hover card speaks of; nothing while a row is held.
+pub fn Rows.pointed(rows: Rows, state: State, list: widget.core.ListState) -> Option<draw.marks.Key> {
+    if rows.laid.cell is .Some(open) { return open.laid.pointed(list) }
+    if is_held(state) { return .None }
+    let .Some(key) = list.pointed(rows) else { return .None }
+    if rows.laid.keys.hits.any({ hit => named_place(5, hit.id) == key }) { .None } else { .Some(key) }
+}
+
+/// The option that keeps the order of the rows.
+pub const ORDER_OPTION: str = "countryOrder"
+
+/// Leaves an opened cell, unless it is the widget's own subject.
+pub fn leave_matrix(mut w: widget.core.Widget, mut state: State) {
+    if state.is_root { return }
+    leave_cell(mut state)
+    widget.family.forget_list(mut w)
+}
+/// Obeys an input. What it asks of the page is answered.
+pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
+    let own = given.now
+    if l.cell is .Some(open) {
+        fix_path(mut state)
+        let asked = widget.breakdown.obey_breakdown(mut w, mut state.parts, open.given, open.laid, input)
+        if state.parts.path.is_empty() && !state.is_root { leave_matrix(mut w, mut state) }
+        return asked
+    }
+    if input is .Key { nav: .Left, .. } { step_column(mut w, own, l, false); return [] }
+    if input is .Key { nav: .Right, .. } { step_column(mut w, own, l, true); return [] }
+    let asked: Vec<widget.family.Intent> = []
+    let is_dropped = false
+    match input {
+        .Wheel { by, .. } => w.scroll_across(w.across + by.x, l.geo.extent.0 - l.geo.grid.width())
+        .Move { at, .. } => if std.mem.replace(mut state.drag, .None) is .Some(drag) {
+            drag.at = at
+            if (if drag.is_column { at.x - drag.from.x } else { at.y - drag.from.y }).abs() > l.rules.click_slop { drag.is_moved = true }
+            state.drag = .Some(drag)
+        }
+        .Leave => state.drag = .None
+        .Press { at, over, button } => state.drag = grabbed(own, l, at, over, button)
+        .Release { .. } => {
+            // Where not all rows are shown none can be taken, and so none can be put down.
+            is_dropped = is_held(state) && l.squared is .None
+            if is_dropped {
+                // Where the row that was held is gone, the order is the one that is shown.
+                let order = dragged_order(own, l.grid, state, l.geo, (w.across, w.list.scroll.at())) ?? l.grid.rows.clone()
+                let keys = [own.rows[i].key.clone() for i in order]
+                asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
+                state.order = .Some(keys)
+            }
+            state.drag = .None
+        }
+        _ => {}
+    }
+    // Without rows there is nothing to walk to; the list of the core does not know lists without rows. And where a cell was opened
+    // since the last build, the list is that of its parts already: what still means the matrix does not walk or scroll it.
+    let event: Option<widget.core.ListEvent> = .None
+    let is_walk = input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }
+    if !(l.rows.is_empty() && is_walk || (is_walk || input is .Wheel { .. } | .Key { nav: .Char(_), .. }) && is_opening(given, state, l)) { event = w.obey(input, Rows { given, laid: l }, l.rules) }
+    if w.list.focus is .Some(key) { if target_at(own, l, key) is .Some(target) { if target is .Column(_) | .Legend(_) { w.list.focus = .None } } }
+    let .Some(meant) = event else { return asked }
+    let .Activate(key) = meant else { asked.push(.Menu); return asked }
+    let .Some(target) = target_at(own, l, key) else { return asked }
+    if target is .Cell(row, column) { if !is_dropped && can_open(own, row, column) {
+        leave_cell(mut state)
+        state.opened = .Some((row.clone(), column.clone()))
+        state.drag = .None
+        widget.family.start_list(mut w)
+    } }
+    if target is .Legend(id) { if id == widget.core.MORE_ID { state.is_legend_open = !state.is_legend_open } else { asked.push(widget.family.toggle_entry(own.spec.hidden, id)) } }
+    asked
+}
+/// Whether a cell was opened that the last build does not show yet.
+priv fn is_opening(given: Given, state: State, l: Layout) -> bool { if state.opened is .Some(cell) { can_open(given.now, cell.0, cell.1) && l.picture != given.picture(state) } else { false } }
+/// The keyboard goes on to the next column, or back to the row itself.
+priv fn step_column(mut w: widget.core.Widget, own: Matrix, l: Layout, is_right: bool) {
+    let .Some(focus) = w.list.focus else { return }
+    let .Some(target) = target_at(own, l, focus) else { return }
+    let (row, column): (Option<str>, Option<u64>) = (.None, .None)
+    match target { .Row(key) | .Margin(key) => row = .Some(key.clone()), .Cell(key, across) => { row = .Some(key.clone()); column = index_in(l.columns, across) }, _ => {} }
+    let .Some(at) = row else { return }
+    let next: Option<u64> = .None
+    if column is .Some(c) { if is_right { next = .Some(std.num.min(c + 1, l.columns.len() - 1)) } else if c > 0 { next = .Some(c - 1) } } else if is_right && !l.columns.is_empty() { next = .Some(0) }
+    let place = if next is .Some(c) { Target.Cell(at, l.columns[c].clone()).key() } else { named_place(0, at) }
+    if !w.list.keyboard || place != focus { w.kept.is_due = true }
+    w.list.keyboard = true
+    w.list.focus = .Some(place)
+    let .Some(c) = next else { return }
+    let x = c.to_f32() * l.geo.cell.0
+    let across = w.across
+    if x < across { across = x } else if x + l.geo.cell.0 > across + l.geo.grid.width() { across = x + l.geo.cell.0 - l.geo.grid.width() }
+    w.scroll_across(across, l.geo.extent.0 - l.geo.grid.width())
+}
+/// Heads can be dragged to another place, if there is more than one row and none is left out.
+priv fn grabbed(own: Matrix, l: Layout, at: draw.marks.Point, over: Option<widget.core.Over>, button: widget.core.Button) -> Option<Drag> {
+    let .Some(hit) = over else { return .None }
+    if !(button is .Primary) || l.rows.len() < 2 || l.squared is .Some(_) { return .None }
+    let .Some(target) = target_at(own, l, hit.key) else { return .None }
+    if target is .Row(key) { if row_box(l, key) is .Some(rect) { return .Some(Drag { key: key.clone(), is_column: false, from: at, at, grab: at.y - rect.y0, is_moved: false }) } }
+    if target is .Column(key) { if index_in(l.rows, key) is .Some(_) { if column_box(l, key) is .Some(rect) { return .Some(Drag { key: key.clone(), is_column: true, from: at, at, grab: at.x - rect.x0, is_moved: false }) } } }
+    .None
+}
+
+/// How many rows would fit in a box, for the choice of how many are shown.
+pub fn Layout.rows_in(l: Layout, room: draw.marks.Rect) -> Option<u32> {
+    let g = l.geo
+    if l.is_empty || g.cell.0 <= 0.0 || g.cell.1 <= 0.0 { return .None }
+    let margin: f32 = if g.margin is .Some(own) { own.width() } else { 0.0 }
+    let rows = (room.height() - (g.grid.y0 - g.body.y0)) / g.least_row
+    let columns = (room.width() - (g.grid.x0 - g.body.x0) - margin) / g.cell.0
+    .Some(rows.min(columns).floor().max(0.0).to_u32())
+}
+/// What is drawn, for scripts.
+pub fn Layout.drawn_facts(l: Layout, own: Matrix) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } {
+    if l.cell is .Some(open) { return open.laid.drawn_facts() }
+    let out: Vec<widget.family.Drawn> = []
+    for p in l.visible {
+        let subject = own.rows[p.at].key
+        out.push(widget.family.Drawn { subject: subject.clone(), fact: "name", shown: p.name_shown })
+        if p.art is .Some(art) { if widget.core.unshown(art.1) is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
+        if l.geo.margin is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "margin", shown: p.margin_shown }) }
+        for cell in p.cells { out.push(widget.family.Drawn { subject: "$subject/${own.columns[cell.at].key}", fact: "cell", shown: cell.shown }) }
+    }
+    if l.keys.has_ramp { for fact in l.legend.drawn() { out.push(fact.clone()) } }
+    out
+}
+
+/// The key of the stop of the keyboard with this number in `BodyLaid.stops`.
+pub fn Layout.stop_key(l: Layout, n: u64) -> Option<draw.marks.Key> { if l.cell is .None && n < l.keys.hits.len() { .Some(named_place(5, l.keys.hits[n].id)) } else { .None } }
+/// The hover card of a place, if it says more than the body does or a click does something. `at`: where the place is now.
+/// `is_under`: the pointer is on it, and not only the keyboard.
+pub fn matrix_card(given: Given, state: State, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if l.cell is .Some(open) { return widget.breakdown.breakdown_card(open.given, state.parts, open.laid, key, at, is_under) }
+    let .Some(target) = target_at(given.now, l, key) else { return .None }
+    let .Some(tip) = card_of(given.now, l, target) else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    if is_under { if target is .Cell(row, column) { if can_open(given.now, row, column) && opened_entry(given.now, (row, column)) is .Some(_) { tip.click = .Some(.Drill) } } }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn pending_row() -> widget.core.TipRow { widget.core.TipRow { label: "Name", tip: .Pending } }
+priv fn card_of(own: Matrix, l: Layout, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if target is .Legend(id) { return l.keys.tip(id) }
+    let tip = widget.core.Tooltip { title: "", hour: .Some(own.hour), rows: [], anchor: l.geo.body }
+    if target is .Column(key) {
+        let .Some(c) = own.column_at(key) else { return .None }
+        let .Some(rect) = column_box(l, key) else { return .None }
+        tip.title = column_name(own, c).drawn
+        tip.art = own.columns[c].art.clone()
+        tip.anchor = rect
+        if own.columns[c].name is .Absent { gap: .Pending, .. } { tip.rows.push(pending_row()) }
+        return .Some(tip.shown_at(own.hour))
+    }
+    let (row, column): (Option<str>, Option<str>) = (.None, .None)
+    match target { .Row(key) | .Margin(key) => row = .Some(key.clone()), .Cell(key, across) => { row = .Some(key.clone()); column = .Some(across.clone()) }, _ => {} }
+    let .Some(name) = row else { return .None }
+    let .Some(i) = own.row_at(name) else { return .None }
+    let seen = widget.core.Seen.new()
+    if own.rows[i].name is .Absent { gap: .Pending, .. } { tip.rows.push(pending_row()) }
+    tip.title = row_name(own, i).drawn
+    tip.art = own.rows[i].art.clone()
+    if column is .Some(across) {
+        let .Some(c) = own.column_at(across) else { return .None }
+        if l.grid.mirrors[i] == .Some(c) { return .None }
+        let .Some(rect) = cell_box(l, name, across) else { return .None }
+        let to = column_name(own, c).drawn
+        for own_row in cell_rows(own, l, i, c, tip.title, to) { tip.rows.push(own_row.clone()) }
+        let pair = widget.core.Pair { from: tip.title.clone(), to }
+        tip.title = pair.text()
+        tip.pair = .Some(pair)
+        tip.pair_art = own.columns[c].art.clone()
+        tip.anchor = rect
+        for p in l.visible { if p.at == i { for cell in p.cells { if cell.at == c { if cell.said is .Some(said) { seen.shows(widget.core.Of.field(FACT_CELL), said) } } } } }
+    } else {
+        for own_row in row_tips(own, l.grid, i) { tip.rows.push(own_row.clone()) }
+        let place = if target is .Margin(_) { margin_box(l, name) } else { row_box(l, name) }
+        let .Some(rect) = place else { return .None }
+        tip.anchor = rect
+    }
+    .Some(tip.shown_at(own.hour).beyond(seen))
+}
+/// The rows of the card of a cell. A row that speaks of the way back has both pictures.
+priv fn cell_rows(own: Matrix, l: Layout, i: u64, c: u64, from: str, to: str) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let label = if own.spec.figure is .Some(words) { words.replace("{row}", from).replace("{column}", to) } else if own.spec.scale.unit is .Some(unit) { unit.clone() } else { "Value" }
+    let said = read_cell(own, l.grid, i, c)
+    let rows: Vec<widget.core.TipRow> = []
+    if said.is_empty { rows.push(widget.core.TipRow { label, tip: .Text(NONE.clone()) }) } else if said.category is .Some(k) {
+        let category = own.spec.categories[k]
+        rows = fact_tips(own, i, c)
+        let at: Option<u64> = .None
+        for n in 0..rows.len() { if at is .None && rows[n].tip == widget.core.TipValue.Text(category.label.clone()) { at = .Some(n) } }
+        if at is .None { rows.push(cell_tip(own, i, c, "Value")); at = .Some(rows.len() - 1) }
+        if at is .Some(n) { rows[n].art = category.art.clone(); rows[n].swatch = l.legend.swatch(category.key) }
+    } else {
+        rows.push(cell_tip(own, i, c, label))
+        for row in fact_tips(own, i, c) { rows.push(row.clone()) }
+    }
+    if own.columns[c].art is .Some(first) { if own.rows[i].art is .Some(second) {
+        let back = widget.core.Pair { from: to.clone(), to: from.clone() }
+        for row in mut rows { if row.label == back.text() { row.art = .Some(first.clone()); row.pair_art = .Some(second.clone()); row.pair = .Some(back.clone()) } }
+    } }
+    rows
+}

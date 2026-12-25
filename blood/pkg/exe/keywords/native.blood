@@ -1,0 +1,71 @@
+/// The words of the native Linux game. Its compiler laid the registrations side by side, each in the same form, so they are read off their
+/// bytes; the places are those of 1.20.2.0.
+namespace exe.keywords
+
+/// Every registration of a word is one row: `lea rdx, [word]` at 7, `mov esi, number` at 17, and the call at 22.
+priv const TOKENS: (u32, u32) = (0x67e1bb, 0x6c5150)
+priv const TOKEN_ROW: u32 = 27
+priv const TOKEN_REGISTRATION: u32 = 0x3613d60
+priv const MODIFIERS: (u32, u32) = (0x22184b0, 0x2237087)
+priv const MODIFIER_REGISTRATION: u32 = 0x224d4a0
+/// Within so many bytes in front of its registration a modifier's token and place are loaded.
+priv const ARGUMENTS: u64 = 42
+
+priv fn differs() -> exe.Invalid { exe.Invalid { why: "the native game registers its words or modifiers in another way" } }
+
+/// The words and modifiers of the native game. Unlike in the game for Windows they must be the known ones, for only their digest shows that
+/// the right rows were read.
+pub fn KeywordTables.decode_native(program: exe.program.Program, layout: exe.linux.Layout) -> KeywordTables fails { exe.Invalid } {
+    let (from, to) = layout.span(TOKENS.0, TOKENS.1)
+    let names = native_keywords(program, from, to, layout.address(TOKEN_REGISTRATION))?
+    let (first, last) = layout.span(MODIFIERS.0, MODIFIERS.1)
+    let modifiers = resolve_modifiers(names, native_modifiers(program, first, last, layout.address(MODIFIER_REGISTRATION))?)?
+    let tables = checked(move names, move modifiers, .Some(KEYWORDS_DIGEST_1_20_2))
+    if tables.checks.registry_keywords is .Some(why) { fail exe.Invalid { why: why.clone() } }
+    if tables.checks.fixed_modifiers is .Some(why) { fail exe.Invalid { why: why.clone() } }
+    tables
+}
+
+priv fn native_keywords(program: exe.program.Program, from: u32, to: u32, registration: u32) -> Vec<(u32, str)> fails { exe.Invalid } {
+    if (to - from) % TOKEN_ROW != 0 { fail differs() }
+    let rows: Vec<(u32, str)> = Vec.with_capacity(((to - from) / TOKEN_ROW).to_u64())
+    let at = from
+    while at < to {
+        let row = program.bytes_at(at, TOKEN_ROW.to_u64())?
+        if row[7..10] != b"\x48\x8d\x15"[..] || row[17] != 0xbe || row[22] != CALL || exe.elf.relative(program, at + 23)? != registration { fail differs() }
+        rows.push((std.bytes.load_u32_le(row, 18), program.text(exe.elf.relative(program, at + 10)?)?))
+        at += TOKEN_ROW
+    }
+    validate_keywords(move rows)?
+}
+
+/// The token of each modifier, by its place. A later registration of the same place replaces an earlier one.
+priv fn native_modifiers(program: exe.program.Program, from: u32, to: u32, registration: u32) -> std.BTreeMap<u32, u32> fails { exe.Invalid } {
+    let assignments: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let len = (to - from).to_u64()
+    let start = from - ARGUMENTS.to_u32()
+    // With the arguments in front of the first call, and the distance of the last.
+    let code = program.bytes_at(start, ARGUMENTS + len + 4)?
+    let next = ARGUMENTS
+    loop {
+        let at = std.bytes.find_byte(code, next, ARGUMENTS + len, CALL)
+        if at == ARGUMENTS + len { break }
+        next = at + 1
+        // Not every such byte is a call.
+        if call_target(code, at, start.to_i64() + at.to_i64()) != .Some(registration) { continue }
+        let (place, token) = native_arguments(code[at - ARGUMENTS..at])?
+        assignments.insert(place, token)
+    }
+    assignments
+}
+/// The one pair of `mov edi, token` and `mov esi, place` or `xor esi, esi`.
+priv fn native_arguments(code: [u8]) -> (u32, u32) fails { exe.Invalid } {
+    let found: Option<(u32, u32)> = .None
+    for at in 0..code.len() - 9 {
+        let is_zero = code[at + 5] == 0x31 && code[at + 6] == 0xf6
+        if code[at] != 0xbf || (code[at + 5] != 0xbe && !is_zero) { continue }
+        if found.is_some() { fail differs() }
+        found = .Some((if is_zero { 0 } else { std.bytes.load_u32_le(code, at + 6) }, std.bytes.load_u32_le(code, at + 1)))
+    }
+    found ?? fail differs()
+}

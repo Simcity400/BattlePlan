@@ -1,0 +1,13 @@
+/// The cards that a pointer brings up. Unit M18 writes it.
+namespace map.cards
+
+/// What it holds of the game's files, and on the card.
+pub struct Cards {}
+
+pub fn Cards.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Cards.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// Gives back what it holds on the card.
+pub fn Cards.release(part: Cards) needs { wgpu.Gpu } { sys.missing() }

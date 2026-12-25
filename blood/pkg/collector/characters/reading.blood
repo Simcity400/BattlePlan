@@ -1,0 +1,350 @@
+/// What stands behind the closed gate: the readers of `pkg/engine`, run over those of whom something is wanted, one table after the other. Rows are made of it once the gate is open (rows.blood).
+///
+/// The work comes in errands, so that the crew can help. Each is read by itself, on any thread, and nothing it reads depends on another.
+namespace collector.characters
+
+/// What is wanted of one character.
+@derive(Copy)
+struct Task { slot: u32, bits: u32, face: Face }
+/// Where he stands in the roster is known to whoever makes his row.
+priv fn Task.entry(task: Task) -> engine.equipment.CharacterManagerEntry { engine.equipment.CharacterManagerEntry { pointer: task.face.pointer, id: task.face.id, country: task.face.country, roster: 0, ordinal: 0 } }
+priv fn Task.occupant(task: Task) -> engine.projects.CharacterInputsOccupant {
+    engine.projects.CharacterInputsOccupant { pointer: task.face.pointer, character: task.face.id, leaders: task.face.rulers, advisors: task.face.advisers, scientist: task.face.scientist, operative: task.face.operative }
+}
+
+enum Errand {
+    /// Who these are: `IDENTITY` and `ROLES` of each.
+    Faces(Vec<u64>)
+    /// What is wanted of these, in the game whose state lies there.
+    People(u64, Vec<Task>)
+}
+enum Done {
+    /// The bytes, and how many characters from the first one on they are whole for.
+    Faces(Vec<u8>, u64)
+    People(Box<Batch>)
+}
+/// How many characters an errand has: enough that nobody waits for the last one, and few enough that all of an errand stays in the processor's cache.
+const IN_AN_ERRAND: u64 = 1024
+
+fn run(move errand: Errand) -> Done needs { engine.memory.Game, engine.equipment.PreImages } {
+    match move errand {
+        .Faces(pointers) => {
+            let bytes = Vec.zeroed_u8(pointers.len() * FACE)
+            let whole = engine.memory.Memory.rows(pointers, FACE_PARTS, FACE, mut bytes)
+            .Faces(move bytes, whole)
+        }
+        .People(game, tasks) => .People(Box.new(read_people(game, tasks)))
+    }
+}
+/// The door of the crew: one errand in the living game.
+@c_fn("collector_people_part")
+fn people_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.memory.Keeping, engine.equipment.PreImages.Logged } {
+        let done = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Errand, Done>(job, { move errand => run(move errand) }) } }
+        done ?? 0
+    }
+}
+
+// The first 16 bytes of a character, his country, and all his roles from the map of heads of state on.
+priv const ROLES_AT: u64 = engine.equipment.Character.LEADER_MAP_HEAD.offset
+priv const FACE_PARTS: [engine.memory.Part; 3] = [
+    engine.memory.Part { from: 0, length: 16 }, engine.memory.Part { from: engine.equipment.Character.COUNTRY.offset, length: 4 }, engine.memory.Part { from: ROLES_AT, length: 56 }
+]
+const FACE: u64 = 76
+/// The face whose bytes begin at `at`. `table` is where the method table of a character lies. `.None` for another object.
+fn face_at(bytes: [u8], at: u64, pointer: u64, table: u64) -> Option<Face> {
+    if std.bytes.load_u64_le(bytes, at) != table || std.bytes.load_u32_le(bytes, at + engine.equipment.Character.TYPE.offset) != game.values.native.character.REFERENCE_TYPE { return .None }
+    let roles = at + 20
+    let face = Face {
+        pointer
+        id: std.bytes.load_u32_le(bytes, at + engine.equipment.Character.ID.offset)
+        country: std.bytes.load_u32_le(bytes, at + 16)
+        rulers: [0; 16]
+        advisers: [0; 16]
+        unit: std.bytes.load_u64_le(bytes, roles + engine.equipment.Character.UNIT_LEADER.offset - ROLES_AT)
+        scientist: std.bytes.load_u64_le(bytes, roles + engine.equipment.Character.SCIENTIST.offset - ROLES_AT)
+        operative: std.bytes.load_u64_le(bytes, roles + engine.equipment.Character.OPERATIVE.offset - ROLES_AT)
+    }
+    sys.bytes.copy(mut face.rulers, bytes[roles..roles + 16])
+    let advisers = roles + engine.equipment.Character.ADVISOR_MAP_HEAD.offset - ROLES_AT
+    sys.bytes.copy(mut face.advisers, bytes[advisers..advisers + 16])
+    .Some(face)
+}
+
+/// What was read of one table: whose rows, in order, and where in their list the rows of each end. One that can't be read refuses the table, and then nobody of this errand was read for it.
+struct Part { slots: Vec<u32>, ends: Vec<u64>, first: u64, refusal: Option<str> }
+priv fn Part.new() -> Part { Part { slots: [], ends: [], first: 0, refusal: .None } }
+priv fn Part.add(mut part: Part, slot: u32, end: u64) {
+    part.slots.push(slot)
+    part.ends.push(end)
+}
+priv fn Part.refuse(mut part: Part, why: str) {
+    part.slots.clear()
+    part.ends.clear()
+    part.refusal = .Some(why.clone())
+}
+/// Which rows belong to the `i`-th of them: from the first to before the second.
+fn Part.rows(part: Part, i: u64) -> (u64, u64) { (if i == 0 { part.first } else { part.ends[i - 1] }, part.ends[i]) }
+
+/// A commander. His texts lie in the batch.
+struct Command {
+    row: engine.army.UnitLeaderRow
+    name: engine.memory.Span
+    token: engine.memory.Span
+    codename: Option<engine.army.NameGroupMemberInputs>
+    formation: Option<u64>
+    cost: Option<i64>
+    visible: Option<u8>
+    /// The file and the line of the condition under which the game shows him.
+    origin: Option<(u64, u64, u32)>
+    /// Whether he was read for noon, and then what he learns: `learning.0..learning.1` is his progress, and up to `learning.2` what speeds it up.
+    is_noon: bool
+    learning: (u64, u64, u64)
+    learning_refusal: Option<str>
+    /// Whether all of it was read. Otherwise he is read again in the next hour, as in Rust.
+    is_lasting: bool
+}
+@derive(Copy, Eq)
+struct Learning { token: i32, definition: i32, amount: i64 }
+
+struct Batch {
+    withheld: collector.memory.Withheld
+    /// All names and other texts, one behind the other.
+    texts: Vec<u8>
+    person: Part
+    persons: Vec<engine.equipment.CharacterRow>
+    rules: Part
+    rulers: Vec<engine.politics.CountryLeaderRow>
+    advises: Part
+    advisers: Vec<engine.equipment.AdvisorRow>
+    commands: Part
+    commanders: Vec<Command>
+    learning: Vec<Learning>
+    learned: Part
+    learners: Vec<engine.army.TraitRow>
+    /// Traits as head of state and adviser, and those as scientist, are rows of one list.
+    traits: Part
+    science: Part
+    operates: Part
+    /// Where each of these operatives lies, 0 for nowhere.
+    agents: Vec<u64>
+    inputs: engine.projects.CharacterInputsTables
+    pictures: Part
+    portraits: Vec<engine.politics.CharacterPortraitEntryRow>
+    /// Whose portraits were taken from the copy that a hook has made: the game has others by now.
+    outdated: Vec<u32>
+}
+priv fn Batch.new() -> Batch {
+    Batch {
+        withheld: collector.memory.Withheld.nothing(), texts: [], person: Part.new(), persons: [], rules: Part.new(), rulers: [], advises: Part.new(), advisers: [], commands: Part.new(), commanders: [], learning: []
+        learned: Part.new(), learners: [], traits: Part.new(), science: Part.new(), operates: Part.new(), agents: [], inputs: engine.projects.CharacterInputsTables.new(), pictures: Part.new(), portraits: [], outdated: []
+    }
+}
+
+fn read_people(game: u64, tasks: [Task]) -> Batch needs { engine.memory.Game, engine.equipment.PreImages } {
+    let batch = Batch.new()
+    let withheld = collector.memory.Withheld.nothing()
+    let wanted: u32 = 0
+    for task in tasks { wanted |= task.bits }
+    if wanted & PERSON != 0 { withheld.reading(.Characters, { => batch.read_persons(tasks) }) }
+    if wanted & RULES != 0 { withheld.reading(.CountryLeaderRoles, { => batch.read_rulers(tasks) }) }
+    if wanted & ADVISES != 0 { withheld.reading(.AdvisorRoles, { => batch.read_advisers(tasks) }) }
+    if wanted & COMMANDS != 0 { withheld.reading(.UnitLeaders, { => batch.read_commanders(tasks) }) }
+    if wanted & LEARNED != 0 { withheld.reading(.UnitLeaderTraits, { => batch.read_learners(tasks) }) }
+    if wanted & (TRAITS | SCIENCE | OPERATES) != 0 {
+        let census = engine.projects.CensusWalk.new()
+        withheld.reading(.CharacterRoleTraits, { => batch.read_traits(tasks, mut census) })
+        withheld.reading(.CharacterOperatives, { => batch.read_operatives(tasks, mut census) })
+        batch.end_census(move census)
+    }
+    if wanted & PICTURES != 0 { withheld.reading(.CharacterPortraits, { => batch.read_portraits(game, tasks) }) }
+    batch.withheld = move withheld
+    batch
+}
+
+priv fn Batch.read_persons(mut batch: Batch, tasks: [Task]) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & PERSON == 0 { continue }
+        let from = batch.texts.len()
+        let walk = engine.equipment.Character.walk_entry(task.entry(), { _template, mut _texts => .None }, mut batch.persons, mut batch.texts)
+        if walk.outcome is .Unavailable(why) { return batch.person.refuse(why) }
+        // The reader counts from the first byte of this character.
+        let last = batch.persons.len() - 1
+        batch.persons[last].name_start += from
+        batch.persons[last].token_start += from
+        batch.persons[last].template_file_start += from
+        batch.person.add(task.slot, last + 1)
+    }
+}
+
+/// A map without roles isn't looked at: the count stands in the character himself.
+priv fn Batch.read_rulers(mut batch: Batch, tasks: [Task]) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & RULES == 0 { continue }
+        if roles_in(task.face.rulers) != 0 { if (try engine.politics.CountryLeader.walk_entry(task.entry(), mut batch.rulers)) is .Err(refused) { return batch.rules.refuse(refused.why) } }
+        batch.rules.add(task.slot, batch.rulers.len())
+    }
+}
+priv fn Batch.read_advisers(mut batch: Batch, tasks: [Task]) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & ADVISES == 0 { continue }
+        if roles_in(task.face.advisers) != 0 {
+            let walk = engine.equipment.Advisor.walk_prefix_entry(task.entry(), mut batch.advisers, mut batch.texts)
+            if walk.outcome is .Unavailable(why) { return batch.advises.refuse(why) }
+        }
+        batch.advises.add(task.slot, batch.advisers.len())
+    }
+    let read = engine.equipment.CharacterNameWalk { outcome: .Rows(batch.advisers.len()), bytes_len: 0, required_bytes: 0 }
+    let _ = engine.equipment.Advisor.append_tooltips(mut batch.advisers[0..], mut batch.texts, read)
+}
+
+priv fn Batch.read_commanders(mut batch: Batch, tasks: [Task]) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & COMMANDS == 0 { continue }
+        if task.face.unit != 0 {
+            match (try read_commander(task, mut batch.texts, mut batch.learning)) {
+                .Ok(command) => batch.commanders.push(command)
+                .Err(refused) => return batch.commands.refuse(refused.why)
+            }
+        }
+        batch.commands.add(task.slot, batch.commanders.len())
+    }
+}
+/// Rust: `read_unit_selected`. Only his state and his name are needed for a row; whatever else can't be read is missing in it.
+priv fn read_commander(task: Task, mut texts: Vec<u8>, mut learning: Vec<Learning>) -> Command needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unit = task.face.unit
+    let row = engine.army.UnitLeader.read(unit, task.face.id)?
+    let start = texts.len()
+    let text = engine.army.UnitLeader.read_text(unit, mut texts)?
+    let name = engine.memory.Span { start, length: text.name_len }
+    let token = engine.memory.Span { start: start + text.name_len, length: text.token_len }
+    let codename: Option<engine.army.NameGroupMemberInputs> = .None
+    if engine.army.UnitLeader.has_codename(row.kind) {
+        let before = texts.len()
+        codename = (try engine.army.UnitLeader.read_codename(unit, mut texts)).ok()
+        if codename is .None { texts.truncate(before) }
+    }
+    let is_noon = task.bits & NOON != 0
+    let learns = is_noon && (row.kind == engine.army.UnitLeader.KIND_ARMY || row.kind == engine.army.UnitLeader.KIND_NAVY)
+    let (first, between) = (learning.len(), learning.len())
+    let learning_refusal: Option<str> = .None
+    if learns {
+        let progress = try engine.army.UnitLeader.visit_trait_progress(unit, { token_id, definition, amount => learning.push(Learning { token: token_id, definition, amount }) })
+        if progress is .Err(refused) { learning_refusal = .Some(refused.why.clone()) }
+        between = learning.len()
+        let factors = try engine.army.UnitLeader.visit_trait_factors(unit, { token_id, definition, amount => learning.push(Learning { token: token_id, definition, amount }) })
+        if factors is .Err(refused) && learning_refusal.is_none() { learning_refusal = .Some(refused.why.clone()) }
+    }
+    if learning_refusal.is_some() {
+        learning.truncate(first)
+        between = first
+    }
+    let formation = (try engine.army.UnitLeader.read_formation_reference(unit, row.kind, row.category)).ok() ?? .None
+    let cost = try engine.army.UnitLeader.read_deployment_command_power(unit, row.kind, row.category)
+    let used = texts.len()
+    let shown = try engine.projects.UnitLeaderVisibility.visibility(unit, task.face.pointer, mut texts, mut used)
+    texts.truncate(used)
+    let visible: Option<u8> = .None
+    let origin: Option<(u64, u64, u32)> = .None
+    if shown is .Ok((state, place)) {
+        visible = .Some(state)
+        origin = place
+    }
+    let is_lasting = visible.is_some() && cost.is_ok()
+    Command { row: move row, name, token, codename, formation, cost: cost.ok() ?? .None, visible, origin, is_noon, learning: (first, between, learning.len()), learning_refusal: move learning_refusal, is_lasting }
+}
+
+priv fn Batch.read_learners(mut batch: Batch, tasks: [Task]) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & LEARNED == 0 { continue }
+        if task.face.unit != 0 { if (try push_learned(task, mut batch.learners, mut batch.texts)) is .Err(refused) { return batch.learned.refuse(refused.why) } }
+        batch.learned.add(task.slot, batch.learners.len())
+    }
+}
+priv fn push_learned(task: Task, mut rows: Vec<engine.army.TraitRow>, mut texts: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "unit leader identity or parent unreadable"
+    let .Some(own) = engine.memory.read<u64>(task.face.unit.wrapping_add(engine.army.UnitLeader.TYPE.offset)) else { fail engine.memory.Refused { why: unreadable } }
+    let .Some(parent) = engine.memory.read<u64>(task.face.unit.wrapping_add(engine.army.UnitLeader.CHARACTER_TYPE.offset)) else { fail engine.memory.Refused { why: unreadable } }
+    if own.to_u32() != engine.army.UnitLeader.REFERENCE_TYPE || parent != (task.face.id.to_u64() << 32 | game.values.native.character.REFERENCE_TYPE.to_u64()) {
+        fail engine.memory.Refused { why: "unit leader native reference or character backlink mismatch" }
+    }
+    engine.army.UnitLeader.walk_traits(task.face.unit, leader_of(own), mut rows, mut texts)?
+}
+
+/// How many characters' maps are begun together.
+priv const MAPS_AT_ONCE: u64 = 64
+priv fn Batch.read_traits(mut batch: Batch, tasks: [Task], mut census: engine.projects.CensusWalk) needs { engine.memory.Game } {
+    let page: Vec<engine.projects.CharacterInputsOccupant> = []
+    let slots: Vec<u32> = []
+    for i in 0..tasks.len() {
+        if tasks[i].bits & TRAITS != 0 {
+            // One without roles has no traits, and his maps aren't looked at.
+            if roles_in(tasks[i].face.rulers) == 0 && roles_in(tasks[i].face.advisers) == 0 { batch.traits.add(tasks[i].slot, census.stored().0) } else {
+                page.push(tasks[i].occupant())
+                slots.push(tasks[i].slot)
+            }
+        }
+        if page.len() < MAPS_AT_ONCE && i + 1 < tasks.len() { continue }
+        let heads = census.role_heads(page)
+        for k in 0..page.len() {
+            census.roles(page[k], heads[k])
+            batch.traits.add(slots[k], census.stored().0)
+        }
+        page.clear()
+        slots.clear()
+    }
+    batch.science.first = census.stored().0
+    for task in tasks {
+        if task.bits & SCIENCE == 0 { continue }
+        census.scientist(task.occupant())
+        batch.science.add(task.slot, census.stored().0)
+    }
+}
+priv fn Batch.read_operatives(mut batch: Batch, tasks: [Task], mut census: engine.projects.CensusWalk) needs { engine.memory.Game } {
+    for task in tasks {
+        if task.bits & OPERATES == 0 { continue }
+        let agent: u64 = 0
+        if task.face.operative != 0 {
+            let .Some(found) = census.resolve_operative(task.face.operative) else { return }
+            census.operative_resolved(task.occupant(), found)
+            agent = found ?? 0
+        }
+        batch.operates.add(task.slot, census.operatives_stored())
+        batch.agents.push(agent)
+    }
+}
+priv fn Batch.end_census(mut batch: Batch, move census: engine.projects.CensusWalk) {
+    let (tables, traits, operatives) = engine.projects.CensusWalk.finish(move census)
+    if traits is .Unavailable(why) {
+        batch.traits.refuse(why)
+        batch.science.refuse(why)
+    }
+    if operatives is .Unavailable(why) { batch.operates.refuse(why) }
+    batch.inputs = move tables
+}
+
+/// Every list here is read, so none is known from before. What the reader gives a revision was read in the game itself, and what it gives none is a hook's copy.
+@derive(Copy)
+priv struct Unknown {}
+impl engine.equipment.PortraitCacheChanges for Unknown { fn revision(_own: Unknown, _list: u64) -> Option<(u64, u64)> { .Some((1u64, 0u64)) } }
+priv fn Batch.read_portraits(mut batch: Batch, game: u64, tasks: [Task]) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let census = engine.equipment.PortraitCensus.new()
+    census.begin(game, 1)
+    let slots: Vec<u32> = []
+    for task in tasks {
+        if task.bits & PICTURES == 0 { continue }
+        census.push(engine.equipment.PortraitIdentity { pointer: task.face.pointer, character: task.face.id })
+        slots.push(task.slot)
+    }
+    census.finish(slots.len())
+    let cache = engine.equipment.PortraitCache.new()
+    let rows: Vec<engine.politics.PortraitRow> = []
+    let read = try engine.politics.CharacterPortraits.walk_portraits(game, mut rows, mut batch.portraits, engine.politics.PortraitWalk {}, .Some(census), mut cache, Unknown {})
+    if read is .Err(refused) { return batch.pictures.refuse(refused.why) }
+    // The rows are sorted by the characters' numbers, the cache is in the order in which they were read.
+    for i in 0..slots.len() {
+        let key = cache.keys()[i]
+        batch.pictures.add(slots[i], key.start + key.count)
+        if key.revision is .None { batch.outdated.push(slots[i]) }
+    }
+}

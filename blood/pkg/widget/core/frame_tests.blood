@@ -1,0 +1,219 @@
+/// What a frame costs: what is not done again while nothing of it changes, and what shows when it must be.
+namespace widget.core
+
+priv fn paint() -> draw.marks.RectStyle { draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 }) }
+priv fn cx_of(kit: Kit) -> Cx { Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn at_key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+
+@derive(Copy)
+priv struct SameLaid { look: u64 }
+/// Builds a widget with a box that is the same picture as last time as long as `look` is. Answers how often it was drawn.
+priv fn build_same(mut w: Widget, given: WidgetGiven, mut laid: Option<SameLaid>, look: u64, hour: i32, kit: Kit) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let drawn: u64 = 0
+    w.build(given, mut laid, draw.marks.Fades.NONE, cx_of(kit), draw.style.Design.built_in(), { _, move before, _ =>
+        let is_same = false
+        if before is .Some(last) { is_same = last.look == look }
+        (BodyLaid { natural: .None, is_same, hour: .Some(hour) }, SameLaid { look })
+    }, { out, moves, _, own, rect, _ =>
+        drawn += 1
+        moves.show_hour(mut out, hour)
+        out.rect(at_key("box"), rect.inset(own.look.to_f32()), paint())
+        Due { until: 500 }
+    })
+    drawn
+}
+test "a body that says it is the same picture is drawn again only for another reason" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let (w, laid) = (Widget.new(), Option<SameLaid>.None)
+        assert build_same(mut w, given, mut laid, 1, 10, kit) == 1
+        while w.next_step(given, f) is .Some(_) { let _ = w.step(given, STEP, cx_of(kit)) }
+        // Another hour of the same picture: nothing is drawn, but the sheet speaks of that hour, and a step is due as after every build.
+        given.data = .Some(draw.marks.Stamp { bits: 2 })
+        assert !w.keep(given, 11, cx_of(kit)) && build_same(mut w, given, mut laid, 1, 11, kit) == 0
+        assert w.kept.sheet.hour() == .Some(11) && w.keep(given, 11, cx_of(kit)) && w.next_step(given, f) == .Some(0.0)
+        assert w.step(given, STEP, cx_of(kit)).0 && !w.step(given, STEP, cx_of(kit)).0 && w.next_step(given, f) is .None && w.kept.pose.hour == .Some(11)
+        // The body is another one.
+        assert build_same(mut w, given, mut laid, 2, 12, kit) == 1
+        let _ = w.step(given, STEP, cx_of(kit))
+        // What stands around it is: a word of the header, a control that is pointed at.
+        given.frame.title = "Oil"
+        assert build_same(mut w, given, mut laid, 2, 12, kit) == 1 && build_same(mut w, given, mut laid, 2, 12, kit) == 0
+        let .Some(menu) = w.kept.sheet.extent(control_key(.Menu)) else { assert false; return }
+        let _ = w.move_to(given, menu.centre())
+        assert build_same(mut w, given, mut laid, 2, 12, kit) == 1 && build_same(mut w, given, mut laid, 2, 12, kit) == 0
+        let _ = w.leave(given)
+        assert build_same(mut w, given, mut laid, 2, 12, kit) == 1
+        // It was right only until this hour.
+        assert !w.keep(given, 500, cx_of(kit)) && build_same(mut w, given, mut laid, 2, 500, kit) == 1
+        // Rows have changed places in the pose, or the card has lost what it held.
+        w.kept.pose.reordered = true
+        w.kept.rested = .None
+        let _ = w.step(given, STEP, cx_of(kit))
+        assert !w.keep(given, 13, cx_of(kit)) && build_same(mut w, given, mut laid, 2, 13, kit) == 1
+        w.forget()
+        assert build_same(mut w, given, mut laid, 2, 13, kit) == 1
+        // While something still fades it is drawn as well.
+        assert build_same(mut w, given, mut laid, 2, 13, kit) == 0
+        w.kept.sheet.out.rect(at_key("late"), draw.marks.Rect.of(0.0, 0.0, 9.0, 9.0), paint())
+        w.kept.sheet.settle(draw.marks.Fades { enter: 1.0, exit: 1.0 })
+        assert !w.kept.sheet.is_settled() && build_same(mut w, given, mut laid, 2, 13, kit) == 1
+    }
+}
+test "a page that settles its state as the body has done is no reason to build again" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let (w, laid) = (Widget.new(), Option<u64>.None)
+        w.build(given, mut laid, draw.marks.Fades.NONE, cx_of(kit), draw.style.Design.built_in(), { _, move _, _ => (BodyLaid { natural: .None, data: .Some(draw.marks.Stamp { bits: 9 }) }, 0) }, { _, _, _, _, _, _ => Due {} })
+        while w.next_step(given, f) is .Some(_) { let _ = w.step(given, STEP, cx_of(kit)) }
+        let settled = WidgetGiven { data: .Some(draw.marks.Stamp { bits: 9 }), ..given.clone() }
+        let other = WidgetGiven { data: .Some(draw.marks.Stamp { bits: 8 }), ..given.clone() }
+        assert w.next_step(settled, f) is .None && w.next_step(other, f) == .Some(0.0) && !w.keep(other, 12, cx_of(kit))
+        assert w.keep(settled, 12, cx_of(kit)) && w.keep(settled, 12, cx_of(kit))
+        assert !w.keep(WidgetGiven { width: 401.0, ..settled.clone() }, 12, cx_of(kit))
+    }
+}
+
+/// Everything a build can say that goes on moving: ranked rows whose bars stand on an axis with words, a line with labels at its
+/// end, a box that eases and a light.
+priv fn build_busy(mut kept: KeptSheet<i32>, hour: i32, kit: Kit) needs { draw.icons.Atlas } {
+    kept.build(hour, draw.marks.Fades.NONE, cx_of(kit), { given, out, moves =>
+        let size = (given % 7).to_f32()
+        let (scale, height, line) = (at_key("scale"), at_key("height"), at_key("line"))
+        moves.show_hour(mut out, given)
+        let axis = ScaleAxis { key: scale, span: 200.0, target: 12.0 + size, data: draw.marks.Tween { from: 8.0 + size, to: 9.0 + size } }
+        moves.set_axis(out, axis)
+        for i in 0..3u64 {
+            let (row, y) = (draw.marks.Key { bits: i + 1 }, i.to_f32() * 20.0)
+            let bar = row.child("bar")
+            let _ = moves.carry(mut out, Moving { key: row, y, glide: true })
+            out.rect(row, draw.marks.Rect.of(0.0, 0.0, 50.0, 18.0), paint())
+            moves.set_length(out, BarLength { key: bar, length: draw.marks.Tween { from: size + i.to_f32(), to: size + i.to_f32() + 1.0 } })
+            let _ = moves.carry(mut out, Moving { key: bar, x: 60.0, y, glide: true, axis: .Some((scale, 1.0f32)) })
+            out.rect(bar, draw.marks.Rect.of(0.0, 0.0, size + i.to_f32(), 18.0), paint())
+            let _ = moves.rank(mut out, Ranked { row, with: (.Some(bar), .None), place: i.to_u32(), up: row.child("up"), down: row.child("down") })
+        }
+        let words = AxisLabels { axis: scale, origin: 60.0, sign: 1.0, gap: 4.0, reach: 0.0, labels: [TickLabel { key: at_key("0"), at: 0.0, width: 20.0 }, TickLabel { key: at_key("10"), at: 10.0, width: 20.0 }] }
+        let _ = moves.label_axis(mut out, words, axis.scale_at(axis.target), axis.target)
+        moves.set_domain(out, Domain { key: height, target: (0.0, 10.0 + size), data: draw.marks.Tween { from: (0.0, 5.0 + size), to: (0.0, 6.0 + size) } })
+        let _ = moves.project(mut out, Projection { key: line, x: .Some(TimeWindow { px: (0.0, 200.0), data: draw.marks.Tween { from: (0.0, 10.0), to: (1.0, 11.0) }, origin: 0.0 }), y: .Some((height, (100.0f32, 0.0f32))) })
+        out.rect(line, draw.marks.Rect.of(0.0, 0.0, 10.0, size), paint())
+        let _ = moves.stack(mut out, LabelStack { axis: height, px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, glide: true, items: [
+            StackItem { key: at_key("a"), x: 210.0, anchor: draw.marks.Tween { from: size, to: size + 1.0 }, height: 12.0, leader: .Some(Leader { key: at_key("a line"), x: 200.0, min: 2.0 }) }
+            StackItem { key: at_key("b"), x: 210.0, anchor: draw.marks.Tween { from: size + 0.5, to: size }, height: 12.0 }
+        ] })
+        let _ = moves.ease(mut out, Eased.rect(at_key("eased"), line, draw.marks.Tween { from: draw.marks.Rect.of(0.0, 0.0, size, 9.0), to: draw.marks.Rect.of(0.0, 0.0, size + 2.0, 9.0) }))
+        out.rect(at_key("eased"), draw.marks.Rect.of(0.0, 0.0, size, 9.0), paint())
+        let _ = moves.pulse(mut out, Pulse { key: at_key("light"), low: 0.2, period: 2.0 })
+        Due {}
+    })
+}
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn playing_frame(mut kept: KeptSheet<i32>, fraction: f32, kit: Kit) -> bool needs { sys.maths.C64 } { kept.step(FrameTime { dt: 0.016, fraction, interval: 1.0, playing: true }, cx_of(kit)) }
+test "frames of a picture that plays look nothing up and take no memory" {
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<i32> = KeptSheet.new()
+        let bars: Vec<f32> = []
+        for hour in 10i32..18 {
+            build_busy(mut kept, hour, kit)
+            for i in 0..5 {
+                let fraction = i.to_f32() * 0.2
+                // The lists take their memory in the first builds.
+                if hour < 14 { let _ = kept.step(FrameTime { dt: 0.016, fraction, interval: 1.0, playing: true }, cx_of(kit)) } else { assert playing_frame(mut kept, fraction, kit) }
+                assert kept.pose.steady.is_on == (hour > 10 || i > 0)
+            }
+            bars.push((kept.sheet.transform(draw.marks.Key { bits: 1 }.child("bar")) ?? draw.marks.Transform {}).scale.x)
+        }
+        // And everything did move.
+        for i in 1..bars.len() { assert bars[i] != bars[i - 1] }
+        assert kept.pose.axes.len() <= 1 && kept.pose.length(draw.marks.Key { bits: 3 }.child("bar")) is .Some(_) && kept.pose.shown(at_key("scale")) is .Some(_) && kept.pose.domain(at_key("height")) is .Some(_)
+    }
+}
+test "what eases in a part that is kept goes along with the slot it rides on" {
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<i32> = KeptSheet.new()
+        let seen: Vec<(f32, u64)> = []
+        let drawn: u64 = 0
+        for x in [10i32, 30] {
+            kept.build(x, draw.marks.Fades.NONE, cx_of(kit), { given, out, moves =>
+                let _ = moves.slide(mut out, Slide { key: at_key("row"), at: draw.marks.Point { x: given.to_f32() } })
+                moves.part(mut out, at_key("part"), draw.marks.Stamp { bits: 1 }) { out, moves =>
+                    drawn += 1
+                    let rect = draw.marks.Rect.of(0.0, 0.0, 9.0, 9.0)
+                    let _ = moves.ease(mut out, Eased.rect(at_key("eased"), at_key("row"), draw.marks.Tween { from: rect, to: rect }))
+                    out.rect(at_key("ink"), rect, paint())
+                }
+                Due {}
+            })
+            seen.push(((kept.sheet.transform(at_key("eased")) ?? draw.marks.Transform {}).translate.x, drawn))
+        }
+        // Looked at before any step.
+        assert seen == [(10.0f32, 1u64), (30.0f32, 1u64)]
+    }
+}
+
+test "a list that its family puts back is not shown at once" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 40)
+        let _ = rest_lines(mut w, given, kit, 40)
+        let rows = Lines.of(40, (w.whole ?? draw.marks.Rect {}).height())
+        let at_once: Vec<bool> = []
+        for is_put_back in [false, true] {
+            let before = w.list.clone()
+            let _ = w.obey(.Wheel { at: draw.marks.Point {}, by: draw.marks.Point { y: 24.0 }, step: .Notches(1) }, rows, f)
+            if is_put_back { w.list = before }
+            note_scrolled(mut w)
+            at_once.push(w.is_at_once)
+            let _ = rest_lines(mut w, given, kit, 40)
+        }
+        assert at_once == [true, false]
+    }
+}
+test "the keyboard goes nowhere in a list without rows" {
+    let f = draw.style.FamilyStyles.DESIGN.frame
+    // The focus is on something beside the rows, which are gone.
+    let list = ListState { focus: .Some(draw.marks.Key { bits: 5000 }) }
+    for nav in [Nav.Up, Nav.Down, Nav.PageUp, Nav.PageDown, Nav.Home, Nav.End] {
+        assert list.obey(.Key { nav, mods: Mods {}, time_ms: 0 }, Lines.of(0, 48.0), f) is .None && !list.keyboard && list.focus == .Some(draw.marks.Key { bits: 5000 })
+    }
+}
+test "the dates of an axis that is dragged are measured once" {
+    let st = draw.style.FamilyStyles.DESIGN.date_axis
+    let memory = DateMemory {}
+    let counts: Vec<u64> = []
+    for i in 0..60i32 {
+        let from = 60_759_400 + i * 90
+        let chip: Option<AxisChip> = if i % 3 == 0 { .Some(AxisChip { span: (300.0, 380.0), hour: from + 3500 }) } else { .None }
+        let axis = DateAxis { from, to: from + 9000, width: 800.0, finest: .Day, chip }
+        let measured: u64 = 0
+        let is_sliding = i % 2 == 0
+        let .Some(ticks) = memory.ticks(axis, is_sliding, 0, 1, st, { words => measured += 1; words.len().to_f32() * 6.0 }) else { assert false; return }
+        counts.push(measured)
+        assert ticks == (if is_sliding { sliding_ticks(axis, st, { words => words.len().to_f32() * 6.0 }) } else { date_ticks(axis, st, { words => words.len().to_f32() * 6.0 }) })
+        // The same axis has the same dates, and whoever has none of them any more gets them again.
+        let count = ticks.len()
+        assert count > 0 && memory.ticks(axis, is_sliding, count, 1, st, { _ => 0.0 }) is .None
+        assert memory.ticks(axis, is_sliding, 0, 1, st, { words => words.len().to_f32() * 6.0 }) == .Some(ticks)
+        assert memory.ticks(axis, is_sliding, count, 1, st, { _ => 0.0 }) is .None
+    }
+    let later: u64 = 0
+    for i in 6..counts.len() { later += counts[i] }
+    assert counts[0] > 10 && later < 60
+    // Another font is measured anew.
+    let anew: u64 = 0
+    let axis = DateAxis { from: 60_764_710, to: 60_773_710, width: 800.0, finest: .Day }
+    assert memory.ticks(axis, false, 0, 2, st, { words => anew += 1; words.len().to_f32() * 7.0 }) is .Some(_) && anew > 10
+}
+test "a first word ends before what is loose, and a word that says nothing is one" {
+    assert first_end("Alpha Beta") == 5 && first_end("Alpha - Beta") == 5 && first_end("1st Army") == 3 && first_end("Alpha") == 5 && first_end("- Alpha") == 7
+}

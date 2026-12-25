@@ -1,0 +1,5 @@
+FuelTurns what the fuel of a country was as its turn began, for every turn under way (economy.fuel)
+thread FuelTurn the turn under way on this thread: its place among them, whether it is spoilt, and its country, 0 for none
+thread FuelAwarded the last award of that turn, as the bytes that were kept of it, 0 for none
+thread FuelReceiver who got it, by his address, 0 when the next one isn't to be taken for him
+thread FuelContainer for an air base the part of it that the country has

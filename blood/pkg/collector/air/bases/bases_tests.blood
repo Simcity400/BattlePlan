@@ -1,0 +1,164 @@
+namespace collector.air.bases
+
+priv const MANAGER: u64 = 0x300_0000
+priv const LISTS: u64 = 0x310_0000
+priv const TANKS: u64 = 0x320_0000
+/// A base's number is a 16th of its address.
+priv const FIRST: u64 = 0x400_0000
+priv const SECOND: u64 = 0x410_0000
+
+/// A game with these bases in the list of those in states, and the fuel that was given to the planes of either. Countries 1 and 2 have their own slots.
+priv fn field_of(listed: [u64], fuel: [i64; 2]) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.numbers(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, LISTS + 0x1000, [0, 1, 2])
+    made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
+    made.object(MANAGER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(MANAGER + engine.parts.StrategicAirManager.STATE_AIR_BASES.offset, LISTS, listed)
+    for (i, base) in [(0u64, FIRST), (1, SECOND)] {
+        made.i64(tank_of(base) + engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, 1_000)
+        made.i64(tank_of(base) + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, fuel[i])
+    }
+    made
+}
+priv fn tank_of(base: u64) -> u64 { TANKS + (base - FIRST) / 0x100 }
+
+/// What a thread has read of a base: one country with two wings.
+priv fn base_at(place: Place, capacity: i32, no_row: Option<str>) -> Base {
+    let own = Base.blank(place)
+    own.source = engine.air.AirBaseRow { id: place.pointer / 16, state: .Some(place.slot), province: .None, host: 0, capacity, kind: 0 }
+    own.row = base_row(own.source, .None)
+    own.no_row = no_row.clone()
+    own.no_registrations = .None
+    own.registrations = [registration_row(engine.air.RegistrationRow { base: own.id(), slot: 1, capacity_raw: 5, wings_start: 0, wings_len: 2 }, [70, 71], .None)]
+    own.containers = [tank_of(place.pointer)]
+    // Country 1 is at the first base and country 2 at the second.
+    own.countries = [if place.pointer == FIRST { 1 } else { 2 }]
+    own.is_sound = capacity != UNSOUND
+    own
+}
+/// The capacity of a base whose pools name another one.
+priv const UNSOUND: i32 = 77
+priv struct Hour { wanted: Vec<u64>, told: Told }
+priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+/// An hour in which the threads find this capacity, or this fault, at every base that they are asked for.
+priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capacity: i32, no_row: Option<str>) -> Hour needs { Playing } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let at = collector.sorties.hour_of(number)
+        at.look = collector.timing.Marking.look()
+        let withheld = collector.memory.Withheld.nothing()
+        let wanted = bases.begin(at)
+        let read: Vec<Read> = [Read { bases: [base_at(place, capacity, no_row) for place in wanted], withheld: collector.memory.Withheld.nothing() }]
+        bases.finish(at, wanted, mut read, mut withheld)
+        let told = bases.tell(at, collector.sorties.since(5))
+        bases.settled()
+        Hour { wanted: [place.pointer for place in wanted], told: move told }
+    }
+}
+priv fn fuel_of(told: collector.projection.Told<record.tables.domains.air.AirBaseRegistrationRow>) -> Vec<(u64, record.rows.Recorded<Option<i64>>)> { [(row.base, row.fuel_allocated_raw) for row in collector.sorties.rows_of(told)] }
+
+test "a base is read when it is new or was touched, and in every hour the fuel of all" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        // The place of a state without a base is empty.
+        let seen = hour(mut bases, 5, field_of([0, FIRST, SECOND], [10, 20]), 3, .None)
+        assert seen.wanted == [FIRST, SECOND] && seen.told.bases is .Whole(rows) && rows.len() == 2 && rows[0].state == .Some(1) && rows[1].state == .Some(2)
+        let filled: Vec<(u64, record.rows.Recorded<Option<i64>>)> = [(FIRST / 16, .Value(.Some(10))), (SECOND / 16, .Value(.Some(20)))]
+        assert fuel_of(seen.told.registrations) == filled
+        seen = hour(mut bases, 6, field_of([0, FIRST, SECOND], [10, 21]), 3, .None)
+        filled = [(SECOND / 16, .Value(.Some(21)))]
+        assert seen.wanted.is_empty() && seen.told.bases == .Same { on: 5 } && fuel_of(seen.told.registrations) == filled && bases.reuse == collector.air.Reuse { kept: 2, read: 0 }
+        // Touched, and nothing came of it.
+        watch.touch_also(FIRST / 16)
+        seen = hour(mut bases, 7, field_of([0, FIRST, SECOND], [10, 21]), 3, .None)
+        assert seen.wanted == [FIRST] && seen.told.bases == .Same { on: 6 } && seen.told.registrations == .Same { on: 6 }
+        watch.touch_also(FIRST / 16)
+        seen = hour(mut bases, 8, field_of([0, FIRST, SECOND], [10, 21]), 4, .None)
+        assert seen.told.bases is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].capacity == 4 && gone.is_empty() && seen.told.registrations == .Same { on: 7 }
+        // The second is gone.
+        watch.touch_also(collector.observe.changes.air_bases.MEMBERSHIP)
+        seen = hour(mut bases, 9, field_of([0, FIRST], [10, 21]), 3, .None)
+        assert seen.wanted.is_empty() && seen.told.bases == .Changed { on: 8, rows: [], gone: [uint.U128.from_u64(SECOND / 16)], kept: [] }
+        assert seen.told.registrations is .Changed { gone, .. } && gone == [uint.U128.from_u64(SECOND / 16).shl(32).bit_or(uint.U128.ONE)]
+        collector.observe.changes.end([watch])
+    }
+}
+test "a base that can't be read costs its table the hour, and is read again in the next" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        let rows: Vec<engine.air.AirBaseRow> = []
+        let _ = hour(mut bases, 5, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        watch.touch_also(FIRST / 16)
+        let seen = hour(mut bases, 6, field_of([FIRST, SECOND], [10, 20]), 3, .Some("air base fields unreadable or address overflow"))
+        assert collector.sorties.why_of(seen.told.bases) == "air base fields unreadable or address overflow" && seen.told.registrations == .Same { on: 5 } && !bases.push_sources(mut rows)
+        seen = hour(mut bases, 7, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        rows.clear()
+        assert seen.wanted == [FIRST] && seen.told.bases is .Whole(told) && told.len() == 2 && bases.push_sources(mut rows) && rows.len() == 2
+        // Without the lists there is nothing to tell. What was read before stands all the same.
+        seen = hour(mut bases, 8, collector.sorties.Made.new(), 3, .None)
+        assert collector.sorties.why_of(seen.told.bases) == "air base pointer unreadable or address overflow" && collector.sorties.why_of(seen.told.registrations) == "air base pointer unreadable or address overflow"
+        seen = hour(mut bases, 9, field_of([FIRST, SECOND], [10, 20]), 3, .None)
+        assert seen.wanted.is_empty() && seen.told.bases is .Whole(_) && seen.told.registrations is .Whole(_)
+        collector.observe.changes.end([watch])
+    }
+}
+test "a base is read again when a country there has another slot, and always when its pools name another base" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        let quiet = field_of([FIRST, SECOND], [10, 20])
+        assert hour(mut bases, 5, quiet, 3, .None).wanted == [FIRST, SECOND] && hour(mut bases, 6, quiet, 3, .None).wanted.is_empty()
+        // Of two writes to the same place the later one counts.
+        let moved = field_of([FIRST, SECOND], [10, 20])
+        moved.u32(LISTS + 0x1008, 1)
+        assert hour(mut bases, 7, moved, 3, .None).wanted == [SECOND] && hour(mut bases, 8, moved, 3, .None).wanted.is_empty()
+        // Without the list nobody knows.
+        let unknown = field_of([FIRST, SECOND], [10, 20])
+        unknown.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0, 3)
+        assert hour(mut bases, 9, unknown, 3, .None).wanted == [FIRST, SECOND]
+        // Nor who has moved since.
+        assert hour(mut bases, 10, moved, 3, .None).wanted == [FIRST, SECOND] && hour(mut bases, 11, moved, 3, .None).wanted.is_empty()
+        watch.touch_also(FIRST / 16)
+        for number in [12i32, 13, 14] { assert hour(mut bases, number, moved, UNSOUND, .None).wanted == [FIRST] }
+        assert hour(mut bases, 15, moved, 3, .None).wanted == [FIRST] && hour(mut bases, 16, moved, 3, .None).wanted.is_empty()
+        collector.observe.changes.end([watch])
+    }
+}
+priv fn ship(i: u64, pointer: u64, capacity: i32) -> Base { base_at(ship_place(i, pointer), capacity, .None) }
+test "a base on a ship is known by its number, wherever it stands in the list" {
+    let bases = Bases.new()
+    bases.failure = .None
+    bases.take_ships([ship(0, FIRST, 3), ship(1, SECOND, 3)])
+    assert bases.tell(collector.sorties.hour_of(5), collector.sorties.since(5)).bases is .Whole(rows) && rows.len() == 2
+    bases.changed_rows.clear()
+    bases.changed_registrations.clear()
+    bases.take_ships([ship(0, SECOND, 9)])
+    let told = bases.tell(collector.sorties.hour_of(6), collector.sorties.since(5))
+    assert told.bases is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].capacity == 9 && gone == [uint.U128.from_u64(FIRST / 16)]
+    assert told.registrations is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+}
+
+priv fn span(start: u64) -> engine.memory.Span { engine.memory.Span { start, length: 3 } }
+priv fn ace(names: [engine.memory.Span; 3], presentation: Option<engine.air.AcePresentation>) -> engine.air.AceRow {
+    engine.air.AceRow {
+        id: 7, country: 1, ordinal: 0, aircraft_type_mask: 1, assigned_wing: 9, alive: 1, handled: 0, kill_type: 0, death: .None, name: names[0], surname: names[1], callsign: names[2], presentation
+    }
+}
+test "an ace is told again when one of his texts is another one" {
+    let aces = Aces.new()
+    assert aces.tell(collector.sorties.since(5).at(.AirAces, 5)) is .NotRead
+    for (hour, names) in [(5i32, "AbeBeeCee"), (6, "AbeBeeCee"), (7, "AbeBeeCue")] {
+        aces.rows = [ace([span(0), span(3), span(6)], .None)]
+        aces.names = std.bytes.of_str(names)
+        aces.end = .Some(.Rows(1))
+        let told = aces.tell(collector.sorties.since(5).at(.AirAces, hour))
+        if hour == 6 { assert told == .Same { on: 5 } } else {
+            let rows = collector.sorties.rows_of(told)
+            assert rows.len() == 1 && rows[0].surname == std.bytes.of_str("Bee") && rows[0].callsign == std.bytes.of_str(if hour == 7 { "Cue" } else { "Cee" })
+        }
+    }
+}

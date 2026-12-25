@@ -1,0 +1,119 @@
+namespace bgpu_c.any
+
+priv fn found_at(handle: u64, kind: Kind) -> Option<[u64; 5]> needs { Native } {
+    let found: [u64; 5] = [0; 5]
+    if Native.look(handle, kind.number(), mut found) == 0 { .None } else { .Some(found) }
+}
+
+test "a handle never comes to name another object" {
+    provide { Native } {
+        let (first, out): (u64, [u64; 5]) = (placed(.Buffer, 77, bgpu_core.RawId { index: 5, epoch: 6, device: 7 }), [0; 5])
+        assert found_at(first, .Buffer) == .Some([1, 77, 5, 6, 7])
+        assert named(first, .Buffer) == bgpu_core.RawId { index: 5, epoch: 6, device: 7 }
+        assert found_at(first, .Texture) == .None
+        assert Native.release(first, 1, mut out) == 1 && out == [1, 77, 5, 6, 7]
+        assert Native.release(first, 1, mut out) == 0
+        // The place is used again at once, by something of the same kind.
+        let second = placed(.Buffer, 78, bgpu_core.RawId { index: 8, epoch: 9, device: 7 })
+        assert second != first && second & 0xffff_ffff == first & 0xffff_ffff
+        assert found_at(first, .Buffer) == .None && named(first, .Buffer) == bgpu_core.RawId {}
+        assert found_at(second, .Buffer) == .Some([1, 78, 8, 9, 7])
+        // Somebody can still be told of the mistake.
+        assert Native.device_of(first) == 78
+        assert found_at(0, .Buffer) == .None && found_at(0xffff_ffff, .Buffer) == .None && Native.device_of(0) == 0
+        assert Native.release(second, 1, mut out) == 1
+    }
+}
+
+test "every one of many handles names its own object" {
+    provide { Native } {
+        let before = Native.held(Kind.View.number())
+        // More than the first two chunks of places hold.
+        let handles = [placed(.View, 1, bgpu_core.RawId { index: i, epoch: i + 1, device: 3 }) for i in 0u32..5000]
+        for i in 0..handles.len() { assert named(handles[i], .View) == bgpu_core.RawId { index: i.to_u32(), epoch: i.to_u32() + 1, device: 3 } }
+        assert Native.held(Kind.View.number()) == before + 5000
+        let out: [u64; 5] = [0; 5]
+        for handle in handles { assert Native.release(handle, Kind.View.number(), mut out) == 1 }
+        assert Native.held(Kind.View.number()) == before
+    }
+}
+
+test "an object with two owners goes with the second" {
+    provide { Native } {
+        let (cache, out): (u64, [u64; 5]) = (placed(.Cache, 1, bgpu_core.RawId { index: 1, epoch: 1, device: 1 }), [0; 5])
+        Native.keep(cache, Kind.Cache.number())
+        assert Native.release(cache, Kind.Cache.number(), mut out) == 0
+        assert found_at(cache, .Cache) is .Some(_)
+        assert Native.release(cache, Kind.Cache.number(), mut out) == 1
+    }
+}
+
+test "a pass keeps what it needs until it is through" {
+    provide { Native, bgpu_c.Notes, std.Unsafe } {
+        let (group, pipeline) = (placed(.Group, 4, bgpu_core.RawId { index: 21, epoch: 22, device: 23 }), placed(.RenderPipeline, 4, bgpu_core.RawId { index: 31, epoch: 32, device: 33 }))
+        let (pass, out): (u64, [u64; 5]) = (Native.pass(900), [0; 5])
+        assert Native.encoder_of(pass) == 900
+        for _ in 0..3 {
+            bgpu_c.Notes.set_pipeline(pass, pipeline)
+            bgpu_c.Notes.set_group(pass, 2, group, std.ffi.CSize.from_u64(0), 0)
+        }
+        bgpu_c.Notes.draw(pass, 3, 1, 0, 7)
+        assert Native.release(group, Kind.Group.number(), mut out) == 0
+        assert found_at(group, .Group) == .None
+        // One that is released already names nothing, and is refused when the pass is played.
+        bgpu_c.Notes.set_group(pass, 0, group, std.ffi.CSize.from_u64(0), 0)
+        let noted = noted_in(pass)
+        let words = list_at<u32>(noted.at, noted.count)
+        assert words == [1, 31, 32, 33, 2, 2, 21, 22, 23, 0, 1, 31, 32, 33, 2, 2, 21, 22, 23, 0, 1, 31, 32, 33, 2, 2, 21, 22, 23, 0, 5, 3, 1, 0, 7, 2, 0, 0, 0, 0, 0]
+        // The group goes now, once; the pipeline has its owner still.
+        assert Native.unneeded(pass, mut out) == 1 && out == [8, 4, 21, 22, 23]
+        assert Native.unneeded(pass, mut out) == 0
+        Native.pass_ends(pass)
+        assert Native.release(pipeline, Kind.RenderPipeline.number(), mut out) == 1
+        // The next pass has the memory of this one and nothing of what stood there.
+        let next = Native.pass(901)
+        assert next == pass && noted_in(next).count == 0 && Native.encoder_of(next) == 901
+        Native.pass_ends(next)
+    }
+}
+
+test "the last four errors are kept as one line each" {
+    provide { Native } {
+        for error in ["gone", "one", "two\n   lines", "\tthree ", "four"] { say(error) }
+        let out = CText { at: 0, length: 0 }
+        Native.said(mut out)
+        assert out.read() == "one; two lines; three; four"
+        Native.free(out.at)
+    }
+}
+
+test "a call that never came to its end is noticed by the next one" {
+    provide { Native } {
+        let before = Native.broken()
+        assert during<u32>(c"wgpuFirst", || 5u32) == 5
+        assert Native.broken() == before
+        Native.begins(c"wgpuSecond")
+        assert during<u32>(c"wgpuThird", || Native.broken()) == before + 1
+        assert Native.broken() == before + 1
+        let call = CText { at: 0, length: 0 }
+        Native.broken_in(mut call)
+        assert call.read() == "wgpuSecond"
+        Native.free(call.at)
+    }
+}
+
+test "words of C that name nothing are noticed" {
+    let known = true
+    assert format_of(22, mut known) == .Rgba8Unorm && format_of(63, mut known) == .Bc7RgbaUnormSrgb && vertex_format_of(31, mut known) == .Float32x4 && known
+    for number in [0u32, 64, 0x7fff_ffff] {
+        known = true
+        let _ = format_of(number, mut known)
+        assert !known
+    }
+    for number in 1u32..64 {
+        known = true
+        assert number_of(format_of(number, mut known)) == number && known
+    }
+    assert compare_of(0) == .None && compare_of(8) == .Some(.Always) && compare_of(9) == .None
+    assert length_of(0) == .Some(0) && length_of(u64.MAX) == .None
+}

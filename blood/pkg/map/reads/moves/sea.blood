@@ -1,0 +1,468 @@
+/// The questions that the search for a way over the sea asks, answered from the hour's columns: for the plans of invasions in a picture. `Moves`
+/// answers all questions and costs milliseconds, this one a tenth of one. Both give the same answers.
+namespace map.reads.moves
+
+priv const STATE_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const OWNER_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "owner")
+priv const CONTROLLER_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const GATE_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "move_gate")
+priv const SEA_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "port_sea")
+priv const ACCESS: map.hour.NumberColumn = map.hour.number(.RelationLinks, "links")
+priv const WAR_START: map.hour.NumberColumn = map.hour.number(.WarRelations, "start_hour")
+priv const WAR_END: map.hour.NumberColumn = map.hour.number(.WarRelations, "end_hour")
+priv const BOND_START: map.hour.NumberColumn = map.hour.number(.Subjects, "start_hour")
+priv const BOND_END: map.hour.NumberColumn = map.hour.number(.Subjects, "end_hour")
+priv const MEMBER_OF: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+priv const NOBODYS_FACTION: map.hour.NumberColumn = map.hour.number(.ReservedCountryNaming, "faction")
+priv const BESIDE: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "co_belligerents")
+priv const ZERO_WAR: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "zero_war")
+priv const DEMILITARIZED: map.hour.NumberColumn = map.hour.number(.StateFlags, "demilitarized")
+priv const ADMITTED: map.hour.ByteColumn = map.hour.bytes(.BorderConflicts, "groups")
+priv const STANDING_THERE: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "mixed")
+priv const FORCE_ROSTER: map.hour.NumberColumn = map.hour.number(.TaskForces, "roster_owner")
+priv const FORCE_OWNER: map.hour.NumberColumn = map.hour.number(.TaskForces, "logical_owner")
+priv const FORCE_MISSION: map.hour.NumberColumn = map.hour.number(.TaskForces, "mission")
+priv const FORCE_ROUTE: map.hour.NumberColumn = map.hour.number(.TaskForces, "route_count")
+priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+priv const SHIP_KIND: map.hour.NumberColumn = map.hour.number(.ShipModels, "formation_flags")
+priv const SEEN_BY: map.hour.NumberColumn = map.hour.number(.UnitIntel, "viewer")
+priv const SEEN_LEVEL: map.hour.NumberColumn = map.hour.number(.UnitIntel, "level")
+
+/// What was gathered of the hour, and since when it holds. Its lists stay from picture to picture.
+pub struct SeaRoom {
+    /// Pairs of slots that fight, that are bound to each other, and that fight beside each other, each in one number, rising.
+    priv wars: Pairing
+    priv bonds: Pairing
+    priv beside: Pairing
+    /// By slot whose subject somebody is, and the number of the overlord that counts.
+    priv overlords: Vec<(u32, u32, u32)>
+    /// By slot the faction, of the highest number that has one.
+    priv factions: Vec<(u32, u32, i64)>
+    priv factions_lack: Option<str>
+    priv nobodys_faction: Result<i64, str>
+    /// By slot whether the country fights the one without a number, and why nobody knows whom it fights beside.
+    priv zero_wars: Vec<(u32, Result<bool, str>, Option<str>)>
+    /// Countries of RelationLinks that no link knows, with the slots that their rows name, by those.
+    priv unlinked: Vec<(u32, u32)>
+    priv counters_since: Option<map.hour.LastChange>
+    priv access_since: Option<map.hour.LastChange>
+    priv recording: u64
+    priv viewer_version: u64
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    priv ends: Vec<i64>
+    priv bytes: Vec<u8>
+}
+/// `lack` says why the table cannot be asked, `has_stray` that a row names a country nobody knows.
+priv struct Pairing { pairs: Vec<u64>, lack: Option<str>, has_stray: bool }
+priv fn Pairing.nothing() -> Pairing { Pairing { pairs: [], lack: .None, has_stray: false } }
+priv fn Pairing.clear(mut pairing: Pairing) {
+    pairing.pairs.clear()
+    pairing.lack = .None
+    pairing.has_stray = false
+}
+@inline
+priv fn paired(a: u32, b: u32) -> u64 { a.to_u64() << 32 | b.to_u64() }
+priv fn Pairing.holds(pairing: Pairing, a: u32, b: u32) -> bool {
+    let wanted = paired(a, b)
+    let at = pairing.pairs.view_of().partition_point({ own => own < wanted })
+    at < pairing.pairs.len() && pairing.pairs[at] == wanted
+}
+
+pub fn SeaRoom.new() -> SeaRoom {
+    SeaRoom {
+        wars: Pairing.nothing(), bonds: Pairing.nothing(), beside: Pairing.nothing(), overlords: [], factions: [], factions_lack: .None, nobodys_faction: .Err(""), zero_wars: [], unlinked: []
+        counters_since: .None, access_since: .None, recording: 0, viewer_version: 0, rows: [], values: [], ends: [], bytes: []
+    }
+}
+
+pub struct SeaMoves {
+    priv hour: map.hour.Hour
+    priv at: record.file.RunHour
+    priv viewer: view map.reads.Viewer
+    priv straits: view StraitVerdicts
+    priv content: view MoveContent
+    priv room: view SeaRoom
+    priv provinces: map.hour.TableAt
+    priv ground: Ground
+}
+/// The columns of the provinces.
+@derive(Copy)
+priv struct Ground { states: map.hour.Numbers, owners: map.hour.Numbers, controllers: map.hour.Numbers, gates: map.hour.Numbers, seas: map.hour.Numbers }
+priv fn Ground.of(hour: map.hour.Hour, table: map.hour.TableAt) -> Ground from { hour } fails { map.hour.Withheld } {
+    Ground { states: hour.cells_of(table, STATE_OF)?, owners: hour.cells_of(table, OWNER_OF)?, controllers: hour.cells_of(table, CONTROLLER_OF)?, gates: hour.cells_of(table, GATE_OF)?, seas: hour.cells_of(table, SEA_OF)? }
+}
+
+/// The columns that it asks for.
+pub fn SeaMoves.wants(mut wanted: map.hour.Wanted) {
+    for column in [
+        STATE_OF, OWNER_OF, CONTROLLER_OF, GATE_OF, SEA_OF, ACCESS, WAR_START, WAR_END, BOND_START, BOND_END, MEMBER_OF, NOBODYS_FACTION, DEMILITARIZED, FORCE_ROSTER, FORCE_OWNER, FORCE_MISSION, FORCE_ROUTE, SHIP_FORCE, SHIP_KIND
+        SEEN_BY, SEEN_LEVEL
+    ] { wanted.number(column) }
+    for column in [BESIDE, ZERO_WAR, ADMITTED, STANDING_THERE] { wanted.bytes(column) }
+}
+
+/// The moves of the hour. Several threads may search with them.
+pub fn SeaMoves.of(hour: map.hour.Hour, viewer: map.reads.Viewer, straits: StraitVerdicts, content: MoveContent, mut room: SeaRoom) -> SeaMoves from { hour, viewer, straits, content, room } fails { map.hour.Withheld } {
+    let .Some(at) = hour.unnoted() else { fail map.hour.withheld("no hour is shown") }
+    let provinces = hour.whole(.Provinces)?
+    let is_other = room.recording != hour.recording() || room.viewer_version != viewer.version
+    if is_other {
+        room.counters_since = .None
+        room.access_since = .None
+        room.recording = hour.recording()
+        room.viewer_version = viewer.version
+    }
+    room.read_wars(hour, viewer)?
+    room.read_bonds(hour, viewer)?
+    room.read_factions(hour, viewer)?
+    room.read_counters(hour, viewer)?
+    room.read_access(hour, viewer)?
+    SeaMoves { hour, at, viewer, straits, content, room, ground: Ground.of(hour, provinces)?, provinces }
+}
+
+/// The table, or why it is not whole. A reader who did not name it is refused.
+priv fn whole_or_why(hour: map.hour.Hour, table: record.tables.Table) -> Result<map.hour.TableAt, str> from { hour } fails { map.hour.Withheld } {
+    let _ = hour.seen(table)?
+    let found = try hour.whole(table)
+    match move found { .Ok(own) => .Ok(move own), .Err(refusal) => .Err(refusal.why) }
+}
+
+priv fn SeaRoom.read_wars(mut room: SeaRoom, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    room.wars.clear()
+    match whole_or_why(hour, .WarRelations)? {
+        .Err(why) => { room.wars.lack = .Some(why) }
+        .Ok(table) => {
+            let rows = table.there(mut room.rows)
+            let starts = table.numbers(WAR_START)?.of_rows(rows, 0, mut room.values)
+            let ends = table.numbers(WAR_END)?.of_rows(rows, 0, mut room.ends)
+            for at in 0..rows.len() {
+                if ends[at] > starts[at] && hour.reached(ends[at]) { continue }
+                let key = table.key(rows[at].to_u64()).low
+                let (a, b) = (viewer.slot((key >> 32).to_u32()), viewer.slot(key.to_u32()))
+                if a is .Some(one) && b is .Some(other) {
+                    room.wars.pairs.push(paired(one, other))
+                    room.wars.pairs.push(paired(other, one))
+                } else { room.wars.has_stray = true }
+            }
+            room.wars.pairs.sort()
+        }
+    }
+}
+/// Of several overlords the one with the highest number counts, as in `script.triggers.World`.
+priv fn SeaRoom.read_bonds(mut room: SeaRoom, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    room.bonds.clear()
+    room.overlords.clear()
+    match whole_or_why(hour, .Subjects)? {
+        .Err(why) => { room.bonds.lack = .Some(why) }
+        .Ok(table) => {
+            let rows = table.there(mut room.rows)
+            let starts = table.numbers(BOND_START)?.of_rows(rows, 0, mut room.values)
+            let ends = table.numbers(BOND_END)?.of_rows(rows, 0, mut room.ends)
+            for at in 0..rows.len() {
+                if ends[at] > starts[at] && hour.reached(ends[at]) { continue }
+                let key = table.key(rows[at].to_u64()).low
+                let (over, under) = (viewer.slot((key >> 32).to_u32()), viewer.slot(key.to_u32()))
+                if over is .Some(overlord) && under is .Some(subject) {
+                    room.bonds.pairs.push(paired(overlord, subject))
+                    room.bonds.pairs.push(paired(subject, overlord))
+                    room.overlords.push((subject, (key >> 32).to_u32(), overlord))
+                } else { room.bonds.has_stray = true }
+            }
+            room.bonds.pairs.sort()
+            room.overlords.sort()
+        }
+    }
+}
+priv fn SeaRoom.read_factions(mut room: SeaRoom, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    room.factions.clear()
+    room.factions_lack = .None
+    match whole_or_why(hour, .FactionMembers)? {
+        .Err(why) => { room.factions_lack = .Some(why) }
+        .Ok(table) => {
+            let rows = table.there(mut room.rows)
+            let factions = table.numbers(MEMBER_OF)?.of_rows(rows, 0, mut room.values)
+            for at in 0..rows.len() {
+                let number = table.key(rows[at].to_u64()).low.to_u32()
+                if number == 0 { continue }
+                if viewer.slot(number) is .Some(slot) { room.factions.push((slot, number, factions[at])) } else { room.factions_lack = .Some("a row of FactionMembers names a country that no recorded country link holds") }
+            }
+            room.factions.sort()
+        }
+    }
+    room.nobodys_faction = match whole_or_why(hour, .ReservedCountryNaming)? {
+        .Err(why) => .Err(why)
+        .Ok(table) => {
+            let rows = table.there(mut room.rows)
+            let factions = table.numbers(NOBODYS_FACTION)?
+            if rows.len() != 1 { .Err("reserved country naming does not hold one reserved country") } else if factions.value(rows[0].to_u64()) is .Some(faction) { .Ok(faction) } else { .Err("faction of reserved country naming is not known") }
+        }
+    }
+}
+/// Whom countries fight beside changes a few times a year, so it is kept.
+priv fn SeaRoom.read_counters(mut room: SeaRoom, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    match whole_or_why(hour, .CountryCounterInputs)? {
+        .Err(why) => {
+            room.counters_since = .None
+            room.zero_wars.clear()
+            room.beside.clear()
+            room.beside.lack = .Some(why)
+        }
+        .Ok(table) => {
+            let since = table.last_change([BESIDE.column, ZERO_WAR.column])?
+            if since is .Some(_) && since == room.counters_since { return }
+            room.counters_since = since
+            room.zero_wars.clear()
+            room.beside.clear()
+            let (beside, wars) = (table.bytes(BESIDE)?, table.bytes(ZERO_WAR)?)
+            for row in table.there(mut room.rows) {
+                let .Some(slot) = viewer.slot(table.key(row.to_u64()).low.to_u32()) else { continue }
+                if room.zero_wars.find_index({ own => own.0 == slot }) is .Some(twin) {
+                    let why = "CountryCounterInputs has multiple rows for this canonical owner"
+                    room.zero_wars[twin] = (slot, .Err(why.clone()), .Some(why))
+                    continue
+                }
+                let targets = try nested_at<record.rows.Recorded<Option<Vec<u32>>>>(beside, row.to_u64(), mut room.bytes)
+                let lack: Option<str> = match targets {
+                    .Ok(.Value(.Some(list))) => {
+                        for target in list { room.beside.pairs.push(paired(slot, target)) }
+                        .None
+                    }
+                    .Ok(.Value(.None)) => .Some("CountryCounterInputs.co_belligerents was refused during capture")
+                    .Ok(.NotRecorded) => .Some("CountryCounterInputs.co_belligerents not recorded")
+                    .Err(refusal) => .Some(refusal.why.clone())
+                }
+                let told = try nested_at<record.rows.Recorded<Option<[u8; 2]>>>(wars, row.to_u64(), mut room.bytes)
+                let war: Result<bool, str> = match told {
+                    .Ok(.Value(.Some(own))) => if own[0] == 1 || own == [0, 0] { .Ok(own[0] != 0 && own[1] == 0) } else { .Err("CountryCounterInputs.zero_war has invalid pointer presence") }
+                    .Ok(.Value(.None)) => .Err("CountryCounterInputs.zero_war was refused during capture")
+                    .Ok(.NotRecorded) => .Err("CountryCounterInputs.zero_war not recorded")
+                    .Err(refusal) => .Err(refusal.why.clone())
+                }
+                room.zero_wars.push((slot, war, lack))
+            }
+            room.zero_wars.sort_by { a, b => a.0.cmp(b.0) }
+            room.beside.pairs.sort()
+        }
+    }
+}
+priv fn nested_at<T: record.rows.Value>(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> T from {} fails { record.Invalid } {
+    match cells.state(row) {
+        .Value => if cells.value(row, mut room) is .Some(bytes) { record.rows.nested_of<T>(bytes)? } else { record.rows.Value.lacking<T>()? }
+        .Missing => fail record.Invalid { why: "a missing cell in a bytes column" }
+        .Unrecorded | .Absent => record.rows.Value.lacking<T>()?
+    }
+}
+/// The countries of RelationLinks that nobody knows. As a rule there are none, and the table is long.
+priv fn SeaRoom.read_access(mut room: SeaRoom, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let .Ok(table) = whole_or_why(hour, .RelationLinks)? else {
+        room.access_since = .None
+        room.unlinked.clear()
+        return
+    }
+    let since = table.last_change([ACCESS.column])?
+    if since is .Some(_) && since == room.access_since { return }
+    room.access_since = since
+    room.unlinked.clear()
+    for row in table.there(mut room.rows) {
+        let key = table.key(row.to_u64()).low
+        let number = (key >> 32).to_u32()
+        if number != 0 && viewer.slot(number) is .None { room.unlinked.push((key.to_u32(), number)) }
+    }
+    room.unlinked.sort()
+}
+
+/// The table of a rare question. Refuses in the words of the hour.
+priv fn SeaMoves.table(moves: SeaMoves, table: record.tables.Table) -> map.hour.TableAt from { moves } fails { content.Refused } { moves.hour.whole(table) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+priv fn numbers_in(table: map.hour.TableAt, column: map.hour.NumberColumn) -> map.hour.Numbers from { table } fails { content.Refused } { table.numbers(column) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+priv fn bytes_in(table: map.hour.TableAt, column: map.hour.ByteColumn) -> map.hour.Bytes from { table } fails { content.Refused } { table.bytes(column) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+@inline
+priv fn SeaMoves.row(moves: SeaMoves, province: u32) -> u64 fails { content.Refused } {
+    let .Some(row) = moves.provinces.find(record.file.Key { high: 0, low: province.to_u64() }) else { fail content.Refused { why: "province $province is not recorded" } }
+    row
+}
+@inline
+priv fn SeaMoves.slot(moves: SeaMoves, number: u32) -> u32 fails { content.Refused } {
+    if number == 0 { return 0 }
+    if moves.viewer.slot(number) is .Some(slot) { slot } else { fail content.Refused { why: "country reference $number has no link" } }
+}
+priv fn SeaMoves.controller_number(moves: SeaMoves, province: u32) -> u32 fails { content.Refused } { (moves.ground.controllers.value(moves.row(province)?) ?? 0).to_u32() }
+priv fn SeaMoves.owner_number(moves: SeaMoves, province: u32) -> u32 fails { content.Refused } { (moves.ground.owners.value(moves.row(province)?) ?? 0).to_u32() }
+priv fn SeaMoves.gate(moves: SeaMoves, province: u32) -> u8 fails { content.Refused } { (moves.ground.gates.value(moves.row(province)?) ?? 0).to_u8() }
+
+/// What one country lets another do. As `Moves.recorded_relation`.
+priv fn SeaMoves.relation(moves: SeaMoves, a: u32, b: u32) -> u8 fails { content.Refused } {
+    let table = moves.table(.RelationLinks)?
+    let numbers = moves.viewer.numbers_of(a)
+    for at in 0..numbers.len() {
+        let key = record.derive.pair_key(numbers[numbers.len() - 1 - at], b)
+        if table.find(key) is .Some(row) { return (numbers_in(table, ACCESS)?.value(row) ?? 0).to_u8() }
+    }
+    let first = moves.room.unlinked.view_of().partition_point({ own => own.0 < b })
+    if first < moves.room.unlinked.len() && moves.room.unlinked[first].0 == b { fail content.Refused { why: "a RelationLinks row's country ${moves.room.unlinked[first].1} has no CountryLinks row" } }
+    0
+}
+/// Whether a country fights another. As `Moves.are_fighting`.
+priv fn SeaMoves.may_fight(moves: SeaMoves, a: u32, b: u32) -> bool fails { content.Refused } {
+    let slots = moves.viewer.slots.view_of()
+    let place = slots.partition_point({ own => own < a })
+    if place == slots.len() || slots[place] != a { fail content.Refused { why: "country slot $a has no Countries row" } }
+    if moves.viewer.numbers[place].to_i32() <= 0 || a == b { return false }
+    if b == 0 {
+        match moves.counters_of(a)?.1 { .Ok(own) => return own, .Err(why) => fail content.Refused { why: "country slot $a: $why" } }
+    }
+    let wars: view Pairing = moves.room.wars
+    if inside(wars.lack) is .Some(why) { fail content.Refused { why: why.to_owned() } }
+    if wars.holds(a, b) { return true }
+    if wars.has_stray { fail content.Refused { why: "a row of WarRelations names a country that no recorded country link holds" } }
+    false
+}
+priv fn SeaMoves.counters_of(moves: SeaMoves, owner: u32) -> view (u32, Result<bool, str>, Option<str>) from { moves } fails { content.Refused } {
+    let all = moves.room.zero_wars.view_of()
+    let place = all.partition_point({ own => own.0 < owner })
+    if place == all.len() || all[place].0 != owner {
+        let why = if inside(moves.room.beside.lack) is .Some(lack) { "CountryCounterInputs is unavailable ($lack)" } else { "CountryCounterInputs has no row for this owner" }
+        fail content.Refused { why: "country slot $owner: $why" }
+    }
+    all[place]
+}
+priv fn SeaMoves.fights_beside(moves: SeaMoves, owner: u32, target: u32) -> bool fails { content.Refused } {
+    if inside(moves.counters_of(owner)?.2) is .Some(why) { fail content.Refused { why: "country slot $owner: $why" } }
+    moves.room.beside.holds(owner, target)
+}
+/// A look into an `Option` that leaves the text where it is.
+priv fn inside<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+
+/// How many ships a force has, and whether none of them counts at a strait. It looks through all ships, for a fleet that lies there.
+priv fn SeaMoves.counts_at_strait(moves: SeaMoves, force: u64) -> bool fails { content.Refused } {
+    let (ships, models) = (moves.table(.Ships)?, moves.table(.ShipModels)?)
+    let (forces, kinds) = (numbers_in(ships, SHIP_FORCE)?, numbers_in(models, SHIP_KIND)?)
+    for row in 0..ships.count {
+        if !ships.holds(row) || forces.value(row) != .Some(force.to_i64()) { continue }
+        let .Some(model) = models.find(ships.key(row)) else { fail content.Refused { why: "ship ${record.derive.hex(ships.key(row).low)} has no model row" } }
+        if (kinds.value(model) ?? 0) & 0x80 == 0 { return true }
+    }
+    false
+}
+priv fn SeaMoves.shared_level(moves: SeaMoves, unit: u64, viewer: u32) -> i64 fails { content.Refused } {
+    let table = moves.table(.UnitIntel)?
+    let (seen_by, levels) = (numbers_in(table, SEEN_BY)?, numbers_in(table, SEEN_LEVEL)?)
+    let .Some(rows) = table.rows() else { return 0 }
+    let first = record.file.Key { high: unit >> 32, low: unit << 32 }
+    let last = record.file.Key { high: first.high, low: first.low | 0xffff_ffff }
+    let (low, high): (u64, u64) = (0, rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.key(rows.by_key(middle)) < first { low = middle + 1 } else { high = middle }
+    }
+    while low < rows.len() && !(last < rows.key(rows.by_key(low))) {
+        let row = rows.by_key(low)
+        if table.holds(row) && seen_by.value(row) == .Some(viewer.to_i64()) { return levels.value(row) ?? 0 }
+        low += 1
+    }
+    0
+}
+
+priv const NOT_ASKED: str = "a way over the sea does not ask this"
+
+impl content.units.unit_path.MoveWorld for SeaMoves {
+    fn path_friendly(moves: SeaMoves, owner: u32, target: u32) -> bool fails { content.Refused } {
+        let beside = try moves.fights_beside(owner, target)
+        if beside is .Ok(yes) && yes { return true }
+        let war = try moves.may_fight(owner, target)
+        if war is .Ok(yes) && yes { return true }
+        match beside {
+            .Ok(_) => match war { .Ok(_) => false, .Err(second) => fail content.Refused { why: second.why.clone() } }
+            .Err(first) => fail content.Refused { why: if war is .Err(second) { "${first.why}; ${second.why}" } else { first.why.clone() } }
+        }
+    }
+    fn at_war(moves: SeaMoves, a: u32, b: u32) -> bool fails { content.Refused } { if a == 0 || a == b { false } else { moves.may_fight(a, b)? } }
+    fn military_access(moves: SeaMoves, a: u32, b: u32) -> bool fails { content.Refused } { moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 }
+    fn docking_rights(moves: SeaMoves, a: u32, b: u32) -> bool fails { content.Refused } { moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS != 0 }
+    fn subject_tie(moves: SeaMoves, a: u32, b: u32) -> bool fails { content.Refused } {
+        if inside(moves.room.bonds.lack) is .Some(why) { fail content.Refused { why: why.to_owned() } }
+        if moves.room.bonds.has_stray { fail content.Refused { why: "a row of Subjects names a country without a link" } }
+        moves.room.bonds.holds(a, b)
+    }
+    fn faction(moves: SeaMoves, country: u32) -> Option<u64> fails { content.Refused } {
+        if country == 0 {
+            match moves.room.nobodys_faction { .Ok(own) => return if own != 0 { .Some(own.to_u64()) } else { .None }, .Err(why) => fail content.Refused { why: why.clone() } }
+        }
+        let all = moves.room.factions.view_of()
+        let next = all.partition_point({ own => own.0 <= country })
+        if next > 0 && all[next - 1].0 == country { return .Some(all[next - 1].2.to_u64()) }
+        if inside(moves.room.factions_lack) is .Some(why) { fail content.Refused { why: why.to_owned() } }
+        .None
+    }
+    fn overlord(moves: SeaMoves, country: u32) -> u32 fails { content.Refused } {
+        if inside(moves.room.bonds.lack) is .Some(why) { fail content.Refused { why: why.to_owned() } }
+        let all = moves.room.overlords.view_of()
+        let next = all.partition_point({ own => own.0 <= country })
+        if next > 0 && all[next - 1].0 == country { return all[next - 1].2 }
+        if moves.room.bonds.has_stray { fail content.Refused { why: "a row of Subjects names a country that no recorded country link holds" } }
+        0
+    }
+    fn can_occupy_non_war(moves: SeaMoves, country: u32) -> bool fails { content.Refused } { refused(NOT_ASKED)? }
+    fn enemies(moves: SeaMoves, country: u32) -> Vec<u32> fails { content.Refused } { refused(NOT_ASKED)? }
+    fn controller(moves: SeaMoves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.controller_number(province)?)? }
+    fn controller_raw_positive(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { moves.controller_number(province)?.to_i32() > 0 }
+    fn state_owner(moves: SeaMoves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.owner_number(province)?)? }
+    fn state_owner_raw_positive(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { moves.owner_number(province)?.to_i32() > 0 }
+    fn demilitarized(moves: SeaMoves, province: u32) -> bool fails { content.Refused } {
+        let state = moves.ground.states.value(moves.row(province)?) ?? 0
+        if state == 0 { return false }
+        let table = moves.table(.StateFlags)?
+        let .Some(row) = table.find(record.file.Key { high: 0, low: state.to_u64() }) else { return false }
+        (numbers_in(table, DEMILITARIZED)?.value(row) ?? 0) != 0
+    }
+    fn impassable(moves: SeaMoves, province: u32) -> bool fails { content.Refused } {
+        let state = moves.ground.states.value(moves.row(province)?) ?? 0
+        state != 0 && moves.content.impassable.contains(state.to_u32())
+    }
+    fn owner_area_missing(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { moves.gate(province)? & record.tables.domains.world.ProvinceRow.MOVE_NULL_OWNER_AREA != 0 }
+    fn border_conflict(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { moves.gate(province)? & record.tables.domains.world.ProvinceRow.MOVE_BORDER_CONFLICT != 0 }
+    fn border_conflict_admits(moves: SeaMoves, province: u32, orders_group: u64) -> bool fails { content.Refused } {
+        let table = moves.table(.BorderConflicts)?
+        if orders_group == 0 { return false }
+        let .Some(row) = table.find(record.file.Key { high: 0, low: province.to_u64() }) else { return false }
+        let room: Vec<u8> = []
+        let groups = bytes_in(table, ADMITTED)?.value(row, mut room) ?? []
+        for at in 0..groups.len() / 8 { if std.bytes.load_u64_le(groups, 8 * at) == orders_group { return true } }
+        false
+    }
+    fn has_naval_base(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { refused(NOT_ASKED)? }
+    fn naval_base_active(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { refused(NOT_ASKED)? }
+    fn port_sea(moves: SeaMoves, province: u32) -> u32 fails { content.Refused } { std.num.max(moves.ground.seas.value(moves.row(province)?) ?? 0, 0).to_u32() }
+    fn armies(moves: SeaMoves, province: u32) -> Vec<content.units.unit_path.Occupant> fails { content.Refused } { refused(NOT_ASKED)? }
+    fn land_combat(moves: SeaMoves, province: u32) -> bool fails { content.Refused } { refused(NOT_ASKED)? }
+    fn strait_fleet(moves: SeaMoves, through: u32, owner: u32) -> content.units.unit_path.StraitFleet fails { content.Refused } {
+        let there = moves.table(.ProvinceUnitOrder)?
+        let .Some(place) = there.find(record.file.Key { high: 0, low: through.to_u64() }) else { return .None }
+        let room: Vec<u8> = []
+        let units = bytes_in(there, STANDING_THERE)?.value(place, mut room) ?? []
+        if units.is_empty() { return .None }
+        let forces = moves.table(.TaskForces)?
+        for at in 0..units.len() / 8 {
+            let unit = std.bytes.load_u64_le(units, 8 * at)
+            let .Some(row) = forces.find(record.file.Key { high: 0, low: unit }) else { continue }
+            if !content.units.unit_path.MoveWorld.at_war(moves, moves.slot((numbers_in(forces, FORCE_OWNER)?.value(row) ?? 0).to_u32())?, owner)? { continue }
+            if (numbers_in(forces, FORCE_ROUTE)?.value(row) ?? 0) >= 1 || (numbers_in(forces, FORCE_MISSION)?.value(row) ?? 0) != 0 || !moves.counts_at_strait(unit)? { continue }
+            let roster = moves.slot((numbers_in(forces, FORCE_ROSTER)?.value(row) ?? 0).to_u32())?
+            if content.units.unit_path.discloses(moves, roster, owner, false)? { return .Visible }
+            return if moves.shared_level(unit, owner)? != 0 { .Visible } else { .Unseen }
+        }
+        .None
+    }
+    fn strategic_region(moves: SeaMoves, province: u32) -> Option<u32> { moves.content.areas.get_cloned(province) }
+    fn region_access(moves: SeaMoves, country: u32, area: u32) -> u8 fails { content.Refused } { refused(NOT_ASKED)? }
+    fn evaluate(moves: SeaMoves, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { refused("the rules of straits are not asked by script here")? }
+    fn has_children(moves: SeaMoves, triggers: [content.parser.Item]) -> bool fails { content.Refused } { refused("the rules of straits are not asked by script here")? }
+    fn known_verdict(moves: SeaMoves, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<Option<content.map.adjacency_rules.Verdict>> fails { content.Refused } {
+        let rules = moves.content.graph.rules()
+        let place = std.slice.find_index(rules, { own => own.identity == rule.identity }) ?? rules.len()
+        let .Some(own) = moves.straits.span(place, country, moves.at) else { fail content.Refused { why: "how ${rule.name} stands is not worked out yet" } }
+        // Whoever keeps the way keeps it no longer than this stands.
+        moves.hour.holds_between(own.first, own.last)
+        moves.straits.told(own.told)?
+    }
+}

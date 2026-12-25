@@ -1,0 +1,92 @@
+/// Giving work to the GPU.
+namespace bgpu_core
+
+/// The number for a submission that is about to be made. Those that come to nothing use one up as well.
+fn State.next_submission(mut s: State) -> u64 fails { DeviceError } {
+    s.active_submission += 1
+    if !s.valid { fail DeviceError.Lost }
+    s.active_submission
+}
+
+/// Submits the queue's own writes, and behind them what is in `x`.
+fn submit_runs(mut s: State, mut g: Gear, move x: Submission) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    s.show_written_surfaces(mut g)
+    match move try { take_pending(mut s, mut g)? } {
+        .Ok(own) => if move own is .Some(r) { insert_at(mut x.runs, 0, move r) },
+        .Err(e) => {
+            x.retire(mut s, mut g)
+            fail e
+        }
+    }
+    let list = std.mem.take(mut s.hal_commands)
+    for r in x.runs { list.append_copy(r.list) }
+    let answer = try { g.queue.submit(list, s.drawn_surfaces, s.fence, x.index)? }
+    list.clear()
+    s.hal_commands = move list
+    s.drawn_surfaces.clear()
+    if answer is .Err(e) {
+        x.retire(mut s, mut g)
+        fail s.hal_error(e)
+    }
+    s.last_submission = std.num.max(s.last_submission, x.index)
+    for r in x.runs { r.held[0].note_use(mut s, x.index) }
+    s.life.active.push(move x)
+}
+
+/// Submits only the queue's own writes.
+fn submit_writes(mut s: State, mut g: Gear, index: u64) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    let x = s.new_submission(index)
+    submit_runs(mut s, mut g, move x)?
+}
+
+/// Notes that the next submission draws on a texture, if it is a surface's.
+fn State.note_surface(mut s: State, i: u32) -> bool {
+    let .Some(t) = s.textures.items[i.to_u64()].surface else { return false }
+    if s.textures.is_destroyed(i) { return false }
+    if !s.drawn_surfaces.contains(t) { s.drawn_surfaces.push(t) }
+    true
+}
+
+/// Makes the textures of surfaces that the queue wrote to on its own ready to be shown.
+priv fn State.show_written_surfaces(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+    if !s.pending.is_recording { return }
+    let written = std.mem.take(mut s.pending.run.held[0].textures)
+    for i in written { if s.note_surface(i) { s.texture_uses.set_single(s.shown_use(i)) } }
+    s.pending.run.held[0].textures = move written
+    if !s.texture_uses.barriers.is_empty() { flush_device_barriers(mut s, mut g, s.pending.run.encoder.to_u64()) }
+}
+
+/// Submits the queue's own writes if any is to buffer `i`.
+fn flush_writes_to(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    let index = s.next_submission()?
+    if s.buffers.items[i.to_u64()].is_pending { submit_writes(mut s, mut g, index)? }
+}
+
+/// Submits the queue's own writes, and answers the submission to wait for until everything given to the queue so far is
+/// done, or `.None` if it is.
+pub fn Device.on_submitted_work_done(d: Device) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
+        // If the device is lost there is nothing to submit, and what was submitted still counts.
+        try { flush_all_writes(mut l.state[0], mut l.gear[0])? } catch { e => std.Log.warn("The queue's writes were not submitted: ${e.text()}") }
+        let n = l.state[0].life.active.len()
+        if n == 0 { .None } else { .Some(l.state[0].life.active[n - 1].index) }
+    })
+}
+
+priv fn flush_all_writes(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    let index = s.next_submission()?
+    if s.pending.is_recording { submit_writes(mut s, mut g, index)? }
+}
+
+/// Whether the device knows, as of the last poll, that the GPU has finished submission `index`.
+pub fn Device.is_done(d: Device, index: u64) -> bool {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool {
+        let s = l.state[0]
+        index <= s.last_submission && (s.life.active.is_empty() || s.life.active[0].index > index)
+    })
+}
+
+/// The nanoseconds in one unit of a timestamp query.
+pub fn Device.get_timestamp_period(d: Device) -> f32 {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> f32 { if l.state[0].internals.normalizer is .Some { 1.0 } else { l.gear[0].queue.get_timestamp_period() } })
+}
