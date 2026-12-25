@@ -43,7 +43,7 @@ priv fn users_of(mut file: exe.elf.File, text: u32) -> Vec<(u32, u32)> needs { s
 }
 
 test "the examples are compiled" {
-    // Until the bodies are there nothing of it runs.
+    // They need the game itself, so nothing of it runs here.
     if std.u64.black_box(0) == 1 { provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         assert before_main(exe.Rva { at: 0x758f50 })? == 1
         assert in_a_child(7, "game")?.is_postern_1_20_2()

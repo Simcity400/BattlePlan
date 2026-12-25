@@ -1,0 +1,57 @@
+namespace exe.numeric
+
+priv const NAME: u32 = 0x200
+priv const LIST: u32 = 0x300
+/// Two rows with the numbers 13 and 11 from the first byte on.
+priv fn filling() -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(0)
+    for (slot, ordinal) in [(0u32, 13u8), (1, 11)] {
+        code.rip([0x48, 0x8d, 0x05], NAME)
+        code.rip([0x48, 0x89, 0x05], LIST + slot * 16)
+        code.rip([0xc7, 0x05], LIST + slot * 16 + 8 - 4)
+        code.raw([ordinal, 0, 0, 0])
+    }
+    code
+}
+test "rows keep their own numbers, and a row that is torn apart is refused" {
+    let bytes = filling().bytes.clone()
+    assert bytes.len() == 48
+    assert native_rows(exe.synthetic_elf.flat(bytes)?, 0, 48, LIST, 2)? == [(NAME, 13), (NAME, 11)]
+    assert (try native_rows(exe.synthetic_elf.flat(bytes)?, 0, 47, LIST, 2)).is_err() && (try native_rows(exe.synthetic_elf.flat(bytes)?, 0, 48, LIST, 3)).is_err()
+    assert (try native_rows(exe.synthetic_elf.flat(bytes)?, 0, 48, LIST + 16, 2)).is_err()
+    bytes[16] = bytes[16] ^ 16
+    assert (try native_rows(exe.synthetic_elf.flat(bytes)?, 0, 48, LIST, 2)).is_err()
+}
+test "a list is handed out with its length" {
+    let code = exe.synthetic_program.Code.new(0)
+    code.raw([0x55, 0x48, 0x89, 0xe5, 0xc7, 0x07, 37, 0, 0, 0])
+    code.rip([0x48, 0x8d, 0x05], LIST)
+    code.raw([0x5d, 0xc3])
+    assert native_list(exe.synthetic_elf.flat(code.bytes)?, 0)? == (37, LIST)
+    let other = code.bytes.clone()
+    other[17] = 0x90
+    assert (try native_list(exe.synthetic_elf.flat(other)?, 0)).is_err()
+    let call = exe.synthetic_program.Code.new(0)
+    call.call(0x40)
+    assert native_call(exe.synthetic_elf.flat(call.bytes)?, 0)? == 0x40 && (try native_call(exe.synthetic_elf.flat(call.bytes)?, 1)).is_err()
+}
+test "a callback has a name and two functions, and neither may be left over" {
+    let image: Vec<u8> = [0 for _ in 0u64..0x200]
+    let code = exe.synthetic_program.Code.new(0)
+    for function in [0x100u32, 0x120, 0x140, 0x160] { code.rip([0x48, 0x8d, 0x05], function) }
+    let looking_after = exe.synthetic_program.Code.new(0x120 + NATIVE_CALLBACK_TYPE)
+    looking_after.rip([0x48, 0x8d, 0x05], 0x1c0)
+    let second = exe.synthetic_program.Code.new(0x160 + NATIVE_CALLBACK_TYPE)
+    second.rip([0x48, 0x8d, 0x05], 0x1d0)
+    for piece in [code, looking_after, second] { for i in 0..piece.bytes.len() { image[piece.at.to_u64() + i] = piece.bytes[i] } }
+    let names = b"one\0three\0"
+    for i in 0..names.len() { image[0x180 + i] = names[i] }
+    let program = exe.synthetic_elf.flat(image)?
+    let found: Vec<Property> = []
+    native_callbacks(program, (0, 28), (0x180, 0x18a), mut found)?
+    assert found.len() == 2 && found[1].name == "three" && found[1].identity == .Callback { vtable_rva: 0x1d0, value_reader_rva: 0x140, input_reader_rva: 0x160 }
+    for (to, last) in [(21u32, 0x18au32), (28, 0x184), (28, 0x189)] {
+        let none: Vec<Property> = []
+        assert (try native_callbacks(program, (0, to), (0x180, last), mut none)).is_err()
+    }
+}

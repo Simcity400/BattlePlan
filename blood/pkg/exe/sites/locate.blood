@@ -4,7 +4,23 @@
 namespace exe.sites
 
 @derive(Copy, Eq)
-priv enum Reason { Changed, Ambiguous, Unreached, Disagree, Section, Shape, Retargeted, Dependent, Unwitnessed, Unreadable, Layout(u64) }
+priv enum Reason {
+    Changed
+    Ambiguous
+    Unreached
+    Disagree
+    Section
+    Shape
+    Retargeted
+    Dependent
+    Unwitnessed
+    Unreadable
+    Layout(u64)
+    // Only of the native Linux game.
+    Unplaced
+    Unrecorded
+    SeveralTables
+}
 
 priv fn reason_text(reason: Reason) -> str {
     match reason {
@@ -19,6 +35,9 @@ priv fn reason_text(reason: Reason) -> str {
         .Unwitnessed => "no constructor witnesses its class layout on this build"
         .Unreadable => "part of the running image could not be read"
         .Layout(vtable) => "struct layouts are unverified on this build: the constructor of ${vtable_name(vtable)} changed"
+        .Unplaced => "nobody has found it in the native Linux game"
+        .Unrecorded => "nothing is known to recognise it by in another build of the native Linux game"
+        .SeveralTables => "its class has several tables in the native Linux game, and which of them it is isn't known"
     }
 }
 priv fn vtable_name(vtable: u64) -> str {
@@ -268,8 +287,14 @@ pub fn Located.locate(image: Image, layout_checked: bool) -> Located needs { Sou
 pub fn Located.locate_build(image: Image, sha256: [u8; 32]) -> Located needs { Source } {
     search(image, is_layout_checked(sha256), .Some(sha256))
 }
-/// The same from the bytes of an executable, for a game that would lie at `base`.
+/// The same from the bytes of an executable, for a game that would lie at `base`. The native Linux game's file is copied for it once; whoever
+/// has it as an `exe.elf.File` calls `exe.linux.located`.
 pub fn Located.from_file(file: [u8], sha256: [u8; 32], base: u64) -> Located fails { exe.Withheld } {
+    if exe.elf.is_elf(file) {
+        let identity = exe.build.Identity { size: file.len(), sha256 }
+        let read = exe.elf.File.parse(file.to_vec()) catch { exe.Invalid { why } => fail exe.Withheld { part: "executable image", reason: why.clone() } }
+        return exe.linux.located(read, identity, base)
+    }
     let laid = FileImage.new(file, base)?
     provide { Source.File(laid) } { Located.locate_build(laid.image(), sha256) }
 }

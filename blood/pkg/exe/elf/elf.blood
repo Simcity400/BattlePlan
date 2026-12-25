@@ -2,8 +2,25 @@
 /// texts and functions reads both. What only this file has stands beside it: its method tables, and its classes by name.
 namespace exe.elf
 
+/// The first bytes of a 64-bit little-endian program.
+priv const MAGIC: [u8; 7] = b"\x7fELF\x02\x01\x01"
+/// That it can lie anywhere in memory, and runs on x86-64.
+priv const KIND_AND_MACHINE: u32 = 0x003e0003
+priv const HEADER: u64 = 64
+priv const SECTION_HEADER: u64 = 64
+priv const NO_BITS: u32 = 8
+priv const WRITABLE: u64 = 1
+priv const ALLOCATED: u64 = 2
+priv const EXECUTABLE: u64 = 4
+priv const OF_A_THREAD: u64 = 0x400
+
+pub const CODE: str = ".text"
+pub const TEXTS: str = ".rodata"
+/// Method tables and descriptions of classes: data that the system fills with addresses once and then protects.
+pub const OBJECT_TABLES: str = ".data.rel.ro"
+
 /// Whether these are the first bytes of a 64-bit Linux program.
-pub fn is_elf(file: [u8]) -> bool { sys.missing() }
+pub fn is_elf(file: [u8]) -> bool { std.bytes.starts_with(file, MAGIC) }
 
 /// A method table. All numbers of a file count from its first byte in memory.
 @derive(Copy, Eq)
@@ -20,33 +37,292 @@ pub struct File {
     /// Its `base` is 0, so an address in the file and an rva are the same number. Its functions are those of `.eh_frame`. `classes()` is
     /// empty, for that is how Windows describes them; `leas()` is empty until `File.find_loads`.
     pub program: exe.program.Program
+    /// The names of the program's sections, in their order.
+    priv names: Vec<str>
     priv tables: Vec<Table>
+    /// (hash of the class's name, place in `tables`) of every first table, in order.
+    priv by_name: Vec<(u64, u64)>
     /// From a class to the first class it is made of, in order.
     priv bases: Vec<(u32, u32)>
 }
 
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
 /// Reads the headers, the sections, the bounds of all functions, the method tables and the bases of the classes. Every number is checked
 /// before it is used, so a cut or damaged file is refused and never read past its end.
-pub fn File.parse(move bytes: Vec<u8>) -> File fails { exe.Invalid } { sys.missing() }
+pub fn File.parse(move bytes: Vec<u8>) -> File fails { exe.Invalid } {
+    let found = read_sections(bytes)?
+    let headed: Vec<exe.program.Headed> = [one.head for one in found]
+    let names: Vec<str> = [one.name.clone() for one in found]
+    let program = exe.program.Program.from_sections(move bytes, headed, 0)?
+    let file = File { program, names, tables: [], by_name: [], bases: [] }
+    let functions = functions_of(file)
+    file.program.set_functions(functions)
+    let tables = tables_of(file)
+    file.tables = tables
+    let by_name = names_of(file)
+    file.by_name = by_name
+    let bases = bases_of(file)
+    file.bases = bases
+    file
+}
 
 /// Finds every address that code loads with a `lea`, for `file.program.leas()`: who uses a text, a table or a global. It looks through
 /// all the code, so only whoever asks for them calls it.
-pub fn File.find_loads(mut file: File) needs { std.tasks.Tasks } { sys.missing() }
+pub fn File.find_loads(mut file: File) needs { std.tasks.Tasks } { file.program.find_loads() }
+
+/// Which of the program's sections has this name.
+pub fn File.section(file: File, name: str) -> Option<u64> {
+    for i in 0..file.names.len() { if file.names[i] == name { return .Some(i) } }
+    .None
+}
+/// The first address of a section and the one behind its last byte in the file.
+pub fn File.bounds(file: File, name: str) -> Option<(u32, u32)> {
+    let section = file.program.sections()[file.section(name)?]
+    .Some((section.rva, section.rva + section.raw_size))
+}
 
 /// Every method table, in order.
-pub fn File.tables(file: File) -> [Table] from { file } { sys.missing() }
+pub fn File.tables(file: File) -> [Table] from { file } { file.tables }
 /// The table that begins at `vtable`.
-pub fn File.table_at(file: File, vtable: u32) -> Option<Table> { sys.missing() }
+pub fn File.table_at(file: File, vtable: u32) -> Option<Table> {
+    let low: u64 = 0
+    let high = file.tables.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if file.tables[middle].vtable < vtable { low = middle + 1 } else { high = middle }
+    }
+    if low < file.tables.len() && file.tables[low].vtable == vtable { .Some(file.tables[low]) } else { .None }
+}
 /// The first table of the class with this name, written as the file has it: `5CUnit`, `N3map5CUnitE`. Nothing if two classes have it.
-pub fn File.table_named(file: File, name: str) -> Option<Table> { sys.missing() }
+pub fn File.table_named(file: File, name: str) -> Option<Table> {
+    let hash = exe.program.fnv1a(name)
+    let at: u64 = 0
+    let high = file.by_name.len()
+    while at < high {
+        let middle = (at + high) / 2
+        if file.by_name[middle].0 < hash { at = middle + 1 } else { high = middle }
+    }
+    let found: Option<Table> = .None
+    while at < file.by_name.len() && file.by_name[at].0 == hash {
+        let table = file.tables[file.by_name[at].1]
+        at += 1
+        let .Ok(own) = try name_bytes(file.program, table.class) else { continue }
+        if !std.bytes.eq(own, name) { continue }
+        if found.is_some() { return .None }
+        found = .Some(table)
+    }
+    found
+}
 /// The name of a class as the file has it.
-pub fn File.class_name(file: File, class: u32) -> str fails { exe.Invalid } { sys.missing() }
+pub fn File.class_name(file: File, class: u32) -> str fails { exe.Invalid } {
+    let name = name_bytes(file.program, class)?
+    std.bytes.to_str(name) catch { std.Malformed { .. } => fail invalid("a class's name is not UTF-8") }
+}
 /// The first class that a class is made of. Nothing for one that stands alone, or whose first base lies elsewhere than at its beginning.
-pub fn File.base_of(file: File, class: u32) -> Option<u32> { sys.missing() }
+pub fn File.base_of(file: File, class: u32) -> Option<u32> {
+    let low: u64 = 0
+    let high = file.bases.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if file.bases[middle].0 < class { low = middle + 1 } else { high = middle }
+    }
+    if low < file.bases.len() && file.bases[low].0 == class { .Some(file.bases[low].1) } else { .None }
+}
 /// The function at a place of a method table. A class with a virtual destructor has two slots for it here and one on Windows, so the
 /// methods behind it have a number that is higher by one.
-pub fn File.slot(file: File, vtable: u32, index: u64) -> u32 fails { exe.Invalid } { sys.missing() }
+pub fn File.slot(file: File, vtable: u32, index: u64) -> u32 fails { exe.Invalid } {
+    if index > std.u32.MAX.to_u64() / 8 || vtable.to_u64() + index * 8 > std.u32.MAX.to_u64() { fail invalid("a method table has no such place") }
+    let method = pointer(file.program, vtable + (index * 8).to_u32())?
+    if !file.program.is_code(method) { fail invalid("a method table is shorter than its class says") }
+    method
+}
+
+/// The parts of a class's name.
+pub struct ClassName {
+    /// From the outermost namespace to the class itself.
+    pub parts: Vec<str>
+    /// The class is a template. Its arguments aren't in `parts`.
+    pub is_template: bool
+}
+/// Takes a class's name as the file has it apart, or nothing if it is built in another way.
+pub fn ClassName.of(name: str) -> Option<ClassName> {
+    let at: u64 = 0
+    let end = name.len()
+    if end > 0 && name.byte(0) == 'N' {
+        if end < 2 || name.byte(end - 1) != 'E' { return .None }
+        at = 1
+        end -= 1
+    }
+    let parts: Vec<str> = []
+    while at < end {
+        let len: u64 = 0
+        while at < end && std.text.is_ascii_digit(name.byte(at)) {
+            len = len * 10 + (name.byte(at) - '0').to_u64()
+            if len > end { return .None }
+            at += 1
+        }
+        if len == 0 || len > end - at { return .None }
+        for i in at..at + len { if name.byte(i) >= 0x80 { return .None } }
+        parts.push("${name[at..at + len]}")
+        at += len
+        if at < end && name.byte(at) == 'I' { return .Some(ClassName { parts, is_template: true }) }
+    }
+    if parts.is_empty() { .None } else { .Some(ClassName { parts, is_template: false }) }
+}
 
 /// What Windows calls the class: `.?AVCUnit@@` for `5CUnit`, `.?AVCUnit@map@@` for `N3map5CUnitE`. Nothing for a template, whose
 /// arguments the two compilers write differently.
-pub fn windows_name(name: str) -> Option<str> { sys.missing() }
+pub fn windows_name(name: str) -> Option<str> {
+    let found = ClassName.of(name)?
+    if found.is_template { return .None }
+    let parts = found.parts.clone()
+    parts.reverse()
+    .Some(".?AV${std.text.join(parts, "@")}@@")
+}
+
+/// Where the distance of four bytes at `rva` leads. It counts from behind itself.
+pub fn relative(program: exe.program.Program, rva: u32) -> u32 fails { exe.Invalid } {
+    let target = rva.to_i64() + 4 + program.u32_at(rva)?.to_i32().to_i64()
+    if target < 0 || target > std.u32.MAX.to_i64() { fail invalid("a distance in the code leads out of the program") }
+    target.to_u32()
+}
+/// The address that lies at `rva`.
+pub fn pointer(program: exe.program.Program, rva: u32) -> u32 fails { exe.Invalid } {
+    let value = program.u64_at(rva)?
+    if value > std.u32.MAX.to_u64() { fail invalid("an address in the data leads out of the program") }
+    value.to_u32()
+}
+/// The number that a function hands out, if it does nothing else.
+pub fn constant_of(program: exe.program.Program, function: u32) -> Option<u32> {
+    let .Ok(code) = try program.bytes_at(function, 11) else { return .None }
+    if code[..8] == b"\x55\x48\x89\xe5\x31\xc0\x5d\xc3"[..] { return .Some(0) }
+    if code[..5] == b"\x55\x48\x89\xe5\xb8"[..] && code[9] == 0x5d && code[10] == 0xc3 { .Some(std.bytes.load_u32_le(code, 5)) } else { .None }
+}
+
+/// The bytes of a class's name, up to its zero.
+priv fn name_bytes(program: exe.program.Program, class: u32) -> [u8] from { program } fails { exe.Invalid } {
+    if class > std.u32.MAX - 8 { fail invalid("a class lies outside the program") }
+    let at = pointer(program, class + 8)?
+    if !program.is_read_only(at, 1) { fail invalid("a class has no name") }
+    program.text_bytes(at)?
+}
+
+priv struct Named { name: str, head: exe.program.Headed }
+
+priv fn span(file: [u8], from: u64, len: u64) -> [u8] from { file } fails { exe.Invalid } {
+    if from > file.len() || len > file.len() - from { fail invalid("the native game's file ends inside its headers") }
+    file[from..from + len]
+}
+
+/// The sections that lie in memory when the program runs, in the order of their addresses.
+priv fn read_sections(file: [u8]) -> Vec<Named> fails { exe.Invalid } {
+    if !is_elf(file) || file.len() < HEADER || std.bytes.load_u32_le(file, 16) != KIND_AND_MACHINE { fail invalid("the native game's file is not an x86-64 Linux program") }
+    let count = std.bytes.load_u16_le(file, 60).to_u64()
+    let names_at = std.bytes.load_u16_le(file, 62).to_u64()
+    if std.bytes.load_u16_le(file, 58).to_u64() != SECTION_HEADER || names_at >= count { fail invalid("the native game's file has no table of sections") }
+    let headers = span(file, std.bytes.load_u64_le(file, 40), count * SECTION_HEADER)?
+    let names = span(file, std.bytes.load_u64_le(headers, names_at * SECTION_HEADER + 24), std.bytes.load_u64_le(headers, names_at * SECTION_HEADER + 32))?
+    let found: Vec<Named> = []
+    for index in 0..count {
+        let at = index * SECTION_HEADER
+        let is_empty = std.bytes.load_u32_le(headers, at + 4) == NO_BITS
+        let flags = std.bytes.load_u64_le(headers, at + 8)
+        let address = std.bytes.load_u64_le(headers, at + 16)
+        let size = std.bytes.load_u64_le(headers, at + 32)
+        // The zeros of a thread's own data have an address, but take no room there.
+        if flags & ALLOCATED == 0 || size == 0 || (is_empty && flags & OF_A_THREAD != 0) { continue }
+        if address > std.u32.MAX.to_u64() || size > std.u32.MAX.to_u64() { fail invalid("a section of the native game's file is too large") }
+        found.push(Named {
+            name: section_name(names, std.bytes.load_u32_le(headers, at).to_u64())?
+            head: exe.program.Headed {
+                rva: address.to_u32()
+                size: size.to_u32()
+                file_offset: if is_empty { 0 } else { std.bytes.load_u64_le(headers, at + 24) }
+                file_size: if is_empty { 0 } else { size.to_u32() }
+                is_executable: flags & EXECUTABLE != 0
+                is_writable: flags & WRITABLE != 0
+            }
+        })
+    }
+    found.sort_by { a, b => a.head.rva.cmp(b.head.rva) }
+    found
+}
+priv fn section_name(names: [u8], from: u64) -> str fails { exe.Invalid } {
+    if from >= names.len() { fail invalid("a section of the native game's file has no name") }
+    let end = std.bytes.find_byte(names, from, names.len(), 0)
+    std.bytes.to_str(names[from..end]) catch { std.Malformed { .. } => fail invalid("a section of the native game's file has no name") }
+}
+
+/// Every method table: how far its pointer lies behind the object's start, the class, and then the methods.
+priv fn tables_of(file: File) -> Vec<Table> {
+    let tables: Vec<Table> = []
+    let .Some(section) = file.section(OBJECT_TABLES) else { return tables }
+    let .Some((from, to)) = file.bounds(OBJECT_TABLES) else { return tables }
+    let .Some((code, code_end)) = file.bounds(CODE) else { return tables }
+    let data = file.program.section_data(section)
+    let at: u64 = 16
+    while at + 8 <= data.len() {
+        let back = std.bytes.load_i64_le(data, at - 16)
+        let class = std.bytes.load_u64_le(data, at - 8)
+        let first = std.bytes.load_u64_le(data, at)
+        let is_table = first >= code.to_u64() && first < code_end.to_u64() && class >= from.to_u64() && class < to.to_u64() && back <= 0 && back >= 0 - std.u32.MAX.to_i64()
+        if is_table && (try name_bytes(file.program, class.to_u32())).is_ok() {
+            tables.push(Table { vtable: from + at.to_u32(), offset: (0 - back).to_u32(), class: class.to_u32() })
+        }
+        at += 8
+    }
+    tables
+}
+priv fn names_of(file: File) -> Vec<(u64, u64)> {
+    let names: Vec<(u64, u64)> = []
+    for i in 0..file.tables.len() {
+        if file.tables[i].offset != 0 { continue }
+        if (try name_bytes(file.program, file.tables[i].class)) is .Ok(name) { names.push((exe.program.fnv1a(name), i)) }
+    }
+    names.sort()
+    names
+}
+
+/// What the description of a class begins with says how it is derived. The system fills it in when the program starts, so the file only has
+/// the name of what comes there.
+priv const ONE_BASE: str = "_ZTVN10__cxxabiv120__si_class_type_infoE"
+priv const SEVERAL_BASES: str = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"
+priv const SYMBOL: u64 = 24
+priv const RELOCATION: u64 = 24
+/// An address with something added to it. The first 16 bytes of a method table lie in front of its methods.
+priv const ADDRESS: u32 = 1
+priv const TO_METHODS: u64 = 16
+/// The first of several bases is public and lies at the object's start.
+priv const PUBLIC_AT_START: u64 = 2
+
+priv fn bases_of(file: File) -> Vec<(u32, u32)> {
+    let bases: Vec<(u32, u32)> = []
+    let .Some(relocations) = file.section(".rela.dyn") else { return bases }
+    let .Some(symbols) = file.section(".dynsym") else { return bases }
+    let .Some(texts) = file.section(".dynstr") else { return bases }
+    let one = symbol_named(file.program.section_data(symbols), file.program.section_data(texts), ONE_BASE)
+    let several = symbol_named(file.program.section_data(symbols), file.program.section_data(texts), SEVERAL_BASES)
+    let rows = file.program.section_data(relocations)
+    for i in 0..rows.len() / RELOCATION {
+        let at = i * RELOCATION
+        if std.bytes.load_u32_le(rows, at + 8) != ADDRESS || std.bytes.load_u64_le(rows, at + 16) != TO_METHODS { continue }
+        let symbol = std.bytes.load_u32_le(rows, at + 12)
+        let class = std.bytes.load_u64_le(rows, at)
+        if class > (std.u32.MAX - 32).to_u64() { continue }
+        let place: u32 = 0
+        if one == .Some(symbol) { place = class.to_u32() + 16 }
+        else if several == .Some(symbol) && (try file.program.u64_at(class.to_u32() + 32)) == .Ok(PUBLIC_AT_START) { place = class.to_u32() + 24 }
+        else { continue }
+        if (try pointer(file.program, place)) is .Ok(base) && base != 0 { bases.push((class.to_u32(), base)) }
+    }
+    bases.sort()
+    bases
+}
+priv fn symbol_named(symbols: [u8], texts: [u8], name: str) -> Option<u32> {
+    for i in 0..symbols.len() / SYMBOL {
+        let at = std.bytes.load_u32_le(symbols, i * SYMBOL).to_u64()
+        if at + name.len() < texts.len() && texts[at + name.len()] == 0 && std.bytes.eq(texts[at..at + name.len()], name) { return .Some(i.to_u32()) }
+    }
+    .None
+}

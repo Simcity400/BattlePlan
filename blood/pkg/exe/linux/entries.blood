@@ -13,9 +13,10 @@
 ///                                              by its name on Windows, where the value is here. The others read 0
 ///     END(NAME, PLACE, rax)                    where the function is over, if the AT before it stands inside one and the hook has an
 ///                                              `after`: where the result is, or `_`. Several may follow one AT
-///     JUMP(NAME, PLACE, AFTER, 0x..)           the jump of the AT or END at PLACE is written so far in front of it, because a jump leads to
-///                                              PLACE or too little room is there. What lies between runs first
-///     JUMP(NAME, PLACE, PADDING, 0x..)         it is written into this unused gap between two pieces of code, and two bytes at PLACE lead there
+///     JUMP(NAME, PLACE, AFTER, 0x5)            the jump of the AT or END at PLACE is written that many bytes in front of it, because a jump
+///                                              leads to PLACE or too little room is there. What lies between runs first
+///     JUMP(NAME, PLACE, PADDING, 0x..)         it is written into the unused gap that lies there, between two pieces of code, and two bytes at
+///                                              PLACE lead to it
 ///
 /// A hook has several ATs if the compiler has laid the function into more than one place. Registers are written small and in full: `rdi`, `xmm0`.
 namespace exe.linux
@@ -41,8 +42,41 @@ pub struct Entry {
     pub is_end: bool
 }
 
+/// An AT or END with its JUMP, as places.blood holds it. All three are places of 1.20.2.0 but `site`, which is the hook's in hooks.def.
+@derive(Copy)
+priv struct Line { site: u32, place: u32, way: Way, jump: u32, is_end: bool }
+
 /// The places of the hook whose line in hooks.def has this site, in the order of their lines, so that number `i` is the hook's `i`-th AT or
 /// END in linux.def. Fails if one of them isn't found, for a hook that stands in half its places misses calls without a word.
 ///
 /// The bytes are those of the file. Whoever writes there first looks whether the game in memory still has the same.
-pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } { sys.missing() }
+pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } {
+    let lines: Vec<Line> = [line for line in LINES if line.site.to_u64() == site.at]
+    entries_at(file.program, located, site, lines)?
+}
+priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, site: exe.Rva, lines: [Line]) -> Vec<Entry> fails { exe.Withheld } {
+    if lines.is_empty() { fail exe.sites.missing(site, .Unplaced) }
+    let natives: Vec<u32> = [line.place for line in lines]
+    for line in lines { natives.push(line.jump) }
+    let finder = finder_for(program, layout_with(located.identity()), natives)
+    let found: Vec<Entry> = []
+    for line in lines {
+        let place = placed(find_code(finder, program, line.place), site)?
+        let jump = if line.way == .Here { place } else { placed(find_code(finder, program, line.jump), site)? }
+        // From a jump in front of the place the game has to come there by itself.
+        if line.way == .After && (jump.start != place.start || jump.at >= place.at) { fail exe.sites.missing(site, .Changed) }
+        found.push(Entry { code: code_at(program, place, located.base()), jump: code_at(program, jump, located.base()), way: line.way, is_end: line.is_end })
+    }
+    found
+}
+priv fn placed(found: Result<Found, exe.sites.Missing>, site: exe.Rva) -> Found fails { exe.Withheld } {
+    match found { .Ok(place) => place, .Err(why) => fail exe.sites.missing(site, why) }
+}
+priv fn code_at(program: exe.program.Program, place: Found, base: u64) -> exe.sites.Code {
+    exe.sites.Code.of_native(program, exe.sites.NativePlace { key: 0, at: place.at, start: place.start, end: place.end }, base)
+}
+/// The layout of the build with this SHA-256.
+priv fn layout_with(identity: Option<[u8; 32]>) -> Option<Layout> {
+    let sha256 = identity?
+    if sha256 == BUILD_1_20_2.exe_sha256 { .Some(.Initial) } else if sha256 == BUILD_1_20_2_1.exe_sha256 { .Some(.Hotfix) } else { .None }
+}

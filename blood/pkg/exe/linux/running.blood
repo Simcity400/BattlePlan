@@ -1,6 +1,10 @@
 /// Where the native game's program lies in a process, from what Linux tells of it. No memory of the game is read for that.
 namespace exe.linux
 
+priv const IMAGE: str = "native game program"
+/// Under this number the system says where a program's headers lie.
+priv const AT_PHDR: u64 = 3
+
 /// A stretch of the program's code in memory: from `address` to before `end`, and from `offset` on in the file.
 @derive(Copy, Eq)
 pub struct Stretch { pub address: u64, pub end: u64, pub offset: u64 }
@@ -15,11 +19,79 @@ pub struct Running {
 /// `process` is its folder, `/proc/self` or `/proc/1234`, and `program` the game's file, which may be a link. The program is known by the
 /// file's number and by where the system says its headers lie, for the same file may be mapped twice, and on Btrfs the number of the disk is
 /// another in `maps` than anywhere else. Fails with `Withheld` if the program isn't in the process, or not yet.
-pub fn Running.of(process: str, program: str) -> Running needs { std.sys.Fs } fails { std.sys.IoError, exe.Withheld } { sys.missing() }
+pub fn Running.of(process: str, program: str) -> Running needs { std.sys.Fs } fails { std.sys.IoError, exe.Withheld } {
+    let inode = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(program))?.inode
+    let auxv = std.sys.Fs.read("$process/auxv")?
+    let maps = std.sys.Fs.read("$process/maps")?
+    Running.read(maps, auxv, inode)?
+}
 
 /// The same from what the process's `maps` and `auxv` hold and the file's number.
-pub fn Running.read(maps: [u8], auxv: [u8], inode: u64) -> Running fails { exe.Withheld } { sys.missing() }
+pub fn Running.read(maps: [u8], auxv: [u8], inode: u64) -> Running fails { exe.Withheld } {
+    let headers: Option<u64> = .None
+    for i in 0..auxv.len() / 16 {
+        if headers.is_none() && std.bytes.load_u64_le(auxv, i * 16) == AT_PHDR { headers = .Some(std.bytes.load_u64_le(auxv, i * 16 + 8)) }
+    }
+    let .Some(headers) = headers else { fail exe.Withheld { part: IMAGE, reason: "the process names no program headers" } }
+    let base: Option<u64> = .None
+    let code: Vec<Stretch> = []
+    let from: u64 = 0
+    while from < maps.len() {
+        let end = std.bytes.find_byte(maps, from, maps.len(), '\n')
+        if mapping_of(maps[from..end]) is .Some(line) && line.inode == inode {
+            if line.stretch.offset == 0 && headers >= line.stretch.address && headers < line.stretch.end { base = .Some(line.stretch.address) }
+            if line.is_code { code.push(line.stretch) }
+        }
+        from = end + 1
+    }
+    let .Some(base) = base else { fail exe.Withheld { part: IMAGE, reason: "the process has not mapped it" } }
+    Running { base, code }
+}
+
+@derive(Copy)
+priv struct Mapping { stretch: Stretch, is_code: bool, inode: u64 }
+/// A line of `maps`: `55d0c000-55d0e000 r-xp 00002000 103:02 1835 /games/hoi4`.
+priv fn mapping_of(line: [u8]) -> Option<Mapping> {
+    let words: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < line.len() && words.len() < 5 {
+        if line[at] == ' ' {
+            at += 1
+            continue
+        }
+        let end = std.bytes.find_byte(line, at, line.len(), ' ')
+        words.push((at, end))
+        at = end
+    }
+    if words.len() < 5 { return .None }
+    let range = line[words[0].0..words[0].1]
+    let middle = std.bytes.find_byte(range, 0, range.len(), '-')
+    if middle == range.len() { return .None }
+    let address = number_in(range[..middle], 16)?
+    let end = number_in(range[middle + 1..], 16)?
+    let offset = number_in(line[words[2].0..words[2].1], 16)?
+    let inode = number_in(line[words[4].0..words[4].1], 10)?
+    .Some(Mapping { stretch: Stretch { address, end, offset }, is_code: line[words[1].0..words[1].1] == b"r-xp"[..], inode })
+}
+/// The whole text as a number.
+priv fn number_in(text: [u8], radix: u8) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let at: u64 = 0
+    let number = (try std.bytes.parse_u64(text, radix, mut at)).ok()?
+    if at == text.len() { .Some(number) } else { .None }
+}
 
 /// Whether all of a span is code of the program and comes from the place in the file that its distance from `base` says. Asked before a
 /// hook is written there; whether the bytes are still the game's own is another question (`Entry`).
-pub fn Running.holds(running: Running, address: u64, len: u64) -> bool { sys.missing() }
+pub fn Running.holds(running: Running, address: u64, len: u64) -> bool {
+    if address < running.base || len > std.u64.MAX - address { return false }
+    let at = address
+    // A page that was changed once is a mapping of its own, so a span may go on in the next one.
+    for stretch in running.code {
+        if at >= address + len { break }
+        if at < stretch.address || at >= stretch.end { continue }
+        if at - running.base != stretch.offset + (at - stretch.address) { return false }
+        at = stretch.end
+    }
+    len > 0 && at >= address + len
+}
